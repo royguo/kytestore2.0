@@ -6,4 +6,4 @@
 | [Development discussions](discussion/README.md) | Design rationale, proposals, reliability reviews, investigations and historical formats |
 | [Benchmark archive](benchmarks/README.md) | Dated measurements with tested versions, workloads, environments and raw results |
 
-For an executable C++ example, start with the [SDK quick start](../README.md#using-the-sdk). For documentation changes, follow the [documentation rules](AGENTS.md).
+For an executable C++ example, start with the [single-node Chunk SDK example](publish/sdk.md#build-a-single-node-chunk-sdk-example). For documentation changes, follow the [documentation rules](AGENTS.md).

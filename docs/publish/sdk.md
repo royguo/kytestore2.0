@@ -1,6 +1,12 @@
-# SDK
+# SDK interfaces
 
-The public header is `<kytestore/sdk.h>`. Use `kytestore::Sdk::Chunks()` or construct `kytestore::ChunkSdk` to work with one ChunkServer. Open a session with a direct endpoint or a logical target and an address resolver. Calls can originate on ordinary application threads. Quiesce callers before closing, moving or destroying the handle. [Buildable C++ example](../../README.md#using-the-sdk) · [Chunk SDK header](../../include/kytestore/chunk_sdk.h)
+## Blob interface
+
+`BlobSdk::CreateBlob(options, handle)` fixes the replication mode at creation. The declared modes are `Replica1`, `Replica3` and `Ec6_3`. A Blob spans Chunks. `Blob::Append(data)` returns the Blob-relative start and confirmed byte count, and `Blob::Read(offset, length, output)` uses that same address space. The distributed runtime and a concrete `BlobSdk` factory are pending. [Blob SDK header](../../include/kytestore/blob_sdk.h)
+
+## Single-node Chunk SDK
+
+The Chunk SDK provides direct access to one ChunkServer for development and integration. Include `<kytestore/sdk.h>` and use `kytestore::Sdk::Chunks()` or construct `kytestore::ChunkSdk`. Open a session with a direct endpoint or a logical target and an address resolver. Calls can originate on ordinary application threads. Quiesce callers before closing, moving or destroying the handle. [Buildable example](#build-a-single-node-chunk-sdk-example) · [Chunk SDK header](../../include/kytestore/chunk_sdk.h)
 
 ## Chunk operations
 
@@ -57,7 +63,21 @@ Reconnection restores service for later calls. The Client can retry a request on
 
 Wire v15 uses an 80-byte header. The last two big-endian words carry the trace ID and trace policy. The policy uses bit 63 for `force_log` and bits 0–62 for `max_timeout_ms`, saturating larger thresholds. The request and response CRCs cover both words. A zero ID disables tracing. With a positive ID, a zero threshold correlates ordinary logs and a positive threshold emits one `rpc_slow` warning if server time exceeds it. Setting `force_log=1` emits one `rpc_trace` stage summary for the chosen RPC even when it finishes within the threshold. The request deadline controls cancellation.
 
-In C++, create a `kytestore::RpcTraceScope` around synchronous calls on the same application thread. In C, save and restore the previous settings, including on error paths.
+In C++, create a `kytestore::RpcTraceScope` around synchronous calls on the same application thread.
+
+```cpp
+std::string data;
+{
+  kytestore_trace_options_t options{};
+  options.trace_id = 78142;
+  options.force_log = 1;
+  kytestore::RpcTraceScope trace(options);
+  auto status = chunks.ReadChunk(id, 0, 4096, data);
+  if (!status.ok()) return report(status);
+}
+```
+
+In C, save and restore the previous settings, including on error paths.
 
 ```c
 kytestore_trace_options_t previous =
@@ -79,6 +99,86 @@ The Client copies the settings into each queued request. Adjacent Appends can sh
 
 Stage times include nested work. For example, a body receive can also compute a CRC, and repair dispatch includes donor access. `start_mono_us` is the server's monotonic timestamp upon receiving the first request-header bytes. `total_us` measures elapsed time from that point through the instant the server prepares the trace line. Timestamps from processes on the same host and monotonic clock can be correlated. For other hosts compare durations. The server can still have response bytes left to send. Socket idle time before the first header byte, the SDK caller queue and network delivery after the final kernel send are outside this server measurement. Both forced and threshold-based tracing work with `metrics-sample-every=0`. [Wire layout](../../include/kytestore/protocol/chunk_rpc.h) · [Trace implementation](../../src/transport/photon_chunk_server.cc)
 
-## Blob interface
+## Build a single-node Chunk SDK example
 
-`BlobSdk::CreateBlob(options, handle)` fixes the replication mode at creation. The declared modes are `Replica1`, `Replica3` and `Ec6_3`. A Blob spans Chunks. `Blob::Append(data)` returns the Blob-relative start and confirmed byte count, and `Blob::Read(offset, length, output)` uses that same address space. The distributed runtime and a concrete `BlobSdk` factory are pending. [Blob SDK header](../../include/kytestore/blob_sdk.h)
+From the repository root, install the Client package from a Photon-enabled build. The SDK exposes C++17 headers and the shared Client library. [Build and installation](build.md)
+
+```sh
+export KYTESTORE_PREFIX="$PWD/sdk-install"
+cmake --build build-client --target kytestore_client
+cmake --install build-client --prefix "$KYTESTORE_PREFIX"
+```
+
+In your application's `CMakeLists.txt`, link the installed target. C applications can link `KyteStore::client` and include `<kytestore/c/client.h>`.
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(chunk_example LANGUAGES CXX)
+find_package(KyteStoreClient 7 CONFIG REQUIRED)
+add_executable(chunk_example example.cc)
+target_link_libraries(chunk_example PRIVATE KyteStore::sdk_cpp)
+```
+
+Save the following as `example.cc`. It creates Chunk 42 on one disk, appends five bytes at offset zero, seals the confirmed prefix and reads it back.
+
+```cpp
+#include <kytestore/sdk.h>
+#include <cstdint>
+#include <iostream>
+#include <string>
+#include <string_view>
+
+int report(const kytestore::Status& status) {
+  std::cerr << "SDK error " << status.code << ": " << status.message << '\n';
+  return 1;
+}
+
+int main() {
+  kytestore::Sdk sdk;
+  auto& chunks = sdk.Chunks();
+  kytestore::ChunkSdkOptions connection;
+  connection.host = "127.0.0.1";
+  connection.port = 19000;
+  if (auto status = chunks.Open(connection); !status.ok()) return report(status);
+
+  constexpr std::uint64_t id = 42;
+  constexpr std::string_view payload = "hello";
+  kytestore::ChunkCreateOptions create;
+  create.capacity = 128ULL << 20;
+  create.preallocate = false;
+  if (auto status = chunks.CreateChunk(id, create); !status.ok()) return report(status);
+
+  kytestore::ChunkInfo replica;
+  if (auto status = chunks.GetChunkInfo(id, replica); !status.ok()) return report(status);
+  auto append = chunks.AppendChunk(id, replica.unique_id, 0, payload);
+  if (!append.ok()) return report(append);
+
+  kytestore::ChunkSealOptions seal;
+  seal.final_size = append.info.assigned_offset + payload.size();
+  seal.revision = 1;
+  seal.seal_time = 1;  // Example timestamp chosen once for this seal decision.
+  seal.unique_id = append.info.unique_id;
+  if (auto status = chunks.SealChunk(id, seal); !status.ok()) return report(status);
+
+  std::string data;
+  if (auto status = chunks.ReadChunk(id, 0, payload.size(), data); !status.ok()) return report(status);
+  std::cout << data << '\n';
+  return data == payload ? 0 : 1;
+}
+```
+
+In a second terminal, start the SPDK-enabled server with a fresh AIO image. Set `TMPDIR` to a writable directory on a filesystem that supports direct I/O. The example initializes the image on its first start. Omit `--format-spdk` on subsequent starts.
+
+```sh
+demo=$(mktemp -d "${TMPDIR:-/tmp}/kyte-demo.XXXXXX")
+truncate -s 256M "$demo/device.img"
+./build-spdk/kytestore_chunkserver "$demo/device.img" 19000 --format-spdk --node-config-dir="$demo/node" --admin-port=0
+```
+
+In the terminal where you exported `KYTESTORE_PREFIX`, change to the application directory and run the example. It prints `hello`. Running it again against the same disk returns `KYTESTORE_ALREADY_EXISTS` at Create.
+
+```sh
+cmake -S . -B build -DCMAKE_PREFIX_PATH="$KYTESTORE_PREFIX"
+cmake --build build
+./build/chunk_example
+```
