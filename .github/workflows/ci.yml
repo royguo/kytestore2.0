@@ -18,6 +18,17 @@ jobs:
     name: Full UT (Clang, libc++, SPDK)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: kytestore-ci
+          MYSQL_ROOT_HOST: '%'
+        ports:
+          - 3306/tcp
+        options: >-
+          --health-cmd="mysqladmin ping --protocol=tcp -h 127.0.0.1"
+          --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -30,7 +41,7 @@ jobs:
             clang-16 libc++-16-dev libc++abi-16-dev cmake ninja-build build-essential pkg-config \
             meson python3-pyelftools autoconf automake libtool nasm help2man patch \
             libaio-dev libnuma-dev uuid-dev libssl-dev zlib1g-dev libkeyutils-dev \
-            libjemalloc-dev libcurl4-openssl-dev protobuf-compiler libsnappy-dev prometheus
+            libmariadb-dev default-mysql-client libjemalloc-dev libcurl4-openssl-dev protobuf-compiler libsnappy-dev prometheus
 
       - name: Restore compiled dependencies
         id: deps
@@ -51,6 +62,7 @@ jobs:
           export PKG_CONFIG_PATH="$deps/spdk/dpdk/build/lib/pkgconfig"
           cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/ClangLibcxx.cmake" -DKYTE_CLANGXX=/usr/bin/clang++-16 \
+            -DKYTE_ENABLE_MYSQL=ON -DKYTE_TEST_MYSQL_INTEGRATION=ON \
             -DKYTE_ENABLE_PHOTON=ON -DPHOTON_ROOT="$deps/photon" -DKYTE_ENABLE_SPDK=ON -DSPDK_ROOT="$deps/spdk" \
             -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON -DKYTE_BUILD_BENCHMARKS=OFF \
             -DKYTE_URING_INCLUDE="$prefix/include" -DKYTE_URING_LIBRARY="$prefix/lib/liburing.so" \
@@ -62,6 +74,9 @@ jobs:
 
       - name: Run the complete unit-test suite
         env:
+          KYTE_TEST_MYSQL_USER: root
+          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
+          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports[3306] }}
           KYTESTORE_TEST_PROMETHEUS: /usr/bin/prometheus
         run: ctest --test-dir build-ci --verbose --no-tests=error --output-junit ut.xml
 

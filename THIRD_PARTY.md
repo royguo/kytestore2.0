@@ -12,6 +12,7 @@ The build links external libraries according to the enabled targets. The version
 | Protocol Buffers | Metrics serialization, tested with 3.21.12 | BSD-3-Clause for protobuf, with separate notices for bundled components. [Upstream license](https://github.com/protocolbuffers/protobuf/blob/v3.21.12/LICENSE) |
 | Snappy | Metrics compression, tested with 1.1.9 | BSD-3-Clause for Snappy, with separate notices for bundled components. [Upstream license](https://github.com/google/snappy/blob/1.1.9/COPYING) |
 | libcurl | Metrics transport, version 7.85 or newer | curl license. [Upstream license](https://curl.se/docs/copyright.html) |
+| MariaDB Connector/C | Optional control-plane MySQL driver, dynamically linked | LGPL-2.1-or-later. [Upstream license](https://github.com/mariadb-corporation/mariadb-connector-c/blob/3.4/COPYING.LIB) |
 | liburing | Optional experimental I/O engines | Upstream describes the LGPL and MIT licensing options and the separate kernel header notice. [Upstream license notes](https://github.com/axboe/liburing/blob/master/README#license) |
 
 A product distributor must include required notices/licenses and comply with each

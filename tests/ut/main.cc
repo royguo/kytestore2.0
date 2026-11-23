@@ -34,6 +34,12 @@ int Command(std::vector<std::string> args) {
   int status=0; while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return 1;
   return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
+#ifdef KYTE_TEST_MYSQL_INTEGRATION
+namespace mysql_metastore { int Entry(int,char**) {
+  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/mysql_fixture.py",
+                  self, "--case", "mysql_metastore_driver"});
+} }
+#endif
 #ifdef KYTE_HAS_PHOTON
 extern "C" int kytestore_test_client_c(int,char**);
 namespace client_c { int Entry(int n,char** a) {return kytestore_test_client_c(n,a);} }

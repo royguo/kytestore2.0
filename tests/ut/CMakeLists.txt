@@ -1,5 +1,5 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-add_executable(kytestore_ut main.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
+add_executable(kytestore_ut main.cc metastore_test.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
   ec_repair_test.cc localkv_test.cc local_chunk_test.cc metadata_test.cc spdk_shutdown_test.cc admission_test.cc)
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_compile_options(kytestore_ut PRIVATE -UNDEBUG)
@@ -7,7 +7,7 @@ target_compile_definitions(kytestore_ut PRIVATE
   KYTE_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}" KYTE_TEST_BUILD_DIR="${PROJECT_BINARY_DIR}"
   KYTE_TEST_IO_ENGINES="$<BOOL:${KYTE_ENABLE_IO_ENGINE_EXPERIMENTS}>"
   KYTE_TEST_PYTHON="${Python3_EXECUTABLE}" KYTE_TEST_NM="${CMAKE_NM}")
-target_link_libraries(kytestore_ut PRIVATE kyte_rootserver kyte_metaserver kyte_chunkserver
+target_link_libraries(kytestore_ut PRIVATE kyte_metastore kyte_rootserver kyte_metaserver kyte_chunkserver
   kyte_local_chunk kyte_admission kyte_server_config kytestore_process_allocator ${CMAKE_DL_LIBS})
 if(KYTE_ENABLE_PHOTON)
   target_sources(kytestore_ut PRIVATE lifecycle_recovery_test.cc photon_lifecycle_fs_test.cc
@@ -49,4 +49,13 @@ endif()
 
 if(KYTE_ENABLE_IO_ENGINE_EXPERIMENTS)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_IO_ENGINES=1)
+endif()
+
+option(KYTE_TEST_MYSQL_INTEGRATION "Run integration cases against an external test MySQL server" OFF)
+if(KYTE_TEST_MYSQL_INTEGRATION)
+  if(NOT KYTE_ENABLE_MYSQL)
+    message(FATAL_ERROR "MySQL integration cases require KYTE_ENABLE_MYSQL=ON")
+  endif()
+  target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_MYSQL_INTEGRATION=1)
+  target_sources(kytestore_ut PRIVATE mysql_metastore_test.cc)
 endif()

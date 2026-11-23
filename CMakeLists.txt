@@ -49,6 +49,17 @@ endforeach()
 # Experimental code intentionally has no target/dependency in the normal build.
 
 find_package(Threads REQUIRED)
+option(KYTE_ENABLE_MYSQL "Build the MySQL metadata backend and distributed control plane" OFF)
+add_library(kyte_metastore STATIC src/metastore/options.cc src/metastore/schema.cc)
+target_include_directories(kyte_metastore PUBLIC include)
+if(KYTE_ENABLE_MYSQL)
+  find_path(KYTE_MARIADB_INCLUDE mysql.h PATH_SUFFIXES mariadb REQUIRED)
+  find_library(KYTE_MARIADB_LIBRARY NAMES mariadb REQUIRED)
+  target_sources(kyte_metastore PRIVATE src/metastore/mysql/session.cc src/metastore/mysql/schema.cc)
+  target_include_directories(kyte_metastore SYSTEM PRIVATE "${KYTE_MARIADB_INCLUDE}")
+  target_link_libraries(kyte_metastore PRIVATE "${KYTE_MARIADB_LIBRARY}" Threads::Threads)
+endif()
+
 add_library(kytestore_util STATIC src/common/crc32c.cc src/common/log.cc src/common/request_context.cc src/common/fault_injection.cc src/common/memory_budget.cc src/common/thread_placement.cc)
 target_sources(kytestore_process_allocator INTERFACE ${PROJECT_SOURCE_DIR}/src/common/process_memory.cc)
 target_link_libraries(kytestore_process_allocator INTERFACE kytestore_util)

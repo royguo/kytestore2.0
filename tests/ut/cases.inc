@@ -1,3 +1,8 @@
+UT_CASE(metastore, Basic)
+#ifdef KYTE_TEST_MYSQL_INTEGRATION
+UT_CASE(mysql_metastore, Basic)
+UT_CASE(mysql_metastore_driver, Helper)
+#endif
 UT_CASE(lifecycle, Basic)
 UT_CASE(memory, Basic)
 UT_CASE(memory_budget, Basic)
