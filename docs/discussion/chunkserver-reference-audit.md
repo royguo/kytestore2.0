@@ -50,3 +50,13 @@ Clang/libc++ Release 单测 50 组全部通过。SPDK AIO 完整混沌矩阵 see
 | 生产运行前，保护元数据文件系统余量 | 数据水位读取 spdk blobstore 的空闲簇。journal 轮转和 checkpoint 创建临时文件会在元数据文件系统申请空间。journal 写入失败会隔离后续生命周期操作。[journal](../../src/chunkserver/chunk_journal.cc) · [checkpoint](../../src/chunkserver/photon_chunk_meta_checkpoint.cc) | 后台采样该文件系统的可用字节并告警，为日志和 checkpoint 保留可设置的字节余量。用数据盘尚空、元数据卷接近满的场景验证回收与重启。 |
 
 长期运维还需要观测上次完整巡检结束时间，及重启后扫描覆盖的进度。设备级验收包括原生 NVMe 控制器复位、整机断电和目标占用率下的冷启动。本轮实验覆盖进程和软件 I/O 故障。[巡检游标](../../include/kyte/chunk_scrubber.h) · [前期验收范围](../../tests/chaos/results/2026-11-23-main-readiness/acceptance.json)
+
+首项换源随后已实现。生产构建的目标盘面对持续返回 `Busy` 的在线源，镜像修复换源一次，EC 修复换源两次，两者重启后均逐字节验证了 32,733 B。剩余 EC 分片不足时，安装返回错误，重启后目标仍未发布。[修复契约](../publish/replica-repair.md#retrying-a-repair) · [SPDK AIO 回归](../../tests/chaos/replica_faults.py) · [构建及两组混沌测试记录](../../tests/chaos/results/2026-11-23-repair-source-reselection/observations.json)
+
+### 坏页与权威 Trim 的交集
+
+这里有两个独立事实。目标 CS 的损坏记录说明某页在本盘未通过 CRC。权威拓扑的 `discarded` 说明上层对这个封存版本已放弃相应的逻辑范围。不同副本执行物理 Trim 的时间可以不同。正常 Trim 后读到全零的 Sealed 内部页，本次读可返回 `CrcFailed`，前台读不会因此新增损坏记录，巡检也会跳过该页。复现中的目标页仍含非零坏数据，触发了真实的损坏登记。仅凭一次读错误，CS 无法推断上层放弃过哪些数据。[本地读取](../../src/chunkserver/local_chunk.cc) · [巡检](../../src/chunkserver/chunk_scrubber.cc) · [权威范围定义](../../include/kyte/repair_client.h)
+
+复现中 Chunk 的 EOF 为 32,733 B。每个 4 KiB 物理数据页有 4,082 B 用户数据。从零开始编号的第 2 页对应逻辑区间 `[8164, 12246)`。源已经 Trim 了它，权威范围为 `{first=2,count=1}`，目标盘上这页尚有损坏的旧字节。读触发 CRC 错误并登记这一页，巡检据此选择 `Pages`。修页检查发现它与权威丢弃范围相交，返回 `Conflict`。连续三轮得到相同结果，Chunk 保持只读损坏状态。换源也无法赋予这些旧字节新的有效性。[原始实验记录](../../tests/chaos/results/2026-11-23-repair-fallback/observations.json)
+
+建议让自动巡检在确认同一封存决定及丢弃清单后，遇到交集时改用已有的 `WholeChunk`。新 spdk blob 的这些页保持全零，修复只复制其余页，读回校验有效数据和丢弃区间，再次核对权威决定，最后发布并回收旧对象。显式整块替换已验证保留区间的 28,651 B 全部一致，丢弃区间读取返回 `CrcFailed`，EOF 保持 32,733 B。该自动选择仍待决策，显式 `Pages` 的范围契约保持严格。[整块修复](../../src/chunkserver/chunk_repair.cc) · [巡检选择](../../src/chunkserver/chunk_scrubber.cc)

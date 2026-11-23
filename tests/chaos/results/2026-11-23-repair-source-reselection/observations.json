@@ -1,0 +1,75 @@
+{
+  "date": "2026-11-23",
+  "revision": "21634eaabbfa6b7b8d714512965ee7b461078559",
+  "backend": "SPDK AIO, ext4 on a virtual block device, independent disk images, loopback TCP, mock topology",
+  "production_chunkserver_sha256": "68f493250e91088a38cc72f810e97833d2cf3517f8deaceb8333e49391566a89",
+  "fault_injection_chunkserver_sha256": "bc8d6d64bd932a062147a404f8906931f895cdd9305e59bfc683500e5cf14a36",
+  "unit_tests": {
+    "clang_libcxx": {
+      "passed": 50,
+      "failed": 0
+    },
+    "gcc_libstdcxx_fault_injection": {
+      "passed": 53,
+      "failed": 0
+    }
+  },
+  "repair_fault_matrix": [
+    {
+      "seed": 72534,
+      "exit": 0,
+      "seconds": 55.832,
+      "trials": 5,
+      "events": {
+        "unsealed_crc_decision": 1,
+        "maintenance_scrub_repair": 1,
+        "live_source_reselection": 1,
+        "repair_gc_retry": 1,
+        "replica_fault": 18,
+        "continuous_replica_faults": 1,
+        "degraded_ec_install": 1
+      }
+    },
+    {
+      "seed": 72535,
+      "exit": 0,
+      "seconds": 50.26,
+      "trials": 5,
+      "events": {
+        "unsealed_crc_decision": 1,
+        "maintenance_scrub_repair": 1,
+        "live_source_reselection": 1,
+        "repair_gc_retry": 1,
+        "replica_fault": 18,
+        "continuous_replica_faults": 1,
+        "degraded_ec_install": 1
+      }
+    }
+  ],
+  "live_checks": {
+    "seed": 72531,
+    "target_build": "production",
+    "attempts_per_source_set": 3,
+    "logical_bytes_per_page": 4082,
+    "results": [
+      {
+        "case": "live_source_reselection",
+        "mirror_bytes": 32733,
+        "ec_bytes": 32733,
+        "mirror_reselections": 1,
+        "ec_reselections": 2,
+        "insufficient_ec_code": 8,
+        "verified_after_restart": true
+      },
+      {
+        "case": "trim_damage_intersection",
+        "automatic_conflicts": 4,
+        "logical_page": 2,
+        "eof": 32733,
+        "retained_bytes": 28651,
+        "discard_read_code": 22,
+        "whole_published": true
+      }
+    ]
+  }
+}
