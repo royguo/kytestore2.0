@@ -1139,7 +1139,7 @@ Result LocalChunkStore::Trim(std::uint64_t id,std::uint64_t unique_id,std::uint6
     return {Code::kInvalidArgument, "discard requires nonempty "+std::to_string(kPayloadBytes)+"-byte aligned range"};
   if (offset > state.length || length > state.length - offset)
     return {Code::kOutOfRange, "discard exceeds chunk length"};
-  const auto tail_begin = state.length ? ((state.length - 1) / kPayloadBytes) * kPayloadBytes : 0;
+  const auto tail_begin = DiscardedPages::InteriorPages(state.length) * kPayloadBytes;
   if (offset + length > tail_begin)
     return {Code::kInvalidArgument, "discard must preserve the final data page"};
   trimming_.insert(id);

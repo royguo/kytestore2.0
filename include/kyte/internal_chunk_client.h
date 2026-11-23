@@ -16,8 +16,8 @@ class InternalChunkClient final {
  public:
   Result Connect(const std::string& host, uint16_t port,
                  uint64_t timeout_us = kytestore::client::ClientOptions::kDefaultTimeoutUs,
-                 const kytestore::ChunkServerTarget& target={}) {
-    return rpc_.Connect(host, port, timeout_us,target);
+                 const kytestore::ChunkServerTarget& target={},kytestore::ChunkServerTarget* observed=nullptr) {
+    return rpc_.Connect(host, port, timeout_us,target,observed);
   }
   Result SetTimeout(uint64_t us) { return rpc_.SetTimeout(us); }
   Result Create(uint64_t id) { return rpc_.Create(id); }

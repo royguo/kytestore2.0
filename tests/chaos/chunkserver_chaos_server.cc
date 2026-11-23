@@ -87,7 +87,7 @@ struct DelayedCompletion {
 };
 #endif
 int ChaosServer::Run(int argc,char** argv) try {
-  if(argc<7) throw std::runtime_error("usage: --serve SEED PLAN ARM_FILE IMAGE PORT [server options]");
+  if(argc<6) throw std::runtime_error("usage: --serve SEED PLAN ARM_FILE PORT [server options]");
   const auto seed=std::stoull(argv[2]);
   std::ifstream input(argv[3]);
   if(!input) throw std::runtime_error("cannot open chaos plan");
@@ -101,9 +101,6 @@ int ChaosServer::Run(int argc,char** argv) try {
   }
   if(!input.eof()) throw std::runtime_error("invalid chaos plan row");
   fault::Configure(seed,rules);fault::Enable(false);
-  struct stat st{};
-  if(::stat(argv[5],&st)!=0 || !S_ISREG(st.st_mode)) throw std::runtime_error("AIO image required");
-  image_device=st.st_dev;image_inode=st.st_ino;
   if(const char* offset=std::getenv("KYTE_CHAOS_READ_OFFSET")) {
     if(!SystemUtil::ParseUnsigned(offset,read_offset.emplace())) throw std::runtime_error("invalid AIO fault read offset");
   }
@@ -144,8 +141,16 @@ int ChaosServer::Run(int argc,char** argv) try {
   std::vector<char*> server_args{argv[0]};
   for(int i=5;i<argc;++i) server_args.push_back(argv[i]);
 #ifdef KYTE_HAS_SPDK
-  return kyte::v2::local::ChunkServerHost::Main(server_args.size(),server_args.data(),
-      kyte::v2::local::ChunkFSFactory::Open);
+  using namespace kyte::v2::local;
+  const auto open=+[](const ChunkServerConfig& config,DiskMetadataDirectory& identity,MetadataBudget& budget,
+                       std::unique_ptr<ChunkFS>& fs) -> Result {
+    struct stat st{};
+    if(::stat(config.spdk.address.c_str(),&st)!=0 || !S_ISREG(st.st_mode))
+      return {client::Code::kInvalidArgument,"AIO image required for fault injection"};
+    image_device=st.st_dev; image_inode=st.st_ino;
+    return ChunkFSFactory::Open(config,identity,budget,fs);
+  };
+  return ChunkServerHost::Main(server_args.size(),server_args.data(),*open);
 #else
   throw std::runtime_error("AIO chaos requires KYTE_ENABLE_SPDK");
 #endif

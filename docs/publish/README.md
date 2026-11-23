@@ -6,3 +6,5 @@
 | [SDK](sdk.md) | Chunk and Blob interfaces, append receipts, read buffers, seal decisions and slow RPC traces |
 | [Chunk layout](chunk-layout.md) | Permanent header, data pages, checksums, write sequence and restart scanning |
 | [Replica repair](replica-repair.md) | Selecting a repair operation, validating its source and publishing the result |
+| [Chunk operations toolkit](chunk-tools.md) | Online status, replica checks, manual repair and read-only offline metadata inspection |
+| [Observability](observability.md) | Metrics collection and delivery, periodic log summaries and per-request timing |

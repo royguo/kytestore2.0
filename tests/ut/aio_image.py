@@ -1,5 +1,15 @@
-"""Create disposable, empty AIO images for process tests."""
-def create_image(path, mib=128):
-    with path.open("xb") as stream:
+"""Prepare private disk directories for standalone process tests."""
+
+
+def create_image(data_dir, mib=128):
+    data_dir.mkdir(parents=True, exist_ok=True)
+    image = data_dir / "device.img"
+    with image.open("xb") as stream:
         stream.truncate(mib << 20)
-    return path
+    return image
+
+
+def disk_args(data_dir, meta_dir=None, port=0):
+    if meta_dir is None:
+        meta_dir = data_dir.with_name(data_dir.name + ".meta")
+    return [str(port), f"--disk-data-dir={data_dir}", f"--disk-meta-dir={meta_dir}"]

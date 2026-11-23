@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <filesystem>
 #include <limits>
 #include <sstream>
 
@@ -15,7 +16,7 @@ enum class ChunkServerConfigLoader::Key {
   MetadataRecords, MetadataMemory, Memory, RuntimeReserve, WorkingHeadroom, RssHeadroom, DeploymentMemory,
   TailCache, StopWritingCapacityRate, Connections, RequestTimeout, DrainTimeout,
   AdminConnections, Inflight, InflightBytes, Qps, Window,
-  FiberStack, OpenHandles, FdReserve, Cpu, Helpers, Numa, MetaDirectory, Format,
+  FiberStack, OpenHandles, FdReserve, Cpu, Helpers, Numa, DiskDataDir, DiskMetaDir, Format,
   BatchPages, IoDepth, RequestDmaMemory, NoDmaCache, Hugepages, SpdkMemory,
   SpdkChunkSize, IoEngine, AioInterrupts, IdlePoll, RecoveryIoTimeout, CheckOnly, MetricsInterval, MetricsUrl, MetricsCluster,
   MetricsNode, MetricsToken, MetricsCa, MetricsTimeout, MetricsSample
@@ -42,7 +43,7 @@ std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Option
     {Key::DrainTimeout,"rejected-drain-timeout-us"},{Key::AdminConnections,"admin-max-connections"},
     {Key::FiberStack,"fiber-stack-kib"},
     {Key::OpenHandles,"max-open-handles"},{Key::FdReserve,"fd-reserve"},{Key::Cpu,"cpu"},{Key::Helpers,"helper-cpus"},{Key::Numa,"numa-node"},
-    {Key::MetaDirectory,"meta-dir"},{Key::Format,"format-spdk",true},
+    {Key::DiskDataDir,"disk-data-dir"},{Key::DiskMetaDir,"disk-meta-dir"},{Key::Format,"format-spdk",true},
     {Key::BatchPages,"batch-pages"},{Key::IoDepth,"io-depth"},
     {Key::RequestDmaMemory,"request-dma-mib"},
     {Key::NoDmaCache,"no-dma-cache",true},{Key::Hugepages,"hugepages",true},
@@ -95,10 +96,8 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c,Key key,std::string_
   }
   if(key==Key::MetricsToken) {c.metrics.bearer_token_file=text;return {};}
   if(key==Key::MetricsCa) {c.metrics.ca_file=text;return {};}
-  if(key==Key::MetaDirectory) {
-    if(text.empty()) return {Code::kInvalidArgument,"empty metadata directory"};
-    c.metadata_directory=text; return {};
-  }
+  if(key==Key::DiskDataDir) { c.disk_data_dir=text; return {}; }
+  if(key==Key::DiskMetaDir) { c.disk_meta_dir=text; return {}; }
   if(key==Key::Helpers) {
     if(text.empty()) return {Code::kInvalidArgument,"empty helper CPU list"};
     c.placement.helper_cpus.clear();
@@ -189,13 +188,19 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c,Key key,std::string_
 }
 Result ChunkServerConfigLoader::Parse(std::span<const std::string_view> args,
                                      ChunkServerConfig& output,const Environment& environment) try {
-  if(args.size()<2 || args[0].empty()) return {Code::kInvalidArgument,"expected IMAGE_PATH or nvme://PCI_BDF[/NSID], then PORT"};
-  ChunkServerConfig c; c.address=args[0]; uint64_t port=0;
-  if(!kytestore::SystemUtil::ParseUnsigned(args[1],port) || port>65535) return {Code::kInvalidArgument,"invalid service port"};
-  c.port=port;
+  ChunkServerConfig c;
+  bool have_port=false;
   std::map<std::string,std::string,std::less<>> cli;
-  for(auto arg:args.subspan(2)) {
-    if(!arg.starts_with("--")) return {Code::kInvalidArgument,"expected --name=value"};
+  for(auto arg:args) {
+    if(!arg.starts_with("--")) {
+      if(arg.starts_with("nvme://")) return {Code::kUnsupported,"raw NVMe targets are disabled"};
+      uint64_t port=0;
+      if(have_port || !kytestore::SystemUtil::ParseUnsigned(arg,port) || port>65535)
+        return {Code::kInvalidArgument,"expected one numeric service port and --name=value options"};
+      c.port=static_cast<uint16_t>(port);
+      have_port=true;
+      continue;
+    }
     arg.remove_prefix(2); const auto separator=arg.find('='); const auto name=arg.substr(0,separator);
     const auto options=Options(); const auto option=std::find_if(options.begin(),options.end(),[&](const auto& v){return name==v.name;});
     if(option==options.end()) return {Code::kInvalidArgument,"unknown option: "+std::string(name)};
@@ -203,6 +208,7 @@ Result ChunkServerConfigLoader::Parse(std::span<const std::string_view> args,
     const auto value=separator==arg.npos?std::string_view("true"):arg.substr(separator+1);
     if(!cli.emplace(name,value).second) return {Code::kInvalidArgument,"duplicate option: "+std::string(name)};
   }
+  if(!have_port) return {Code::kInvalidArgument,"missing service port"};
   for(const auto& option:Options()) {
     std::optional<std::string> value; ConfigOrigin origin=ConfigOrigin::Default;
     if(auto found=cli.find(option.name); found!=cli.end()) { value=found->second; origin=ConfigOrigin::CommandLine; }
@@ -217,17 +223,18 @@ Result ChunkServerConfigLoader::Parse(std::span<const std::string_view> args,
       c.origins[option.name]=origin;
     }
   }
-  if(environment("KYTE_BACKEND") || environment("KYTE_NAMESPACE"))
-    return {Code::kInvalidArgument,"specify the device and namespace in the storage target; remove KYTE_BACKEND and KYTE_NAMESPACE"};
+  if(environment("KYTE_BACKEND") || environment("KYTE_NAMESPACE") || environment("KYTE_META_DIR"))
+    return {Code::kInvalidArgument,"use KYTE_DISK_DATA_DIR and KYTE_DISK_META_DIR for disk storage"};
   auto result=Validate(c); if(!result.ok()) return result;
   output=std::move(c); return {};
 } catch(const std::bad_alloc&) { return {Code::kOutOfMemory,{}}; }
 
 Result SpdkOptionsValidator::Validate(const SpdkChunkOptions& o,bool require_identity) {
+  if(o.device==SpdkChunkOptions::Device::Nvme) return {Code::kUnsupported,"raw NVMe targets are disabled"};
   if(o.aio_interrupts && o.device!=SpdkChunkOptions::Device::Aio)
     return {Code::kInvalidArgument,"spdk-aio-interrupts requires the SPDK AIO backend"};
   if((!o.node_id.empty() && !MetadataEncoding::ValidStorageId(o.node_id)) || (!o.disk_id.empty() && !MetadataEncoding::ValidStorageId(o.disk_id)) ||
-     (o.device!=SpdkChunkOptions::Device::Malloc && o.device!=SpdkChunkOptions::Device::Aio && o.device!=SpdkChunkOptions::Device::Nvme) ||
+     (o.device!=SpdkChunkOptions::Device::Malloc && o.device!=SpdkChunkOptions::Device::Aio) ||
      (o.device==SpdkChunkOptions::Device::Malloc && (o.device_bytes<16*RuntimeDefaults::kSpdkClusterBytes ||
       o.device_bytes%kPageBytes || o.chunk_bytes>o.device_bytes)) ||
      !o.chunk_bytes || o.chunk_bytes>(1ULL<<30) || !o.batch_pages || o.batch_pages>ChunkStoreOptions::kMaxIoBatchPages ||
@@ -235,8 +242,7 @@ Result SpdkOptionsValidator::Validate(const SpdkChunkOptions& o,bool require_ide
      !o.max_inflight_io || o.max_inflight_io>SpdkChunkOptions::kMaxIoDepth || o.idle_poll_us>100000 ||
      !o.request_dma_mib || o.request_dma_mib>o.memory_mib ||
      o.memory_mib<128 || o.memory_mib>4096 || o.numa_node < -1 || o.numa_node>=1024 ||
-     (o.device!=SpdkChunkOptions::Device::Malloc && (o.address.empty() || (require_identity && o.disk_id.size()!=32))) ||
-     (o.device==SpdkChunkOptions::Device::Nvme && (!o.namespace_id || o.no_huge)))
+     (o.device!=SpdkChunkOptions::Device::Malloc && (o.address.empty() || (require_identity && o.disk_id.size()!=32))))
     return {Code::kInvalidArgument,"invalid SPDK device/chunk/memory/NUMA options"};
   // Append may cross the default chunk capacity and explicit Create may choose a larger one.
   constexpr auto max_request_pages=ChunkBuffer::Pages(kPayloadBytes-1,KYTESTORE_IO_HARD_LIMIT);
@@ -324,60 +330,21 @@ Result ChunkServerConfigLoader::ValidateOnline(const ChunkServerConfig& c) {
   return MetricsConfig::Validate(c.metrics);
 }
 Result ChunkServerConfigLoader::ResolveStorage(ChunkServerConfig& c) {
-  using Device=SpdkChunkOptions::Device;
-  constexpr std::string_view prefix="nvme://";
-  std::string_view address=c.address;
-  if(address.empty() || address.find('\0')!=address.npos)
-    return {Code::kInvalidArgument,"empty or invalid storage target"};
-  const bool nvme=address.starts_with(prefix);
-  const bool files=c.StoresChunksInFiles();
-  const bool ring=files || c.io_engine==ChunkIoEngine::SpdkUring;
+  if(c.disk_data_dir.empty() || c.disk_meta_dir.empty())
+    return {Code::kInvalidArgument,"disk-data-dir and disk-meta-dir are both required"};
+  for(const std::string_view path:{std::string_view(c.disk_data_dir),std::string_view(c.disk_meta_dir)}) {
+    if(path.starts_with("nvme://")) return {Code::kUnsupported,"raw NVMe targets are disabled"};
+    if(path.find('\0')!=path.npos || path.find("://")<path.find('/'))
+      return {Code::kInvalidArgument,"disk-data-dir and disk-meta-dir require filesystem paths"};
+  }
+  const bool ring=c.StoresChunksInFiles() || c.io_engine==ChunkIoEngine::SpdkUring;
 #ifndef KYTE_IO_ENGINE_EXPERIMENTS
   if(ring) return {Code::kUnsupported,"io_uring engines require KYTE_ENABLE_IO_ENGINE_EXPERIMENTS"};
 #endif
-  if(nvme && c.io_engine!=ChunkIoEngine::Automatic)
-    return {Code::kInvalidArgument,"a PCIe NVMe target selects its own SPDK driver"};
   if(ring && c.spdk.aio_interrupts)
     return {Code::kInvalidArgument,"spdk-aio-interrupts requires the Linux AIO driver"};
-  const auto source=c.origins.find("meta-dir");
-  if(files && source!=c.origins.end() && source->second!=ConfigOrigin::Derived && c.metadata_directory!=c.address)
-    return {Code::kInvalidArgument,"photon-uring stores its journal and chunks under the selected directory"};
-  c.spdk.device=nvme?Device::Nvme:Device::Aio;
-  c.spdk.namespace_id=1;
-  if(nvme) {
-    address.remove_prefix(prefix.size());
-    const auto separator=address.find('/');
-    if(separator!=address.npos) {
-      uint64_t nsid=0;
-      if(!kytestore::SystemUtil::ParseCanonicalUnsigned(address.substr(separator+1),nsid) || !nsid || nsid>=UINT32_MAX)
-        return {Code::kInvalidArgument,"NVMe namespace must be a decimal NSID in 1..4294967294"};
-      c.spdk.namespace_id=static_cast<uint32_t>(nsid);
-      address=address.substr(0,separator);
-    }
-    if(address.size()!=12 || address[4]!=':' || address[7]!=':' || address[10]!='.')
-      return {Code::kInvalidArgument,"NVMe target requires PCI BDF dddd:bb:dd.f"};
-    for(size_t i=0;i<address.size();++i) {
-      if(i==4 || i==7 || i==10) continue;
-      const char ch=address[i];
-      if(!((ch>='0' && ch<='9') || (ch>='a' && ch<='f') || (ch>='A' && ch<='F')))
-        return {Code::kInvalidArgument,"invalid hexadecimal PCI BDF"};
-    }
-    if(address[8]>'1' || address[11]>'7') return {Code::kInvalidArgument,"PCI device or function out of range"};
-  } else if(address.find("://")<address.find('/')) {
-    return {Code::kInvalidArgument,"unknown storage URI scheme; use an image path or nvme://PCI_BDF[/NSID]"};
-  }
-  c.spdk.address=address;
-  if(nvme) for(char& ch:c.spdk.address) if(ch>='A' && ch<='F') ch+=('a'-'A');
-  if(!c.origins.contains("hugepages") || c.origins.at("hugepages")==ConfigOrigin::Derived) {
-    c.spdk.no_huge=!nvme;
-    c.origins["hugepages"]=ConfigOrigin::Derived;
-  }
-  if(nvme && c.spdk.no_huge) return {Code::kInvalidArgument,"NVMe requires hugepages"};
-  if(c.metadata_directory.empty() || (source!=c.origins.end() && source->second==ConfigOrigin::Derived)) {
-    if(nvme) return {Code::kInvalidArgument,"NVMe requires --meta-dir for the journal and chunk meta checkpoint"};
-    c.metadata_directory=files?c.address:c.address+".meta";
-    c.origins["meta-dir"]=ConfigOrigin::Derived;
-  }
+  c.spdk.device=SpdkChunkOptions::Device::Aio;
+  c.spdk.address=(std::filesystem::path(c.disk_data_dir)/ChunkServerConfig::kAioImageName).string();
   c.spdk.handles=c.handles;
   c.spdk.numa_node=c.placement.numa_node;
   return SpdkOptionsValidator::Validate(c.spdk,false);
@@ -393,7 +360,7 @@ Result ChunkServerConfigLoader::Validate(ChunkServerConfig& c) {
   if(!c.metadata.max_records || c.metadata.max_records>MetadataOptions::kMaxRecords || c.metadata.max_bytes<(1ULL<<20))
     return {Code::kInvalidArgument,"invalid metadata record or byte limit"};
 
-  if(c.address.empty() || (c.port && c.port==c.admin_port)) return {Code::kInvalidArgument,"empty address or conflicting service/admin ports"};
+  if(c.port && c.port==c.admin_port) return {Code::kInvalidArgument,"conflicting service/admin ports"};
   if(c.placement.owner_cpu < -1 || c.placement.owner_cpu>=1024 || c.placement.numa_node < -1 || c.placement.numa_node>=1024)
     return {Code::kInvalidArgument,"invalid CPU/NUMA index"};
   auto storage=ResolveStorage(c); if(!storage.ok()) return storage;
@@ -449,9 +416,7 @@ std::string_view ChunkServerConfigLoader::IoEngineName(ChunkIoEngine engine) {
 }
 std::string_view ChunkServerConfigLoader::BackendName(const ChunkServerConfig& c) {
   if(c.io_engine!=ChunkIoEngine::Automatic) return IoEngineName(c.io_engine);
-  switch(c.spdk.device) { case SpdkChunkOptions::Device::Malloc:return "spdk-malloc";
-    case SpdkChunkOptions::Device::Aio:return IoEngineName(ChunkIoEngine::SpdkAio); case SpdkChunkOptions::Device::Nvme:return "spdk-nvme"; }
-  return "invalid";
+  return IoEngineName(ChunkIoEngine::SpdkAio);
 }
 std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c,Key k) {
   const auto number=[](uint64_t n){return std::to_string(n);};
@@ -486,7 +451,7 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c,Key k) {
     case Key::Cpu:return c.placement.owner_cpu<0?"auto":number(c.placement.owner_cpu);
     case Key::Numa:return c.placement.numa_node<0?"auto":number(c.placement.numa_node);
     case Key::Helpers: { std::string out; for(auto cpu:c.placement.helper_cpus) {if(!out.empty()) out+=','; out+=number(cpu);} return out.empty()?"auto":out; }
-    case Key::MetaDirectory:return c.metadata_directory; case Key::Format:return c.spdk.format?"true":"false";
+    case Key::DiskDataDir:return c.disk_data_dir; case Key::DiskMetaDir:return c.disk_meta_dir; case Key::Format:return c.spdk.format?"true":"false";
     case Key::RepairTopology:return c.mock_repair_topology.empty()?"disabled":c.mock_repair_topology;
     case Key::ScrubInterval:return number(c.repair.scrub_interval_us);
     case Key::ScrubPages:return number(c.repair.scrub_pages);
@@ -507,11 +472,9 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c,Key k) {
   return {};
 }
 std::string ChunkServerConfigLoader::Describe(const ChunkServerConfig& c) {
-  std::ostringstream out; out<<"config address="<<c.address<<" port="<<c.port<<" source=command-line\n";
+  std::ostringstream out; out<<"config port="<<c.port<<" source=command-line\n";
   out<<"config backend="<<BackendName(c)<<" source=derived mode=static\n";
-  if(c.spdk.device==SpdkChunkOptions::Device::Nvme)
-    out<<"config namespace="<<c.spdk.namespace_id<<" source=derived mode=static\n";
-  else if(c.origins.contains("device-mib"))
+  if(c.origins.contains("device-mib"))
     out<<"config device-mib="<<(c.spdk.device_bytes>>20)<<" source=derived mode=static\n";
   for(const auto& option:Options()) {
     const auto found=c.origins.find(option.name); const auto origin=found==c.origins.end()?ConfigOrigin::Default:found->second;
@@ -526,10 +489,8 @@ std::string ChunkServerConfigLoader::Describe(const ChunkServerConfig& c) {
   return out.str();
 }
 std::string ChunkServerConfigLoader::Usage() {
-  std::string result="usage: kytestore_chunkserver IMAGE_PATH|nvme://dddd:bb:dd.f[/NSID] PORT [options]\nCLI overrides KYTE_UPPER_CASE environment; repeated CLI keys are rejected.\n";
-#ifdef KYTE_IO_ENGINE_EXPERIMENTS
-  result+="  With --io-engine=photon-uring, pass a directory in place of IMAGE_PATH.\n";
-#endif
+  std::string result="usage: kytestore_chunkserver PORT --disk-data-dir=DIR --disk-meta-dir=DIR [options]\n"
+                     "SPDK AIO opens device.img in the data directory. CLI overrides KYTE_UPPER_CASE environment.\n";
   for(const auto& option:Options()) result+="  --"+std::string(option.name)+(option.flag?"[=true|false]":"=VALUE")+'\n';
   return result;
 }

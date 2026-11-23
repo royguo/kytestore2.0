@@ -27,10 +27,6 @@ class RpcTransport {
  public:
   static void YieldOwner() { photon::thread_usleep(1); }
   static Result Error() { return {kytestore::client::IoCode(errno),std::string("transport: ")+std::strerror(errno)}; }
-  static void Trace(std::vector<TraceEvent>& events,const char* stage) noexcept {
-    try { if(events.size()<4096) events.push_back({stage,kytestore::SystemUtil::ThreadId()}); }
-    catch(const std::bad_alloc&) { }
-  }
 };
 struct PhotonChunkServer::Impl {
   struct AdmissionScope {
@@ -153,7 +149,7 @@ struct PhotonChunkServer::Impl {
   };
   std::set<photon::net::ISocketStream*> active;
   std::string target_identity;
-  std::vector<TraceEvent> events;
+  RtcEventRecorder events;
   long owner=kytestore::SystemUtil::ThreadId();
   uint16_t bound_port=0;
   bool stopping=false;
@@ -161,11 +157,11 @@ struct PhotonChunkServer::Impl {
   photon::join_handle* accept_join=nullptr;
   MaintenanceScheduler embedded_scheduler;
   explicit Impl(LocalChunkStore& s, PhotonChunkServerOptions o):store(s),options(o),admission(o.admission,kytestore::SystemUtil::MonotonicMicros()) { store.SetCooperativeYield(&RpcTransport::YieldOwner,[](uint64_t us){photon::thread_usleep(us);}); }
-  bool Respond(photon::net::ISocketStream* stream,Code code,uint64_t tag,
+  bool Respond(photon::net::ISocketStream* stream,Code code,const Header& request,
                std::string_view output,const PhotonWireIO::Deadline& deadline,IoTrace* trace=nullptr,uint64_t assigned_offset=UINT64_MAX,
                const AppendObservation* append=nullptr,Code cause=Code::kOk) {
     if(code!=Code::kOk && output.size()>kMaxErrorBytes) output=output.substr(0,kMaxErrorBytes);
-    Header response{}; FrameCodec::SetTraceOptions(response,kytestore::tracing::Context::Options()); FrameCodec::Encode(response,HeaderSlot::Magic,kMagic);
+    auto response=FrameCodec::ResponseHeader(request);
     FrameCodec::Encode(response,HeaderSlot::OperationOrStatus,static_cast<uint64_t>(code));
     FrameCodec::Encode(response,HeaderSlot::Offset,assigned_offset);
     FrameCodec::Encode(response,HeaderSlot::ResponseCause,uint64_t(cause));
@@ -185,7 +181,6 @@ struct PhotonChunkServer::Impl {
     if(!output.empty()) body[count++]=output;
     FrameCodec::Encode(response,HeaderSlot::ChunkId,prefix);
     FrameCodec::Encode(response,HeaderSlot::Length,prefix+output.size());
-    FrameCodec::Encode(response,HeaderSlot::Tag,tag);
     if(!PhotonWireIO::Checksum(response,{body.data(),count},deadline,trace)) return false;
     std::array<iovec,5> parts{};
     parts[0]={response.data(),response.size()};
@@ -207,11 +202,11 @@ struct PhotonChunkServer::Impl {
     }
     return true;
   }
-  bool RespondPages(photon::net::ISocketStream* stream,uint64_t tag,const ChunkBuffer& output,
+  bool RespondPages(photon::net::ISocketStream* stream,const Header& request,const ChunkBuffer& output,
                     const PhotonWireIO::Deadline& deadline,IoTrace* trace,bool repair_source) {
-    Header response{}; FrameCodec::SetTraceOptions(response,kytestore::tracing::Context::Options());FrameCodec::Encode(response,HeaderSlot::Magic,kMagic);
+    auto response=FrameCodec::ResponseHeader(request);
     FrameCodec::Encode(response,HeaderSlot::OperationOrStatus,static_cast<uint64_t>(Code::kOk));
-    FrameCodec::Encode(response,HeaderSlot::Length,output.length);FrameCodec::Encode(response,HeaderSlot::Tag,tag);
+    FrameCodec::Encode(response,HeaderSlot::Length,output.length);
     if(!PhotonWireIO::Checksum(response,output.page_count,[&](size_t i){return output.Payload(i);},deadline,trace)) return false;
     size_t first=0;
     do {
@@ -250,7 +245,7 @@ struct PhotonChunkServer::Impl {
     }
     return true;
   }
-  bool Reject(photon::net::ISocketStream* stream, Operation op, uint64_t length, uint64_t tag,Code code,IoTrace* trace,
+  bool Reject(photon::net::ISocketStream* stream, Operation op, uint64_t length, const Header& request,Code code,IoTrace* trace,
               std::string_view message,const AppendObservation* append) {
     // Client sends body before receiving a reply. Drain without payload allocation
     // so the next request remains framed; slow/partial senders are disconnected.
@@ -259,7 +254,7 @@ struct PhotonChunkServer::Impl {
     if(message.empty()) message=code==Code::kRequestTooLarge
       ? "request exceeds total server byte budget; reduce IO size or raise budget"
       : code==Code::kBusy?"server in-flight resource limit reached":kytestore::client::CodeName(code);
-    return Respond(stream,code,tag,message,deadline,trace,UINT64_MAX,append);
+    return Respond(stream,code,request,message,deadline,trace,UINT64_MAX,append);
   }
 
   void CloseConnections();
@@ -310,7 +305,6 @@ struct PhotonChunkServer::Impl {
       IoTrace io(nullptr,false);
       RequestTrace request_trace(context,io,request,"bind_target",first_byte_us);
       auto* trace=io.detail()?&io:nullptr;
-      const auto tag=FrameCodec::Decode(request,HeaderSlot::Tag);
       const auto op=FrameCodec::Decode(request,HeaderSlot::OperationOrStatus);
       const auto size=FrameCodec::Decode(request,HeaderSlot::Length);
       if(FrameCodec::Decode(request,HeaderSlot::Magic)!=kMagic ||
@@ -318,24 +312,24 @@ struct PhotonChunkServer::Impl {
           op!=FrameCodec::OperationWord(Operation::BindTarget,RpcRequestSource::Internal)) ||
          FrameCodec::Decode(request,HeaderSlot::ChunkId) || FrameCodec::Decode(request,HeaderSlot::Offset) ||
          size>FrameCodec::kMaxTargetBytes || (!size && round)) {
-        Respond(stream,Code::kProtocolError,tag,"BindTarget required",deadline,trace);
+        Respond(stream,Code::kProtocolError,request,"BindTarget required",deadline,trace);
         return false;
       }
       std::array<char,FrameCodec::kMaxTargetBytes> buffer;
       auto crc=FrameCodec::HeaderCrc(request);
       if(!PhotonWireIO::Receive(stream,buffer.data(),size,deadline,&crc,trace)) return false;
       if(FrameCodec::Decode(request,HeaderSlot::Crc)!=crc) {
-        Respond(stream,Code::kCrcFailed,tag,"target handshake CRC32C mismatch",deadline,trace);
+        Respond(stream,Code::kCrcFailed,request,"target handshake CRC32C mismatch",deadline,trace);
         return false;
       }
       if(size && std::string_view(buffer.data(),size)!=target_identity) {
         kytestore::ChunkServerTarget requested;
         if(FrameCodec::DecodeTarget({buffer.data(),size},requested))
-          Respond(stream,Code::kConflict,tag,target_identity,deadline,trace);
-        else Respond(stream,Code::kProtocolError,tag,"invalid target identity",deadline,trace);
+          Respond(stream,Code::kConflict,request,target_identity,deadline,trace);
+        else Respond(stream,Code::kProtocolError,request,"invalid target identity",deadline,trace);
         return false;
       }
-      if(!Respond(stream,Code::kOk,tag,target_identity,deadline,trace)) return false;
+      if(!Respond(stream,Code::kOk,request,target_identity,deadline,trace)) return false;
       if(size) return true;
     }
     return false;
@@ -359,10 +353,10 @@ struct PhotonChunkServer::Impl {
       const uint64_t wire_op=FrameCodec::Decode(request,HeaderSlot::OperationOrStatus),source=FrameCodec::GetSource(wire_op);
       const auto op=FrameCodec::GetOperation(wire_op);
       const bool valid_operation=FrameCodec::ValidOperation(wire_op);
-      RequestMetrics observed(metrics,valid_operation?op:Operation{},Sample(),first_byte_us);
+      const bool sample_io=valid_operation && (op==Operation::Append || op==Operation::Read) && Sample();
+      RequestMetrics observed(metrics,valid_operation?op:Operation{},sample_io,first_byte_us);
       auto* trace=&observed.trace;
       RequestTrace request_trace(context,*trace,request,RpcMetricsSnapshot::kOperations[observed.operation],first_byte_us);
-      const auto tag=FrameCodec::Decode(request,HeaderSlot::Tag);
       AppendObservation observation{context.chunk_id};
       auto* append=op==Operation::Append?&observation:nullptr;
       try {
@@ -391,15 +385,15 @@ struct PhotonChunkServer::Impl {
         observed.code=invalid;
         const auto message=invalid==Code::kRequestTooLarge
           ? kytestore::client::ValidatePayload(length).message : std::string(kytestore::client::CodeName(invalid));
-        Respond(stream,invalid,tag,message,deadline,trace,UINT64_MAX,append);
+        Respond(stream,invalid,request,message,deadline,trace,UINT64_MAX,append);
         break; // Invalid framing is never reused, and no data operation has run.
       }
       validation.Stop();
-      kytestore::tracing::StageTimer admit(IoStage::Admission);
+      kytestore::tracing::StageTimer admit(trace->detail(),IoStage::Admission);
       if(membership && !membership->MayServe(observed.started)) {
         admit.Stop();
         observed.code=Code::kUnavailable;
-        if(!Reject(stream,op,length,tag,observed.code,trace,"awaiting RootServer registration",append)) break;
+        if(!Reject(stream,op,length,request,observed.code,trace,"awaiting RootServer registration",append)) break;
         continue;
       }
       if(source==static_cast<uint64_t>(RpcRequestSource::Internal)) ++admission_stats.internal_requests;
@@ -414,7 +408,7 @@ struct PhotonChunkServer::Impl {
           admit.Stop();
           ++metrics.repair_read_budget_rejections;
           observed.code=Code::kBusy;
-          if(!Reject(stream,op,length,tag,Code::kBusy,trace,"repair source read byte limit reached",nullptr)) break;
+          if(!Reject(stream,op,length,request,Code::kBusy,trace,"repair source read byte limit reached",nullptr)) break;
           continue;
         }
         repair_ticket.emplace().Enter(repair_requests,bytes);
@@ -427,7 +421,7 @@ struct PhotonChunkServer::Impl {
           const auto code=reserved>admission.config().max_inflight_bytes?Code::kRequestTooLarge:Code::kBusy;
           observed.code=code;
           const auto message=decision==kyte::AdmissionDecision::RateLimited ? "server QPS limit reached" : "";
-          if(!Reject(stream,op,length,tag,code,trace,message,append)) break;
+          if(!Reject(stream,op,length,request,code,trace,message,append)) break;
           continue;
         }
         scope.accepted=true;
@@ -451,7 +445,7 @@ struct PhotonChunkServer::Impl {
           observed.code=Code::kCrcFailed;
           ++admission_stats.rpc_crc_failures;
           scope.outcome=kyte::AdmissionOutcome::Neutral;
-          Respond(stream,observed.code,tag,"RPC request CRC32C mismatch in append header",deadline,trace,UINT64_MAX,append);
+          Respond(stream,observed.code,request,"RPC request CRC32C mismatch in append header",deadline,trace,UINT64_MAX,append);
           break;
         }
         auto target=Code::kInvalidArgument;
@@ -465,7 +459,7 @@ struct PhotonChunkServer::Impl {
           const char* reason="append requires a nonzero local unique_id";
           if(target==Code::kConflict) reason="append target unique_id changed";
           if(target==Code::kOffsetMismatch) reason="expected offset differs from local EOF";
-          if(!Respond(stream,observed.code,tag,reason,deadline,trace,UINT64_MAX,append) ||
+          if(!Respond(stream,observed.code,request,reason,deadline,trace,UINT64_MAX,append) ||
              !Drain(stream,length,deadline,trace)) break;
           continue;
         }
@@ -478,7 +472,7 @@ struct PhotonChunkServer::Impl {
               ?kyte::AdmissionOutcome::Neutral:kyte::AdmissionOutcome::Failure;
           if(service_error) ++admission_stats.service_errors;
           else ++admission_stats.business_errors;
-          if(!Reject(stream,op,length,tag,prepared.code,trace,prepared.message,append)) break;
+          if(!Reject(stream,op,length,request,prepared.code,trace,prepared.message,append)) break;
           continue;
         }
         if(!ReceivePayload(stream,input,crc,deadline,trace)) {
@@ -498,14 +492,14 @@ struct PhotonChunkServer::Impl {
         writer.Release();
         ++admission_stats.rpc_crc_failures;
         scope.outcome=kyte::AdmissionOutcome::Neutral;
-        Respond(stream,Code::kCrcFailed,tag,"RPC request CRC32C mismatch; storage not executed",deadline,trace,UINT64_MAX,append);
+        Respond(stream,Code::kCrcFailed,request,"RPC request CRC32C mismatch; storage not executed",deadline,trace,UINT64_MAX,append);
         break; // A damaged length may have lost framing; never reuse this stream.
       }
       if(FrameCodec::RequiresInstance(op)) context.unique_id=FrameCodec::Decode(instance_fields,InstanceSlot::UniqueId);
       else if(op==Operation::Seal) context.unique_id=FrameCodec::Decode(seal_fields,SealSlot::UniqueId);
       else if(op==Operation::MarkReadOnly) context.unique_id=length;
-      kytestore::tracing::StageTimer dispatch(IoStage::Dispatch);
-      RpcTransport::Trace(events,"rpc_request");
+      kytestore::tracing::StageTimer dispatch(trace->detail(),IoStage::Dispatch);
+      events.Record("rpc_request");
       Result result;
       if(repair_rpc && stopping) result={Code::kUnavailable,"server draining before execution"};
       else if(repair_rpc && deadline.Expired()) result=IoDeadline::Rejected();
@@ -543,7 +537,7 @@ struct PhotonChunkServer::Impl {
           const auto fields=FrameCodec::EncodeInfo(info);
           output.assign(reinterpret_cast<const char*>(fields.data()),fields.size());
         }
-        RpcTransport::Trace(events,"chunk_complete");
+        events.Record("chunk_complete");
       } else if(op==Operation::Read) {
         // Reads do not wait for the writer mutex. LocalChunkStore pins the old
         // committed tail and hides any uncompleted append length.
@@ -554,7 +548,7 @@ struct PhotonChunkServer::Impl {
             view.expires=IoDeadline(ChunkRepairOptions::kViewLifetimeUs);
           }
         } else result=store.Read(id,offset,length,read_output,trace,deadline);
-        RpcTransport::Trace(events,"chunk_complete");
+        events.Record("chunk_complete");
       } else {
         result=writer.Acquire(deadline,trace,op==Operation::Append?length:0);
         if(result.ok()) {
@@ -575,7 +569,7 @@ struct PhotonChunkServer::Impl {
           else result={Code::kProtocolError,"unhandled RPC operation"};
         }
         writer.Release();
-        RpcTransport::Trace(events,"chunk_complete");
+        events.Record("chunk_complete");
       }
       dispatch.Stop();
       const bool service_error=kytestore::client::IsServiceError(result.cause==Code::kOk?result.code:result.cause);
@@ -585,7 +579,7 @@ struct PhotonChunkServer::Impl {
       if(!result.ok() && result.code!=Code::kBusy)
         LOG_EVERY_N_SECONDS(WARNING,1,"rpc_failed op=%llu chunk=%llu offset=%llu length=%llu tag=%llu code=%s reason=%s",
             (unsigned long long)op,(unsigned long long)id,(unsigned long long)offset,
-            (unsigned long long)length,(unsigned long long)tag,
+            (unsigned long long)length,(unsigned long long)FrameCodec::Decode(request,HeaderSlot::Tag),
             kytestore::client::CodeName(result.code),result.message.c_str());
       if(result.ok() && (op==Operation::Append || op==Operation::Read))
         metrics.operations[observed.operation].bytes+=length;
@@ -596,7 +590,7 @@ struct PhotonChunkServer::Impl {
       const auto reply_deadline=result.code==Code::kDeadlineExceeded && (op==Operation::Read || result.data_io_not_started)
           ? PhotonWireIO::Deadline(options.rejected_drain_timeout_us) : deadline;
       const bool sent=result.ok() && op==Operation::Read
-        ? RespondPages(stream,tag,read_output,reply_deadline,trace,view.id.has_value()) : Respond(stream,result.code,tag,body,reply_deadline,trace,assigned_offset,append,result.cause);
+        ? RespondPages(stream,request,read_output,reply_deadline,trace,view.id.has_value()) : Respond(stream,result.code,request,body,reply_deadline,trace,assigned_offset,append,result.cause);
       if(!sent) {
         observed.code=kytestore::client::IoCode(errno);
         ++admission_stats.transport_errors;
@@ -606,13 +600,13 @@ struct PhotonChunkServer::Impl {
       // neither dilute successful IO latency nor trigger failure-rate backoff.
       if(result.ok()) scope.outcome=kyte::AdmissionOutcome::Success;
       else if(result.admission_neutral || (!service_error && result.code!=Code::kBusy)) scope.outcome=kyte::AdmissionOutcome::Neutral;
-      RpcTransport::Trace(events,"rpc_response");
+      events.Record("rpc_response");
       if(view.id && !result.ok()) break;
       continue;
       } catch(const std::bad_alloc&) { observed.code=Code::kOutOfMemory; }
         catch(...) { observed.code=Code::kInternal; }
       ++admission_stats.service_errors;
-      Respond(stream,observed.code,tag,kytestore::client::CodeName(observed.code),
+      Respond(stream,observed.code,request,kytestore::client::CodeName(observed.code),
               PhotonWireIO::Deadline(options.rejected_drain_timeout_us),trace,UINT64_MAX,append);
       return;
     }
@@ -730,5 +724,5 @@ RpcMetricsSnapshot PhotonChunkServer::GetMetricsSnapshot() const {
   result.connections=impl_->active.size();result.connection_limit=impl_->options.max_connections;
   return result;
 }
-const std::vector<TraceEvent>& PhotonChunkServer::trace() const { return impl_->events; }
+const std::vector<RtcEvent>& PhotonChunkServer::CaptureRtcEvents() { return impl_->events.Start(); }
 }

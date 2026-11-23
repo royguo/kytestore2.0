@@ -13,7 +13,7 @@ import ssl
 import struct
 import subprocess
 import sys
-from aio_image import create_image
+from aio_image import create_image, disk_args
 import tempfile
 import threading
 import time
@@ -153,7 +153,7 @@ class MetricsProcess:
         disk = self.root / f"disk-{self.counter}"
         create_image(disk)
         self.log = self.root / f"server-{self.counter}.log"
-        args = [self.server_binary, str(disk), "0", "--format-spdk", "--metrics-interval-seconds=1", "--metrics-node=test-node",
+        args = [self.server_binary, *disk_args(disk), "--format-spdk", "--metrics-interval-seconds=1", "--metrics-node=test-node",
                 "--metrics-cluster=test-cluster", "--metrics-timeout-ms=200", "--chunk-meta-checkpoint-interval-us=0", *extra]
         if url:
             args.append("--metrics-remote-write-url=" + url)
@@ -243,6 +243,8 @@ class MetricsProcess:
             text = self.log.read_text()
             for key in ("metrics_summary", "metrics_operation", "metrics_resources", "metrics_delivery", "metrics_metadata"):
                 assert key in text, key
+            assert not re.search(r"metrics_operation [^\n]* requests=0 completed=0 failed=0 io_bytes=0 ", text)
+            assert re.search(r"metrics_metadata [^\n]* broken_readonly=\d+ broken_not_available=\d+ ", text)
             assert 0 < self.metric("kytestore_chunkserver_metadata_bytes") <= self.metric("kytestore_chunkserver_metadata_byte_limit")
             assert self.metric("kytestore_chunkserver_metadata_records") <= self.metric("kytestore_chunkserver_metadata_record_limit")
             assert "test-token" not in text

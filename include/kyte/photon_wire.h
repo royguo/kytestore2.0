@@ -213,7 +213,6 @@ class PhotonWireIO {
   static bool SendV(photon::net::ISocketStream* s,iovec* vectors,size_t count,const Deadline& deadline,
                     IoTrace* trace=nullptr,bool* sent_any=nullptr,const char* reply_status=nullptr) {
     auto* detail=trace && reply_status?trace->detail():nullptr;
-    const auto send_start=detail?SystemUtil::MonotonicMicros():0;
     IoStageScope send(trace,IoStage::Send);
     if(trace) {KYTE_FAULT_DELAY("rpc.send",photon::thread_usleep);}
     size_t worked=0;
@@ -228,7 +227,7 @@ class PhotonWireIO {
       {
         VectorWindow window(vectors,count);
         written=detail && !detail->reported
-            ? SendTracedReply(s,vectors,window.count,deadline,*detail,reply_status,send_start)
+            ? SendTracedReply(s,vectors,window.count,deadline,*detail,reply_status,send.started_us())
             : s->send(vectors,window.count);
       }
       if(written<=0) { if(written==0) errno=ECONNRESET; return false; }

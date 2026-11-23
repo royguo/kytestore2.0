@@ -138,6 +138,7 @@ struct ChunkServerMetricsReporter::Impl {
   Result startup;
   std::array<MetricsSnapshot,MetricsOptions::kQueueSlots> snapshots{};
   std::atomic<uint64_t> produced{0},consumed{0};
+  std::atomic<uint32_t> wake_sequence{0};
   std::atomic<uint64_t> published{0},snapshot_skips{0},queue_skips{0},encode_failures{0};
   std::atomic<uint64_t> attempts{0},successes{0},retries{0},permanent_failures{0},shutdown_drops{0};
   std::atomic<uint64_t> queued{0},last_success_ms{0},last_http_status{0},cached_at_us{0};
@@ -149,6 +150,10 @@ struct ChunkServerMetricsReporter::Impl {
   explicit Impl(PhotonChunkServer& value,MetricsOptions settings,Source source)
       :service(value),options(std::move(settings)),timeout_ms(options.timeout_ms),extra(std::move(source)) {}
   void CheckOwner() const {if(owner!=kytestore::SystemUtil::ThreadId()) std::terminate();}
+  void WakeWorker() noexcept {
+    wake_sequence.fetch_add(1,std::memory_order_release);
+    wake_sequence.notify_one();
+  }
   MetricsReporterStats Stats() const {
     // Read completions before attempts so a concurrent successful send cannot
     // make the sampled success count exceed its sampled attempt count.
@@ -174,6 +179,7 @@ struct ChunkServerMetricsReporter::Impl {
     try {if(extra) extra(s);} catch(const std::bad_alloc&) {++snapshot_skips;return {Code::kOutOfMemory,{}};}
     catch(...) {++snapshot_skips;return {Code::kInternal,{}};}
     ++published; s.reporter=Stats(); produced.store(head+1,std::memory_order_release);
+    WakeWorker();
     return {};
   }
   bool Pop(MetricsSnapshot& s) {
@@ -201,10 +207,13 @@ struct ChunkServerMetricsReporter::Impl {
   void Loop(RemoteWriteTransport& transport) {
     std::array<MetricsSnapshot,MetricsOptions::kQueueSlots> queue{};
     size_t front=0,count=0;
-    MetricsSnapshot previous{},latest{};
+    MetricsSnapshot previous{},s{};
     uint64_t last_timestamp=0,next_attempt=0,backoff_ms=500,stop_deadline=0;
     bool active=false,closing=false;
     for(;;) {
+      // Observe the generation before checking either predicate. A publish or
+      // stop racing the empty-queue check must also wake the helper.
+      const auto sequence=wake_sequence.load(std::memory_order_acquire);
       const auto now=kytestore::SystemUtil::MonotonicMicros();
       if(stopping.load(std::memory_order_acquire) && !closing) {
         closing=true; transport.Cancel(); active=false; shutdown_drops+=count; count=0; queued=0;oldest_queued_at=0;
@@ -212,8 +221,8 @@ struct ChunkServerMetricsReporter::Impl {
         // finish. SIGKILL cannot send them; freshness/absence alerts remain needed.
         const auto wall=kytestore::SystemUtil::UnixMillis();
         if(!last_timestamp || wall<=last_timestamp || options.remote_write_url.empty()) break;
-        latest.timestamp_ms=wall;
-        try {active=transport.Begin(MetricsEncoder::RemoteWrite(latest,options,true),1000);}
+        previous.timestamp_ms=wall;
+        try {active=transport.Begin(MetricsEncoder::RemoteWrite(previous,options,true),1000);}
         catch(...) {++encode_failures;break;}
         stop_deadline=now+1000000;
         if(!active) break;
@@ -222,11 +231,8 @@ struct ChunkServerMetricsReporter::Impl {
         if(now>=stop_deadline || transport.Poll().has_value()) break;
         continue;
       }
-      MetricsSnapshot s;
       while(Pop(s)) {
-        latest=s;
-        if(!previous.monotonic_us) previous=s;
-        if(s.log_summary) MetricsEncoder::LogSummary(s,previous,options);
+        if(s.log_summary) MetricsEncoder::LogSummary(s,previous.monotonic_us?previous:s,options);
         previous=s;
         try {
           auto exposition=std::make_shared<const std::string>(MetricsEncoder::OpenMetrics(s,options));
@@ -250,7 +256,7 @@ struct ChunkServerMetricsReporter::Impl {
           else if(*status==0 || *status==429 || *status>=500) {
             ++retries;
             // Stable bounded jitter; same serialized sample/timestamp on retry.
-            const uint64_t jitter=(attempts.load()*137+latest.start_time_ms)%101;
+            const uint64_t jitter=(attempts.load()*137+previous.start_time_ms)%101;
             next_attempt=now+std::max(backoff_ms+jitter,transport.RetryAfterMs())*1000;
             backoff_ms=std::min<uint64_t>(backoff_ms*2,30000);
             LOG_EVERY_N_SECONDS(WARNING,30,"metrics remote-write retry: http_status=%ld queued=%zu",*status,count);
@@ -273,7 +279,8 @@ struct ChunkServerMetricsReporter::Impl {
           next_attempt=now+1000000;
         }
       }
-      if(!active) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      if(!active && !count) wake_sequence.wait(sequence,std::memory_order_acquire);
+      else if(!active) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
     transport.Cancel();
   }
@@ -303,6 +310,7 @@ Result ChunkServerMetricsReporter::Start(MaintenanceScheduler* scheduler) try {
 void ChunkServerMetricsReporter::Stop() {
   impl_->CheckOwner();
   impl_->stopping.store(true,std::memory_order_release);
+  impl_->WakeWorker();
   if(impl_->worker.joinable()) {
     while(!impl_->exited.load(std::memory_order_acquire)) photon::thread_usleep(1000);
     impl_->worker.join();

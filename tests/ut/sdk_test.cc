@@ -196,7 +196,7 @@ int Entry(int argc, char** argv) {
     std::vector<std::thread> callers;
     for (uint64_t i = 0; i < 12; ++i) callers.emplace_back([&, i] {
       const auto id = 300 + i;
-      const std::string data(3 * kPagePayload + 9, static_cast<char>('a' + i));
+      const std::string data(3 * kPagePayload + (i == 0 ? 0 : 9), static_cast<char>('a' + i));
       Accepted([&]{return sdk.CreateChunk(id,{data.size(),false});});
       const auto uid=ObservedUid(sdk,id);
       Accepted([&]{return sdk.AppendChunk(id,uid,0,data);});
@@ -204,7 +204,11 @@ int Entry(int argc, char** argv) {
       Accepted([&]{return sdk.ReadChunk(id,0,data.size(),read);}); assert(read==data);
       kytestore::ChunkInfo local; Accepted([&]{return sdk.GetChunkInfo(id,local);});
       Accepted([&]{return sdk.SealChunk(id,{data.size(),1,100+i,local.unique_id});});
-      Accepted([&]{return sdk.TrimChunk(id,local.unique_id,kPagePayload,kPagePayload);});
+      Accepted([&]{return sdk.TrimChunk(id,local.unique_id,kPagePayload-1,kPagePayload+2);});
+      if (i == 0) {
+        // A final page with a full payload is still the seal's length anchor.
+        Accepted([&]{return sdk.TrimChunk(id,local.unique_id,2*kPagePayload,kPagePayload);});
+      }
       Accepted([&]{
         auto status=sdk.ReadChunk(id,0,data.size(),read);
         if(status.code==KYTESTORE_CRC_FAILED) {assert(read.empty());return kytestore::Status{};}

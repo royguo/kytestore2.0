@@ -71,18 +71,6 @@ struct PhotonChunkJournal::Impl {
     if(reader.active.value<0) return IoUtil::Error("pin journal segment");
     reader.segment=current; reader.directory_fd=dirfd; return {};
   }
-  Result ReadHead() {
-    IoUtil::Fd source{::openat(dirfd,ChunkMetaCheckpointHeadFormat::kName,O_RDONLY|O_DIRECT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK)};
-    if(source.value<0) return errno==ENOENT?Result{}:IoUtil::Error("open checkpoint head");
-    struct stat st{};
-    if(::fstat(source.value,&st)<0) return IoUtil::Error("stat checkpoint head");
-    alignas(kPageBytes) ChunkMetaCheckpointHeadFormat::Block block;
-    if(!S_ISREG(st.st_mode) || st.st_size!=off_t(block.size())) return IoUtil::Corrupt("invalid checkpoint head size");
-    auto status=IoUtil::ReadAll(source.value,block.data(),block.size()); if(!status.ok()) return status;
-    if(!ChunkMetaCheckpointHeadFormat::Decode(block,disk_id,head) || head.current.cutoff>current.last_chunk_journal_sn)
-      return IoUtil::Corrupt("invalid checkpoint head or durable journal tail");
-    selected=head.current; return {};
-  }
   Result Initialize() {
     if(const int error=kytestore::ThreadPlacement::BindHelper("kyte-journal")) return {kytestore::client::IoCode(error),"bind journal worker"};
     if(!MetadataEncoding::ValidStorageId(disk_id) || !options.max_segment_records || options.max_segment_records>JournalOptions::kMaxRecords)
@@ -130,7 +118,8 @@ struct PhotonChunkJournal::Impl {
     status=reader.Visit(disk_id,current.base_chunk_journal_sn,current.last_chunk_journal_sn,[&](const JournalRecord& r){last_record=r;return Result{};});
     if(!status.ok()) return status;
     durable_chunk_journal_sn.store(current.last_chunk_journal_sn,std::memory_order_release);
-    status=ReadHead(); if(!status.ok()) return status;
+    status=reader.ReadCheckpointHead(disk_id,head); if(!status.ok()) return status;
+    selected=head.current;
     last_generation=head.current.generation;
     maintenance.generation=last_generation; maintenance.base_chunk_journal_sn=selected.cutoff;
     maintenance.retention_pending=bool(last_generation);
@@ -478,14 +467,7 @@ Result PhotonChunkJournal::RecoverDirectory(MemoryLocalKV& kv,uint64_t& generati
     ref=impl_->head.previous; status=load(ref);
   }
   if(!status.ok()) return status;
-  status=reader.Visit(impl_->disk_id,ref.cutoff,reader.segment.last_chunk_journal_sn,[&](const JournalRecord& r)->Result {
-    ChunkState old; auto found=kv.Get(r.id,old);
-    if(!found.ok() && found.code!=Code::kNotFound) return found;
-    std::optional<ChunkState> state;
-    if(found.ok()) state=old;
-    auto applied=ChunkJournalReader::Apply(state,r); if(!applied.ok()) return applied;
-    return state?kv.Put(r.id,*state):kv.EraseDeleted(r.id,r.logical_delete_sn);
-  });
+  status=reader.ReplayDirectory(impl_->disk_id,ref.cutoff,kv);
   if(!status.ok()) return status;
   impl_->selected=ref; impl_->maintenance.base_chunk_journal_sn=ref.cutoff; impl_->maintenance.generation=ref.generation;
   generation=impl_->last_generation; return {};

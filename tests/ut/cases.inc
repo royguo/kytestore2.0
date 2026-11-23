@@ -59,6 +59,7 @@ UT_CASE(spdk_recovery_process, Basic)
 UT_CASE(io_engine_process,Basic)
 #endif
 UT_CASE(spdk_client_process, Basic)
+UT_CASE(chunk_tools_process, Basic)
 #endif
 #ifdef KYTE_ENABLE_FAULT_INJECTION
 UT_CASE(fault_injection, Basic)

@@ -102,14 +102,28 @@ Result DiskMetadataDirectory::Publish(int directory_fd,std::string_view disk_id,
   return {};
 }
 
-Result DiskMetadataDirectory::Open(const std::string& directory,std::string_view expected_node,bool allow_create) {
+Result DiskMetadataDirectory::Open(const std::string& directory,std::string_view expected_node,bool allow_create,
+                                   std::string_view expected_disk) {
+  return OpenImpl(directory,expected_node,allow_create,expected_disk,false);
+}
+Result DiskMetadataDirectory::OpenForInspection(const std::string& directory) {
+  return OpenImpl(directory,{},false,{},true);
+}
+Result DiskMetadataDirectory::OpenImpl(const std::string& directory,std::string_view expected_node,bool allow_create,
+                                        std::string_view expected_disk,bool inspecting) {
   if(fd()>=0) return {Code::kConflict,"metadata directory already opened"};
   directory_fd_.value=::open(directory.c_str(),O_RDONLY|O_DIRECTORY|O_CLOEXEC);
   if(fd()<0) return IoUtil::Error("open disk directory");
-  lock_fd_.value=::openat(fd(),".kyte.lock",O_CREAT|O_RDWR|O_CLOEXEC|O_NOFOLLOW,0600);
+  const int lock_flags=inspecting?O_RDONLY:(O_CREAT|O_RDWR);
+  lock_fd_.value=::openat(fd(),".kyte.lock",lock_flags|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
   if(lock_fd_.value<0) return IoUtil::Error("open disk lock");
-  if(::flock(lock_fd_.value,LOCK_EX|LOCK_NB)!=0) return IoUtil::Error("disk directory already owned or lock unavailable");
-  if(!expected_node.empty() && !MetadataEncoding::ValidStorageId(expected_node)) return {Code::kInvalidArgument,"invalid node identity"};
+  if(::flock(lock_fd_.value,(inspecting?LOCK_SH:LOCK_EX)|LOCK_NB)!=0) {
+    if(inspecting && errno==EWOULDBLOCK) return {Code::kBusy,"metadata directory has a live owner"};
+    return IoUtil::Error("disk directory already owned or lock unavailable");
+  }
+  if((!expected_node.empty() && !MetadataEncoding::ValidStorageId(expected_node)) ||
+     (!expected_disk.empty() && !MetadataEncoding::ValidStorageId(expected_disk)))
+    return {Code::kInvalidArgument,"invalid storage identity"};
   IoUtil::Fd identity{::openat(fd(),DiskIdentityFormat::kName,O_RDONLY|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK)};
   if (identity.value >= 0) {
     struct stat st{};
@@ -124,6 +138,8 @@ Result DiskMetadataDirectory::Open(const std::string& directory,std::string_view
     if(!expected_node.empty() && node_id_!=expected_node)
       return {Code::kConflict,"disk owner mismatch: directory="+directory+" disk_id="+disk_id_+
           " owner_node_id="+node_id_+" local_node_id="+std::string(expected_node)};
+    if(!expected_disk.empty() && disk_id_!=expected_disk)
+      return {Code::kConflict,"disk data and metadata identities differ"};
     return {};
   }
   if (errno != ENOENT) return IoUtil::Error("open disk identity");
@@ -145,10 +161,12 @@ Result DiskMetadataDirectory::Open(const std::string& directory,std::string_view
   ::closedir(entries);
   if (nonempty) return {Code::kCorruption, "disk identity missing from nonempty directory"};
   if (scan_error != 0) { errno = scan_error; return IoUtil::Error("read disk directory"); }
-  auto r=StoreIdentity::RandomId(disk_id_);
-  if(!r.ok()) return r;
+  if(expected_disk.empty()) {
+    auto r=StoreIdentity::RandomId(disk_id_);
+    if(!r.ok()) return r;
+  } else disk_id_=expected_disk;
   node_id_=expected_node;
-  if(node_id_.empty()) { r=StoreIdentity::RandomId(node_id_); if(!r.ok()) return r; }
+  if(node_id_.empty()) { auto r=StoreIdentity::RandomId(node_id_); if(!r.ok()) return r; }
   auto published=Publish(fd(),disk_id_,node_id_,0);
   created_=published.ok();
   return published;

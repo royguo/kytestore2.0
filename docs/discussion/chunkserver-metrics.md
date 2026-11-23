@@ -59,7 +59,7 @@ node 自动派生时预留 128 字节，保证最大标签与大计数值仍能�
 | `metrics_io_resources` | DMA 当前占用/容量、等待增量，采样 IO 期间轮询间隔及进程生命周期最大值 |
 | `metrics_error` | 本周期出现的固定错误码及计数，例如 `read_past_end`、`offset_mismatch`、`out_of_memory` |
 | `metrics_resources` | 内存总量及分项、累计分配拒绝、tail cache、元数据记录数、journal chunk_journal_sn、最近周期 `chunk_meta_checkpoint` 状态码、store_fenced |
-| `metrics_metadata` | 目录已发布/准备中记录、物理 locator、元数据字节当前/峰值/上限、记录上限、配额拒绝及四种状态数量 |
+| `metrics_metadata` | 目录已发布/准备中记录、物理 locator、元数据字节当前/峰值/上限、记录上限、配额拒绝及各状态数量，分别列出 broken_readonly 和 broken_not_available |
 | `metrics_delivery` | 累计发送/成功/重试/永久拒绝、队列长度、跳过/编码失败、最近 HTTP 状态与成功时间 |
 
 日志中的窗口增量与累计上报来自同一组计数。QPS/平均延迟按真实间隔计算，在线修改周期

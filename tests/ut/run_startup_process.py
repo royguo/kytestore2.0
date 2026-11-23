@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Configuration/preflight/affinity contract against real standalone processes."""
-from aio_image import create_image
+from aio_image import create_image, disk_args
 import http.client
 import os
 from pathlib import Path
@@ -96,15 +96,24 @@ class StartupTest:
         assert help_result.returncode == 0 and "--check-config" in help_result.stdout
         directory = self.root / "untouched"
         directory.mkdir()
-        pci = Path("/sys/bus/pci/devices")
-        absent = next(f"ffff:ff:{slot:02x}.7" for slot in range(32)
-                      if not (pci / f"ffff:ff:{slot:02x}.7").exists())
-        nvme_metadata = self.root / "nvme-meta"
-        self.reject([f"nvme://{absent}/2", "0", f"--meta-dir={nvme_metadata}", "--check-config"],
-                    "NVMe PCI device is not present")
-        assert not nvme_metadata.exists()
-        image = create_image(self.root / "preflight.img", 32)
-        base = [image, "0"]
+        data = self.root / "preflight-data"
+        image = create_image(data, 32)
+        meta = self.root / "preflight-meta"
+        base = disk_args(data, meta)
+        self.reject(["0", f"--disk-data-dir={data}"], "both required")
+        self.reject(["0", f"--disk-meta-dir={meta}"], "both required")
+        self.reject(["nvme://0000:81:00.0/1", "0"], "raw NVMe targets are disabled")
+        self.reject(["0", "--disk-data-dir=nvme://0000:81:00.0/1", f"--disk-meta-dir={meta}", "--check-config"],
+                    "raw NVMe targets are disabled")
+        self.reject(["0", f"--disk-data-dir={data}", f"--meta-dir={meta}"], "unknown option")
+        self.reject([str(image), "0"], "one numeric service port")
+        self.reject(disk_args(data, data / ".") + ["--check-config"], "distinct directories")
+        alias = self.root / "data-alias"
+        alias.symlink_to(data, target_is_directory=True)
+        self.reject(disk_args(data, alias) + ["--check-config"], "distinct directories")
+        self.reject(base + [f"--node-config-dir={meta}", "--check-config"], "distinct directories")
+        result = self.command(["0", "--check-config"], {"KYTE_DISK_DATA_DIR": str(data), "KYTE_DISK_META_DIR": str(meta)})
+        assert result.returncode == 0 and f"disk-meta-dir={meta} source=environment" in result.stdout, result.stdout
         for flags, reason in [(["--no-such-option=1"], "unknown option"),
                               (["--admin-port=0", "--admin-port=0"], "duplicate option"),
                               (["--backend=file"], "unknown option"),
@@ -114,7 +123,7 @@ class StartupTest:
             self.reject(base + flags, reason)
         self.reject(base, "NOFILE", low_fds=True)
         self.reject(base, "admin-port", env={"KYTE_ADMIN_PORT": "invalid"})
-        self.reject([directory, "19000", "--admin-port=19000"], "conflicting")
+        self.reject(disk_args(data, meta, 19000) + ["--admin-port=19000"], "conflicting")
         allowed = sorted(os.sched_getaffinity(0))
         owner = allowed[0]
         self.reject(base + [f"--cpu={owner}", f"--helper-cpus={owner}"], "exclude owner")
@@ -125,15 +134,13 @@ class StartupTest:
         assert result.returncode == 0 and "source=command-line" in result.stdout, result.stdout
         assert not list(directory.iterdir()), list(directory.iterdir())
         assert not (self.root / "node-config").exists()
-        self.reject([directory / "missing", "0", "--check-config"], "stat AIO image")
-        not_directory = self.root / "not-directory"
-        not_directory.write_text("sentinel")
-        self.reject([not_directory, "0", "--check-config"], "regular aligned")
-        self.reject([directory, "0", "--check-config"], "regular aligned")
+        self.reject(disk_args(directory / "missing", meta) + ["--check-config"], "existing directory")
+        self.reject(disk_args(image, meta) + ["--check-config"], "existing directory")
+        self.reject(disk_args(directory, meta) + ["--check-config"], "stat AIO image")
+        (directory / "device.img").symlink_to(image)
+        self.reject(disk_args(directory, meta) + ["--check-config"], "regular aligned file")
         assert "device-mib=32 source=derived" in result.stdout and "backend=spdk-aio" in result.stdout
-        assert not Path(str(image)+".meta").exists()
-        self.reject(["nvme://invalid", "0", "--meta-dir="+str(directory), "--check-config"], "PCI BDF")
-        self.reject(["nvme://ffff:ff:1f.7/2", "0", "--meta-dir="+str(directory), "--check-config"], "not present")
+        assert not meta.exists()
 
     def shared_node(self):
         # Race two independent processes at first boot against the same empty identity directory.
@@ -145,7 +152,7 @@ class StartupTest:
                 create_image(disk)
                 log = (self.root / (disk.name + ".log")).open("w")
                 with log:
-                    processes.append(subprocess.Popen([self.server_binary, str(disk), "0", "--format-spdk"], env=self.env,
+                    processes.append(subprocess.Popen([self.server_binary, *disk_args(disk), "--format-spdk"], env=self.env,
                                                       stdout=log, stderr=subprocess.STDOUT))
             deadline = time.monotonic() + 10
             owners = []
@@ -173,11 +180,11 @@ class StartupTest:
         host = wrong / "chunkserver.conf"
         host.write_text("node_id=" + ("0" if a[1][0] != "0" else "1") * 32 + "\n")
         before = (Path(str(disks[0])+".meta") / "disk.conf").read_bytes()
-        self.reject([disks[0], "0", "--node-config-dir="+str(wrong)], "disk owner mismatch")
+        self.reject(disk_args(disks[0]) + ["--node-config-dir="+str(wrong)], "disk owner mismatch")
         host.unlink()
-        self.reject([disks[0], "0", "--node-config-dir="+str(wrong)], "restore node identity")
+        self.reject(disk_args(disks[0]) + ["--node-config-dir="+str(wrong)], "restore node identity")
         host.write_text("torn")
-        self.reject([disks[0], "0", "--node-config-dir="+str(wrong)], "invalid chunkserver.conf")
+        self.reject(disk_args(disks[0]) + ["--node-config-dir="+str(wrong)], "invalid chunkserver.conf")
         assert (Path(str(disks[0])+".meta") / "disk.conf").read_bytes() == before
 
     def backend(self):
@@ -186,13 +193,12 @@ class StartupTest:
         owner = min(os.sched_getaffinity(0))
         available_helpers = sorted(os.sched_getaffinity(0) - {owner})
         helpers = {available_helpers[0]} if available_helpers else {owner}
-        args = [data, "0", "--fiber-stack-kib=512", "--max-connections=16", "--max-inflight=16",
+        image = create_image(self.root / "data")
+        args = [*disk_args(image.parent, data), "--fiber-stack-kib=512", "--max-connections=16", "--max-inflight=16",
                 "--chunk-meta-checkpoint-interval-us=50000", "--chunk-meta-checkpoint-batch-records=2", "--journal-segment-records=4",
                 "--metrics-node=display-only", "--metrics-interval-seconds=1", f"--cpu={owner}"]
         if available_helpers:
             args.append(f"--helper-cpus={available_helpers[0]}")
-        args[0] = create_image(self.root / "device.img")
-        args.append("--meta-dir=" + str(data))
         admin = self.port()
         env = {"KYTE_ADMIN_PORT": str(admin), "KYTE_MAX_QPS": "1000000"}
         port = self.start(args + ["--format-spdk"], env)
@@ -255,9 +261,9 @@ class StartupTest:
         with socket.socket() as held:
             held.bind(("127.0.0.1", 0))
             held.listen()
-            self.reject([directory, str(data_port), "--format-spdk", f"--admin-port={held.getsockname()[1]}"], "admin:")
+            self.reject(disk_args(directory, port=data_port) + ["--format-spdk", f"--admin-port={held.getsockname()[1]}"], "admin:")
             # The data listener and directory lock were released after partial startup.
-            port = self.start([directory, str(data_port), "--chunk-meta-checkpoint-interval-us=0"], {})
+            port = self.start(disk_args(directory, port=data_port) + ["--chunk-meta-checkpoint-interval-us=0"], {})
             assert int(port) == data_port
             self.stop()
 

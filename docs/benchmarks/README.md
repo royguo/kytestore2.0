@@ -4,6 +4,7 @@ Browse results by the date of the run. Each entry identifies the workload and th
 
 | Date | Workload | Measured path |
 |---|---|---|
+| [2026-11-23](2026-11-23/observability.md) | Optional tracing, idle metrics wakeups and periodic logs | Five before/after pairs on SPDK AIO with a fixed SDK, 4 KiB single-caller and 64 KiB four-caller IO |
 | [2026-11-23](2026-11-23/README.md) | 64 KiB regression check after merging the engine abstraction and sharing recovery validation | Four SDK callers, SPDK AIO at IO depth four, alternating before/after builds on ext4/virtio |
 | [2026-11-22](2026-11-22/chunk-io-engines.md) | Storage engine selection below ChunkFS | Independent SDK and CS, SPDK AIO, SPDK io_uring and Photon direct-file io_uring with readback and restart checks |
 | [2026-11-22](2026-11-22/spdk-aio-64k.md) | Sustained 64 KiB Append and Read | SDK concurrency sweep over SPDK AIO and multi-GiB workloads against a separate production ChunkServer |

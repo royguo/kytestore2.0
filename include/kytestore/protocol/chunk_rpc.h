@@ -34,14 +34,27 @@ enum class InfoSlot : size_t { Length=0, Capacity=1, Disposition=2, SealTime=3, 
 class FrameCodec {
  public:
   static kytestore_trace_options_t TraceOptions(const Header& h) noexcept {
+    const auto id=Decode(h,HeaderSlot::TraceId);
+    if(!id) return {};
     const auto word=Decode(h,HeaderSlot::MaxTimeoutMs);
-    return {Decode(h,HeaderSlot::TraceId), word & (kForceLog-1), word >> 63};
+    return {id, word & (kForceLog-1), word >> 63};
   }
   static constexpr uint64_t kForceLog=uint64_t{1}<<63;
   static void SetTraceOptions(Header& h,kytestore_trace_options_t trace) noexcept {
     Encode(h,HeaderSlot::TraceId,trace.trace_id);
     const auto timeout=std::min(trace.max_timeout_ms,kForceLog-1);
     Encode(h,HeaderSlot::MaxTimeoutMs,trace.trace_id ? timeout | (trace.force_log?kForceLog:0) : 0);
+  }
+  static Header ResponseHeader(const Header& request) noexcept {
+    Header reply{};
+    Encode(reply,HeaderSlot::Magic,kMagic);
+    Encode(reply,HeaderSlot::Tag,Decode(request,HeaderSlot::Tag));
+    const auto id=Decode(request,HeaderSlot::TraceId);
+    if(id) {
+      Encode(reply,HeaderSlot::TraceId,id);
+      Encode(reply,HeaderSlot::MaxTimeoutMs,Decode(request,HeaderSlot::MaxTimeoutMs));
+    }
+    return reply;
   }
   static constexpr bool RequiresInstance(Operation op) {
     return op==Operation::Delete || op==Operation::Trim;

@@ -39,6 +39,7 @@ python3 tests/benchmarks/run.py chunkserver --mode scrub --backend spdk-aio \
 ```
 
 `chunk_scrub` UT 检查扫描游标、Trim、丢失物理对象与跨窗口写序。修复混沌矩阵包含无人读取时的坏页发现、故障后自动重试、在线调速、三条并发供数连接共用预算，以及整块安装后的重启校验。
+矩阵中的 `best_effort_trim` 用两个 SPDK AIO 进程模拟供数副本漏收 Trim，校验重建并重启后的每一个废弃页和保留字节，同时检查再次 Trim 稀疏区间后的磁盘用量。
 
 可用生产二进制单独验证未封存坏页等待客户端 Seal、持续 GetInfo 时的扫描进度，以及供数端前台名额耗尽时的跨节点修复。每轮还会以 1 MiB/s 自动补齐一个 128 MiB 副本，持续超过 300 秒，随后重启并逐字节校验。单轮需预留约 7 分钟。
 
@@ -48,6 +49,13 @@ python3 tests/chaos/run.py chunkserver --scrub-only --build-dir build-release \
 ```
 
 ## 构建与执行
+
+启用 SPDK 的统一 UT 会运行 `chunk_tools_process`，使用两块独立的 AIO 测试盘验证在线检查、修复和离线检查。发布包另有两项独立验收，用调用方提供的临时目录创建测试数据。第一项依赖 Linux bubblewrap、C 编译器和 sha256sum。第二项使用非特权用户启动，通过 sudo 在私有挂载命名空间挂载新建的 32 MiB ext4 镜像，验证真实满盘和重启。
+
+```sh
+python3 tests/ut/run_release_bundle.py "$UNPACKED_RELEASE" "$SCRATCH_DIR"
+tests/chaos/run-meta-enospc.sh "$UNPACKED_RELEASE/bin" "$SCRATCH_DIR"
+```
 
 基础 UT 不需要 Photon/SPDK：
 

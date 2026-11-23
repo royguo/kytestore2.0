@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real SPDK AIO image, C/SDK processes, graceful and crash restart. No raw disks."""
+from aio_image import create_image, disk_args
 import os
 from pathlib import Path
 import re
@@ -10,9 +11,8 @@ import time
 
 server_binary, binary, test_root = sys.argv[1:]
 directory = Path(tempfile.mkdtemp(prefix="spdk-process.", dir=test_root))
-image = directory / "device.img"
-with image.open("xb") as f:
-    f.truncate(128 << 20)
+data = directory / "data"
+create_image(data)
 server = None
 logs = []
 
@@ -21,7 +21,7 @@ def start(format_device=False):
     path = directory / f"server-{len(logs)}.log"
     log = path.open("w")
     logs.append(path)
-    args = [server_binary, str(image), "0"]
+    args = [server_binary, *disk_args(data)]
     if format_device:
         args.append("--format-spdk")
     server = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
@@ -51,25 +51,22 @@ def stop(crash=False):
 
 try:
     port = start(True)
-    duplicate = subprocess.run([server_binary, str(image), "0",
-                                "--meta-dir=" + str(directory / "active-other-meta"), "--format-spdk"],
+    duplicate = subprocess.run([server_binary, *disk_args(data, directory / "active-other-meta"), "--format-spdk"],
                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
     assert duplicate.returncode != 0 and "image already owned" in duplicate.stdout, duplicate.stdout
     subprocess.run([binary, "--case", "client_c", port], check=True, timeout=30)
     subprocess.run([binary, "--case", "sdk", "exercise", port], check=True, timeout=40)
     stop(True) # Crash with written data and no graceful Blobstore unload.
     # Preflight refuses formatting an existing metadata directory before device open.
-    result = subprocess.run([server_binary, str(image), "0", "--format-spdk"],
+    result = subprocess.run([server_binary, *disk_args(data), "--format-spdk"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
     assert result.returncode != 0 and "format-spdk requires a fresh metadata directory" in result.stdout, result.stdout
-    mismatch = subprocess.run([server_binary, str(image), "0",
-                               "--meta-dir=" + str(directory / "other-meta")],
+    mismatch = subprocess.run([server_binary, *disk_args(data, directory / "other-meta")],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
     assert mismatch.returncode != 0 and "requires matching disk.conf" in mismatch.stdout, mismatch.stdout
     assert not (directory / "other-meta").exists()
     # This directory contains a complete disk.conf and journal for another disk.
-    mismatch = subprocess.run([server_binary, str(image), "0",
-                               "--meta-dir=" + str(directory / "active-other-meta")],
+    mismatch = subprocess.run([server_binary, *disk_args(data, directory / "active-other-meta")],
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=20)
     assert mismatch.returncode != 0 and "expected disk_id=" in mismatch.stdout, mismatch.stdout
     port = start()

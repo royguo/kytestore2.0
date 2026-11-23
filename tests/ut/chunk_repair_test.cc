@@ -25,8 +25,10 @@ class Meta final : public RepairTopologyClient {
  public:
   RepairTopology topology;
   std::function<void()> during_resolve;
+  Code failure=Code::kOk;
   Result Resolve(uint64_t,RepairTopology& out,IoDeadline) override {
     if(during_resolve) during_resolve();
+    if(failure!=Code::kOk) return {failure,"mock topology unavailable"};
     out=topology; return {};
   }
 };
@@ -244,8 +246,9 @@ void Run(const std::string& path) {
     meta.during_resolve=[] { photon::thread_usleep(3000); };
     assert(repair.Repair(last_page,result).code==Code::kDeadlineExceeded && !result.published);
     const auto verified_before=repair.Stats()[size_t(RepairKind::Pages)].verified_bytes;
-    Check(repair.RepairInBackground(last_page));
-    assert(repair.Stats()[size_t(RepairKind::Pages)].verified_bytes==verified_before+19);
+    KVRecord candidate{id}; Check(kv.Get(id,candidate.state));
+    Check(repair.RepairInBackground(candidate));
+    assert(repair.Stats()[size_t(RepairKind::Pages)].verified_bytes==verified_before+kPayloadBytes);
     meta.during_resolve={};
     Check(cp.Dump(kv,1));
     gate.armed=true;
@@ -467,6 +470,153 @@ void RestoreMissingObject(const std::string& path) {
   photon::thread_join(reading); photon::thread_join(deleting);
   assert(deleted && !cold.Stats().defects);
 }
+
+void InPlaceRepairEvidence(const std::string& path) {
+  std::filesystem::create_directory(path);
+  PhotonFileChunkFS fs(path); Check(fs.Ready());
+  PhotonChunkJournal journal(path,fs.disk_id()); Check(journal.Ready());
+  MemoryLocalKV directory; RecoveryStats startup; uint64_t generation=0;
+  Check(RecoverChunks(path,fs,journal,directory,startup,generation));
+  LocalChunkStore store(directory,fs); store.SetLifecycle(&journal);
+  constexpr uint64_t id=108,size=4*kPayloadBytes,prefix=kPayloadBytes+19;
+  const ChunkCreateProfile profile{size};
+  Meta meta; meta.topology={size,55,ChunkStatus::Sealed,profile,{{"source",1,KYTESTORE_NO_EC_SHARD,id}},1};
+  Peer peer; peer.descriptor={927,size,55,ChunkStatus::Sealed,profile,size,1};
+  peer.data[0].assign(size,'a');
+  ChunkRepairer repair(store,meta,peer);
+  Check(store.Create(id,profile));
+  const auto uid=ObservedUid(store,id);
+  auto local=peer.data[0].substr(0,prefix); local.back()='b';
+  Check(store.Append(id,uid,0,local));
+  uint64_t eof=0;
+  assert(store.FinalizeSeal(id,uid,{1,size,55},eof).code==Code::kSealNeedsRepair);
+  KVRecord candidate{id}; Check(directory.Get(id,candidate.state));
+  const auto before=candidate.state.chunk_journal_sn;
+  // A donor CRC error says nothing about the local prefix.
+  peer.on_read=[](uint16_t,uint16_t,uint64_t) -> Result {return {Code::kCrcFailed,"donor checksum failed"};};
+  assert(repair.RepairInBackground(candidate).code==Code::kCrcFailed);
+  Check(directory.Get(id,candidate.state));
+  assert(candidate.state.chunk_journal_sn==before && candidate.state.damage->reasons==MissingSuffix);
+  peer.on_read={};
+  // Each copy passes its local CRC, but the shared bytes differ.
+  assert(repair.RepairInBackground(candidate).code==Code::kCorruption);
+  Check(directory.Get(id,candidate.state));
+  assert(candidate.state.damage->reasons==(MissingSuffix|UnknownRange) && !candidate.state.damage->count);
+  Check(repair.RepairInBackground(candidate));
+  Check(store.ReclaimRepairObjects());
+
+  Check(directory.Get(id,candidate.state));
+  const auto key=candidate.state.Object(id);
+  for(uint64_t index:{0,1}) {
+    Page page; Check(fs.ReadPage(key,index,page));
+    page[kHeaderBytes]^=std::byte{1}; Check(fs.WritePage(key,index,page));
+  }
+  std::string read;
+  assert(store.Read(id,0,1,read).code==Code::kCrcFailed);
+  Check(directory.Get(id,candidate.state));
+  assert(repair.RepairInBackground(candidate).code==Code::kCrcFailed);
+  Check(directory.Get(id,candidate.state));
+  assert(candidate.state.damage->reasons==PageChecksum && candidate.state.damage->count==1 &&
+         candidate.state.damage->pages[0].first==0 && candidate.state.damage->pages[0].count==2);
+  // The next page repair must preserve evidence if its preflight finds the object missing.
+  Check(fs.Delete(key));
+  Check(directory.Get(id,candidate.state));
+  assert(repair.RepairInBackground(candidate).code==Code::kChunkBroken);
+  Check(directory.Get(id,candidate.state));
+  assert(candidate.state.status==ChunkStatus::BrokenNotAvailable && (candidate.state.damage->reasons&StorageFailure));
+  Check(repair.RepairInBackground(candidate));
+  Check(store.Read(id,0,size,read)); assert(read==peer.data[0]);
+
+  const auto short_id=id+1;
+  Check(store.Create(short_id,profile));
+  const auto short_uid=ObservedUid(store,short_id);
+  Check(store.Append(short_id,short_uid,0,std::string_view(peer.data[0]).substr(0,kPayloadBytes)));
+  assert(store.FinalizeSeal(short_id,short_uid,{1,size,55},eof).code==Code::kSealNeedsRepair);
+  Check(fs.Delete(short_id));
+  meta.topology.sources.front().chunk_id=short_id;
+  candidate.id=short_id; Check(directory.Get(short_id,candidate.state));
+  assert(repair.RepairInBackground(candidate).code==Code::kNotFound);
+  Check(directory.Get(short_id,candidate.state));
+  assert(candidate.state.status==ChunkStatus::BrokenNotAvailable && candidate.state.damage->reasons==(MissingSuffix|StorageFailure));
+  Check(repair.RepairInBackground(candidate));
+  Check(store.Read(short_id,0,size,read)); assert(read==peer.data[0]);
+}
+void AuthoritativeTrim(const std::string& path) {
+  std::filesystem::create_directory(path);
+  PhotonFileChunkFS fs(path); Check(fs.Ready());
+  PhotonChunkJournal journal(path,fs.disk_id()); MemoryLocalKV directory;
+  RecoveryStats startup; uint64_t generation=0;
+  Check(RecoverChunks(path,fs,journal,directory,startup,generation));
+  LocalChunkStore store(directory,fs); store.SetLifecycle(&journal);
+  constexpr uint64_t id=87, length=5*kPayloadBytes;
+  const ChunkCreateProfile profile{length};
+  Check(store.Create(id,profile));
+  const auto uid=ObservedUid(store,id);
+  std::string original,read;
+  for(unsigned i=0;i<5;++i) {
+    std::string page(kPayloadBytes,char('A'+i));
+    Check(store.Append(id,uid,original.size(),page));
+    original+=page;
+  }
+  Check(store.Seal(id,uid,11));
+  Meta meta;
+  meta.topology={length,11,ChunkStatus::Sealed,profile,{{"source",1,KYTESTORE_NO_EC_SHARD,id}},1,{{1,1}}};
+  Peer peer;
+  peer.descriptor={22,length,11,ChunkStatus::Sealed,profile,length,1};
+  peer.data[0]=original; // Both replicas missed the physical Trim.
+  ChunkRepairer repair(store,meta,peer,{1});
+  ChunkRepairResult receipt;
+  const ChunkRepairRequest page{id,RepairKind::Pages,2,1};
+  DamagePage(fs,store,id,2);
+  Check(repair.Repair(page,receipt));
+  assert(receipt.published && receipt.unique_id==uid);
+  Check(store.Read(id,0,length,read)); assert(read==original);
+
+  DamagePage(fs,store,id,2);
+  KVRecord candidate{id}; Check(directory.Get(id,candidate.state));
+  meta.failure=Code::kUnavailable;
+  const auto opened=peer.opened;
+  assert(repair.RepairInBackground(candidate).code==Code::kUnavailable && peer.opened==opened);
+  meta.failure=Code::kOk;
+  size_t lookups=0;
+  meta.during_resolve=[&] { if(++lookups==2) meta.topology.discarded={{1,2}}; };
+  // The damage and initial discard are disjoint. Adding a discard at the
+  // same seal revision invalidates the staged whole replacement.
+  assert(repair.RepairInBackground(candidate).code==Code::kConflict && lookups==2);
+  assert(repair.Stats()[size_t(RepairKind::WholeChunk)].attempts==1);
+  ChunkState current; Check(directory.Get(id,current));
+  assert(current.unique_id==uid && current.damage==candidate.state.damage);
+  Check(store.ReclaimRepairObjects());
+  meta.during_resolve=[&] { ++lookups; };
+  assert(repair.Repair(page,receipt).code==Code::kConflict && !receipt.published);
+  lookups=0;
+  peer.on_read=[](uint16_t,uint16_t,uint64_t offset) -> Result {
+    assert(offset<kPayloadBytes || offset>=3*kPayloadBytes); return {};
+  };
+  Check(repair.RepairInBackground(candidate));
+  assert(lookups==2 && repair.Stats()[size_t(RepairKind::WholeChunk)].completed==1);
+  Check(store.Stat(id,current)); assert(current.unique_id!=uid && current.status==ChunkStatus::Sealed && current.length==length);
+  Check(store.Read(id,0,kPayloadBytes,read)); assert(read==original.substr(0,kPayloadBytes));
+  assert(store.Read(id,kPayloadBytes,1,read).code==Code::kCrcFailed && read.empty());
+  assert(store.Read(id,2*kPayloadBytes,1,read).code==Code::kCrcFailed && read.empty());
+  Check(store.Read(id,3*kPayloadBytes,2*kPayloadBytes,read)); assert(read==original.substr(3*kPayloadBytes));
+  Check(store.ReclaimRepairObjects());
+
+  // A discard wholly inside the trusted prefix also selects whole replacement
+  // for an automatic missing-suffix repair.
+  const uint64_t short_id=id+1;
+  Check(store.Create(short_id,profile));
+  const auto short_uid=ObservedUid(store,short_id);
+  Check(store.Append(short_id,short_uid,0,std::string_view(original).substr(0,3*kPayloadBytes)));
+  uint64_t observed=0;
+  assert(store.FinalizeSeal(short_id,short_uid,{1,length,11},observed).code==Code::kSealNeedsRepair);
+  meta.topology.sources.front().chunk_id=short_id;
+  candidate.id=short_id; Check(directory.Get(short_id,candidate.state));
+  Check(repair.RepairInBackground(candidate)); Check(store.Stat(short_id,current));
+  assert(current.unique_id!=short_uid && current.length==length && current.status==ChunkStatus::Sealed);
+  assert(store.Read(short_id,kPayloadBytes,1,read).code==Code::kCrcFailed);
+  Check(store.Read(short_id,3*kPayloadBytes,2*kPayloadBytes,read)); assert(read==original.substr(3*kPayloadBytes));
+}
 void SourceReselection(const std::string& path) {
   std::filesystem::create_directory(path);
   PhotonFileChunkFS fs(path); Check(fs.Ready());
@@ -528,12 +678,13 @@ void SourceReselection(const std::string& path) {
   // cannot fill its place. The independent encoder supplies the expected bytes.
   meta.during_resolve={}; peer.fail=false;
   auto ec=mirror; ec.replica_type=kytestore::ReplicaType::Ec6_3; ec.ec_shard_index=2;
-  meta.topology={size,17,ChunkStatus::Sealed,ec,{},4};
+  meta.topology={size,17,ChunkStatus::Sealed,ec,{},4,{{2,1}}};
   for(uint16_t shard:{0,1,3,4,5,6,6,7,2})
     meta.topology.sources.push_back({"ec",uint16_t(20+shard),shard,500+uint64_t(shard)});
   peer.descriptor.options=ec;
   size_t mirror_failures=0,shard_failures=0,spare_reads=0;
   peer.on_read=[&](uint16_t,uint16_t shard,uint64_t offset) -> Result {
+    assert(offset<2*kPayloadBytes || offset>=3*kPayloadBytes);
     if(offset && shard==2) { ++mirror_failures; return {Code::kBusy,"pinned mirror busy"}; }
     if(offset && shard==4) { ++shard_failures; return {Code::kCrcFailed,"bad donor page"}; }
     if(shard==7) ++spare_reads;
@@ -542,7 +693,9 @@ void SourceReselection(const std::string& path) {
   Check(repair.Repair({303,RepairKind::InstallReplica},receipt));
   assert(mirror_failures==attempts && shard_failures==attempts && spare_reads && receipt.verified_bytes==size);
   assert(receipt.published && peer.opened==peer.closed);
-  Check(store.Read(303,0,size,data)); assert(data==peer.data[2]);
+  Check(store.Read(303,0,2*kPayloadBytes,data)); assert(data==peer.data[2].substr(0,2*kPayloadBytes));
+  assert(store.Read(303,2*kPayloadBytes,1,data).code==Code::kCrcFailed && data.empty());
+  Check(store.Read(303,3*kPayloadBytes,size-3*kPayloadBytes,data)); assert(data==peer.data[2].substr(3*kPayloadBytes));
   const auto& stats=repair.Stats()[size_t(RepairKind::InstallReplica)];
   assert(stats.source_reselections==5);
 }
@@ -552,6 +705,8 @@ int Entry(int argc,char** argv) {
   SealedRepairLifecycle(std::string(argv[1])+"/sealed-repair");
   InstallationAndQuarantine(std::string(argv[1])+"/installation");
   RestoreMissingObject(std::string(argv[1])+"/missing-object");
+  InPlaceRepairEvidence(std::string(argv[1])+"/in-place-evidence");
+  AuthoritativeTrim(std::string(argv[1])+"/authoritative-trim");
   SourceReselection(std::string(argv[1])+"/source-reselection");
   photon::fini(); return 0;
 }

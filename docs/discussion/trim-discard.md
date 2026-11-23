@@ -2,13 +2,17 @@
 
 `Trim(id, unique_id, offset, length)` discards interior pages of the selected local replica. A delayed request carrying a previous instance UID cannot alter a replacement. The logical byte length,
 Sealed status, journal chunk_journal_sn and checkpoint are unchanged. No application
-trim bitmap, sidecar or journal record is added. The application remembers which
-ranges it discarded; filesystem holes cannot prove that Trim was intentional.
+trim bitmap, sidecar or journal record is added. The distributed contract assigns the
+complete discard list to MetaServer. It commits the effective ranges for the sealed
+Chunk before physical Trim notifications. A replica may miss a notification and keep
+the original bytes. Repair fetches the list with the source topology. The single-node
+implementation exercises this boundary with a mock. [Repair contract](../publish/replica-repair.md)
 
 ## Restricted v1 contract
 
 - Only a Sealed chunk accepts discard. A Writable chunk returns Conflict.
-- Nonempty offset/length must be multiples of **4082 logical payload bytes**.
+- The Chunk SDK rounds a byte range inward to complete **4082-byte logical payload pages**.
+  An in-bounds range covering no eligible page succeeds after checking the instance.
 - The final data page must remain allocated, even when it is full. This retains
   the final data page as a length and CRC anchor.
 - A supported request discards corresponding whole 4096-byte physical pages.
@@ -17,10 +21,15 @@ ranges it discarded; filesystem holes cannot prove that Trim was intentional.
 - Sealed chunks may discard non-final data pages; their footer and length
   remain unchanged. This is logical data invalidation, not a hint preserving the
   old contents, and does not offer secure erasure of media.
-- Unsupported, unaligned, empty, final-page or out-of-range requests fail before
-  deallocation. There is no pretend-success/no-op fallback.
+- The raw physical Trim RPC rejects unsupported, unaligned, empty, final-page or
+  out-of-range requests before touching storage.
 
-Startup checks the current directory filesystem with an anonymous temporary
+The default SPDK engine zeroes only allocated extents and flushes the device. A thin
+replica rebuilt with an authoritative discard list may already have unallocated
+clusters in that interval. Skipping these holes preserves their zero reads and
+keeps repeated Trim from allocating physical space.
+
+The experimental directory engine checks its filesystem with an anonymous temporary
 inode: real hole punching plus SEEK_HOLE/SEEK_DATA must expose one whole page
 between two allocated pages. Filesystems that conservatively hide holes are
 unsupported. Reading an all-zero page does **not** mean it is trimmed, even if
@@ -34,7 +43,7 @@ fails that Read without fencing the whole Chunk; the final length anchor remains
 RPC serializes Trim with Append/Create/Seal/Delete for the same chunk. Direct
 LocalChunkStore callers must obey the same pre-existing single-mutator contract.
 Trim drains already-started readers and temporarily returns BUSY to new reads;
-normal Append still permits concurrent reads. Trim uses the disk's lifecycle
+normal Append still permits concurrent reads. The directory engine uses the disk's lifecycle
 worker for fallocate and fdatasync, yielding its Photon owner. Lifecycle workers
 are not the same-thread ordinary data IO path. A successful Trim waits for
 fdatasync. Errors after fallocate may leave a partially or fully discarded range;

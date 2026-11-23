@@ -1,11 +1,37 @@
 #include "kyte/chunk_journal_reader.h"
 #include "kyte/protocol/metadata_format.h"
+#include "kyte/local_chunk.h"
 #include "kyte/chunkserver_options.h"
 #include <fcntl.h>
 #include <sys/stat.h>
 
 namespace kyte::v2::local {
 std::string ChunkJournalReader::ArchiveName(uint64_t end) { return "chunk_op_journal."+std::to_string(end); }
+
+Result ChunkJournalReader::ReadCheckpointHead(const std::string& disk,ChunkMetaCheckpointHead& head) const {
+  head={};
+  IoUtil::Fd source{::openat(directory_fd,ChunkMetaCheckpointHeadFormat::kName,O_RDONLY|O_DIRECT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK)};
+  if(source.value<0) return errno==ENOENT?Result{}:IoUtil::Error("open checkpoint head");
+  struct stat st{};
+  if(::fstat(source.value,&st)<0) return IoUtil::Error("stat checkpoint head");
+  alignas(kPageBytes) ChunkMetaCheckpointHeadFormat::Block block;
+  if(!S_ISREG(st.st_mode) || st.st_size!=off_t(block.size())) return IoUtil::Corrupt("invalid checkpoint head size");
+  auto status=IoUtil::ReadAll(source.value,block.data(),block.size()); if(!status.ok()) return status;
+  if(!ChunkMetaCheckpointHeadFormat::Decode(block,disk,head) || head.current.cutoff>segment.last_chunk_journal_sn)
+    return IoUtil::Corrupt("invalid checkpoint head or durable journal tail");
+  return {};
+}
+
+Result ChunkJournalReader::ReplayDirectory(const std::string& disk,uint64_t after,MemoryLocalKV& kv) const {
+  return Visit(disk,after,segment.last_chunk_journal_sn,[&](const JournalRecord& r)->Result {
+    ChunkState old; auto found=kv.Get(r.id,old);
+    if(!found.ok() && found.code!=Code::kNotFound) return found;
+    std::optional<ChunkState> state;
+    if(found.ok()) state=old;
+    auto applied=ChunkJournalReader::Apply(state,r); if(!applied.ok()) return applied;
+    return state?kv.Put(r.id,*state):kv.EraseDeleted(r.id,r.logical_delete_sn);
+  });
+}
 
 Result ChunkJournalReader::Header(int fd,const std::string& disk,JournalSegment& segment) {
   struct stat st{};
@@ -39,7 +65,7 @@ Result ChunkJournalReader::Scan(int fd,const std::string& disk,uint64_t base,uin
       JournalRecord record;
       if(!JournalFormat::Decode(buffer.data()+i*kPageBytes,disk,++after,record) ||
          (!record.logical_delete_sn && !record.unique_id))
-        return IoUtil::Corrupt("journal record CRC, identity, version or chunk_journal_sn mismatch");
+        return {Code::kCorruption,"journal record CRC, identity, version or sequence mismatch at chunk_journal_sn="+std::to_string(after)};
       auto status=visit(record); if(!status.ok()) return status;
     }
   }

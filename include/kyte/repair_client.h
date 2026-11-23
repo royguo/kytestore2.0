@@ -19,17 +19,13 @@ struct ReplicaLocation {
     return host==other.host && port==other.port;
   }
 };
-struct DiscardedPages {
-  uint64_t first=0,count=0;
-  bool operator==(const DiscardedPages&) const = default;
-};
 struct RepairTopology {
   uint64_t length=0,seal_time=0;
   ChunkStatus final_state=ChunkStatus::Sealed;
   ChunkCreateProfile options;
   std::vector<ReplicaLocation> sources;
   uint64_t revision=0;
-  // Authority-confirmed data pages, excluding the final data page. No local trim bitmap.
+  // Complete MS discard decision for this sealed target, in logical data pages.
   std::vector<DiscardedPages> discarded;
   static constexpr size_t kMaxDiscardRanges=1024;
   bool SameTarget(const RepairTopology& next) const {
@@ -39,7 +35,7 @@ struct RepairTopology {
   bool ValidDiscardRanges() const noexcept {
     if(discarded.empty()) return true;
     if(!revision || final_state!=ChunkStatus::Sealed || !length || discarded.size()>kMaxDiscardRanges) return false;
-    const auto tail=(length-1)/kPayloadBytes;
+    const auto tail=DiscardedPages::InteriorPages(length);
     uint64_t end=0;
     for(const auto& range:discarded) {
       if(!range.count || range.first<end || range.first>=tail || range.count>tail-range.first) return false;
@@ -53,6 +49,8 @@ struct RepairTopology {
 class RepairTopologyClient {
  public:
   virtual ~RepairTopologyClient()=default;
+  // Success includes both topology and the full discard list from one snapshot.
+  // An empty list authorizes retaining every page. Unknown authority returns an error.
   virtual Result Resolve(uint64_t id,RepairTopology& topology,IoDeadline deadline)=0;
 };
 // An open reader owns one immutable source view until destruction.

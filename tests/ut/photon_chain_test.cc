@@ -71,9 +71,11 @@ static void BackendErrors() {
 }
 static void Test(const std::string& directory) {
   PhotonFileChunkFS fs(directory);
+  const auto& io_events=fs.CaptureRtcEvents();
   Check(fs.Ready());
   LocalChunkStore store(fs);
   PhotonChunkServer server(store);
+  const auto& rpc_events=server.CaptureRtcEvents();
   Check(server.Start());
   PhotonChunkClient client;
   Check(client.Connect("127.0.0.1",server.port()));
@@ -157,7 +159,7 @@ static void Test(const std::string& directory) {
   Check(client.Append(3,kytestore::tests::ObservedUid(client,3),0,"still usable"));
   // Corrupt body, offset, CRC field, or a header-only Create after computing CRC.
   // None may reach storage, even if the resulting header is structurally valid.
-  const auto io_before=fs.trace().size();
+  const auto io_before=io_events.size();
   for(unsigned mode=0;mode<4;++mode) {
     using namespace kytestore::wire;
     std::unique_ptr<photon::net::ISocketClient> raw(photon::net::new_tcp_socket_client());
@@ -185,16 +187,16 @@ static void Test(const std::string& directory) {
     Check(store.Stat(3,state)); assert(state.length==12 && state.status==ChunkStatus::Writable);
     assert(store.Stat(77,state).code==Code::kNotFound && store.Stat(78,state).code==Code::kNotFound);
   }
-  assert(fs.trace().size()==io_before && server.GetRpcAdmissionStats().rpc_crc_failures==4);
+  assert(io_events.size()==io_before && server.GetRpcAdmissionStats().rpc_crc_failures==4);
   assert(server.GetAdmissionSnapshot().inflight_bytes==0);
   long owner=syscall(SYS_gettid); size_t io=0;
-  for(const auto& event:fs.trace()) { assert(event.tid==owner); ++io; }
-  for(const auto& event:server.trace()) assert(event.tid==owner);
+  for(const auto& event:io_events) { assert(event.tid==owner); ++io; }
+  for(const auto& event:rpc_events) assert(event.tid==owner);
   assert(io>0);
   std::cout<<"PASS TCP SDK -> ChunkServer -> O_DIRECT Photon libaio; owner_tid="<<owner
-           <<" disk_trace_events="<<io<<" rpc_trace_events="<<server.trace().size()<<'\n';
-  for(size_t i=0;i<std::min<size_t>(4,fs.trace().size());++i)
-    std::cout<<fs.trace()[i].stage<<" tid="<<fs.trace()[i].tid<<'\n';
+           <<" disk_trace_events="<<io<<" rpc_trace_events="<<rpc_events.size()<<'\n';
+  for(size_t i=0;i<std::min<size_t>(4,io_events.size());++i)
+    std::cout<<io_events[i].stage<<" tid="<<io_events[i].tid<<'\n';
   client.Close(); server.Stop();
   // Connections can be accepted but their handler not yet entered when Stop runs.
   for(unsigned i=0;i<32;++i) {

@@ -51,6 +51,7 @@ namespace startup_process { int Entry(int,char**) {
 namespace io_engine_process { int Entry(int,char**) {return Process("run_io_engine_process.py");} }
 #endif
 namespace spdk_client_process { int Entry(int,char**) {return Process("run_spdk_process.py");} }
+namespace chunk_tools_process { int Entry(int,char**) {return Process("run_chunk_tools.py");} }
 namespace aio_demo_process { int Entry(int,char**) {
   return Command({"bash",std::string(KYTE_TEST_SOURCE_DIR)+"/tests/ut/run_aio_demo.sh",KYTE_TEST_SERVER,KYTE_TEST_DEMO,KYTE_TEST_BUILD_DIR});
 } }

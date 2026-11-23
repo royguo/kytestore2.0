@@ -2,6 +2,7 @@
 #include "kytestore/c/client.h"
 #include "kytestore/fault_injection.h"
 #include "kytestore/client/chunkserver_client.h"
+#include "kytestore/protocol/chunk_pages.h"
 #include "chunkserver_route.h"
 #include "kyte/photon_request_context.h"
 #include "kyte/photon_log.h"
@@ -256,6 +257,29 @@ struct ClientCore::Impl : ClientCoreUtil {
     }
     return unknown;
   }
+  Result IssueTrim(Lane& lane,bool& mutation_issued) {
+    const auto& request=lane.group.first();
+    ChunkInfo info;
+    auto result=Normalize(lane.rpc.GetInfo(request.id,info));
+    if(!result.ok()) return result;
+    if(info.disposition==ChunkStatus::LogicalDeleted) return {Code::kChunkDeleted,"deleted chunk"};
+    if(info.unique_id!=request.unique_id) return {Code::kConflict,"trim target unique_id changed"};
+    if(info.disposition.health!=ReplicaHealth::Healthy) return {Code::kChunkBroken,"trim target is damaged"};
+    if(info.disposition!=ChunkStatus::Sealed || (info.recovery_flags&kWriteRecoveryRequired))
+      return {Code::kConflict,"discard requires a healthy sealed chunk"};
+
+    protocol::DiscardedPages pages;
+    result=protocol::DiscardedPages::FromBytes(request.offset,request.length,info.length,pages);
+    if(!result.ok() || !pages.count) return result;
+    const auto remaining=Remaining(lane.group);
+    if(!remaining) return {Code::kDeadlineExceeded,"trim deadline before discard"};
+    result=lane.rpc.SetTimeout(remaining);
+    if(!result.ok()) return result;
+    // A replacement after GetInfo must reject the UID on the actual mutation.
+    mutation_issued=true;
+    return Normalize(lane.rpc.Trim(request.id,request.unique_id,pages.first*protocol::kPayloadBytes,
+                                   pages.count*protocol::kPayloadBytes));
+  }
   Result Issue(Lane& lane,bool& mutation_issued,ClientStageScope& prepare) {
     auto& group=lane.group; auto& first=group.first(); auto& rpc=lane.rpc;
     Result result;
@@ -291,6 +315,7 @@ struct ClientCore::Impl : ClientCoreUtil {
     prepare.Stop();
     mutation_issued=Mutates(first.operation);
     switch(first.operation) {
+      case Operation::Trim: mutation_issued=false; return IssueTrim(lane,mutation_issued);
       case Operation::MarkReadOnly: result=Normalize(rpc.MarkReadOnly(first.id,first.length,first.offset)); break;
       case Operation::Create: {
         ChunkCreateProfile options{first.offset};
@@ -300,7 +325,6 @@ struct ClientCore::Impl : ClientCoreUtil {
       }
       case Operation::Read: result=Normalize(rpc.ReadInto(first.id,first.offset,first.length,first.read_output,&group.trace)); break;
       case Operation::Info: result=Normalize(rpc.GetInfo(first.id,*first.info_output)); break;
-      case Operation::Trim: result=Normalize(rpc.Trim(first.id,first.unique_id,first.offset,first.length)); break;
       case Operation::Seal: result=Normalize(rpc.Seal(first.id,*first.seal_info)); break;
       case Operation::Delete: result=Normalize(rpc.Delete(first.id,first.unique_id)); break;
       default: return {Code::kInternal,"invalid scheduled operation"};

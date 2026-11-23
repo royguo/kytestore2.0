@@ -25,7 +25,9 @@ The C++ create options expose capacity and preallocation. The C function `kytest
 
 SDK and internal clients send the same Seal decision. A verified reply sets `info.server_replied` even for Busy, NotFound or an instance conflict. `info.observed_eof` is `UINT64_MAX` until the server identifies the intended instance and observes its length. A lost reply leaves the flag clear. A retry sends the original decision including its UID. [Seal receipt and C interface](../../include/kytestore/c/client.h)
 
-Trim validates the UID, sealed state and range before submitting the discard. A definite rejection returns its specific status. If the submitted discard or its durability barrier fails, the caller receives `OutcomeUnknown`. Inspect `Status::cause_code` in C++ or `kytestore_error_t.cause_code` in C for the underlying error. The health of the local replica is reported separately by GetChunkInfo. [SPDK discard](../../src/chunkserver/spdk_chunk.cc) · [Status definitions](../../include/kytestore/c/status.h)
+The single-node C and C++ SDKs accept Trim offsets and lengths in user bytes. They read the instance UID, state and sealed EOF with GetInfo, then round inward to complete 4,082-byte payload pages and exclude the last data page even when full. For a sufficiently long Chunk, `offset=1, length=8164` discards exactly `[4082, 8164)`. An in-bounds request covering no eligible page succeeds after validation. An original range past EOF returns `OutOfRange`, and unrepresentable offsets or lengths return their overflow codes. The raw ChunkServer RPC accepts only nonempty aligned interior ranges. [Range calculation](../../include/kytestore/protocol/chunk_pages.h) · [Client](../../src/client/client_core.cc)
+
+A successful physical Trim applies to the selected local replica. The mutation checks the UID again on the server. An unconfirmed discard or durability barrier returns `OutcomeUnknown` with the underlying cause. A replica that missed Trim can still serve its original CRC-valid bytes. On a replica that completed Trim, a read touching a discarded page returns `CrcFailed`. The Chunk SDK calls the selected server directly. [SPDK discard](../../src/chunkserver/spdk_chunk.cc) · [Status definitions](../../include/kytestore/c/status.h)
 
 Append and Read warn above 16 MiB and reject requests above 64 MiB. Configured queue and byte budgets can reject smaller requests. Ordinary Append acknowledges local direct I/O completion. Seal flushes data and footer before publishing the sealed state. [I/O limits](../../include/kytestore/c/io_limits.h) · [Operations and receipts](../../include/kytestore/c/client.h)
 
@@ -171,8 +173,10 @@ In a second terminal, start the SPDK-enabled server with a fresh AIO image. Set 
 
 ```sh
 demo=$(mktemp -d "${TMPDIR:-/tmp}/kyte-demo.XXXXXX")
-truncate -s 256M "$demo/device.img"
-./build-spdk/kytestore_chunkserver "$demo/device.img" 19000 --format-spdk --node-config-dir="$demo/node" --admin-port=0
+mkdir "$demo/data"
+fallocate -l 256M "$demo/data/device.img"
+./build-spdk/kytestore_chunkserver 19000 --disk-data-dir="$demo/data" --disk-meta-dir="$demo/meta" \
+  --node-config-dir="$demo/node" --format-spdk --admin-port=0
 ```
 
 In the terminal where you exported `KYTESTORE_PREFIX`, change to the application directory and run the example. It prints `hello`. Running it again against the same disk returns `KYTESTORE_ALREADY_EXISTS` at Create.

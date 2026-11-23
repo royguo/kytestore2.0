@@ -54,7 +54,7 @@ void AuditMaintenance(LocalChunkStore& store,PhotonSpdkChunkFS& fs,MemoryLocalKV
     assert(kytestore::SystemUtil::MonotonicMicros()<limit);
     photon::thread_usleep(100);
   }
-  const auto first=fs.trace().size();
+  const auto& io_events=fs.CaptureRtcEvents();
   const auto switches=photon::get_vcpu()->switch_count;
   const std::string data(2*kPayloadBytes,'q');
   std::string output;
@@ -70,7 +70,7 @@ void AuditMaintenance(LocalChunkStore& store,PhotonSpdkChunkFS& fs,MemoryLocalKV
   }
   assert(recovery.started==1 && recovery.completed==0 && !scheduler.SystemError());
   size_t submitted=0,completed=0;
-  for(const auto& event:std::span(fs.trace()).subspan(first)) {
+  for(const auto& event:io_events) {
     assert(event.tid==owner);
     if(event.stage=="spdk_read_submit" || event.stage=="spdk_write_submit") ++submitted;
     if(event.stage=="spdk_read_callback" || event.stage=="spdk_write_callback") ++completed;

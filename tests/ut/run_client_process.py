@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-from aio_image import create_image
+from aio_image import create_image, disk_args
 import mmap
 import struct
 import subprocess
@@ -14,7 +14,7 @@ import time
 
 server_binary, binary, test_root = sys.argv[1:]
 directory = Path(tempfile.mkdtemp(prefix="client-process.", dir=test_root))
-image = create_image(directory / "device.img")
+image = create_image(directory / "data")
 server = None
 log = None
 
@@ -23,7 +23,7 @@ def start(fresh=False):
     global server, log
     log = (directory / "server.log").open("w")
     env = dict(os.environ, KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US="0", KYTE_ADMIN_PORT="0")
-    server = subprocess.Popen([server_binary, str(image), "0", *(["--format-spdk"] if fresh else []), f"--node-config-dir={directory / 'node'}"],
+    server = subprocess.Popen([server_binary, *disk_args(image.parent), *(["--format-spdk"] if fresh else []), f"--node-config-dir={directory / 'node'}"],
                               stdout=log, stderr=subprocess.STDOUT, env=env)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:

@@ -36,9 +36,11 @@ extern "C" {
 #include <limits>
 #include <map>
 #include <algorithm>
+#include <utility>
 #include <sched.h>
 #include <fcntl.h>
 #include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -145,17 +147,13 @@ struct PhotonSpdkChunkFS::Impl {
   bool recovered=false;
   uint64_t unindexed_blobs=0;
   int image_lock_fd=-1;
-  std::vector<TraceEvent> events;
+  RtcEventRecorder events;
   size_t metadata_operations = 0;
 
   void Wake() {
     if(sleeping && poller_thread) { ++io_stats.wakeups; photon::thread_interrupt(poller_thread); }
   }
 
-  void Trace(const char* stage) noexcept {
-    try { if(events.size() < 4096) events.push_back({stage, kytestore::SystemUtil::ThreadId()}); }
-    catch(const std::bad_alloc&) { } // Never throw through a C IO callback.
-  }
   struct Completion {
     Impl* self;
     photon::semaphore signal;
@@ -186,7 +184,7 @@ struct PhotonSpdkChunkFS::Impl {
         if(trace->metrics_sampled() && !--self->sampled_pending) self->last_sampled_poll=0;
       }
       if(io_ticket.active()) {const auto bytes=io_ticket.bytes();io_ticket.Reset();resume_ticket.Enter(self->data_resume,bytes);}
-      self->Trace(stage);
+      self->events.Record(stage);
       rc = result; done = true; signal.signal(1);
     }
     int Wait() {
@@ -469,8 +467,8 @@ struct PhotonSpdkChunkFS::Impl {
         : Result{Code::kBusy,"request DMA capacity exhausted"};
     output=std::move(buffer);return {};
   } catch(const std::bad_alloc&) { return {Code::kOutOfMemory,{}}; }
-  Result AcquireIoSlot(size_t count,IoDeadline deadline) {
-    kytestore::tracing::StageTimer wait(IoStage::IoQueue);
+  Result AcquireIoSlot(size_t count,IoDeadline deadline,IoTrace* trace) {
+    kytestore::tracing::StageTimer wait(trace?trace->detail():kytestore::tracing::Context::CurrentTimings(),IoStage::IoQueue);
     kytestore::metrics::QueueTracker::Ticket waiting;
     if(!io_slots.count()) waiting.Enter(io_waiters,count*kPageBytes);
     const auto left=deadline.Remaining();
@@ -480,7 +478,7 @@ struct PhotonSpdkChunkFS::Impl {
   void IssueIo(spdk_blob* blob,uint64_t index,Page* dma,size_t count,bool write,Completion& done,
                spdk_blob_op_complete callback,void* arg) {
     done.blob_id=spdk_blob_get_id(blob);done.page_index=index;
-    Trace(write ? "spdk_write_submit" : "spdk_read_submit");
+    events.Record(write ? "spdk_write_submit" : "spdk_read_submit");
     const uint64_t units = kPageBytes / io_unit;
     ++io_stats.submissions; io_stats.pages+=count;
     IoTrace::Add(done.trace,write?IoCounter::WriteBytes:IoCounter::ReadBytes,count*kPageBytes);
@@ -490,7 +488,7 @@ struct PhotonSpdkChunkFS::Impl {
     else spdk_blob_io_read(blob,channel,dma,index*units,count*units,callback,arg);
   }
   Result Submit(spdk_blob* blob,uint64_t index,Page* dma,size_t count,bool write,IoTrace* trace=nullptr,IoDeadline deadline={}) {
-    auto result=AcquireIoSlot(count,deadline);if(!result.ok()) return result;
+    auto result=AcquireIoSlot(count,deadline,trace);if(!result.ok()) return result;
     DEFER(io_slots.signal(1));
     if(deadline.Expired()) return IoDeadline::Rejected();
     Completion done(this,write?"spdk_write_callback":"spdk_read_callback",trace);
@@ -538,15 +536,21 @@ struct PhotonSpdkChunkFS::Impl {
     }
     return {};
   }
+  // Return the next allocated half-open interval in spdk blob I/O units.
+  static std::pair<uint64_t,uint64_t> NextAllocatedExtent(spdk_blob* blob,uint64_t cursor,uint64_t limit) {
+    if(spdk_blob_get_num_allocated_clusters(blob)==spdk_blob_get_num_clusters(blob)) return {cursor,limit};
+    const auto begin=spdk_blob_get_next_allocated_io_unit(blob,cursor);
+    if(begin>=limit) return {limit,limit};
+    return {begin,std::min(limit,spdk_blob_get_next_unallocated_io_unit(blob,begin))};
+  }
   uint64_t AllocatedPageLimit(spdk_blob* blob,uint64_t pages) const {
-    if(!spdk_blob_is_thin_provisioned(blob)) return pages;
-    const uint64_t units=kPageBytes/io_unit, limit=pages*units;
+    const uint64_t units=kPageBytes/io_unit,limit=pages*units;
     uint64_t end=0;
-    // SPDK's native allocation map identifies untouched zero-reading clusters.
     // Only allocated pages can contain a footer or a recoverable tail.
-    for(uint64_t pos=spdk_blob_get_next_allocated_io_unit(blob,0); pos<limit;
-        pos=spdk_blob_get_next_allocated_io_unit(blob,end)) {
-      end=std::min(limit,spdk_blob_get_next_unallocated_io_unit(blob,pos));
+    while(end<limit) {
+      const auto [begin,next]=NextAllocatedExtent(blob,end,limit);
+      if(begin==limit) break;
+      end=next;
     }
     return end/units;
   }
@@ -622,6 +626,11 @@ Result PhotonSpdkChunkFS::Initialize(const SpdkChunkOptions& options,ImageOpener
     // a second metadata directory. Keep this inode lock through store unload.
     p.image_lock_fd=::open(options.address.c_str(),O_RDWR|O_CLOEXEC|O_NOFOLLOW);
     if(p.image_lock_fd<0) { const int error=errno; Close(); return SpdkRuntime::Error("open AIO image lock",error); }
+    struct stat image{};
+    if(::fstat(p.image_lock_fd,&image)<0) {
+      const int error=errno; Close(); return SpdkRuntime::Error("stat opened AIO image",error);
+    }
+    if(!S_ISREG(image.st_mode)) { Close(); return {Code::kInvalidArgument,"SPDK AIO requires a regular image file"}; }
     if(::flock(p.image_lock_fd,LOCK_EX|LOCK_NB)!=0) {
       const int error=errno; Close(); return SpdkRuntime::Error("SPDK image already owned",error);
     }
@@ -680,12 +689,14 @@ Result PhotonSpdkChunkFS::Initialize(const SpdkChunkOptions& options,ImageOpener
   bopts.bdev_io_pool_size = 1024; bopts.bdev_io_cache_size = 64;
   rc = spdk_bdev_set_opts(&bopts);
   if(rc) { Close(); return SpdkRuntime::Error("SPDK bdev opts", rc); }
-  // NVMe flush must not silently become a no-op on volatile write-cache devices.
-  spdk_bdev_nvme_opts nvme_options{};
-  spdk_bdev_nvme_get_opts(&nvme_options,sizeof(nvme_options));
-  nvme_options.enable_flush=true;
-  rc=spdk_bdev_nvme_set_opts(&nvme_options);
-  if(rc) { Close(); return SpdkRuntime::Error("NVMe flush options",rc); }
+  if(options.device==SpdkChunkOptions::Device::Nvme) {
+    // NVMe flush must reach controllers with volatile write caches.
+    spdk_bdev_nvme_opts nvme_options{};
+    spdk_bdev_nvme_get_opts(&nvme_options,sizeof(nvme_options));
+    nvme_options.enable_flush=true;
+    rc=spdk_bdev_nvme_set_opts(&nvme_options);
+    if(rc) { Close(); return SpdkRuntime::Error("NVMe flush options",rc); }
+  }
   p.bdev = true;  // finish also releases resources allocated by failed initialization.
   { Impl::Completion done(&p); spdk_bdev_initialize(Impl::Completion::Done, &done); rc = done.Wait(); }
   if(rc) { Close(); return SpdkRuntime::Error("SPDK bdev init", rc); }
@@ -1037,12 +1048,18 @@ Result PhotonSpdkChunkFS::Trim(ChunkObjectKey id,uint64_t offset,uint64_t length
   if(capacity<2*kPageBytes || !length || offset%kPageBytes || length%kPageBytes ||
      offset>capacity-2*kPageBytes || length>capacity-2*kPageBytes-offset)
     return {Code::kInvalidArgument,"invalid SPDK discard range"};
-  // No bitmap or metadata flush. UNMAP has device-dependent read values; zeroes
-  // guarantee that removed data cannot reappear as an old CRC-valid page.
-  Impl::Completion zeroed(&p);
-  spdk_blob_io_write_zeroes(pin.get(),p.channel,(kPageBytes+offset)/p.io_unit,length/p.io_unit,Impl::Completion::Done,&zeroed);
-  const int rc=zeroed.Wait();
-  result=rc?SpdkRuntime::Error("zero discarded range",rc):p.Flush();
+  const uint64_t first=(kPageBytes+offset)/p.io_unit,limit=first+length/p.io_unit;
+  // A thin replacement already reads zeroes in its holes. Writing zeroes to
+  // those holes would allocate new clusters on an otherwise idempotent Trim.
+  for(uint64_t cursor=first;cursor<limit;) {
+    const auto [begin,end]=Impl::NextAllocatedExtent(pin.get(),cursor,limit);
+    if(begin==limit) break;
+    Impl::Completion zeroed(&p);
+    spdk_blob_io_write_zeroes(pin.get(),p.channel,begin,end-begin,Impl::Completion::Done,&zeroed);
+    if(const int rc=zeroed.Wait()) return UnknownMutation(SpdkRuntime::Error("zero discarded range",rc));
+    cursor=end;
+  }
+  result=p.Flush();
   return result.ok()?result:UnknownMutation(std::move(result));
 }
 Result PhotonSpdkChunkFS::AuditMappings(MemoryLocalKV& directory,const std::atomic<bool>& stopping,BlobAuditStats& published) {
@@ -1237,5 +1254,5 @@ SpdkIoStats PhotonSpdkChunkFS::stats() const {
   }
   return result;
 }
-const std::vector<TraceEvent>& PhotonSpdkChunkFS::trace() const { return impl_->events; }
+const std::vector<RtcEvent>& PhotonSpdkChunkFS::CaptureRtcEvents() { return impl_->events.Start(); }
 }  // namespace kyte::v2::local

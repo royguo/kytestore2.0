@@ -75,13 +75,17 @@ struct Worker {
   }
 };
 void RunRpc(const std::string& dir,size_t concurrency,size_t count,size_t bytes,const std::string& mode,uint64_t chunk_meta_checkpoint_interval,size_t extra_records,size_t initial_bytes,uint64_t read_offset) {
-  PhotonFileChunkFS fs(dir); Check(fs.Ready());
+  PhotonFileChunkFS fs(dir);
+  const auto& io_events=fs.CaptureRtcEvents();
+  Check(fs.Ready());
   MetadataBudget metadata({MetadataOptions::kMaxRecords,256ULL<<20});
   MemoryLocalKV kv(extra_records+concurrency,&metadata);
   for(size_t i=0;i<extra_records;++i) Check(kv.Put(1000000000ULL+i,ChunkState{4090,ChunkStatus::Writable}));
   LocalChunkStore store(kv,fs);
   std::unique_ptr<PhotonChunkMetaCheckpoint> chunk_meta_checkpoint;
-  PhotonChunkServer server(store); Check(server.Start());
+  PhotonChunkServer server(store);
+  const auto& rpc_events=server.CaptureRtcEvents();
+  Check(server.Start());
   const bool one_writer=mode=="one-writer" || mode=="one-writer-tail";
   const bool hot=mode=="hot-read" || mode=="hot-append" || one_writer;
   const bool reads=mode=="read" || mode=="hot-read";
@@ -143,8 +147,8 @@ void RunRpc(const std::string& dir,size_t concurrency,size_t count,size_t bytes,
   std::sort(write_latencies.begin(),write_latencies.end());
   std::cout<<"mode,connections,attempts,success,conflicts,errors,bytes,seconds,success_ops_s,MiB_s,p50_us,p99_us,p999_us,cpu_s,cpu_percent_one_core,maxrss_KiB,chunk_meta_checkpoint_interval_us,extra_records,chunk_meta_checkpoint_generation,os_voluntary_switches,os_involuntary_switches,initial_bytes,read_offset,read_success,write_success,read_p99_us,read_p999_us,write_p99_us,write_p999_us\n";
   std::cout<<mode<<','<<concurrency<<','<<concurrency*count<<','<<successful<<','<<conflicts<<','<<errors<<','<<bytes<<','<<seconds<<','<<successful/seconds<<','<<successful*bytes/seconds/1048576.0<<','<<Percentile(latencies,.5)<<','<<Percentile(latencies,.99)<<','<<Percentile(latencies,.999)<<','<<cpu_seconds<<','<<cpu_seconds/seconds*100<<','<<Rss()<<','<<chunk_meta_checkpoint_interval<<','<<extra_records<<','<<chunk_meta_checkpoint_info.generation<<','<<switches_end.ru_nvcsw-switches_start.ru_nvcsw<<','<<switches_end.ru_nivcsw-switches_start.ru_nivcsw<<','<<initial_bytes<<','<<read_offset<<','<<read_latencies.size()<<','<<write_latencies.size()<<','<<Percentile(read_latencies,.99)<<','<<Percentile(read_latencies,.999)<<','<<Percentile(write_latencies,.99)<<','<<Percentile(write_latencies,.999)<<'\n';
-  for(const auto& e:server.trace()) if(e.tid!=static_cast<long>(gettid())) ++errors;
-  for(const auto& e:fs.trace()) if(e.tid!=static_cast<long>(gettid())) ++errors;
+  for(const auto& e:rpc_events) if(e.tid!=static_cast<long>(gettid())) ++errors;
+  for(const auto& e:io_events) if(e.tid!=static_cast<long>(gettid())) ++errors;
   server.Stop();
   if(errors) throw std::runtime_error("benchmark errors / owner mismatch");
 }

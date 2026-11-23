@@ -3,6 +3,7 @@
 #include "kytestore/chunk_state.h"
 #include "kytestore/system_util.h"
 #include "kytestore/client/chunk_profile.h"
+#include "kytestore/protocol/chunk_pages.h"
 #include <array>
 #include <algorithm>
 #include <cstddef>
@@ -20,11 +21,11 @@
 // declarations; implementation-private handles remain members of their owner.
 namespace kyte::v2::local {
 using kytestore::client::ChunkCreateProfile;
-inline constexpr std::size_t kPageBytes = 4096;
-// Data page: CRC32C, valid payload length, append write sequence, payload.
-inline constexpr std::size_t kPageWriteSeqOffset = sizeof(std::uint32_t) + sizeof(std::uint16_t);
-inline constexpr std::size_t kHeaderBytes = kPageWriteSeqOffset + sizeof(std::uint64_t);
-inline constexpr std::size_t kPayloadBytes = kPageBytes - kHeaderBytes;
+using kytestore::protocol::kPageBytes;
+using kytestore::protocol::kPageWriteSeqOffset;
+using kytestore::protocol::kHeaderBytes;
+using kytestore::protocol::kPayloadBytes;
+using kytestore::protocol::DiscardedPages;
 using Page = std::array<std::byte, kPageBytes>;
 // Move-only buffer loan. A backend may supply registered DMA memory. The loan
 // must end before closing that backend and must stay on its owner thread.
@@ -357,7 +358,6 @@ struct RecoveryStats {
   uint64_t rolled_back_chunks=0, recovered_seals=0;
   uint64_t io_retries=0, deferred_chunks=0;
 };
-struct TraceEvent { std::string stage; long tid; };
 struct RpcAdmissionStats {
   uint64_t sdk_requests = 0;
   uint64_t large_io_requests = 0;

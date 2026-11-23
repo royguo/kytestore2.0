@@ -174,36 +174,61 @@ class ChunkRepairer::Sources {
 };
 
 Result ChunkRepairer::PageSequence(uint64_t id,const ChunkState& state,uint64_t first,uint64_t end,uint64_t& sequence,
-                                   std::span<const DiscardedPages> discarded,IoDeadline deadline) {
-  Result result;
-  auto neighbor=[&](uint64_t index,uint64_t& sn) -> Result {
-    auto checked=store_.bandwidth_.Acquire(RepairTraffic::Verify,kPageBytes,deadline);
-    PageBuffer page;
-    if(checked.ok()) checked=store_.fs_.AcquirePages(1,page);
-    if(checked.ok()) checked=store_.fs_.ReadPages(state.Object(id),index,page.pages(),nullptr,store_.fs_.RecoveryIoDeadline(deadline));
-    if(!checked.ok()) return checked;
-    const size_t used=std::min<uint64_t>(kPayloadBytes,state.length-index*kPayloadBytes);
-    checked=ChunkFormat::ValidateLogicalPage(*page.data,id,state,index,used);
-    if(checked.ok()) sn=ChunkFormat::WriteSeqSn(*page.data);
-    return checked;
+                                   std::optional<uint64_t>& invalid_page,std::span<const DiscardedPages> discarded,IoDeadline deadline) {
+  invalid_page.reset();
+  auto& fs=store_.fs_;
+  const auto total=ChunkFormat::DataPages(state.length);
+  const auto damage=state.damage?std::span(state.damage->pages).first(state.damage->count)
+                                :std::span<const DamageInfo::Range>{};
+  const auto damaged_at=[&](uint64_t index) {
+    return std::find_if(damage.begin(),damage.end(),[&](const auto& r) {
+      return index>=r.first && index-r.first<r.count;
+    });
   };
-  // A partial repair may border a known bad page or an authoritative hole.
-  // Select the nearest trustworthy sequence on either side without reading either.
-  auto skip=[&](const auto& ranges) {
-    for(auto it=ranges.rbegin();it!=ranges.rend();++it)
-      if(it->first<first && first-it->first<=it->count) first=it->first;
-    for(const auto& r:ranges)
-      if(r.first<=end && end-r.first<r.count) end=r.first+r.count;
+  // A replica may still serve a CRC-valid page inside an MS discard. Preserve
+  // its sequence when rewriting its neighbor. Scan physical holes in bounded batches.
+  auto neighbor=[&](uint64_t cursor,bool left,uint64_t& sn) -> Result {
+    while(left?cursor!=0:cursor<total) {
+      const uint64_t index=left?cursor-1:cursor;
+      if(auto bad=damaged_at(index);bad!=damage.end()) {
+        cursor=left?bad->first:bad->first+bad->count;
+        continue;
+      }
+      const auto range=std::lower_bound(discarded.begin(),discarded.end(),index,
+          [](const DiscardedPages& r,uint64_t page){return r.first+r.count<=page;});
+      const bool abandoned=range!=discarded.end() && range->first<=index;
+      uint64_t count=1;
+      if(abandoned) {
+        const auto available=left?cursor-range->first:std::min(total,range->first+range->count)-cursor;
+        count=std::min<uint64_t>({available,fs.BoundedBatchPages(),RepairBandwidth::kQuantum/kPageBytes});
+      }
+      const uint64_t start=left?cursor-count:cursor;
+      PageBuffer buffer;
+      auto result=store_.bandwidth_.Acquire(RepairTraffic::Verify,count*kPageBytes,deadline);
+      if(result.ok()) result=fs.AcquirePages(count,buffer);
+      if(result.ok()) result=fs.ReadPages(state.Object(id),start,buffer.pages().first(count),nullptr,fs.RecoveryIoDeadline(deadline));
+      if(!result.ok()) return result;
+      for(size_t i=0;i<count;++i) {
+        const auto slot=left?count-1-i:i;
+        const auto page_index=start+slot;
+        const auto& page=buffer.data[slot];
+        if(abandoned && (ChunkFormat::ZeroPage(page) || damaged_at(page_index)!=damage.end())) continue;
+        const size_t used=std::min<uint64_t>(kPayloadBytes,state.length-page_index*kPayloadBytes);
+        result=ChunkFormat::ValidateLogicalPage(page,id,state,page_index,used);
+        if(result.ok()) { sn=ChunkFormat::WriteSeqSn(page); return {}; }
+        if(!abandoned) {
+          invalid_page=page_index;
+          return result;
+        }
+      }
+      cursor=left?start:start+count;
+    }
+    return {};
   };
-  for(;;) {
-    const auto before=first,after=end;
-    skip(discarded);
-    if(state.damage) skip(std::span(state.damage->pages).first(state.damage->count));
-    if(first==before && end==after) break;
-  }
   uint64_t left=0,right=0;
-  if(first) { result=neighbor(first-1,left); if(!result.ok()) return result; }
-  if(end<ChunkFormat::DataPages(state.length)) { result=neighbor(end,right); if(!result.ok()) return result; }
+  auto result=neighbor(first,true,left);
+  if(result.ok()) result=neighbor(end,false,right);
+  if(!result.ok()) return result;
   if(right && left>right) return {Code::kInvalidPage,"decreasing sequence outside repair range"};
   sequence=left?left:right;
   return sequence?Result{}:store_.fs_.NextWriteSeqSn(sequence);
@@ -217,8 +242,9 @@ Result ChunkRepairer::Transfer(const ChunkRepairRequest& request,const ChunkStat
   uint32_t expected_crc=0,actual_crc=0;
 
   auto local_failure=[&](Result result) {
-    if(request.kind==RepairKind::Pages && fs.DeviceFailure(result.code))
-      return store_.ClassifyFailure(request.chunk_id,dest,std::move(result));
+    const bool missing_live_object=result.code==Code::kNotFound && (prefix || request.kind==RepairKind::Pages);
+    if(missing_live_object || (request.kind==RepairKind::Pages && fs.DeviceFailure(result.code)))
+      return store_.ClassifyFailure(request.chunk_id,prefix?*prefix:dest,std::move(result));
     return result;
   };
   for(const bool verify:{false,true}) {
@@ -250,9 +276,12 @@ Result ChunkRepairer::Transfer(const ChunkRepairRequest& request,const ChunkStat
         result=store_.bandwidth_.Acquire(RepairTraffic::Verify,kPageBytes,deadline);
         if(result.ok()) result=fs.AcquirePages(1,original);
         if(result.ok()) result=fs.ReadPages(key,begin/kPayloadBytes,original.pages(),nullptr,fs.RecoveryIoDeadline(deadline));
-        if(!result.ok()) return result;
-        result=ChunkFormat::ValidateReadOnlyPage(*original.data,request.chunk_id,prefix->unique_id,begin/kPayloadBytes,used);
-        if(!result.ok() || std::memcmp(original.data->data()+kHeaderBytes,buffer.Payload(0).data(),used)!=0)
+        if(!result.ok()) return local_failure(std::move(result));
+        const auto page=begin/kPayloadBytes;
+        result=ChunkFormat::ValidateReadOnlyPage(*original.data,request.chunk_id,prefix->unique_id,page,used);
+        if(!result.ok())
+          return store_.Fence(request.chunk_id,*prefix,std::move(result),ChunkStatus::BrokenReadOnly,begin,page,PageChecksum);
+        if(std::memcmp(original.data->data()+kHeaderBytes,buffer.Payload(0).data(),used)!=0)
           return store_.Fence(request.chunk_id,*prefix,{Code::kCorruption,"repair source disagrees with shared tail prefix"},
                               ChunkStatus::BrokenReadOnly,begin,UINT64_MAX,UnknownRange);
       }
@@ -339,7 +368,8 @@ Result ChunkRepairer::ResolveTopology(uint64_t id,RepairTopology& plan,IoDeadlin
   }
   return result;
 }
-Result ChunkRepairer::Run(const ChunkRepairRequest& req,const ChunkState& old,ChunkRepairResult& out,IoDeadline deadline) {
+Result ChunkRepairer::Run(const ChunkRepairRequest& req,const ChunkState& old,ChunkRepairResult& out,IoDeadline deadline,
+                          RepairTopology* resolved) {
   const bool install=req.kind==RepairKind::InstallReplica;
   const bool whole=req.kind!=RepairKind::Pages;
   if(whole ? (req.first_page || req.page_count) : (!req.page_count || old.status!=ChunkStatus::BrokenReadOnly))
@@ -360,9 +390,12 @@ Result ChunkRepairer::Run(const ChunkRepairRequest& req,const ChunkState& old,Ch
     auto checked=remaining.RemovePages({req.first_page,req.page_count});
     if(!checked.ok()) return checked;
   }
-  RepairTopology topology;
-  auto result=ResolveTopology(req.chunk_id,topology,deadline);
-  if(!result.ok()) return result;
+  RepairTopology fetched;
+  auto& topology=resolved?*resolved:fetched;
+  if(!resolved) {
+    auto result=ResolveTopology(req.chunk_id,topology,deadline);
+    if(!result.ok()) return result;
+  }
   if(!topology.revision || !topology.options.ValidProfile() || !topology.ValidDiscardRanges() ||
      !ChunkFormat::ValidExtent(topology.options.capacity,topology.length))
     return {Code::kConflict,"invalid repair revision, geometry or discard plan"};
@@ -454,8 +487,13 @@ Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req,const ChunkStat
     return ReplaceChunk(req,old,topology,sources,staging_uid,out,deadline);
   auto result=fs.EnsureLength(old.Object(req.chunk_id),dest.length);
   uint64_t sn=0;
-  if(result.ok()) result=PageSequence(req.chunk_id,old,first,ChunkFormat::DataPages(old.length),sn,topology.discarded,deadline);
-  if(!result.ok()) return result;
+  std::optional<uint64_t> invalid_page;
+  if(result.ok()) result=PageSequence(req.chunk_id,old,first,ChunkFormat::DataPages(old.length),sn,invalid_page,topology.discarded,deadline);
+  if(!result.ok()) {
+    if(invalid_page || result.code==Code::kNotFound)
+      return store_.ClassifyFailure(req.chunk_id,old,std::move(result),invalid_page.value_or(UINT64_MAX));
+    return result;
+  }
   const auto key=old.Object(req.chunk_id);
   store_.DropTail(req.chunk_id);
   auto& readers=store_.active_reads_[key];
@@ -467,12 +505,8 @@ Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req,const ChunkStat
   } guard{store_,key,readers};
   result=Transfer(req,dest,sources,first*kPayloadBytes,dest.length,sn,out,deadline,topology.discarded,&old);
   if(!result.ok()) return result;
-  RecoveryStats stats; bool retryable=false;
-  ChunkState inspected=dest;
-  result=fs.InspectChunk(req.chunk_id,inspected,stats,retryable);
+  result=VerifyInPlaceStructure(req.chunk_id,dest,deadline);
   if(!result.ok()) return result;
-  if(inspected.status!=ChunkStatus::Sealed || inspected.length!=dest.length)
-    return {Code::kCorruption,"suffix footer or structure failed verification"};
   RepairTopology plan;
   result=ResolveTopology(req.chunk_id,plan,deadline);
   if(!result.ok()) return result;
@@ -489,6 +523,22 @@ Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req,const ChunkStat
   out.unique_id=dest.unique_id; out.published=true;
   return {};
 }
+Result ChunkRepairer::VerifyInPlaceStructure(uint64_t id,const ChunkState& expected,IoDeadline deadline) {
+  const bool sealed=expected.status==ChunkStatus::Sealed;
+  auto result=store_.bandwidth_.Acquire(RepairTraffic::Verify,(sealed?2:1)*kPageBytes,deadline);
+  if(!result.ok()) return result;
+  ChunkState inspected=expected;
+  RecoveryStats stats;
+  bool retryable=false;
+  result=store_.fs_.InspectChunk(id,inspected,stats,retryable);
+  if(!result.ok()) return result;
+  if(inspected.status==expected.status && inspected.length==expected.length) return {};
+  // These checks inspect the live object. Its confirmed damage belongs to the next repair decision.
+  if(inspected.status==ChunkStatus::BrokenNotAvailable)
+    return store_.Fence(id,expected,{sealed?Code::kCorruption:Code::kChunkBroken,"invalid local repair target identity or extent"});
+  return store_.Fence(id,expected,{Code::kCorruption,"repaired target footer or logical length failed verification"},
+                      ChunkStatus::BrokenReadOnly,UINT64_MAX,UINT64_MAX,inspected.damage?inspected.damage->reasons:UnknownRange);
+}
 Result ChunkRepairer::CheckRepairTarget(uint64_t id,const ChunkState& selected) const {
   if(store_.IsFenced()) return {Code::kJournalUnavailable,"journal failed during repair"};
   ChunkState current;
@@ -502,17 +552,12 @@ Result ChunkRepairer::CheckRepairTarget(uint64_t id,const ChunkState& selected) 
 }
 Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req,const ChunkState& old,const DamageInfo& remaining,const RepairTopology& topology,Sources& sources,
                                   ChunkRepairResult& out,IoDeadline deadline) {
-  auto& fs=store_.fs_;
-  ChunkState identity=old;
-  RecoveryStats stats;
-  bool retryable=false;
-  auto result=store_.bandwidth_.Acquire(RepairTraffic::Verify,kPageBytes,deadline);
-  if(result.ok()) result=fs.InspectChunk(req.chunk_id,identity,stats,retryable);
-  if(!result.ok() || identity.status!=ChunkStatus::BrokenReadOnly)
-    return result.ok()?Result{Code::kChunkBroken,"page repair requires verified physical identity"}:result;
+  auto result=VerifyInPlaceStructure(req.chunk_id,old,deadline);
+  if(!result.ok()) return result;
   uint64_t sn=0;
-  result=PageSequence(req.chunk_id,old,req.first_page,req.first_page+req.page_count,sn,topology.discarded,deadline);
-  if(!result.ok()) return store_.ClassifyFailure(req.chunk_id,old,std::move(result));
+  std::optional<uint64_t> invalid_page;
+  result=PageSequence(req.chunk_id,old,req.first_page,req.first_page+req.page_count,sn,invalid_page,topology.discarded,deadline);
+  if(!result.ok()) return store_.ClassifyFailure(req.chunk_id,old,std::move(result),invalid_page.value_or(UINT64_MAX));
   store_.DropTail(req.chunk_id);
   const auto key=old.Object(req.chunk_id);
   auto& readers=store_.active_reads_[key];
@@ -558,15 +603,8 @@ Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req,const ChunkState
 
 Result ChunkRepairer::VerifySealed(uint64_t id,const ChunkState& state,const RepairTopology& topology,IoDeadline deadline) {
   auto& fs=store_.fs_;
-  RecoveryStats stats;
-  ChunkState inspected=state;
-  bool retry=false;
-  auto result=store_.bandwidth_.Acquire(RepairTraffic::Verify,2*kPageBytes,deadline);
-  if(result.ok()) result=fs.InspectChunk(id,inspected,stats,retry);
+  auto result=VerifyInPlaceStructure(id,state,deadline);
   if(!result.ok()) return result;
-  if(inspected.status!=ChunkStatus::Sealed)
-    return store_.Fence(id,state,{Code::kCorruption,"repaired replica failed structural verification"},
-                        inspected.status.Summary(),UINT64_MAX,UINT64_MAX,inspected.damage?inspected.damage->reasons:InvalidFooter);
   const uint64_t pages=ChunkFormat::DataPages(state.length);
   if(!pages) return {};
   PageBuffer buffer;
@@ -574,22 +612,21 @@ Result ChunkRepairer::VerifySealed(uint64_t id,const ChunkState& state,const Rep
   result=fs.AcquirePages(window,buffer);
   if(!result.ok()) return result;
   uint64_t sn=0;
-  size_t discard=0;
+  auto discarded=std::span(topology.discarded);
   for(uint64_t index=0;index<pages;) {
-    auto batch=buffer.pages().first(std::min<uint64_t>(window,pages-index));
+    // An in-place repair leaves abandoned pages alone, including valid data
+    // on a replica which missed Trim. Only fresh replacements promise zero pages.
+    if(!discarded.empty() && index==discarded.front().first) {
+      index+=discarded.front().count;
+      discarded=discarded.subspan(1);
+      continue;
+    }
+    const auto end=discarded.empty()?pages:discarded.front().first;
+    auto batch=buffer.pages().first(std::min<uint64_t>(window,end-index));
     result=store_.bandwidth_.Acquire(RepairTraffic::Verify,batch.size_bytes(),deadline);
     if(result.ok()) result=fs.ReadPages(state.Object(id),index,batch,nullptr,fs.RecoveryIoDeadline(deadline));
     if(!result.ok()) return result;
     for(const auto& page:batch) {
-      while(discard<topology.discarded.size() && topology.discarded[discard].first+topology.discarded[discard].count<=index) ++discard;
-      const bool hole=discard<topology.discarded.size() && topology.discarded[discard].first<=index;
-      if(hole) {
-        if(!ChunkFormat::ZeroPage(page))
-          return store_.Fence(id,state,{Code::kCorruption,"authoritative discard contains physical data"},
-                              ChunkStatus::BrokenReadOnly,UINT64_MAX,UINT64_MAX,UnknownRange);
-        ++index;
-        continue;
-      }
       const auto used=std::min<uint64_t>(kPayloadBytes,state.length-index*kPayloadBytes);
       result=ChunkFormat::ValidateReadOnlyPage(page,id,state.unique_id,index,used);
       if(!result.ok()) return store_.ClassifyFailure(id,state,std::move(result),index);
@@ -716,12 +753,30 @@ Result ChunkRepairer::Repair(const ChunkRepairRequest& req,ChunkRepairResult& ou
   if(!req.ValidTimeout()) return {Code::kInvalidArgument,"invalid repair deadline"};
   return Execute(req,output,deadline.Capped(req.timeout_us));
 }
-Result ChunkRepairer::RepairInBackground(const ChunkRepairRequest& req) {
-  // The maintainer owns the job. Time spent waiting for bandwidth must not expire it.
+Result ChunkRepairer::RepairInBackground(const KVRecord& candidate) try {
+  const auto& state=candidate.state;
+  if(!state.ReadyForRepair()) return {Code::kConflict,"repair requires a damaged replica with a seal decision"};
+  RepairTopology topology;
+  auto result=ResolveTopology(candidate.id,topology,{});
+  if(!result.ok()) return result;
+  // The lookup can yield before we own the repair slot. Keep the decision
+  // bound to the instance and damage the maintainer actually observed.
+  result=CheckRepairTarget(candidate.id,state);
+  if(!result.ok()) return result;
+  ChunkRepairRequest request{candidate.id,RepairKind::WholeChunk};
+  if(topology.discarded.empty() && state.damage && state.status==ChunkStatus::BrokenReadOnly) {
+    if(state.damage->reasons==MissingSuffix) request.kind=RepairKind::MissingTail;
+    else if(state.WasSealed() && state.damage->reasons==PageChecksum && state.damage->count) {
+      const auto range=state.damage->pages[0];
+      request={candidate.id,RepairKind::Pages,range.first,range.count};
+    }
+  }
+  // The initial authority read also supplies the transfer plan. A long
+  // bandwidth wait has no job deadline; publication rechecks that plan.
   ChunkRepairResult receipt;
-  return Execute(req,receipt,IoDeadline{});
-}
-Result ChunkRepairer::Execute(const ChunkRepairRequest& req,ChunkRepairResult& output,IoDeadline deadline) try {
+  return Execute(request,receipt,{},&topology);
+} catch(const std::bad_alloc&) { return {Code::kOutOfMemory,{}}; }
+Result ChunkRepairer::Execute(const ChunkRepairRequest& req,ChunkRepairResult& output,IoDeadline deadline,RepairTopology* resolved) try {
   if(size_t(req.kind)>=stats_.size() || !store_.repair_options_.ValidSourceAttempts() || !store_.repair_options_.window_pages ||
      store_.repair_options_.window_pages>ChunkRepairOptions::kMaxWindowPages)
     return {Code::kInvalidArgument,"invalid repair kind, window or source attempt count"};
@@ -761,7 +816,7 @@ Result ChunkRepairer::Execute(const ChunkRepairRequest& req,ChunkRepairResult& o
     } reservation{install?store_.kv_:nullptr,req.chunk_id};
     store_.repair_target_=req.chunk_id;
     struct TargetGuard { std::optional<uint64_t>& id; ~TargetGuard() { id.reset(); } } guard{store_.repair_target_};
-    result=Run(req,old,output,deadline);
+    result=Run(req,old,output,deadline,resolved);
   }
   LOG(INFO,kytestore::logging::Fields{output.published?output.unique_id:old.unique_id},"chunk_repair chunk=%llu old_uid=%llu kind=%s first_page=%llu pages=%llu verified_bytes=%llu new_uid=%llu published=%u code=%s detail=%s",
       (unsigned long long)req.chunk_id,(unsigned long long)old.unique_id,kytestore::client::kRepairNames[size_t(req.kind)].data(),

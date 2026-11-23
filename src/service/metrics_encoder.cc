@@ -308,20 +308,23 @@ std::string MetricsEncoder::RemoteWrite(const MetricsSnapshot& s,const MetricsOp
   return compressed;
 }
 void MetricsEncoder::LogSummary(const MetricsSnapshot& s,const MetricsSnapshot& previous,const MetricsOptions& options) noexcept {
+  if(!kytestore::logging::Enabled(kytestore::logging::Level::INFO)) return;
   const auto u=[](uint64_t n){return static_cast<unsigned long long>(n);};
   const double elapsed=s.monotonic_us>previous.monotonic_us?(s.monotonic_us-previous.monotonic_us)/1000000.0:0;
   LOG(INFO,"metrics_summary seq=%llu node=\"%s\" cluster=\"%s\" timestamp_ms=%llu window_seconds=%.3f interval_seconds=%llu inflight=%llu inflight_bytes=%llu admission_rejected=%llu",
       u(s.sequence),options.node.c_str(),options.cluster.c_str(),u(s.timestamp_ms),elapsed,u(s.interval_seconds),u(s.admission.inflight),u(s.admission.inflight_bytes),u(s.admission.rejected-previous.admission.rejected));
   for(size_t i=0;i<s.maintenance.tasks.size();++i) {
     const auto& t=s.maintenance.tasks[i];
+    const auto& old=previous.maintenance.tasks[i];
+    if(!t.started_at_us && t.started==old.started && t.completed==old.completed && t.failures==old.failures) continue;
     if(t.interval_us) LOG(INFO,"maintenance_summary task=%s started=%llu completed=%llu failed=%llu status=%s last_us=%llu delay_us=%llu running_us=%llu",
         MaintenanceStats::kNames[i],u(t.started),u(t.completed),u(t.failures),kytestore::client::CodeName(t.last_code),
         u(t.last_duration_us),u(t.last_delay_us),u(t.started_at_us?s.monotonic_us-t.started_at_us:0));
   }
   const auto& space=s.rpc.resources.metadata;
   const auto& disk=s.rpc.resources.disk_allocation;
-  LOG(INFO,"disk_space disk=%s logical_used_bytes=%llu logical_capacity_bytes=%llu physical_used_bytes=%llu physical_known=%u reclaim_pending=%llu usable_bytes=%llu free_bytes=%llu stop_writing_percent=%u watermark_rejections=%llu",
-      s.disk_id.data(),u(space.logical_used_bytes),u(space.logical_capacity_bytes),u(space.physical_used_bytes.value_or(0)),
+  LOG(INFO,"disk_space seq=%llu logical_used_bytes=%llu logical_capacity_bytes=%llu physical_used_bytes=%llu physical_known=%u reclaim_pending=%llu usable_bytes=%llu free_bytes=%llu stop_writing_percent=%u watermark_rejections=%llu",
+      u(s.sequence),u(space.logical_used_bytes),u(space.logical_capacity_bytes),u(space.physical_used_bytes.value_or(0)),
       unsigned(space.physical_used_bytes.has_value()),u(space.reclaim_pending),u(disk?disk->total_units*disk->unit_bytes:0),
       u(disk?disk->free_units*disk->unit_bytes:0),s.rpc.resources.stop_writing_capacity_rate,u(s.rpc.resources.watermark_rejections));
   LOG(INFO,"maintenance_progress chunk_meta_checkpoint_generation=%llu chunk_meta_checkpoint_base_chunk_journal_sn=%llu retention_pending=%llu retention_files=%llu repaired=%llu reclaimed=%llu audit_passes=%llu orphan=%llu missing=%llu duplicate=%llu invalid=%llu",
@@ -331,6 +334,7 @@ void MetricsEncoder::LogSummary(const MetricsSnapshot& s,const MetricsSnapshot& 
   for(size_t i=0;i<s.rpc.operations.size();++i) {
     if(RpcMetricsSnapshot::kOperations[i].empty()) continue;
     const auto& op=s.rpc.operations[i]; const auto& old=previous.rpc.operations[i];
+    if(op.requests==old.requests && op.completed==old.completed && op.bytes==old.bytes && op.failed==old.failed) continue;
     const auto count=op.latency.count-old.latency.count; uint64_t seen=0,p99=0;
     for(size_t j=0;count && j<op.latency.buckets.size();++j) {
       seen+=op.latency.buckets[j]-old.latency.buckets[j];
@@ -360,6 +364,7 @@ void MetricsEncoder::LogSummary(const MetricsSnapshot& s,const MetricsSnapshot& 
         int(IoOperationMetrics::kCounters[i].size()),IoOperationMetrics::kCounters[i].data(),u(io.counters[i]-old.counters[i]));
   }
   const auto log_queue=[&](const char* name,const kytestore::metrics::QueueSnapshot& q,const kytestore::metrics::QueueSnapshot& before) {
+    if(!q.depth && !before.depth && q.entered==before.entered) return;
     LOG(INFO,"metrics_queue seq=%llu queue=%s depth=%llu lifetime_peak=%llu bytes=%llu oldest_us=%llu entries=%llu",
       u(s.sequence),name,u(q.depth),u(q.peak),u(q.bytes),u(q.oldest_us),u(q.entered-before.entered));
   };
@@ -372,9 +377,11 @@ void MetricsEncoder::LogSummary(const MetricsSnapshot& s,const MetricsSnapshot& 
   log_queue("io_resume",s.rpc.resources.io_resume,previous.rpc.resources.io_resume);
   const auto& h=s.rpc.resources.handles;
   const auto& m=s.rpc.resources.metadata;
-  LOG(INFO,"metrics_metadata seq=%llu records=%llu preparing=%llu locators=%llu bytes=%llu peak_bytes=%llu byte_limit=%llu record_limit=%llu rejected=%llu writable=%llu sealed=%llu broken=%llu logical_deleted=%llu",
+  LOG(INFO,"metrics_metadata seq=%llu records=%llu preparing=%llu locators=%llu bytes=%llu peak_bytes=%llu byte_limit=%llu record_limit=%llu rejected=%llu writable=%llu sealed=%llu broken_readonly=%llu broken_not_available=%llu logical_deleted=%llu",
       u(s.sequence),u(m.records),u(m.preparing),u(m.locators),u(m.bytes),u(m.peak_bytes),u(m.byte_limit),u(m.record_limit),u(m.rejected),
-      u(m.states[0]),u(m.states[1]),u(m.states[2]),u(m.states[3]));
+      u(m.states[KYTESTORE_CHUNK_WRITABLE]),u(m.states[KYTESTORE_CHUNK_SEALED_STATE]),
+      u(m.states[KYTESTORE_CHUNK_BROKEN_READONLY]),u(m.states[KYTESTORE_CHUNK_BROKEN_NOT_AVAILABLE]),
+      u(m.states[KYTESTORE_CHUNK_LOGICAL_DELETED]));
   LOG(INFO,"metrics_handles seq=%llu resident=%llu capacity=%llu pinned=%llu peak=%llu hits=%llu misses=%llu evictions=%llu busy=%llu close_errors=%llu",
       u(s.sequence),u(h.resident),u(h.capacity),u(h.pinned),u(h.peak),u(h.hits),u(h.misses),u(h.evictions),u(h.busy),u(h.close_errors));
   const auto& creates=s.rpc.resources.blob_creates;

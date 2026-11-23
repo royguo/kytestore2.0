@@ -126,15 +126,16 @@ def call(stream, *args, **kwargs):
     return body
 
 class Server:
-    def __init__(self, binary, disk, log, *, fresh=False):
+    def __init__(self, binary, disk, log, *, fresh=False, meta_dir=None, checkpoint_interval_us=10000, extra=()):
         self.log = log
-        command = [str(binary), str(disk), "0", f"--node-config-dir={disk.parent / 'node-config'}"]
+        meta_dir = meta_dir if meta_dir is not None else disk.parent / "meta"
+        command = [str(binary), "0", f"--disk-data-dir={disk.parent}", f"--disk-meta-dir={meta_dir}", f"--node-config-dir={disk.parent / 'node-config'}"]
         if fresh:
             command.append("--format-spdk")
         with log.open("w") as output:
-            self.process = subprocess.Popen(command,
+            self.process = subprocess.Popen([*command, *extra],
                                             stdout=output, stderr=subprocess.STDOUT,
-                                            env=dict(os.environ, KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US="10000", KYTE_ADMIN_PORT="0"))
+                                            env=dict(os.environ, KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US=str(checkpoint_interval_us), KYTE_ADMIN_PORT="0"))
         try:
             until = time.monotonic() + 15
             while time.monotonic() < until:

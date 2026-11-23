@@ -38,6 +38,7 @@ struct ConcurrentAppend {
 };
 void Test() {
   PhotonSpdkChunkFS fs;
+  const auto& io_events=fs.CaptureRtcEvents();
   Page page{};
   assert(fs.ReadPage(1, 0, page).code == Code::kIoError);
   SpdkChunkOptions invalid;
@@ -76,6 +77,7 @@ void Test() {
   LocalChunkStore store(kv, fs, fs.LogicalCapacity());
   store.SetLifecycle(&lifecycle);
   PhotonChunkServer server(store);
+  const auto& rpc_events=server.CaptureRtcEvents();
   Check(server.Start());
   PhotonChunkClient client{RpcRequestSource::Internal};
   Check(client.Connect("127.0.0.1", server.port()));
@@ -93,7 +95,13 @@ void Test() {
   ChunkInfo info; Check(client.GetInfo(7,info));
   kytestore_seal_info_t seal{info.length,1,123,UINT64_MAX,info.unique_id};
   Check(client.Seal(7,seal));
+  const auto allocated=fs.PhysicalUsedBytes();
+  const auto logical=kv.Metadata();
+  const auto journal_sn=lifecycle.chunk_journal_sn;
   Check(client.Trim(7,info.unique_id,kPayloadBytes,2*kPayloadBytes));
+  assert(allocated && fs.PhysicalUsedBytes()==allocated && lifecycle.chunk_journal_sn==journal_sn);
+  assert(kv.Metadata().logical_used_bytes==logical.logical_used_bytes &&
+         kv.Metadata().logical_capacity_bytes==logical.logical_capacity_bytes);
   std::string batch_output;
   for(size_t i=0;i<12;++i) assert(client.Read(7,kPayloadBytes,1,batch_output).code==Code::kCrcFailed && batch_output.empty());
 
@@ -189,7 +197,7 @@ void Test() {
 
   const long owner = syscall(SYS_gettid);
   size_t read_submit = 0, read_callback = 0, write_submit = 0, write_callback = 0;
-  for(const auto& event : fs.trace()) {
+  for(const auto& event : io_events) {
     assert(event.tid == owner);
     if(event.stage == "spdk_read_submit") ++read_submit;
     if(event.stage == "spdk_read_callback") ++read_callback;
@@ -198,7 +206,7 @@ void Test() {
   }
   assert(read_submit > 0 && read_submit == read_callback);
   assert(write_submit > 0 && write_submit == write_callback);
-  for(const auto& event : server.trace()) assert(event.tid == owner);
+  for(const auto& event : rpc_events) assert(event.tid == owner);
   std::cout << "PASS TCP SDK -> ChunkServer -> Blobstore -> SPDK malloc bdev; owner_tid=" << owner
             << " read_submit/callback=" << read_submit << '/' << read_callback
             << " write_submit/callback=" << write_submit << '/' << write_callback << '\n';

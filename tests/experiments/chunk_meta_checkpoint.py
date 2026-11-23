@@ -110,7 +110,6 @@ def main():
                     if placement == "separate":
                         external = tempfile.TemporaryDirectory(dir=args.separate_meta_dir, prefix="kyte-meta-")
                         node.meta = Path(external.name)
-                        options.append("--meta-dir=" + str(node.meta))
                     node.start(extra=options)
                     row = measure(node, args.client_lib.resolve(), args.seconds, args.client_cpus, us > 0, workload == "mixed")
                     row.update(workload=workload, placement=placement, round=index + 1, interval_us=us,

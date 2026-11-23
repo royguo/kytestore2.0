@@ -9,6 +9,12 @@ project(KyteStore2 VERSION 0.0.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+option(KYTE_RELEASE_BUNDLE "Use portable source paths in release diagnostics" OFF)
+if(KYTE_RELEASE_BUNDLE)
+  add_compile_options("-ffile-prefix-map=${PROJECT_SOURCE_DIR}=."
+    "-ffile-prefix-map=${PROJECT_BINARY_DIR}=build" "-ffile-prefix-map=${SPDK_ROOT}=spdk"
+    "-ffile-prefix-map=${PHOTON_ROOT}=photon")
+endif()
 set(KYTE_PROCESS_ALLOCATOR "jemalloc" CACHE STRING "Process allocator for KyteStore executables: jemalloc or system")
 set_property(CACHE KYTE_PROCESS_ALLOCATOR PROPERTY STRINGS jemalloc system)
 add_library(kytestore_process_allocator INTERFACE)
@@ -201,6 +207,23 @@ if(KYTE_ENABLE_SPDK)
   target_link_libraries(kytestore_chunkserver PRIVATE kyte_spdk)
   add_executable(kyte_spdk_demo tools/spdk_chunk_demo.cc)
   target_link_libraries(kyte_spdk_demo PRIVATE kyte_spdk)
+  # Photon's exported sys/socket.h is C++-only. Keep its include path out of the C decoder.
+  add_library(kyte_image_identity OBJECT tools/chunk_tools/image_identity.c)
+  target_include_directories(kyte_image_identity SYSTEM PRIVATE "${SPDK_ROOT}" "${SPDK_ROOT}/include")
+  add_executable(chunk_tools tools/chunk_tools/main.cc tools/chunk_tools/offline.cc
+    tools/chunk_tools/online.cc tools/chunk_tools/status.cc $<TARGET_OBJECTS:kyte_image_identity>)
+  target_include_directories(chunk_tools SYSTEM PRIVATE "${SPDK_ROOT}" "${SPDK_ROOT}/include")
+  target_compile_definitions(chunk_tools PRIVATE KYTE_TOOLS_VERSION="${PROJECT_VERSION}")
+  target_link_libraries(chunk_tools PRIVATE kyte_spdk CURL::libcurl)
+  set_target_properties(kytestore_chunkserver chunk_tools kyte_chunk_demo kyte_spdk_demo
+    PROPERTIES INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+  set_target_properties(kytestore_client PROPERTIES INSTALL_RPATH "$ORIGIN")
+  install(TARGETS kytestore_chunkserver chunk_tools kyte_chunk_demo kyte_spdk_demo
+          RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(PROGRAMS scripts/stop-chunkserver.py DESTINATION ${CMAKE_INSTALL_BINDIR})
+  install(FILES cmake/release/openssl.cnf DESTINATION share/kytestore)
+  install(FILES LICENSE THIRD_PARTY.md DESTINATION share/licenses/kytestore)
+  install(DIRECTORY docs/publish/ DESTINATION share/doc/kytestore FILES_MATCHING PATTERN "*.md")
 endif()
 
 if(KYTE_ENABLE_PHOTON)

@@ -13,17 +13,18 @@ class ResourceTest {
  public:
   static void Run(const std::string& directory) {
     cpu_set_t original{}; assert(::sched_getaffinity(0,sizeof(original),&original)==0);
-    const auto image=directory+"/disk.img";
+    const auto image=directory+"/"+ChunkServerConfig::kAioImageName;
     std::ofstream(image).close();
     std::filesystem::resize_file(image,32ULL<<20);
-    const std::string_view arguments[]={image,"0"};
+    const std::string data="--disk-data-dir="+directory,meta="--disk-meta-dir="+directory+"/meta";
+    const std::string_view arguments[]={"0",data,meta};
     ChunkServerConfig config;
     assert(ChunkServerConfigLoader::Parse(arguments,config,[](auto){return std::nullopt;}).ok());
     ProcessResourceReport report;
     assert(ProcessResources::Inspect(config,report).ok());
     assert(CPU_ISSET(report.owner_cpu,&original));
     assert(report.required_fds<=report.fd_limit && report.helper_cpus.size()>0);
-    assert(!std::filesystem::exists(image+".meta"));
+    assert(!std::filesystem::exists(directory+"/meta"));
     // Blob handles share the image FD. Directory entries do not affect its budget.
     const auto before=report.required_fds;
     std::ofstream(directory+"/1.chunk").put('x');

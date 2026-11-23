@@ -44,13 +44,16 @@ uint64_t ProcessResources::CgroupMemoryLimit() {
 }
 Result ProcessResources::InspectStorage(ChunkServerConfig& c) {
   namespace fs=std::filesystem;
+  const auto data=fs::weakly_canonical(fs::absolute(c.disk_data_dir));
+  const auto metadata=fs::weakly_canonical(fs::absolute(c.disk_meta_dir));
+  const auto node=fs::weakly_canonical(fs::absolute(c.membership.node_config_dir));
+  if(data==metadata || node==metadata || data==node)
+    return {Code::kInvalidArgument,"use distinct directories for disk data, disk metadata and node config"};
+  if(!fs::is_directory(data)) return {Code::kInvalidArgument,"disk-data-dir must be an existing directory"};
   if(c.StoresChunksInFiles()) {
-    struct stat st{};
-    if(::lstat(c.address.c_str(),&st) || !S_ISDIR(st.st_mode))
-      return {Code::kInvalidArgument,"photon-uring requires an existing directory"};
-    if(c.spdk.format && !fs::is_empty(c.address))
+    if(c.spdk.format && !fs::is_empty(data))
       return {Code::kConflict,"photon-uring initialization requires an empty directory"};
-    if(!c.spdk.format && !fs::is_directory(fs::path(c.address)/ChunkServerConfig::kFileChunkDirectory))
+    if(!c.spdk.format && !fs::is_directory(data/ChunkServerConfig::kFileChunkDirectory))
       return {Code::kCorruption,"missing photon-uring chunk directory"};
   } else if(c.spdk.device==SpdkChunkOptions::Device::Aio) {
     struct stat st{};
@@ -60,18 +63,6 @@ Result ProcessResources::InspectStorage(ChunkServerConfig& c) {
     if(::access(c.spdk.address.c_str(),R_OK|W_OK)) return {Code::kIoError,"AIO image is not readable/writable"};
     c.spdk.device_bytes=st.st_size; c.origins["device-mib"]=ConfigOrigin::Derived;
   }
-  if(c.spdk.device==SpdkChunkOptions::Device::Nvme) {
-    const auto& address=c.spdk.address;
-    const auto device=fs::path("/sys/bus/pci/devices")/address;
-    if(!fs::exists(device)) return {Code::kNotFound,"NVMe PCI device is not present"};
-    std::string pci_class;
-    if(!(std::ifstream(device/"class")>>pci_class) || pci_class!="0x010802")
-      return {Code::kInvalidArgument,"configured PCI function is not an NVMe controller"};
-    const auto driver=fs::exists(device/"driver")?fs::canonical(device/"driver").filename().string():std::string{};
-    if(driver!="vfio-pci" && driver!="uio_pci_generic" && driver!="igb_uio")
-      return {Code::kInvalidArgument,"NVMe device must already be bound to a supported userspace driver"};
-  }
-  const fs::path metadata=c.metadata_directory;
   if(fs::exists(metadata)) {
     if(!fs::is_directory(metadata)) return {Code::kInvalidArgument,"metadata path is not a directory"};
     if(::access(metadata.c_str(),R_OK|W_OK|X_OK)) return {Code::kIoError,"metadata directory is not accessible"};

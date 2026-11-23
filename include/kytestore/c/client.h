@@ -174,7 +174,8 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read_allocated(
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_get_info(
     kytestore_client_t*, uint64_t id, kytestore_chunk_info_t*, kytestore_error_t*);
 // Supply the local unique_id observed when deciding to discard or delete.
-// A different instance returns CONFLICT. Trim accepts aligned interior pages of a Sealed chunk.
+// A different instance returns CONFLICT. Trim accepts bytes within the sealed EOF
+// and discards only wholly covered interior data pages. An empty effective range succeeds.
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_trim(
     kytestore_client_t*, uint64_t id, uint64_t unique_id, uint64_t offset, uint64_t length, kytestore_error_t*);
 typedef struct kytestore_seal_info {

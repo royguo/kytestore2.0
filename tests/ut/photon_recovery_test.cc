@@ -76,6 +76,7 @@ void TestRecoveryScan(const std::string& directory, const std::string& original)
     WriteFixture(directory+"/"+std::to_string(id)+".chunk",data);
   }
   PhotonFileChunkFS fs(directory);
+  const auto& io_events=fs.CaptureRtcEvents();
   Check(fs.Ready());
   MemoryLocalKV kv;
   ChunkState empty; empty.options={1ULL<<20,false};
@@ -126,7 +127,7 @@ void TestRecoveryScan(const std::string& directory, const std::string& original)
   Check(store.GetInfo(90,info)); assert(info.Status()==uint32_t(ChunkStatus::BrokenNotAvailable));
   Check(store.GetInfo(3,info)); assert(info.recovery_flags==kytestore::client::kRecovered);
   assert(stats.rolled_back_chunks==1);
-  for(const auto& e:fs.trace()) assert(e.stage.find("prefix")==std::string::npos);
+  for(const auto& e:io_events) assert(e.stage.find("prefix")==std::string::npos);
   Check(store.Append(12,kytestore::tests::ObservedUid(store,12),0,"resume"));
   std::string output;
   Check(store.Read(12,0,6,output)); assert(output=="resume");
@@ -166,6 +167,7 @@ void Test(const std::string& directory) {
   WriteFixture(unpublished,std::string(kPageBytes,'x'));
   {
     PhotonFileChunkFS fs(directory);
+    const auto& io_events=fs.CaptureRtcEvents();
     Check(fs.Ready());
     disk_id = fs.disk_id();
     assert(disk_id.size() == 32);
@@ -213,11 +215,11 @@ void Test(const std::string& directory) {
     assert(store.Append(2,kytestore::tests::ObservedUid(store,2), 2048, "x").code == Code::kChunkBroken);
     Check(store.Read(1, 0, 4096, out));
     assert(out == first + second);
-    for (const auto& event : fs.trace()) {
+    for (const auto& event : io_events) {
       assert(event.tid == ::syscall(SYS_gettid));
       assert(event.stage.find("sync") == std::string::npos);
     }
-    assert(!fs.trace().empty());
+    assert(!io_events.empty());
     assert(::access((directory + "/1.meta").c_str(), F_OK) != 0);
     assert(::access((directory + "/1.meta.tmp").c_str(), F_OK) != 0);
     assert(::access((directory + "/2.meta").c_str(), F_OK) != 0);

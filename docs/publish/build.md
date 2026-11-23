@@ -17,6 +17,21 @@ Build Photon, protobuf and Snappy with the server's C++ standard library. Applic
 - Set `PHOTON_ROOT` to the Photon build directory containing `include/` and `output/libphoton.a`. Set `LIBAIO_LIBRARY` to the full path of the Linux libaio library. The pinned dependency revisions are recorded in the [third-party inventory](../../THIRD_PARTY.md).
 - Install development files for OpenSSL, zlib, protobuf (including `protoc`), Snappy and libcurl 7.85 or newer. Executables use jemalloc by default. Set `-DKYTE_PROCESS_ALLOCATOR=system` to select the system allocator.
 
+## Relocatable Linux bundle
+
+After configuring the dependency prefixes described on this page, run the root build script. It uses a separate Release build directory, Clang/libc++ by default, the SPDK AIO backend and the production targets. Packaging requires Python 3.9+, Git, patchelf, GNU binutils, flock, ldd and sha256sum. The build host provides the development headers and static archives.
+
+```sh
+./build.sh
+./build.sh --output "$ARTIFACTS" --jobs 8 -- -DCMAKE_PREFIX_PATH="$DEPS_PREFIX"
+```
+
+The default output is an unpacked directory and a matching tar.gz in `output/`. The directory name includes the Git revision and a digest of the contents. A dirty build records its working-tree fingerprint. Deploy the entire directory. `bin/` contains the ChunkServer, operator toolkit, graceful shutdown script and two example programs. `lib/` contains the Client, its CMake package and runtime libraries. `include/` contains the SDK headers. Documentation, component licenses, `manifest.json` and `SHA256SUMS` travel with the bundle.
+
+The manifest records the architecture and minimum glibc symbol version. Use a compatible Linux host with the required CPU instructions, a filesystem supporting direct IO and host CA certificates when using HTTPS metrics. The shutdown script requires Python 3. Bundling follows the ELF dependency closure and checks resolution after installing relative library search paths. Install the distribution's copyright files on Debian-based builders. For privately built runtime libraries, supply their notices under `KYTE_LICENSE_DIR/<SONAME>/`. Static component notices can be supplied under the corresponding component name. Use `sha256sum -c SHA256SUMS` from the unpacked directory. [Operator commands](chunk-tools.md)
+
+SPDK loads the deployment's OpenSSL configuration during startup. A minimal container using the built-in default provider can select the bundled configuration with `export OPENSSL_CONF="$PWD/share/kytestore/openssl.cnf"` from the release directory. Sites using a custom provider supply its policy and provider module.
+
 ## Clang with libc++ on Linux
 
 To build dependencies in their own fresh build directories, select the matching compiler and standard library in their build shell. The top-level KyteStore default already supplies these settings when configured in a clean shell.
@@ -76,28 +91,29 @@ cmake --build build-spdk -j4
 
 ## ChunkServer storage target
 
-The default build selects a block device at startup from the first positional argument. Each Chunk occupies a spdk blob. The SDK uses the same TCP endpoint and protocol for both targets.
+The standalone server uses SPDK AIO over one preprovisioned image per process. Supply the service port and two static directory options. The same paths can be set through `KYTE_DISK_DATA_DIR` and `KYTE_DISK_META_DIR`. Command-line values take precedence. Raw NVMe targets are currently disabled.
 
-| Target | Prerequisites | Disk metadata |
+| Option | Scope | Contents |
 |---|---|---|
-| `/data00/kyte/disk.img` | An existing, writable regular file on a direct-I/O filesystem, at least 16 MiB and large enough for the configured Chunk, with a size divisible by 4 KiB. Linux native AIO submits the requests. | Defaults to `/data00/kyte/disk.img.meta`, overridable with `--meta-dir`. |
-| `nvme://0000:81:00.0/2` | A PCIe NVMe controller bound to a supported userspace driver such as `vfio-pci`, with hugepages available to SPDK. Use its full PCI address and decimal namespace ID. Omitting `/2` selects namespace 1. One ChunkServer owns the controller. | Set `--meta-dir` to a persistent directory dedicated to the target namespace. |
+| `--disk-data-dir` | One disk | An existing directory containing `device.img`. Supply a writable regular file, at least 16 MiB, large enough for the configured Chunk and aligned to 4 KiB. The image size sets the device capacity. |
+| `--disk-meta-dir` | One disk | The matching `disk.conf`, chunk operation journal and chunk meta checkpoints. First initialization can create this directory. Keep it paired with its image across restarts. |
+| `--node-config-dir` | One node | The shared `chunkserver.conf` for all disk processes on the node. Defaults to `/var/lib/kytestore`. |
 
-Use the same node configuration directory across disks on a node. Keep each namespace or image paired with its own metadata directory. The server validates the identity stored there against the identity on the device. Selecting a different target mounts that target's store. A data migration requires a separate copy or replica repair.
+Use distinct directories on persistent filesystems that support direct I/O. Data and metadata can share a filesystem. If they do, reserve free filesystem space outside the image for metadata growth. The server checks the on-image identity against the disk metadata at startup. [Metadata capacity](chunk-layout.md#disk-metadata-capacity) · [Startup validation](../../src/service/process_resources.cc)
 
 ```sh
 # Set TMPDIR to a filesystem that supports direct I/O.
 disk_dir=$(mktemp -d "${TMPDIR:-/tmp}/kyte-aio.XXXXXX")
-truncate -s 256M "$disk_dir/device.img"
-./build-spdk/kytestore_chunkserver "$disk_dir/device.img" 19000 --node-config-dir="$disk_dir/node" --format-spdk
-# After stopping the server, reopen the same store.
-./build-spdk/kytestore_chunkserver "$disk_dir/device.img" 19000 --node-config-dir="$disk_dir/node"
-
-# Validate the configuration for a provisioned PCI controller, without opening or modifying it.
-./build-spdk/kytestore_chunkserver nvme://0000:81:00.0/2 19000 --meta-dir=/var/lib/kyte/disk2 --check-config
+mkdir "$disk_dir/data"
+fallocate -l 256M "$disk_dir/data/device.img"
+export KYTE_DISK_DATA_DIR="$disk_dir/data" KYTE_DISK_META_DIR="$disk_dir/meta"
+export KYTE_NODE_CONFIG_DIR="$disk_dir/node"
+./build-spdk/kytestore_chunkserver 19000 --check-config
+# Initialize the new image on the first start.
+./build-spdk/kytestore_chunkserver 19000 --format-spdk
+# Reopen the same disk after stopping the server.
+./build-spdk/kytestore_chunkserver 19000
 ```
-
-For an existing NVMe store, start with the same command and omit `--check-config`. Initializing a fresh namespace also requires `--format-spdk`. Formatting checks for fresh metadata and a zero device header, then clears the blobstore data region. Use it only on a namespace or image dedicated to the new store. Loading a store that fails validation reports an error. The node configuration directory defaults to `/var/lib/kytestore`. [Startup validation](../../src/service/process_resources.cc) · [Disk initialization](../../src/chunkserver/spdk_chunk.cc)
 
 The disk owner polls outstanding SPDK operations by default. Once idle, it sleeps for up to `idle-poll-us` (50 µs by default), and a new submission wakes it immediately. On Linux SPDK AIO, the startup option `--spdk-aio-interrupts` selects completion events to reduce CPU consumption. With that option and a positive idle interval, the owner waits on SPDK's completion descriptor instead of repeatedly checking a pending IO. Setting `idle-poll-us=0` requests continuous polling. Both paths submit and complete on the same owner. [Disk owner implementation](../../src/chunkserver/spdk_chunk.cc) · [Measured latency and CPU](../benchmarks/2026-11-22/foreground-io.md)
 
@@ -107,11 +123,11 @@ Configure Photon with `PHOTON_ENABLE_URING=ON` and install the liburing headers 
 
 | Startup option | Storage target | Data path |
 |---|---|---|
-| `--io-engine=auto` (default) | Image file or `nvme://BDF[/NSID]` | SPDK AIO for an image, SPDK's PCIe driver for NVMe |
-| `--io-engine=spdk-aio` | Image file | spdk blob over Linux AIO |
-| `--io-engine=spdk-uring` | Image file | Same spdk blob format over the experimental SPDK io_uring bdev |
+| `--io-engine=auto` (default) | `device.img` in the data directory | spdk blob over Linux AIO |
+| `--io-engine=spdk-aio` | `device.img` in the data directory | spdk blob over Linux AIO |
+| `--io-engine=spdk-uring` | `device.img` in the data directory | Same spdk blob format over the experimental SPDK io_uring bdev |
 | `--io-engine=photon-uring` | Directory on a filesystem that supports direct IO | One direct-IO file per Chunk, submitted through Photon's io_uring event engine |
 
-For a new experimental file store, supply an empty directory and `--format-spdk` on its first start. The directory then holds its disk identity, journal, checkpoint and a `chunks/` subdirectory. Put `--node-config-dir` outside this directory. Restart with the same directory and omit the format flag. Switching between the two SPDK image drivers also uses the same image and metadata directory without formatting. The directory engine stores the shared Chunk page format in individual files and cannot mount a Blobstore image.
+For the experimental Photon file engine, supply an empty data directory on first format. It stores a disk identity and a `chunks/` subdirectory there. The journal and checkpoint use the configured disk metadata directory. Reopen both directories together. The two SPDK image drivers can reopen the same image and metadata without formatting. The Photon file engine uses individual Chunk files.
 
 The SDK benchmark runs an independent ChunkServer for each engine, compares payloads and reopens each store. Use `--owner-cpu`, `--helper-cpus` and `--sdk-cpus` to match the CPU placement of the test machine. [Measurement and reproduction](../benchmarks/2026-11-22/chunk-io-engines.md)

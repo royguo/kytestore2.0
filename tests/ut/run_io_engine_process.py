@@ -23,6 +23,12 @@ def main(server, client, scratch):
                     if initial:
                         subprocess.run([client, "--case", "client_c", port], timeout=30, check=True)
                     subprocess.run([client, "--case", "sdk", mode, port], timeout=45, check=True)
+                    assert (target.parent / "meta" / "chunk_op_journal").is_file()
+                    assert not (target / "chunk_op_journal").exists()
+                    if mounted == "photon-uring":
+                        assert any((target / "chunks").glob("*.chunk"))
+                    else:
+                        assert (target / "device.img").is_file()
             print(f"{engine} -> {mounts[engine]}: SDK lifecycle and post-SIGKILL readback passed", flush=True)
 
 

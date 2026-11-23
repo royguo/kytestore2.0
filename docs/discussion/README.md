@@ -9,6 +9,8 @@ These notes preserve design decisions, investigations and proposals at the time 
 | Disk and I/O | [Photon and SPDK](phase2-spdk.md), [spdk blob allocation and tail writes](spdk-blob-writes.md), [shared DMA buffers](dma-zero-copy.md) |
 | Capacity and operations | [Admission](admission-controller.md), [memory budget](memory-budget.md), [metadata capacity](metadata-capacity.md), [startup configuration](server-configuration.md), [online parameters](online-parameters.md), [membership](chunkserver-membership.md), [distributed Chunk creation and reconciliation](chunk-creation-and-reconciliation.md) |
 | Observability | [Metrics](chunkserver-metrics.md), [logging](logging.md), [AdminServer proposal](adminserver-metrics.md) |
+| Operations tooling | [Chunk inspection, repair, backup and release bundle proposal](chunk-tools.md) |
+| Distributed metadata | [RootServer membership storage and takeover](rootserver-metadata.md) |
 | Reviews and open decisions | [Single-node reference audit](chunkserver-reference-audit.md), [single-node functional readiness](chunkserver-functional-readiness.md), [single-node hardening](single-node-hardening-plan.md), [scale](chunk-scale-hardening.md), [reliability](chunkserver-reliability.md), [append retries](append-retry-and-journal-status.md), [reference design decisions](chunkserver-reference-decisions.md) |
 | Earlier designs | [Header layout V5](chunk-layout-v5.md), [page layout V6](chunk-layout-v6.md), [append part tracking](append-recovery-parts.md), [phase plan](phase-plan.md) |
 | Project conventions and origins | [Code organization](code-organization.md), [repository migration](repository-migration.md) |

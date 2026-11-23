@@ -46,7 +46,11 @@ struct Context {
   kytestore_trace_options_t trace{};
   Timings* timings=nullptr;
   static Context* Current() noexcept;
-  static kytestore_trace_options_t Options() noexcept;
+  static Timings* CurrentTimings() noexcept {
+    const auto* ctx=Current();
+    return ctx?ctx->timings:nullptr;
+  }
+  static kytestore_trace_options_t Options(const Context* current=Current()) noexcept;
   static kytestore_trace_options_t ExchangeCallerTrace(kytestore_trace_options_t) noexcept;
   static void ObserveInstance(uint64_t chunk,uint64_t uid) noexcept {
     if(auto* ctx=Current(); ctx && ctx->chunk_id==chunk) ctx->unique_id=uid;
@@ -57,10 +61,9 @@ struct Context {
 };
 class StageTimer {
  public:
-  explicit StageTimer(Stage stage) noexcept : stage_(stage) {
-    if(auto* ctx=Context::Current()) times_=ctx->timings;
-    if(times_) start_=SystemUtil::MonotonicMicros();
-  }
+  explicit StageTimer(Stage stage) noexcept : StageTimer(Context::CurrentTimings(),stage) {}
+  StageTimer(Timings* times,Stage stage) noexcept
+      : stage_(stage),times_(times),start_(times?SystemUtil::MonotonicMicros():0) {}
   ~StageTimer() { Stop(); }
   StageTimer(const StageTimer&)=delete;
   StageTimer& operator=(const StageTimer&)=delete;
@@ -69,7 +72,7 @@ class StageTimer {
   }
  private:
   Stage stage_;
-  Timings* times_=nullptr;
-  uint64_t start_=0;
+  Timings* times_;
+  uint64_t start_;
 };
 }

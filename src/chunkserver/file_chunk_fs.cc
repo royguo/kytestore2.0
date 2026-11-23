@@ -153,7 +153,7 @@ struct PhotonFileChunkFS::Impl {
   HandleCache<int,-1,ChunkObjectKey> files;
   using FilePin=HandleCache<int,-1,ChunkObjectKey>::Pin;
   photon::mutex handle_mutex;
-  std::vector<TraceEvent> events;
+  RtcEventRecorder events;
   kytestore::metrics::QueueTracker data_pending;
   long owner = kytestore::SystemUtil::ThreadId();
   RecoveryInspections inspections;
@@ -179,12 +179,15 @@ struct PhotonFileChunkFS::Impl {
     ready={Code::kUnsupported,"direct-file io_uring needs an experimental build"};
     return;
 #endif
+    // Bind the separate data directory to this disk for the lifetime of the mount.
+    ready=private_metadata.Open(config.disk_data_dir,identity.node_id(),config.spdk.format,identity.disk_id());
+    if(!ready.ok()) return;
     if(config.spdk.format) {
-      if(::mkdirat(identity.fd(),ChunkServerConfig::kFileChunkDirectory,0700)!=0 || ::fsync(identity.fd())!=0) {
+      if(::mkdirat(private_metadata.fd(),ChunkServerConfig::kFileChunkDirectory,0700)!=0 || ::fsync(private_metadata.fd())!=0) {
         ready=IoUtil::Error("create durable chunk directory"); return;
       }
     }
-    data_directory.value=::openat(identity.fd(),ChunkServerConfig::kFileChunkDirectory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    data_directory.value=::openat(private_metadata.fd(),ChunkServerConfig::kFileChunkDirectory,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
     directory_fd=data_directory.value;
     if(directory_fd<0) ready=IoUtil::Error("open chunk directory");
     else discard_supported=FileIo::ProbeDiscard(directory_fd);
@@ -213,12 +216,8 @@ struct PhotonFileChunkFS::Impl {
     struct Guard {bool& busy; ~Guard(){busy=false;}} guard{lifecycle_busy};
     return task.Execute();
   }
-  void Trace(const char* stage) noexcept {
-    try { if (events.size() < 4096) events.push_back({stage, kytestore::SystemUtil::ThreadId()}); }
-    catch(const std::bad_alloc&) { }
-  }
   Result ReadRecoveryPages(int fd,uint64_t index,std::span<Page> pages,bool footer,bool& retryable_io) {
-    Trace(footer ? "recovery_footer_submit" : "recovery_tail_submit");
+    events.Record(footer ? "recovery_footer_submit" : "recovery_tail_submit");
 #ifdef KYTE_ENABLE_FAULT_INJECTION
     Code injected;
     if(kytestore::fault::Inject("file.recovery_read",injected)) {
@@ -228,7 +227,7 @@ struct PhotonFileChunkFS::Impl {
 #endif
     const auto n=Submit(fd,pages.data(),pages.size_bytes(),index*kPageBytes,false);
     if(n<0) return FileIo::RecoveryReadError(footer ? "read footer during recovery" : "read tail during recovery",retryable_io);
-    Trace(footer ? "recovery_footer_complete" : "recovery_tail_complete");
+    events.Record(footer ? "recovery_footer_complete" : "recovery_tail_complete");
     if(size_t(n)!=pages.size_bytes()) {
       retryable_io=true;
       return {Code::kIoError,"short direct read during chunk recovery"};
@@ -287,7 +286,7 @@ struct PhotonFileChunkFS::Impl {
     }
     if(write) { KYTE_FAULT_BEFORE_IO("file.write"); }
     else { KYTE_FAULT_RETURN("file.read"); }
-    Trace(write?"disk_write_submit":"disk_read_submit");
+    events.Record(write?"disk_write_submit":"disk_read_submit");
     IoStageScope backend(trace,IoStage::BackendIo);
     IoTrace::Add(trace,write?IoCounter::WriteBytes:IoCounter::ReadBytes,bytes);
     kytestore::metrics::QueueTracker::Ticket pending;
@@ -296,7 +295,7 @@ struct PhotonFileChunkFS::Impl {
     const int io_errno=errno;
     pending.Reset();
     backend.Stop();
-    Trace(write?"disk_write_complete":"disk_read_complete");
+    events.Record(write?"disk_write_complete":"disk_read_complete");
     if(n!=ssize_t(bytes)) {
       IoTrace::Add(trace,IoCounter::IoErrors);
       if(n<0) { errno=io_errno; return IoUtil::Error("direct file IO"); }
@@ -603,5 +602,5 @@ IoResourceMetrics PhotonFileChunkFS::GetIoResources() const {
   if(kytestore::SystemUtil::ThreadId()!=impl_->owner) std::terminate();
   IoResourceMetrics result;result.handles=impl_->files.metrics();result.io_pending=impl_->data_pending.Snapshot();return result;
 }
-const std::vector<TraceEvent>& PhotonFileChunkFS::trace() const { return impl_->events; }
+const std::vector<RtcEvent>& PhotonFileChunkFS::CaptureRtcEvents() { return impl_->events.Start(); }
 }  // namespace kyte::v2::local

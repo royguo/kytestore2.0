@@ -28,14 +28,7 @@ Result ChunkScrubber::RepairNext(bool& attempted) {
   if(r->state.recheck_pending && now-started_us_<2*MaintenanceSchedule::kRetryUs) return {};
   attempted=true;
   ++stats_.repair_attempts;
-  ChunkRepairRequest request{r->id,RepairKind::WholeChunk};
-  if(r->state.damage && r->state.damage->reasons==MissingSuffix && r->state.status==ChunkStatus::BrokenReadOnly)
-    request.kind=RepairKind::MissingTail;
-  else if(r->state.WasSealed() && r->state.damage && r->state.damage->reasons==PageChecksum && r->state.damage->count) {
-    const auto range=r->state.damage->pages[0];
-    request={r->id,RepairKind::Pages,range.first,range.count};
-  }
-  auto result=repairer_->RepairInBackground(request);
+  auto result=repairer_->RepairInBackground(*r);
   if(result.ok()) ++stats_.repair_completed;
   else {
     ++stats_.repair_failures;

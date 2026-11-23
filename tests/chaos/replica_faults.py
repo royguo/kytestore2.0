@@ -13,7 +13,7 @@ from append_decision import info, seal
 from recovery_receipts import bind_seal, ClientError, SealReceipt
 
 CHUNK, WITNESS = 11, 19
-KIND = {"pages": 0, "whole": 1, "install": 2}
+KIND = {"pages": 0, "whole": 1, "install": 2, "missing_tail": 3}
 # Cover each boundary every round, then vary site, hit probability and window.
 CASES = (
     ("whole", "spdk.delete_flush", 7),
@@ -751,9 +751,145 @@ def scrub_repair(suite):
         shutil.rmtree(node.image_directory)
 
 
+def best_effort_trim(suite):
+    source = suite.node("trim-source")
+    target = suite.node("trim-target")
+    chunk, size = 713, (3 << 20) + 19
+    discard_pages = 513
+    live_suffix = (1 + discard_pages) * PAGE
+    data = aio.pattern(suite.seed, chunk, size)
+    options = ["--scrub-interval-us=0", "--request-timeout-us=8000000"]
+    for node in (source, target):
+        node.start(extra=options)
+        node.ok(1, chunk, size)
+        node.ok(2, chunk, 0, size, data)
+        node.finalize(chunk, size, 1, 55)
+
+    # The source misses the entire decision. The target misses its last page.
+    # This span also covers a full spdk blob cluster in the thin replacement.
+    plan = target.root / "topology"
+    plan.write_text(f"{chunk} {size} {size} sealed 55 replica_1 - 127.0.0.1 {source.port} "
+                    f"{chunk} - 1 1+{discard_pages} {source.node_id} {source.disk_id}\n")
+    with_plan = [*options, f"--mock-repair-topology={plan}"]
+    old_uid = target.unique_id(chunk)
+    old_sn = target.info(chunk)[4]
+    gauges = ("disk_logical_used_bytes", "disk_logical_capacity_bytes", "disk_physical_used_bytes", "disk_free_bytes")
+    before = target.metrics(after=time.time())
+    for _ in range(2):
+        target.ok(6, chunk, PAGE, (discard_pages-1)*PAGE, unique_id=old_uid)
+    after = target.metrics(after=time.time())
+    space = {name: counter(after, name) for name in gauges}
+    aio.require(space == {name: counter(before, name) for name in gauges}, "write-zeroes changed space accounting")
+    aio.require(target.info(chunk)[4] == old_sn and target.call(3, chunk, PAGE, 1)[0] == 22 and
+                target.info(chunk)[2] == 1, "physical Trim changed journal or sealed health")
+    aio.require(source.ok(3, chunk, PAGE, discard_pages*PAGE) == data[PAGE:live_suffix], "donor lost missed Trim bytes")
+    target.stop(crash=True)
+    target.corrupt_pages(chunk, old_uid, data, [discard_pages])
+    target.start(extra=with_plan)
+    target.observe_corrupt_pages(chunk, [discard_pages])
+    target.configure(scrub_interval_us=10000)
+    wait_for(lambda: target.info(chunk)[2] == 1)
+    replacement = target.unique_id(chunk)
+    aio.require(replacement != old_uid, "overlapping repair did not publish a fresh instance")
+    target.stop(crash=True)
+    # Recover without the topology provider. Normal reads require only the local data.
+    target.start(extra=options)
+    aio.require(target.unique_id(chunk) == replacement and target.info(chunk)[:3] == (size, size, 1),
+                "replacement identity, capacity or EOF changed across restart")
+    with target.connect() as stream:
+        for index in range(1, 1+discard_pages):
+            aio.require(target.call(3, chunk, index*PAGE, 1, stream=stream)[0] == 22,
+                        f"abandoned page {index} returned data")
+    aio.require(target.ok(3, chunk, 0, PAGE) == data[:PAGE] and
+                target.ok(3, chunk, live_suffix, size-live_suffix) == data[live_suffix:],
+                "retained bytes differ across restart")
+    wait_for(lambda: counter(target.metrics(), "metadata_locators") == 1)
+    metrics = target.metrics(after=time.time())
+    sparse_space = {name: counter(metrics, name) for name in gauges}
+    aio.require(sparse_space["disk_physical_used_bytes"] < space["disk_physical_used_bytes"],
+                "thin replacement did not skip a complete discarded cluster")
+    # Page 300 is inside the middle, unallocated 1 MiB cluster of this fixture.
+    target.ok(6, chunk, 300*PAGE, PAGE, unique_id=replacement)
+    target.ok(6, chunk, PAGE, discard_pages*PAGE, unique_id=replacement)
+    metrics = target.metrics(after=time.time())
+    retrim_space = {name: counter(metrics, name) for name in gauges}
+    aio.require(retrim_space == sparse_space, f"repeated Trim allocated a sparse cluster: {sparse_space} -> {retrim_space}")
+    suite.record("best_effort_trim", eof=size, trimmed_locally=(discard_pages-1)*PAGE,
+                 authoritative_bytes=discard_pages*PAGE, verified_live_bytes=size-discard_pages*PAGE,
+                 donor_retained=True, restart_verified=True, space=space, retrim_space=retrim_space)
+    for node in (source, target):
+        node.stop()
+        shutil.rmtree(node.image_directory)
+
+
+def missing_tail_boundary(suite):
+    source, target = suite.node("boundary-source"), suite.node("boundary-target")
+    prefixes = {705: 4*PAGE, 706: 3*PAGE+101}
+    data = aio.pattern(suite.seed, 705, 11*PAGE+9)
+    size = len(data)
+    options = ["--scrub-interval-us=0", "--request-timeout-us=5000000"]
+    ut = target.binary.parent / "kytestore_ut"
+    source.start(extra=options)
+    plan = target.root / "topology"
+    plan.write_text("".join(f"{chunk} {size} {size} sealed 55 replica_1 - 127.0.0.1 {source.port} "
+                            f"{chunk} - 1 - {source.node_id} {source.disk_id}\n" for chunk in prefixes))
+    with_plan = [*options, f"--mock-repair-topology={plan}"]
+    target.start(extra=with_plan)
+    uids = {}
+    for chunk, prefix in prefixes.items():
+        source.ok(1, chunk, size)
+        source.ok(2, chunk, 0, size, data)
+        source.finalize(chunk, size, 1, 55)
+        target.ok(1, chunk, size)
+        target.ok(2, chunk, 0, prefix, data[:prefix])
+        uids[chunk] = target.unique_id(chunk)
+        aio.require(seal(target, chunk, size, 1, uids[chunk], 55) == (32, prefix), "expected missing suffix")
+
+    target.stop(crash=True)
+    for chunk, prefix in prefixes.items():
+        target.corrupt_pages(chunk, uids[chunk], data[:prefix], [3])
+    target.start(extra=with_plan)
+    damage_sn = {}
+    for chunk, prefix in prefixes.items():
+        before = info(target, chunk)
+        aio.require(before["reasons"] == 8 and not before["pages"], f"unexpected initial damage: {before}")
+        receipt = control(ut, target, chunk, KIND["missing_tail"])
+        after = info(target, chunk)
+        aio.require(receipt["code"] == 22 and not receipt["published"] and not receipt["verified"], str(receipt))
+        aio.require(after["uid"] == uids[chunk] and after["sn"] > before["sn"] and after["reasons"] == (8 | 1)
+                    and after["pages"] == [(3, 1)] and after["readable"] == prefix - prefix % PAGE,
+                    f"missing durable boundary damage: {after}")
+        aio.require(target.ok(3, chunk, 0, 3*PAGE) == data[:3*PAGE], "healthy prefix changed")
+        aio.require(control(ut, target, chunk, KIND["missing_tail"])["code"] == 4, "stale suffix repair accepted")
+        damage_sn[chunk] = after["sn"]
+
+    target.stop(crash=True)
+    target.start(extra=with_plan)
+    for chunk in prefixes:
+        state = info(target, chunk)
+        aio.require(state["sn"] == damage_sn[chunk] and state["reasons"] == (8 | 1) and state["pages"] == [(3, 1)],
+                    f"journal replay lost boundary damage: {state}")
+    target.configure(scrub_interval_us=2000, repair_retry_interval_us=1000000)
+    wait_for(lambda: all(info(target, chunk)["axes"] == 1 for chunk in prefixes))
+    replacements = {chunk: target.unique_id(chunk) for chunk in prefixes}
+    target.stop(crash=True)
+    target.start(extra=options)
+    for chunk in prefixes:
+        state = info(target, chunk)
+        aio.require(state["uid"] == replacements[chunk] != uids[chunk] and state["axes"] == 1 and not state["reasons"]
+                    and target.ok(3, chunk, 0, size) == data, f"automatic replacement failed restart: {state}")
+    suite.record("missing_tail_boundary", prefixes=list(prefixes.values()), damaged_page=3,
+                 automatic_replacements=len(replacements), verified_bytes=size*len(replacements), journal_replay=True)
+    for node in (target, source):
+        node.stop()
+        shutil.rmtree(node.image_directory)
+
+
 def maintenance(suite):
     unsealed_crc_decision(suite)
     scrub_repair(suite)
+    best_effort_trim(suite)
+    missing_tail_boundary(suite)
 
 
 def run(suite, trials):

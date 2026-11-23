@@ -17,8 +17,9 @@ struct ServerMemoryPlan {
   uint64_t planned_bytes=0, required_deployment_bytes=0;
 };
 struct ChunkServerConfig {
+  static constexpr char kAioImageName[]="device.img";
   static constexpr char kFileChunkDirectory[]="chunks";
-  std::string address, metadata_directory, mock_repair_topology;
+  std::string disk_data_dir, disk_meta_dir, mock_repair_topology;
   uint16_t port=0, admin_port=0;
   PhotonChunkServerOptions rpc;
   ChunkServerAdminOptions admin;

@@ -15,6 +15,7 @@ void Timings::Report(const char* code,const char* phase,uint64_t send_started) n
   // Division avoids overflow even when the wire threshold is UINT64_MAX.
   if(!ctx->trace.force_log && (!ctx->trace.max_timeout_ms || !total || (total-1)/1000<ctx->trace.max_timeout_ms)) return;
   reported=true;
+  if(!logging::Enabled(logging::Level::WARNING)) return;
   char stages[768]{};
   size_t used=0;
   for(size_t i=0;i<us.size();++i) {
@@ -45,9 +46,8 @@ Context* Context::Current() noexcept {
 }
 void Context::SetFiberLookup(Lookup fn) noexcept { fiber_lookup=fn; }
 Context* Context::SetNative(Context* ctx) noexcept { return std::exchange(native_context,ctx); }
-kytestore_trace_options_t Context::Options() noexcept {
-  if(auto* ctx=Current()) return ctx->trace;
-  return caller_trace;
+kytestore_trace_options_t Context::Options(const Context* current) noexcept {
+  return current?current->trace:caller_trace;
 }
 kytestore_trace_options_t Context::ExchangeCallerTrace(kytestore_trace_options_t options) noexcept {
   return std::exchange(caller_trace,options.trace_id?options:kytestore_trace_options_t{});

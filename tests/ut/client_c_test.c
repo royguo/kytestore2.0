@@ -90,9 +90,22 @@ int kytestore_test_client_c(int argc, char** argv) {
   kytestore_chunk_info_t local={0}; local.struct_size=sizeof(local); local.version=KYTESTORE_CHUNK_INFO_VERSION;
   check(kytestore_chunk_get_info(client,101,&local,&error));
   assert(kytestore_chunk_trim(client, 101, local.unique_id, page_payload, page_payload, &error) == KYTESTORE_CONFLICT);
+  assert(kytestore_chunk_trim(client, 101, local.unique_id, 0, 0, &error) == KYTESTORE_CONFLICT);
   kytestore_seal_info_t sealed;
   check(kytestore_chunk_seal(client,101,sizeof(data),1,12345,local.unique_id,&sealed,&error));
-  check(kytestore_chunk_trim(client, 101, local.unique_id, page_payload, page_payload, &error));
+  const uint64_t wrong_uid = local.unique_id == 1 ? 2 : 1;
+  assert(kytestore_chunk_trim(client,101,wrong_uid,1,1,&error)==KYTESTORE_CONFLICT);
+  assert(kytestore_chunk_trim(client,101,local.unique_id,UINT64_MAX,0,&error)==KYTESTORE_OFFSET_OVERFLOW);
+  assert(kytestore_chunk_trim(client,101,local.unique_id,1,INT64_MAX,&error)==KYTESTORE_LENGTH_OVERFLOW);
+  assert(kytestore_chunk_trim(client,101,local.unique_id,sizeof(data),1,&error)==KYTESTORE_OUT_OF_RANGE);
+  assert(kytestore_chunk_trim(client,101,local.unique_id,sizeof(data)+1,0,&error)==KYTESTORE_OUT_OF_RANGE);
+  check(kytestore_chunk_trim(client,101,local.unique_id,sizeof(data),0,&error));
+  check(kytestore_chunk_trim(client,101,local.unique_id,page_payload-1,2,&error));
+  check(kytestore_chunk_read(client,101,0,output,sizeof(data),&bytes,&error));
+  assert(bytes==sizeof(data) && memcmp(data,output,sizeof(data))==0);
+  // The first partial page and the final data page must both survive this call.
+  check(kytestore_chunk_trim(client,101,local.unique_id,1,sizeof(data)-1,&error));
+  check(kytestore_chunk_trim(client,101,local.unique_id,page_payload,page_payload,&error));
   memset(data + page_payload, 0, page_payload);
   const int trimmed_read=kytestore_chunk_read(client,101,0,output,sizeof(output),&bytes,&error);
   assert(trimmed_read==KYTESTORE_OK || trimmed_read==KYTESTORE_CRC_FAILED);

@@ -1,4 +1,5 @@
 #pragma once
+#include "kyte/rtc_events.h"
 #include "kyte/chunk_types.h"
 #include "kyte/chunkserver_options.h"
 #include "kyte/local_chunk.h"
@@ -31,7 +32,7 @@ class PhotonChunkServer {
   kyte::AdmissionSnapshot GetAdmissionSnapshot() const;
   RpcAdmissionStats GetRpcAdmissionStats() const;
   RpcMetricsSnapshot GetMetricsSnapshot() const;
-  const std::vector<TraceEvent>& trace() const;
+  const std::vector<RtcEvent>& CaptureRtcEvents();
  private:
   Result StartImpl(uint16_t port,bool embedded_watchdog);
   struct Impl;

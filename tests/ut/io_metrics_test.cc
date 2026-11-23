@@ -12,6 +12,12 @@ using namespace kyte::v2::local;
 class IoMetricsTest {
  public:
   static void Run() {
+    RtcEventRecorder recorder;
+    recorder.Record("uncaptured");
+    const auto& events=recorder.Start();
+    assert(events.empty());
+    recorder.Record("captured");
+    assert(events.size()==1 && events[0].stage=="captured" && events[0].tid==kytestore::SystemUtil::ThreadId());
     PhotonSpdkChunkFS fs;SpdkChunkOptions options;options.max_inflight_io=1;
     assert(fs.Initialize(options).ok());
     LocalChunkStore store(fs);assert(store.Create(1).ok());assert(store.Create(2).ok());

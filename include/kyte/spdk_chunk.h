@@ -1,4 +1,5 @@
 #pragma once
+#include "kyte/rtc_events.h"
 #include "kyte/chunk_types.h"
 #include "kyte/chunkserver_options.h"
 #include "kyte/photon_chunk.h"
@@ -52,7 +53,7 @@ class PhotonSpdkChunkFS final : public ChunkFS {
   std::optional<uint64_t> PhysicalUsedBytes() const override;
   Result GetDiskAllocation(DiskAllocationSpace& space) const override;
   IoResourceMetrics GetIoResources() const override;
-  const std::vector<TraceEvent>& trace() const;
+  const std::vector<RtcEvent>& CaptureRtcEvents();
  private:
   Result PersistWriteSeqLimit(uint64_t upper) override;
   friend struct detail::SpdkBenchAccess;

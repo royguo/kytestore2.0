@@ -2,6 +2,8 @@
 
 Start with the [build guide](docs/publish/build.md) and the [test guide](tests/README.md). Run the cases that exercise your change. For a storage or protocol change, describe the caller-visible behavior and how you verified it. A small reproduction, the backend and build options help reviewers distinguish a software regression from a device-specific result.
 
+Use Clang with libc++ for all routine builds and tests. Keep C++ source compatible with libstdc++.
+
 ## Documentation and comments
 
 Write the repository README and source comments in English. Explain the constraint a maintainer needs to preserve, such as which thread owns a DMA buffer, when a journal entry is durable, or which errors allow a retry. Document public API units, limits and failure semantics alongside the interface. Design discussions may use English or Chinese. Give readers enough context to follow a decision using material available in the repository or at a public upstream source. [Documentation layout](docs/AGENTS.md)

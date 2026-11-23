@@ -118,9 +118,7 @@ int ChunkServerHost::Main(int argc,char** argv,BackendFactory& factory,RepairTop
 Result ChunkServerHost::Run(const ChunkServerConfig& config,BackendFactory& factory,RepairTopologyClient* topology,MembershipClients& clients) {
   MetadataBudget metadata_budget(config.metadata);
   namespace fsys=std::filesystem;
-  const fsys::path directory_path=config.metadata_directory;
-  if(fsys::weakly_canonical(fsys::absolute(directory_path))==fsys::weakly_canonical(fsys::absolute(config.membership.node_config_dir)))
-    return {Code::kInvalidArgument,"use separate directories for node config and disk metadata"};
+  const fsys::path directory_path=config.disk_meta_dir;
   const bool has_identity=fsys::exists(directory_path/DiskIdentityFormat::kName);
   if(!config.spdk.format && !has_identity)
     return {Code::kCorruption,"existing storage requires matching disk.conf in the metadata directory"};
@@ -137,19 +135,19 @@ Result ChunkServerHost::Run(const ChunkServerConfig& config,BackendFactory& fact
   if(!result.ok()) return result;
   kytestore::logging::SetProcessIdentity(node_id,{});
   DiskMetadataDirectory metadata;
-  result=metadata.Open(config.metadata_directory,node_id,config.spdk.format);
+  result=metadata.Open(config.disk_meta_dir,node_id,config.spdk.format);
   if(!result.ok()) return result;
   kytestore::logging::SetProcessIdentity(node_id,metadata.disk_id());
   if(config.spdk.format && !metadata.created())
     return {Code::kConflict,"refuse format: metadata directory already has a disk.conf"};
-  PhotonChunkJournal journal(config.metadata_directory,metadata.disk_id(),config.journal,metadata.created());
+  PhotonChunkJournal journal(config.disk_meta_dir,metadata.disk_id(),config.journal,metadata.created());
   result=journal.Ready(); if(!result.ok()) return result;
   std::unique_ptr<ChunkFS> backend;
   result=factory(config,metadata,metadata_budget,backend); if(!result.ok()) return result;
   ChunkFS& fs=*backend;
   fs.SetRecoveryIoTimeout(config.recovery_io_timeout_us);
   MemoryLocalKV directory(0,&metadata_budget); RecoveryStats recovery; uint64_t generation=0;
-  result=RecoverChunks(config.metadata_directory,metadata.disk_id(),fs,journal,directory,recovery,generation);
+  result=RecoverChunks(config.disk_meta_dir,metadata.disk_id(),fs,journal,directory,recovery,generation);
   if(result.ok()) {
     const auto u=[](uint64_t n){return static_cast<unsigned long long>(n);};
     LOG(INFO,"recovery candidates=%llu pages=%llu damaged=%llu empty_fast_paths=%llu missing=%llu rollback=%llu recovered_seals=%llu io_retries=%llu deferred=%llu scan_us=%llu peak_concurrency=%llu reclaim_pending=%llu",
@@ -168,7 +166,7 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config,ChunkFS& fs,Photon
   directory.RecordPhysicalUsage(fs.PhysicalUsedBytes());
   LocalChunkStore store(directory,fs,capacity,config.store.tail_cache_bytes); store.SetLifecycle(&journal);
   store.SetStopWritingCapacityRate(config.store.stop_writing_capacity_rate);
-  PhotonChunkMetaCheckpoint chunk_meta_checkpoint(config.metadata_directory,disk_id);
+  PhotonChunkMetaCheckpoint chunk_meta_checkpoint(config.disk_meta_dir,disk_id);
   chunk_meta_checkpoint.BindJournal(journal,directory);
   const auto generation=kytestore::SystemUtil::UnixMicros();
   if(recovered_generation==UINT64_MAX) return {Code::kOutOfRange,"chunk_meta_checkpoint generation exhausted"};

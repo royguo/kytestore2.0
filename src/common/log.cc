@@ -42,7 +42,7 @@ void WriteV(Level level,const char* file,int line,const Fields& fields,const cha
     if(disk.empty()) disk=process_disk;
   }
   char trace[48]{};
-  const auto trace_id=ctx?ctx->trace.trace_id:tracing::Context::Options().trace_id;
+  const auto trace_id=tracing::Context::Options(ctx).trace_id;
   if(trace_id) std::snprintf(trace,sizeof(trace)," trace_id=%llu",static_cast<unsigned long long>(trace_id));
   int prefix=std::snprintf(message,sizeof(message),"[%s %llu ms %s:%d] node_id=%.*s disk_id=%.*s unique_id=%llu%s ",name,
       static_cast<unsigned long long>(MonotonicNs()/1000000),basename,line,

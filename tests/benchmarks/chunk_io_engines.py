@@ -29,7 +29,7 @@ def now():
 
 @contextmanager
 def service(binary, engine, target, fresh, log_path, abrupt=False, owner=8, helpers=(16, 17)):
-    args = [str(binary), str(target), "0", "--io-engine="+engine, f"--cpu={owner}",
+    args = [str(binary), "0", f"--disk-data-dir={target}", f"--disk-meta-dir={target.parent / 'meta'}", "--io-engine="+engine, f"--cpu={owner}",
             "--admin-port=0", "--node-config-dir="+str(target.parent/"node")]
     if helpers:
         args.append("--helper-cpus="+",".join(map(str, helpers)))
@@ -75,7 +75,7 @@ def direct(pid, target, engine):
             path = os.readlink(fd)
             if "io_uring" in path:
                 rings += 1
-            if not (path == str(target) if engine!="photon-uring" else
+            if not (path == str(target / "device.img") if engine!="photon-uring" else
                     path.startswith(str(target/"chunks")+"/") and path.endswith(".chunk")):
                 continue
             info = Path(f"/proc/{pid}/fdinfo/{fd.name}").read_text()
@@ -118,10 +118,9 @@ def make_target(root, engine, mib):
     directory = root/engine
     directory.mkdir()
     target = directory/"data"
-    if engine=="photon-uring":
-        target.mkdir()
-    else:
-        with target.open("xb") as image:
+    target.mkdir()
+    if engine!="photon-uring":
+        with (target / "device.img").open("xb") as image:
             os.posix_fallocate(image.fileno(),0,mib<<20)
     return target
 

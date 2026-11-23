@@ -47,11 +47,10 @@ ChunkServerClient 仍称 Client。磁盘模型见 [Chunk model](chunk-model.md)�
 正常 handle 和合法指针下，先判断算术溢出，再判断 64 MiB RPC 硬限额；服务端检查
 Chunk 可访问状态、expected offset、逻辑边界。多个参数同时错误时只返回首个检查结果。
 EOF 处的零长度 Read 合法；EOF 之外的零长度 Read 仍越界。空 Append 仍检查状态和 offset。
-Delete 和 Trim 都要求传入作出操作决定时观察到的本地 `unique_id`，重试沿用同一实例。只有 Sealed 接受 Trim。Trim 不改变逻辑长度，须按 4082 字节 payload 页对齐并保留最后数据页。
-不保存 Trim 位图，应用跟踪废弃范围；读取这些范围允许零或 CrcFailed。Sealed 的全零内部完整页的 CRC 失败
-不使其他范围不可读。SPDK write-zeroes 不释放预分配 cluster，整 spdk blob Delete 才释放物理容量。
-当前 file/SPDK 实现均返回 CrcFailed；不再仅凭文件系统 hole 为缺失字节生成有效 CRC，防止异常
-extent 丢失被当作用户 Trim 后成功返回零值。
+Delete 和 Trim 都要求传入作出操作决定时观察到的本地 `unique_id`，重试沿用同一实例。只有 Sealed 接受 Trim。SDK 把合法字节范围向内对齐到 4082 字节 payload 页，保留最后数据页。原始 RPC 严格校验对齐。
+MS 管理废弃清单，单机修复通过 mock 从同一份快照取得拓扑和清单。漏收物理 Trim 的副本可能仍能读到原数据。
+CS 读取已清零的 Sealed 内部完整页时返回 `CrcFailed`，其他完好范围仍可读。CS 在本地无法区分主动清零和意外丢失的页。
+SPDK write-zeroes 保留已分配的 cluster，整 spdk blob 被物理回收时才释放这些 cluster。
 冷打开或淘汰失败保留 `io_error` / `io_timeout` 等原始状态；有后端证据表明数据 IO 尚未开始时，
 保持原有健康状态。已提交且结果未知的 Append 保留已确认前缀和未决范围。明确的介质读取失败、数据 CRC 或页序错误分别记录相应的健康状态和损坏范围。
 

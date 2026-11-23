@@ -1,5 +1,6 @@
 # Local build and runtime artifacts
 /build*/
+/output/
 /cmake-build*/
 /.cache/
 /.ccache/

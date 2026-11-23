@@ -55,7 +55,9 @@ struct IoResourceMetrics {
 };
 class IoTrace {
  public:
-  IoTrace(IoOperationMetrics* metrics,bool sampled):metrics_(metrics),sampled_(metrics && sampled) {}
+  IoTrace(IoOperationMetrics* metrics,bool sampled):metrics_(metrics),sampled_(metrics && sampled) {
+    if(sampled_) times_.fill(0);
+  }
   IoTrace(const IoTrace&)=delete;
   IoTrace& operator=(const IoTrace&)=delete;
   ~IoTrace() {
@@ -87,17 +89,20 @@ class IoTrace {
   bool sampled_;
   kytestore::tracing::Timings* detail_=nullptr;
   uint32_t touched_=0;
-  std::array<uint64_t,IoOperationMetrics::kStages.size()> times_{};
+  // Only a sampled request reads or accumulates these metric buckets.
+  std::array<uint64_t,IoOperationMetrics::kStages.size()> times_;
 };
 class IoStageScope {
  public:
-  IoStageScope(IoTrace* trace,IoStage stage):trace_(trace && trace->sampled()?trace:nullptr),stage_(stage),start_(IoTrace::Now(trace_)) {}
+  IoStageScope(IoTrace* trace,IoStage stage):trace_(trace && trace->sampled()?trace:nullptr),stage_(stage),
+      start_(trace_?kytestore::SystemUtil::MonotonicMicros():0) {}
   IoStageScope(const IoStageScope&)=delete;
   IoStageScope& operator=(const IoStageScope&)=delete;
   ~IoStageScope() {Stop();}
   void Stop() noexcept {
-    if(trace_) {trace_->Elapsed(stage_,start_,IoTrace::Now(trace_));trace_=nullptr;}
+    if(trace_) {trace_->Elapsed(stage_,start_,kytestore::SystemUtil::MonotonicMicros());trace_=nullptr;}
   }
+  uint64_t started_us() const noexcept { return start_; }
  private:
   IoTrace* trace_;
   IoStage stage_;

@@ -14,7 +14,7 @@ cleanup() {
 }
 trap cleanup EXIT
 truncate -s 128M "$dir/device.img"
-KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US=10000 "$1" "$dir/device.img" 0 --format-spdk >"$dir/server.log" 2>&1 &
+KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US=10000 "$1" 0 --disk-data-dir="$dir" --disk-meta-dir="$dir/meta" --format-spdk >"$dir/server.log" 2>&1 &
 server=$!
 port=""
 for ((attempt=0; attempt<200; ++attempt)); do
@@ -44,15 +44,15 @@ exec 3>&-
 timeout 20s "$2" smoke "$port"
 # Confirm the real periodic worker published a snapshot, not only a unit-test API.
 for ((attempt=0; attempt<200; ++attempt)); do
-  [[ -z "$(find "$dir/device.img.meta" -name "chunk_meta_checkpoint.*" ! -name "*.tmp" -print -quit)" ]] || break
+  [[ -z "$(find "$dir/meta" -name "chunk_meta_checkpoint.*" ! -name "*.tmp" -print -quit)" ]] || break
   sleep 0.01
 done
-test -n "$(find "$dir/device.img.meta" -name "chunk_meta_checkpoint.*" ! -name "*.tmp" -print -quit)"
+test -n "$(find "$dir/meta" -name "chunk_meta_checkpoint.*" ! -name "*.tmp" -print -quit)"
 # SIGKILL tests validated observed-length recovery, not durable ACK semantics.
 kill -KILL "$server"
 wait "$server" 2>/dev/null || true
 server=""
-KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US=10000 "$1" "$dir/device.img" 0 >"$dir/server.log" 2>&1 &
+KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US=10000 "$1" 0 --disk-data-dir="$dir" --disk-meta-dir="$dir/meta" >"$dir/server.log" 2>&1 &
 server=$!
 port=""
 for ((attempt=0; attempt<200; ++attempt)); do

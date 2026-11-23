@@ -44,11 +44,12 @@ class AioServer:
         self.root, self.binary, self.seed = root, binary, seed
         root.mkdir()
         self.image_directory = Path(tempfile.mkdtemp(prefix=root.name+".", dir=IMAGE_ROOT))
-        self.image = self.image_directory / "device.img"
+        self.image = self.image_directory / "data" / "device.img"
+        self.image.parent.mkdir()
         (root / "image-path.txt").write_text(str(self.image) + "\n")
         with self.image.open("xb") as output:
             os.posix_fallocate(output.fileno(), 0, image_bytes)
-        self.meta = Path(str(self.image) + ".meta")
+        self.meta = self.image_directory / "meta"
         self.arm_path = root / "armed"
         self.armed_path = root / "armed.armed"
         self.process = None
@@ -75,7 +76,7 @@ class AioServer:
             require(not rules and not arm_on_start, "use chunkserver_chaos to inject faults")
         else:
             runner.extend(["--serve", str(self.seed), str(self.plan), str(self.arm_path)])
-        command = [*runner, str(self.image), str(port), "--admin-port=0", f"--cpu={self.cpu}",
+        command = [*runner, str(port), f"--disk-data-dir={self.image.parent}", f"--disk-meta-dir={self.meta}", "--admin-port=0", f"--cpu={self.cpu}",
                    *(option for option in defaults if option.split("=", 1)[0] not in overridden), *extra]
         if self.starts == 0:
             command.append("--format-spdk")
