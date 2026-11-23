@@ -4,6 +4,8 @@ Start with the [build guide](docs/publish/build.md) and the [test guide](tests/R
 
 Use Clang with libc++ for all routine builds and tests. Keep C++ source compatible with libstdc++.
 
+GitHub Actions runs the full `kytestore_ut` suite on pull requests, pushes to `main`, and manual runs of the CI workflow. It builds with Clang and libc++, enables Photon, SPDK, io_uring engine tests and fault injection, and runs the Prometheus integration inside the metrics test. The job runs on a Linux VM with temporary AIO images. Its `full-ut-results` artifact contains per-case results, JUnit output and diagnostic logs. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
+
 ## Documentation and comments
 
 Write the repository README and source comments in English. Explain the constraint a maintainer needs to preserve, such as which thread owns a DMA buffer, when a journal entry is durable, or which errors allow a retry. Document public API units, limits and failure semantics alongside the interface. Design discussions may use English or Chinese. Give readers enough context to follow a decision using material available in the repository or at a public upstream source. [Documentation layout](docs/AGENTS.md)
