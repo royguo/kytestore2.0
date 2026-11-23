@@ -1,0 +1,42 @@
+#pragma once
+#include "kyte/chunk_result.h"
+#include "kyte/chunkserver_options.h"
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace kyte::v2::local {
+enum class MaintenanceTask : size_t { ChunkMetaCheckpoint, Recovery, Metrics, RpcWatchdog, Retention, BlobAudit, RepairScrub, RootHeartbeat, MetaHeartbeat, Count };
+struct MaintenanceSchedule {
+  static constexpr uint64_t kWatchdogUs=100000, kRetryUs=5000000;
+  static constexpr std::array<const char*,size_t(MaintenanceTask::Count)> kNames={
+    "chunk_meta_checkpoint","recovery","metrics","rpc_watchdog","retention","blob_audit","repair_scrub","root_heartbeat","meta_heartbeat"};
+  std::array<uint64_t,kNames.size()> intervals;
+  static constexpr MaintenanceSchedule Host(uint64_t chunk_meta_checkpoint_us,uint64_t metrics_seconds,bool spdk,
+                                            uint64_t scrub_us=ChunkRepairOptions{}.scrub_interval_us,
+                                            uint64_t heartbeat_seconds=MembershipOptions::kDefaultIntervalSeconds) {
+    return {{chunk_meta_checkpoint_us,kRetryUs,metrics_seconds*1000000,kWatchdogUs,30000000,spdk?30000000ULL:0,scrub_us,heartbeat_seconds*1000000,heartbeat_seconds*1000000}};
+  }
+  constexpr uint64_t operator[](MaintenanceTask task) const { return intervals[size_t(task)]; }
+  constexpr size_t Enabled() const {
+    size_t count=0;
+    for(size_t i=0;i<intervals.size();++i) {
+      // Keep a timer and owner fiber for tasks that can be enabled at runtime.
+      if(intervals[i] || i==size_t(MaintenanceTask::ChunkMetaCheckpoint) || i==size_t(MaintenanceTask::RepairScrub)) ++count;
+    }
+    return count;
+  }
+  constexpr size_t Fds() const { return 1+2*Enabled(); }
+};
+struct MaintenanceStats {
+  static constexpr auto kNames=MaintenanceSchedule::kNames;
+  static constexpr std::array<uint64_t,3> kBoundsUs={1000,100000,UINT64_MAX};
+  struct Task {
+    uint64_t interval_us=0,started=0,completed=0,failures=0,last_duration_us=0,last_delay_us=0;
+    uint64_t started_at_us=0,total_duration_us=0;
+    Code last_code=Code::kOk;
+    std::array<uint64_t,kBoundsUs.size()> durations{};
+  };
+  std::array<Task,kNames.size()> tasks{};
+};
+}

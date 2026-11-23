@@ -1,0 +1,2084 @@
+{
+  "status": "passed",
+  "seed": 42611,
+  "observations": [
+    {
+      "case": "page_swap_and_delete",
+      "crc_error": 22,
+      "cross_chunk_recovery_error": 22,
+      "deleted_state": 3
+    },
+    {
+      "case": "missing_journal",
+      "refused": true,
+      "restored": true
+    },
+    {
+      "case": "full_journal_recovery",
+      "damaged_chunks": 6,
+      "segment_records": 3,
+      "restarted_twice": true
+    },
+    {
+      "case": "capacity_change",
+      "mixed_policies": 2,
+      "overflow_eof": 1036861,
+      "checked_bytes": 2073722,
+      "old_and_new_defaults": true,
+      "growth_rejected_after_restart": true,
+      "dirty_first_format": true
+    },
+    {
+      "case": "allocation_pressure",
+      "thick_reserved": 12,
+      "empty_thin_needs_cluster": true,
+      "first_cluster_writable": true,
+      "next_cluster_nospace": true,
+      "retry_after_delete": true,
+      "partial_append_code": 25,
+      "recovered_request_bytes": 1040593,
+      "verified_suffix_retry": true
+    },
+    {
+      "case": "resize_failure_and_seal",
+      "device_failure": 7,
+      "unavailable_after_restart": true
+    },
+    {
+      "case": "concurrent_pwrite",
+      "same_chunk_read_during_write": true,
+      "grouped_crossing_rejected": true
+    },
+    {
+      "case": "pwrite_oracle",
+      "verified_overwrites": 96,
+      "recovered_chunks": 2,
+      "corrupt_boundary_rejected": true
+    },
+    {
+      "case": "chunk_headers",
+      "broken": [
+        "stale header",
+        "wrong ID",
+        "header CRC",
+        "stale data page",
+        "stale footer"
+      ],
+      "healthy": [
+        "thick sealed and trimmed",
+        "thin writable"
+      ],
+      "profiles": [
+        "replica_1",
+        "replica_3",
+        "ec_6_3"
+      ]
+    },
+    {
+      "case": "checkpoint_eof_hint",
+      "sampled_eof": 128,
+      "recovered_eof": 12391,
+      "observed_noop_intervals": 20,
+      "lifecycle_cutoff": 2
+    },
+    {
+      "case": "crash_first_append",
+      "recovered_prefix": 4082,
+      "verified_resumed_length": 12246
+    },
+    {
+      "case": "zero_suffix",
+      "recovered": [
+        {
+          "chunk": 1,
+          "length": 4082,
+          "state": 0,
+          "chunk_journal_sn": 1,
+          "flags": 3
+        },
+        {
+          "chunk": 2,
+          "length": 0,
+          "state": 0,
+          "chunk_journal_sn": 2,
+          "flags": 3
+        }
+      ]
+    },
+    {
+      "case": "append_recovery",
+      "first_zero_eof": 4082,
+      "preserved_length_on_mismatch": 4086,
+      "concurrent_writers": 8,
+      "crc_readonly_and_matching_retry_survived_restart": true
+    },
+    {
+      "case": "broken_read_policy",
+      "repeated_crc_failures": 2,
+      "intact_suffix": true,
+      "read_sequence_regression": true,
+      "device_error": 7,
+      "readonly_escalated": true,
+      "unavailable_persisted": true
+    },
+    {
+      "case": "stale_suffix_sequence",
+      "first_sn": 1795184481062949366,
+      "new_sn": 1795185580574577142,
+      "stale_sn": 1795184481062949367,
+      "checkpoint_eof": 8164,
+      "broken_persisted": true,
+      "healthy_witness": true
+    },
+    {
+      "case": "write_sequence_barrier",
+      "failed_mount_rejected": true,
+      "recovered_bytes": 6
+    },
+    {
+      "case": "repair_page_sequences",
+      "verified_pages": 6,
+      "replaced_pages": 2,
+      "io_depth": 1
+    },
+    {
+      "case": "network_crc",
+      "rejected": 3,
+      "data_unchanged": true
+    },
+    {
+      "case": "injection",
+      "trial": 0,
+      "site": "spdk.write",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 24,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 4,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 1,
+      "site": "spdk.write_complete",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 24,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 4,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 2,
+      "site": "spdk.read",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 24,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 4,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 3,
+      "site": "spdk.create",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 7,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 4,
+      "site": "spdk.create_header",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 7,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 5,
+      "site": "spdk.delete",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 24,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 3,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 6,
+      "site": "spdk.flush",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 24,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 4,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 7,
+      "site": "journal.write",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 25,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 1,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 8,
+      "site": "journal.sync",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 25,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 1,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 9,
+      "site": "memory.dma",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 28,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 10,
+      "site": "memory.budget",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 28,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 11,
+      "site": "rpc.receive_error",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": "transport_unknown",
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 12,
+      "site": "rpc.send_error",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": "transport_unknown",
+      "recovered": {
+        "chunk": 1,
+        "length": 626663,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 13,
+      "site": "spdk.poll",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 0,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 14,
+      "site": "rpc.send",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 0,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 15,
+      "site": "aio.submit_error",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 24,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 4,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 16,
+      "site": "aio.flush_delay",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 0,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 1,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 17,
+      "site": "journal.write",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 25,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 18,
+      "site": "journal.sync",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 25,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 19,
+      "site": "journal.write",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 7,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "injection",
+      "trial": 20,
+      "site": "journal.sync",
+      "probability_ppm": 1000000,
+      "hits": 1,
+      "result": 25,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 3,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "random_crash",
+      "trial": 0,
+      "mode": "header",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "random_crash",
+      "trial": 1,
+      "mode": "partial",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "random_crash",
+      "trial": 2,
+      "mode": "sent",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 622581,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "random_crash",
+      "trial": 3,
+      "mode": "acked",
+      "acked": 622581,
+      "recovered": {
+        "chunk": 1,
+        "length": 622581,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "random_crash",
+      "trial": 4,
+      "mode": "delete",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 3,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "random_crash",
+      "trial": 5,
+      "mode": "seal",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 1,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "injection",
+      "trial": 21,
+      "site": "journal.sync",
+      "probability_ppm": 800000,
+      "hits": 0,
+      "result": 0,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 3,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "random_crash",
+      "trial": 6,
+      "mode": "delete",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 3,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "injection",
+      "trial": 22,
+      "site": "journal.sync",
+      "probability_ppm": 800000,
+      "hits": 1,
+      "result": 25,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 3,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "random_crash",
+      "trial": 7,
+      "mode": "seal",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 1,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "injection",
+      "trial": 23,
+      "site": "memory.budget",
+      "probability_ppm": 350000,
+      "hits": 0,
+      "result": 0,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "random_crash",
+      "trial": 8,
+      "mode": "seal",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 1,
+        "chunk_journal_sn": 4,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "injection",
+      "trial": 24,
+      "site": "journal.sync",
+      "probability_ppm": 100000,
+      "hits": 0,
+      "result": 0,
+      "recovered": {
+        "chunk": 1,
+        "length": 12263,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "random_crash",
+      "trial": 9,
+      "mode": "partial",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "injection",
+      "trial": 25,
+      "site": "rpc.send_error",
+      "probability_ppm": 800000,
+      "hits": 1,
+      "result": "transport_unknown",
+      "recovered": {
+        "chunk": 1,
+        "length": 626663,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "random_crash",
+      "trial": 10,
+      "mode": "acked",
+      "acked": 622581,
+      "recovered": {
+        "chunk": 1,
+        "length": 622581,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "injection",
+      "trial": 26,
+      "site": "rpc.send_error",
+      "probability_ppm": 100000,
+      "hits": 0,
+      "result": 0,
+      "recovered": {
+        "chunk": 1,
+        "length": 626663,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "healthy": {
+        "chunk": 2,
+        "length": 4082,
+        "state": 1,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      }
+    },
+    {
+      "case": "random_crash",
+      "trial": 11,
+      "mode": "partial",
+      "acked": 8181,
+      "recovered": {
+        "chunk": 1,
+        "length": 8181,
+        "state": 0,
+        "chunk_journal_sn": 1,
+        "flags": 1
+      },
+      "lost_acked_bytes": 0
+    },
+    {
+      "case": "cpu_pressure",
+      "owner_cpu": 6,
+      "contenders": 2,
+      "reads": 60,
+      "seconds": 0.4503991827368736
+    },
+    {
+      "case": "concurrent_faults",
+      "workers": 8,
+      "outcomes": [
+        {
+          "chunk": 1,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 2,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 3,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 4,
+          "results": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 5,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 6,
+          "results": [
+            0,
+            "transport_unknown"
+          ]
+        },
+        {
+          "chunk": 7,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 8,
+          "results": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 9,
+          "results": [
+            "transport_unknown"
+          ]
+        },
+        {
+          "chunk": 10,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 11,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 12,
+          "results": [
+            0,
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 13,
+          "results": [
+            7
+          ]
+        },
+        {
+          "chunk": 14,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 15,
+          "results": [
+            0,
+            0
+          ]
+        },
+        {
+          "chunk": 16,
+          "results": [
+            0,
+            0,
+            0
+          ]
+        }
+      ],
+      "recovered": [
+        {
+          "chunk": 1,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 1,
+          "flags": 1
+        },
+        {
+          "chunk": 2,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 2,
+          "flags": 1
+        },
+        {
+          "chunk": 3,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 3,
+          "flags": 1
+        },
+        {
+          "chunk": 4,
+          "length": 104082,
+          "state": 3,
+          "chunk_journal_sn": 19,
+          "flags": 1
+        },
+        {
+          "chunk": 5,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 5,
+          "flags": 1
+        },
+        {
+          "chunk": 6,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 6,
+          "flags": 1
+        },
+        {
+          "chunk": 7,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 7,
+          "flags": 1
+        },
+        {
+          "chunk": 8,
+          "length": 104082,
+          "state": 3,
+          "chunk_journal_sn": 21,
+          "flags": 1
+        },
+        {
+          "chunk": 9,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 9,
+          "flags": 1
+        },
+        {
+          "chunk": 10,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 10,
+          "flags": 1
+        },
+        {
+          "chunk": 11,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 11,
+          "flags": 1
+        },
+        {
+          "chunk": 12,
+          "length": 104082,
+          "state": 3,
+          "chunk_journal_sn": 22,
+          "flags": 1
+        },
+        {
+          "chunk": 13,
+          "length": 4082,
+          "state": 4,
+          "chunk_journal_sn": 20,
+          "flags": 1
+        },
+        {
+          "chunk": 14,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 14,
+          "flags": 1
+        },
+        {
+          "chunk": 15,
+          "length": 104082,
+          "state": 0,
+          "chunk_journal_sn": 15,
+          "flags": 1
+        },
+        {
+          "chunk": 16,
+          "length": 104082,
+          "state": 3,
+          "chunk_journal_sn": 23,
+          "flags": 1
+        }
+      ]
+    },
+    {
+      "case": "slow_write_admission",
+      "delay_us": 600000,
+      "oldest_us": 104938,
+      "concurrent_read_verified": true,
+      "concurrent_write_verified": true
+    },
+    {
+      "case": "qps_limit",
+      "max_qps": 1,
+      "rejected_code": 8,
+      "retry_verified": true
+    },
+    {
+      "case": "async_flush",
+      "stage": "seal",
+      "held_ms": 200,
+      "operation_ms": 211.24572679400444,
+      "cold_peer_read_ms": 2.7831196784973145,
+      "admin_ms": [
+        1.0259076952934265,
+        10.021641850471497,
+        10.066520422697067,
+        10.076262056827545,
+        10.094847530126572,
+        10.074663907289505,
+        10.074622929096222,
+        10.0933276116848,
+        10.074838995933533,
+        10.086048394441605,
+        10.072067379951477,
+        10.07436215877533,
+        10.08325070142746,
+        10.07942110300064,
+        10.080821812152863,
+        10.085832327604294,
+        10.074447840452194,
+        10.114181786775589,
+        10.069102048873901,
+        10.092850774526596
+      ],
+      "restarted": true
+    },
+    {
+      "case": "async_flush",
+      "stage": "create",
+      "held_ms": 200,
+      "operation_ms": 218.37639808654785,
+      "cold_peer_read_ms": 1.9627958536148071,
+      "admin_ms": [
+        0.6599612534046173,
+        10.014228522777557,
+        10.086294263601303,
+        10.06530225276947,
+        10.083381086587906,
+        10.079525411128998,
+        10.071516036987305,
+        10.07765531539917,
+        10.081414133310318,
+        10.085612535476685,
+        10.090567171573639,
+        10.074127465486526,
+        10.078750550746918,
+        10.075770318508148,
+        10.092280805110931,
+        10.097485035657883,
+        10.072246193885803,
+        10.071095079183578,
+        10.082483291625977,
+        10.09472832083702,
+        11.141225695610046
+      ],
+      "restarted": true
+    },
+    {
+      "case": "queued_deadline",
+      "queue": "writer",
+      "deadline_ms": 150,
+      "delayed_ms": 600,
+      "reject_ms": 147.88156002759933,
+      "code": 10,
+      "disconnected_write_absent": true,
+      "recovered": true
+    },
+    {
+      "case": "queued_deadline",
+      "queue": "io_slot",
+      "deadline_ms": 150,
+      "delayed_ms": 600,
+      "reject_ms": 147.5251317024231,
+      "code": 10,
+      "disconnected_write_absent": true,
+      "recovered": true
+    },
+    {
+      "case": "queued_read_deadline",
+      "deadline_ms": 150,
+      "disconnected": 4,
+      "released_ms": 160.5,
+      "connected_read_code": 10,
+      "io_wait": 0,
+      "io_pending": 1,
+      "remaining_inflight": 1,
+      "remaining_admission_bytes": 16356,
+      "remaining_dma_bytes": 262144,
+      "late_resume_code": 10,
+      "final_dma_bytes": 0,
+      "same_connection_retry_verified": true,
+      "verified_chunks_after_restart": 5
+    },
+    {
+      "case": "pending_delete_reclaim",
+      "foreground_delete_code": 7,
+      "read_deleted_code": 21,
+      "create_pending_code": 8,
+      "tombstone_chunk_journal_sn": 3,
+      "healthy_witnesses": 2,
+      "reclaim_gauge": [
+        1,
+        0
+      ],
+      "exactly_one_release_record": true,
+      "release_survived_restart": true,
+      "clean_start_worker_verified": true
+    },
+    {
+      "case": "fenced_recreate_delete",
+      "site": "journal.write",
+      "deletes": [
+        27,
+        27,
+        27
+      ],
+      "replayed_create": false,
+      "verified_new_bytes": 713,
+      "verified_witness_bytes": 521
+    },
+    {
+      "case": "fenced_recreate_delete",
+      "site": "journal.sync",
+      "deletes": [
+        27,
+        27,
+        27
+      ],
+      "replayed_create": true,
+      "verified_new_bytes": 713,
+      "verified_witness_bytes": 521
+    },
+    {
+      "case": "append_failure_prefix",
+      "site": "aio.submit_error",
+      "code": 25,
+      "write_recovery_required": false,
+      "published_prefix_verified": true,
+      "restarted": true
+    },
+    {
+      "case": "append_failure_prefix",
+      "site": "spdk.write_complete",
+      "code": 25,
+      "write_recovery_required": true,
+      "published_prefix_verified": true,
+      "restarted": true
+    },
+    {
+      "case": "flush_error",
+      "site": "aio.flush_submit_error",
+      "code": 7,
+      "unavailable_persisted": true,
+      "healthy_witness": true
+    },
+    {
+      "case": "flush_error",
+      "site": "aio.flush_complete_error",
+      "code": 7,
+      "unavailable_persisted": true,
+      "healthy_witness": true
+    },
+    {
+      "case": "crash_during_flush",
+      "recovered": {
+        "chunk": 1,
+        "length": 12,
+        "state": 1,
+        "chunk_journal_sn": 2,
+        "flags": 1
+      }
+    },
+    {
+      "case": "shutdown_late_completion",
+      "operation": "seal",
+      "delay_site": "aio.flush_delay",
+      "recovered": true,
+      "client_disconnect_ms": 27.163788676261902,
+      "exit_ms": 582.7265903353691,
+      "forced": false,
+      "exit_status": 0
+    },
+    {
+      "case": "io_hang",
+      "operation": "read",
+      "healthy_read_code": 0,
+      "healthy_write_verified": true,
+      "recovery_verified": true,
+      "target_append_after_restart": true,
+      "client_disconnect_ms": 25.921430438756943,
+      "exit_ms": 2060.3592358529568,
+      "forced": true,
+      "exit_status": -9
+    },
+    {
+      "case": "io_hang",
+      "operation": "append",
+      "healthy_read_code": 0,
+      "healthy_write_verified": true,
+      "recovery_verified": true,
+      "target_append_after_restart": true,
+      "client_disconnect_ms": 23.794423788785934,
+      "exit_ms": 2055.748175829649,
+      "forced": true,
+      "exit_status": -9
+    },
+    {
+      "case": "seal_footer_recovery",
+      "records_removed": 3,
+      "seal_chunk_journal_sns": {
+        "42": 5,
+        "3": 6,
+        "19": 7
+      },
+      "late_writes_rejected": true,
+      "startup_flush_error_fenced": true,
+      "verified_restarts": 2
+    },
+    {
+      "case": "independent_creates",
+      "independent_ack_ms": 3.9979591965675354,
+      "reopened_chunk_journal_sn": 6,
+      "native_create_failure": 25,
+      "duplicate_codes": [
+        0,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3,
+        3
+      ],
+      "blob_creates_inflight": 2,
+      "blob_creates_peak": 2,
+      "blob_creates_limit": 2,
+      "blob_creates_rejected_total": 1,
+      "handles_peak": 4,
+      "metadata_locators": 8,
+      "metadata_preparing": 2
+    },
+    {
+      "case": "concurrent_creates",
+      "chunks": 256,
+      "connections": 32,
+      "busy_retries": 370,
+      "create_seconds": 5.0123792216181755,
+      "verified_after_restart": 256,
+      "blob_creates_inflight": 0,
+      "blob_creates_peak": 8,
+      "blob_creates_limit": 8,
+      "blob_creates_rejected_total": 370,
+      "handles_peak": 16,
+      "metadata_locators": 256,
+      "metadata_preparing": 0
+    },
+    {
+      "case": "recovery_read_isolation",
+      "startup_retries": 8,
+      "quarantined": 4,
+      "sealed_restored": 1,
+      "writable_restored": 1,
+      "deleted_recreated": 1,
+      "corrupt_still_broken": 1,
+      "previous_chunk_meta_checkpoint_fallback": false,
+      "storage_barrier_timeout_verified": true,
+      "final_chunk_journal_sns": {
+        "1": 17,
+        "2": 18,
+        "3": 15,
+        "4": 16,
+        "5": 9
+      }
+    },
+    {
+      "case": "retention_isolation",
+      "delay_ms": 900,
+      "foreground_ms": 35.2,
+      "foreground_lifecycle_ops": 3,
+      "startup_reconciliation": true,
+      "restart_bytes_verified": true
+    },
+    {
+      "case": "maintenance_isolation",
+      "delayed_chunk_meta_checkpoint_us": 900000,
+      "data_ops_ms": 4.68,
+      "create_ms": 4.72,
+      "overlapping_journal_appends": 1,
+      "recovery_started": 1,
+      "recovery_completed": 0,
+      "chunk_meta_checkpoint_completions_during_hold": 60,
+      "anchored_chunk_journal_sn": 7,
+      "io_pending": 1,
+      "io_wait": 0,
+      "depth_one_read_code": 10,
+      "depth_one_wait_ms": 151.32,
+      "restart_bytes_verified": true
+    },
+    {
+      "case": "checkpoint_publication_crash",
+      "stage": "before_head",
+      "cutoff": 3,
+      "tail": 14,
+      "verified_new_capacity": 32768,
+      "verified_bytes": 8500
+    },
+    {
+      "case": "checkpoint_publication_crash",
+      "stage": "after_head",
+      "cutoff": 4,
+      "tail": 14,
+      "verified_new_capacity": 32768,
+      "verified_bytes": 8500
+    },
+    {
+      "case": "normal_service",
+      "workers": 8,
+      "verified_write_read_pairs": 512,
+      "recreated_id_verified": true,
+      "verified_restarts": 2,
+      "seconds": 1.5022906549274921
+    },
+    {
+      "case": "repair_gc_retry",
+      "locators": 2,
+      "before_restart": true
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "spdk.delete_flush",
+      "probability_ppm": 1000000,
+      "node_seed": 4285428750055106076,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 0,
+        "verified": 54562,
+        "uid": 4320691305472546414,
+        "published": 1,
+        "us": 16592,
+        "detail": ""
+      },
+      "committed": true,
+      "selected_uid": 12008697719434121065,
+      "old_uid": 10567922673640138225,
+      "input_bytes": 54562,
+      "recovered": {
+        "eof": 38,
+        "phase": 0,
+        "health": 0,
+        "readable_end": 38,
+        "sn": 6
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "pages",
+      "site": "repair.window_buffer",
+      "probability_ppm": 1000000,
+      "node_seed": 2873096304944606114,
+      "skip": 2,
+      "hit_call": 3,
+      "receipt": {
+        "code": 28,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 2536,
+        "detail": "fault injected: repair.window_buffer"
+      },
+      "committed": false,
+      "selected_uid": 17444437541978494442,
+      "old_uid": 17444437541978494442,
+      "input_bytes": 52979,
+      "recovered": {
+        "eof": 52979,
+        "phase": 0,
+        "health": 1,
+        "readable_end": 52979,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "pages",
+      "site": "spdk.write_complete",
+      "probability_ppm": 1000000,
+      "node_seed": 2742613786452170633,
+      "skip": 3,
+      "hit_call": 4,
+      "receipt": {
+        "code": 7,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 6051,
+        "detail": "fault injected: spdk.write_complete; broken_not_available"
+      },
+      "committed": false,
+      "selected_uid": 12897209143025144842,
+      "old_uid": 12897209143025144842,
+      "input_bytes": 58858,
+      "recovered": {
+        "eof": 58858,
+        "phase": 0,
+        "health": 2,
+        "readable_end": 0,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "rpc.send_error",
+      "probability_ppm": 1000000,
+      "node_seed": 8568347379292583501,
+      "skip": 3,
+      "hit_call": 4,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 5031,
+        "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed; source=127.0.0.1 port=28577 chunk=11 uid=7467866268538940567; source window offset=20410 bytes=8164"
+      },
+      "committed": false,
+      "selected_uid": 957619963623981054,
+      "old_uid": 957619963623981054,
+      "input_bytes": 72958,
+      "recovered": {
+        "eof": 72958,
+        "phase": 0,
+        "health": 1,
+        "readable_end": 72958,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "repair.staged_payload_corrupt",
+      "probability_ppm": 1000000,
+      "node_seed": 1743569266915492392,
+      "skip": 1,
+      "hit_call": 2,
+      "receipt": {
+        "code": 22,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 11404,
+        "detail": "repair readback differs from source payload"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 56925,
+      "recovered": null,
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "repair.before_replace",
+      "probability_ppm": 1000000,
+      "node_seed": 7254853496703804403,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 25,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 29381,
+        "detail": "fault injected: repair.before_replace"
+      },
+      "committed": false,
+      "selected_uid": 6679041354189277669,
+      "old_uid": 6679041354189277669,
+      "input_bytes": 63992,
+      "recovered": {
+        "eof": 63992,
+        "phase": 0,
+        "health": 1,
+        "readable_end": 63992,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "journal.write",
+      "probability_ppm": 1000000,
+      "node_seed": 4872402325476185126,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 28836,
+        "detail": "replacement journal outcome requires replay"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 67794,
+      "recovered": null,
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "journal.sync",
+      "probability_ppm": 1000000,
+      "node_seed": 3368150944415295708,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 10184,
+        "detail": "replacement journal outcome requires replay"
+      },
+      "committed": true,
+      "selected_uid": 15779500144771318426,
+      "old_uid": 12403584517514980357,
+      "input_bytes": 50257,
+      "recovered": {
+        "eof": 50257,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 50257,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "meta.put",
+      "probability_ppm": 1000000,
+      "node_seed": 3961884226970926080,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 10320,
+        "detail": "replacement committed; restart required to publish directory"
+      },
+      "committed": true,
+      "selected_uid": 14311569630795872455,
+      "old_uid": 0,
+      "input_bytes": 68260,
+      "recovered": {
+        "eof": 68260,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 68260,
+        "sn": 2
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "seal_at",
+      "site": "journal.write",
+      "probability_ppm": 1000000,
+      "node_seed": 798600889415659858,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 7,
+        "actual": 18446744073709551615
+      },
+      "committed": true,
+      "selected_uid": 4171079851728155559,
+      "old_uid": 4171079851728155559,
+      "input_bytes": 71429,
+      "recovered": {
+        "eof": 71429,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 71429,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "quarantine",
+      "site": "journal.sync",
+      "probability_ppm": 1000000,
+      "node_seed": 5736946141803080089,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 7
+      },
+      "committed": true,
+      "selected_uid": 11338833635953418610,
+      "old_uid": 11338833635953418610,
+      "input_bytes": 67137,
+      "recovered": {
+        "eof": 67137,
+        "phase": 1,
+        "health": 2,
+        "readable_end": 0,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "repair.before_replace_pause",
+      "probability_ppm": 1000000,
+      "node_seed": 5917433245472003236,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 27141,
+        "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 55491,
+      "recovered": null,
+      "witness_bytes": 4149,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "repair.after_replace_pause",
+      "probability_ppm": 1000000,
+      "node_seed": 3620568612635933572,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 39792,
+        "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed"
+      },
+      "committed": true,
+      "selected_uid": 5636592073967908047,
+      "old_uid": 8652255568360116189,
+      "input_bytes": 50635,
+      "recovered": {
+        "eof": 50635,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 50635,
+        "sn": 4
+      },
+      "witness_bytes": 4149,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "journal.sync",
+      "probability_ppm": 100000,
+      "node_seed": 7100622064586133207,
+      "skip": 0,
+      "hit_call": null,
+      "receipt": {
+        "code": 0,
+        "verified": 73322,
+        "uid": 13783858895913555560,
+        "published": 1,
+        "us": 12537,
+        "detail": ""
+      },
+      "committed": true,
+      "selected_uid": 13783858895913555560,
+      "old_uid": 17508177881563758642,
+      "input_bytes": 73322,
+      "recovered": {
+        "eof": 73322,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 73322,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "quarantine",
+      "site": "journal.sync",
+      "probability_ppm": 350000,
+      "node_seed": 7499927728320274847,
+      "skip": 0,
+      "hit_call": null,
+      "receipt": {
+        "code": 0
+      },
+      "committed": true,
+      "selected_uid": 3819173318963121488,
+      "old_uid": 3819173318963121488,
+      "input_bytes": 57015,
+      "recovered": {
+        "eof": 57015,
+        "phase": 1,
+        "health": 2,
+        "readable_end": 0,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "meta.put",
+      "probability_ppm": 100000,
+      "node_seed": 7206699961477449378,
+      "skip": 0,
+      "hit_call": null,
+      "receipt": {
+        "code": 0,
+        "verified": 61799,
+        "uid": 10203313974231438889,
+        "published": 1,
+        "us": 12496,
+        "detail": ""
+      },
+      "committed": true,
+      "selected_uid": 10203313974231438889,
+      "old_uid": 0,
+      "input_bytes": 61799,
+      "recovered": {
+        "eof": 61799,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 61799,
+        "sn": 2
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "repair.before_replace",
+      "probability_ppm": 350000,
+      "node_seed": 1883845164637389497,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 25,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 7405,
+        "detail": "fault injected: repair.before_replace"
+      },
+      "committed": false,
+      "selected_uid": 3764433014699057260,
+      "old_uid": 3764433014699057260,
+      "input_bytes": 47503,
+      "recovered": {
+        "eof": 47503,
+        "phase": 0,
+        "health": 1,
+        "readable_end": 47503,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "repair.before_replace",
+      "probability_ppm": 100000,
+      "node_seed": 3048914501228068606,
+      "skip": 0,
+      "hit_call": null,
+      "receipt": {
+        "code": 0,
+        "verified": 55729,
+        "uid": 8677434990825757072,
+        "published": 1,
+        "us": 10316,
+        "detail": ""
+      },
+      "committed": true,
+      "selected_uid": 8677434990825757072,
+      "old_uid": 14956039099204692996,
+      "input_bytes": 55729,
+      "recovered": {
+        "eof": 55729,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 55729,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "seal_at",
+      "site": "journal.write",
+      "probability_ppm": 100000,
+      "node_seed": 7663670751795566837,
+      "skip": 0,
+      "hit_call": null,
+      "receipt": {
+        "code": 0,
+        "actual": 50290
+      },
+      "committed": true,
+      "selected_uid": 1366730177845523385,
+      "old_uid": 1366730177845523385,
+      "input_bytes": 50290,
+      "recovered": {
+        "eof": 50290,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 50290,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "continuous_replica_faults",
+      "cycles": 6,
+      "repair_attempts": 15,
+      "repair_errors": {
+        "28": 4,
+        "22": 4,
+        "25": 1
+      },
+      "fault_hits": {
+        "repair.before_replace": 1,
+        "repair.window_buffer": 4,
+        "repair.staged_payload_corrupt": 5,
+        "spdk.delete_flush": 0
+      },
+      "seed": 1848998029887076115,
+      "verified_bytes": 367152,
+      "foreground_pairs": 76,
+      "acknowledged_bytes": 8975,
+      "checkpoint_sn": 14,
+      "live_locators": 2
+    },
+    {
+      "case": "degraded_ec_install",
+      "target_shard": 2,
+      "candidates": [
+        1,
+        5,
+        8,
+        7,
+        6,
+        4,
+        0
+      ],
+      "failed_shard": 5,
+      "node_seed": 5941916735203611779,
+      "hit_call": 2,
+      "failure": {
+        "code": 24,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 4906,
+        "detail": "fault injected: spdk.read; broken_not_available; source=127.0.0.1 port=11021 chunk=105 uid=10522735648564118982 shard=5; source window offset=0 bytes=8164"
+      },
+      "selected_uid": 760387740404211703,
+      "source_shards_used": 6,
+      "verified_bytes": 40899,
+      "verified_after_restart": true
+    }
+  ],
+  "gaps": [],
+  "error": null,
+  "cleanup_errors": []
+}

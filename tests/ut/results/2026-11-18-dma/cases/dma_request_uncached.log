@@ -1,0 +1,6 @@
+2026/11/18 00:24:18.817778|INFO |th=00007F8E1443FA80|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 00:24:18.817796|DEBUG|th=00007F8E1443FA80|reset_handle.cpp:27|ResetHandle:push [this=00007F8E1444B2D0]
+[0m[90m2026/11/18 00:24:18.817807|DEBUG|th=00007F8E1443FA80|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1798905]
+[0m2026/11/18 00:24:21.115167|INFO |th=00007F8E1443FA80|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/18 00:24:21.115187|DEBUG|th=00007F8E1443FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007F8E1444B2D0]
+[0mPASS DMA payload loans, capacity/rollback, CRC, partial transfers, snapshots, deadlines and shutdown

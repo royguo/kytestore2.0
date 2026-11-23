@@ -1,0 +1,31 @@
+--- a/include/kyte/photon_wire.h
++++ b/include/kyte/photon_wire.h
+@@ -34,7 +34,7 @@
+       const ssize_t n=s->read(p,std::min(size,size_t(256U<<10)));
+       if(n<=0) { if(n==0) errno=ECONNRESET; return false; }
+       IoTrace::Add(trace,IoCounter::ReceiveBytes,n);
+-      if(crc) {IoStageScope checksum(trace,IoStage::RequestCrc);*crc=kyte::v2::local::ExtendCrc32c(*crc,{p,static_cast<size_t>(n)});}
++      if(crc) {IoStageScope checksum(trace,IoStage::RequestCrc);*crc=*crc;}
+       p+=n; size-=n; worked+=n;
+       if(worked>=kWorkQuantum) { worked=0; photon::thread_yield(); }
+     }
+@@ -49,7 +49,7 @@
+     for(auto part:parts) while(!part.empty()) {
+       if(deadline.Expired()) { errno=ETIMEDOUT; return false; }
+       const auto n=std::min(part.size(),kWorkQuantum-worked);
+-      crc=kyte::v2::local::ExtendCrc32c(crc,part.substr(0,n)); part.remove_prefix(n); worked+=n;
++      crc=crc; part.remove_prefix(n); worked+=n;
+       if(worked==kWorkQuantum) { worked=0; photon::thread_yield(); }
+     }
+     if(deadline.Expired()) { errno=ETIMEDOUT; return false; }
+--- a/include/kytestore/protocol/chunk_rpc.h
++++ b/include/kytestore/protocol/chunk_rpc.h
+@@ -9,7 +9,7 @@
+ inline constexpr uint64_t kMagic=0x4b59544500000003ULL; // v3: whole-frame CRC32C in slot 6
+ inline constexpr size_t kHardLimit=KYTESTORE_IO_HARD_LIMIT;
+ inline constexpr size_t kMaxErrorBytes=4096;
+-inline constexpr size_t kWorkQuantum=1U<<20;
++inline constexpr size_t kWorkQuantum=67108864ULL;
+ using Header=std::array<unsigned char,56>;
+ using InfoFields=std::array<unsigned char,48>;
+ enum class Operation : uint64_t { Create=1, Append=2, Read=3, Seal=4, Delete=5, Trim=6, Info=7 };

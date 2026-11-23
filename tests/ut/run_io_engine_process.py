@@ -1,0 +1,30 @@
+"""Exercise the SDK lifecycle and reopen each image through the other Blobstore driver."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
+from chunk_io_engines import ENGINES, make_target, service
+
+
+def main(server, client, scratch):
+    cpus = sorted(os.sched_getaffinity(0))
+    mounts = {"spdk-aio": "spdk-uring", "spdk-uring": "spdk-aio", "photon-uring": "photon-uring"}
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="engine-contract-") as tmp:
+        root = Path(tmp)
+        for engine in ENGINES:
+            target = make_target(root, engine, 128)
+            for mode, mounted in (("exercise", engine), ("verify", mounts[engine])):
+                initial = mode == "exercise"
+                with service(server, mounted, target, initial, root / f"{engine}-{mode}.log",
+                             abrupt=initial, owner=cpus[0], helpers=cpus[1:2]) as (_, port, _):
+                    if initial:
+                        subprocess.run([client, "--case", "client_c", port], timeout=30, check=True)
+                    subprocess.run([client, "--case", "sdk", mode, port], timeout=45, check=True)
+            print(f"{engine} -> {mounts[engine]}: SDK lifecycle and post-SIGKILL readback passed", flush=True)
+
+
+if __name__ == "__main__":
+    main(*map(Path, sys.argv[1:]))

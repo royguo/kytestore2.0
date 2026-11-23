@@ -1,0 +1,16 @@
+2026/11/17 15:08:49.937134|INFO |th=00007F691B01FA80|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 15:08:49.937151|DEBUG|th=00007F691B01FA80|reset_handle.cpp:27|ResetHandle:push [this=00007F691B0272D0]
+[0m[90m2026/11/17 15:08:49.937182|DEBUG|th=00007F691B01FA80|reset_handle.cpp:27|ResetHandle:push [this=00007F691B0ABAC0]
+[0m[90m2026/11/17 15:08:49.937184|DEBUG|th=00007F691B01FA80|aio-wrapper.cpp:402|libaio_wrapper_init:libaio initialized
+[0m[90m2026/11/17 15:08:49.937187|DEBUG|th=00007F691B01FA80|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1170875]
+[0m[31m2026/11/17 15:08:50.041791|ERROR|th=00007F691B01FA80|thread.cpp:1139|thread_create:stack allocation failed
+[0m[31m2026/11/17 15:08:50.041828|ERROR|th=00007F691B01FA80|thread.cpp:1139|thread_create:stack allocation failed
+[0m[31m2026/11/17 15:08:50.041886|ERROR|th=00007F691B01FA80|thread.cpp:1139|thread_create:stack allocation failed
+[0m[31m2026/11/17 15:08:50.041981|ERROR|th=00007F691B01FA80|thread.cpp:1139|thread_create:stack allocation failed
+[0m[31m2026/11/17 15:08:50.125609|ERROR|th=00007F6918B7FF40|thread.cpp:1139|thread_create:stack allocation failed
+[0m[31m2026/11/17 15:08:50.126686|ERROR|th=00007F6918B7FF40|epoll.cpp:174|rm_interest:invalid file descriptor 14
+[0m[90m2026/11/17 15:08:50.202405|DEBUG|th=00007F691B01FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007F691B0ABAC0]
+[0m[90m2026/11/17 15:08:50.202417|DEBUG|th=00007F691B01FA80|aio-wrapper.cpp:424|libaio_wrapper_fini:libaio finished
+[0m2026/11/17 15:08:50.202419|INFO |th=00007F691B01FA80|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 15:08:50.202424|DEBUG|th=00007F691B01FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007F691B0272D0]
+[0mPASS startup/accept stack OOM cleanup, RPC OOM reply, released admission, reusable connection, healthy chunk

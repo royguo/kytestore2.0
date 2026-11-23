@@ -1,0 +1,278 @@
+{
+  "base_commit": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "tested_source": "Current development working tree, including direct-only persistent data and metadata writes.",
+  "environment": "Fresh, private /data00/tmp ext4 files on /dev/vdb (guest virtio-blk). CPU mask 26-31, owner CPU 26. SPDK AIO writer O_DIRECT verified at each serving startup. Faults only affect the scratch fixture.",
+  "binary_sha256": {
+    "file_release": "613b3519e083a67f4b5f3291ad87dff3b82708689210343eabfe8f6d84b21326",
+    "spdk_aio_chaos_debug": "798955f015af540b02dc6d74cc4cf42a8b1058a29b96ad9972785733ba700a69"
+  },
+  "oracle": "RPC response CRC and original bytes checked against the client payload. Lifecycle experiments also decoded the direct journal in 4096-byte records. Triples are LSN, chunk ID and state (0 Writable, 1 Sealed, 3 Deleted).",
+  "cases": {
+    "file_footer_promotion": {
+      "method": "Reject fdatasync and fsync only on the selected scratch chunk inode, keep fault active over SIGKILL and restart, trace journal and file syncs, verify lifecycle bytes and RPC result; no hardware power loss",
+      "observations": [
+        {
+          "initial_seal_code": 7,
+          "initial_target_sync_failed": true,
+          "original_journal": [
+            1,
+            11,
+            0
+          ],
+          "sync_fault_still_armed": true,
+          "restored": [
+            2,
+            11,
+            1
+          ],
+          "chunk_sync_attempts_recovery": 0,
+          "journal_sync_calls": 1,
+          "repeated_seal_code": 0,
+          "read_matched": true
+        },
+        {
+          "initial_seal_code": 7,
+          "initial_target_sync_failed": true,
+          "original_journal": [
+            1,
+            11,
+            0
+          ],
+          "sync_fault_still_armed": true,
+          "restored": [
+            2,
+            11,
+            1
+          ],
+          "chunk_sync_attempts_recovery": 0,
+          "journal_sync_calls": 1,
+          "repeated_seal_code": 0,
+          "read_matched": true
+        }
+      ]
+    },
+    "aio_footer_promotion": {
+      "method": "Warm two chunks, reject image IO_CMD_FSYNC for Seal, kill the process. Reject the same flush at the next startup, then reopen with faults cleared. Check RPC bytes, lifecycle LSN and repeated Seal.",
+      "observations": [
+        {
+          "original_seal_code": 7,
+          "records_before": [
+            [
+              1,
+              11,
+              0
+            ],
+            [
+              2,
+              12,
+              0
+            ]
+          ],
+          "records_after": [
+            [
+              1,
+              11,
+              0
+            ],
+            [
+              2,
+              12,
+              0
+            ],
+            [
+              3,
+              11,
+              1
+            ]
+          ],
+          "refused_start_while_device_flush_failed": true,
+          "recovered_state_with_healthy_device": 1,
+          "repeated_seal": 0,
+          "content_verified": true
+        },
+        {
+          "original_seal_code": 7,
+          "records_before": [
+            [
+              1,
+              11,
+              0
+            ],
+            [
+              2,
+              12,
+              0
+            ]
+          ],
+          "records_after": [
+            [
+              1,
+              11,
+              0
+            ],
+            [
+              2,
+              12,
+              0
+            ],
+            [
+              3,
+              11,
+              1
+            ]
+          ],
+          "refused_start_while_device_flush_failed": true,
+          "recovered_state_with_healthy_device": 1,
+          "repeated_seal": 0,
+          "content_verified": true
+        }
+      ]
+    },
+    "deleted_cleanup_startup": {
+      "method": "Commit Deleted, reject spdk.delete, kill. Arm spdk.delete before restart, check the startup result, then remove fault and reopen.",
+      "observations": [
+        {
+          "delete_code": 7,
+          "tombstone_committed": true,
+          "healthy_read_before_restart": true,
+          "listener_while_cleanup_failed": false,
+          "startup_error": [
+            "[WARNING 20845740483 ms fault_injection.cc:43] fault_hit site=spdk.delete call=1 hit=1 code=7 delay_us=0",
+            "[ERROR 20845740532 ms chunkserver_host.cc:49] io_error: fault injected: spdk.delete"
+          ],
+          "restart_with_fault_removed": true,
+          "healthy_read_after": true
+        },
+        {
+          "delete_code": 7,
+          "tombstone_committed": true,
+          "healthy_read_before_restart": true,
+          "listener_while_cleanup_failed": false,
+          "startup_error": [
+            "[WARNING 20845741505 ms fault_injection.cc:43] fault_hit site=spdk.delete call=1 hit=1 code=7 delay_us=0",
+            "[ERROR 20845741551 ms chunkserver_host.cc:49] io_error: fault injected: spdk.delete"
+          ],
+          "restart_with_fault_removed": true,
+          "healthy_read_after": true
+        }
+      ]
+    },
+    "read_queue_after_disconnect": {
+      "method": "Five warm chunks and IO depth one. Suppress one native image completion, queue four full-page reads on distinct connections, close all four, sample live admission at 550 ms and the first refreshed queue gauges. Check management and reopen.",
+      "observations": [
+        {
+          "deadline_ms": 150,
+          "observed_after_client_close_ms": 551,
+          "inflight": 5,
+          "inflight_bytes": 81860,
+          "held_native_ios": 1,
+          "abandoned_readers": 4,
+          "healthy_info": true,
+          "all_reopened": true,
+          "reported_queue_depth": {
+            "io_pending": 1,
+            "io_wait": 4
+          }
+        },
+        {
+          "deadline_ms": 150,
+          "observed_after_client_close_ms": 551,
+          "inflight": 5,
+          "inflight_bytes": 81860,
+          "held_native_ios": 1,
+          "abandoned_readers": 4,
+          "healthy_info": true,
+          "all_reopened": true,
+          "reported_queue_depth": {
+            "io_pending": 1,
+            "io_wait": 4
+          }
+        }
+      ]
+    },
+    "deleted_record_capacity": {
+      "method": "Set max metadata records to 8, journal segment to 4. Create and delete eight distinct thin chunks. Check locators and attempt to create a ninth before and after SIGKILL.",
+      "observations": [
+        {
+          "quota": 8,
+          "create_delete_pairs": 8,
+          "physical_locators": 0,
+          "next_create": 31,
+          "next_create_after_crash": 31,
+          "all_retained_deleted": true
+        },
+        {
+          "quota": 8,
+          "create_delete_pairs": 8,
+          "physical_locators": 0,
+          "next_create": 31,
+          "next_create_after_crash": 31,
+          "all_retained_deleted": true
+        }
+      ]
+    },
+    "orphan_after_create": {
+      "method": "After creating and writing one witness, inject journal.write EIO during Create for another ID, SIGKILL, reopen normally and issue GetInfo, Delete and Create on that ID.",
+      "observations": [
+        {
+          "failed_create_code": 7,
+          "journal_records": [
+            [
+              1,
+              11,
+              0
+            ]
+          ],
+          "known_witness_ok": true,
+          "locators": 2,
+          "orphan_info": 2,
+          "orphan_delete": 2,
+          "orphan_create": 3
+        },
+        {
+          "failed_create_code": 7,
+          "journal_records": [
+            [
+              1,
+              11,
+              0
+            ]
+          ],
+          "known_witness_ok": true,
+          "locators": 2,
+          "orphan_info": 2,
+          "orphan_delete": 2,
+          "orphan_create": 3
+        }
+      ]
+    },
+    "boot_without_device_completions": {
+      "method": "Create and seal a witness, SIGKILL, then suppress all native image completions at startup. Wait for a pending completion log, invoke the pidfd supervisor with 300 ms grace, remove the injection and reread the same disk.",
+      "observations": [
+        {
+          "injected_missing_completion": "all native image AIO operations during startup",
+          "pending_stage": "spdk_flush_callback",
+          "no_rpc_after_ms": 1025,
+          "supervisor_grace_ms": 300,
+          "supervisor_code": 75,
+          "supervised_process_status": -9,
+          "readback_after_clearing_fault": true
+        },
+        {
+          "injected_missing_completion": "all native image AIO operations during startup",
+          "pending_stage": "spdk_flush_callback",
+          "no_rpc_after_ms": 1025,
+          "supervisor_grace_ms": 300,
+          "supervisor_code": 75,
+          "supervised_process_status": -9,
+          "readback_after_clearing_fault": true
+        }
+      ]
+    }
+  },
+  "not_exercised": [
+    "NVMe passthrough, controller reset or real loss of power",
+    "Persistent hardware faults across media reattachment",
+    "Host cgroup OOM kill or a long CPU and IO saturation soak"
+  ]
+}

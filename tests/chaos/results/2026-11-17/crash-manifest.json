@@ -1,0 +1,17 @@
+{
+  "server_sha256": "f52eeecb29073503042e7e5e652063f5b6bbe17925677fa3055018d08648b304",
+  "script_sha256": "5f5ba7d9b6e1da542c6e17dcddc11c7a8c322ed55a4943b9099003358893a051",
+  "command": [
+    "python3",
+    "tests/chaos/crash.py",
+    "--server",
+    "/tmp/kytestore-chaos/kytestore_chunkserver",
+    "--output",
+    "/tmp/kyte-crash-verified",
+    "--seed",
+    "17020",
+    "--trials",
+    "24"
+  ],
+  "result": "24/24; no durable ACK assumption"
+}

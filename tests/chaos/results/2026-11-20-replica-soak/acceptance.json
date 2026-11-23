@@ -1,0 +1,409 @@
+{
+  "tested_revision": "e03671ae2b44ff8ddb8cfebedf6159f448ebec35",
+  "branch": "feature/chunk-repair",
+  "backend": "SPDK AIO with checked O_DIRECT image descriptors on /data00, ext4 on guest /dev/vdb; TCP loopback, fixed mock topology",
+  "kernel": "5.15.120.bsk.3-amd64",
+  "campaigns": {
+    "full": {
+      "started": "2026-11-20T22:17:21+0800",
+      "finished": "2026-11-20T22:27:38+0800",
+      "seconds": 617.136,
+      "affinity": "6-11",
+      "runs": [
+        {
+          "seed": 42610,
+          "seconds": 218.448,
+          "observations": 108,
+          "raw": "full-42610.json",
+          "repair_site_cases": 19,
+          "repair_site_hits": 17,
+          "repair_cycles": 6,
+          "repair_retries": 89,
+          "healthy_foreground_pairs": 501,
+          "metrics_verified_bytes": 385824,
+          "checkpoint_sn": 14,
+          "live_locators": 2,
+          "ec_target_shard": 7,
+          "ec_failed_source": 3,
+          "ec_verified_bytes": 44981,
+          "normal_write_read_pairs": 512,
+          "random_crash_cuts": 12,
+          "lost_acked_bytes_in_random_crash_cuts": 0,
+          "io_hang_operations": [
+            "read",
+            "append"
+          ],
+          "hung_process_exit_ms": [
+            2062.89,
+            2055.98
+          ],
+          "hung_connection_disconnect_ms": [
+            21.76,
+            23.88
+          ],
+          "fenced_recreate_branches": [
+            "journal.write",
+            "journal.sync"
+          ]
+        },
+        {
+          "seed": 42611,
+          "seconds": 214.987,
+          "observations": 108,
+          "raw": "full-42611.json",
+          "repair_site_cases": 19,
+          "repair_site_hits": 14,
+          "repair_cycles": 6,
+          "repair_retries": 9,
+          "healthy_foreground_pairs": 76,
+          "metrics_verified_bytes": 367152,
+          "checkpoint_sn": 14,
+          "live_locators": 2,
+          "ec_target_shard": 2,
+          "ec_failed_source": 5,
+          "ec_verified_bytes": 40899,
+          "normal_write_read_pairs": 512,
+          "random_crash_cuts": 12,
+          "lost_acked_bytes_in_random_crash_cuts": 0,
+          "io_hang_operations": [
+            "read",
+            "append"
+          ],
+          "hung_process_exit_ms": [
+            2060.36,
+            2055.75
+          ],
+          "hung_connection_disconnect_ms": [
+            25.92,
+            23.79
+          ],
+          "fenced_recreate_branches": [
+            "journal.write",
+            "journal.sync"
+          ]
+        },
+        {
+          "seed": 42612,
+          "seconds": 183.701,
+          "observations": 108,
+          "raw": "full-42612.json",
+          "repair_site_cases": 19,
+          "repair_site_hits": 17,
+          "repair_cycles": 6,
+          "repair_retries": 90,
+          "healthy_foreground_pairs": 515,
+          "metrics_verified_bytes": 404826,
+          "checkpoint_sn": 14,
+          "live_locators": 2,
+          "ec_target_shard": 2,
+          "ec_failed_source": 6,
+          "ec_verified_bytes": 44981,
+          "normal_write_read_pairs": 512,
+          "random_crash_cuts": 12,
+          "lost_acked_bytes_in_random_crash_cuts": 0,
+          "io_hang_operations": [
+            "read",
+            "append"
+          ],
+          "hung_process_exit_ms": [
+            2059.88,
+            2055.58
+          ],
+          "hung_connection_disconnect_ms": [
+            19.08,
+            24.51
+          ],
+          "fenced_recreate_branches": [
+            "journal.write",
+            "journal.sync"
+          ]
+        }
+      ]
+    },
+    "replica": {
+      "started": "2026-11-20T22:20:15+0800",
+      "finished": "2026-11-20T22:22:59+0800",
+      "seconds": 163.894,
+      "affinity": "12-17",
+      "runs": [
+        {
+          "seed": 42330,
+          "seconds": 55.451,
+          "observations": 28,
+          "raw": "replica-42330.json",
+          "repair_site_cases": 25,
+          "repair_site_hits": 21,
+          "repair_cycles": 12,
+          "repair_retries": 90,
+          "healthy_foreground_pairs": 531,
+          "metrics_verified_bytes": 814572,
+          "checkpoint_sn": 26,
+          "live_locators": 2,
+          "ec_target_shard": 7,
+          "ec_failed_source": 2,
+          "ec_verified_bytes": 44981
+        },
+        {
+          "seed": 42331,
+          "seconds": 54.088,
+          "observations": 28,
+          "raw": "replica-42331.json",
+          "repair_site_cases": 25,
+          "repair_site_hits": 20,
+          "repair_cycles": 12,
+          "repair_retries": 89,
+          "healthy_foreground_pairs": 527,
+          "metrics_verified_bytes": 777732,
+          "checkpoint_sn": 26,
+          "live_locators": 2,
+          "ec_target_shard": 2,
+          "ec_failed_source": 1,
+          "ec_verified_bytes": 57227
+        },
+        {
+          "seed": 42332,
+          "seconds": 54.355,
+          "observations": 28,
+          "raw": "replica-42332.json",
+          "repair_site_cases": 25,
+          "repair_site_hits": 21,
+          "repair_cycles": 12,
+          "repair_retries": 176,
+          "healthy_foreground_pairs": 994,
+          "metrics_verified_bytes": 855504,
+          "checkpoint_sn": 26,
+          "live_locators": 2,
+          "ec_target_shard": 7,
+          "ec_failed_source": 8,
+          "ec_verified_bytes": 57227
+        }
+      ]
+    }
+  },
+  "unit_tests": {
+    "lean": {
+      "passed": 12,
+      "failed": 0,
+      "binary_sha256": "46164f9c76cf5cb2891fa3002254d45be1eb85f97742ae78a161fb58a869ffe0",
+      "log_sha256": "ea4f131654701d38a906e314912d85065509d99285f31431bde607d34a4c9e5a"
+    },
+    "release": {
+      "passed": 48,
+      "failed": 0,
+      "binary_sha256": "c1c45aaf60cd44202a9acfede62c0b766a486e6aafe4eeef4b1a2bc65e7b9c21",
+      "log_sha256": "b28dd8c62529e205b405ce4d367bd1ae54cfc04a8f5d0f63751f4d67b7b6cb6f"
+    },
+    "fi": {
+      "passed": 51,
+      "failed": 0,
+      "binary_sha256": "19161e157b9983a374bf2c7e21d225bc5d976a2edbd360a2add04dbe0a380447",
+      "log_sha256": "3fc2b7d04e69f0d735581e70a4395efe0e6814c45a768eb260d4c8f22632ac7b"
+    }
+  },
+  "binaries": {
+    "release_server": "598fa3189f588a696d9faa9e6e4b273bef18fb4fff7603925d4dcb517f0c5c4f",
+    "release_client": "bb7dc986f4a3efb850641c2d257942a4f1e8b7b5b24fa813b2861cbba167249f",
+    "fault_server": "5cea5138d9098620b3216d04e7dfe7e008300df820fb538c5a98bfb2507379b4",
+    "before_gc_fix": "d06511d77e6eaf7aa32bce3e3dbfdb22e8333e2f1960f887702203c40581d748"
+  },
+  "totals": {
+    "observations": 408,
+    "repair_site_cases": 132,
+    "repair_site_hits": 110,
+    "repair_cycles": 54,
+    "repair_retries": 543,
+    "healthy_foreground_pairs": 3144,
+    "metrics_verified_bytes": 3605610,
+    "normal_write_read_pairs": 1536,
+    "random_crash_cuts": 36,
+    "lost_acked_bytes_in_random_crash_cuts": 0
+  },
+  "compiled_fault_sites": {
+    "release": {
+      "config": {
+        "KYTE_ENABLE_SPDK": "ON",
+        "KYTE_ENABLE_PHOTON": "ON",
+        "KYTE_ENABLE_FAULT_INJECTION": "OFF",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "fault_markers_in_server": {
+        "repair.window_buffer": false,
+        "repair.staged_payload_corrupt": false,
+        "spdk.delete_flush": false
+      }
+    },
+    "fault": {
+      "config": {
+        "KYTE_ENABLE_SPDK": "ON",
+        "KYTE_ENABLE_PHOTON": "ON",
+        "KYTE_ENABLE_FAULT_INJECTION": "ON",
+        "CMAKE_BUILD_TYPE": "Release"
+      },
+      "fault_markers_in_server": {
+        "repair.window_buffer": true,
+        "repair.staged_payload_corrupt": true,
+        "spdk.delete_flush": true
+      }
+    }
+  },
+  "resident": {
+    "suite_seed": 42777,
+    "affinity": "18-21",
+    "seconds": 23.806,
+    "results": "resident-42777.json",
+    "case": "continuous_replica_faults",
+    "cycles": 256,
+    "repair_attempts": 376,
+    "repair_errors": {
+      "28": 16,
+      "25": 1,
+      "8": 87,
+      "22": 16
+    },
+    "fault_hits": {
+      "repair.before_replace": 1,
+      "repair.window_buffer": 16,
+      "repair.staged_payload_corrupt": 16,
+      "spdk.delete_flush": 1
+    },
+    "seed": 9222804966736848338,
+    "verified_bytes": 17648128,
+    "foreground_pairs": 1856,
+    "acknowledged_bytes": 122895,
+    "checkpoint_sn": 514,
+    "live_locators": 2
+  },
+  "failed_before_fixes": {
+    "delete_barrier": {
+      "source": "2907d081f320cd85e39de77cc68cf6e634ec2120 with the spdk.delete_flush probe only for this path",
+      "server": [
+        "[WARNING 21014027319 ms fault_injection.cc:43] fault_hit site=spdk.delete_flush call=1 hit=1 code=7 delay_us=0",
+        "[WARNING 21014027319 ms local_chunk.cc:168] repair_reclaim chunk=11 generation=0 code=io_error",
+        "[WARNING 21014032319 ms local_chunk.cc:152] orphan_retained chunk=11 generation=0 detail=ambiguous spdk blob inventory"
+      ],
+      "check": "AssertionError: retired locator leaked after failed delete flush: {'blob_creates_inflight': 0, 'blob_creates_peak': 1, 'blob_creates_limit': 32, 'blob_creates_rejected_total': 0, 'handles_peak': 3, 'metadata_locators': 3, 'metadata_preparing': 0}",
+      "fixed_at": "09b387ef5394bcf41fadd2f7987e5fb402f206ae"
+    },
+    "fenced_delete": {
+      "prior_server_sha256": "b9ea8868127150a4d4b8053a44976ea08888c94405190ca6fc4e978d2366eb10",
+      "before": {
+        "recreate": 7,
+        "fenced_info": 27,
+        "delete": 0,
+        "delete_absent": 2,
+        "post_restart": [
+          0,
+          32768,
+          4,
+          0,
+          5,
+          1,
+          0,
+          8,
+          0
+        ],
+        "healthy_witness": "healthy witness"
+      },
+      "after": [
+        {
+          "case": "fenced_recreate_delete",
+          "site": "journal.write",
+          "deletes": [
+            27,
+            27,
+            27
+          ],
+          "replayed_create": false,
+          "verified_new_bytes": 713,
+          "verified_witness_bytes": 521
+        },
+        {
+          "case": "fenced_recreate_delete",
+          "site": "journal.sync",
+          "deletes": [
+            27,
+            27,
+            27
+          ],
+          "replayed_create": true,
+          "verified_new_bytes": 713,
+          "verified_witness_bytes": 521
+        }
+      ],
+      "fixed_at": "e03671ae2b44ff8ddb8cfebedf6159f448ebec35"
+    }
+  },
+  "earlier_full_campaign": {
+    "tested_revision": "09b387ef5394bcf41fadd2f7987e5fb402f206ae",
+    "started": "2026-11-20T22:10:00+0800",
+    "finished": "2026-11-20T22:23:08+0800",
+    "runs": [
+      {
+        "seed": 42110,
+        "exit": 0,
+        "seconds": 180.624,
+        "observations": 111
+      },
+      {
+        "seed": 42111,
+        "exit": 0,
+        "seconds": 185.865,
+        "observations": 111
+      },
+      {
+        "seed": 42112,
+        "exit": 0,
+        "seconds": 203.56,
+        "observations": 111
+      },
+      {
+        "seed": 42113,
+        "exit": 0,
+        "seconds": 218.0,
+        "observations": 111
+      }
+    ]
+  },
+  "earlier_failed_round": {
+    "tested_revision": "4fc81adccc89408b4e96bdac3601f5888f1d4303",
+    "raw_result": {
+      "seed": 42220,
+      "exit": 1,
+      "error": "unexpected EOF",
+      "seconds": 178.217
+    },
+    "observations_before_failure": 101,
+    "site": "setup Seal on source, fault rules disarmed, 500 ms server deadline",
+    "server_log": [
+      "[ERROR 21014791483 ms photon_chunk_server.cc:493] rpc_stalled oldest_us=531090 inflight=1 bytes=8192 store_fenced=0"
+    ],
+    "retained_image_reopen": {
+      "seed": 42220,
+      "node_seed": 6251371925105752623,
+      "timeout_us": 500000,
+      "observed_age_us": 531090,
+      "recovered_state": 1,
+      "bytes_equal": 66280,
+      "after_retry_and_restart_sealed": true
+    },
+    "fresh_same_source_replays": [
+      {
+        "Seal_ms": 4.55,
+        "bytes_equal_after_restart": 66280
+      },
+      {
+        "Seal_ms": 5.13,
+        "bytes_equal_after_restart": 66280
+      },
+      {
+        "Seal_ms": 3.52,
+        "bytes_equal_after_restart": 66280
+      }
+    ]
+  },
+  "ec_authority": {
+    "passed": false,
+    "report": "ec-authority.json",
+    "scope": "Release with unarmed, independently written sources, six individually healthy sealed shards, one from another generation. The fixed topology lacks a shared trusted content commitment."
+  }
+}

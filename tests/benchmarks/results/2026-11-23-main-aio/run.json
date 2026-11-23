@@ -1,0 +1,139 @@
+{
+  "results": {
+    "before": {
+      "append": {
+        "mib_s": 170.252,
+        "p50_us": 1390.935,
+        "p99_us": 2701.32,
+        "cpu_s": 3.509,
+        "all_payload_verify": true,
+        "runs": 4,
+        "mib_s_range": [
+          169.799,
+          170.698
+        ],
+        "submissions": [
+          "8192",
+          "8192",
+          "8192",
+          "8192"
+        ],
+        "staging_copy_bytes": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "read": {
+        "mib_s": 166.657,
+        "p50_us": 1408.205,
+        "p99_us": 2711.35,
+        "cpu_s": 3.626,
+        "all_payload_verify": true,
+        "runs": 4,
+        "mib_s_range": [
+          163.629,
+          169.615
+        ],
+        "submissions": [
+          "8192",
+          "8192",
+          "8192",
+          "8192"
+        ],
+        "staging_copy_bytes": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "after": {
+      "append": {
+        "mib_s": 170.673,
+        "p50_us": 1372.32,
+        "p99_us": 2738.29,
+        "cpu_s": 3.498,
+        "all_payload_verify": true,
+        "runs": 4,
+        "mib_s_range": [
+          170.426,
+          171.03
+        ],
+        "submissions": [
+          "8192",
+          "8192",
+          "8192",
+          "8192"
+        ],
+        "staging_copy_bytes": [
+          0,
+          0,
+          0,
+          0
+        ]
+      },
+      "read": {
+        "mib_s": 167.806,
+        "p50_us": 1417.94,
+        "p99_us": 2718.6,
+        "cpu_s": 3.564,
+        "all_payload_verify": true,
+        "runs": 4,
+        "mib_s_range": [
+          166.102,
+          168.537
+        ],
+        "submissions": [
+          "8192",
+          "8192",
+          "8192",
+          "8192"
+        ],
+        "staging_copy_bytes": [
+          0,
+          0,
+          0,
+          0
+        ]
+      }
+    }
+  },
+  "binary_sha256": {
+    "before": "92bac9b050ef4c0dd760f29721f0d42c2d8524a0c1717e3903d1b2f48fbfe20f",
+    "after": "4c20bb088fb108261c3c439100dceb468f17a0c4d305d0b7b5e88cf1157eeec7"
+  },
+  "before_revision": "a2a8782ae1f96bcefda7a5a0f1f0d9604341bb62",
+  "merge_revision": "7560f4a8fde49dba932c6ec60146888c69d06943",
+  "after_revision": "7acd6d191ce3f59ab511723eaba7d7e5a5bf3e0d",
+  "source_of_after_binary": "34911bacdf9ab23a3df1fba6376785bd0f7db175",
+  "before_source_tree_matches_merge": true,
+  "start": "2026-11-23T00:25:59.290+08:00",
+  "end": "2026-11-23T00:27:14.186+08:00",
+  "engine": "spdk-aio",
+  "environment": {
+    "device": "/dev/vdb virtio",
+    "filesystem": "/data00 ext4",
+    "cpus": "8-15",
+    "toolchain": "Clang 16.0.6 / libc++ Release",
+    "topology": "loopback SDK and server in one benchmark process; per-Chunk SPDK data IO; benchmark lifecycle fixture"
+  },
+  "workload": {
+    "bytes": 65536,
+    "client_threads": 4,
+    "channels": 4,
+    "io_depth": 4,
+    "batch": 1,
+    "sample_every": 64,
+    "per_build_warmups": 1,
+    "per_build_measured_pairs": 4,
+    "operations_per_full_phase": 8192,
+    "io_errors": 0,
+    "busy_retries": 0,
+    "payload_comparison": "all reads"
+  },
+  "units": "MiB of user payload per second; median of four per-run statistics; CPU seconds for the process",
+  "archive_sha256": "cf99e593bc05440354d817220bb03d43ca7bea97cf9b6b2ed493befdd569e513"
+}

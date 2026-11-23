@@ -1,0 +1,45 @@
+2026/11/17 16:09:53.523111|INFO |th=00007FF87AA03000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:53.523147|DEBUG|th=00007FF87AA03000|reset_handle.cpp:27|ResetHandle:push [this=00007FF87AA0A010]
+[0m[90m2026/11/17 16:09:53.523163|DEBUG|th=00007FF87AA03000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1208439]
+[0m2026/11/17 16:09:54.638868|INFO |th=00007FF87AA03000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:54.638905|DEBUG|th=00007FF87AA03000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FF87AA0A010]
+[0mPASS pure C consumer: six operations, binary content, sparse read, sealed state, 4 MiB boundary, shutdown
+2026/11/17 16:09:54.691063|INFO |th=00007F7688603000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:54.691090|DEBUG|th=00007F7688603000|reset_handle.cpp:27|ResetHandle:push [this=00007F768860A010]
+[0m[90m2026/11/17 16:09:54.691106|DEBUG|th=00007F7688603000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1208528]
+[0m2026/11/17 16:09:56.553755|INFO |th=00007F7681DFB000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:56.553773|DEBUG|th=00007F7681DFB000|reset_handle.cpp:27|ResetHandle:push [this=00007F7681E02010]
+[0m2026/11/17 16:09:56.556125|INFO |th=00007F7681DFB000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:56.556140|DEBUG|th=00007F7681DFB000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F7681E02010]
+[0m2026/11/17 16:09:56.557378|INFO |th=00007F7688603000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:56.557392|DEBUG|th=00007F7688603000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F768860A010]
+[0mPASS C++ Sdk: six operations, 12 ordinary caller threads, 4 MiB boundary, two owners, move ownership
+2026/11/17 16:09:56.827428|INFO |th=00007FE960003000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:56.827451|DEBUG|th=00007FE960003000|reset_handle.cpp:27|ResetHandle:push [this=00007FE96000A010]
+[0m[90m2026/11/17 16:09:56.827465|DEBUG|th=00007FE960003000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1208630]
+[0m2026/11/17 16:09:56.842217|INFO |th=00007FE960003000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:56.842232|DEBUG|th=00007FE960003000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FE96000A010]
+[0mPASS SDK: restart observed-length recovery, C/SDK interoperation, tombstone
+2026/11/17 16:09:58.198512|INFO |th=00007F8762603000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:58.198545|DEBUG|th=00007F8762603000|reset_handle.cpp:27|ResetHandle:push [this=00007F876260A010]
+[0m[90m2026/11/17 16:09:58.198559|DEBUG|th=00007F8762603000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1208643]
+[0m2026/11/17 16:09:58.584854|INFO |th=00007F8762603000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:58.584871|DEBUG|th=00007F8762603000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F876260A010]
+[0mPASS pure C consumer: six operations, binary content, sparse read, sealed state, 4 MiB boundary, shutdown
+2026/11/17 16:09:58.613590|INFO |th=00007F21EB203000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:58.613613|DEBUG|th=00007F21EB203000|reset_handle.cpp:27|ResetHandle:push [this=00007F21EB20A010]
+[0m[90m2026/11/17 16:09:58.613627|DEBUG|th=00007F21EB203000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1208645]
+[0m2026/11/17 16:09:59.546574|INFO |th=00007F21E2602000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:59.546598|DEBUG|th=00007F21E2602000|reset_handle.cpp:27|ResetHandle:push [this=00007F21E2609010]
+[0m2026/11/17 16:09:59.548308|INFO |th=00007F21E2602000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:59.548322|DEBUG|th=00007F21E2602000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F21E2609010]
+[0m2026/11/17 16:09:59.550050|INFO |th=00007F21EB203000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:59.550065|DEBUG|th=00007F21EB203000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F21EB20A010]
+[0mPASS C++ Sdk: six operations, 12 ordinary caller threads, 4 MiB boundary, two owners, move ownership
+2026/11/17 16:10:00.049721|INFO |th=00007F9F9BC03000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:10:00.049753|DEBUG|th=00007F9F9BC03000|reset_handle.cpp:27|ResetHandle:push [this=00007F9F9BC0A010]
+[0m[90m2026/11/17 16:10:00.049768|DEBUG|th=00007F9F9BC03000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1208681]
+[0m2026/11/17 16:10:00.091774|INFO |th=00007F9F9BC03000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:10:00.091791|DEBUG|th=00007F9F9BC03000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F9F9BC0A010]
+[0mPASS SDK: restart observed-length recovery, C/SDK interoperation, tombstone
+PASS configuration/preflight, CPU/helper affinity, admission ceilings, C/SDK, restart and startup cleanup

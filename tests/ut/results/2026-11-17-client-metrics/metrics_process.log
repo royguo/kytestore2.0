@@ -1,0 +1,4 @@
+PASS Remote Write/Snappy/protobuf, immutable retries, 429 backoff, bounded queue, 4xx retirement, interval updates, local logs and stale markers
+PASS HTTPS with configured CA and hostname verification enabled
+PASS real Prometheus Remote Write ingestion/PromQL and independent server/SDK OpenMetrics scrape
+Metrics evidence: /tmp/kytestore-client-metrics-debug/metrics-process.8pi7dsgh

@@ -1,0 +1,121 @@
+{
+  "date": "2026-11-23",
+  "timezone": "Asia/Shanghai",
+  "source_revision": "4b295dbd333a3a9f097031fff421f0735d07e079",
+  "working_tree": "The Release build and chaos helper include the existing uncommitted SDK stale-UID regression in tests/ut/sdk_test.cc. Production sources match the source revision.",
+  "host": {
+    "backend": "SPDK AIO with O_DIRECT on private preallocated image files",
+    "filesystem": "/data00 ext4, /dev/vdb virtio",
+    "native_nvme": false,
+    "host_power_interruption": false
+  },
+  "release_ut": {
+    "toolchain": "Clang 16 / libc++",
+    "passed": 50,
+    "failed": 0,
+    "kytestore_ut_sha256": "7080b936f398452654e20e775496b41685cfd41659c2facaa9c9719aefbe1596",
+    "production_chunkserver_sha256": "13ace0c7efd6e4fed622cf23dc88459a2b9713a0b07acd860217625e491a0a8a",
+    "client_sha256": "819c8213d2e000cbf76135f627c680fd8ea0b66faffb77464b49d804f7336ec6"
+  },
+  "chaos": {
+    "toolchain": "GCC 12 / libstdc++, fault injection enabled",
+    "backend": "spdk-aio",
+    "scope": "full",
+    "seed": 23189,
+    "trials": 3,
+    "rounds": [
+      {
+        "seed": 23189,
+        "exit": 0,
+        "seconds": 332.069
+      }
+    ],
+    "started": "2026-11-23T09:43:27+0800",
+    "finished": "2026-11-23T09:48:59+0800",
+    "binary_sha256": "539786110529eaab478cfe3e8c7fc8c69641a9a0a303c7e4cb9ef2a6bfb06de0",
+    "status": "passed",
+    "observations": 120,
+    "distinct_case_names": 59,
+    "random_crash_observations": 9,
+    "lost_acknowledged_bytes_in_random_crash_cases": 0,
+    "runner_reported_gaps": [],
+    "cleanup_errors": []
+  },
+  "directed_probes": {
+    "trim": {
+      "input_4096_code": 1,
+      "input_4096_detail": "discard requires nonempty 4082-byte aligned range",
+      "input_4082_code": 0,
+      "unaffected_bytes_verified": 4082
+    },
+    "automatic_missing_tail": {
+      "bytes": 134217728,
+      "prefix": 8192,
+      "low_limit_mib_s": 1,
+      "first_failure_seconds": 300.49,
+      "after_failure": {
+        "eof": 8192,
+        "axes": 4,
+        "sn": 2,
+        "flags": 0,
+        "readable": 8192,
+        "revision": 1,
+        "size": 134217728,
+        "reasons": 8,
+        "uid": 2398471537749022788,
+        "pages": []
+      },
+      "prefix_verified": true,
+      "failure_log": [
+        "[INFO 21229313783 ms chunk_repair.cc:630] node_id=46bdcabfe0a46ec786dc8958148652a9 disk_id=9e5b451cb6cd17c3085c9edcef24f897 unique_id=2398471537749022788 chunk_repair chunk=407 old_uid=2398471537749022788 kind=missing_tail first_page=0 pages=0 verified_bytes=0 new_uid=0 published=0 code=deadline_exceeded detail=deadline expired before storage submission",
+        "[WARNING 21229313783 ms chunk_scrubber.cc:44] node_id=46bdcabfe0a46ec786dc8958148652a9 disk_id=9e5b451cb6cd17c3085c9edcef24f897 unique_id=2398471537749022788 scrub_repair_deferred chunk=407 code=deadline_exceeded detail=deadline expired before storage submission"
+      ],
+      "restored_limit_mib_s": 128,
+      "recovery_after_rate_change_seconds": 5.72,
+      "published_bytes": 134217728,
+      "sha256": "660ba1ca8eff48afdb3b48459383afd27f1911fa4034b4c88c9c537c20aa27bd",
+      "bytewise_compared": true
+    },
+    "full_device_whole_replacement": {
+      "image_bytes": 67108864,
+      "repair_bytes": 4194304,
+      "full_repair": {
+        "code": 25,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 1989,
+        "detail": "spdk blob page IO: No space left on device"
+      },
+      "old_uid": 6509510085923034696,
+      "old_bytes_compared": 4194304,
+      "unrelated_witness_verified": true,
+      "fill_chunks": 8,
+      "after_reclaim": {
+        "code": 0,
+        "verified": 4194304,
+        "uid": 11314921461830029602,
+        "published": 1,
+        "us": 163611,
+        "detail": ""
+      },
+      "new_bytes_compared": 4194304
+    }
+  },
+  "reproduction": {
+    "directed_probe_arguments": "<repo> <empty writable data directory> <Release build directory containing kytestore_chunkserver, kytestore_ut and libkytestore_client.so>",
+    "minimum_cpus": "Two CPUs in affinity for each two-process probe.",
+    "topology": "Independent loopback CS processes with local mock topology. Each probe creates new image files in its supplied scratch directory.",
+    "archive": "evidence.tar.xz",
+    "sha256": "799bdb83f91e2c1648a71ec13f8feeac05b4a05006e74ac922a33a20c5af6d26",
+    "files": [
+      "release-tests.log",
+      "chaos/manifest.json",
+      "chaos/round-0/results.json",
+      "reference_probes.py",
+      "reference-probes.json",
+      "space_probe.py",
+      "space-probe.json"
+    ]
+  }
+}

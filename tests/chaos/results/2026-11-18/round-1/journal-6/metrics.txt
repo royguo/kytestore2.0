@@ -1,0 +1,656 @@
+# TYPE kytestore_chunkserver_admission_accepted counter
+kytestore_chunkserver_admission_accepted_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 7
+# TYPE kytestore_chunkserver_admission_decisions counter
+kytestore_chunkserver_admission_decisions_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",reason="accepted"} 7
+kytestore_chunkserver_admission_decisions_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",reason="rate"} 0
+kytestore_chunkserver_admission_decisions_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",reason="inflight"} 0
+kytestore_chunkserver_admission_decisions_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",reason="memory"} 0
+kytestore_chunkserver_admission_decisions_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",reason="stalled"} 0
+kytestore_chunkserver_admission_decisions_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",reason="invalid"} 0
+# TYPE kytestore_chunkserver_admission_dynamic_limit gauge
+kytestore_chunkserver_admission_dynamic_limit{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 18
+# TYPE kytestore_chunkserver_admission_rejected counter
+kytestore_chunkserver_admission_rejected_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_checkpoint_last_status gauge
+kytestore_chunkserver_checkpoint_last_status{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_completed counter
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid"} 0
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create"} 2
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 2
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal"} 2
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete"} 0
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim"} 0
+kytestore_chunkserver_completed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info"} 1
+# TYPE kytestore_chunkserver_connection_limit gauge
+kytestore_chunkserver_connection_limit{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 18
+# TYPE kytestore_chunkserver_connection_rejections counter
+kytestore_chunkserver_connection_rejections_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_connections gauge
+kytestore_chunkserver_connections{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_dma_capacity gauge
+kytestore_chunkserver_dma_capacity{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 32
+# TYPE kytestore_chunkserver_dma_live gauge
+kytestore_chunkserver_dma_live{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_dma_pool_waits counter
+kytestore_chunkserver_dma_pool_waits_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_dma_waits counter
+kytestore_chunkserver_dma_waits_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_dma_waits_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_errors counter
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="invalid_argument"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="not_found"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="already_exists"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="conflict"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="out_of_range"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="corruption"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="io_error"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="busy"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="closed"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="deadline_exceeded"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="unavailable"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="outcome_unknown"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="internal"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="offset_overflow"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="length_overflow"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="offset_mismatch"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="read_past_end"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="chunk_capacity_exceeded"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="chunk_sealed"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="chunk_broken"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="chunk_deleted"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="crc_failed"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="invalid_page"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="io_timeout"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="no_space"} 1
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="protocol_error"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="journal_unavailable"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="out_of_memory"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="unsupported"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="request_too_large"} 0
+kytestore_chunkserver_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",code="metadata_limit_exceeded"} 0
+# TYPE kytestore_chunkserver_failed counter
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid"} 0
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create"} 0
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal"} 1
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete"} 0
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim"} 0
+kytestore_chunkserver_failed_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info"} 0
+# TYPE kytestore_chunkserver_handles_busy counter
+kytestore_chunkserver_handles_busy_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_handles_capacity gauge
+kytestore_chunkserver_handles_capacity{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 256
+# TYPE kytestore_chunkserver_handles_close_errors counter
+kytestore_chunkserver_handles_close_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_handles_evictions counter
+kytestore_chunkserver_handles_evictions_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_handles_hits counter
+kytestore_chunkserver_handles_hits_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 6
+# TYPE kytestore_chunkserver_handles_misses counter
+kytestore_chunkserver_handles_misses_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_handles_peak gauge
+kytestore_chunkserver_handles_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 2
+# TYPE kytestore_chunkserver_handles_pinned gauge
+kytestore_chunkserver_handles_pinned{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_handles_resident gauge
+kytestore_chunkserver_handles_resident{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 2
+# TYPE kytestore_chunkserver_inflight_bytes gauge
+kytestore_chunkserver_inflight_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_inflight_requests gauge
+kytestore_chunkserver_inflight_requests{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_io_bytes counter
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid"} 0
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create"} 0
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 16377
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal"} 0
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete"} 0
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim"} 0
+kytestore_chunkserver_io_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info"} 0
+# TYPE kytestore_chunkserver_io_errors counter
+kytestore_chunkserver_io_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_io_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_journal_lsn gauge
+kytestore_chunkserver_journal_lsn{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 3
+# TYPE kytestore_chunkserver_large_io_requests counter
+kytestore_chunkserver_large_io_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_metadata_byte_limit gauge
+kytestore_chunkserver_metadata_byte_limit{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 67108864
+# TYPE kytestore_chunkserver_metadata_bytes gauge
+kytestore_chunkserver_metadata_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 816
+# TYPE kytestore_chunkserver_metadata_locators gauge
+kytestore_chunkserver_metadata_locators{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 2
+# TYPE kytestore_chunkserver_metadata_peak_bytes gauge
+kytestore_chunkserver_metadata_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 816
+# TYPE kytestore_chunkserver_metadata_preparing gauge
+kytestore_chunkserver_metadata_preparing{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_metadata_record_limit gauge
+kytestore_chunkserver_metadata_record_limit{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 10000000
+# TYPE kytestore_chunkserver_metadata_records gauge
+kytestore_chunkserver_metadata_records{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 2
+# TYPE kytestore_chunkserver_metadata_rejected counter
+kytestore_chunkserver_metadata_rejected_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_metadata_state_records gauge
+kytestore_chunkserver_metadata_state_records{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",state="writable"} 1
+kytestore_chunkserver_metadata_state_records{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",state="sealed"} 1
+kytestore_chunkserver_metadata_state_records{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",state="broken"} 0
+kytestore_chunkserver_metadata_state_records{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",state="deleted"} 0
+# TYPE kytestore_chunkserver_metrics_sample_every gauge
+kytestore_chunkserver_metrics_sample_every{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 64
+# TYPE kytestore_chunkserver_metrics_start_time_seconds gauge
+kytestore_chunkserver_metrics_start_time_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 1794967651.9300001
+# TYPE kytestore_chunkserver_oldest_inflight_seconds gauge
+kytestore_chunkserver_oldest_inflight_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_page_copy_bytes counter
+kytestore_chunkserver_page_copy_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_page_copy_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_queue_bytes gauge
+kytestore_chunkserver_queue_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="writer_wait"} 0
+kytestore_chunkserver_queue_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="tail_wait"} 0
+kytestore_chunkserver_queue_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="dma_wait"} 0
+kytestore_chunkserver_queue_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_pending"} 0
+kytestore_chunkserver_queue_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_resume"} 0
+kytestore_chunkserver_queue_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_wait"} 0
+# TYPE kytestore_chunkserver_queue_depth gauge
+kytestore_chunkserver_queue_depth{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="writer_wait"} 0
+kytestore_chunkserver_queue_depth{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="tail_wait"} 0
+kytestore_chunkserver_queue_depth{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="dma_wait"} 0
+kytestore_chunkserver_queue_depth{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_pending"} 0
+kytestore_chunkserver_queue_depth{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_resume"} 0
+kytestore_chunkserver_queue_depth{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_wait"} 0
+# TYPE kytestore_chunkserver_queue_entries counter
+kytestore_chunkserver_queue_entries_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="writer_wait"} 0
+kytestore_chunkserver_queue_entries_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="tail_wait"} 0
+kytestore_chunkserver_queue_entries_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="dma_wait"} 0
+kytestore_chunkserver_queue_entries_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_pending"} 4
+kytestore_chunkserver_queue_entries_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_resume"} 4
+kytestore_chunkserver_queue_entries_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_wait"} 0
+# TYPE kytestore_chunkserver_queue_oldest_seconds gauge
+kytestore_chunkserver_queue_oldest_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="writer_wait"} 0
+kytestore_chunkserver_queue_oldest_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="tail_wait"} 0
+kytestore_chunkserver_queue_oldest_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="dma_wait"} 0
+kytestore_chunkserver_queue_oldest_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_pending"} 0
+kytestore_chunkserver_queue_oldest_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_resume"} 0
+kytestore_chunkserver_queue_oldest_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_wait"} 0
+# TYPE kytestore_chunkserver_queue_peak gauge
+kytestore_chunkserver_queue_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="writer_wait"} 0
+kytestore_chunkserver_queue_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="tail_wait"} 0
+kytestore_chunkserver_queue_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="dma_wait"} 0
+kytestore_chunkserver_queue_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_pending"} 1
+kytestore_chunkserver_queue_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_resume"} 1
+kytestore_chunkserver_queue_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_wait"} 0
+# TYPE kytestore_chunkserver_queue_peak_bytes gauge
+kytestore_chunkserver_queue_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="writer_wait"} 0
+kytestore_chunkserver_queue_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="tail_wait"} 0
+kytestore_chunkserver_queue_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="dma_wait"} 0
+kytestore_chunkserver_queue_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_pending"} 16384
+kytestore_chunkserver_queue_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_resume"} 16384
+kytestore_chunkserver_queue_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",queue="io_wait"} 0
+# TYPE kytestore_chunkserver_read_bytes counter
+kytestore_chunkserver_read_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_read_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_receive_bytes counter
+kytestore_chunkserver_receive_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 16377
+kytestore_chunkserver_receive_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_request_dma_bytes gauge
+kytestore_chunkserver_request_dma_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_request_dma_capacity_bytes gauge
+kytestore_chunkserver_request_dma_capacity_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 134217728
+# TYPE kytestore_chunkserver_request_dma_peak_bytes gauge
+kytestore_chunkserver_request_dma_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 262144
+# TYPE kytestore_chunkserver_request_dma_rejected counter
+kytestore_chunkserver_request_dma_rejected_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_request_dma_resident_bytes gauge
+kytestore_chunkserver_request_dma_resident_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 8388608
+# TYPE kytestore_chunkserver_request_duration_seconds histogram
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.000100"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.000500"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.001000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.005000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.010000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.050000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.100000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="0.500000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="1.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="5.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid",le="+Inf"} 0
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid"} 0
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.000100"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.000500"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.001000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.005000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.010000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.050000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.100000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="0.500000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="1.000000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="5.000000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create",le="+Inf"} 2
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create"} 2
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create"} 0.0076810000000000003
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.000100"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.000500"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.001000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.005000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.010000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.050000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.100000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="0.500000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="1.000000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="5.000000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",le="+Inf"} 2
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 2
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0.0030439999999999998
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.000100"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.000500"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.001000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.005000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.010000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.050000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.100000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="0.500000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="1.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="5.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",le="+Inf"} 0
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.000100"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.000500"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.001000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.005000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.010000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.050000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.100000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="0.500000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="1.000000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="5.000000"} 2
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal",le="+Inf"} 2
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal"} 2
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal"} 0.0058830000000000002
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.000100"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.000500"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.001000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.005000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.010000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.050000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.100000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="0.500000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="1.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="5.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete",le="+Inf"} 0
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete"} 0
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.000100"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.000500"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.001000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.005000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.010000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.050000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.100000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="0.500000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="1.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="5.000000"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim",le="+Inf"} 0
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim"} 0
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.000010"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.000050"} 0
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.000100"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.000500"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.001000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.005000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.010000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.050000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.100000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="0.500000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="1.000000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="5.000000"} 1
+kytestore_chunkserver_request_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info",le="+Inf"} 1
+kytestore_chunkserver_request_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info"} 1
+kytestore_chunkserver_request_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info"} 7.6000000000000004e-05
+# TYPE kytestore_chunkserver_requests counter
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="invalid"} 0
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="create"} 2
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 2
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="seal"} 2
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="delete"} 0
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="trim"} 0
+kytestore_chunkserver_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="info"} 1
+# TYPE kytestore_chunkserver_rpc_crc_failures counter
+kytestore_chunkserver_rpc_crc_failures_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_sampled_poll_gap_max_seconds gauge
+kytestore_chunkserver_sampled_poll_gap_max_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_sampled_poll_gap_seconds counter
+kytestore_chunkserver_sampled_poll_gap_seconds_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_sampled_poll_gaps counter
+kytestore_chunkserver_sampled_poll_gaps_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_sampled_requests counter
+kytestore_chunkserver_sampled_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_sampled_requests_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_send_bytes counter
+kytestore_chunkserver_send_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 112
+kytestore_chunkserver_send_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_stage_duration_seconds histogram
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="validate"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="receive"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="request_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="writer_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="chunk"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="tail_read"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="page_work"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="dma_acquire"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="backend_io"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="io_resume"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="response_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append",stage="send"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="validate"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="receive"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="request_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="writer_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="chunk"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_wait"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="tail_read"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="page_work"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="dma_acquire"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="backend_io"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="io_resume"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="response_crc"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send",le="0.000001"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send",le="0.000010"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send",le="0.000100"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send",le="0.001000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send",le="0.010000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send",le="0.100000"} 0
+kytestore_chunkserver_stage_duration_seconds_bucket{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send",le="+Inf"} 0
+kytestore_chunkserver_stage_duration_seconds_count{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send"} 0
+kytestore_chunkserver_stage_duration_seconds_sum{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read",stage="send"} 0
+# TYPE kytestore_chunkserver_staging_copy_bytes counter
+kytestore_chunkserver_staging_copy_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_staging_copy_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_store_fenced gauge
+kytestore_chunkserver_store_fenced{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 1
+# TYPE kytestore_chunkserver_tail_cache_bytes gauge
+kytestore_chunkserver_tail_cache_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_tail_hits counter
+kytestore_chunkserver_tail_hits_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_tail_hits_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_tail_misses counter
+kytestore_chunkserver_tail_misses_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 0
+kytestore_chunkserver_tail_misses_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_transport_errors counter
+kytestore_chunkserver_transport_errors_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_chunkserver_write_bytes counter
+kytestore_chunkserver_write_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="append"} 20480
+kytestore_chunkserver_write_bytes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",operation="read"} 0
+# TYPE kytestore_chunkserver_writer_chunks gauge
+kytestore_chunkserver_writer_chunks{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_memory_budget_bytes gauge
+kytestore_memory_budget_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 1073741824
+# TYPE kytestore_memory_component_bytes gauge
+kytestore_memory_component_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",component="heap"} 7569088
+kytestore_memory_component_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",component="stacks"} 41943040
+kytestore_memory_component_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver",component="external"} 494927872
+# TYPE kytestore_memory_peak_bytes gauge
+kytestore_memory_peak_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 553058272
+# TYPE kytestore_memory_rejected counter
+kytestore_memory_rejected_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_memory_used_bytes gauge
+kytestore_memory_used_bytes{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 544440000
+# TYPE kytestore_metrics_encode_failures counter
+kytestore_metrics_encode_failures_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_interval_seconds gauge
+kytestore_metrics_interval_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 1
+# TYPE kytestore_metrics_last_http_status gauge
+kytestore_metrics_last_http_status{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_last_success_timestamp_seconds gauge
+kytestore_metrics_last_success_timestamp_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_permanent_failures counter
+kytestore_metrics_permanent_failures_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_queue_capacity gauge
+kytestore_metrics_queue_capacity{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 4
+# TYPE kytestore_metrics_queue_oldest_seconds gauge
+kytestore_metrics_queue_oldest_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_queue_peak gauge
+kytestore_metrics_queue_peak{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_queue_skips counter
+kytestore_metrics_queue_skips_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_queue_snapshots gauge
+kytestore_metrics_queue_snapshots{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_retries counter
+kytestore_metrics_retries_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_send_attempts counter
+kytestore_metrics_send_attempts_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_send_successes counter
+kytestore_metrics_send_successes_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_shutdown_drops counter
+kytestore_metrics_shutdown_drops_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_snapshot_queue_capacity gauge
+kytestore_metrics_snapshot_queue_capacity{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 4
+# TYPE kytestore_metrics_snapshot_queue_depth gauge
+kytestore_metrics_snapshot_queue_depth{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_snapshot_skips counter
+kytestore_metrics_snapshot_skips_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 0
+# TYPE kytestore_metrics_snapshot_timestamp_seconds gauge
+kytestore_metrics_snapshot_timestamp_seconds{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 1794967652.9330001
+# TYPE kytestore_metrics_snapshots counter
+kytestore_metrics_snapshots_total{cluster="default",instance="47378ebc6e938b796b133cb2ee44a0e2",job="kytestore_chunkserver"} 2
+# EOF

@@ -1,0 +1,220 @@
+{
+  "server_sha256": "a00abe3b675af199a8e0c9d5d3dd597258c64e1856c0a644dedbcbe1035b7fa2",
+  "backend": "SPDK AIO",
+  "batch_pages": 64,
+  "physical_page": 4096,
+  "user_payload_per_page": 4090,
+  "cluster_bytes": 1048576,
+  "journal_bytes_before_and_after": 40960,
+  "method": "strace of image io_submit/fsync/fdatasync between single RPC send and ACK, sample_every=1, exact full-chunk readback per case",
+  "rows": [
+    {
+      "case": "page_payload",
+      "op": "pwrite",
+      "offset": 0,
+      "user_bytes": 4090,
+      "prefix_length": 24540,
+      "backend_data_submissions": 1,
+      "started_ns": 1795075915241458750,
+      "finished_ns": 1795075915242740958,
+      "read_bytes": 0,
+      "write_bytes": 4096,
+      "tail_hits": 0,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "pwritev",
+          "bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "append_page_boundary",
+      "op": "append",
+      "offset": 4090,
+      "user_bytes": 4096,
+      "prefix_length": 4090,
+      "backend_data_submissions": 1,
+      "started_ns": 1795075916211143133,
+      "finished_ns": 1795075916212279978,
+      "read_bytes": 0,
+      "write_bytes": 8192,
+      "tail_hits": 0,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "pwritev",
+          "bytes": 8192
+        }
+      ]
+    },
+    {
+      "case": "append_cached_tail",
+      "op": "append",
+      "offset": 4096,
+      "user_bytes": 4096,
+      "prefix_length": 4096,
+      "backend_data_submissions": 1,
+      "started_ns": 1795075917240703321,
+      "finished_ns": 1795075917241847814,
+      "read_bytes": 0,
+      "write_bytes": 8192,
+      "tail_hits": 1,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "pwritev",
+          "bytes": 8192
+        }
+      ]
+    },
+    {
+      "case": "append_last_payload_byte",
+      "op": "append",
+      "offset": 8179,
+      "user_bytes": 4096,
+      "prefix_length": 8179,
+      "backend_data_submissions": 1,
+      "started_ns": 1795075918214840714,
+      "finished_ns": 1795075918216127672,
+      "read_bytes": 0,
+      "write_bytes": 12288,
+      "tail_hits": 1,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "pwritev",
+          "bytes": 12288
+        }
+      ]
+    },
+    {
+      "case": "pwrite_at_eof",
+      "op": "pwrite",
+      "offset": 4096,
+      "user_bytes": 4096,
+      "prefix_length": 4096,
+      "backend_data_submissions": 1,
+      "started_ns": 1795075919246679605,
+      "finished_ns": 1795075919247958845,
+      "read_bytes": 0,
+      "write_bytes": 8192,
+      "tail_hits": 1,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "pwritev",
+          "bytes": 8192
+        }
+      ]
+    },
+    {
+      "case": "pwrite_preserve_suffix",
+      "op": "pwrite",
+      "offset": 0,
+      "user_bytes": 4096,
+      "prefix_length": 24540,
+      "backend_data_submissions": 2,
+      "started_ns": 1795075920222864627,
+      "finished_ns": 1795075920224375868,
+      "read_bytes": 4096,
+      "write_bytes": 8192,
+      "tail_hits": 0,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "preadv",
+          "bytes": 4096
+        },
+        {
+          "op": "pwritev",
+          "bytes": 8192
+        }
+      ]
+    },
+    {
+      "case": "pwrite_preserve_both",
+      "op": "pwrite",
+      "offset": 4096,
+      "user_bytes": 4096,
+      "prefix_length": 24540,
+      "backend_data_submissions": 3,
+      "started_ns": 1795075921242315117,
+      "finished_ns": 1795075921244386574,
+      "read_bytes": 8192,
+      "write_bytes": 8192,
+      "tail_hits": 0,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "preadv",
+          "bytes": 4096
+        },
+        {
+          "op": "preadv",
+          "bytes": 4096
+        },
+        {
+          "op": "pwritev",
+          "bytes": 8192
+        }
+      ]
+    },
+    {
+      "case": "append_cluster_boundary",
+      "op": "append",
+      "offset": 1042950,
+      "user_bytes": 4096,
+      "prefix_length": 1042950,
+      "backend_data_submissions": 1,
+      "started_ns": 1795075922225283035,
+      "finished_ns": 1795075922227771946,
+      "read_bytes": 0,
+      "write_bytes": 8192,
+      "tail_hits": 0,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "pwritev",
+          "bytes": 4096
+        },
+        {
+          "op": "pwritev",
+          "bytes": 4096
+        }
+      ]
+    },
+    {
+      "case": "first_append",
+      "op": "append",
+      "offset": 0,
+      "user_bytes": 4096,
+      "prefix_length": 0,
+      "backend_data_submissions": 1,
+      "started_ns": 1795075923335865314,
+      "finished_ns": 1795075923338781767,
+      "read_bytes": 0,
+      "write_bytes": 8192,
+      "tail_hits": 0,
+      "tail_misses": 0,
+      "aio_image_operations": [
+        {
+          "op": "pwritev",
+          "bytes": 4096
+        },
+        {
+          "op": "fsync",
+          "bytes": 0
+        },
+        {
+          "op": "pwritev",
+          "bytes": 8192
+        }
+      ]
+    }
+  ],
+  "date": "2026-11-19",
+  "scope": "Linux AIO IOCBs on the private /data00 ext4 image, not hardware NVMe commands. Warm thick Blob, 64-page batch, 1 MiB Blobstore cluster; special first-write case starts virgin.",
+  "experiment_sha256": "1dd96a2b283f06232eabc1e6cc215b3d97dfa96b1d2715609f2da49cfc2c91d0",
+  "command": "taskset -c 24-27 python3 tests/experiments/small_write_io.py --server RELEASE/kytestore_chunkserver --data-dir /data00/SCRATCH --output NEW_OUTPUT"
+}

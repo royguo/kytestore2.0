@@ -1,0 +1,1 @@
+PASS bounded pinned LRU, cold-open rollback, close failure/exception retry

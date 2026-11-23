@@ -1,0 +1,129 @@
+{
+  "target_io_limit_mib_s": 32,
+  "bytes_per_chunk": 134217747,
+  "window_pages": 1024,
+  "source_cpu": 0,
+  "target_cpu": 1,
+  "foreground_io": "read",
+  "mode": "SPDK AIO O_DIRECT two processes; TCP loopback; target foreground 4 KiB QD1",
+  "results": [
+    {
+      "round": 1,
+      "page_us": 3083,
+      "whole_us": 8313079,
+      "mib_s": 15.397425926039197,
+      "foreground_alone": {
+        "count": 624,
+        "p50_us": 553.337,
+        "p99_us": 1031.884,
+        "max_us": 1245.943
+      },
+      "foreground_with_repair": {
+        "count": 15175,
+        "p50_us": 492.656,
+        "p99_us": 1388.329,
+        "max_us": 4001.172
+      }
+    },
+    {
+      "round": 2,
+      "page_us": 3518,
+      "whole_us": 8322598,
+      "mib_s": 15.379815067339793,
+      "foreground_alone": {
+        "count": 572,
+        "p50_us": 589.9079999999999,
+        "p99_us": 1138.609,
+        "max_us": 1458.892
+      },
+      "foreground_with_repair": {
+        "count": 14464,
+        "p50_us": 538.4000000000001,
+        "p99_us": 1381.385,
+        "max_us": 4176.539
+      }
+    },
+    {
+      "round": 3,
+      "page_us": 3359,
+      "whole_us": 8295946,
+      "mib_s": 15.4292250841329,
+      "foreground_alone": {
+        "count": 848,
+        "p50_us": 383.30150000000003,
+        "p99_us": 997.865,
+        "max_us": 1163.82
+      },
+      "foreground_with_repair": {
+        "count": 14857,
+        "p50_us": 517.852,
+        "p99_us": 1387.756,
+        "max_us": 6515.902
+      }
+    },
+    {
+      "trimmed_source": true,
+      "code": 22,
+      "old_verified_bytes": 12265
+    },
+    {
+      "ec_round": 1,
+      "state": "sealed",
+      "shard_bytes": 8388627,
+      "source_shards": 6,
+      "page_us": 4124,
+      "whole_us": 696000,
+      "mib_s": 11.494278907775879
+    },
+    {
+      "ec_round": 2,
+      "state": "sealed",
+      "shard_bytes": 8388627,
+      "source_shards": 6,
+      "page_us": 4230,
+      "whole_us": 696332,
+      "mib_s": 11.488798618779565
+    },
+    {
+      "ec_round": 3,
+      "state": "sealed",
+      "shard_bytes": 8388627,
+      "source_shards": 6,
+      "page_us": 4367,
+      "whole_us": 696590,
+      "mib_s": 11.48454344709515
+    }
+  ],
+  "artifacts": "/data00/tmp/kyte-repair-perf-v0d46plY/replica-repair.macxwh0v",
+  "start": "2026-11-20T18:53:40.983689+08:00",
+  "finish": "2026-11-20T18:54:32.449890+08:00",
+  "revision": "b8e7c9cae617796c2a28e593eeac62fb3ca070bd",
+  "git_status": "",
+  "kernel": "Linux-5.15.120.bsk.3-amd64-x86_64-with-glibc2.36",
+  "command": [
+    "/workspace/kytestore2.0/tests/benchmarks/replica_repair.py",
+    "--build-dir",
+    "/data00/tmp/kyte-boot-sn-review-fNQorTeS/release",
+    "--data-dir",
+    "/data00/tmp/kyte-repair-perf-v0d46plY",
+    "--mib",
+    "128",
+    "--ec-mib",
+    "8",
+    "--foreground",
+    "read",
+    "--window-pages",
+    "1024",
+    "--io-mib-per-second",
+    "32",
+    "--rounds",
+    "3",
+    "--output",
+    "/data00/tmp/kyte-repair-perf-v0d46plY/report-read-32/repair.json"
+  ],
+  "sha256": {
+    "kytestore_chunkserver": "33dddefa7f7f23d8fcc863e0ee8cf484c977d227178846b2a98af7e8e4c4a535",
+    "kytestore_ut": "364bcd6add17eaa20e3c7b9df393360bf715f1fd92a1e457d192bea27a90b786",
+    "libkytestore_client.so": "0912733cb2fa7f82cd5fa48ac0afd26d05a64b7d0b77655da467808960a3f800"
+  }
+}

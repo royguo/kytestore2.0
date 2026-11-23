@@ -1,0 +1,10 @@
+2026/11/17 16:09:33.301158|INFO |th=00007FA60EE1FA80|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:33.301176|DEBUG|th=00007FA60EE1FA80|reset_handle.cpp:27|ResetHandle:push [this=00007FA60EE272D0]
+[0m[90m2026/11/17 16:09:33.301206|DEBUG|th=00007FA60EE1FA80|reset_handle.cpp:27|ResetHandle:push [this=00007FA60EEABAC0]
+[0m[90m2026/11/17 16:09:33.301208|DEBUG|th=00007FA60EE1FA80|aio-wrapper.cpp:402|libaio_wrapper_init:libaio initialized
+[0m[90m2026/11/17 16:09:33.301210|DEBUG|th=00007FA60EE1FA80|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1207903]
+[0m[90m2026/11/17 16:09:33.702411|DEBUG|th=00007FA60EE1FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007FA60EEABAC0]
+[0m[90m2026/11/17 16:09:33.702423|DEBUG|th=00007FA60EE1FA80|aio-wrapper.cpp:424|libaio_wrapper_fini:libaio finished
+[0m2026/11/17 16:09:33.702425|INFO |th=00007FA60EE1FA80|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:33.702431|DEBUG|th=00007FA60EE1FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007FA60EE272D0]
+[0mPASS EMFILE recovery aborts without durable Broken; all 50 chunks readable after restart

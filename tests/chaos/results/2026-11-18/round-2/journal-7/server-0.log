@@ -1,0 +1,88 @@
+config address=/workspace/kytestore-reliability-review.rLseyi/fault-7.q983ulu2/device.img port=0 source=command-line
+config backend=spdk-aio source=command-line
+config admin-port=0 source=command-line
+config checkpoint-interval-us=0 source=command-line
+config checkpoint-batch-records=256 source=default
+config journal-segment-records=65536 source=default
+config memory-limit-mib=1024 source=default
+config metadata-max-records=10000000 source=default
+config metadata-memory-mib=64 source=default
+config runtime-reserve-mib=64 source=default
+config working-headroom-mib=64 source=default
+config rss-headroom-mib=256 source=default
+config deployment-memory-mib=0 source=default
+config tail-cache-mib=64 source=default
+config max-connections=18 source=derived
+config request-timeout-us=500000 source=command-line
+config rejected-drain-timeout-us=250000 source=default
+config admin-max-connections=4 source=default
+config max-inflight=18 source=derived
+config max-inflight-bytes=268435456 source=default
+config max-qps=200000 source=default
+config avg-target-us=10000 source=default
+config jitter-ratio=5.000000 source=default
+config sample-window-us=10000000 source=default
+config fiber-stack-kib=8192 source=default
+config max-open-handles=256 source=default
+config fd-reserve=64 source=default
+config cpu=0 source=command-line
+config helper-cpus=auto source=default
+config numa-node=auto source=default
+config meta-dir=/workspace/kytestore-reliability-review.rLseyi/fault-7.q983ulu2/device.img.meta source=derived
+config format-spdk=true source=command-line
+config batch-pages=64 source=default
+config io-depth=32 source=default
+config request-dma-mib=128 source=default
+config no-dma-cache=false source=default
+config hugepages=false source=default
+config spdk-memory-mib=256 source=default
+config device-mib=64 source=derived
+config spdk-chunk-mib=8 source=default
+config idle-poll-us=50 source=default
+config check-config=false source=default
+config metrics-interval-seconds=1 source=command-line
+config metrics-remote-write-url=disabled source=default
+config metrics-cluster=default source=default
+config metrics-node=disk-id (derived at startup) source=default
+config metrics-bearer-token-file=disabled source=default
+config metrics-ca-file=system trust store source=default
+config metrics-timeout-ms=2000 source=default
+config metrics-sample-every=64 source=default
+memory_plan external=494927872 control_stacks=92274688 connection_stacks=150994944 planned=1073741824 deployment_required=1342177280
+resources owner_cpu=0 numa_node=0 helper_cpus=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 shared_cpu=0 fd_limit=1024768 required_fds=91 cgroup_memory_limit=0
+2026/11/18 10:08:40.461055|INFO |th=00007EFC19E3FC00|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 10:08:40.461063|DEBUG|th=00007EFC19E3FC00|reset_handle.cpp:27|ResetHandle:push [this=00007EFC19E5A2D0]
+[0m[90m2026/11/18 10:08:40.461073|DEBUG|th=00007EFC19E3FC00|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1996387]
+[0mrecovery candidates=0 pages=0 damaged=0 empty_fast_paths=0 missing=0 rollback=0
+admin 127.0.0.1:56951 (loopback only; runtime settings are volatile)
+listening 127.0.0.1:30549 backend=spdk-aio disk_id=1fa28284796ed4880785e14129c765a5 (Append IO-completion ACK; lifecycle recovery)
+[INFO 20798268757 ms chunkserver_chaos_server.cc:71] chaos_armed seed=3190657295178454922 plan=/tmp/kyte-reliability-aio-frozen/round-2/fault-7/plan-0
+[WARNING 20798268760 ms fault_injection.cc:43] fault_hit site=journal.sync call=1 hit=1 code=25 delay_us=0
+[ERROR 20798268761 ms chunk_journal.cc:316] journal_append_failed chunk=1 lsn=4 state=1 code=no_space reason=fault injected: journal.sync
+[ERROR 20798268761 ms local_chunk.cc:108] chunk_fenced chunk=1 length=12287 lsn=1 code=no_space reason=fault injected: journal.sync
+[WARNING 20798268761 ms photon_chunk_server.cc:329] rpc_failed op=4 chunk=1 offset=123 length=0 tag=1 code=no_space reason=fault injected: journal.sync; broken journal failed: lifecycle journal unavailable; server fenced
+[INFO 20798269762 ms metrics_encoder.cc:197] metrics_summary seq=2 node="1fa28284796ed4880785e14129c765a5" cluster="default" timestamp_ms=1794967721629 window_seconds=1.009 interval_seconds=1 inflight=0 inflight_bytes=0 admission_rejected=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=invalid requests=0 completed=0 failed=0 io_bytes=0 qps=0.000 bytes_per_second=0.000 avg_us=0.000 p99_bucket_upper_us=0 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=create requests=2 completed=2 failed=0 io_bytes=0 qps=1.983 bytes_per_second=0.000 avg_us=2633.000 p99_bucket_upper_us=5000 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=append requests=2 completed=2 failed=0 io_bytes=16377 qps=1.983 bytes_per_second=16234.848 avg_us=1399.000 p99_bucket_upper_us=5000 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=read requests=0 completed=0 failed=0 io_bytes=0 qps=0.000 bytes_per_second=0.000 avg_us=0.000 p99_bucket_upper_us=0 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=seal requests=2 completed=2 failed=1 io_bytes=0 qps=1.983 bytes_per_second=0.000 avg_us=2399.000 p99_bucket_upper_us=5000 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=delete requests=0 completed=0 failed=0 io_bytes=0 qps=0.000 bytes_per_second=0.000 avg_us=0.000 p99_bucket_upper_us=0 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=trim requests=0 completed=0 failed=0 io_bytes=0 qps=0.000 bytes_per_second=0.000 avg_us=0.000 p99_bucket_upper_us=0 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:206] metrics_operation seq=2 operation=info requests=1 completed=1 failed=0 io_bytes=0 qps=0.991 bytes_per_second=0.000 avg_us=41.000 p99_bucket_upper_us=50 p99_unbounded=0
+[INFO 20798269762 ms metrics_encoder.cc:226] metrics_io seq=2 operation=append counter=receive_bytes delta=16377
+[INFO 20798269762 ms metrics_encoder.cc:226] metrics_io seq=2 operation=append counter=send_bytes delta=112
+[INFO 20798269762 ms metrics_encoder.cc:226] metrics_io seq=2 operation=append counter=write_bytes delta=20480
+[INFO 20798269762 ms metrics_encoder.cc:230] metrics_queue seq=2 queue=writer_wait depth=0 lifetime_peak=0 bytes=0 oldest_us=0 entries=0
+[INFO 20798269762 ms metrics_encoder.cc:230] metrics_queue seq=2 queue=tail_wait depth=0 lifetime_peak=0 bytes=0 oldest_us=0 entries=0
+[INFO 20798269762 ms metrics_encoder.cc:230] metrics_queue seq=2 queue=dma_wait depth=0 lifetime_peak=0 bytes=0 oldest_us=0 entries=0
+[INFO 20798269762 ms metrics_encoder.cc:230] metrics_queue seq=2 queue=io_wait depth=0 lifetime_peak=0 bytes=0 oldest_us=0 entries=0
+[INFO 20798269762 ms metrics_encoder.cc:230] metrics_queue seq=2 queue=io_pending depth=0 lifetime_peak=1 bytes=0 oldest_us=0 entries=4
+[INFO 20798269762 ms metrics_encoder.cc:230] metrics_queue seq=2 queue=io_resume depth=0 lifetime_peak=1 bytes=0 oldest_us=0 entries=4
+[INFO 20798269762 ms metrics_encoder.cc:241] metrics_metadata seq=2 records=2 preparing=0 locators=2 bytes=816 peak_bytes=816 byte_limit=67108864 record_limit=10000000 rejected=0 writable=1 sealed=1 broken=0 deleted=0
+[INFO 20798269762 ms metrics_encoder.cc:244] metrics_handles seq=2 resident=2 capacity=256 pinned=0 peak=2 hits=6 misses=0 evictions=0 busy=0 close_errors=0
+[INFO 20798269762 ms metrics_encoder.cc:246] metrics_io_resources seq=2 dma_live=0 dma_capacity=32 dma_pool_waits=0 sampled_poll_gaps=0 sampled_poll_gap_sum_us=0 sampled_poll_gap_lifetime_max_us=0
+[INFO 20798269762 ms metrics_encoder.cc:249] metrics_request_dma seq=2 bytes=0 peak_bytes=262144 capacity_bytes=134217728 resident_bytes=8388608 rejected=0
+[INFO 20798269762 ms metrics_encoder.cc:254] metrics_error seq=2 code=no_space count=1
+[INFO 20798269762 ms metrics_encoder.cc:255] metrics_resources seq=2 memory_used=544440000 memory_limit=1073741824 heap=7569088 stacks=41943040 external=494927872 memory_rejected=0 tail_cache_bytes=0 metadata_records=2 journal_lsn=3 checkpoint_status=ok store_fenced=1
+[INFO 20798269762 ms metrics_encoder.cc:258] metrics_delivery seq=2 attempts=0 successes=0 retries=0 permanent_failures=0 queued=0 snapshot_skips=0 queue_skips=0 encode_failures=0 last_http_status=0 last_success_ms=0

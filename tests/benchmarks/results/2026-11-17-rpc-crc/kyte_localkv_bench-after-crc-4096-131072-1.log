@@ -1,0 +1,2 @@
+implementation,bytes,iterations,seconds,MiB_s,ns_per_crc,checksum
+Crc32c,4096,131072,0.0252461,20280.4,192.612,342197599504191

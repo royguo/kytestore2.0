@@ -1,0 +1,72 @@
+{
+  "backend": "spdk-aio",
+  "direct_io": true,
+  "chunks": 32,
+  "thick_chunks": 16,
+  "thin_chunks": 16,
+  "checkpoint_eof": 32720,
+  "payload_pages_per_chunk": 96,
+  "batch_pages": 64,
+  "binary_sha256": "c3befe87a71eee8ab2d818473e131f7626079a09f2f153acd76c9bca829ed3da",
+  "samples": [
+    {
+      "io_depth": 1,
+      "scan_us": 52653,
+      "pages": 4176,
+      "peak": 1
+    },
+    {
+      "io_depth": 8,
+      "scan_us": 15685,
+      "pages": 4176,
+      "peak": 8
+    },
+    {
+      "io_depth": 32,
+      "scan_us": 15591,
+      "pages": 4176,
+      "peak": 32
+    },
+    {
+      "io_depth": 8,
+      "scan_us": 14096,
+      "pages": 4176,
+      "peak": 8
+    },
+    {
+      "io_depth": 32,
+      "scan_us": 15202,
+      "pages": 4176,
+      "peak": 32
+    },
+    {
+      "io_depth": 1,
+      "scan_us": 52230,
+      "pages": 4176,
+      "peak": 1
+    },
+    {
+      "io_depth": 32,
+      "scan_us": 14564,
+      "pages": 4176,
+      "peak": 32
+    },
+    {
+      "io_depth": 1,
+      "scan_us": 80375,
+      "pages": 4176,
+      "peak": 1
+    },
+    {
+      "io_depth": 8,
+      "scan_us": 18997,
+      "pages": 4176,
+      "peak": 8
+    }
+  ],
+  "median_scan_us": {
+    "1": 52653,
+    "8": 15685,
+    "32": 15202
+  }
+}

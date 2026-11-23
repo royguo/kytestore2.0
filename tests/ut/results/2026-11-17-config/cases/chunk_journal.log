@@ -1,0 +1,6 @@
+2026/11/17 16:09:32.279675|INFO |th=00007FF6CFC1FA80|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 16:09:32.279692|DEBUG|th=00007FF6CFC1FA80|reset_handle.cpp:27|ResetHandle:push [this=00007FF6CFC272D0]
+[0m[90m2026/11/17 16:09:32.279703|DEBUG|th=00007FF6CFC1FA80|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1207750]
+[0m2026/11/17 16:09:32.337266|INFO |th=00007FF6CFC1FA80|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 16:09:32.337279|DEBUG|th=00007FF6CFC1FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007FF6CFC272D0]
+[0mPASS lifecycle journal durable replay, CRC, suffix, owner, cooperative progress

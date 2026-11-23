@@ -1,0 +1,119 @@
+#include "kytestore/c/client.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static kytestore_error_t error;
+static void check(kytestore_status_t code) {
+  if (code != KYTESTORE_OK) { fprintf(stderr, "%d: %s\n", code, error.message); abort(); }
+}
+static uint64_t observed_uid(kytestore_client_t* client,uint64_t id) {
+  kytestore_chunk_info_t info = {0};
+  info.struct_size=sizeof(info); info.version=KYTESTORE_CHUNK_INFO_VERSION;
+  check(kytestore_chunk_get_info(client,id,&info,&error));
+  return info.unique_id;
+}
+static void too_large(kytestore_status_t code) {
+  assert(code == KYTESTORE_REQUEST_TOO_LARGE);
+  assert(strstr(error.message, "67108864") != NULL);
+}
+static void payload_limit(kytestore_client_t* client) {
+  const size_t limit = 4u * 1024u * 1024u, hard = KYTESTORE_IO_HARD_LIMIT;
+  assert(limit == 4u * 1024u * 1024u);
+  unsigned char* data = malloc(hard + 1);
+  unsigned char* output = malloc(hard + 1);
+  assert(data && output);
+  for (size_t i = 0; i <= hard; ++i) data[i] = (unsigned char)(i * 17 % 251);
+  check(kytestore_chunk_create(client, 103, &error));
+  too_large(kytestore_chunk_append(client, 103, observed_uid(client,103), 0, data, hard + 1, &error));
+  kytestore_append_info_t failed;
+  too_large(kytestore_chunk_append_with_result(client, 103, observed_uid(client,103), 0, data, hard + 1, &failed, &error));
+  assert(failed.assigned_offset == UINT64_MAX);
+  kytestore_chunk_info_t info = {0}; info.struct_size = sizeof(info); info.version = KYTESTORE_CHUNK_INFO_VERSION;
+  check(kytestore_chunk_get_info(client, 103, &info, &error));
+  assert(info.observed_size == 0);
+  check(kytestore_chunk_append(client, 103, observed_uid(client,103), 0, data, limit, &error));
+  uint64_t bytes = 99;
+  memset(output, 0x55, hard + 1);
+  too_large(kytestore_chunk_read(client, 103, 0, output, hard + 1, &bytes, &error));
+  assert(bytes == 0);
+  bytes = 99;
+  too_large(kytestore_chunk_read_into(client, 103, 0, output, hard + 1, &bytes, &error));
+  assert(bytes == 0);
+  for (size_t i = 0; i <= hard; ++i) assert(output[i] == 0x55);
+  check(kytestore_chunk_read(client, 103, 0, output, limit, &bytes, &error));
+  assert(bytes == limit && memcmp(data, output, limit) == 0);
+  memset(output, 0, limit);
+  check(kytestore_chunk_read_into(client, 103, 0, output, limit, &bytes, &error));
+  assert(bytes == limit && memcmp(data, output, limit) == 0);
+  check(kytestore_chunk_get_info(client, 103, &info, &error));
+  assert(info.observed_size == limit);
+  check(kytestore_chunk_delete(client, 103, info.unique_id, &error));
+  free(output); free(data);
+}
+int kytestore_test_client_c(int argc, char** argv) {
+  assert(argc == 2);
+  assert(kytestore_client_abi_version() == KYTESTORE_CLIENT_ABI_VERSION);
+  kytestore_client_options_t options;
+  kytestore_client_options_init(&options);
+  options.port = (uint16_t)strtoul(argv[1], NULL, 10);
+  kytestore_client_t* client = NULL;
+  check(kytestore_client_open(&options, &client, &error));
+  assert(client != NULL);
+  // The placement client supplies the physical shard role selected for the Blob.
+  check(kytestore_chunk_create_with_profile(client, 701, 1u<<20, 0, KYTESTORE_EC_6_3, 8, &error));
+  assert(kytestore_chunk_create_with_profile(client, 702, 1u<<20, 0, KYTESTORE_EC_6_3, 9, &error)==KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_chunk_create_with_profile(client, 702, 1u<<20, 1, KYTESTORE_REPLICA_3, 0, &error)==KYTESTORE_INVALID_ARGUMENT);
+  enum { page_payload = 4082 };
+  unsigned char data[2 * page_payload + 123], output[sizeof(data)];
+  for (size_t i = 0; i < sizeof(data); ++i) data[i] = (unsigned char)(i * 17 % 251);
+  check(kytestore_chunk_create(client, 101, &error));
+  check(kytestore_chunk_append(client, 101, observed_uid(client,101), 0, data, 2048, &error));
+  check(kytestore_chunk_append(client, 101, observed_uid(client,101), 2048, data + 2048, sizeof(data) - 2048, &error));
+  uint64_t bytes = 0;
+  check(kytestore_chunk_read(client, 101, 0, output, sizeof(output), &bytes, &error));
+  assert(bytes == sizeof(data) && memcmp(data, output, sizeof(data)) == 0);
+  check(kytestore_chunk_create(client, 104, &error));
+  assert(kytestore_chunk_append(client, 104, observed_uid(client,104), 1, data, 1, &error) == KYTESTORE_OFFSET_MISMATCH);
+  assert(kytestore_chunk_read(client, 104, 0, output, 1, &bytes, &error) == KYTESTORE_READ_PAST_END);
+  kytestore_append_info_t receipt;
+  uint64_t expect_offset = 1;
+  assert(kytestore_chunk_append_with_result(client,104, observed_uid(client,104),expect_offset,data,1,&receipt,&error)==KYTESTORE_OFFSET_MISMATCH);
+  assert(receipt.server_replied && receipt.unique_id && receipt.chunk_id==104 && receipt.observed_eof==0 &&
+         receipt.assigned_offset==UINT64_MAX && receipt.expect_offset==1 && receipt.node_id[0] && strlen(receipt.disk_id)==32);
+  check(kytestore_chunk_mark_readonly(client,104,receipt.unique_id,receipt.observed_eof,&error));
+  assert(kytestore_chunk_append(client, 101, observed_uid(client,101), sizeof(data), NULL, 1, &error) == KYTESTORE_INVALID_ARGUMENT);
+  memset(output, 0x55, sizeof(output)); bytes = 99;
+  assert(kytestore_chunk_read(client, 101, sizeof(data), output, 1, &bytes, &error) == KYTESTORE_READ_PAST_END);
+  assert(bytes == 0 && output[0] == 0x55);
+  kytestore_chunk_info_t local={0}; local.struct_size=sizeof(local); local.version=KYTESTORE_CHUNK_INFO_VERSION;
+  check(kytestore_chunk_get_info(client,101,&local,&error));
+  assert(kytestore_chunk_trim(client, 101, local.unique_id, page_payload, page_payload, &error) == KYTESTORE_CONFLICT);
+  kytestore_seal_info_t sealed;
+  check(kytestore_chunk_seal(client,101,sizeof(data),1,12345,local.unique_id,&sealed,&error));
+  check(kytestore_chunk_trim(client, 101, local.unique_id, page_payload, page_payload, &error));
+  memset(data + page_payload, 0, page_payload);
+  const int trimmed_read=kytestore_chunk_read(client,101,0,output,sizeof(output),&bytes,&error);
+  assert(trimmed_read==KYTESTORE_OK || trimmed_read==KYTESTORE_CRC_FAILED);
+  if(trimmed_read==KYTESTORE_OK) assert(bytes==sizeof(data) && memcmp(data,output,sizeof(data))==0);
+  else assert(bytes==0);
+  check(kytestore_chunk_read(client,101,0,output,page_payload,&bytes,&error));
+  assert(bytes==page_payload && memcmp(data,output,page_payload)==0);
+  check(kytestore_chunk_read(client,101,2*page_payload,output,sizeof(data)-2*page_payload,&bytes,&error));
+  assert(bytes==sizeof(data)-2*page_payload && memcmp(data+2*page_payload,output,bytes)==0);
+  assert(kytestore_chunk_append(client, 101, observed_uid(client,101), sizeof(data), data, 1, &error) == KYTESTORE_CHUNK_SEALED);
+  check(kytestore_chunk_create(client, 102, &error));
+  check(kytestore_chunk_get_info(client,102,&local,&error));
+  check(kytestore_chunk_delete(client, 102, local.unique_id, &error));
+  check(kytestore_chunk_delete(client, 102, local.unique_id, &error));
+  assert(kytestore_chunk_read(client, 102, 0, output, 0, &bytes, &error) == KYTESTORE_CHUNK_DELETED);
+  payload_limit(client);
+  check(kytestore_client_shutdown(client, &error));
+  assert(kytestore_chunk_create(client, 103, &error) == KYTESTORE_CLOSED);
+  check(kytestore_client_shutdown(client, &error));
+  kytestore_client_close(client);
+  kytestore_client_close(NULL);
+  puts("PASS pure C consumer: six operations, binary content, sparse read, sealed state, 4 MiB boundary, shutdown");
+  return 0;
+}

@@ -1,0 +1,130 @@
+{
+  "source_base": "c32eb6dec2918b7ddd70f8cf12720ae9da889d92",
+  "branch": "feature/chunk-repair",
+  "worktree": "uncommitted SDK/ChunkServer changes as recorded in the 2026-11-21 worklog",
+  "unit_tests": [
+    {
+      "build": "build",
+      "photon": true,
+      "spdk": true,
+      "fault_injection": true,
+      "passed": 53,
+      "failed": 0,
+      "binary_sha256": "986b868229ce4214a60c81a53e35ee5bf0bc0c30b17b389a2028851644ee0a90"
+    },
+    {
+      "build": "release",
+      "photon": true,
+      "spdk": true,
+      "fault_injection": false,
+      "passed": 50,
+      "failed": 0,
+      "binary_sha256": "13a852e9114a00b8ddbb044aa96ee62f76d2e64e1fbe409e8c0b481afa034239"
+    },
+    {
+      "build": "lean",
+      "photon": false,
+      "spdk": false,
+      "fault_injection": false,
+      "passed": 12,
+      "failed": 0,
+      "binary_sha256": "0d6858506700448b1d914fbc716f4ddec6edf98d8b2ff632527743a62ccd88da"
+    }
+  ],
+  "package": {
+    "cmake_consumer": "find_package(KyteStoreClient 3 CONFIG REQUIRED)",
+    "shared_library": "libkytestore_client.so.3",
+    "library_sha256": "c0f7be2deef272095f3ceafb28fa4268d21928e5f2578b56fbf052fd728b6cd6",
+    "header_sha256": {
+      "blob_sdk.h": "3cafa9bab79652eda3c6fa3a2ea4bf3a45455ca00285df65d9e6feaac52f3fdf",
+      "chunk_options.h": "2c6a0d1343dba83839d4bcc09bb34e99dcfb9e475cf0433a24329fa2fa74dcb6",
+      "chunk_sdk.h": "219f16cd70dac8b94fcc6b6c05ffc1e414dfe66bf004dbff9dac5749da5a7b31",
+      "replica_type.h": "4b4ae83871ec3d3f88a19d10f72b15b4693f2a51d881965edeca33352196f2b6",
+      "sdk.h": "9cb867d830134aac72a362aa1ae8ddd63bdeb198f3317c9f9a6ffbb23c3d4482",
+      "sdk_status.h": "a0f3ee41eb05cbf1ae6b387d3d345a2dea00f765eb7b457923d19662f0254452"
+    },
+    "c11": "mandatory offset and structured rejected receipt",
+    "cpp17_chunk": "documented SDK example, create/append/read/seal, SIGKILL/restart, verified five bytes and revision 1",
+    "cpp17_blob": "abstract contract compiled, explicit EC_6_3 create option, append accepts data without an offset"
+  },
+  "chaos_full": [
+    {
+      "seed": 21203,
+      "started": "2026-11-21T23:46:13+0800",
+      "finished": "2026-11-21T23:49:33+0800",
+      "observations": 104,
+      "elapsed_seconds": 200.137,
+      "status": "passed",
+      "binary_sha256": "ae029014939b60d4af81acb2d2003f95cac3b95e926579f6aa418223cd4262f6",
+      "client_sha256": {
+        "kytestore_ut": "31fa1dfaa175e8bdf773b71af23992072e22c25b2f2c83695318a012771a34dd",
+        "libkytestore_client.so": "1664e8ae58070279b478d3f63f8a42bb7f2917790e38e71c721be235869a7825"
+      },
+      "scope": "full"
+    },
+    {
+      "seed": 21209,
+      "started": "2026-11-21T23:51:31+0800",
+      "finished": "2026-11-21T23:55:02+0800",
+      "observations": 104,
+      "elapsed_seconds": 210.739,
+      "status": "passed",
+      "binary_sha256": "ae029014939b60d4af81acb2d2003f95cac3b95e926579f6aa418223cd4262f6",
+      "client_sha256": {
+        "kytestore_ut": "986b868229ce4214a60c81a53e35ee5bf0bc0c30b17b389a2028851644ee0a90",
+        "libkytestore_client.so": "1664e8ae58070279b478d3f63f8a42bb7f2917790e38e71c721be235869a7825"
+      },
+      "scope": "full"
+    }
+  ],
+  "final_full_matrix": "full-matrix.json",
+  "full_matrix_sha256": "c2b7ac4ea4ac3e626a49ab5fb6624ee9e7566cee67e220e790031d87a2fffebc",
+  "targeted_spdk_aio": {
+    "backend": "SPDK AIO",
+    "seed": 21207,
+    "binary_sha256": "ae029014939b60d4af81acb2d2003f95cac3b95e926579f6aa418223cd4262f6",
+    "adjacent_crc_pages": {
+      "corrupted_pages": [
+        1,
+        2
+      ],
+      "reported_after_read": [
+        [
+          1,
+          1
+        ]
+      ],
+      "reported_after_scrub": [],
+      "before_second_read": {
+        "attempts": 2,
+        "failures": 1,
+        "completed": 1
+      },
+      "healthy_prefix_verified": true,
+      "final_healthy": true,
+      "instance_replaced": true,
+      "verified_bytes": 24525
+    },
+    "route_same_chunk_and_eof": {
+      "different_local_uids": true,
+      "append_on_second_cs": 0,
+      "first_cs_eof": 0,
+      "second_cs_eof": 4,
+      "seal_on_second_with_first_uid": 4
+    },
+    "old_delete_after_explicit_recreate": {
+      "uid_changed": true,
+      "reissued_delete_status": 0,
+      "read_after_delete": 21
+    },
+    "internal_writable_overwrite": {
+      "internal_pwrite_code": 0,
+      "before": "ABCDEFGH",
+      "after": "ABxyEFGH",
+      "eof": 8,
+      "journal_sn_unchanged": true,
+      "healthy_unsealed": true,
+      "same_internal_pwrite_after_seal": 19
+    }
+  }
+}

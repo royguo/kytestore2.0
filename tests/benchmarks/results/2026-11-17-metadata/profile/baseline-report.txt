@@ -1,0 +1,190 @@
+# To display the perf.data header info, please use --header/--header-only options.
+#
+#
+# Total Lost Samples: 0
+#
+# Samples: 809  of event 'cpu-clock:u'
+# Event count (approx.): 404702250
+#
+# Overhead  Shared Object             Symbol                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               IPC   [IPC Coverage]
+# ........  ........................  ...................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................................  ....................
+#
+    16.56%  libkytestore_client.so.1  [.] kyte::v2::local::(anonymous namespace)::HardwareImpl                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             -      -
+            |
+            ---kyte::v2::local::(anonymous namespace)::HardwareImpl
+               |
+               |--12.11%--kytestore::client::ChunkServerClient::Impl::Call
+               |          kytestore::client::ChunkServerClient::AppendV
+               |          kytestore::client::ClientCore::Impl::Execute
+               |          kytestore::client::ClientCore::Impl::Lane::Run
+               |          kytestore::client::ClientCore::Impl::Run()::{lambda(void*)#1}::_FUN
+               |          _photon_thread_stub
+               |
+                --4.45%--kytestore::wire::PhotonWireIO::Receive
+                          kytestore::client::ChunkServerClient::Impl::Call
+                          kytestore::client::ChunkServerClient::ReadInto
+                          kytestore::client::ClientCore::Impl::Execute
+                          kytestore::client::ClientCore::Impl::Lane::Run
+                          kytestore::client::ClientCore::Impl::Run()::{lambda(void*)#1}::_FUN
+                          _photon_thread_stub
+
+    14.09%  chunkserver_bench         [.] kyte::v2::local::(anonymous namespace)::HardwareImpl                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             -      -
+            |
+            ---kyte::v2::local::(anonymous namespace)::HardwareImpl
+               |
+               |--4.33%--kyte::v2::local::LocalChunkStore::Append
+               |          kyte::v2::local::PhotonChunkServer::Impl::ServeRequests
+               |          0xffffffffffffffff
+               |
+               |--3.96%--kyte::v2::local::PhotonChunkServer::Impl::Respond
+               |          kyte::v2::local::PhotonChunkServer::Impl::ServeRequests
+               |          kyte::v2::local::PhotonMemory::Create<kyte::v2::local::PhotonChunkServer::Impl::Accept()::{lambda()#1}>(kyte::v2::local::PhotonChunkServer::Impl::Accept()::{lambda()#1})::{lambda(void*)#1}::_FUN
+               |          _photon_thread_stub
+               |
+               |--3.09%--kyte::v2::local::LocalChunkStore::Read
+               |          0xffffffffffffffff
+               |
+                --2.72%--kyte::v2::local::PhotonChunkServer::Impl::ServeRequests
+                          kyte::v2::local::PhotonMemory::Create<kyte::v2::local::PhotonChunkServer::Impl::Accept()::{lambda()#1}>(kyte::v2::local::PhotonChunkServer::Impl::Accept()::{lambda()#1})::{lambda(void*)#1}::_FUN
+                          _photon_thread_stub
+
+    11.99%  libc.so.6                 [.] __memmove_avx512_unaligned_erms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  -      -
+            |
+            ---__memmove_avx512_unaligned_erms
+               |
+                --10.51%--memcpy (inlined)
+                          _sw_accel_copy_iovs
+                          sw_accel_submit_tasks
+                          accel_submit_task (inlined)
+                          accel_process_sequence
+                          |
+                          |--6.30%--bdev_malloc_writev (inlined)
+                          |          _bdev_malloc_submit_request (inlined)
+                          |          bdev_malloc_submit_request
+                          |          bdev_submit_request (inlined)
+                          |          bdev_io_do_submit
+                          |          bdev_write_blocks_with_md
+                          |          spdk_bdev_write_blocks
+                          |          bdev_blob_write
+                          |          blob_request_submit_op_single
+                          |          spdk_blob_io_write
+                          |          |
+                          |           --5.93%--kyte::v2::local::PhotonSpdkChunkFS::Impl::Submit
+                          |                     kyte::v2::local::PhotonSpdkChunkFS::Impl::Transfer
+                          |                     kyte::v2::local::PhotonSpdkChunkFS::WritePages
+                          |                     kyte::v2::local::LocalChunkStore::Append
+                          |                     kyte::v2::local::PhotonChunkServer::Impl::ServeRequests
+                          |                     0xffffffffffffffff
+                          |
+                           --4.20%--bdev_malloc_readv (inlined)
+                                     _bdev_malloc_submit_request (inlined)
+                                     bdev_malloc_submit_request
+                                     bdev_submit_request (inlined)
+                                     bdev_io_do_submit
+                                     bdev_read_blocks_with_md
+                                     spdk_bdev_read_blocks
+                                     bdev_blob_read
+                                     blob_request_submit_op_single
+                                     spdk_blob_io_read
+                                     |
+                                      --3.83%--kyte::v2::local::PhotonSpdkChunkFS::Impl::Submit
+                                                kyte::v2::local::PhotonSpdkChunkFS::Impl::Transfer
+                                                kyte::v2::local::PhotonSpdkChunkFS::ReadPages
+                                                kyte::v2::local::LocalChunkStore::Read
+                                                0xffffffffffffffff
+
+    10.88%  libc.so.6                 [.] __memset_avx512_unaligned_erms                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   -      -
+            |
+            ---__memset_avx512_unaligned_erms
+               |
+               |--6.43%--malloc_elem_free
+               |          malloc_heap_free
+               |          rte_free
+               |          |
+               |           --5.44%--malloc_disk_free (inlined)
+               |                     malloc_disk_free (inlined)
+               |                     bdev_malloc_destruct
+               |                     bdev_destroy_cb
+               |                     bdev_destroy_cb
+               |                     _finish_unregister
+               |                     msg_queue_run_batch
+               |                     thread_poll
+               |                     spdk_thread_poll
+               |                     kyte::v2::local::PhotonSpdkChunkFS::Impl::Poll
+               |                     _photon_thread_stub
+               |
+               |--1.98%--memset (inlined)
+               |          _sw_accel_fill (inlined)
+               |          sw_accel_submit_tasks
+               |          accel_submit_task (inlined)
+               |          spdk_accel_submit_fill
+               |          bdev_malloc_unmap (inlined)
+               |          _bdev_malloc_submit_request (inlined)
+               |          bdev_malloc_submit_request
+               |          bdev_submit_request (inlined)
+               |          bdev_io_do_submit
+               |          spdk_bdev_unmap_blocks
+               |          bdev_blob_unmap
+               |          bdev_blob_unmap
+               |          spdk_bs_init
+               |          kyte::v2::local::PhotonSpdkChunkFS::Initialize
+               |          kytestore::benchmarks::ChunkServerBenchmark::Run
+               |          0xffffffffffffffff
+               |
+                --1.48%--kytestore::benchmarks::ChunkServerBenchmark::Run(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long, cpu_set_t const&, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long, unsigned int, unsigned long, unsigned int)::{lambda()#3}::operator()() const::{lambda()#1}::operator()
+                          0x7fb04eb304a2
+                          start_thread
+                          __clone3 (inlined)
+
+     3.96%  chunkserver_bench         [.] kyte::v2::local::LocalChunkStore::Read                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           -      -
+            |
+            ---kyte::v2::local::LocalChunkStore::Read
+               0xffffffffffffffff
+
+     3.21%  libc.so.6                 [.] __memcmp_evex_movbe                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              -      -
+            |
+            ---__memcmp_evex_movbe
+               kytestore::benchmarks::ChunkServerBenchmark::Run(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned int, unsigned int, unsigned int, unsigned long, unsigned long, cpu_set_t const&, unsigned long, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, unsigned long, unsigned int, unsigned long, unsigned int)::{lambda()#3}::operator()() const::{lambda()#1}::operator()
+               0x7fb04eb304a2
+               start_thread
+               __clone3 (inlined)
+
+     1.61%  chunkserver_bench         [.] rte_mempool_free_memchunks                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       -      -
+            |
+            ---rte_mempool_free_memchunks
+               rte_mempool_free
+               spdk_thread_lib_fini
+               kyte::v2::local::PhotonSpdkChunkFS::Close
+               kytestore::benchmarks::ChunkServerBenchmark::Run
+               0xffffffffffffffff
+
+     1.36%  libc.so.6                 [.] pthread_mutex_trylock@@GLIBC_2.34                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                -      -
+            |
+            ---__GI___pthread_mutex_trylock (inlined)
+
+     1.11%  chunkserver_bench         [.] malloc_completion_poller                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         -      -
+            |
+            ---malloc_completion_poller
+               thread_execute_poller (inlined)
+               thread_poll
+               spdk_thread_poll
+               kyte::v2::local::PhotonSpdkChunkFS::Impl::Poll
+               _photon_thread_stub
+
+     1.11%  chunkserver_bench         [.] photon::do_thread_usleep                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         -      -
+            |
+            ---photon::do_thread_usleep
+
+     1.11%  libkytestore_client.so.1  [.] kytestore::client::ClientCore::Impl::Select                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      -      -
+            |
+            ---kytestore::client::ClientCore::Impl::Select
+               kytestore::client::ClientCore::Impl::Run
+               0x7fb04eb304a2
+               start_thread
+               __clone3 (inlined)
+
+
+
+#
+# (Tip: Show user configuration overrides: perf config --user --list)
+#

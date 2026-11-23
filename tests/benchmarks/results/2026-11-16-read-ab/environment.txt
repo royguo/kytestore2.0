@@ -1,0 +1,13 @@
+Mon Nov 16 10:51:09 UTC 2026
+Linux 9f5c5f503d61 6.18.57 #1 SMP Tue Oct 20 21:56:04 UTC 2026 x86_64 GNU/Linux
+model name	: INTEL(R) XEON(R) PLATINUM 8573C
+g++ (Debian 14.2.0-19) 14.2.0
+0895e3c52908f850eecb97b03b3a18926ef7bfd03a4aa43a7b157e81a6f1ce0a  /tmp/kyte-pre-readparallel/kyte_photon_kv_bench
+c943c4a1a9b22302f55715cdb6bc41f060fd650c1e46fc3437b1029bc0465149  /tmp/kyte-bench-build/kyte_photon_kv_bench
+1b724701927a4ef1e1686e69f4c09186de1ecf2a2852f07142c42238b45814f3  v2/tests/bench/photon_kv_bench.cc
+eafe4f1e73bf9a324d430341ab0a7686713cb8b602da231db7c3e5657a286706  v2/src/chunkserver/local_chunk.cc
+57c9e8fd926b96d969b63b51d186eca7f9c5061945a3dae183e03b7ce9bea350  v2/src/transport/photon_chunk.cc
+Isolated read AB start:
+Mon Nov 16 10:51:46 UTC 2026
+Post-run archive timestamp:
+Mon Nov 16 10:57:32 UTC 2026

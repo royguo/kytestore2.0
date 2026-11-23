@@ -1,0 +1,124 @@
+{
+  "clock": "CLOCK_MONOTONIC",
+  "rounds": [
+    {
+      "block": 1,
+      "observed": true,
+      "caller": 937079,
+      "start": "2026-11-22T17:42:40.851629+08:00",
+      "end": "2026-11-22T17:42:44.805258+08:00",
+      "observed_rows": 3072
+    },
+    {
+      "block": 1,
+      "observed": false,
+      "caller": 937096,
+      "start": "2026-11-22T17:42:44.805989+08:00",
+      "end": "2026-11-22T17:42:47.225549+08:00",
+      "observed_rows": 3072
+    },
+    {
+      "block": 2,
+      "observed": false,
+      "caller": 937113,
+      "start": "2026-11-22T17:42:47.226845+08:00",
+      "end": "2026-11-22T17:42:49.597951+08:00",
+      "observed_rows": 3072
+    },
+    {
+      "block": 2,
+      "observed": true,
+      "caller": 937128,
+      "start": "2026-11-22T17:42:49.598991+08:00",
+      "end": "2026-11-22T17:42:53.518190+08:00",
+      "observed_rows": 3072
+    },
+    {
+      "block": 3,
+      "observed": true,
+      "caller": 937144,
+      "start": "2026-11-22T17:42:53.519503+08:00",
+      "end": "2026-11-22T17:42:56.425376+08:00",
+      "observed_rows": 3072
+    },
+    {
+      "block": 3,
+      "observed": false,
+      "caller": 937156,
+      "start": "2026-11-22T17:42:56.426899+08:00",
+      "end": "2026-11-22T17:42:58.745096+08:00",
+      "observed_rows": 3072
+    }
+  ],
+  "plain": {
+    "call_us": {
+      "count": 9216,
+      "mean": 527.21,
+      "p50": 517.634,
+      "p95": 773.139,
+      "p99": 1011.092
+    },
+    "client_resume_us": {
+      "count": 9216,
+      "mean": 69.513,
+      "p50": 12,
+      "p95": 209,
+      "p99": 281
+    }
+  },
+  "profiled": {
+    "call_us": {
+      "count": 9216,
+      "mean": 526.989,
+      "p50": 518.83,
+      "p95": 793.399,
+      "p99": 1027.124
+    },
+    "client_resume_us": {
+      "count": 9216,
+      "mean": 62.202,
+      "p50": 14,
+      "p95": 211,
+      "p99": 276
+    }
+  },
+  "exact_matches": 9204,
+  "unique_matching_wake_triplet": {
+    "client_resume_us": {
+      "count": 9204,
+      "mean": 62.251,
+      "p50": 14,
+      "p95": 211,
+      "p99": 276
+    },
+    "wake_to_runnable_us": {
+      "count": 9204,
+      "mean": 55.893,
+      "p50": 8.678,
+      "p95": 201.585,
+      "p99": 265.957
+    },
+    "runnable_to_oncpu_us": {
+      "count": 9204,
+      "mean": 1.359,
+      "p50": 0.669,
+      "p95": 2.607,
+      "p99": 3.267
+    },
+    "wake_to_oncpu_us": {
+      "count": 9204,
+      "mean": 57.252,
+      "p50": 9.209,
+      "p95": 204.049,
+      "p99": 268.595
+    }
+  },
+  "resume_at_least_100us": {
+    "count": 2735,
+    "idle_at_switch": 2734,
+    "mean_client_resume": 180.18244972577696,
+    "mean_wake_to_runnable": 170.2180936014627,
+    "mean_runnable_to_oncpu": 2.6205956124314427
+  },
+  "end": "2026-11-22T17:42:58.745096+08:00"
+}

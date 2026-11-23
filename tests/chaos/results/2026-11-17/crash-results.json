@@ -1,0 +1,245 @@
+{
+  "seed": 17020,
+  "trials": [
+    {
+      "trial": 0,
+      "mode": "bad_tail",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8180,
+      "recovered_state": 0,
+      "flags": 3,
+      "acked_bytes_not_recovered": 17
+    },
+    {
+      "trial": 1,
+      "mode": "header",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 2,
+      "mode": "partial_body",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 3,
+      "mode": "after_send",
+      "acked": 8197,
+      "attempted": 73733,
+      "observed": 53170,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 4,
+      "mode": "bad_tail",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8180,
+      "recovered_state": 0,
+      "flags": 3,
+      "acked_bytes_not_recovered": 17
+    },
+    {
+      "trial": 5,
+      "mode": "bad_footer",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 2,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 6,
+      "mode": "after_ack",
+      "acked": 73733,
+      "attempted": 73733,
+      "observed": 73733,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 7,
+      "mode": "header",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 8,
+      "mode": "partial_body",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 9,
+      "mode": "after_ack",
+      "acked": 73733,
+      "attempted": 73733,
+      "observed": 73733,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 10,
+      "mode": "after_send",
+      "acked": 8197,
+      "attempted": 73733,
+      "observed": 12270,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 11,
+      "mode": "header",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 12,
+      "mode": "after_ack",
+      "acked": 73733,
+      "attempted": 73733,
+      "observed": 73733,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 13,
+      "mode": "partial_body",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 14,
+      "mode": "after_send",
+      "acked": 8197,
+      "attempted": 73733,
+      "observed": 61350,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 15,
+      "mode": "after_ack",
+      "acked": 73733,
+      "attempted": 73733,
+      "observed": 73733,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 16,
+      "mode": "after_send",
+      "acked": 8197,
+      "attempted": 73733,
+      "observed": 44990,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 17,
+      "mode": "bad_tail",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8180,
+      "recovered_state": 0,
+      "flags": 3,
+      "acked_bytes_not_recovered": 17
+    },
+    {
+      "trial": 18,
+      "mode": "header",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 19,
+      "mode": "partial_body",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 20,
+      "mode": "after_ack",
+      "acked": 73733,
+      "attempted": 73733,
+      "observed": 73733,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 21,
+      "mode": "header",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 22,
+      "mode": "partial_body",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 0,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    },
+    {
+      "trial": 23,
+      "mode": "bad_footer",
+      "acked": 8197,
+      "attempted": 8197,
+      "observed": 8197,
+      "recovered_state": 2,
+      "flags": 1,
+      "acked_bytes_not_recovered": 0
+    }
+  ]
+}

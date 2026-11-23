@@ -1,0 +1,100 @@
+{
+  "target_io_limit_mib_s": 64,
+  "bytes_per_chunk": 134217747,
+  "window_pages": 1024,
+  "source_cpu": 0,
+  "target_cpu": 1,
+  "foreground_io": "append",
+  "mode": "SPDK AIO O_DIRECT two processes; TCP loopback; target foreground 4 KiB QD1",
+  "results": [
+    {
+      "round": 1,
+      "page_us": 3447,
+      "whole_us": 4445747,
+      "mib_s": 28.791565988755547,
+      "foreground_alone": {
+        "count": 567,
+        "p50_us": 585.319,
+        "p99_us": 1235.987,
+        "max_us": 1997.49
+      },
+      "foreground_with_repair": {
+        "count": 4826,
+        "p50_us": 917.0219999999999,
+        "p99_us": 1799.52,
+        "max_us": 4580.68
+      }
+    },
+    {
+      "round": 2,
+      "page_us": 2614,
+      "whole_us": 4406947,
+      "mib_s": 29.045055027848534,
+      "foreground_alone": {
+        "count": 702,
+        "p50_us": 470.9495,
+        "p99_us": 1036.015,
+        "max_us": 1589.044
+      },
+      "foreground_with_repair": {
+        "count": 5531,
+        "p50_us": 771.373,
+        "p99_us": 1769.694,
+        "max_us": 5799.321
+      }
+    },
+    {
+      "round": 3,
+      "page_us": 2643,
+      "whole_us": 4431294,
+      "mib_s": 28.885471855356922,
+      "foreground_alone": {
+        "count": 655,
+        "p50_us": 476.267,
+        "p99_us": 1200.412,
+        "max_us": 2858.74
+      },
+      "foreground_with_repair": {
+        "count": 5179,
+        "p50_us": 850.649,
+        "p99_us": 1753.281,
+        "max_us": 4898.452
+      }
+    },
+    {
+      "trimmed_source": true,
+      "code": 22,
+      "old_verified_bytes": 12265
+    }
+  ],
+  "artifacts": "/data00/tmp/kyte-chaos-soak-5oxj19c7/replica-repair._drs6x_5",
+  "start": "2026-11-20T22:28:07.625777+08:00",
+  "finish": "2026-11-20T22:28:43.793669+08:00",
+  "revision": "e03671ae2b44ff8ddb8cfebedf6159f448ebec35",
+  "git_status": "",
+  "kernel": "Linux-5.15.120.bsk.3-amd64-x86_64-with-glibc2.36",
+  "command": [
+    "tests/benchmarks/replica_repair.py",
+    "--build-dir",
+    "/data00/tmp/kyte-boot-sn-review-fNQorTeS/release",
+    "--data-dir",
+    "/data00/tmp/kyte-chaos-soak-5oxj19c7",
+    "--rounds",
+    "3",
+    "--mib",
+    "128",
+    "--ec-mib",
+    "0",
+    "--foreground",
+    "append",
+    "--io-mib-per-second",
+    "64",
+    "--output",
+    "/data00/tmp/kyte-chaos-soak-5oxj19c7/isolated-append.json"
+  ],
+  "sha256": {
+    "kytestore_chunkserver": "598fa3189f588a696d9faa9e6e4b273bef18fb4fff7603925d4dcb517f0c5c4f",
+    "kytestore_ut": "c1c45aaf60cd44202a9acfede62c0b766a486e6aafe4eeef4b1a2bc65e7b9c21",
+    "libkytestore_client.so": "bb7dc986f4a3efb850641c2d257942a4f1e8b7b5b24fa813b2861cbba167249f"
+  }
+}

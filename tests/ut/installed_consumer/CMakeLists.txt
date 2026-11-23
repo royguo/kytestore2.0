@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.20)
+project(KyteStoreExternalConsumer LANGUAGES C CXX)
+find_package(KyteStoreClient CONFIG REQUIRED)
+find_package(Threads REQUIRED)
+add_executable(installed_consumer main.cc ../client_c_test.c ../sdk_test.cc)
+set_target_properties(installed_consumer PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+target_compile_options(installed_consumer PRIVATE -UNDEBUG -Wall -Wextra -Werror)
+target_link_libraries(installed_consumer PRIVATE KyteStore::sdk_cpp Threads::Threads)
+include(CTest)
+set(KYTESTORE_CHUNKSERVER_EXECUTABLE "" CACHE FILEPATH "Standalone server for the installed consumer test")
+if(BUILD_TESTING AND KYTESTORE_CHUNKSERVER_EXECUTABLE)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  add_test(NAME installed_client_process COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../run_client_process.py"
+    "${KYTESTORE_CHUNKSERVER_EXECUTABLE}" "$<TARGET_FILE:installed_consumer>" "${CMAKE_CURRENT_BINARY_DIR}")
+  set_tests_properties(installed_client_process PROPERTIES TIMEOUT 90)
+endif()

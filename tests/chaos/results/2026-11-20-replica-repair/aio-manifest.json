@@ -1,0 +1,12 @@
+{
+  "backend": "spdk-aio",
+  "seed": 3895,
+  "trials": 2,
+  "rounds": [
+    {
+      "seed": 3895,
+      "exit": 0
+    }
+  ],
+  "binary_sha256": "5ac5f4d8ade2f4d9cfc8785e9f0291240812ea7d6bf0f9608b34ad567b167d83"
+}

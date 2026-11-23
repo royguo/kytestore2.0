@@ -1,0 +1,23 @@
+2026/11/18 00:57:04.901560|INFO |th=00007FF587C03000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 00:57:04.901595|DEBUG|th=00007FF587C03000|reset_handle.cpp:27|ResetHandle:push [this=00007FF587C0A010]
+[0m[90m2026/11/18 00:57:04.901609|DEBUG|th=00007FF587C03000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1819716]
+[0m2026/11/18 00:57:05.112504|INFO |th=00007FF587C03000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/18 00:57:05.112521|DEBUG|th=00007FF587C03000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FF587C0A010]
+[0mPASS pure C consumer: six operations, binary content, sparse read, sealed state, 4 MiB boundary, shutdown
+2026/11/18 00:57:05.252371|INFO |th=00007FF565403000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 00:57:05.252400|DEBUG|th=00007FF565403000|reset_handle.cpp:27|ResetHandle:push [this=00007FF56540A010]
+[0m[90m2026/11/18 00:57:05.252415|DEBUG|th=00007FF565403000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1819736]
+[0m2026/11/18 00:57:05.781491|INFO |th=00007FF55B9FE000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 00:57:05.781514|DEBUG|th=00007FF55B9FE000|reset_handle.cpp:27|ResetHandle:push [this=00007FF55BA05010]
+[0m2026/11/18 00:57:05.783100|INFO |th=00007FF55B9FE000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/18 00:57:05.783116|DEBUG|th=00007FF55B9FE000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FF55BA05010]
+[0m2026/11/18 00:57:05.784011|INFO |th=00007FF565403000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/18 00:57:05.784030|DEBUG|th=00007FF565403000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FF56540A010]
+[0mPASS C++ Sdk: six operations, 12 ordinary caller threads, 4 MiB boundary, two owners, move ownership
+2026/11/18 00:57:06.580334|INFO |th=00007FDF2D803000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 00:57:06.580384|DEBUG|th=00007FDF2D803000|reset_handle.cpp:27|ResetHandle:push [this=00007FDF2D80A010]
+[0m[90m2026/11/18 00:57:06.580401|DEBUG|th=00007FDF2D803000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1819791]
+[0m2026/11/18 00:57:06.603437|INFO |th=00007FDF2D803000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/18 00:57:06.603454|DEBUG|th=00007FDF2D803000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FDF2D80A010]
+[0mPASS SDK: restart observed-length recovery, C/SDK interoperation, tombstone
+PASS SPDK persistent image, six operations, C/SDK, normal/SIGKILL recovery; evidence=/workspace/kytestore-aio-tests-20261118/spdk-process.kdgsqhkn

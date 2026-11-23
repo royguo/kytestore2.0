@@ -1,0 +1,29 @@
+{
+  "date": "2026-11-23",
+  "backend": "SPDK AIO, ext4/virtio, three independent 64 MiB images, loopback TCP, mock topology",
+  "production_chunkserver_sha256": "7398fb41ecddcdd270d9f444e31de0fc6c9844d23781b102fdc99f63ddda7cd8",
+  "fault_injection_chunkserver_sha256": "0ec143a05351673f3406296ad87fc173cc10de8fa53397058d987e7582a31499",
+  "logical_page_bytes": 4082,
+  "chunk_bytes": 32733,
+  "seal_revision": 1,
+  "repair_retry_interval_us": 1000000,
+  "cases": {
+    "source_failover": {
+      "failures_before_first_source_stopped": 3,
+      "source_was_still_sealed": true,
+      "healthy_second_source_verified": true,
+      "trusted_prefix_verified": true,
+      "bytes_verified_after_first_source_stopped": 32733,
+      "setup": "The preferred sealed donor returns Busy on data reads. A second sealed donor serves the complete payload. The target starts with one intact page.",
+      "verified_prefix_bytes": 4082
+    },
+    "discard_intersection": {
+      "automatic_conflicts": 3,
+      "whole_replacement_published": true,
+      "untrimmed_bytes_verified": 28651,
+      "setup": "The sealed target reports a CRC error on logical page 2. Page 2 is discarded on the donor and in the authoritative topology.",
+      "untrimmed_ranges_verified": 2,
+      "discard_read_result": "CrcFailed"
+    }
+  }
+}

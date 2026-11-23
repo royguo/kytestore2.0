@@ -1,0 +1,11 @@
+{
+  "purpose": "current experiment runner smoke; not isolated or repeated optimization proof",
+  "binary_sha256": "8213f46def93e38a7f4c18b30a614949f774aeb478e2603247e9fc414ecbecea",
+  "commands": [
+    "crc_bench hardware 1048576 512",
+    "crc_bench portable 1048576 512"
+  ],
+  "checksum_match": true,
+  "hardware": "runtime SSE4.2",
+  "head": "aff76b80c418c635d5ebea9f741352868b374512"
+}

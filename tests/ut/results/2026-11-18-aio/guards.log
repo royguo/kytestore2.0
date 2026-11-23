@@ -1,0 +1,4 @@
+PASS existing image rejected without mutation
+PASS oversized image rejected before allocation
+PASS implicit AIO requires explicit storage directory
+PASS SPDK build defaults to AIO and verifies live O_DIRECT

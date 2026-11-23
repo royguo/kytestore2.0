@@ -1,0 +1,18 @@
+chunks64k trial=0 passed
+chunks64k trial=1 passed
+chunks64k trial=2 passed
+chunks64k trial=3 passed
+chunks64k append [1784.56, 1833.35] change_percent 2.7340072622943357
+chunks64k read [2159.37, 2134.8] change_percent -1.1378318676280474
+chunks16m trial=0 passed
+chunks16m trial=1 passed
+chunks16m trial=2 passed
+chunks16m trial=3 passed
+chunks16m append [2076.79, 1909.6] change_percent -8.050404711116677
+chunks16m read [1375.75, 1233.85] change_percent -10.314373977830282
+chunks64m trial=0 passed
+chunks64m trial=1 passed
+chunks64m trial=2 passed
+chunks64m trial=3 passed
+chunks64m append [1129.9, 1130.39] change_percent 0.04336666961677338
+chunks64m read [736.265, 750.779] change_percent 1.971301094035427

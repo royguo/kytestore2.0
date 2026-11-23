@@ -1,0 +1,602 @@
+{
+  "source": "8d22d3e38d27a246a11a0df970c24039b5061c4a",
+  "release_server_sha256": "2e59026313d8822b1f3c2b1d0e86c3dfbb73a084f630b4148b464028fdbd9155",
+  "release_client_sha256": "bb7dc986f4a3efb850641c2d257942a4f1e8b7b5b24fa813b2861cbba167249f",
+  "release_scrub": {
+    "case": "maintenance_scrub_repair",
+    "verified_bytes": 2097171,
+    "page_verified": 4082,
+    "cold_crc_found": true,
+    "discard_preserved": true,
+    "foreground_deferred_ticks": 484,
+    "auto_attempts": 1,
+    "auto_completed": 1,
+    "install_survived_restart": true,
+    "accelerated_seconds": 0.11,
+    "donor_connections": 3,
+    "donor_charged_bytes": 6303744,
+    "donor_seconds": 1.6181
+  },
+  "ut": {
+    "release": {
+      "cases": [
+        {
+          "case": "lifecycle",
+          "status": "0",
+          "seconds": "0.0104132"
+        },
+        {
+          "case": "memory",
+          "status": "0",
+          "seconds": "0.0104051"
+        },
+        {
+          "case": "memory_budget",
+          "status": "0",
+          "seconds": "0.0204613"
+        },
+        {
+          "case": "log",
+          "status": "0",
+          "seconds": "0.0103838"
+        },
+        {
+          "case": "crc32c",
+          "status": "0",
+          "seconds": "1.29606"
+        },
+        {
+          "case": "ec_repair",
+          "status": "0",
+          "seconds": "0.0206427"
+        },
+        {
+          "case": "localkv",
+          "status": "0",
+          "seconds": "0.0406231"
+        },
+        {
+          "case": "metadata",
+          "status": "0",
+          "seconds": "0.0104508"
+        },
+        {
+          "case": "local_chunk",
+          "status": "0",
+          "seconds": "0.0204563"
+        },
+        {
+          "case": "spdk_shutdown",
+          "status": "0",
+          "seconds": "0.0103694"
+        },
+        {
+          "case": "admission",
+          "status": "0",
+          "seconds": "0.0917319"
+        },
+        {
+          "case": "server_config",
+          "status": "0",
+          "seconds": "0.0104206"
+        },
+        {
+          "case": "chunk_repair",
+          "status": "0",
+          "seconds": "0.423583"
+        },
+        {
+          "case": "chunk_scrub",
+          "status": "0",
+          "seconds": "0.131636"
+        },
+        {
+          "case": "lifecycle_recovery",
+          "status": "0",
+          "seconds": "0.2219"
+        },
+        {
+          "case": "photon_lifecycle_fs",
+          "status": "0",
+          "seconds": "0.111242"
+        },
+        {
+          "case": "chunk_journal",
+          "status": "0",
+          "seconds": "0.0609001"
+        },
+        {
+          "case": "journal_rotation",
+          "status": "0",
+          "seconds": "0.786094"
+        },
+        {
+          "case": "photon_read_snapshot",
+          "status": "0",
+          "seconds": "0.0205067"
+        },
+        {
+          "case": "photon_chunk_meta_checkpoint",
+          "status": "0",
+          "seconds": "0.0506506"
+        },
+        {
+          "case": "photon_recovery",
+          "status": "0",
+          "seconds": "0.0808328"
+        },
+        {
+          "case": "recovery_resources",
+          "status": "0",
+          "seconds": "1.18074"
+        },
+        {
+          "case": "metadata_recovery",
+          "status": "0",
+          "seconds": "0.161744"
+        },
+        {
+          "case": "process_resources",
+          "status": "0",
+          "seconds": "0.0105602"
+        },
+        {
+          "case": "memory_rpc",
+          "status": "0",
+          "seconds": "0.293386"
+        },
+        {
+          "case": "photon_chain",
+          "status": "0",
+          "seconds": "0.343331"
+        },
+        {
+          "case": "chunkserver_admin",
+          "status": "0",
+          "seconds": "2.31913"
+        },
+        {
+          "case": "metrics",
+          "status": "0",
+          "seconds": "3.68003"
+        },
+        {
+          "case": "maintenance_scheduler",
+          "status": "0",
+          "seconds": "0.0205197"
+        },
+        {
+          "case": "metrics_process",
+          "status": "0",
+          "seconds": "19.718"
+        },
+        {
+          "case": "photon_admission",
+          "status": "0",
+          "seconds": "0.151895"
+        },
+        {
+          "case": "large_io",
+          "status": "0",
+          "seconds": "15.4663"
+        },
+        {
+          "case": "client_runtime",
+          "status": "0",
+          "seconds": "0.294266"
+        },
+        {
+          "case": "client_parallel",
+          "status": "0",
+          "seconds": "0.111459"
+        },
+        {
+          "case": "client_metrics",
+          "status": "0",
+          "seconds": "0.0810619"
+        },
+        {
+          "case": "internal_chunk_client",
+          "status": "0",
+          "seconds": "0.0808841"
+        },
+        {
+          "case": "client_process",
+          "status": "0",
+          "seconds": "2.40606"
+        },
+        {
+          "case": "file_process",
+          "status": "0",
+          "seconds": "1.03163"
+        },
+        {
+          "case": "module_boundaries",
+          "status": "0",
+          "seconds": "0.1219"
+        },
+        {
+          "case": "startup_process",
+          "status": "0",
+          "seconds": "9.47638"
+        },
+        {
+          "case": "io_metrics",
+          "status": "0",
+          "seconds": "0.293667"
+        },
+        {
+          "case": "dma_request",
+          "status": "0",
+          "seconds": "2.29199"
+        },
+        {
+          "case": "dma_request_uncached",
+          "status": "0",
+          "seconds": "2.28541"
+        },
+        {
+          "case": "spdk_chain",
+          "status": "0",
+          "seconds": "0.213733"
+        },
+        {
+          "case": "spdk_scale",
+          "status": "0",
+          "seconds": "0.213371"
+        },
+        {
+          "case": "large_io_spdk",
+          "status": "0",
+          "seconds": "8.73467"
+        },
+        {
+          "case": "replica_repair_process",
+          "status": "0",
+          "seconds": "6.14468"
+        },
+        {
+          "case": "spdk_recovery_process",
+          "status": "0",
+          "seconds": "2.05429"
+        },
+        {
+          "case": "spdk_client_process",
+          "status": "0",
+          "seconds": "5.51046"
+        }
+      ],
+      "binary_sha256": "867b55151c22f31ff724b69ef57d8ad44242ba7db5ce0b5ba33e93df93525edd"
+    },
+    "fault": {
+      "cases": [
+        {
+          "case": "lifecycle",
+          "status": "0",
+          "seconds": "0.0103955"
+        },
+        {
+          "case": "memory",
+          "status": "0",
+          "seconds": "0.0104645"
+        },
+        {
+          "case": "memory_budget",
+          "status": "0",
+          "seconds": "0.0206198"
+        },
+        {
+          "case": "log",
+          "status": "0",
+          "seconds": "0.0103591"
+        },
+        {
+          "case": "crc32c",
+          "status": "0",
+          "seconds": "1.28627"
+        },
+        {
+          "case": "ec_repair",
+          "status": "0",
+          "seconds": "0.0205307"
+        },
+        {
+          "case": "localkv",
+          "status": "0",
+          "seconds": "0.0409134"
+        },
+        {
+          "case": "metadata",
+          "status": "0",
+          "seconds": "0.0104149"
+        },
+        {
+          "case": "local_chunk",
+          "status": "0",
+          "seconds": "0.0204586"
+        },
+        {
+          "case": "spdk_shutdown",
+          "status": "0",
+          "seconds": "0.0103999"
+        },
+        {
+          "case": "admission",
+          "status": "0",
+          "seconds": "0.0812563"
+        },
+        {
+          "case": "server_config",
+          "status": "0",
+          "seconds": "0.0105041"
+        },
+        {
+          "case": "chunk_repair",
+          "status": "0",
+          "seconds": "0.403506"
+        },
+        {
+          "case": "chunk_scrub",
+          "status": "0",
+          "seconds": "0.121213"
+        },
+        {
+          "case": "lifecycle_recovery",
+          "status": "0",
+          "seconds": "0.352912"
+        },
+        {
+          "case": "photon_lifecycle_fs",
+          "status": "0",
+          "seconds": "0.0910928"
+        },
+        {
+          "case": "chunk_journal",
+          "status": "0",
+          "seconds": "0.0607685"
+        },
+        {
+          "case": "journal_rotation",
+          "status": "0",
+          "seconds": "2.82457"
+        },
+        {
+          "case": "photon_read_snapshot",
+          "status": "0",
+          "seconds": "0.0208214"
+        },
+        {
+          "case": "photon_chunk_meta_checkpoint",
+          "status": "0",
+          "seconds": "0.0506216"
+        },
+        {
+          "case": "photon_recovery",
+          "status": "0",
+          "seconds": "0.0808364"
+        },
+        {
+          "case": "recovery_resources",
+          "status": "0",
+          "seconds": "0.655828"
+        },
+        {
+          "case": "metadata_recovery",
+          "status": "0",
+          "seconds": "0.151778"
+        },
+        {
+          "case": "process_resources",
+          "status": "0",
+          "seconds": "0.0103465"
+        },
+        {
+          "case": "memory_rpc",
+          "status": "0",
+          "seconds": "0.192262"
+        },
+        {
+          "case": "photon_chain",
+          "status": "0",
+          "seconds": "0.272836"
+        },
+        {
+          "case": "chunkserver_admin",
+          "status": "0",
+          "seconds": "2.31899"
+        },
+        {
+          "case": "metrics",
+          "status": "0",
+          "seconds": "3.68126"
+        },
+        {
+          "case": "maintenance_scheduler",
+          "status": "0",
+          "seconds": "0.0205084"
+        },
+        {
+          "case": "metrics_process",
+          "status": "0",
+          "seconds": "19.7867"
+        },
+        {
+          "case": "photon_admission",
+          "status": "0",
+          "seconds": "0.151985"
+        },
+        {
+          "case": "large_io",
+          "status": "0",
+          "seconds": "14.5309"
+        },
+        {
+          "case": "client_runtime",
+          "status": "0",
+          "seconds": "0.293203"
+        },
+        {
+          "case": "client_parallel",
+          "status": "0",
+          "seconds": "0.202532"
+        },
+        {
+          "case": "client_metrics",
+          "status": "0",
+          "seconds": "0.445748"
+        },
+        {
+          "case": "internal_chunk_client",
+          "status": "0",
+          "seconds": "0.0811486"
+        },
+        {
+          "case": "client_process",
+          "status": "0",
+          "seconds": "2.90534"
+        },
+        {
+          "case": "file_process",
+          "status": "0",
+          "seconds": "0.799475"
+        },
+        {
+          "case": "module_boundaries",
+          "status": "0",
+          "seconds": "0.111726"
+        },
+        {
+          "case": "startup_process",
+          "status": "0",
+          "seconds": "10.0171"
+        },
+        {
+          "case": "io_metrics",
+          "status": "0",
+          "seconds": "0.395215"
+        },
+        {
+          "case": "dma_request",
+          "status": "0",
+          "seconds": "2.32017"
+        },
+        {
+          "case": "dma_request_uncached",
+          "status": "0",
+          "seconds": "2.32235"
+        },
+        {
+          "case": "spdk_chain",
+          "status": "0",
+          "seconds": "0.212857"
+        },
+        {
+          "case": "spdk_scale",
+          "status": "0",
+          "seconds": "0.212581"
+        },
+        {
+          "case": "large_io_spdk",
+          "status": "0",
+          "seconds": "9.35975"
+        },
+        {
+          "case": "replica_repair_process",
+          "status": "0",
+          "seconds": "6.78772"
+        },
+        {
+          "case": "spdk_recovery_process",
+          "status": "0",
+          "seconds": "2.90377"
+        },
+        {
+          "case": "spdk_client_process",
+          "status": "0",
+          "seconds": "3.00803"
+        },
+        {
+          "case": "fault_injection",
+          "status": "0",
+          "seconds": "0.0205189"
+        },
+        {
+          "case": "storage_fault",
+          "status": "0",
+          "seconds": "1.40246"
+        },
+        {
+          "case": "spdk_fault",
+          "status": "0",
+          "seconds": "0.650274"
+        }
+      ],
+      "binary_sha256": "b237c2cc1ecf57a1c381399b64018e8c1dd23c07050ab1f27d2e2ef59156a933"
+    },
+    "lean": {
+      "cases": [
+        {
+          "case": "lifecycle",
+          "status": "0",
+          "seconds": "0.010232"
+        },
+        {
+          "case": "memory",
+          "status": "0",
+          "seconds": "0.0102532"
+        },
+        {
+          "case": "memory_budget",
+          "status": "0",
+          "seconds": "0.0102145"
+        },
+        {
+          "case": "log",
+          "status": "0",
+          "seconds": "0.0102278"
+        },
+        {
+          "case": "crc32c",
+          "status": "0",
+          "seconds": "1.28057"
+        },
+        {
+          "case": "ec_repair",
+          "status": "0",
+          "seconds": "0.0204967"
+        },
+        {
+          "case": "localkv",
+          "status": "0",
+          "seconds": "0.0304183"
+        },
+        {
+          "case": "metadata",
+          "status": "0",
+          "seconds": "0.0102904"
+        },
+        {
+          "case": "local_chunk",
+          "status": "0",
+          "seconds": "0.0203728"
+        },
+        {
+          "case": "spdk_shutdown",
+          "status": "0",
+          "seconds": "0.0102687"
+        },
+        {
+          "case": "admission",
+          "status": "0",
+          "seconds": "0.0809237"
+        },
+        {
+          "case": "server_config",
+          "status": "0",
+          "seconds": "0.0102758"
+        }
+      ],
+      "binary_sha256": "db27bf7dc47d6c91f4e4340e616ffdd160ed56df0aa7f261fcadfb6d6e27a476"
+    }
+  }
+}

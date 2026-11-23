@@ -1,0 +1,8 @@
+[0/1] Re-running CMake...
+-- Configuring done
+-- Generating done
+-- Build files have been written to: /tmp/kytestore-scale-hardening-minimal
+[1/4] Building CXX object CMakeFiles/kyte_local_chunk.dir/src/chunkserver/local_kv.cc.o
+[2/4] Building CXX object CMakeFiles/kyte_local_chunk.dir/src/chunkserver/local_chunk.cc.o
+[3/4] Linking CXX static library libkyte_local_chunk.a
+[4/4] Linking CXX executable kytestore_ut

@@ -1,0 +1,255 @@
+{
+  "client_start": "2026-11-20T17:58:01.531300+08:00",
+  "client_finish": "2026-11-20T17:58:15.135729+08:00",
+  "version": {
+    "branch": "main",
+    "head": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+    "worktree": "modified, layout v7",
+    "build": "Release, Photon and SPDK enabled, jemalloc server, fault injection off",
+    "server_sha256": "7b4f91db5aa243d2e3c2df7e8d295034e58d1d6e0bb97a09b8019df580e4d29f",
+    "client_probe_sha256": "b0f97ae283e5048bd4ab124a078c9348fbd5ff88423a98a888763376f278a792",
+    "client_rpc_static_library_sha256": "2d041082dd047545b3324361b8230d852200df8fb3c8e35a90bc3627fc662968"
+  },
+  "host": {
+    "cpu": "Intel Xeon Platinum 8582C, KVM",
+    "kernel": "5.15.120.bsk.3-amd64",
+    "storage": "/data00, /dev/vdb ext4, SPDK AIO private 320 MiB image",
+    "o_direct": "tests/chaos/aio.py verified the image writer fd in /proc",
+    "server_cpu": 0,
+    "client_cpu": 1,
+    "transport": "TCP loopback, one active request, no competing foreground clients"
+  },
+  "scenario": {
+    "chunk_id": 712319,
+    "capacity_mib": 128,
+    "preallocate": false,
+    "replica_type": "Replica1",
+    "layout_version": 7,
+    "logical_page_payload_bytes": 4082,
+    "state": "Sealed",
+    "seed": "xorshift64(0x1237617390; shifts 13,7,17), little-endian words",
+    "setup": "32 successive 4 MiB offset-checked Appends, Seal then verify GetInfo.length",
+    "warmup": "just-written chunk, no separate cache eviction or warmup",
+    "rounds_per_api_window": 3,
+    "windows_mib": [
+      4,
+      16,
+      64
+    ],
+    "order": "ascending window, alternating API order each round",
+    "apis": {
+      "wrapper": "InternalChunkClient::Read -> std::string",
+      "into": "ChunkServerClient(RequestOrigin::Internal)::ReadInto -> reusable 64 MiB caller buffer"
+    },
+    "verification": "memcmp each complete reply against the independently retained input bytes, outside timed region",
+    "timing": "sum of per-window read call durations for each full 128 MiB scan; excludes setup, target writes, verification and cutover",
+    "server_args": [
+      "/data00/tmp/kyte-boot-sn-review-fNQorTeS/release/kytestore_chunkserver",
+      "/data00/tmp/kyte-replica-read-J5cgZBdK/node.0rtizpaa/device.img",
+      "0",
+      "--backend=spdk-aio",
+      "--admin-port=0",
+      "--cpu=0",
+      "--chunk-meta-checkpoint-interval-us=0",
+      "--request-timeout-us=30000000",
+      "--metrics-interval-seconds=30",
+      "--format-spdk"
+    ],
+    "client_args": [
+      "taskset",
+      "-c",
+      "1",
+      "/data00/tmp/kyte-replica-read-J5cgZBdK/read_probe",
+      "15477"
+    ],
+    "local_probe_sources": [
+      "/data00/tmp/kyte-replica-read-J5cgZBdK/probe.cc",
+      "/data00/tmp/kyte-replica-read-J5cgZBdK/run.py"
+    ],
+    "local_raw_log": "/data00/tmp/kyte-replica-read-J5cgZBdK/results.log"
+  },
+  "verified_total_mib": 2304,
+  "client_exit_code": 0,
+  "server_stop_exit_code": 0,
+  "read_errors_or_retries": 0,
+  "wrapper_64_mib_plus_1": "request_too_large",
+  "untimed_startup": "one spdk_metadata_callback pending diagnostic during fresh format before listen",
+  "medians_mib_per_second": {
+    "4": {
+      "wrapper": 182.2,
+      "into": 182.2
+    },
+    "16": {
+      "wrapper": 182.0,
+      "into": 182.5
+    },
+    "64": {
+      "wrapper": 174.5,
+      "into": 192.3
+    }
+  },
+  "rounds": [
+    {
+      "api": "wrapper",
+      "window_mib": 4,
+      "round": 1,
+      "calls": 32,
+      "verified_mib": 128,
+      "rpc_ms": 678.808,
+      "mib_per_second": 188.6
+    },
+    {
+      "api": "into",
+      "window_mib": 4,
+      "round": 1,
+      "calls": 32,
+      "verified_mib": 128,
+      "rpc_ms": 702.576,
+      "mib_per_second": 182.2
+    },
+    {
+      "api": "into",
+      "window_mib": 4,
+      "round": 2,
+      "calls": 32,
+      "verified_mib": 128,
+      "rpc_ms": 703.224,
+      "mib_per_second": 182.0
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 4,
+      "round": 2,
+      "calls": 32,
+      "verified_mib": 128,
+      "rpc_ms": 703.649,
+      "mib_per_second": 181.9
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 4,
+      "round": 3,
+      "calls": 32,
+      "verified_mib": 128,
+      "rpc_ms": 702.609,
+      "mib_per_second": 182.2
+    },
+    {
+      "api": "into",
+      "window_mib": 4,
+      "round": 3,
+      "calls": 32,
+      "verified_mib": 128,
+      "rpc_ms": 702.371,
+      "mib_per_second": 182.2
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 16,
+      "round": 1,
+      "calls": 8,
+      "verified_mib": 128,
+      "rpc_ms": 707.469,
+      "mib_per_second": 180.9
+    },
+    {
+      "api": "into",
+      "window_mib": 16,
+      "round": 1,
+      "calls": 8,
+      "verified_mib": 128,
+      "rpc_ms": 701.373,
+      "mib_per_second": 182.5
+    },
+    {
+      "api": "into",
+      "window_mib": 16,
+      "round": 2,
+      "calls": 8,
+      "verified_mib": 128,
+      "rpc_ms": 703.888,
+      "mib_per_second": 181.8
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 16,
+      "round": 2,
+      "calls": 8,
+      "verified_mib": 128,
+      "rpc_ms": 703.268,
+      "mib_per_second": 182.0
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 16,
+      "round": 3,
+      "calls": 8,
+      "verified_mib": 128,
+      "rpc_ms": 700.408,
+      "mib_per_second": 182.8
+    },
+    {
+      "api": "into",
+      "window_mib": 16,
+      "round": 3,
+      "calls": 8,
+      "verified_mib": 128,
+      "rpc_ms": 698.18,
+      "mib_per_second": 183.3
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 64,
+      "round": 1,
+      "calls": 2,
+      "verified_mib": 128,
+      "rpc_ms": 754.572,
+      "mib_per_second": 169.6
+    },
+    {
+      "api": "into",
+      "window_mib": 64,
+      "round": 1,
+      "calls": 2,
+      "verified_mib": 128,
+      "rpc_ms": 663.734,
+      "mib_per_second": 192.8
+    },
+    {
+      "api": "into",
+      "window_mib": 64,
+      "round": 2,
+      "calls": 2,
+      "verified_mib": 128,
+      "rpc_ms": 703.836,
+      "mib_per_second": 181.9
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 64,
+      "round": 2,
+      "calls": 2,
+      "verified_mib": 128,
+      "rpc_ms": 733.479,
+      "mib_per_second": 174.5
+    },
+    {
+      "api": "wrapper",
+      "window_mib": 64,
+      "round": 3,
+      "calls": 2,
+      "verified_mib": 128,
+      "rpc_ms": 702.969,
+      "mib_per_second": 182.1
+    },
+    {
+      "api": "into",
+      "window_mib": 64,
+      "round": 3,
+      "calls": 2,
+      "verified_mib": 128,
+      "rpc_ms": 665.522,
+      "mib_per_second": 192.3
+    }
+  ]
+}

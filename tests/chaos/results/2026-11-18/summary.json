@@ -1,0 +1,32 @@
+{
+  "events": 216,
+  "cases": {
+    "page_swap_and_delete": 3,
+    "missing_journal": 3,
+    "full_journal_recovery": 3,
+    "capacity_change": 3,
+    "zero_suffix": 3,
+    "network_crc": 3,
+    "injection": 108,
+    "random_crash": 78,
+    "cpu_pressure": 3,
+    "concurrent_faults": 3,
+    "flush_stall": 3,
+    "io_hang": 3
+  },
+  "lost_acked_bytes_random_crashes": 0,
+  "flush_admin_latency_ms": [
+    201.10410824418068,
+    201.61060616374016,
+    201.18997991085052
+  ],
+  "cpu_pressure_seconds": [
+    0.4798286706209183,
+    0.4855274111032486,
+    0.47466494888067245
+  ],
+  "fault_hits": 101,
+  "status": "availability_gaps",
+  "unhandled_failures": 0,
+  "successful_read_mismatches": 0
+}

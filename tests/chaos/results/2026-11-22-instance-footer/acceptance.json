@@ -1,0 +1,189 @@
+{
+  "date": "2026-11-22",
+  "base_commit": "c32eb6dec2918b7ddd70f8cf12720ae9da889d92",
+  "backend": "SPDK AIO O_DIRECT images on /data00, loopback TCP, process restarts",
+  "wire_version": 11,
+  "client_abi": 4,
+  "unit_tests": {
+    "release_fault_injection": {
+      "passed": 53,
+      "failed": 0,
+      "seconds": 91.43,
+      "binary_sha256": "97d279207a735431375f6ca13d23cd2247f8bb7333962c59735fc2e29827386f"
+    },
+    "release": {
+      "passed": 50,
+      "failed": 0,
+      "seconds": 86.43,
+      "binary_sha256": "4bf8fe8979043079f832f65833b63f4102dc016fbe6076aafea5f06dab34f279"
+    }
+  },
+  "installed_c_and_cpp17_sdk": "passed",
+  "installed_symbols": {
+    "soname": "libkytestore_client.so.4",
+    "versioned_c_exports": 24
+  },
+  "full_chaos": {
+    "seed": 22644,
+    "rounds": 1,
+    "trials": 4,
+    "seconds": 212.817,
+    "started": "2026-11-22T11:57:48+0800",
+    "finished": "2026-11-22T12:01:21+0800",
+    "cases": 50,
+    "observations": 109,
+    "status": "passed",
+    "reported_gaps": [],
+    "binary_sha256": "e6eb3449f20157492a23a8c39d0964e01e50136b9e9d49927a0085d5907ef850",
+    "client_sha256": {
+      "kytestore_ut": "97d279207a735431375f6ca13d23cd2247f8bb7333962c59735fc2e29827386f",
+      "libkytestore_client.so": "07539f13938010d9842b50bf633f3dd48aec5bdd6aa2d1b46c614fc600c37ec9"
+    },
+    "fixture_sha256": {
+      "chaos/run.py": "e055798aad69c2427929f84d4d145eae04e246b00acd451a0f46908efb5801bb",
+      "chaos/aio.py": "f594c1c3e646e74e256098424a1ab325f8fb9750c1dbdde8798d694094c4a3cd",
+      "chaos/append_decision.py": "058f77fa5d69091bf2e6c1f4cd94544d92a046b6e16b9cce429b103ef8ad1f7b",
+      "chaos/crash.py": "1c03ac7df68c3ec7367208a9bbd4b1f8f0a06ac448171950d8fdcf4cc6d41397",
+      "chaos/replica_faults.py": "889481aeac15a45617aa03e1786d10abcbfcf533ee2dfc7669bafc119426d15e",
+      "chaos/replica_lifecycle.py": "024591630b47ffebb41ec932b8b2b7fd1b08c09320cbcc7ef9c21fcf2343d401",
+      "chaos/target_binding.py": "f25acac5c3f1df4258c8e9c965b0fb021da9626fc4ef8f21afa903dbcd049a85",
+      "benchmarks/replica_repair.py": "ecb719f4bd1bb9100c81e171cf88cc467e750ca4f758bf8ec18763c77fd4e4a1",
+      "experiments/maintenance_scheduler.py": "a7976e3e102574b9bd66f4cba7af7329dc594c81dddefb0fd5c2bd533a9a05dc"
+    },
+    "results_sha256": "29077bfb4a6a2176c7533c9eedf5815f723ada8ffc077d4890337ddb2fe724b2"
+  },
+  "instance_fence": {
+    "test": "tests/chaos/replica_lifecycle.py",
+    "status": "passed",
+    "scenarios": [
+      "Sealed WholeChunk replacement on the same disk",
+      "explicit recreation of the same logical ID"
+    ],
+    "old_delete_and_trim_code": 4,
+    "zero_uid_code": 1,
+    "recreated_bytes_verified": 16367,
+    "replacement_verified_bytes": 12285,
+    "replacement_discarded_pages": 1
+  },
+  "startup_footer": [
+    {
+      "case": "startup_footer_failure",
+      "fault": "aio.target_read_error",
+      "hits": 1,
+      "io_depth": 1,
+      "handles": 1,
+      "marked_readonly": false,
+      "healthy_rw": true,
+      "sealed_bytes_verified": true,
+      "late_callback_reaped": false,
+      "maintainer_verified": false
+    },
+    {
+      "case": "startup_footer_failure",
+      "fault": "aio.target_read_error",
+      "hits": 3,
+      "io_depth": 1,
+      "handles": 1,
+      "marked_readonly": true,
+      "healthy_rw": true,
+      "sealed_bytes_verified": true,
+      "late_callback_reaped": false,
+      "maintainer_verified": false
+    },
+    {
+      "case": "startup_footer_failure",
+      "fault": "aio.target_read_delay",
+      "hits": 1,
+      "io_depth": 2,
+      "handles": 2,
+      "marked_readonly": true,
+      "healthy_rw": true,
+      "sealed_bytes_verified": true,
+      "late_callback_reaped": true,
+      "maintainer_verified": true
+    },
+    {
+      "case": "startup_footer_failure",
+      "fault": "aio.hang",
+      "hits": 1,
+      "io_depth": 2,
+      "handles": 2,
+      "marked_readonly": true,
+      "healthy_rw": true,
+      "sealed_bytes_verified": true,
+      "late_callback_reaped": false,
+      "maintainer_verified": false
+    }
+  ],
+  "lifecycle_timeout_method": "Public C Client. Arm exactly one IoTimeout before WriteBlock, after WriteBlock before Sync, or during physical reclaim after a durable tombstone. Read live state, kill the process, reopen the same disk and read the target and a healthy witness.",
+  "codes": {
+    "0": "OK",
+    "1": "InvalidArgument",
+    "2": "NotFound",
+    "4": "Conflict",
+    "21": "ChunkDeleted",
+    "24": "IoTimeout",
+    "27": "JournalUnavailable"
+  },
+  "restart_disposition": {
+    "0": "Unsealed Healthy",
+    "2": "Deleted"
+  },
+  "lifecycle_timeouts": [
+    {
+      "operation": "create",
+      "fault": "journal.write",
+      "client_code": 24,
+      "before_reboot_info": 27,
+      "before_reboot_read": 27,
+      "restart_info": 2,
+      "restart_disposition": null,
+      "restart_read": null,
+      "witness_matches": true
+    },
+    {
+      "operation": "create",
+      "fault": "journal.sync",
+      "client_code": 24,
+      "before_reboot_info": 27,
+      "before_reboot_read": 27,
+      "restart_info": 0,
+      "restart_disposition": 0,
+      "restart_read": null,
+      "witness_matches": true
+    },
+    {
+      "operation": "delete",
+      "fault": "journal.write",
+      "client_code": 24,
+      "before_reboot_info": 27,
+      "before_reboot_read": 27,
+      "restart_info": 0,
+      "restart_disposition": 0,
+      "restart_read": 0,
+      "witness_matches": true
+    },
+    {
+      "operation": "delete",
+      "fault": "journal.sync",
+      "client_code": 24,
+      "before_reboot_info": 27,
+      "before_reboot_read": 27,
+      "restart_info": 0,
+      "restart_disposition": 2,
+      "restart_read": 21,
+      "witness_matches": true
+    },
+    {
+      "operation": "delete",
+      "fault": "spdk.delete",
+      "client_code": 24,
+      "before_reboot_info": 0,
+      "before_reboot_read": 21,
+      "restart_info": 0,
+      "restart_disposition": 2,
+      "restart_read": 21,
+      "witness_matches": true
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+2026/11/17 19:13:35.368520|INFO |th=00007FEB42403000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.368548|DEBUG|th=00007FEB42403000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB4240A010]
+[0m[90m2026/11/17 19:13:35.368560|DEBUG|th=00007FEB42403000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1335480]
+[0m2026/11/17 19:13:35.400310|INFO |th=00007FEB42403000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.400324|DEBUG|th=00007FEB42403000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB4240A010]
+[0m2026/11/17 19:13:35.400774|INFO |th=00007FEB42414000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.400794|DEBUG|th=00007FEB42414000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.433285|INFO |th=00007FEB42414000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.433299|DEBUG|th=00007FEB42414000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.433750|INFO |th=00007FEB4241F000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.433767|DEBUG|th=00007FEB4241F000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.435194|INFO |th=00007FEB4241F000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.435209|DEBUG|th=00007FEB4241F000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.435493|INFO |th=00007FEB42414000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.435515|DEBUG|th=00007FEB42414000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.437092|INFO |th=00007FEB42414000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.437106|DEBUG|th=00007FEB42414000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.437295|INFO |th=00007FEB4241F000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.437314|DEBUG|th=00007FEB4241F000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.458617|INFO |th=00007FEB4241F000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.458631|DEBUG|th=00007FEB4241F000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.459269|INFO |th=00007FEB42414000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.459292|DEBUG|th=00007FEB42414000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42400010]
+[0m[90m2026/11/17 19:13:35.459305|DEBUG|th=00007FEB42414000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1335480]
+[0m2026/11/17 19:13:35.461487|INFO |th=00007FEB42414000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.461500|DEBUG|th=00007FEB42414000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42400010]
+[0m2026/11/17 19:13:35.461843|INFO |th=00007FEB4241F000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.461861|DEBUG|th=00007FEB4241F000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42400010]
+[0m2026/11/17 19:13:35.463489|INFO |th=00007FEB4241F000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.463502|DEBUG|th=00007FEB4241F000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42400010]
+[0m2026/11/17 19:13:35.463826|INFO |th=00007FEB4242A000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.463843|DEBUG|th=00007FEB4242A000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42400010]
+[0m2026/11/17 19:13:35.565332|INFO |th=00007FEB4242A000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.565345|DEBUG|th=00007FEB4242A000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42400010]
+[0m2026/11/17 19:13:35.565875|INFO |th=00007FEB42403000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.565899|DEBUG|th=00007FEB42403000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB4240A010]
+[0m2026/11/17 19:13:35.586969|INFO |th=00007FEB42403000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.586982|DEBUG|th=00007FEB42403000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB4240A010]
+[0m2026/11/17 19:13:35.587375|INFO |th=00007FEB42417000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.587395|DEBUG|th=00007FEB42417000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.608261|INFO |th=00007FEB42417000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.608275|DEBUG|th=00007FEB42417000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.608705|INFO |th=00007FEB42422000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 19:13:35.608728|DEBUG|th=00007FEB42422000|reset_handle.cpp:27|ResetHandle:push [this=00007FEB42405010]
+[0m2026/11/17 19:13:35.629983|INFO |th=00007FEB42422000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 19:13:35.629995|DEBUG|th=00007FEB42422000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FEB42405010]
+[0mPASS client queue/channel metrics, per-request versus per-group sampling, rejection/OOM cleanup, SDK/C/OpenMetrics API and phase delays

@@ -1,0 +1,2 @@
+allocator,operations,ns_per_new_delete,rss_kib,checksum
+/lib/x86_64-linux-gnu/libjemalloc.so.2,5120000,12.8333,12052,51850240000

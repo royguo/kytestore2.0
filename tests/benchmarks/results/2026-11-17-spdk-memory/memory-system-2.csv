@@ -1,0 +1,2 @@
+allocator,operations,ns_per_new_delete,rss_kib,checksum
+/lib/x86_64-linux-gnu/libc.so.6,5120000,13.888,12052,51850240000

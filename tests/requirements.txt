@@ -1,0 +1,2 @@
+# Optional coverage tooling; no Python dependency for benchmark/chaos runners.
+gcovr==8.4

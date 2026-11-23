@@ -1,0 +1,87 @@
+{
+  "base_commit": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "tested_tree": "working tree with uncommitted changes",
+  "environment": {
+    "backend": "spdk-aio",
+    "test_directory": "/data00/tmp",
+    "filesystem": "ext4",
+    "device": "/dev/vdb (guest virtio)",
+    "direct_io_fd_checked": true,
+    "kernel": "5.15.120.bsk.3-amd64",
+    "spdk_base": "a2f2a0b2794366fe1e42b97061782aae25119457",
+    "spdk_patch": "cmake/spdk-v25.09-aio.patch"
+  },
+  "sha256": {
+    "release_probe": "6b1fd70233bc133e5317dada84bf3db21e2452c03bf6c051971078d4ffdeb02f",
+    "debug_chaos_server": "2d8471d6f14aafb1a5887207a7040ac32510d1db6f46c489ea24727de6171c37"
+  },
+  "command": "python3 tests/experiments/probe_blob_overwrite.py --probe EXPERIMENT_BUILD/kyte_blob_overwrite_probe --chaos-server CHAOS_BUILD/chunkserver_chaos --data-dir /data00/tmp",
+  "fixture": "Independent scratch AIO image per observation. Identical fixed bytes in all repetitions. Public Chunk RPC creates and appends 4 full 4090-byte payload pages A/B/C/D and 77 E bytes. The probe uses the same ChunkFS and existing Blob while the server is offline. A fresh server verifies the full returned byte string.",
+  "expected": {
+    "overwrite": "Page 1 becomes X and 13 bytes spanning pages 2/3 become Y. Blob identity, allocated clusters, length, state, lifecycle LSN and journal bytes verified unchanged per image.",
+    "interrupt": "SIGKILL the probe after page 1 write completes, before page 2 is submitted. Reopened RPC read succeeds with new page 1 Z and old page 2 C, both passing CRC."
+  },
+  "observations": [
+    {
+      "seed": 20261118,
+      "mode": "overwrite",
+      "blob_id": 4294967297,
+      "clusters": 1,
+      "length": 16437,
+      "lsn": 1,
+      "sha256": "64d8d4f18089481ab65013b4f50202848b1986d5477a9a2d595b616ae18c2ebb",
+      "journal_sha256": "9efdf3ed3f00151656443c6b460b7474354a81ac84298cee19c9b2e0d23b9f2e"
+    },
+    {
+      "seed": 20261118,
+      "mode": "interrupt",
+      "blob_id": 4294967297,
+      "clusters": 1,
+      "length": 16437,
+      "lsn": 1,
+      "sha256": "e2c77b7005d073bf65934b2c020683b5b686503e7256646083cfe10ab09b03a6",
+      "journal_sha256": "fa464bf7a5444b341ada4a0354890ffc5f06c9ffa4795a9e800614522a6c1614"
+    },
+    {
+      "seed": 20261119,
+      "mode": "overwrite",
+      "blob_id": 4294967297,
+      "clusters": 1,
+      "length": 16437,
+      "lsn": 1,
+      "sha256": "64d8d4f18089481ab65013b4f50202848b1986d5477a9a2d595b616ae18c2ebb",
+      "journal_sha256": "af1e50eef1beb7cf1ae12365c1a555dd37bef4ae595ab1b3d94467df2e1c5ed0"
+    },
+    {
+      "seed": 20261119,
+      "mode": "interrupt",
+      "blob_id": 4294967297,
+      "clusters": 1,
+      "length": 16437,
+      "lsn": 1,
+      "sha256": "e2c77b7005d073bf65934b2c020683b5b686503e7256646083cfe10ab09b03a6",
+      "journal_sha256": "4b74b1898a758d8f313ed7af3b900467308b00e6ca367111c539fd8ab3b0b71e"
+    },
+    {
+      "seed": 20261120,
+      "mode": "overwrite",
+      "blob_id": 4294967297,
+      "clusters": 1,
+      "length": 16437,
+      "lsn": 1,
+      "sha256": "64d8d4f18089481ab65013b4f50202848b1986d5477a9a2d595b616ae18c2ebb",
+      "journal_sha256": "e8e9d9098a1f8e6cb68ecde85f2a23eb78e8db71a182e74054563ba4b6fd5316"
+    },
+    {
+      "seed": 20261120,
+      "mode": "interrupt",
+      "blob_id": 4294967297,
+      "clusters": 1,
+      "length": 16437,
+      "lsn": 1,
+      "sha256": "e2c77b7005d073bf65934b2c020683b5b686503e7256646083cfe10ab09b03a6",
+      "journal_sha256": "aef8cf6c18af94bb3862858589524bee1d7dc9105801eb0c060569c9edcf194c"
+    }
+  ],
+  "limits": "Controlled interruption between two separate page submissions on SPDK AIO. Does not measure torn writes within one submission, power loss, or a production pwrite RPC."
+}

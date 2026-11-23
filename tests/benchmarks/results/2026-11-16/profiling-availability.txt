@@ -1,0 +1,7 @@
+2026-11-16 cloud profiling probe
+perf executable: unavailable
+/proc/sys/kernel/perf_event_paranoid: 2
+perf_event_open(PERF_TYPE_SOFTWARE, PERF_COUNT_SW_CPU_CLOCK, current process): errno=13 Permission denied
+strace -c true: PTRACE_TRACEME Operation not permitted; PTRACE_SETOPTIONS Operation not permitted
+No profiling security restrictions were bypassed.
+Use user-space cumulative timers/counters and a separate instrumented CQ owner test instead.

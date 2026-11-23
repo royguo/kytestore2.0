@@ -1,0 +1,18 @@
+# Local build and runtime artifacts
+/build*/
+/cmake-build*/
+/.cache/
+/.ccache/
+/.vscode/
+/.idea/
+/CMakeUserPresets.json
+__pycache__/
+*.pyc
+/data/
+/tmp/
+core
+core.*
+# Raw benchmark logs under tests/benchmarks/results are intentionally tracked.
+
+# Local reference material
+/review/

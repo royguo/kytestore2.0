@@ -1,0 +1,8 @@
+# Published documentation
+
+| Module or feature | Contents |
+|---|---|
+| [Build and installation](build.md) | Linux prerequisites, Photon build options and the exported CMake targets |
+| [SDK](sdk.md) | Chunk and Blob interfaces, append receipts, read buffers, seal decisions and slow RPC traces |
+| [Chunk layout](chunk-layout.md) | Permanent header, data pages, checksums, write sequence and restart scanning |
+| [Replica repair](replica-repair.md) | Selecting a repair operation, validating its source and publishing the result |

@@ -1,0 +1,639 @@
+{
+  "worktree_base": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "format": {
+    "chunk_header": "KYTECH01",
+    "journal": 8,
+    "chunk_meta_checkpoint": 7,
+    "blobstore": "KyteChunkV4",
+    "page_footer": 4
+  },
+  "device": "Fresh /data00 ext4 O_DIRECT SPDK AIO images, guest-visible /dev/vdb. SIGKILL and deliberate media edits. No NVMe power-cut test.",
+  "measured_io": {
+    "binary_sha256": "89f9f68e5fde31cc5a0b0c1e0d5e47c1c6209863bef70dd8daef7c764b3b8c0c",
+    "capacity": 134217728,
+    "backend": "SPDK AIO /data00 O_DIRECT",
+    "requests": [
+      {
+        "name": "thick_create_1",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "PREADV",
+            4096
+          ],
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "FSYNC",
+            0
+          ],
+          [
+            "journal",
+            "pwrite64",
+            4096
+          ],
+          [
+            "journal",
+            "fdatasync",
+            0
+          ]
+        ]
+      },
+      {
+        "name": "thin_create_2",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "PREADV",
+            4096
+          ],
+          [
+            "image",
+            "FSYNC",
+            0
+          ],
+          [
+            "journal",
+            "pwrite64",
+            4096
+          ],
+          [
+            "journal",
+            "fdatasync",
+            0
+          ]
+        ]
+      },
+      {
+        "name": "thick_create_3",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "PREADV",
+            4096
+          ],
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "FSYNC",
+            0
+          ],
+          [
+            "journal",
+            "pwrite64",
+            4096
+          ],
+          [
+            "journal",
+            "fdatasync",
+            0
+          ]
+        ]
+      },
+      {
+        "name": "thin_create_4",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "PREADV",
+            4096
+          ],
+          [
+            "image",
+            "FSYNC",
+            0
+          ],
+          [
+            "journal",
+            "pwrite64",
+            4096
+          ],
+          [
+            "journal",
+            "fdatasync",
+            0
+          ]
+        ]
+      },
+      {
+        "name": "thick_create_5",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "PREADV",
+            4096
+          ],
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "FSYNC",
+            0
+          ],
+          [
+            "journal",
+            "pwrite64",
+            4096
+          ],
+          [
+            "journal",
+            "fdatasync",
+            0
+          ]
+        ]
+      },
+      {
+        "name": "thin_create_6",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "PREADV",
+            4096
+          ],
+          [
+            "image",
+            "FSYNC",
+            0
+          ],
+          [
+            "journal",
+            "pwrite64",
+            4096
+          ],
+          [
+            "journal",
+            "fdatasync",
+            0
+          ]
+        ]
+      },
+      {
+        "name": "thick_first_append",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "FSYNC",
+            0
+          ],
+          [
+            "image",
+            "PWRITEV",
+            8192
+          ]
+        ]
+      },
+      {
+        "name": "thin_first_append",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ],
+          [
+            "image",
+            "PWRITEV",
+            12288
+          ]
+        ]
+      },
+      {
+        "name": "thick_next_append",
+        "operations": [
+          [
+            "image",
+            "PWRITEV",
+            4096
+          ]
+        ]
+      }
+    ],
+    "restarted_and_verified": true,
+    "create_epochs": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5
+    ],
+    "trace": "strace -f -yy -v -s 0 -ttt -e trace=io_submit,pwrite64,pwritev,pwritev2,fsync,fdatasync on the Release server. Each row includes only its RPC send-to-ACK window, no journal rotation. Timestamps and raw snapshots retained in the local experiment directory.",
+    "commands": "Create IDs 1..6 with capacity=134217728 and alternating preallocate=true/false; Append 8191 bytes to IDs 1 and 2, then 200 bytes to ID 1. SIGKILL, reopen, read and compare full data; verify four healthy empties and a seven-block journal including the segment header.",
+    "raw_trace_sha256": "ab3038ce02704879dd6eebc3ff8f42f4b56a992b4bb94cfac3cd9e8d877f7225"
+  },
+  "healthy_empty_recovery": [
+    {
+      "preallocated": true,
+      "chunks": 3,
+      "data_pages": 3,
+      "empty_fast_paths": 3
+    },
+    {
+      "preallocated": false,
+      "chunks": 3,
+      "data_pages": 0,
+      "empty_fast_paths": 3
+    }
+  ],
+  "checkpoint_last_publish": {
+    "barrier_wait_seconds": 0.0,
+    "barrier_hold_seconds": 2e-06,
+    "snapshot_seconds": 0.006607,
+    "noops_total": 5.0,
+    "cutoff": 129,
+    "generation": 1795088220741928,
+    "objects": 129
+  },
+  "checkpoint_capture_scope": "Release, 129 empty thin objects, 512 MiB image, 100 ms test timer, final published generation only. The two barrier metrics are point observations, not percentile bounds.",
+  "full_ut": {
+    "release": 45,
+    "debug_fault_injection": 48,
+    "minimal_no_photon_spdk": 11
+  },
+  "chaos": {
+    "binary_sha256": "7db88de5e4de2b098dd4628363c47e90fd4c5210d7a0e41bff12b4384a076e4d",
+    "command": "python3 tests/chaos/run.py chunkserver --backend spdk-aio --build-dir BUILD --data-dir SCRATCH --output OUTPUT --rounds 2 --trials 2 --seed 111923",
+    "rounds": [
+      {
+        "seed": 111923,
+        "passed_observations": 67,
+        "cases": [
+          {
+            "case": "chunk_headers",
+            "broken": [
+              "stale incarnation",
+              "wrong ID",
+              "CRC"
+            ],
+            "recovered_empty": [
+              "thick",
+              "thin"
+            ],
+            "image_pages_on_empty_create": [
+              1,
+              0
+            ]
+          },
+          {
+            "case": "checkpoint_eof_hint",
+            "sampled_eof": 128,
+            "recovered_eof": 12351,
+            "observed_noop_intervals": 20,
+            "lifecycle_cutoff": 2,
+            "trimmed_prefix_pages": 2
+          },
+          {
+            "case": "crash_first_data_barrier",
+            "recovered_prefix": 4090,
+            "verified_resumed_length": 12270
+          },
+          {
+            "case": "zero_suffix",
+            "recovered": [
+              {
+                "chunk": 1,
+                "length": 4090,
+                "state": 0,
+                "lsn": 1,
+                "flags": 3
+              },
+              {
+                "chunk": 2,
+                "length": 4090,
+                "state": 2,
+                "lsn": 4,
+                "flags": 1
+              }
+            ]
+          },
+          {
+            "case": "injection",
+            "trial": 4,
+            "site": "spdk.create_header",
+            "probability_ppm": 1000000,
+            "hits": 1,
+            "result": 24,
+            "recovered": {
+              "chunk": 1,
+              "length": 12287,
+              "state": 0,
+              "lsn": 1,
+              "flags": 1
+            },
+            "healthy": {
+              "chunk": 2,
+              "length": 4090,
+              "state": 1,
+              "lsn": 3,
+              "flags": 1
+            }
+          },
+          {
+            "case": "seal_footer_recovery",
+            "records_removed": 3,
+            "seal_lsns": {
+              "42": 5,
+              "3": 6,
+              "19": 7
+            },
+            "late_writes_rejected": true,
+            "startup_flush_error_fenced": true,
+            "verified_restarts": 2
+          },
+          {
+            "case": "concurrent_creates",
+            "chunks": 256,
+            "connections": 32,
+            "busy_retries": 360,
+            "create_seconds": 0.7261468805372715,
+            "verified_after_restart": 256,
+            "blob_creates_inflight": 0,
+            "blob_creates_peak": 8,
+            "blob_creates_limit": 8,
+            "blob_creates_rejected_total": 360,
+            "handles_peak": 16,
+            "metadata_locators": 256,
+            "metadata_preparing": 0
+          },
+          {
+            "case": "maintenance_isolation",
+            "delayed_chunk_meta_checkpoint_us": 900000,
+            "data_ops_ms": 3.59,
+            "create_ms": 3.65,
+            "overlapping_journal_appends": 1,
+            "recovery_started": 1,
+            "recovery_completed": 0,
+            "chunk_meta_checkpoint_completions_during_hold": 60,
+            "anchored_lsn": 7,
+            "io_pending": 1,
+            "io_wait": 0,
+            "depth_one_read_code": 10,
+            "depth_one_wait_ms": 151.56,
+            "restart_bytes_verified": true
+          }
+        ]
+      },
+      {
+        "seed": 111924,
+        "passed_observations": 67,
+        "cases": [
+          {
+            "case": "chunk_headers",
+            "broken": [
+              "stale incarnation",
+              "wrong ID",
+              "CRC"
+            ],
+            "recovered_empty": [
+              "thick",
+              "thin"
+            ],
+            "image_pages_on_empty_create": [
+              1,
+              0
+            ]
+          },
+          {
+            "case": "checkpoint_eof_hint",
+            "sampled_eof": 128,
+            "recovered_eof": 12351,
+            "observed_noop_intervals": 20,
+            "lifecycle_cutoff": 2,
+            "trimmed_prefix_pages": 2
+          },
+          {
+            "case": "crash_first_data_barrier",
+            "recovered_prefix": 4090,
+            "verified_resumed_length": 12270
+          },
+          {
+            "case": "zero_suffix",
+            "recovered": [
+              {
+                "chunk": 1,
+                "length": 4090,
+                "state": 0,
+                "lsn": 1,
+                "flags": 3
+              },
+              {
+                "chunk": 2,
+                "length": 4090,
+                "state": 2,
+                "lsn": 4,
+                "flags": 1
+              }
+            ]
+          },
+          {
+            "case": "injection",
+            "trial": 4,
+            "site": "spdk.create_header",
+            "probability_ppm": 1000000,
+            "hits": 1,
+            "result": 7,
+            "recovered": {
+              "chunk": 1,
+              "length": 12287,
+              "state": 0,
+              "lsn": 1,
+              "flags": 1
+            },
+            "healthy": {
+              "chunk": 2,
+              "length": 4090,
+              "state": 1,
+              "lsn": 3,
+              "flags": 1
+            }
+          },
+          {
+            "case": "seal_footer_recovery",
+            "records_removed": 3,
+            "seal_lsns": {
+              "42": 5,
+              "3": 6,
+              "19": 7
+            },
+            "late_writes_rejected": true,
+            "startup_flush_error_fenced": true,
+            "verified_restarts": 2
+          },
+          {
+            "case": "concurrent_creates",
+            "chunks": 256,
+            "connections": 32,
+            "busy_retries": 356,
+            "create_seconds": 0.586185410618782,
+            "verified_after_restart": 256,
+            "blob_creates_inflight": 0,
+            "blob_creates_peak": 8,
+            "blob_creates_limit": 8,
+            "blob_creates_rejected_total": 356,
+            "handles_peak": 16,
+            "metadata_locators": 256,
+            "metadata_preparing": 0
+          },
+          {
+            "case": "maintenance_isolation",
+            "delayed_chunk_meta_checkpoint_us": 900000,
+            "data_ops_ms": 4.1,
+            "create_ms": 4.16,
+            "overlapping_journal_appends": 1,
+            "recovery_started": 1,
+            "recovery_completed": 0,
+            "chunk_meta_checkpoint_completions_during_hold": 60,
+            "anchored_lsn": 7,
+            "io_pending": 1,
+            "io_wait": 0,
+            "depth_one_read_code": 10,
+            "depth_one_wait_ms": 150.83,
+            "restart_bytes_verified": true
+          }
+        ]
+      }
+    ]
+  },
+  "followup": {
+    "earlier_overlay_run": "An early additional maintenance_isolation run observed unexpected TCP EOF during concurrent test activity. The trace did not identify a cause. A different earlier debug run missed one timed metrics_summary assertion. All accepted binaries were fixed for the entire validation run.",
+    "same_case": "Three independent repeats with the same RPC fixture seed 111921 and server fault seed 6896270961801677956, using the accepted fault binary.",
+    "repeats": [
+      {
+        "case": "maintenance_isolation",
+        "delayed_chunk_meta_checkpoint_us": 900000,
+        "data_ops_ms": 4.84,
+        "create_ms": 4.87,
+        "overlapping_journal_appends": 1,
+        "recovery_started": 1,
+        "recovery_completed": 0,
+        "chunk_meta_checkpoint_completions_during_hold": 60,
+        "anchored_lsn": 7,
+        "io_pending": 1,
+        "io_wait": 0,
+        "depth_one_read_code": 10,
+        "depth_one_wait_ms": 151.27,
+        "restart_bytes_verified": true
+      },
+      {
+        "case": "maintenance_isolation",
+        "delayed_chunk_meta_checkpoint_us": 900000,
+        "data_ops_ms": 3.74,
+        "create_ms": 3.8,
+        "overlapping_journal_appends": 1,
+        "recovery_started": 1,
+        "recovery_completed": 0,
+        "chunk_meta_checkpoint_completions_during_hold": 60,
+        "anchored_lsn": 7,
+        "io_pending": 1,
+        "io_wait": 0,
+        "depth_one_read_code": 10,
+        "depth_one_wait_ms": 151.3,
+        "restart_bytes_verified": true
+      },
+      {
+        "case": "maintenance_isolation",
+        "delayed_chunk_meta_checkpoint_us": 900000,
+        "data_ops_ms": 4.07,
+        "create_ms": 4.13,
+        "overlapping_journal_appends": 1,
+        "recovery_started": 1,
+        "recovery_completed": 0,
+        "chunk_meta_checkpoint_completions_during_hold": 60,
+        "anchored_lsn": 7,
+        "io_pending": 1,
+        "io_wait": 0,
+        "depth_one_read_code": 10,
+        "depth_one_wait_ms": 151.25,
+        "restart_bytes_verified": true
+      }
+    ]
+  },
+  "scan_comparison": {
+    "binary_sha256": {
+      "control": "89f9f68e5fde31cc5a0b0c1e0d5e47c1c6209863bef70dd8daef7c764b3b8c0c",
+      "scan": "30b5d826ce233a6efe485b7e7c17681f1f48cfae6ae8a825ef4ccad1c94078dc"
+    },
+    "capacity": 134217728,
+    "objects_per_cohort": 1,
+    "trials": [
+      {
+        "policy": "control",
+        "preallocate": false,
+        "recovery_pages": 256,
+        "empty_fast_paths": 1,
+        "verified_empty_recreation": true,
+        "recovered_first_pwrite_gap_bytes": 8197
+      },
+      {
+        "policy": "scan",
+        "preallocate": false,
+        "recovery_pages": 256,
+        "empty_fast_paths": 1,
+        "verified_empty_recreation": true,
+        "recovered_first_pwrite_gap_bytes": 8197
+      },
+      {
+        "policy": "scan",
+        "preallocate": true,
+        "recovery_pages": 66048,
+        "empty_fast_paths": 0,
+        "verified_empty_recreation": true,
+        "recovered_first_pwrite_gap_bytes": 8197
+      },
+      {
+        "policy": "control",
+        "preallocate": true,
+        "recovery_pages": 33026,
+        "empty_fast_paths": 1,
+        "verified_empty_recreation": true,
+        "recovered_first_pwrite_gap_bytes": 8197
+      }
+    ]
+  }
+}

@@ -1,0 +1,603 @@
+#include "kytestore/client/client_core.h"
+#include "kytestore/c/client.h"
+#include "kytestore/fault_injection.h"
+#include "kytestore/client/chunkserver_client.h"
+#include "chunkserver_route.h"
+#include "kyte/photon_request_context.h"
+#include "kyte/photon_log.h"
+#include <photon/photon.h>
+#include <photon/io/fd-events.h>
+#include <photon/thread/thread.h>
+#include <algorithm>
+#include <array>
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <sys/eventfd.h>
+#include <thread>
+#include <unordered_map>
+#include <unordered_set>
+#include <unistd.h>
+#include <vector>
+
+namespace kytestore::client {
+using Clock=std::chrono::steady_clock;
+using Operation=ClientOperation;
+class ClientCoreUtil {
+ public:
+static constexpr uint64_t kBatchTarget=KYTESTORE_APPEND_BATCH_TARGET;
+static bool Mutates(Operation op) { return op!=Operation::Read && op!=Operation::Info; }
+static Result Validate(const ClientOptions& options) {
+  if((options.port || !options.resolve_target) && !ChunkServerRoute::ValidEndpoint({options.host,options.port}))
+    return {Code::kInvalidArgument,"numeric IPv4 endpoint required without a target resolver"};
+  if((!options.target.Empty() || options.resolve_target) && !options.target.Valid())
+    return {Code::kInvalidArgument,"a resolved target requires both node_id and disk_id"};
+  if(!options.target_refresh_failures || options.target_refresh_failures>ClientOptions::kMaxTargetRefreshFailures)
+    return {Code::kInvalidArgument,"invalid target refresh failure threshold"};
+  if(!options.timeout_us || options.timeout_us>ClientOptions::kMaxTimeoutUs || !options.max_inflight_requests ||
+     options.max_inflight_requests>ClientOptions::kMaxInflightRequests || options.max_inflight_bytes<PayloadReservation(0) ||
+     options.metrics_sample_every>ClientOptions::kMaxMetricsSampleEvery || !options.max_connections || options.max_connections>ClientOptions::kMaxConnections || !options.max_append_batch || options.max_append_batch>ClientOptions::kMaxAppendBatch)
+    return {Code::kInvalidArgument,"invalid timeout, connection, batch or queue limits"};
+  return {};
+}
+static Result Normalize(Result result) { return NormalizeTransport(std::move(result)); }
+
+};
+struct ClientCore::Impl : ClientCoreUtil {
+  struct Request {
+    Operation operation;
+    uint64_t id,offset,length,bytes;
+    std::string_view input;
+    Clock::time_point deadline;
+    void* read_output=nullptr;
+    ChunkInfo* info_output=nullptr;
+    uint64_t unique_id=0;
+    kytestore_seal_info_t* seal_info=nullptr;
+    uint64_t* assigned_offset=nullptr;
+    kytestore_append_info_t* append_info=nullptr;
+    kytestore_trace_options_t trace_options{};
+    Result result;
+    std::condition_variable completion;
+    bool started=false,done=false,sampled=false;
+    uint64_t submitted_us=0,queued_us=0,selected_us=0,completed_us=0,queue_end_us=0;
+    uint64_t bridge_us=0,prepare_us=0;
+
+  };
+  struct Group {
+    std::array<Request*,ClientOptions::kMaxAppendBatch> requests{};
+    size_t count=0;
+    bool individual_results=false;
+    ClientGroupTrace trace;
+    uint64_t selected_us=0;
+    Request& first() const { return *requests[0]; }
+  };
+  struct Lane {
+    Impl* parent;
+    ChunkServerClient rpc;
+    photon::semaphore signal;
+    photon::join_handle* join=nullptr;
+    Group group;
+    uint64_t bound_generation=0;
+    bool busy=false,retired=false,rebind=false,finish=false;
+    explicit Lane(Impl* p):parent(p) {}
+    void SetRetired(bool value) {
+      if(retired==value) return;
+      std::lock_guard lock(parent->mutex);
+      retired=value;
+      if(value) ++parent->metrics.retired_channels;
+      else --parent->metrics.retired_channels;
+    }
+    void Run() {
+      for(;;) {
+        while(signal.wait(1)!=0) photon::thread_yield();
+        if(finish && !busy) return;
+        if(group.trace.sampled) {
+          *group.trace.Time(KYTESTORE_CLIENT_DISPATCH)=SystemUtil::MonotonicMicros()-group.selected_us;
+        }
+        Result result; bool mutation_issued=false;
+        try { result=parent->Execute(*this,mutation_issued); }
+        catch(const std::bad_alloc&) { result.code=mutation_issued?Code::kOutcomeUnknown:Code::kOutOfMemory; rpc.Close(); SetRetired(true); }
+        catch(...) { result.code=mutation_issued?Code::kOutcomeUnknown:Code::kInternal; rpc.Close(); SetRetired(true); }
+        // Capture the deadline before completion releases the caller's buffers.
+        const auto left=rebind?Remaining(group):0;
+        const bool running=parent->Complete(*this,result);
+        if(!rebind) continue;
+        if(running && left && (retired || bound_generation!=parent->route.Generation())) {
+          SetRetired(true);
+          try {
+            SetRetired(!parent->route.Connect(rpc,bound_generation,ChunkServerRoute::Deadline(left)).ok());
+          } catch(...) { rpc.Close(); }
+        }
+        rebind=false;
+        photon::thread_interrupt(parent->dispatcher);
+      }
+    }
+  };
+  const ClientOptions options;
+  ChunkServerRoute route;
+  std::mutex mutex,shutdown_mutex;
+  std::condition_variable ready,drained;
+  std::deque<Request*> queue;
+  uint64_t inflight=0,inflight_bytes=0;
+  ClientStats counters;
+  ClientMetricsSnapshot metrics{};
+  uint64_t random=0x510e527fade682d1ULL;
+  bool Sample() noexcept {
+    if(!options.metrics_sample_every) return false;
+    random^=random<<13;random^=random>>7;random^=random<<17;
+    return random%options.metrics_sample_every==0;
+  }
+  // Request timestamps belong to caller-owned stack storage. Every access that
+  // crosses the native/Photon bridge is protected by mutex.
+  struct RequestObservation {
+    Impl& self;Request& request;
+    ~RequestObservation() {
+      const auto i=ClientMetrics::Index(request.operation);if(i>=ClientMetrics::kOperations.size()) return;
+      auto& m=self.metrics.operations[i];++m.completed;if(!request.result.ok()) ++m.failed;
+      if(!request.sampled) return;
+      ++m.sampled_requests;const auto now=SystemUtil::MonotonicMicros();
+      ClientMetrics::Observe(m.request[KYTESTORE_CLIENT_BRIDGE_WAIT],request.bridge_us);
+      ClientMetrics::Observe(m.request[KYTESTORE_CLIENT_PREPARE],request.prepare_us);
+      if(request.queued_us) ClientMetrics::Observe(m.request[KYTESTORE_CLIENT_QUEUE_WAIT],
+        (request.queue_end_us?request.queue_end_us:now)-request.queued_us);
+      if(request.selected_us && request.completed_us)
+        ClientMetrics::Observe(m.request[KYTESTORE_CLIENT_EXECUTE],request.completed_us-request.selected_us);
+      if(request.completed_us) ClientMetrics::Observe(m.request[KYTESTORE_CLIENT_CALLER_RESUME],now-request.completed_us);
+      ClientMetrics::Observe(m.request[KYTESTORE_CLIENT_TOTAL],now-request.submitted_us);
+    }
+  };
+  static Result Failed(Request& r,Result result) {r.result.code=result.code;return result;}
+  void EndQueued(Request& r,uint64_t now) noexcept {
+    metrics.queued_bytes-=r.bytes;if(r.sampled) r.queue_end_us=now;
+  }
+
+  bool initialized=false,stopping=false;
+  bool owner_failed=false;
+  Result initialization;
+  std::thread worker;
+  int wake_fd=-1;
+  photon::thread* dispatcher=nullptr;
+  std::vector<std::unique_ptr<Lane>> lanes; // Owner-only below this boundary.
+  std::unordered_set<uint64_t> writers;
+  explicit Impl(const ClientOptions& o):options(o),route(o) {}
+  ~Impl() { if(wake_fd>=0) ::close(wake_fd); }
+  void Notify() noexcept {
+    if(wake_fd<0) return;
+    const uint64_t one=1; ssize_t n;
+    do { n=::write(wake_fd,&one,sizeof(one)); } while(n<0 && errno==EINTR);
+    // EAGAIN means the counter already contains a wakeup. It never loses work.
+  }
+  void PublishInitialization(Result result) {
+    std::lock_guard guard(mutex);
+    initialization=std::move(result); initialized=true;
+    if(!initialization.ok()) stopping=true;
+    ready.notify_all();
+  }
+  Result Start() {
+    wake_fd=::eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
+    if(wake_fd<0) return {IoCode(errno),"client eventfd creation failed"};
+    worker=std::thread(&Impl::Run,this,tracing::Context::Options());
+    std::unique_lock lock(mutex); ready.wait(lock,[&]{return initialized;});
+    return initialization;
+  }
+  static uint64_t Remaining(const Group& group) {
+    auto deadline=group.first().deadline;
+    for(size_t i=1;i<group.count;++i) deadline=std::min(deadline,group.requests[i]->deadline);
+    const auto us=std::chrono::duration_cast<std::chrono::microseconds>(deadline-Clock::now()).count();
+    return us>0?static_cast<uint64_t>(us):0;
+  }
+  Result Execute(Lane& lane,bool& mutation_issued) {
+    auto& first=lane.group.first();
+    const auto& target=route.Target();
+    tracing::Context context{target.node_id,target.disk_id,first.id,first.unique_id,first.trace_options};
+    tracing::PhotonContextScope active(context);
+    ClientStageScope prepare(&lane.group.trace,KYTESTORE_CLIENT_GROUP_PREPARE);
+    KYTE_FAULT_DELAY("client.execute",photon::thread_usleep);
+    if(lane.retired || lane.bound_generation!=route.Generation()) {
+      auto connected=route.Connect(lane.rpc,lane.bound_generation,ChunkServerRoute::Deadline(Remaining(lane.group)));
+      lane.SetRetired(!connected.ok());
+      if(!connected.ok()) return connected;
+    }
+    const auto us=Remaining(lane.group);
+    if(!us) return {Code::kDeadlineExceeded,"client deadline before send; not sent"};
+    auto timed=lane.rpc.SetTimeout(us); if(!timed.ok()) return timed;
+    auto result=Issue(lane,mutation_issued,prepare);
+    if(result.transport_before_send && Remaining(lane.group)) {
+      route.Observe(lane.bound_generation,result);
+      lane.SetRetired(true);
+      mutation_issued=false;
+      auto connected=route.Connect(lane.rpc,lane.bound_generation,ChunkServerRoute::Deadline(Remaining(lane.group)));
+      if(!connected.ok()) return connected;
+      lane.SetRetired(false);
+      const auto left=Remaining(lane.group);
+      if(!left) return {Code::kDeadlineExceeded,"deadline before retrying an unsent request"};
+      timed=lane.rpc.SetTimeout(left);
+      if(!timed.ok()) return timed;
+      ClientStageScope retry_prepare(&lane.group.trace,KYTESTORE_CLIENT_GROUP_PREPARE);
+      result=Issue(lane,mutation_issued,retry_prepare);
+    }
+    if(lane.group.first().operation==Operation::Delete && result.code==Code::kOutcomeUnknown)
+      return ReconcileDelete(lane,std::move(result));
+    if(lane.group.individual_results) return result; // Each constituent already reported its own result.
+    if(route.Observe(lane.bound_generation,result)) lane.rebind=true;
+    if(result.transport_failure) lane.SetRetired(true);
+    return result;
+  }
+  Result ReconcileDelete(Lane& lane,Result unknown) {
+    auto& group=lane.group;
+    const auto& request=group.first();
+    const auto observe=[&](const Result& result) {
+      if(route.Observe(lane.bound_generation,result)) lane.rebind=true;
+      if(result.transport_failure) lane.SetRetired(true);
+    };
+    observe(unknown);
+    for(unsigned attempt=0;attempt<ClientOptions::kDeleteReconcileRetries;++attempt) {
+      if(Remaining(group)<=ClientOptions::kTargetRetryBackoffUs) break;
+      Result last;
+      photon::thread_usleep(ClientOptions::kTargetRetryBackoffUs);
+      if(lane.retired || lane.bound_generation!=route.Generation()) {
+        const auto remaining=Remaining(group);
+        if(!remaining) return unknown;
+        last=route.Connect(lane.rpc,lane.bound_generation,ChunkServerRoute::Deadline(remaining));
+        lane.SetRetired(!last.ok());
+        if(!last.ok()) { observe(last); continue; }
+        lane.rebind=false;
+      }
+      const auto remaining=Remaining(group);
+      if(!remaining) return unknown;
+      last=lane.rpc.SetTimeout(remaining);
+      if(last.ok()) last=Normalize(lane.rpc.Delete(request.id,request.unique_id));
+      observe(last);
+      if(last.ok() || last.code==Code::kNotFound) return {};
+      if(last.code==Code::kConflict && !last.transport_failure) return last;
+    }
+    return unknown;
+  }
+  Result Issue(Lane& lane,bool& mutation_issued,ClientStageScope& prepare) {
+    auto& group=lane.group; auto& first=group.first(); auto& rpc=lane.rpc;
+    Result result;
+    if(first.operation==Operation::Append) {
+      std::array<std::string_view,ClientOptions::kMaxAppendBatch> parts{};
+      for(size_t i=0;i<group.count;++i) parts[i]=group.requests[i]->input;
+      {std::lock_guard lock(mutex); ++counters.append_rpcs; counters.coalesced_requests+=group.count-1;}
+      prepare.Stop();
+      mutation_issued=true;
+      uint64_t assigned=UINT64_MAX;
+      kytestore_append_info_t receipt{};
+      result=Normalize(rpc.AppendV(first.id,first.unique_id,first.offset,{parts.data(),group.count},&group.trace,
+                                   group.count>1,&assigned,&receipt));
+      // A rejected aggregate has issued no write. Individual calls retain the
+      // contract permitting one append to cross the soft capacity boundary.
+      if(group.count>1 && result.code==Code::kChunkCapacityExceeded)
+        return ExecuteSeparately(lane,mutation_issued);
+      for(size_t i=0;i<group.count;++i) {
+        auto& request=*group.requests[i];
+        if(request.append_info && receipt.server_replied) {
+          *request.append_info=receipt;
+          request.append_info->expect_offset=request.offset;
+          request.append_info->request_length=request.length;
+          request.append_info->assigned_offset=assigned;
+        }
+        if(result.ok()) {
+          if(request.assigned_offset) *request.assigned_offset=assigned;
+          assigned+=request.length;
+        }
+      }
+      return result;
+    }
+    prepare.Stop();
+    mutation_issued=Mutates(first.operation);
+    switch(first.operation) {
+      case Operation::MarkReadOnly: result=Normalize(rpc.MarkReadOnly(first.id,first.length,first.offset)); break;
+      case Operation::Create: {
+        ChunkCreateProfile options{first.offset};
+        if (!options.SetFlags(first.length)) return {Code::kInvalidArgument,"invalid chunk creation flags"};
+        result=Normalize(rpc.Create(first.id,options));
+        break;
+      }
+      case Operation::Read: result=Normalize(rpc.ReadInto(first.id,first.offset,first.length,first.read_output,&group.trace)); break;
+      case Operation::Info: result=Normalize(rpc.GetInfo(first.id,*first.info_output)); break;
+      case Operation::Trim: result=Normalize(rpc.Trim(first.id,first.unique_id,first.offset,first.length)); break;
+      case Operation::Seal: result=Normalize(rpc.Seal(first.id,*first.seal_info)); break;
+      case Operation::Delete: result=Normalize(rpc.Delete(first.id,first.unique_id)); break;
+      default: return {Code::kInternal,"invalid scheduled operation"};
+    }
+    return result;
+  }
+  Result ExecuteSeparately(Lane& lane,bool& mutation_issued) {
+    Group original=lane.group; original.individual_results=true;
+    for(size_t i=0;i<original.count;++i) {
+      lane.group={}; lane.group.requests[0]=original.requests[i]; lane.group.count=1;lane.group.trace=original.trace;
+      bool issued=false; Result result;
+      try { result=Execute(lane,issued); }
+      catch(const std::bad_alloc&) { result.code=issued?Code::kOutcomeUnknown:Code::kOutOfMemory; lane.rpc.Close(); lane.SetRetired(true); }
+      catch(...) { result.code=issued?Code::kOutcomeUnknown:Code::kInternal; lane.rpc.Close(); lane.SetRetired(true); }
+      mutation_issued=mutation_issued||issued;
+      original.requests[i]->result=std::move(result);
+      original.trace=lane.group.trace;
+    }
+    lane.group=original; return {};
+  }
+  // Both selection and completion hold the bridge mutex only for queue transfer.
+  // No connection, socket wait or storage operation runs under this OS mutex.
+  bool Select(Lane& lane) {
+    std::lock_guard lock(mutex);
+    if(queue.empty()) return false;
+    const auto now=Clock::now();
+    const auto now_us=std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
+    for(auto* r:queue) if(r->deadline<=now) {
+      EndQueued(*r,now_us);++metrics.queue_expired;
+      if(r->sampled) r->completed_us=now_us;
+      r->result.code=Code::kDeadlineExceeded; r->done=true; r->started=true;
+      ++metrics.completing; r->completion.notify_one();
+    }
+    queue.erase(std::remove_if(queue.begin(),queue.end(),[](auto* r){return r->done;}),queue.end());
+    auto selected=std::find_if(queue.begin(),queue.end(),[&](auto* r){return !Mutates(r->operation)||!writers.contains(r->id);});
+    if(selected==queue.end()) return false;
+    auto* first=*selected;
+    if(Mutates(first->operation)) writers.insert(first->id); // Allocate before claiming caller buffers.
+    auto& group=lane.group;
+    group.count=1;
+    group.requests[0]=first;
+    group.trace={};
+    group.trace.sampled=first->sampled;
+    group.individual_results=false;
+    uint64_t total=first->length;
+    if(first->operation==Operation::Append) {
+      for(auto it=std::next(selected);it!=queue.end() && group.count<options.max_append_batch;++it) {
+        auto* r=*it; if(r->id!=first->id) continue;
+        if(r->operation!=first->operation) break; // Lifecycle/read boundary: never batch across it.
+        if(total>=kBatchTarget || r->length>kBatchTarget-total) break;
+        if(r->trace_options.trace_id!=first->trace_options.trace_id ||
+           r->trace_options.max_timeout_ms!=first->trace_options.max_timeout_ms ||
+           r->trace_options.force_log!=first->trace_options.force_log) break;
+        if(r->unique_id!=first->unique_id || r->offset!=first->offset+total) break;
+        group.requests[group.count++]=r; total+=r->length;
+      }
+    }
+    const auto selected_us=group.trace.sampled?SystemUtil::MonotonicMicros():0;
+    for(size_t i=0;i<group.count;++i) {
+      auto& r=*group.requests[i];r.started=true;
+      if(r.sampled) r.selected_us=selected_us?selected_us:SystemUtil::MonotonicMicros();
+      EndQueued(r,r.selected_us);
+    }
+    metrics.executing+=group.count;
+    const auto operation=ClientMetrics::Index(first->operation);
+    if(operation<ClientMetrics::kOperations.size()) {++metrics.operations[operation].groups;metrics.operations[operation].fragments+=group.count;}
+    queue.erase(std::remove_if(queue.begin(),queue.end(),[](auto* r){return r->started;}),queue.end());
+    if(group.trace.sampled) {
+      group.selected_us=SystemUtil::MonotonicMicros();
+      *group.trace.Time(KYTESTORE_CLIENT_SELECT)=group.selected_us-now_us;
+    }
+    lane.busy=true;
+    ++counters.active_channels; counters.peak_channels=std::max(counters.peak_channels,counters.active_channels);
+    lane.signal.signal(1); return true;
+  }
+  bool Complete(Lane& lane,const Result& result) noexcept {
+    std::lock_guard lock(mutex);
+    const auto& group=lane.group;
+    const auto operation=ClientMetrics::Index(group.first().operation);
+    if(operation<ClientMetrics::kOperations.size() && group.trace.sampled) {
+      auto& m=metrics.operations[operation];++m.sampled_groups;
+      for(size_t i=0;i<group.trace.us.size();++i) if(group.trace.touched&(1u<<i))
+        ClientMetrics::Observe(m.group[i],group.trace.us[i]);
+    }
+    metrics.executing-=group.count;
+    if(Mutates(group.first().operation)) writers.erase(group.first().id);
+    for(size_t i=0;i<group.count;++i) {
+      auto* r=group.requests[i];
+      if(!group.individual_results) {
+        try { r->result=result; } catch(...) { r->result.code=result.code; r->result.message.clear(); }
+      }
+      if(r->sampled) r->completed_us=SystemUtil::MonotonicMicros();
+      ++metrics.completing; r->done=true; r->completion.notify_one();
+    }
+    lane.group.count=0; lane.busy=false; --counters.active_channels;
+    // New arrivals signal wake_fd. Only queued work can now use the released lane or writer.
+    if(!queue.empty()) photon::thread_interrupt(dispatcher);
+    // Never access a caller-owned Request after unlocking.
+    return !stopping;
+  }
+  void Pump() {
+    dispatcher=photon::CURRENT;
+    for(;;) {
+      uint64_t counter;
+      (void)::read(wake_fd,&counter,sizeof(counter)); // One read drains the eventfd counter.
+      for(auto& lane:lanes) if(!lane->busy && !lane->rebind) Select(*lane);
+      {
+        std::lock_guard lock(mutex);
+        if(stopping && inflight==0) return;
+      }
+      const int rc=photon::wait_for_fd_readable(wake_fd);
+      if(rc<0 && errno!=EINTR) throw std::runtime_error("client wakeup wait failed");
+    }
+  }
+  void StopLanes() {
+    for(auto& lane:lanes) { lane->finish=true; lane->signal.signal(1); }
+    for(auto& lane:lanes) if(lane->join) { photon::thread_join(lane->join); lane->join=nullptr; }
+    lanes.clear();
+  }
+  void FailQueued() noexcept {
+    std::lock_guard lock(mutex); stopping=true; owner_failed=true;
+    if(!initialized) { initialization.code=Code::kInternal; initialized=true; ready.notify_all(); }
+    for(auto* r:queue) {
+      const auto now=r->sampled?SystemUtil::MonotonicMicros():0;EndQueued(*r,now);
+      if(r->sampled) r->completed_us=now;
+      r->result.code=Code::kUnavailable; r->done=true;
+      ++metrics.completing; r->completion.notify_one();
+    }
+    queue.clear(); drained.notify_all();
+  }
+  void Run(kytestore_trace_options_t opening_trace) {
+    logging::PhotonLog::Install();
+    if(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_NONE)!=0) {
+      PublishInitialization({Code::kInternal,"Photon client initialization failed"}); return;
+    }
+    try {
+      const auto count=std::min(options.max_connections,options.max_inflight_requests);
+      lanes.reserve(count); writers.reserve(count);
+      for(uint32_t i=0;i<count;++i) lanes.emplace_back(std::make_unique<Lane>(this));
+      Result result;
+      {
+        tracing::Context opening{options.target.node_id,options.target.disk_id,0,0,opening_trace};
+        tracing::PhotonContextScope scope(opening);
+        result=route.Connect(lanes[0]->rpc,lanes[0]->bound_generation,ChunkServerRoute::Deadline(options.timeout_us));
+      }
+      if(!result.ok()) { PublishInitialization(std::move(result)); lanes.clear(); photon::fini(); return; }
+      dispatcher=photon::CURRENT;
+      for(auto& lane:lanes) {
+        auto* thread=photon::thread_create([](void* p)->void* { static_cast<Lane*>(p)->Run(); return nullptr; },lane.get());
+        if(!thread) throw std::bad_alloc();
+        lane->join=photon::thread_enable_join(thread);
+      }
+      PublishInitialization({}); Pump(); StopLanes();
+    } catch(...) {
+      // Stop new submissions before draining already dispatched RPCs.
+      { std::lock_guard lock(mutex); stopping=true; }
+      StopLanes(); FailQueued();
+    }
+    photon::fini();
+  }
+  void Shutdown() {
+    std::lock_guard guard(shutdown_mutex);
+    { std::lock_guard lock(mutex); stopping=true; }
+    Notify(); if(worker.joinable()) worker.join();
+    std::unique_lock lock(mutex); drained.wait(lock,[&]{return inflight==0;});
+  }
+  Result Submit(Operation op,uint64_t id,uint64_t offset,uint64_t length,std::string_view input,uint64_t unique_id=0,
+                void* output=nullptr,ChunkInfo* info=nullptr,uint64_t* assigned=nullptr,
+                ReadAllocator allocate=nullptr,void* context=nullptr,kytestore_append_info_t* append_info=nullptr,kytestore_seal_info_t* seal_info=nullptr) {
+    if((op==Operation::Append || op==Operation::Trim || op==Operation::Delete) && !unique_id) return {Code::kInvalidArgument,"local unique_id is required"};
+    if(info) *info={}; if(assigned) *assigned=UINT64_MAX;
+    const bool payload=op==Operation::Append||op==Operation::Read;
+    if(payload || op==Operation::Trim) {
+      auto range=ValidateRange(offset,length); if(!range.ok()) return range;
+    }
+    if(payload) { auto valid=ValidatePayload(length); if(!valid.ok()) return valid; }
+    if(op==Operation::Read && length && !output && !allocate) return {Code::kInvalidArgument,"null read buffer"};
+    const auto begin=Clock::now();
+    Request request{op,id,offset,length,PayloadReservation(payload?length:0),input,begin+std::chrono::microseconds(options.timeout_us)};
+    request.submitted_us=std::chrono::duration_cast<std::chrono::microseconds>(begin.time_since_epoch()).count();
+    request.trace_options=tracing::Context::Options();
+    request.unique_id=unique_id; request.append_info=append_info; request.seal_info=seal_info;
+    request.read_output=output; request.info_output=info; request.assigned_offset=assigned;
+    std::unique_lock lock(mutex);
+    const auto operation=ClientMetrics::Index(op);
+    request.sampled=operation<ClientMetrics::kOperations.size() && Sample();
+    if(operation<ClientMetrics::kOperations.size()) ++metrics.operations[operation].requests;
+    if(request.sampled) request.bridge_us=SystemUtil::MonotonicMicros()-request.submitted_us;
+    RequestObservation observation{*this,request};
+    if(stopping) return Failed(request,{Code::kClosed,"client is shut down"});
+    if(request.bytes>options.max_inflight_bytes) {
+      ++metrics.rejected_bytes;
+      return Failed(request,{Code::kRequestTooLarge,"request exceeds total client byte budget; reduce IO size or raise budget"});
+    }
+    if(inflight>=options.max_inflight_requests) {++metrics.rejected_requests;return Failed(request,{Code::kBusy,"client request limit; not sent"});}
+    if(inflight_bytes>options.max_inflight_bytes-request.bytes) {++metrics.rejected_bytes;return Failed(request,{Code::kBusy,"client byte limit; not sent"});}
+    ++inflight; inflight_bytes+=request.bytes;++metrics.preparing;
+    metrics.inflight_peak=std::max(metrics.inflight_peak,inflight);
+    metrics.inflight_bytes_peak=std::max(metrics.inflight_bytes_peak,inflight_bytes);bool preparing=true;
+    auto release=[&] {
+      if(preparing) --metrics.preparing;
+      --inflight;inflight_bytes-=request.bytes;
+      if(!inflight && stopping) {drained.notify_all();Notify();}
+    };
+    if(allocate && length) {
+      // Account before allocating, but never hold the bridge mutex while invoking
+      // caller code. Shutdown waits for these preparing requests as well as IO.
+      const auto preparing_us=request.sampled?SystemUtil::MonotonicMicros():0;
+      lock.unlock();
+      Code failure=Code::kOk;
+      try { request.read_output=allocate(context,length); }
+      catch(const std::bad_alloc&) { failure=Code::kOutOfMemory; }
+      catch(...) { failure=Code::kInternal; }
+      lock.lock();
+      if(request.sampled) request.prepare_us=SystemUtil::MonotonicMicros()-preparing_us;
+      if(failure!=Code::kOk || !request.read_output) {
+        release(); return Failed(request,{failure==Code::kInternal?failure:Code::kOutOfMemory,"read buffer allocation failed; not sent"});
+      }
+      if(stopping || owner_failed) { release(); return Failed(request,{Code::kClosed,"client stopped during read allocation; not sent"}); }
+      if(Clock::now()>=request.deadline) { release(); return Failed(request,{Code::kDeadlineExceeded,"read allocation deadline; not sent"}); }
+    }
+    try { queue.push_back(&request); }
+    catch(const std::bad_alloc&) { release(); return Failed(request,{Code::kOutOfMemory,"queue allocation failed; not sent"}); }
+    request.queued_us=SystemUtil::MonotonicMicros();
+    --metrics.preparing;preparing=false;metrics.queued_bytes+=request.bytes;
+    metrics.queue_peak=std::max<uint64_t>(metrics.queue_peak,queue.size());
+    Notify();
+    if(!request.completion.wait_until(lock,request.deadline,[&]{return request.done;})) {
+      if(!request.started) {
+        EndQueued(request,request.sampled?SystemUtil::MonotonicMicros():0);++metrics.queue_expired;
+        queue.erase(std::find(queue.begin(),queue.end(),&request)); release();
+        return Failed(request,{Code::kDeadlineExceeded,"client queue deadline exceeded; not sent"});
+      }
+      request.completion.wait(lock,[&]{return request.done;}); // Keep borrowed buffers alive through completion.
+    }
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+    if(const auto delay=kytestore::fault::Delay("client.caller_resume")) {
+      lock.unlock();std::this_thread::sleep_for(std::chrono::microseconds(delay));lock.lock();
+    }
+#endif
+    --metrics.completing;release();
+    return std::move(request.result);
+  }
+};
+ClientCore::ClientCore(const ClientOptions& options):impl_(std::make_unique<Impl>(options)) {}
+ClientCore::~ClientCore() { Shutdown(); }
+Result ClientCore::Open(const ClientOptions& options,std::unique_ptr<ClientCore>& output) {
+  if(output) return {Code::kInvalidArgument,"client already open"};
+  auto result=ClientCoreUtil::Validate(options); if(!result.ok()) return result;
+  auto client=std::unique_ptr<ClientCore>(new ClientCore(options)); result=client->impl_->Start();
+  if(result.ok()) output=std::move(client); return result;
+}
+ClientStats ClientCore::GetStats() const {
+  std::lock_guard lock(impl_->mutex); auto stats=impl_->counters;
+  stats.queued=impl_->queue.size(); stats.inflight=impl_->inflight; stats.inflight_bytes=impl_->inflight_bytes; return stats;
+}
+ClientMetricsSnapshot ClientCore::GetMetrics() const {
+  std::lock_guard lock(impl_->mutex);auto result=impl_->metrics;
+  result.struct_size=sizeof(result);result.version=KYTESTORE_CLIENT_METRICS_VERSION;
+  result.sample_every=impl_->options.metrics_sample_every;
+  result.queued=impl_->queue.size();result.inflight=impl_->inflight;result.inflight_bytes=impl_->inflight_bytes;
+  if(!impl_->queue.empty()) result.oldest_queued_us=SystemUtil::MonotonicMicros()-impl_->queue.front()->queued_us;
+  for(const auto* r:impl_->queue) if(ClientCoreUtil::Mutates(r->operation) && impl_->writers.contains(r->id)) ++result.writer_blocked;
+  result.request_limit=impl_->options.max_inflight_requests;result.byte_limit=impl_->options.max_inflight_bytes;
+  result.channels=std::min(impl_->options.max_connections,impl_->options.max_inflight_requests);
+  result.active_channels=impl_->counters.active_channels;result.peak_channels=impl_->counters.peak_channels;
+  return result;
+}
+void ClientCore::Shutdown() { impl_->Shutdown(); }
+Result ClientCore::Create(uint64_t id,ChunkCreateProfile options) {
+  if (!options.ValidProfile()) return {Code::kInvalidArgument,"invalid replica type or shard"};
+  return impl_->Submit(Operation::Create,id,options.capacity,options.Flags(),{});
+}
+Result ClientCore::Append(uint64_t id,uint64_t unique_id, uint64_t expect_offset,std::string_view data) { return impl_->Submit(Operation::Append,id,expect_offset,data.size(),data,unique_id); }
+Result ClientCore::AppendWithResult(uint64_t id,uint64_t unique_id, uint64_t expect_offset,std::string_view data,kytestore_append_info_t& info) {
+  info=AppendInfo(id,expect_offset,data.size());
+  return impl_->Submit(Operation::Append,id,expect_offset,data.size(),data,unique_id,
+                       nullptr,nullptr,nullptr,nullptr,nullptr,&info);
+}
+Result ClientCore::MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t observed_eof) {
+  return impl_->Submit(Operation::MarkReadOnly,id,observed_eof,unique_id,{});
+}
+Result ClientCore::ReadInto(uint64_t id,uint64_t offset,size_t length,void* output) { return impl_->Submit(Operation::Read,id,offset,length,{},0,output); }
+Result ClientCore::ReadAllocated(uint64_t id,uint64_t offset,size_t length,ReadAllocator allocate,void* context) {
+  if(!allocate) return {Code::kInvalidArgument,"null read allocator"};
+  return impl_->Submit(Operation::Read,id,offset,length,{},0,nullptr,nullptr,nullptr,allocate,context);
+}
+Result ClientCore::Read(uint64_t id,uint64_t offset,size_t length,std::string& output) {
+  auto result=ReadAllocated(id,offset,length,[](void* context,uint64_t bytes)->void* {
+    auto& buffer=*static_cast<std::string*>(context); buffer.resize(bytes); return buffer.data();
+  },&output);
+  if(result.ok()) output.resize(length); else output.clear(); return result;
+}
+Result ClientCore::GetInfo(uint64_t id,ChunkInfo& info) { return impl_->Submit(Operation::Info,id,0,0,{},0,nullptr,&info); }
+Result ClientCore::Trim(uint64_t id,uint64_t uid,uint64_t offset,uint64_t length) { return impl_->Submit(Operation::Trim,id,offset,length,{},uid); }
+Result ClientCore::Seal(uint64_t id,kytestore_seal_info_t& decision) {
+  return impl_->Submit(Operation::Seal,id,0,0,{},0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&decision);
+}
+Result ClientCore::Delete(uint64_t id,uint64_t uid) { return impl_->Submit(Operation::Delete,id,0,0,{},uid); }
+} // namespace kytestore::client

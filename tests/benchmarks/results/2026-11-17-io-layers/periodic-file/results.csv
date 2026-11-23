@@ -1,0 +1,3 @@
+suite,trial,backend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
+chunkserver,1,file,chunks,append,2,64,8,8,65536,1024,12.9243,38019.8,52241.1,0.396757,29368,1024,0,0,0,0,0
+chunkserver,1,file,chunks,read,2,64,8,8,65536,1024,36.9408,13439.8,18529.6,0.221738,29368,1024,0,0,0,0,0

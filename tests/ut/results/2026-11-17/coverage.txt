@@ -1,0 +1,51 @@
+------------------------------------------------------------------------------
+                           GCC Code Coverage Report
+Directory: .
+------------------------------------------------------------------------------
+File                                       Lines    Exec  Cover   Missing
+------------------------------------------------------------------------------
+include/kyte/admission.h                       2       2   100%
+include/kyte/chunk_recovery.h                  2       2   100%
+include/kyte/chunkserver.h                     1       1   100%
+include/kyte/internal_chunk_client.h          12      12   100%
+include/kyte/lifecycle.h                       1       1   100%
+include/kyte/local_chunk.h                    21      16    76%   106-110
+include/kyte/metaserver.h                      1       1   100%
+include/kyte/rootserver.h                      1       1   100%
+include/kyte/status.h                          1       1   100%
+include/kytestore/client/result.h             39      38    97%   23
+include/kytestore/log.h                        5       5   100%
+include/kytestore/memory.h                    45      44    97%   22
+include/kytestore/memory/dma_pool.h           42      36    85%   30,47-50,59
+include/kytestore/sdk.h                      115     111    96%   56,63,67,72
+src/chunkserver/chunk_format.h                34      34   100%
+src/chunkserver/chunk_journal.cc             163     160    98%   88-89,177
+src/chunkserver/chunk_recovery.cc             58      53    91%   13,35,43,47,57
+src/chunkserver/chunkserver.cc                14      14   100%
+src/chunkserver/local_chunk.cc               384     364    94%   41,74,82-85,102-105,129,152-153,189,273,276,358-359,375,430
+src/chunkserver/photon_checkpoint.cc         302     292    96%   201,220,222,237,275,286,304,323,359,384
+src/chunkserver/photon_file.cc               295     274    92%   36-38,74,78,81,91,115,135,176-179,196,218,250,266,270,293,297,377
+src/chunkserver/spdk_chunk.cc                543     500    92%   142,170,175-178,306-308,310-315,404-413,449,452,469-470,482,526-528,573-576,588,662-666
+src/chunkserver/spdk_shutdown.h               22      22   100%
+src/client/chunkserver_client.cc             104     102    98%   55,92
+src/client/client_c.cc                       184     170    92%   29,29,29,29,29,29,29,29,29,29,29,29,29,35
+src/client/client_core.cc                    288     258    89%   36,74-75,125,131,193,203-204,217-218,277-282,284-285,288,306-308,343-344,353,357-358,385,387,391
+src/common/common.cc                          34      34   100%
+src/common/crc32c.cc                          58      56    96%   98,119
+src/common/fault_injection.cc                 30      30   100%
+src/common/log.cc                             19      19   100%
+src/metaserver/metaserver.cc                  14      14   100%
+src/rootserver/rootserver.cc                  14      14   100%
+src/sdk/sdk.cc                                14      14   100%
+src/service/admission.cc                     179     178    99%   87
+src/service/chunkserver_runner.cc             46      46   100%
+src/service/photon_admin.cc                  224     218    97%   22,155,253-254,257-258
+src/service/spdk_chunkserver_runner.cc        53      47    88%   27,39,51-54
+src/transport/chunk_wire.h                    61      61   100%
+src/transport/photon_chunk_server.cc         203     190    93%   33,106,125,158-160,230,243-248
+tools/chunk_demo.cc                           49      49   100%
+tools/chunkserver.cc                          41      24    58%   12-13,30-37,39-41,43,50-51,64
+tools/spdk_chunk_demo.cc                      24       0     0%   9-24,26-27,29-34
+------------------------------------------------------------------------------
+TOTAL                                       3742    3508    93%
+------------------------------------------------------------------------------

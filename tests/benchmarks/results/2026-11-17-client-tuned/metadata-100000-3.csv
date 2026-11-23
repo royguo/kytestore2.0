@@ -1,0 +1,2 @@
+implementation,records,iterations,seconds,iterations_s,ns_per_iteration,checksum,maxrss_KiB
+MemoryLocalKV,100000,5000000,0.221706,2.25524e+07,44.3412,250008482880,27508

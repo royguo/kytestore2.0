@@ -1,0 +1,64 @@
+config address=/workspace/kytestore-reliability-review.rLseyi/fault-14.6pc777y6/device.img port=0 source=command-line
+config backend=spdk-aio source=command-line
+config admin-port=0 source=command-line
+config checkpoint-interval-us=0 source=command-line
+config checkpoint-batch-records=256 source=default
+config journal-segment-records=65536 source=default
+config memory-limit-mib=1024 source=default
+config metadata-max-records=10000000 source=default
+config metadata-memory-mib=64 source=default
+config runtime-reserve-mib=64 source=default
+config working-headroom-mib=64 source=default
+config rss-headroom-mib=256 source=default
+config deployment-memory-mib=0 source=default
+config tail-cache-mib=64 source=default
+config max-connections=18 source=derived
+config request-timeout-us=500000 source=command-line
+config rejected-drain-timeout-us=250000 source=default
+config admin-max-connections=4 source=default
+config max-inflight=18 source=derived
+config max-inflight-bytes=268435456 source=default
+config max-qps=200000 source=default
+config avg-target-us=10000 source=default
+config jitter-ratio=5.000000 source=default
+config sample-window-us=10000000 source=default
+config fiber-stack-kib=8192 source=default
+config max-open-handles=256 source=default
+config fd-reserve=64 source=default
+config cpu=0 source=command-line
+config helper-cpus=auto source=default
+config numa-node=auto source=default
+config meta-dir=/workspace/kytestore-reliability-review.rLseyi/fault-14.6pc777y6/device.img.meta source=derived
+config format-spdk=true source=command-line
+config batch-pages=64 source=default
+config io-depth=32 source=default
+config request-dma-mib=128 source=default
+config no-dma-cache=false source=default
+config hugepages=false source=default
+config spdk-memory-mib=256 source=default
+config device-mib=64 source=derived
+config spdk-chunk-mib=8 source=default
+config idle-poll-us=50 source=default
+config check-config=false source=default
+config metrics-interval-seconds=1 source=command-line
+config metrics-remote-write-url=disabled source=default
+config metrics-cluster=default source=default
+config metrics-node=disk-id (derived at startup) source=default
+config metrics-bearer-token-file=disabled source=default
+config metrics-ca-file=system trust store source=default
+config metrics-timeout-ms=2000 source=default
+config metrics-sample-every=64 source=default
+memory_plan external=494927872 control_stacks=92274688 connection_stacks=150994944 planned=1073741824 deployment_required=1342177280
+resources owner_cpu=0 numa_node=0 helper_cpus=1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31 shared_cpu=0 fd_limit=1024768 required_fds=91 cgroup_memory_limit=0
+2026/11/18 10:06:30.443083|INFO |th=00007F633163FC00|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 10:06:30.443100|DEBUG|th=00007F633163FC00|reset_handle.cpp:27|ResetHandle:push [this=00007F633165A2D0]
+[0m[90m2026/11/18 10:06:30.443113|DEBUG|th=00007F633163FC00|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1992543]
+[0mrecovery candidates=0 pages=0 damaged=0 empty_fast_paths=0 missing=0 rollback=0
+admin 127.0.0.1:31321 (loopback only; runtime settings are volatile)
+listening 127.0.0.1:27901 backend=spdk-aio disk_id=0c2709dd29d8ed39469f8066420d73f8 (Append IO-completion ACK; lifecycle recovery)
+[INFO 20798138743 ms chunkserver_chaos_server.cc:71] chaos_armed seed=8547040466949168339 plan=/tmp/kyte-reliability-aio-frozen/round-0/fault-14/plan-0
+[WARNING 20798138745 ms fault_injection.cc:43] fault_hit site=aio.submit_error call=1 hit=1 code=25 delay_us=0
+[2026-11-18 10:06:30.627690] bdev_aio.c: 256:bdev_aio_rw: *ERROR*: bdev_aio_rw: io_submit returned -28
+[ERROR 20798138745 ms spdk_chunk.cc:393] spdk_io_failed chunk=1 page=0 pages=3 write=0 rc=-5
+[ERROR 20798138745 ms local_chunk.cc:108] chunk_fenced chunk=1 length=12287 lsn=1 code=io_error reason=blob page IO: Input/output error
+[WARNING 20798138747 ms photon_chunk_server.cc:329] rpc_failed op=3 chunk=1 offset=0 length=12287 tag=1 code=io_error reason=blob page IO: Input/output error; chunk broken, external repair required

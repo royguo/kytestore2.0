@@ -1,0 +1,10 @@
+2026/11/18 00:20:39.827253|INFO |th=00007EFE85003000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 00:20:39.827276|DEBUG|th=00007EFE85003000|reset_handle.cpp:27|ResetHandle:push [this=00007EFE8500A010]
+[0m[90m2026/11/18 00:20:39.827292|DEBUG|th=00007EFE85003000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1793096]
+[0m2026/11/18 00:20:40.412826|INFO |th=00007EFE85003000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/18 00:20:40.412838|DEBUG|th=00007EFE85003000|reset_handle.cpp:36|~ResetHandle:erase [this=00007EFE8500A010]
+[0mbackend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
+spdk-malloc,chunks,append,2,64,1,1,67108864,4,1099.46,32385.5,37037.7,0.265116,569492,4,1028,0,0,0,0
+spdk-malloc,chunks,read,2,64,1,1,67108864,4,730.026,65155.3,65662.6,0.385977,569492,4,1028,0,0,0,0
+[WARNING 20762987972 ms chunkserver_client.cc:41] large client IO: op=2 chunk=1 bytes=67108864 exceeds soft limit 16 MiB; hard limit 64 MiB must not be exceeded
+[WARNING 20762987980 ms photon_chunk_server.cc:252] large server IO: op=2 chunk=1 bytes=67108864 exceeds soft limit 16 MiB; hard limit 64 MiB must not be exceeded

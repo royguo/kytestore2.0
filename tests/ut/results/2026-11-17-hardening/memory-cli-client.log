@@ -1,0 +1,6 @@
+2026/11/17 15:09:23.744112|INFO |th=00007FF980403000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 15:09:23.744152|DEBUG|th=00007FF980403000|reset_handle.cpp:27|ResetHandle:push [this=00007FF98040A010]
+[0m[90m2026/11/17 15:09:23.744168|DEBUG|th=00007FF980403000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1171759]
+[0m2026/11/17 15:09:24.786040|INFO |th=00007FF980403000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 15:09:24.786057|DEBUG|th=00007FF980403000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FF98040A010]
+[0mPASS pure C consumer: six operations, binary content, sparse read, sealed state, 4 MiB boundary, shutdown

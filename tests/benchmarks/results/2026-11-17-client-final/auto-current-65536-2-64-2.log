@@ -1,0 +1,8 @@
+2026/11/17 01:41:49.085422|INFO |th=00007FE388603000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 01:41:49.085445|DEBUG|th=00007FE388603000|reset_handle.cpp:27|ResetHandle:push [this=00007FE38860A010]
+[0m[90m2026/11/17 01:41:49.085459|DEBUG|th=00007FE388603000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=891684]
+[0m2026/11/17 01:41:49.168703|INFO |th=00007FE388603000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 01:41:49.168714|DEBUG|th=00007FE388603000|reset_handle.cpp:36|~ResetHandle:erase [this=00007FE38860A010]
+[0mmode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
+auto,append,2,64,32,1,65536,1024,1599.25,1058.45,2072.63,0.08809,233460,78,319,0,0,1,0
+auto,read,2,64,32,1,65536,1024,1649.47,1168.3,1421.08,0.106544,233460,1024,1024,0,0,1,0

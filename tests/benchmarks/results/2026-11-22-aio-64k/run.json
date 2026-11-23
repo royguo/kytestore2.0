@@ -1,0 +1,139 @@
+{
+  "version": {
+    "branch": "main",
+    "head": "bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63",
+    "dirty": true,
+    "compiler": "Clang 16.0.6, libc++ 16",
+    "cmake": {
+      "CMAKE_BUILD_TYPE": "Release",
+      "CMAKE_CXX_FLAGS_RELEASE": "-O3 -DNDEBUG",
+      "CMAKE_CXX_FLAGS": "-isystem /data00/tmp/kyte-independent-scrub-8n5sjg3o/toolchain/usr/lib/llvm-16/include/c++/v1",
+      "CMAKE_EXE_LINKER_FLAGS": "-L/data00/tmp/kyte-independent-scrub-8n5sjg3o/toolchain/usr/lib/llvm-16/lib -Wl,-rpath,/data00/tmp/kyte-independent-scrub-8n5sjg3o/toolchain/usr/lib/llvm-16/lib",
+      "KYTE_ENABLE_SPDK": "ON",
+      "KYTE_ENABLE_FAULT_INJECTION": "OFF",
+      "KYTE_ENABLE_COVERAGE": "OFF",
+      "KYTE_JEMALLOC_LIBRARY": "/usr/lib/x86_64-linux-gnu/libjemalloc.so",
+      "PHOTON_ROOT": "/data00/tmp/kyte-stdlib-latency-aAqsxzfW/photon-clang",
+      "SPDK_ROOT": "/tmp/kytestore-spdk-deps"
+    },
+    "spdk": "a2f2a0b2794366fe1e42b97061782aae25119457",
+    "spdk_tag": "v25.09",
+    "photon_pinned": "2c70e439dd1ca01065ff4412ad465e5a4e1aaa12"
+  },
+  "environment": {
+    "os": "Linux",
+    "kernel": "5.15.120.bsk.3-amd64",
+    "cpu": "Intel Xeon Platinum 8582C, 32 vCPUs, KVM",
+    "device": "virtio-blk /dev/vdb",
+    "mount": "/data00 ext4",
+    "owner_cpu": 8,
+    "sdk_cpus": "9-15",
+    "production_helpers": "16,17",
+    "format": "private fallocated image, SPDK AIO O_DIRECT, preallocated Chunks, IO completion ACK"
+  },
+  "workload": {
+    "bytes": 65536,
+    "median": "median of per-round values, warmup block 0 excluded",
+    "sweep": {
+      "start": "2026-11-22T23:09:18.852+08:00",
+      "end": "2026-11-22T23:14:49.533+08:00",
+      "formal_blocks": 5,
+      "sdk_callers": [
+        1,
+        2,
+        4,
+        8,
+        16,
+        32,
+        64
+      ],
+      "device_limit": 32,
+      "additional_device_limit_at_64": 64,
+      "max_connections": "benchmark accepts 64",
+      "journal": "in-memory fixture"
+    },
+    "production": {
+      "start": "2026-11-22T23:15:52.195+08:00",
+      "end": "2026-11-22T23:17:44.408+08:00",
+      "formal_blocks": 3,
+      "sdk_callers": [
+        8,
+        16
+      ],
+      "data_mib_per_chunk": 128,
+      "device_limit": 32,
+      "connection_limit": 18,
+      "chunk_meta_checkpoint_s": 60,
+      "metric_interval_s": 30,
+      "active_scrub": true,
+      "production_journal": true
+    },
+    "repeat": {
+      "start": "2026-11-22T23:20:35.960+08:00",
+      "end": "2026-11-22T23:22:28.325+08:00",
+      "callers": [
+        8,
+        16
+      ],
+      "formal_blocks": 3
+    },
+    "boundary": {
+      "start": "2026-11-22T23:23:22.250+08:00",
+      "end": "2026-11-22T23:25:05.277+08:00",
+      "callers": [
+        4,
+        18
+      ],
+      "formal_blocks": 3
+    }
+  },
+  "validation": {
+    "formal_operations": {
+      "sweep": {
+        "append": 276480,
+        "read": 276480
+      },
+      "standalone": {
+        "append": 147456,
+        "read": 147456
+      },
+      "repeat": {
+        "append": 147456,
+        "read": 147456
+      },
+      "boundary": {
+        "append": 135168,
+        "read": 135168
+      }
+    },
+    "production_error_counters_checked": [
+      "business_errors",
+      "service_errors",
+      "transport_errors",
+      "rpc_crc_failures",
+      "connection_rejections",
+      "memory_rejected"
+    ],
+    "standalone_exit": 0,
+    "sweep_validated": "one RPC and one spdk blob IO per operation, every Read byte checked, no busy retries, IO errors or staging copies",
+    "production_validated": "every returned Append receipt checked for UID, assigned offset and EOF; Read size and every byte compared; live AIO writer FD checked for O_DIRECT"
+  },
+  "execution": {
+    "binary_sha256": {
+      "kytestore_chunkserver": "27d7d680adfc1d3de1ee76c456e4b9f83f199eb010ebe50e721245f25d7a12eb",
+      "chunkserver_bench": "00adf964d2817001f9fd45873ade4acfbeec6e458a8cd852d201738d5d09f9e9",
+      "libkytestore_client.so": "819c8213d2e000cbf76135f627c680fd8ea0b66faffb77464b49d804f7336ec6",
+      "sdk-load": "a20ff4f12122f1536cee18ffa6fe35272099d14c66831f9e69cb9b10291dbb99"
+    },
+    "archived_sha256": {
+      "boundary-trials.csv": "314f237a82800b5fd6445383cac897c9f6a93b72327b7a8a95f7dedb2bb124ff",
+      "observations.tar.xz": "59ccf5a2c5bffada37cfa9c3598e50c6598ca06b0256908689772648d139eb5a",
+      "production-trials.csv": "22385b3ba5670749944738f655d6d496db0a2e16ea9a9761554baf1d253495a5",
+      "repeat-trials.csv": "d0c197ed71798c63ecaf39be3b12e28023a909fcc3e04e26394dc2e2f1fe0a2e",
+      "sdk_load.cc": "39a8bfc8709585bc884ce2977a7807232ed6b153a5abb9529e89a5b39b41629b",
+      "standalone.py": "e6490dc570681bfa84ab6ee021883b6c2b803c1810f1684231c86769c897dcc0",
+      "sweep.py": "593e8a8f8e9c0de26d20f3a2cf312af38fce03e726fe00257b63b2f23fd32c16",
+      "trials.csv": "f0c61a9b6830b1900f6c02e44406edc8f2abf59d697211feca30edbd6cdefaec"
+    }
+  }
+}

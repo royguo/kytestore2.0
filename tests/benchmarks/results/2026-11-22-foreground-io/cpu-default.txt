@@ -1,0 +1,15 @@
+# Total Lost Samples: 0
+# Samples: 8K of event 'cpu-clock:u'
+    28.19%          2450  chunkserver_ben  chunkserver_bench             [.] photon::thread_yield
+    19.40%          1686  chunkserver_ben  chunkserver_bench             [.] photon::idler
+    17.38%          1511  chunkserver_ben  chunkserver_bench             [.] spdk_get_ticks
+     5.89%           512  chunkserver_ben  chunkserver_bench             [.] bdev_aio_io_channel_poll.isra.0
+     5.56%           483  chunkserver_ben  chunkserver_bench             [.] thread_poll
+     5.27%           458  chunkserver_ben  chunkserver_bench             [.] kyte::v2::local::PhotonSpdkChunkFS::Impl::Poll
+     3.14%           273  chunkserver_ben  chunkserver_bench             [.] spdk_thread_poll
+     2.46%           214  chunkserver_ben  chunkserver_bench             [.] msg_queue_run_batch
+     1.68%           146  chunkserver_ben  chunkserver_bench             [.] spdk_set_thread
+     1.59%           138  chunkserver_ben  chunkserver_bench             [.] _photon_switch_context
+     1.14%            99  chunkserver_ben  chunkserver_bench             [.] spdk_ring_dequeue
+     0.74%            64  chunkserver_ben  chunkserver_bench             [.] bdev_aio_group_poll
+     0.55%            48  chunkserver_ben  [vdso]                        [.] 0x00000000000006b8

@@ -1,0 +1,10 @@
+case,status,seconds
+lifecycle,0,0.0101833
+memory,0,0.0102077
+memory_budget,0,0.0102156
+log,0,0.0102255
+crc32c,0,1.26599
+localkv,0,0.020445
+local_chunk,0,0.0202899
+spdk_shutdown,0,0.010296
+admission,0,0.0811534

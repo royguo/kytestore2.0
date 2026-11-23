@@ -1,0 +1,102 @@
+{
+  "target_io_limit_mib_s": 64,
+  "bytes_per_chunk": 134217747,
+  "window_pages": 1024,
+  "source_cpu": 0,
+  "target_cpu": 1,
+  "foreground_io": "append",
+  "mode": "SPDK AIO O_DIRECT two processes; TCP loopback; target foreground 4 KiB QD1",
+  "results": [
+    {
+      "round": 1,
+      "page_us": 3489,
+      "whole_us": 4385997,
+      "mib_s": 29.183790622704944,
+      "foreground_alone": {
+        "count": 473,
+        "p50_us": 749.897,
+        "p99_us": 1208.535,
+        "max_us": 1374.107
+      },
+      "foreground_with_repair": {
+        "count": 5672,
+        "p50_us": 766.6125,
+        "p99_us": 1651.585,
+        "max_us": 4939.686
+      }
+    },
+    {
+      "round": 2,
+      "page_us": 3785,
+      "whole_us": 4389889,
+      "mib_s": 29.15791677644059,
+      "foreground_alone": {
+        "count": 500,
+        "p50_us": 701.579,
+        "p99_us": 1201.252,
+        "max_us": 1493.385
+      },
+      "foreground_with_repair": {
+        "count": 5610,
+        "p50_us": 761.899,
+        "p99_us": 1589.908,
+        "max_us": 9720.679
+      }
+    },
+    {
+      "round": 3,
+      "page_us": 2501,
+      "whole_us": 4413738,
+      "mib_s": 29.000366156716144,
+      "foreground_alone": {
+        "count": 656,
+        "p50_us": 500.204,
+        "p99_us": 1106.845,
+        "max_us": 1170.065
+      },
+      "foreground_with_repair": {
+        "count": 5508,
+        "p50_us": 780.251,
+        "p99_us": 1658.981,
+        "max_us": 9895.972
+      }
+    },
+    {
+      "trimmed_source": true,
+      "code": 22,
+      "old_verified_bytes": 12265
+    }
+  ],
+  "artifacts": "/data00/tmp/kyte-repair-perf-v0d46plY/replica-repair.ysh9xcbh",
+  "start": "2026-11-20T18:55:01.705058+08:00",
+  "finish": "2026-11-20T18:55:37.831465+08:00",
+  "revision": "b8e7c9cae617796c2a28e593eeac62fb3ca070bd",
+  "git_status": "",
+  "kernel": "Linux-5.15.120.bsk.3-amd64-x86_64-with-glibc2.36",
+  "command": [
+    "/workspace/kytestore2.0/tests/benchmarks/replica_repair.py",
+    "--build-dir",
+    "/data00/tmp/kyte-boot-sn-review-fNQorTeS/release",
+    "--data-dir",
+    "/data00/tmp/kyte-repair-perf-v0d46plY",
+    "--mib",
+    "128",
+    "--ec-mib",
+    "0",
+    "--foreground",
+    "append",
+    "--window-pages",
+    "1024",
+    "--io-mib-per-second",
+    "64",
+    "--rounds",
+    "3",
+    "--output",
+    "/data00/tmp/kyte-repair-perf-v0d46plY/report-append-64/repair.json"
+  ],
+  "sha256": {
+    "kytestore_chunkserver": "33dddefa7f7f23d8fcc863e0ee8cf484c977d227178846b2a98af7e8e4c4a535",
+    "kytestore_ut": "364bcd6add17eaa20e3c7b9df393360bf715f1fd92a1e457d192bea27a90b786",
+    "libkytestore_client.so": "0912733cb2fa7f82cd5fa48ac0afd26d05a64b7d0b77655da467808960a3f800"
+  }
+}

@@ -1,0 +1,44 @@
+#pragma once
+// Test/chaos builds only. Ordinary production builds have no lookup, branch,
+// allocation, counter or random-number cost at an injection point.
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+#include "kytestore/client/result.h"
+#include <cstdint>
+#include <string>
+#include <vector>
+namespace kytestore::fault {
+struct Rule {
+  std::string site;
+  uint32_t probability_ppm=0;
+  uint64_t skip=0, max_hits=UINT64_MAX;
+  client::Code code=client::Code::kIoError;
+  uint64_t delay_us=0; // Test-only cooperative delay, <= 1 second.
+};
+struct Stats { std::string site; uint64_t calls=0,hits=0; };
+// Configure/Reset are safe between requests; one mutex orders concurrent hits.
+// Reproduction requires the same per-site call ordering (record seed + trace).
+void Configure(uint64_t seed,const std::vector<Rule>& rules);
+void Reset();
+// The chaos controller arms a preconfigured plan after preparing its oracle.
+void Enable(bool enabled) noexcept;
+bool Inject(const char* site,client::Code& code);
+uint64_t Delay(const char* site);
+std::vector<Stats> Snapshot();
+}
+#define KYTE_FAULT_DELAY(site, sleep) do { \
+  const auto delay=::kytestore::fault::Delay(site); if(delay) sleep(delay); \
+} while(false)
+#define KYTE_FAULT_IO_RESULT(site, before_io) do { \
+  ::kytestore::client::Code fault_code; \
+  if (::kytestore::fault::Inject(site, fault_code)) { \
+    ::kytestore::client::Result failure{fault_code, std::string("fault injected: ") + site}; \
+    failure.data_io_not_started=before_io; return failure; \
+  } \
+} while (false)
+#define KYTE_FAULT_RETURN(site) KYTE_FAULT_IO_RESULT(site, false)
+#define KYTE_FAULT_BEFORE_IO(site) KYTE_FAULT_IO_RESULT(site, true)
+#else
+#define KYTE_FAULT_DELAY(site, sleep) do {} while(false)
+#define KYTE_FAULT_RETURN(site) do {} while (false)
+#define KYTE_FAULT_BEFORE_IO(site) do {} while (false)
+#endif

@@ -1,0 +1,14 @@
+{
+  "invalid_127": 2,
+  "invalid_18446744073709551616": 2,
+  "file_256_mib": {
+    "memory_limit": 268435456,
+    "memory_used": 117906640,
+    "memory_heap": 466128,
+    "memory_stacks": 50331648,
+    "memory_external": 67108864,
+    "memory_peak": 123154048,
+    "memory_rejected": 0
+  },
+  "spdk_128_mib": "out_of_memory before device initialization"
+}

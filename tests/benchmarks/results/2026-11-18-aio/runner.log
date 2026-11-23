@@ -1,0 +1,88 @@
+4k trial=0 passed
+4k trial=1 passed
+4k trial=2 passed
+4k trial=3 passed
+4k trial=4 passed
+4k trial=5 passed
+4k append [40.3475, 39.9511] change_percent -0.9824648367309008
+4k read [44.0012, 46.0272] change_percent 4.604419879457833
+8k trial=0 passed
+8k trial=1 passed
+8k trial=2 passed
+8k trial=3 passed
+8k trial=4 passed
+8k trial=5 passed
+8k append [74.132, 73.833] change_percent -0.4033345923487919
+8k read [83.7745, 85.8857] change_percent 2.520098598022069
+16k trial=0 passed
+16k trial=1 passed
+16k trial=2 passed
+16k trial=3 passed
+16k trial=4 passed
+16k trial=5 passed
+16k append [140.47, 139.618] change_percent -0.6065352032462501
+16k read [161.965, 166.458] change_percent 2.77405612323649
+32k trial=0 passed
+32k trial=1 passed
+32k trial=2 passed
+32k trial=3 passed
+32k trial=4 passed
+32k trial=5 passed
+32k append [256.493, 245.715] change_percent -4.202063993949146
+32k read [204.912, 216.065] change_percent 5.442824236745536
+64k trial=0 passed
+64k trial=1 passed
+64k trial=2 passed
+64k trial=3 passed
+64k trial=4 passed
+64k trial=5 passed
+64k append [443.476, 435.41] change_percent -1.8188131939496088
+64k read [178.972, 184.332] change_percent 2.994881880964617
+128k trial=0 passed
+128k trial=1 passed
+128k trial=2 passed
+128k trial=3 passed
+128k trial=4 passed
+128k trial=5 passed
+128k append [526.856, 581.807] change_percent 10.429984663741143
+128k read [174.644, 174.507] change_percent -0.07844529442752046
+64k-2ch trial=0 passed
+64k-2ch trial=1 passed
+64k-2ch trial=2 passed
+64k-2ch trial=3 passed
+64k-2ch trial=4 passed
+64k-2ch trial=5 passed
+64k-2ch append [157.614, 158.155] change_percent 0.3432436204905631
+64k-2ch read [210.109, 215.866] change_percent 2.74000637764209
+64k-32ch trial=0 passed
+64k-32ch trial=1 passed
+64k-32ch trial=2 passed
+64k-32ch trial=3 passed
+64k-32ch trial=4 passed
+64k-32ch trial=5 passed
+64k-32ch append [525.241, 553.977] change_percent 5.471012354328764
+64k-32ch read [176.168, 174.964] change_percent -0.6834385359429707
+1m trial=0 passed
+1m trial=1 passed
+1m trial=2 passed
+1m trial=3 passed
+1m trial=4 passed
+1m trial=5 passed
+1m append [217.14, 220.56] change_percent 1.5750207239568992
+1m read [178.872, 178.887] change_percent 0.00838588487857006
+16m trial=0 passed
+16m trial=1 passed
+16m trial=2 passed
+16m trial=3 passed
+16m trial=4 passed
+16m trial=5 passed
+16m append [216.899, 224.78] change_percent 3.6334883978257126
+16m read [178.741, 178.499] change_percent -0.135391432295906
+64m trial=0 passed
+64m trial=1 passed
+64m trial=2 passed
+64m trial=3 passed
+64m trial=4 passed
+64m trial=5 passed
+64m append [221.148, 228.063] change_percent 3.1268652666992303
+64m read [176.594, 176.378] change_percent -0.12231446141998115

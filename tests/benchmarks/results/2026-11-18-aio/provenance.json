@@ -1,0 +1,54 @@
+{
+  "base_head": "a9b0542474ff4ecb4dfb76f05d2d710c0e84fa59",
+  "baseline_head": "96dd806528ced36626627042e2caf1ccb7f7a4be",
+  "generated_utc": "2026-11-17T17:08:00.038748+00:00",
+  "sources": {
+    "tests/benchmarks/chunkserver_bench.cc": "8fc39e14cb3cba941ea45332519b07c92adefe52cc7014d471f4bbe3a7375c3f",
+    "tests/benchmarks/run.py": "f7fafeae65c78551395c34ac0cb11b3969d27a71b9c5e6b7a565652c0bdf586e",
+    "tests/benchmarks/results/2026-11-18-aio/compare.py": "62d4036b8f6c9edcd87c38be208690b981410d1c610ffc4adeee49b25e5b8661",
+    "tests/ut/run_spdk_process.py": "1ae550060985732a872f5132cd99570b9f4b23a09c3bbb78a7869593b4eb9a42",
+    "tests/ut/run_spdk_recovery.py": "de1d5094c2a53f328d8414a9fff5cad78b692f6a2bd012fe919d1dbe5ab78987"
+  },
+  "binary_sha256": {
+    "/tmp/kytestore-scale-hardening-release/kytestore_ut": "78471dcf7c65644100ee873c3b3910539fda14f2b6fd4e2547df49520bb9041c",
+    "/tmp/kytestore-scale-hardening-release/kytestore_chunkserver": "b70fd335392bebf1559248989023509b834738f0cfbe78ff100197962302dbfb",
+    "/tmp/kytestore-scale-hardening-release/libkytestore_client.so.1": "307edfd01dfe4bca7628c4233237cb09f0fcc5913c17e950c25fc526f88b982a",
+    "/tmp/kytestore-scale-hardening-debug/kytestore_ut": "2e551bd537584332b0c453dbd70379c6e89672cd33cb1f2fe64bda1ab9ca872a",
+    "/tmp/kytestore-scale-hardening-debug/kytestore_chunkserver": "3fd8b5e55d9473fbbbd94fa385a34b8b5c128a5cd959d492601f181c0531b422",
+    "/tmp/kytestore-scale-hardening-debug/libkytestore_client.so.1": "4ddeb5624bb87fcc9940f617c86d96ae3bcc69b4eb6fe9bafccf52f0924b345d"
+  },
+  "baseline_changes": [
+    "tests/benchmarks/chunkserver_bench.cc"
+  ],
+  "harness_comparison": "identical except four existing DMA resource gauges printed outside timed phases",
+  "scope": "only benchmark/driver/docs changes; production code unchanged",
+  "baseline_benchmark_source_sha256": "003c460f5306e70f655a0f6f3264c6b91c79bc9416b036e398cf5b35f45a995b",
+  "image_root": "/workspace/kytestore-aio-tests-20261118",
+  "retained_images": [
+    {
+      "path": "/workspace/kytestore-aio-tests-20261118/spdk-process.kdgsqhkn/device.img",
+      "bytes": 134217728,
+      "allocated_bytes": 117985280
+    },
+    {
+      "path": "/workspace/kytestore-aio-tests-20261118/spdk-recovery.qpq_o1bw/device.img",
+      "bytes": 134217728,
+      "allocated_bytes": 25763840
+    }
+  ],
+  "environment": {
+    "findmnt": {
+      "filesystems": [
+        {
+          "target": "/data00",
+          "source": "/dev/vdb",
+          "fstype": "ext4",
+          "options": "rw,relatime"
+        }
+      ]
+    },
+    "driver": "virtio_blk",
+    "scheduler": "[none] mq-deadline",
+    "logical_sector_bytes": "512"
+  }
+}

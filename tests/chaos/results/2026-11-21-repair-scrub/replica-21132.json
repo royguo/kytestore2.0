@@ -1,0 +1,550 @@
+{
+  "status": "passed",
+  "seed": 21132,
+  "observations": [
+    {
+      "case": "maintenance_scrub_repair",
+      "verified_bytes": 2097171,
+      "page_verified": 4082,
+      "cold_crc_found": true,
+      "discard_preserved": true,
+      "foreground_deferred_ticks": 486,
+      "auto_attempts": 2,
+      "auto_completed": 1,
+      "install_survived_restart": true,
+      "accelerated_seconds": 0.1117,
+      "donor_connections": 3,
+      "donor_charged_bytes": 6303744,
+      "donor_seconds": 1.6164
+    },
+    {
+      "case": "repair_gc_retry",
+      "locators": 2,
+      "before_restart": true
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "spdk.delete_flush",
+      "probability_ppm": 1000000,
+      "node_seed": 7447010658712356936,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 0,
+        "verified": 57152,
+        "uid": 14908224260820407190,
+        "published": 1,
+        "us": 13221,
+        "detail": ""
+      },
+      "committed": true,
+      "selected_uid": 1796847536464423941,
+      "old_uid": 15573393173255936944,
+      "input_bytes": 57152,
+      "recovered": {
+        "eof": 38,
+        "phase": 0,
+        "health": 0,
+        "readable_end": 38,
+        "sn": 6
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "pages",
+      "site": "repair.window_buffer",
+      "probability_ppm": 1000000,
+      "node_seed": 3493356529068757057,
+      "skip": 3,
+      "hit_call": 4,
+      "receipt": {
+        "code": 28,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 2080,
+        "detail": "fault injected: repair.window_buffer"
+      },
+      "committed": false,
+      "selected_uid": 13550129928288025892,
+      "old_uid": 13550129928288025892,
+      "input_bytes": 58748,
+      "recovered": {
+        "eof": 58748,
+        "phase": 0,
+        "health": 1,
+        "readable_end": 58748,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "pages",
+      "site": "spdk.write_complete",
+      "probability_ppm": 1000000,
+      "node_seed": 3077174700348246084,
+      "skip": 1,
+      "hit_call": 2,
+      "receipt": {
+        "code": 7,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 13932,
+        "detail": "fault injected: spdk.write_complete; broken_not_available"
+      },
+      "committed": false,
+      "selected_uid": 15204979704890403652,
+      "old_uid": 15204979704890403652,
+      "input_bytes": 69141,
+      "recovered": {
+        "eof": 69141,
+        "phase": 0,
+        "health": 2,
+        "readable_end": 0,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "rpc.send_error",
+      "probability_ppm": 1000000,
+      "node_seed": 7387908450988010775,
+      "skip": 3,
+      "hit_call": 4,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 3969,
+        "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed; source=127.0.0.1 port=21871 chunk=11 uid=12794706208481432554; source window offset=20410 bytes=8164"
+      },
+      "committed": false,
+      "selected_uid": 7430562812340673790,
+      "old_uid": 7430562812340673790,
+      "input_bytes": 61470,
+      "recovered": {
+        "eof": 61470,
+        "phase": 0,
+        "health": 1,
+        "readable_end": 61470,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "repair.staged_payload_corrupt",
+      "probability_ppm": 1000000,
+      "node_seed": 6155507530937912144,
+      "skip": 2,
+      "hit_call": 3,
+      "receipt": {
+        "code": 22,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 19843,
+        "detail": "repair readback differs from source payload"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 58914,
+      "recovered": null,
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "repair.before_replace",
+      "probability_ppm": 1000000,
+      "node_seed": 426498295302382962,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 25,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 13098,
+        "detail": "fault injected: repair.before_replace"
+      },
+      "committed": false,
+      "selected_uid": 7886566727025672639,
+      "old_uid": 7886566727025672639,
+      "input_bytes": 66876,
+      "recovered": {
+        "eof": 66876,
+        "phase": 0,
+        "health": 1,
+        "readable_end": 66876,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "journal.write",
+      "probability_ppm": 1000000,
+      "node_seed": 3127045572332909797,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 8901,
+        "detail": "replacement journal outcome requires replay"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 52989,
+      "recovered": null,
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "journal.sync",
+      "probability_ppm": 1000000,
+      "node_seed": 7185669973560270451,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 9165,
+        "detail": "replacement journal outcome requires replay"
+      },
+      "committed": true,
+      "selected_uid": 7181272592874722245,
+      "old_uid": 17525061170209727223,
+      "input_bytes": 48741,
+      "recovered": {
+        "eof": 48741,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 48741,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "meta.put",
+      "probability_ppm": 1000000,
+      "node_seed": 7055586608624173094,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 81596,
+        "detail": "replacement committed; restart required to publish directory"
+      },
+      "committed": true,
+      "selected_uid": 736574396741009451,
+      "old_uid": 0,
+      "input_bytes": 55629,
+      "recovered": {
+        "eof": 55629,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 55629,
+        "sn": 2
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "seal_at",
+      "site": "journal.write",
+      "probability_ppm": 1000000,
+      "node_seed": 8962618936048373899,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 7,
+        "actual": 18446744073709551615
+      },
+      "committed": true,
+      "selected_uid": 17510757996152409105,
+      "old_uid": 17510757996152409105,
+      "input_bytes": 72192,
+      "recovered": {
+        "eof": 72192,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 72192,
+        "sn": 3
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "quarantine",
+      "site": "journal.sync",
+      "probability_ppm": 1000000,
+      "node_seed": 5374921042664401076,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 7
+      },
+      "committed": true,
+      "selected_uid": 4123891814533949920,
+      "old_uid": 4123891814533949920,
+      "input_bytes": 61210,
+      "recovered": {
+        "eof": 61210,
+        "phase": 1,
+        "health": 2,
+        "readable_end": 0,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "repair.before_replace_pause",
+      "probability_ppm": 1000000,
+      "node_seed": 8203566330417870511,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 256065,
+        "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 49167,
+      "recovered": null,
+      "witness_bytes": 4149,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "repair.after_replace_pause",
+      "probability_ppm": 1000000,
+      "node_seed": 3641082334046629698,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 57896,
+        "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed"
+      },
+      "committed": true,
+      "selected_uid": 1127912055621645870,
+      "old_uid": 5283539448337580625,
+      "input_bytes": 70525,
+      "recovered": {
+        "eof": 70525,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 70525,
+        "sn": 4
+      },
+      "witness_bytes": 4149,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "whole",
+      "site": "journal.sync",
+      "probability_ppm": 100000,
+      "node_seed": 7274476457926794847,
+      "skip": 0,
+      "hit_call": null,
+      "receipt": {
+        "code": 0,
+        "verified": 53631,
+        "uid": 1213262833321426132,
+        "published": 1,
+        "us": 13975,
+        "detail": ""
+      },
+      "committed": true,
+      "selected_uid": 1213262833321426132,
+      "old_uid": 3372302903235516711,
+      "input_bytes": 53631,
+      "recovered": {
+        "eof": 53631,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 53631,
+        "sn": 4
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "journal.write",
+      "probability_ppm": 800000,
+      "node_seed": 1460577494738988758,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 12280,
+        "detail": "replacement journal outcome requires replay"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 69667,
+      "recovered": null,
+      "witness_bytes": 4111,
+      "discard_page": null
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "journal.write",
+      "probability_ppm": 800000,
+      "node_seed": 2975480028539823050,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 28436,
+        "detail": "replacement journal outcome requires replay"
+      },
+      "committed": false,
+      "selected_uid": 0,
+      "old_uid": 0,
+      "input_bytes": 60914,
+      "recovered": null,
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "replica_fault",
+      "mode": "install",
+      "site": "meta.put",
+      "probability_ppm": 800000,
+      "node_seed": 2952656698104736456,
+      "skip": 0,
+      "hit_call": 1,
+      "receipt": {
+        "code": 12,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 18629,
+        "detail": "replacement committed; restart required to publish directory"
+      },
+      "committed": true,
+      "selected_uid": 10082920746425333834,
+      "old_uid": 0,
+      "input_bytes": 55752,
+      "recovered": {
+        "eof": 55752,
+        "phase": 1,
+        "health": 0,
+        "readable_end": 55752,
+        "sn": 2
+      },
+      "witness_bytes": 4111,
+      "discard_page": 2
+    },
+    {
+      "case": "continuous_replica_faults",
+      "cycles": 4,
+      "repair_attempts": 7,
+      "repair_errors": {
+        "28": 1,
+        "22": 1,
+        "25": 1
+      },
+      "fault_hits": {
+        "repair.before_replace": 1,
+        "repair.window_buffer": 1,
+        "repair.staged_payload_corrupt": 1,
+        "spdk.delete_flush": 1
+      },
+      "seed": 2070453022410287031,
+      "verified_bytes": 278784,
+      "foreground_pairs": 37,
+      "acknowledged_bytes": 6479,
+      "checkpoint_sn": 10,
+      "live_locators": 2
+    },
+    {
+      "case": "degraded_ec_install",
+      "target_shard": 7,
+      "candidates": [
+        0,
+        6,
+        5,
+        4,
+        2,
+        3,
+        1
+      ],
+      "failed_shard": 3,
+      "node_seed": 887542958051653919,
+      "hit_call": 6,
+      "failure": {
+        "code": 24,
+        "verified": 0,
+        "uid": 0,
+        "published": 0,
+        "us": 6389,
+        "detail": "fault injected: spdk.read; broken_not_available; source=127.0.0.1 port=34969 chunk=103 uid=12628415099065530299 shard=3; source window offset=0 bytes=8164"
+      },
+      "selected_uid": 18271824807278687534,
+      "source_shards_used": 6,
+      "verified_bytes": 65391,
+      "verified_after_restart": true
+    }
+  ],
+  "gaps": [],
+  "error": null,
+  "cleanup_errors": []
+}

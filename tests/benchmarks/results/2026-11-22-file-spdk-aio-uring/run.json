@@ -1,0 +1,78 @@
+{
+  "timezone": "Asia/Shanghai",
+  "times": {
+    "unified": [
+      "2026-11-22T20:34:52.382015+08:00",
+      "2026-11-22T20:36:45.946052+08:00"
+    ],
+    "matched": [
+      "2026-11-22T20:50:18.559015+08:00",
+      "2026-11-22T20:52:08.224265+08:00"
+    ],
+    "standalone": [
+      "2026-11-22T20:37:04.353804+08:00",
+      "2026-11-22T20:38:00.848935+08:00"
+    ],
+    "photon": [
+      "2026-11-22T20:42:57.211944+08:00",
+      "2026-11-22T20:43:24.587973+08:00"
+    ],
+    "live_syscalls": [
+      "2026-11-22T20:46:28.399794+08:00",
+      "2026-11-22T20:46:29.326493+08:00"
+    ],
+    "uring_gate": [
+      "2026-11-22T20:48:09.622477+08:00",
+      "2026-11-22T20:48:09.847662+08:00"
+    ]
+  },
+  "repo": {
+    "branch": "main",
+    "head": "bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63",
+    "dirty": true
+  },
+  "build": {
+    "type": "Release",
+    "compiler": "Clang 16.0.6",
+    "stdlib": "libc++ 16",
+    "allocator": "jemalloc",
+    "wire": 15,
+    "coverage": false,
+    "fault_injection": false,
+    "spdk": "v25.09",
+    "photon": "2c70e439dd1ca01065ff4412ad465e5a4e1aaa12",
+    "production_photon_uring": false,
+    "production_photon_spdk": false,
+    "production_spdk_uring": false,
+    "diagnostic_photon_uring": true,
+    "diagnostic_liburing": "liburing-2.15"
+  },
+  "guest": {
+    "cpu": "Intel Xeon Platinum 8582C",
+    "vcpus": 32,
+    "virtualization": "KVM",
+    "kernel": "5.15.120.bsk.3-amd64",
+    "filesystem": "ext4",
+    "mount": "/data00",
+    "guest_device": "/dev/vdb",
+    "driver": "virtio-blk",
+    "server_cpu": 8,
+    "client_cpus": "9-13",
+    "direct_comparison_cpu": 8
+  },
+  "sha256": {
+    "chunkserver": "17e9a567bb9abb0ac1c59c029b3c8414bb8149065e9a203024935d277c5349a7",
+    "client": "819c8213d2e000cbf76135f627c680fd8ea0b66faffb77464b49d804f7336ec6",
+    "benchmark": "88107be0e71470fac96c5c617f54cd1a28fab5726a07e6b5a6194af7bb31c564",
+    "sdk_driver": "b0f20f9ac90238996f0eff70e8799cb0b139b26ba8b51db71a833a6c66ea3ee7",
+    "matched_benchmark": "28217524688017a203e7b02f2c52e34778cb189ba611b541c2f51ef0d6e8e845",
+    "photon_driver": "188e7f66d62c1e84d64dd6997ab065d2711327531293164c85408e00073c96b2",
+    "photon_uring_static": "c34cb752326d26380d827c94b3073d32ca5ecac3dc888666d1d380271db3ccb7",
+    "liburing_source_archive": "8d052f2622dcb3678cbaee5ff582a87572672a6c0a56533cdda5b65cb636120a",
+    "diagnostic_upstream_uring_server": "4d2cb22bbe6c7a795acf3444c284454c37c797ee7c5595b9d18dd84641599fc9"
+  },
+  "archive_sha256": {
+    "observations.tar.xz": "c1180456ec95f373b9633b0990621a475ce18dab8c03e2e1ccbabd188c47c4af",
+    "reproduce.tar.gz": "ea0ecefa57a5cd381819dfa6e4e35858c62a930455f7a8eaf4814002dc7c6812"
+  }
+}

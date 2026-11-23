@@ -1,0 +1,41 @@
+{
+  "passed": false,
+  "artifacts": "/data00/tmp/kyte-chaos-soak-5oxj19c7/ec-authority.rihio_gc",
+  "control": {
+    "mixed_input": false,
+    "bytes": 24511,
+    "receipt": {
+      "code": 0,
+      "verified": 24511,
+      "uid": 9119695859856757990,
+      "published": 1,
+      "us": 13699,
+      "detail": ""
+    },
+    "expected_sha256": "9fe27ee90fe16bb96acd094dcd3ab89141b1251b4cca11d432a67c8c5b62a16c",
+    "actual_sha256": "9fe27ee90fe16bb96acd094dcd3ab89141b1251b4cca11d432a67c8c5b62a16c",
+    "different_bytes": 0,
+    "difference_span": [],
+    "correct": true
+  },
+  "mixed": {
+    "mixed_input": true,
+    "bytes": 24511,
+    "receipt": {
+      "code": 0,
+      "verified": 24511,
+      "uid": 12336172927538412308,
+      "published": 1,
+      "us": 13346,
+      "detail": ""
+    },
+    "expected_sha256": "9fe27ee90fe16bb96acd094dcd3ab89141b1251b4cca11d432a67c8c5b62a16c",
+    "actual_sha256": "2665ec2fa79e58990107eae33c6da5e472fccfdd54e316bc11642b0a40cd59c4",
+    "different_bytes": 4064,
+    "difference_span": [
+      8164,
+      12246
+    ],
+    "correct": false
+  }
+}

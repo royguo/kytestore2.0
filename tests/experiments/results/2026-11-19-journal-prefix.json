@@ -1,0 +1,157 @@
+{
+  "backend": "Release ChunkServer, SPDK AIO, private 64 MiB images on /data00",
+  "base_commit": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "server_sha256": "ce18814c2e5683d8d0bf2ae36bf2a0beec4bc0b461828ec073ccc1a93ced73b4",
+  "snapshot_implementation": "Production checkpoint and restart protocol; a separate O_DIRECT reader models only the bounded journal input of a proposed background builder.",
+  "chunk_meta_checkpoint_interval_us": 0,
+  "max_segment_records": 8,
+  "reader_hold_min_ms": 900,
+  "method": [
+    "Create ID 7 with capacity 8192, Append 18 bytes and Seal. Create ID 8 and use its confirmed LSN (3) as the cutoff.",
+    "Open the active journal inode independently read-only with O_DIRECT. Repeatedly preadv the header and three records; verify disk identity, version, sequential LSN, per-record CRC32C and prefix SHA-256.",
+    "Concurrently Delete and re-Create ID 7 with capacity 32768, Append 8500 bytes and Seal. Verify the original and new lifetimes in the same inode before any segment switch.",
+    "Create another 19 IDs with a capacity of 4090, forcing three normal rotations. Verify the original prefix again. Kill and restart the process, check the new payload and the 20 empty IDs."
+  ],
+  "runs": [
+    {
+      "seed": 2026111901,
+      "cutoff": 3,
+      "post_recreate_lsn": 6,
+      "last_lsn": 25,
+      "prefix_scans": 43,
+      "prefix_sha256": "24c6c1c8329b396402c3550a2859dce67db59dd14078d1c6d92b5be665f81b36",
+      "prefix_records": [
+        {
+          "lsn": 1,
+          "id": 7,
+          "length": 0,
+          "seal_time": 0,
+          "state": 0,
+          "capacity": 8192,
+          "released": 0
+        },
+        {
+          "lsn": 2,
+          "id": 7,
+          "length": 18,
+          "seal_time": 7100,
+          "state": 1,
+          "capacity": 8192,
+          "released": 0
+        },
+        {
+          "lsn": 3,
+          "id": 8,
+          "length": 0,
+          "seal_time": 0,
+          "state": 0,
+          "capacity": 16384,
+          "released": 0
+        }
+      ],
+      "suffix_before_segment_switch": [
+        {
+          "lsn": 4,
+          "id": 7,
+          "length": 18,
+          "seal_time": 7100,
+          "state": 3,
+          "capacity": 8192,
+          "released": 0
+        },
+        {
+          "lsn": 5,
+          "id": 7,
+          "length": 0,
+          "seal_time": 0,
+          "state": 0,
+          "capacity": 32768,
+          "released": 0
+        },
+        {
+          "lsn": 6,
+          "id": 7,
+          "length": 8500,
+          "seal_time": 7300,
+          "state": 1,
+          "capacity": 32768,
+          "released": 0
+        }
+      ],
+      "old_inode_links_after_rotations": 0,
+      "foreground_mutations_and_verify_ms": 17.0,
+      "restart_verified_payload_bytes": 8500,
+      "restarted_empty_ids": 20
+    },
+    {
+      "seed": 2026111902,
+      "cutoff": 3,
+      "post_recreate_lsn": 6,
+      "last_lsn": 25,
+      "prefix_scans": 43,
+      "prefix_sha256": "9294787f2a019ac3b02760c35060b984a07bb6c02a8b4e44184692d3fde458d4",
+      "prefix_records": [
+        {
+          "lsn": 1,
+          "id": 7,
+          "length": 0,
+          "seal_time": 0,
+          "state": 0,
+          "capacity": 8192,
+          "released": 0
+        },
+        {
+          "lsn": 2,
+          "id": 7,
+          "length": 18,
+          "seal_time": 7100,
+          "state": 1,
+          "capacity": 8192,
+          "released": 0
+        },
+        {
+          "lsn": 3,
+          "id": 8,
+          "length": 0,
+          "seal_time": 0,
+          "state": 0,
+          "capacity": 16384,
+          "released": 0
+        }
+      ],
+      "suffix_before_segment_switch": [
+        {
+          "lsn": 4,
+          "id": 7,
+          "length": 18,
+          "seal_time": 7100,
+          "state": 3,
+          "capacity": 8192,
+          "released": 0
+        },
+        {
+          "lsn": 5,
+          "id": 7,
+          "length": 0,
+          "seal_time": 0,
+          "state": 0,
+          "capacity": 32768,
+          "released": 0
+        },
+        {
+          "lsn": 6,
+          "id": 7,
+          "length": 8500,
+          "seal_time": 7300,
+          "state": 1,
+          "capacity": 32768,
+          "released": 0
+        }
+      ],
+      "old_inode_links_after_rotations": 0,
+      "foreground_mutations_and_verify_ms": 15.71,
+      "restart_verified_payload_bytes": 8500,
+      "restarted_empty_ids": 20
+    }
+  ]
+}

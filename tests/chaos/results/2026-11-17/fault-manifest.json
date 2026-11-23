@@ -1,0 +1,42 @@
+{
+  "suite": "chunkserver",
+  "seed": 17010,
+  "trials": 100,
+  "rounds": 3,
+  "backend": "Photon native AIO files",
+  "schema": 1,
+  "binary_sha256": "73f35197de54d53c6028c20021a8a89f7319399d7cf7ebc3feeff8fd4a36ee25",
+  "runs": [
+    {
+      "seed": 17010,
+      "command": [
+        "/tmp/kytestore-chaos/chunkserver_chaos",
+        "17010",
+        "100",
+        "/tmp/kyte-chaos-verified/round-0"
+      ],
+      "exit": 0
+    },
+    {
+      "seed": 17011,
+      "command": [
+        "/tmp/kytestore-chaos/chunkserver_chaos",
+        "17011",
+        "100",
+        "/tmp/kyte-chaos-verified/round-1"
+      ],
+      "exit": 0
+    },
+    {
+      "seed": 17012,
+      "command": [
+        "/tmp/kytestore-chaos/chunkserver_chaos",
+        "17012",
+        "100",
+        "/tmp/kyte-chaos-verified/round-2"
+      ],
+      "exit": 0
+    }
+  ],
+  "status": "passed"
+}

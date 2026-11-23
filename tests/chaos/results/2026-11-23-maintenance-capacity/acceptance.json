@@ -1,0 +1,116 @@
+{
+  "date": "2026-11-23",
+  "timezone": "Asia/Shanghai",
+  "base_revision": "4b295dbd333a3a9f097031fff421f0735d07e079",
+  "production_worktree_patch_sha256": "4635030664e37e585d3cfb2f366c9b6dbbbdb5201487062f9eea05c4b1fee9ae",
+  "environment": "/data00 private SPDK AIO images on ext4/virtio. Repair donors and targets run as independent CS processes using mock topology.",
+  "release_ut": {
+    "clang_libcxx": {
+      "passed": 50,
+      "failed": 0
+    },
+    "gcc_libstdcxx_fault_injection": {
+      "passed": 53,
+      "failed": 0
+    },
+    "clang_libcxx_experimental_io_engines": {
+      "passed": 51,
+      "failed": 0
+    }
+  },
+  "full_chaos": {
+    "scope": "full",
+    "backend": "spdk-aio",
+    "started": "2026-11-23T11:12:21+0800",
+    "finished": "2026-11-23T11:18:05+0800",
+    "seed": 23193,
+    "trials": 3,
+    "binary_sha256": "0ec143a05351673f3406296ad87fc173cc10de8fa53397058d987e7582a31499",
+    "seconds": 343.753,
+    "observations": 120,
+    "distinct_case_names": 59,
+    "watermark": {
+      "case": "allocation_pressure",
+      "thick_reserved": 12,
+      "stop_writing_percent": 90,
+      "usable_bytes": 66060288,
+      "free_bytes": 7340032,
+      "multi_batch_rejected_code": 25,
+      "retry_after_delete": true,
+      "sealed_at_watermark": true,
+      "verified_acknowledged_prefix": true
+    },
+    "random_crash_observations": 9,
+    "lost_acknowledged_bytes_in_random_crash_cases": 0
+  },
+  "production_scrub_suite": {
+    "scope": "scrub",
+    "backend": "spdk-aio",
+    "started": "2026-11-23T11:12:21+0800",
+    "finished": "2026-11-23T11:19:09+0800",
+    "seed": 23194,
+    "trials": 20,
+    "binary_sha256": "7398fb41ecddcdd270d9f444e31de0fc6c9844d23781b102fdc99f63ddda7cd8",
+    "seconds": 408.027,
+    "observations": 3,
+    "distinct_case_names": 3,
+    "automatic_suffix_repair": {
+      "case": "throttled_automatic_repair",
+      "seconds": 385.77,
+      "mib_per_second": 1,
+      "attempts": 1,
+      "published_bytes": 134217728,
+      "verified_after_restart": true,
+      "foreground_watermark_percent": 1
+    }
+  },
+  "shutdown_during_throttled_repair": {
+    "stop_seconds": 0.114,
+    "exit": 0,
+    "prefix_verified": 8192,
+    "restarted_repair_verified_bytes": 8388608
+  },
+  "native_full_device_replacement": {
+    "image_bytes": 67108864,
+    "repair_bytes": 4194304,
+    "full_repair": {
+      "code": 25,
+      "verified": 0,
+      "uid": 0,
+      "published": 0,
+      "us": 2020,
+      "detail": "spdk blob page IO: No space left on device"
+    },
+    "old_uid": 1750549932008433868,
+    "old_bytes_compared": 4194304,
+    "unrelated_witness_verified": true,
+    "fill_chunks": 8,
+    "after_reclaim": {
+      "code": 0,
+      "verified": 4194304,
+      "uid": 11560183183860789754,
+      "published": 1,
+      "us": 166394,
+      "detail": ""
+    },
+    "new_bytes_compared": 4194304
+  },
+  "fixture_changes": "The capacity case measures the foreground reserve before Seal can consume it. The concurrent Create fixture includes physical space for the default watermark. Native ENOSPC after submission is covered by the AIO fault cases and full-device replacement.",
+  "evidence": {
+    "file": "evidence.tar.xz",
+    "sha256": "97eafc0f53777062e0470e3513ace92809ea7fc9ffade4c5a2678c4984f28559",
+    "files": [
+      "release-ut.log",
+      "fault-ut.log",
+      "experimental-ut.log",
+      "stop_repair_probe.py",
+      "stop-repair.json",
+      "full_space_probe.py",
+      "space-probe.json",
+      "full-final/manifest.json",
+      "full-final/round-0/results.json",
+      "long-final/manifest.json",
+      "long-final/round-0/results.json"
+    ]
+  }
+}

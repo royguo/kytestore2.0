@@ -1,0 +1,20 @@
+Mon Nov 16 10:22:16 UTC 2026
+Linux 9f5c5f503d61 6.18.57 #1 SMP Tue Oct 20 21:56:04 UTC 2026 x86_64 GNU/Linux
+g++ (Debian 14.2.0-19) 14.2.0
+model name	: INTEL(R) XEON(R) PLATINUM 8573C
+9
+Filesystem     Type    1K-blocks   Used Available Use% Mounted on
+overlay        overlay  66002476 344460  62286192   1% /workspace/scratch/1775644dfb32
+cmake version 4.4.5
+20d248adc42847d7b300b9a0b32cefae2d840f69
+Build: Release -O3 -DNDEBUG, C++20, Photon EPOLL + LIBAIO, O_DIRECT
+No CPU affinity, unknown container CPU quota; shared cloud/overlay backing device unknown.
+Final isolated run start:
+Mon Nov 16 10:27:57 UTC 2026
+d717235e55c4e7cce1e489d67d313127b72bb9d9852c1d598b0a4362b4fde733  v2/tests/bench/localkv_bench.cc
+a56f60e973a4383ccf53a99bb77f9fbc4369e41a7731afb9ae70cd3d057454ff  v2/tests/bench/photon_kv_bench.cc
+40c18ecfb7c6687609ffef9d9d2dcd203b648a36af214fd9cfab69c328455b04  v2/src/chunkserver/local_chunk.cc
+c8ca1a118dce67d9f450aa3550ddd99c32f726e11d785ccb3de27dc5f3c9e8dc  v2/src/chunkserver/photon_checkpoint.cc
+7769b22c0208060c04f12327fd6bcf9c2d419096cafdd897d76b0a38680e118e  v2/src/transport/photon_chunk.cc
+Final isolated run end:
+Mon Nov 16 10:30:53 UTC 2026

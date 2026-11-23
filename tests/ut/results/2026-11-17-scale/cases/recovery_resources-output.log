@@ -1,0 +1,10 @@
+2026/11/17 20:38:45.855298|INFO |th=00007F565883FA80|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 20:38:45.855316|DEBUG|th=00007F565883FA80|reset_handle.cpp:27|ResetHandle:push [this=00007F565884B2D0]
+[0m[90m2026/11/17 20:38:45.855344|DEBUG|th=00007F565883FA80|reset_handle.cpp:27|ResetHandle:push [this=00007F56588C6580]
+[0m[90m2026/11/17 20:38:45.855346|DEBUG|th=00007F565883FA80|aio-wrapper.cpp:402|libaio_wrapper_init:libaio initialized
+[0m[90m2026/11/17 20:38:45.855348|DEBUG|th=00007F565883FA80|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1537295]
+[0m[90m2026/11/17 20:38:46.575406|DEBUG|th=00007F565883FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007F56588C6580]
+[0m[90m2026/11/17 20:38:46.575420|DEBUG|th=00007F565883FA80|aio-wrapper.cpp:424|libaio_wrapper_fini:libaio finished
+[0m2026/11/17 20:38:46.575423|INFO |th=00007F565883FA80|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 20:38:46.575429|DEBUG|th=00007F565883FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007F565884B2D0]
+[0mPASS 50 chunks with NOFILE=32 and four cached FDs; actual EMFILE aborts without Broken

@@ -1,0 +1,33 @@
+# Third-party dependencies
+
+The build links external libraries according to the enabled targets. The version or revision below identifies the upstream dependency or the version used in a recorded build. Use the license files from the exact versions included in a distribution. [Build configuration](CMakeLists.txt)
+
+| Dependency | Source/version | Copyright/license |
+|---|---|---|
+| PhotonLibOS | https://github.com/alibaba/PhotonLibOS at 2c70e439dd1ca01065ff4412ad465e5a4e1aaa12 | Copyright The Photon Authors; Apache-2.0. See upstream LICENSE. |
+| libaio | https://codeberg.org/jmoyer/libaio 0.3.113 | Upstream authors; LGPL-2.1-or-later. See upstream COPYING. |
+| OpenSSL | system package (test: 3.5.7) | Copyright OpenSSL authors; Apache-2.0 for this version. |
+| zlib | system package (test: 1.3.1) | Copyright Jean-loup Gailly and Mark Adler; zlib license. |
+| jemalloc | Default process allocator for executables, optional with the system allocator | BSD-2-Clause, subject to upstream per-file notices. [Upstream license](https://github.com/jemalloc/jemalloc/blob/5.3.0/COPYING) |
+| Protocol Buffers | Metrics serialization, tested with 3.21.12 | BSD-3-Clause for protobuf, with separate notices for bundled components. [Upstream license](https://github.com/protocolbuffers/protobuf/blob/v3.21.12/LICENSE) |
+| Snappy | Metrics compression, tested with 1.1.9 | BSD-3-Clause for Snappy, with separate notices for bundled components. [Upstream license](https://github.com/google/snappy/blob/1.1.9/COPYING) |
+| libcurl | Metrics transport, version 7.85 or newer | curl license. [Upstream license](https://curl.se/docs/copyright.html) |
+| liburing | Optional experimental I/O engines | Upstream describes the LGPL and MIT licensing options and the separate kernel header notice. [Upstream license notes](https://github.com/axboe/liburing/blob/master/README#license) |
+
+A product distributor must include required notices/licenses and comply with each
+library's redistribution/linking requirements, particularly LGPL for static libaio.
+This document is attribution, not a replacement for upstream license text.
+
+The optional [Photon build patch](cmake/photon-optional-file-cache.patch) adds a CMake switch for its filesystem cache in the pinned revision. The Linux libc++ build disables that module. The patch follows Photon's Apache-2.0 license. [Build instructions](docs/publish/build.md#clang-with-libc-on-linux)
+
+## ChunkServer SPDK dependency
+
+SPDK v25.09 (`a2f2a0b2794366fe1e42b97061782aae25119457`, BSD-3-Clause)
+and its pinned DPDK submodule
+(`48b18008507d4d2a1fce37f11f59e6f4bc19a5c1`, primarily BSD-3-Clause)
+are external build dependencies. KyteStore compiles two patched SPDK source files for
+direct-only Linux AIO opens, native AIO flush and spdk blob completion status. The external checkout retains its original
+sources. The patch uses SPDK's BSD-3-Clause license. Preserve the upstream per-file
+copyright and license notices when distributing them. See the
+[build patch](cmake/spdk-v25.09-aio.patch) and
+[phase2-spdk](docs/discussion/phase2-spdk.md#sources-and-licenses) for authoritative sources.

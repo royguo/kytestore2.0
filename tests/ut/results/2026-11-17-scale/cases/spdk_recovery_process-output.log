@@ -1,0 +1,1 @@
+PASS authoritative list, rollback/resume/restart, footer damage, pending seal/delete, orphan, prefix CRC; evidence=/tmp/kytestore-scale-hardening-debug/spdk-recovery.pyg6xggu

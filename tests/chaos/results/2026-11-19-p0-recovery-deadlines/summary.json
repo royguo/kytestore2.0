@@ -1,0 +1,273 @@
+{
+  "verified_utc": "2026-11-18T16:17:10+00:00",
+  "branch": "main",
+  "base_commit": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "development_worktree": true,
+  "source_sha256": "aa4c9b7d934aa10cc5b08441e9d7add0bcfa4e1a2dfc96617d7396c7bea58ed1",
+  "source_scope": "Sorted relative file path, NUL, hex SHA256, LF over src/include/tools/cmake, root CMakeLists and the changed test sources plus chaos runner/server.",
+  "environment": "Private /data00/tmp ext4 files on guest /dev/vdb. SPDK AIO writer O_DIRECT verified at each successful server start.",
+  "tests": {
+    "debug": {
+      "passed": 47,
+      "failed": 0,
+      "binary_sha256": "8fd40ccccb8d8a2deb3fb6463d923851415aa71d7e3548837aa639d03b52f080"
+    },
+    "release": {
+      "passed": 44,
+      "failed": 0,
+      "binary_sha256": "873b3cfd36e432295cabe3f8473c1d5c5b6deae295c3dbae24cbbdc665c6ab32"
+    },
+    "minimal": {
+      "passed": 11,
+      "failed": 0,
+      "binary_sha256": "c9b3eefbe6462f8ec5edb63e93a8640bfef5e6d3bd4dd37ec8a669ec885635f4"
+    }
+  },
+  "ut_line_coverage": {
+    "scope": "Own compiled src, include, tools. Fresh GCOV_PREFIX for passing Debug UT only.",
+    "covered": 6293,
+    "total": 6695,
+    "percent": 94.0
+  },
+  "file_release": {
+    "server_sha256": "58a389c0e8cc01d5c983210ee7c7fd676441435eb78b61a58e39944574de8fd1",
+    "method": "Reject just the target inode sync or unlink with EIO across SIGKILL; use fresh ext4 files and verify the distinct healthy chunk and journal via RPC and disk.",
+    "seal": [
+      {
+        "foreground_seal_code": 7,
+        "chunk_sync_attempts_rejected_on_restart": 4,
+        "seal_while_fault_code": 20,
+        "witness_verified": true,
+        "journal": [
+          [
+            1,
+            11,
+            0
+          ],
+          [
+            2,
+            12,
+            0
+          ],
+          [
+            3,
+            11,
+            2
+          ],
+          [
+            4,
+            11,
+            1
+          ]
+        ],
+        "successful_sync_order": [
+          "Broken journal",
+          "11.chunk",
+          "Sealed journal"
+        ],
+        "stable_seal_time": 111,
+        "stable_lsn": 4,
+        "verified_after_second_crash": true,
+        "successful_syscalls_in_order": [
+          "fdatasync(chunk_op_journal)",
+          "fdatasync(11.chunk)",
+          "fsync(disk)",
+          "fdatasync(chunk_op_journal)"
+        ]
+      },
+      {
+        "foreground_seal_code": 7,
+        "chunk_sync_attempts_rejected_on_restart": 4,
+        "seal_while_fault_code": 20,
+        "witness_verified": true,
+        "journal": [
+          [
+            1,
+            11,
+            0
+          ],
+          [
+            2,
+            12,
+            0
+          ],
+          [
+            3,
+            11,
+            2
+          ],
+          [
+            4,
+            11,
+            1
+          ]
+        ],
+        "successful_sync_order": [
+          "Broken journal",
+          "11.chunk",
+          "Sealed journal"
+        ],
+        "stable_seal_time": 111,
+        "stable_lsn": 4,
+        "verified_after_second_crash": true,
+        "successful_syscalls_in_order": [
+          "fdatasync(chunk_op_journal)",
+          "fdatasync(11.chunk)",
+          "fsync(disk)",
+          "fdatasync(chunk_op_journal)"
+        ]
+      }
+    ],
+    "deletion": [
+      {
+        "while_fault": {
+          "delete": 7,
+          "read": 21,
+          "create": 8,
+          "healthy_bytes_verified": true
+        },
+        "failed_background_unlink_observed": true,
+        "deleted_lsn": 3,
+        "original_journal_bytes_preserved": true,
+        "physical_absence_verified": true,
+        "replacement_and_witness_verified_after_crash": true
+      },
+      {
+        "while_fault": {
+          "delete": 7,
+          "read": 21,
+          "create": 8,
+          "healthy_bytes_verified": true
+        },
+        "failed_background_unlink_observed": true,
+        "deleted_lsn": 3,
+        "original_journal_bytes_preserved": true,
+        "physical_absence_verified": true,
+        "replacement_and_witness_verified_after_crash": true
+      }
+    ]
+  },
+  "spdk_aio": {
+    "binary_sha256": "815d3e40141d8c5c56d538ea7b062011ca51673ba19bc75547a76d55fcc60927",
+    "trials": 4,
+    "owner_cpu": 26,
+    "cpu_mask": "26-31",
+    "command": "python3 tests/chaos/run.py chunkserver --backend spdk-aio --build-dir <fault-enabled-build> --data-dir /data00/tmp --seed 20261126 --trials 4 --rounds 2 --output <fresh-directory>",
+    "rounds": [
+      {
+        "seed": 20261126,
+        "passed": 63,
+        "gaps": [],
+        "read_deadline": {
+          "case": "queued_read_deadline",
+          "deadline_ms": 150,
+          "disconnected": 4,
+          "released_ms": 160.6,
+          "connected_read_code": 10,
+          "io_wait": 0,
+          "io_pending": 1,
+          "remaining_inflight": 1,
+          "remaining_admission_bytes": 16372,
+          "remaining_dma_bytes": 262144,
+          "late_resume_code": 10,
+          "final_dma_bytes": 0,
+          "same_connection_retry_verified": true,
+          "verified_chunks_after_restart": 5,
+          "verified_io_wait_peak": 4
+        },
+        "delete_reclaim": {
+          "case": "pending_delete_reclaim",
+          "foreground_delete_code": 7,
+          "read_deleted_code": 21,
+          "create_pending_code": 8,
+          "tombstone_lsn": 3,
+          "healthy_witnesses": 2,
+          "reclaim_gauge": [
+            1,
+            0
+          ],
+          "journal_unchanged_during_retry": true,
+          "clean_start_worker_verified": true
+        },
+        "recovered_seal": {
+          "case": "seal_footer_recovery",
+          "records_removed": 3,
+          "seal_lsns": {
+            "42": 5,
+            "3": 6,
+            "19": 7
+          },
+          "late_writes_rejected": true,
+          "startup_flush_error_fenced": true,
+          "verified_restarts": 2
+        },
+        "normal_service": {
+          "case": "normal_service",
+          "workers": 8,
+          "verified_write_read_pairs": 512,
+          "recreated_id_verified": true,
+          "verified_restarts": 2,
+          "seconds": 1.9498309046030045
+        }
+      },
+      {
+        "seed": 20261127,
+        "passed": 63,
+        "gaps": [],
+        "read_deadline": {
+          "case": "queued_read_deadline",
+          "deadline_ms": 150,
+          "disconnected": 4,
+          "released_ms": 160.8,
+          "connected_read_code": 10,
+          "io_wait": 0,
+          "io_pending": 1,
+          "remaining_inflight": 1,
+          "remaining_admission_bytes": 16372,
+          "remaining_dma_bytes": 262144,
+          "late_resume_code": 10,
+          "final_dma_bytes": 0,
+          "same_connection_retry_verified": true,
+          "verified_chunks_after_restart": 5,
+          "verified_io_wait_peak": 4
+        },
+        "delete_reclaim": {
+          "case": "pending_delete_reclaim",
+          "foreground_delete_code": 7,
+          "read_deleted_code": 21,
+          "create_pending_code": 8,
+          "tombstone_lsn": 3,
+          "healthy_witnesses": 2,
+          "reclaim_gauge": [
+            1,
+            0
+          ],
+          "journal_unchanged_during_retry": true,
+          "clean_start_worker_verified": true
+        },
+        "recovered_seal": {
+          "case": "seal_footer_recovery",
+          "records_removed": 3,
+          "seal_lsns": {
+            "42": 5,
+            "3": 6,
+            "19": 7
+          },
+          "late_writes_rejected": true,
+          "startup_flush_error_fenced": true,
+          "verified_restarts": 2
+        },
+        "normal_service": {
+          "case": "normal_service",
+          "workers": 8,
+          "verified_write_read_pairs": 512,
+          "recreated_id_verified": true,
+          "verified_restarts": 2,
+          "seconds": 1.9541811794042587
+        }
+      }
+    ]
+  },
+  "earlier_run": "During validation the existing client_metrics peer read assert fired once. Isolated rerun and final Debug/Release suites passed. Initial late-resume unit fixture was corrected to pass an IO trace so the injector actually runs.",
+  "scope_limit": "Native NVMe passthrough, real device reset, and whole-machine power loss were not exercised."
+}

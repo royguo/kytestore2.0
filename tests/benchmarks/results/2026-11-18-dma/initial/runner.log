@@ -1,0 +1,48 @@
+chunks64k trial=0 passed
+chunks64k trial=1 passed
+chunks64k trial=2 passed
+chunks64k trial=3 passed
+chunks64k trial=4 passed
+chunks64k trial=5 passed
+chunks64k append [1779.84, 1819.82] change_percent 2.2462693275800083
+chunks64k read [2034.71, 2163.6] change_percent 6.334563647890845
+auto64k trial=0 passed
+auto64k trial=1 passed
+auto64k trial=2 passed
+auto64k trial=3 passed
+auto64k trial=4 passed
+auto64k trial=5 passed
+auto64k append [1435.12, 1454.37] change_percent 1.3413512458888555
+auto64k read [2040.0, 2089.43] change_percent 2.4230392156862735
+parallel64k trial=0 passed
+parallel64k trial=1 passed
+parallel64k trial=2 passed
+parallel64k trial=3 passed
+parallel64k trial=4 passed
+parallel64k trial=5 passed
+parallel64k append [1679.14, 1768.13] change_percent 5.29973677001323
+parallel64k read [1949.52, 2177.89] change_percent 11.714165538183764
+chunks1m trial=0 passed
+chunks1m trial=1 passed
+chunks1m trial=2 passed
+chunks1m trial=3 passed
+chunks1m trial=4 passed
+chunks1m trial=5 passed
+chunks1m append [2780.88, 2843.06] change_percent 2.2359828543482507
+chunks1m read [2733.39, 2798.55] change_percent 2.383853017681359
+chunks16m trial=0 passed
+chunks16m trial=1 passed
+chunks16m trial=2 passed
+chunks16m trial=3 passed
+chunks16m trial=4 passed
+chunks16m trial=5 passed
+chunks16m append [1108.31, 1772.46] change_percent 59.92456984056809
+chunks16m read [1048.24, 1351.16] change_percent 28.897962298710222
+chunks64m trial=0 passed
+chunks64m trial=1 passed
+chunks64m trial=2 passed
+chunks64m trial=3 passed
+chunks64m trial=4 passed
+chunks64m trial=5 passed
+chunks64m append [812.425, 1046.16] change_percent 28.770040311413368
+chunks64m read [621.895, 746.943] change_percent 20.107574429767094

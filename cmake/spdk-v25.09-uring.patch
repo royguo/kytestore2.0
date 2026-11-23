@@ -1,0 +1,163 @@
+--- a/module/bdev/uring/bdev_uring.c
++++ b/module/bdev/uring/bdev_uring.c
+@@ -87,14 +87,8 @@
+ 
+ 	fd = open(bdev->filename, O_RDWR | O_DIRECT | O_NOATIME);
+ 	if (fd < 0) {
+-		/* Try without O_DIRECT for non-disk files */
+-		fd = open(bdev->filename, O_RDWR | O_NOATIME);
+-		if (fd < 0) {
+-			SPDK_ERRLOG("open() failed (file:%s), errno %d: %s\n",
+-				    bdev->filename, errno, spdk_strerror(errno));
+-			bdev->fd = -1;
+-			return -1;
+-		}
++		SPDK_ERRLOG("O_DIRECT open failed: %s\n", spdk_strerror(errno));
++		return -1;
+ 	}
+ 
+ 	bdev->fd = fd;
+@@ -172,6 +166,17 @@
+ 	return 0;
+ }
+ 
++static void
++bdev_uring_submit_pending(struct bdev_uring_group_channel *group)
++{
++	int submitted = io_uring_submit(&group->uring);
++
++	if (submitted > 0) {
++		group->io_pending -= submitted;
++		group->io_inflight += submitted;
++	}
++}
++
+ static int64_t
+ bdev_uring_readv(struct bdev_uring *uring, struct spdk_io_channel *ch,
+ 		 struct bdev_uring_task *uring_task,
+@@ -196,6 +201,7 @@
+ 		      iovcnt, nbytes, offset);
+ 
+ 	group_ch->io_pending++;
++	bdev_uring_submit_pending(group_ch);
+ 	return nbytes;
+ }
+ 
+@@ -223,6 +229,7 @@
+ 		      iovcnt, nbytes, offset);
+ 
+ 	group_ch->io_pending++;
++	bdev_uring_submit_pending(group_ch);
+ 	return nbytes;
+ }
+ 
+@@ -245,7 +252,7 @@
+ static int
+ bdev_uring_reap(struct io_uring *ring, int max)
+ {
+-	int i, count, ret;
++	int i, count, ret, error;
+ 	struct io_uring_cqe *cqe;
+ 	struct bdev_uring_task *uring_task;
+ 	enum spdk_bdev_io_status status;
+@@ -260,6 +267,7 @@
+ 
+ 		assert(cqe != NULL);
+ 
++		error = cqe->res < 0 ? cqe->res : -EIO;
+ 		uring_task = (struct bdev_uring_task *)cqe->user_data;
+ 		if (spdk_unlikely(cqe->res != (signed)uring_task->len)) {
+ 			if (cqe->res == -EAGAIN || cqe->res == -EWOULDBLOCK) {
+@@ -274,7 +282,11 @@
+ 
+ 		uring_task->ch->group_ch->io_inflight--;
+ 		io_uring_cqe_seen(ring, cqe);
+-		spdk_bdev_io_complete(spdk_bdev_io_from_ctx(uring_task), status);
++		if (status == SPDK_BDEV_IO_STATUS_FAILED) {
++			spdk_bdev_io_complete_aio_status(spdk_bdev_io_from_ctx(uring_task), error);
++		} else {
++			spdk_bdev_io_complete(spdk_bdev_io_from_ctx(uring_task), status);
++		}
+ 		count++;
+ 	}
+ 
+@@ -286,20 +298,13 @@
+ {
+ 	struct bdev_uring_group_channel *group_ch = arg;
+ 	int to_complete, to_submit;
+-	int count, ret;
++	int count;
+ 
+ 	to_submit = group_ch->io_pending;
+ 
+ 	if (to_submit > 0) {
+-		/* If there are I/O to submit, use io_uring_submit here.
+-		 * It will automatically call spdk_io_uring_enter appropriately. */
+-		ret = io_uring_submit(&group_ch->uring);
+-		if (ret < 0) {
+-			return SPDK_POLLER_BUSY;
+-		}
+-
+-		group_ch->io_pending = 0;
+-		group_ch->io_inflight += to_submit;
++		/* Always reap earlier completions, including when submission must be retried. */
++		bdev_uring_submit_pending(group_ch);
+ 	}
+ 
+ 	to_complete = group_ch->io_inflight;
+@@ -619,6 +624,25 @@
+ {
+ 
+ 	switch (bdev_io->type) {
++	case SPDK_BDEV_IO_TYPE_FLUSH: {
++		struct bdev_uring *disk = bdev_io->bdev->ctxt;
++		struct bdev_uring_io_channel *io_ch = spdk_io_channel_get_ctx(ch);
++		struct bdev_uring_group_channel *group = io_ch->group_ch;
++		struct bdev_uring_task *task = (struct bdev_uring_task *)bdev_io->driver_ctx;
++		struct io_uring_sqe *sqe = io_uring_get_sqe(&group->uring);
++		if (!sqe) {
++			spdk_bdev_io_complete(bdev_io, SPDK_BDEV_IO_STATUS_NOMEM);
++			return 0;
++		}
++		io_uring_prep_fsync(sqe, disk->fd, 0);
++		sqe->flags |= IOSQE_IO_DRAIN;
++		io_uring_sqe_set_data(sqe, task);
++		task->len = 0;
++		task->ch = io_ch;
++		group->io_pending++;
++		bdev_uring_submit_pending(group);
++		return 0;
++	}
+ 	case SPDK_BDEV_IO_TYPE_GET_ZONE_INFO:
+ 		return bdev_uring_zone_get_info(bdev_io);
+ 	case SPDK_BDEV_IO_TYPE_ZONE_MANAGEMENT:
+@@ -652,6 +676,7 @@
+ 	case SPDK_BDEV_IO_TYPE_GET_ZONE_INFO:
+ 	case SPDK_BDEV_IO_TYPE_ZONE_MANAGEMENT:
+ #endif
++	case SPDK_BDEV_IO_TYPE_FLUSH:
+ 	case SPDK_BDEV_IO_TYPE_READ:
+ 	case SPDK_BDEV_IO_TYPE_WRITE:
+ 		return true;
+@@ -665,7 +690,11 @@
+ {
+ 	struct bdev_uring_io_channel *ch = ctx_buf;
+ 
+-	ch->group_ch = spdk_io_channel_get_ctx(spdk_get_io_channel(&uring_if));
++	struct spdk_io_channel *group = spdk_get_io_channel(&uring_if);
++	if (group == NULL) {
++		return -ENOMEM;
++	}
++	ch->group_ch = spdk_io_channel_get_ctx(group);
+ 
+ 	return 0;
+ }
+@@ -801,7 +830,7 @@
+ 	uring->bdev.product_name = "URING bdev";
+ 	uring->bdev.module = &uring_if;
+ 
+-	uring->bdev.write_cache = 0;
++	uring->bdev.write_cache = 1;
+ 
+ 	detected_block_size = spdk_fd_get_blocklen(uring->fd);
+ 	if (block_size == 0) {

@@ -1,0 +1,23 @@
+-- Install configuration: "Release"
+-- Installing: /tmp/kytestore-scale-install/lib64/libkytestore_client.so.1.0.0
+-- Up-to-date: /tmp/kytestore-scale-install/lib64/libkytestore_client.so.1
+-- Up-to-date: /tmp/kytestore-scale-install/lib64/libkytestore_client.so
+-- Up-to-date: /tmp/kytestore-scale-install/include/kytestore/c/client_metrics.h
+-- Up-to-date: /tmp/kytestore-scale-install/include/kytestore/c/client.h
+-- Up-to-date: /tmp/kytestore-scale-install/include/kytestore/c/status.h
+-- Up-to-date: /tmp/kytestore-scale-install/include/kytestore/c/io_limits.h
+-- Up-to-date: /tmp/kytestore-scale-install/include/kytestore/sdk.h
+-- Up-to-date: /tmp/kytestore-scale-install/lib64/cmake/KyteStoreClient/KyteStoreClientTargets.cmake
+-- Up-to-date: /tmp/kytestore-scale-install/lib64/cmake/KyteStoreClient/KyteStoreClientTargets-release.cmake
+-- Up-to-date: /tmp/kytestore-scale-install/lib64/cmake/KyteStoreClient/KyteStoreClientConfig.cmake
+-- Up-to-date: /tmp/kytestore-scale-install/lib64/cmake/KyteStoreClient/KyteStoreClientConfigVersion.cmake
+[ 25%] Linking CXX executable installed_consumer
+[100%] Built target installed_consumer
+Internal ctest changing into directory: /tmp/kytestore-scale-consumer
+Test project /tmp/kytestore-scale-consumer
+    Start 1: installed_client_process
+1/1 Test #1: installed_client_process .........   Passed    3.44 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   3.44 sec

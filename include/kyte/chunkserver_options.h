@@ -1,0 +1,132 @@
+#pragma once
+#include "kyte/admission.h"
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace kyte::v2::local {
+// All storage/host defaults live here; no runner owns a second copy.
+struct RuntimeDefaults {
+  static constexpr uint64_t kFiberStackBytes=8ULL<<20;
+  static constexpr uint64_t kSchedulerStackBytes=512ULL<<10;
+  static constexpr uint64_t kRetentionStackBytes=512ULL<<10;
+  static constexpr uint64_t MaintenanceFiberStack(uint64_t configured) {
+    constexpr uint64_t maximum=512ULL<<10;
+    return configured<maximum?configured:maximum;
+  }
+  static constexpr uint64_t kNativePhotonStacks=3;
+  static constexpr uint64_t kSpdkClusterBytes=1ULL<<20;
+  static constexpr uint64_t kRecoveryIoTimeoutUs=5000000;
+  static constexpr uint64_t kMaxTimeoutUs=60000000;
+  static constexpr uint64_t kMaxMaintenanceIntervalUs=86400000000ULL;
+};
+struct ServerMemoryOptions {
+  uint64_t limit_bytes=1024ULL<<20;
+  uint64_t runtime_reserve_bytes=64ULL<<20;
+  uint64_t working_headroom_bytes=64ULL<<20;
+  uint64_t rss_headroom_bytes=256ULL<<20;
+  uint64_t deployment_limit_bytes=0; // Declared deployment envelope, not an OS limit setter.
+};
+struct ServerPlacementOptions {
+  int owner_cpu=-1;
+  int numa_node=-1;
+  std::vector<unsigned> helper_cpus;
+};
+struct MembershipOptions {
+  static constexpr uint64_t kDefaultIntervalSeconds=60,kMaxIntervalSeconds=86400;
+  static constexpr uint64_t LeaseMicros(uint64_t interval_seconds) { return 2*interval_seconds*1000000; }
+  std::string node_config_dir="/var/lib/kytestore",advertise_address;
+  uint64_t interval_seconds=kDefaultIntervalSeconds;
+};
+struct MetricsOptions {
+  static constexpr uint64_t kMinIntervalSeconds=1, kMaxIntervalSeconds=86400;
+  static constexpr uint64_t kExternalReserveBytes=16ULL<<20; // Native worker stack and C libraries.
+  static constexpr size_t kQueueSlots=4, kMaxEncodedBytes=296<<10;
+  static constexpr uint64_t kDefaultIntervalSeconds=30;
+  uint64_t interval_seconds=kDefaultIntervalSeconds, timeout_ms=2000;
+  std::string remote_write_url, cluster="default", node, bearer_token_file, ca_file;
+};
+struct HandleCacheOptions {
+  static constexpr uint32_t kMaxOpenHandles=65536;
+  uint32_t max_open_handles=256;
+};
+struct MetadataOptions {
+  static constexpr size_t kMaxRecords=10000000;
+  size_t max_records=kMaxRecords;
+  uint64_t max_bytes=64ULL<<20;
+};
+struct ChunkStoreOptions {
+  static constexpr uint64_t kWriteSeqReservationSize=uint64_t{1}<<40;
+  static constexpr size_t kMaxIoBatchPages=256;
+  uint64_t max_chunk_bytes=1ULL<<40;
+  uint64_t tail_cache_bytes=64ULL<<20;
+  unsigned stop_writing_capacity_rate=90; // Percent of usable physical capacity.
+  static constexpr bool ValidStopWritingCapacityRate(uint64_t rate) { return rate>=1 && rate<=100; }
+};
+struct PhotonChunkServerOptions {
+  static constexpr size_t kMaxConnections=65536;
+  static constexpr uint64_t kDefaultMetricsSampleEvery=64, kMaxMetricsSampleEvery=1000000;
+  // Fixed startup resource limits, separate from online admission settings.
+  size_t max_connections = 256;
+  uint64_t metrics_sample_every=kDefaultMetricsSampleEvery; // 0: timing disabled, 1: all, N: probability 1/N.
+  uint64_t request_timeout_us = 5000000;
+  uint64_t rejected_drain_timeout_us = 250000;
+  kyte::AdmissionConfig admission;
+  uint64_t admission_byte_ceiling = UINT64_MAX; // Startup ceiling for online changes.
+  uint64_t admission_request_ceiling = UINT64_MAX;
+  std::string listen_address="127.0.0.1";
+  std::string node_id, disk_id; // Host identity and mounted disk identity used in Append responses.
+};
+struct ChunkRepairOptions {
+  static constexpr size_t kMaxWindowPages=4096;
+  static constexpr size_t kMaxInflightSourceBytes=KYTESTORE_IO_HARD_LIMIT;
+  static constexpr uint64_t kViewLifetimeUs=60000000;
+  size_t window_pages=1024;
+  uint32_t io_mib_per_second=128; // Shared by scrub, incoming replicas, donor reads and target IO.
+  static constexpr size_t kMaxScrubPages=64, kDirectorySlotsPerTick=64;
+  uint64_t scrub_interval_us=10000; // Zero pauses the sweep.
+  size_t scrub_pages=8;
+  uint64_t retry_interval_us=30000000; // Minimum delay between sweeps of failed repairs.
+};
+struct ChunkServerAdminOptions {
+  static constexpr size_t kMaxConnections=16;
+  size_t max_connections=4;
+  uint64_t timeout_us=1000000;
+  uint64_t min_accept_interval_us=10000;
+};
+struct ChunkMetaCheckpointOptions {
+  static constexpr size_t kMaxBatchRecords=65536;
+  static constexpr size_t kDeltaBytes=4ULL<<20;
+  uint64_t interval_us=60000000;
+  size_t batch_records=256;
+};
+struct JournalOptions {
+  static constexpr uint64_t kBacklogSegments=32;
+  static constexpr uint64_t kMaxRecords=10000000;
+  // Maximum lifecycle records in one segment. Rotation only switches journal files.
+  std::uint64_t max_segment_records=65536; // 256 MiB of lifecycle operations.
+};
+enum class ChunkIoEngine { Automatic, SpdkAio, SpdkUring, PhotonUring };
+struct SpdkChunkOptions {
+  static constexpr uint32_t kMaxIoDepth=256;
+  HandleCacheOptions handles;
+  uint64_t device_bytes = 128ULL << 20;
+  uint64_t chunk_bytes = 8ULL << 20;  // Physical reservation per chunk, rounded to clusters.
+  uint32_t memory_mib = 256;
+  enum class Device { Malloc, Aio, Nvme } device = Device::Malloc;
+  std::string address; // Existing AIO image path, or PCI BDF for NVMe.
+  std::string disk_id,node_id; // Set by the runner; bound to the spdk blob holding the Blobstore identity.
+  uint32_t namespace_id = 1;
+  bool format = false;
+  bool no_huge = true; // NVMe requires registered device-accessible memory.
+  uint32_t batch_pages = 64;
+  uint32_t max_inflight_io = 32;
+  // Network-held pages have a separate capacity, reserved in the process budget.
+  uint32_t request_dma_mib = 128;
+  bool cache_dma_buffers = true;
+  bool aio_interrupts = false; // Opt in to completion events on CPU-constrained AIO hosts.
+  uint32_t idle_poll_us = 50;
+  int numa_node = -1; // -1: allocate on the owner CPU's NUMA node/default policy.
+};
+}

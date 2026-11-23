@@ -1,0 +1,870 @@
+{
+  "schema": 1,
+  "base": "bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63",
+  "tree": "local main plus uncommitted changes",
+  "kernel": "5.15.120.bsk.3-amd64",
+  "cpu": "Intel Xeon Platinum 8582C, KVM, CPU 8 disk owner, client CPUs 9-11",
+  "storage": "/data00 ext4 on virtio /dev/vdb; fresh direct IO images; thick spdk blobs, write completion without per-Append device flush",
+  "quantiles": "nearest rank on pooled individual standalone requests. Embedded and fio summaries use the median of six within-run percentiles.",
+  "standalone": {
+    "gnu": {
+      "default_no_trace": {
+        "count": 18432,
+        "mean": 496.335,
+        "p50": 475.23,
+        "p95": 755.002,
+        "p99": 967.613
+      },
+      "diagnostic_all": {
+        "count": 18432,
+        "mean": 485.037,
+        "p50": 468.824,
+        "p95": 734.635,
+        "p99": 960.089
+      },
+      "diagnostic_unlogged": {
+        "count": 17352,
+        "mean": 483.223,
+        "p50": 468.716,
+        "p95": 726.895,
+        "p99": 952.728
+      },
+      "forced": {
+        "sdk_us": {
+          "count": 1080,
+          "mean": 514.19,
+          "p50": 477.385,
+          "p95": 785.305,
+          "p99": 1072.569
+        },
+        "entry_to_header_us": {
+          "count": 1080,
+          "mean": 39.397,
+          "p50": 21.468,
+          "p95": 65.135,
+          "p99": 365.617
+        },
+        "server_except_backend_us": {
+          "count": 1080,
+          "mean": 7.889,
+          "p50": 8,
+          "p95": 10,
+          "p99": 21
+        },
+        "backend_io_us": {
+          "count": 1080,
+          "mean": 330.655,
+          "p50": 254,
+          "p95": 502,
+          "p99": 830
+        },
+        "reply_to_return_us": {
+          "count": 1080,
+          "mean": 136.249,
+          "p50": 167.299,
+          "p95": 246.471,
+          "p99": 326.447
+        },
+        "server_total_us": {
+          "count": 1080,
+          "mean": 338.544,
+          "p50": 263,
+          "p95": 510,
+          "p99": 839
+        },
+        "client_bridge_us": {
+          "count": 1080,
+          "mean": 0.131,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "client_queue_us": {
+          "count": 1080,
+          "mean": 13.043,
+          "p50": 11,
+          "p95": 25,
+          "p99": 26
+        },
+        "client_resume_us": {
+          "count": 1080,
+          "mean": 72.896,
+          "p50": 12,
+          "p95": 207,
+          "p99": 273
+        },
+        "client_dispatch_us": {
+          "count": 1080,
+          "mean": 1.013,
+          "p50": 1,
+          "p95": 2,
+          "p99": 3
+        },
+        "client_crc_us": {
+          "count": 1080,
+          "mean": 1.341,
+          "p50": 1,
+          "p95": 3,
+          "p99": 4
+        },
+        "client_send_us": {
+          "count": 1080,
+          "mean": 10.645,
+          "p50": 5,
+          "p95": 26,
+          "p99": 27
+        },
+        "client_wait_us": {
+          "count": 1080,
+          "mean": 408.706,
+          "p50": 387,
+          "p95": 672,
+          "p99": 943
+        },
+        "client_body_us": {
+          "count": 1080,
+          "mean": 1.245,
+          "p50": 1,
+          "p95": 3,
+          "p99": 3
+        },
+        "server_validate_us": {
+          "count": 1080,
+          "mean": 0.041,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1
+        },
+        "server_receive_us": {
+          "count": 1080,
+          "mean": 1.702,
+          "p50": 2,
+          "p95": 3,
+          "p99": 4
+        },
+        "server_request_crc_us": {
+          "count": 1080,
+          "mean": 0.488,
+          "p50": 0,
+          "p95": 1,
+          "p99": 2
+        },
+        "server_writer_wait_us": {
+          "count": 1080,
+          "mean": 0.081,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_chunk_us": {
+          "count": 1080,
+          "mean": 334.491,
+          "p50": 258,
+          "p95": 506,
+          "p99": 834
+        },
+        "server_tail_wait_us": {
+          "count": 1080,
+          "mean": 0.047,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1
+        },
+        "server_tail_read_us": {
+          "count": 1080,
+          "mean": 0.051,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_page_work_us": {
+          "count": 1080,
+          "mean": 0.813,
+          "p50": 1,
+          "p95": 1,
+          "p99": 2
+        },
+        "server_dma_acquire_us": {
+          "count": 1080,
+          "mean": 0.348,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_io_resume_us": {
+          "count": 1080,
+          "mean": 0.919,
+          "p50": 1,
+          "p95": 2,
+          "p99": 2
+        },
+        "server_response_crc_us": {
+          "count": 1080,
+          "mean": 0.188,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_send_us": {
+          "count": 1080,
+          "mean": 0.176,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_admission_us": {
+          "count": 1080,
+          "mean": 0.119,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_dispatch_us": {
+          "count": 1080,
+          "mean": 335.233,
+          "p50": 259,
+          "p95": 507,
+          "p99": 836
+        },
+        "server_header_us": {
+          "count": 1080,
+          "mean": 0.091,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_io_queue_us": {
+          "count": 1080,
+          "mean": 0.158,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "page_count": {
+          "count": 1080,
+          "mean": 2,
+          "p50": 2,
+          "p95": 2,
+          "p99": 2
+        },
+        "exclusive_shares_percent": {
+          "entry_to_header_us": 7.662,
+          "server_except_backend_us": 1.534,
+          "backend_io_us": 64.306,
+          "reply_to_return_us": 26.498
+        },
+        "slowest_one_percent": {
+          "count": 11,
+          "means": {
+            "entry_to_header_us": 169.446,
+            "server_except_backend_us": 8.091,
+            "backend_io_us": 1808,
+            "reply_to_return_us": 214.556,
+            "sdk_us": 2200.093,
+            "client_resume_us": 122.273
+          },
+          "backend_largest_count": 9
+        }
+      },
+      "examples": {
+        "p50": {
+          "block": 4,
+          "tool": "gnu",
+          "id": 7001003,
+          "index": 1002,
+          "sdk_us": 477.385,
+          "entry_to_header_us": 21.436,
+          "server_except_backend_us": 9,
+          "backend_io_us": 244,
+          "reply_to_return_us": 202.949,
+          "server_total_us": 253,
+          "client_bridge_us": 1,
+          "client_queue_us": 12,
+          "client_resume_us": 178,
+          "client_dispatch_us": 0,
+          "client_crc_us": 1,
+          "client_send_us": 5,
+          "client_wait_us": 275,
+          "client_body_us": 0,
+          "server_validate_us": 0,
+          "server_receive_us": 1,
+          "server_request_crc_us": 0,
+          "server_writer_wait_us": 0,
+          "server_chunk_us": 249,
+          "server_tail_wait_us": 0,
+          "server_tail_read_us": 0,
+          "server_page_work_us": 1,
+          "server_dma_acquire_us": 1,
+          "server_io_resume_us": 1,
+          "server_response_crc_us": 0,
+          "server_send_us": 0,
+          "server_admission_us": 0,
+          "server_dispatch_us": 250,
+          "server_header_us": 0,
+          "server_io_queue_us": 0,
+          "page_count": 2
+        },
+        "p99": {
+          "block": 2,
+          "tool": "gnu",
+          "id": 7003043,
+          "index": 3042,
+          "sdk_us": 1072.569,
+          "entry_to_header_us": 512.361,
+          "server_except_backend_us": 7,
+          "backend_io_us": 238,
+          "reply_to_return_us": 315.208,
+          "server_total_us": 245,
+          "client_bridge_us": 1,
+          "client_queue_us": 12,
+          "client_resume_us": 21,
+          "client_dispatch_us": 2,
+          "client_crc_us": 1,
+          "client_send_us": 24,
+          "client_wait_us": 1001,
+          "client_body_us": 2,
+          "server_validate_us": 0,
+          "server_receive_us": 2,
+          "server_request_crc_us": 0,
+          "server_writer_wait_us": 0,
+          "server_chunk_us": 241,
+          "server_tail_wait_us": 0,
+          "server_tail_read_us": 0,
+          "server_page_work_us": 1,
+          "server_dma_acquire_us": 0,
+          "server_io_resume_us": 0,
+          "server_response_crc_us": 0,
+          "server_send_us": 0,
+          "server_admission_us": 0,
+          "server_dispatch_us": 242,
+          "server_header_us": 0,
+          "server_io_queue_us": 0,
+          "page_count": 2
+        }
+      },
+      "restart_checks": 12
+    },
+    "llvm": {
+      "default_no_trace": {
+        "count": 18432,
+        "mean": 480.248,
+        "p50": 468.186,
+        "p95": 727.997,
+        "p99": 934.847
+      },
+      "diagnostic_all": {
+        "count": 18432,
+        "mean": 472.958,
+        "p50": 462.836,
+        "p95": 713.273,
+        "p99": 904.007
+      },
+      "diagnostic_unlogged": {
+        "count": 17352,
+        "mean": 471.882,
+        "p50": 462.084,
+        "p95": 705.67,
+        "p99": 897.239
+      },
+      "forced": {
+        "sdk_us": {
+          "count": 1080,
+          "mean": 490.235,
+          "p50": 468.527,
+          "p95": 782.201,
+          "p99": 1042.92
+        },
+        "entry_to_header_us": {
+          "count": 1080,
+          "mean": 38.439,
+          "p50": 22.11,
+          "p95": 66.02,
+          "p99": 379.252
+        },
+        "server_except_backend_us": {
+          "count": 1080,
+          "mean": 8.342,
+          "p50": 8,
+          "p95": 10,
+          "p99": 18
+        },
+        "backend_io_us": {
+          "count": 1080,
+          "mean": 318.156,
+          "p50": 252,
+          "p95": 509,
+          "p99": 749
+        },
+        "reply_to_return_us": {
+          "count": 1080,
+          "mean": 125.297,
+          "p50": 155.368,
+          "p95": 244.263,
+          "p99": 305.004
+        },
+        "server_total_us": {
+          "count": 1080,
+          "mean": 326.498,
+          "p50": 261,
+          "p95": 519,
+          "p99": 759
+        },
+        "client_bridge_us": {
+          "count": 1080,
+          "mean": 0.092,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "client_queue_us": {
+          "count": 1080,
+          "mean": 11.818,
+          "p50": 10,
+          "p95": 22,
+          "p99": 26
+        },
+        "client_resume_us": {
+          "count": 1080,
+          "mean": 79.412,
+          "p50": 12,
+          "p95": 210,
+          "p99": 277
+        },
+        "client_dispatch_us": {
+          "count": 1080,
+          "mean": 0.824,
+          "p50": 1,
+          "p95": 2,
+          "p99": 3
+        },
+        "client_crc_us": {
+          "count": 1080,
+          "mean": 1.663,
+          "p50": 1,
+          "p95": 4,
+          "p99": 4
+        },
+        "client_send_us": {
+          "count": 1080,
+          "mean": 8.082,
+          "p50": 5,
+          "p95": 25,
+          "p99": 26
+        },
+        "client_wait_us": {
+          "count": 1080,
+          "mean": 382.645,
+          "p50": 376,
+          "p95": 637,
+          "p99": 867
+        },
+        "client_body_us": {
+          "count": 1080,
+          "mean": 0.935,
+          "p50": 1,
+          "p95": 2,
+          "p99": 3
+        },
+        "server_validate_us": {
+          "count": 1080,
+          "mean": 0.064,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_receive_us": {
+          "count": 1080,
+          "mean": 1.69,
+          "p50": 2,
+          "p95": 3,
+          "p99": 4
+        },
+        "server_request_crc_us": {
+          "count": 1080,
+          "mean": 0.456,
+          "p50": 0,
+          "p95": 1,
+          "p99": 2
+        },
+        "server_writer_wait_us": {
+          "count": 1080,
+          "mean": 0.096,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_chunk_us": {
+          "count": 1080,
+          "mean": 321.894,
+          "p50": 256,
+          "p95": 514,
+          "p99": 754
+        },
+        "server_tail_wait_us": {
+          "count": 1080,
+          "mean": 0.042,
+          "p50": 0,
+          "p95": 0,
+          "p99": 1
+        },
+        "server_tail_read_us": {
+          "count": 1080,
+          "mean": 0.068,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_page_work_us": {
+          "count": 1080,
+          "mean": 0.768,
+          "p50": 1,
+          "p95": 1,
+          "p99": 2
+        },
+        "server_dma_acquire_us": {
+          "count": 1080,
+          "mean": 0.456,
+          "p50": 0,
+          "p95": 1,
+          "p99": 2
+        },
+        "server_io_resume_us": {
+          "count": 1080,
+          "mean": 0.744,
+          "p50": 1,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_response_crc_us": {
+          "count": 1080,
+          "mean": 0.208,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_send_us": {
+          "count": 1080,
+          "mean": 0.164,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_admission_us": {
+          "count": 1080,
+          "mean": 0.127,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_dispatch_us": {
+          "count": 1080,
+          "mean": 322.676,
+          "p50": 257,
+          "p95": 514,
+          "p99": 755
+        },
+        "server_header_us": {
+          "count": 1080,
+          "mean": 0.365,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "server_io_queue_us": {
+          "count": 1080,
+          "mean": 0.11,
+          "p50": 0,
+          "p95": 1,
+          "p99": 1
+        },
+        "page_count": {
+          "count": 1080,
+          "mean": 2,
+          "p50": 2,
+          "p95": 2,
+          "p99": 2
+        },
+        "exclusive_shares_percent": {
+          "entry_to_header_us": 7.841,
+          "server_except_backend_us": 1.702,
+          "backend_io_us": 64.899,
+          "reply_to_return_us": 25.559
+        },
+        "slowest_one_percent": {
+          "count": 11,
+          "means": {
+            "entry_to_header_us": 194.11,
+            "server_except_backend_us": 8,
+            "backend_io_us": 748.091,
+            "reply_to_return_us": 221.008,
+            "sdk_us": 1171.209,
+            "client_resume_us": 154.727
+          },
+          "backend_largest_count": 9
+        }
+      },
+      "examples": {
+        "p50": {
+          "block": 4,
+          "tool": "llvm",
+          "id": 7000799,
+          "index": 798,
+          "sdk_us": 468.527,
+          "entry_to_header_us": 27.541,
+          "server_except_backend_us": 9,
+          "backend_io_us": 250,
+          "reply_to_return_us": 181.986,
+          "server_total_us": 259,
+          "client_bridge_us": 0,
+          "client_queue_us": 14,
+          "client_resume_us": 159,
+          "client_dispatch_us": 1,
+          "client_crc_us": 1,
+          "client_send_us": 6,
+          "client_wait_us": 279,
+          "client_body_us": 0,
+          "server_validate_us": 0,
+          "server_receive_us": 2,
+          "server_request_crc_us": 1,
+          "server_writer_wait_us": 0,
+          "server_chunk_us": 253,
+          "server_tail_wait_us": 0,
+          "server_tail_read_us": 0,
+          "server_page_work_us": 1,
+          "server_dma_acquire_us": 1,
+          "server_io_resume_us": 1,
+          "server_response_crc_us": 0,
+          "server_send_us": 0,
+          "server_admission_us": 0,
+          "server_dispatch_us": 255,
+          "server_header_us": 0,
+          "server_io_queue_us": 0,
+          "page_count": 2
+        },
+        "p99": {
+          "block": 1,
+          "tool": "llvm",
+          "id": 7000255,
+          "index": 254,
+          "sdk_us": 1042.92,
+          "entry_to_header_us": 21.208,
+          "server_except_backend_us": 8,
+          "backend_io_us": 818,
+          "reply_to_return_us": 195.712,
+          "server_total_us": 826,
+          "client_bridge_us": 0,
+          "client_queue_us": 10,
+          "client_resume_us": 19,
+          "client_dispatch_us": 1,
+          "client_crc_us": 0,
+          "client_send_us": 5,
+          "client_wait_us": 999,
+          "client_body_us": 2,
+          "server_validate_us": 0,
+          "server_receive_us": 1,
+          "server_request_crc_us": 0,
+          "server_writer_wait_us": 0,
+          "server_chunk_us": 822,
+          "server_tail_wait_us": 0,
+          "server_tail_read_us": 0,
+          "server_page_work_us": 1,
+          "server_dma_acquire_us": 0,
+          "server_io_resume_us": 1,
+          "server_response_crc_us": 0,
+          "server_send_us": 0,
+          "server_admission_us": 0,
+          "server_dispatch_us": 823,
+          "server_header_us": 1,
+          "server_io_queue_us": 0,
+          "page_count": 2
+        }
+      },
+      "restart_checks": 12
+    }
+  },
+  "embedded": {
+    "gnu": {
+      "runs": {
+        "default": {
+          "median_run_p50": 523.8335,
+          "median_run_p99": 977.9175,
+          "operations": 18432
+        },
+        "trace": {
+          "median_run_p50": 476.0085,
+          "median_run_p99": 845.499,
+          "operations": 18432
+        },
+        "all": {
+          "median_run_p50": 462.25300000000004,
+          "median_run_p99": 853.318,
+          "operations": 18432
+        }
+      },
+      "all_sampled_no_log_means": {
+        "client_request/bridge_wait": 0.457,
+        "client_request/prepare": 0.0,
+        "client_request/queue_wait": 14.0718,
+        "client_request/execute": 365.9779,
+        "client_request/caller_resume": 92.0716,
+        "client_request/total": 472.6744,
+        "client_group/select": 0.7478,
+        "client_group/dispatch": 0.8655,
+        "client_group/prepare": 0.4977,
+        "client_group/request_crc": 1.4175,
+        "client_group/request_crc_work": 1.2332,
+        "client_group/send": 7.3558,
+        "client_group/response_wait": 352.5082,
+        "client_group/response_body": 1.049,
+        "client_group/response_crc": 0.1793,
+        "stage/validate": 0.048,
+        "stage/receive": 1.5233,
+        "stage/request_crc": 0.4492,
+        "stage/writer_wait": 0.0936,
+        "stage/chunk": 314.6061,
+        "stage/tail_wait": 0.0514,
+        "stage/tail_read": 0.0661,
+        "stage/page_work": 0.8073,
+        "stage/dma_acquire": 0.3573,
+        "stage/backend_io": 310.7838,
+        "stage/io_resume": 0.8927,
+        "stage/response_crc": 0.1948,
+        "stage/send": 3.2525
+      },
+      "all_sampled_counters": {
+        "receive_bytes": 75497472,
+        "send_bytes": 3244032,
+        "page_copy_bytes": 36714636,
+        "staging_copy_bytes": 0,
+        "tail_hits": 18420,
+        "tail_misses": 0,
+        "dma_waits": 0,
+        "read_bytes": 0,
+        "write_bytes": 151216128,
+        "io_errors": 0,
+        "tail_cache_fill_bytes": 36985728
+      }
+    },
+    "llvm": {
+      "runs": {
+        "all": {
+          "median_run_p50": 473.08799999999997,
+          "median_run_p99": 852.387,
+          "operations": 18432
+        },
+        "default": {
+          "median_run_p50": 465.696,
+          "median_run_p99": 873.0675,
+          "operations": 18432
+        },
+        "trace": {
+          "median_run_p50": 485.1115,
+          "median_run_p99": 862.058,
+          "operations": 18432
+        }
+      },
+      "all_sampled_no_log_means": {
+        "client_request/bridge_wait": 0.3913,
+        "client_request/prepare": 0.0,
+        "client_request/queue_wait": 15.6022,
+        "client_request/execute": 384.2649,
+        "client_request/caller_resume": 87.5109,
+        "client_request/total": 487.9897,
+        "client_group/select": 1.158,
+        "client_group/dispatch": 0.9105,
+        "client_group/prepare": 0.5456,
+        "client_group/request_crc": 1.4829,
+        "client_group/request_crc_work": 1.261,
+        "client_group/send": 9.0766,
+        "client_group/response_wait": 368.4669,
+        "client_group/response_body": 1.0699,
+        "client_group/response_crc": 0.409,
+        "stage/validate": 0.057,
+        "stage/receive": 1.5885,
+        "stage/request_crc": 0.4427,
+        "stage/writer_wait": 0.0959,
+        "stage/chunk": 319.6359,
+        "stage/tail_wait": 0.0487,
+        "stage/tail_read": 0.0685,
+        "stage/page_work": 0.755,
+        "stage/dma_acquire": 0.3581,
+        "stage/backend_io": 316.1452,
+        "stage/io_resume": 0.7141,
+        "stage/response_crc": 0.1952,
+        "stage/send": 3.4681
+      },
+      "all_sampled_counters": {
+        "receive_bytes": 75497472,
+        "send_bytes": 3244032,
+        "page_copy_bytes": 36714636,
+        "staging_copy_bytes": 0,
+        "tail_hits": 18420,
+        "tail_misses": 0,
+        "dma_waits": 0,
+        "read_bytes": 0,
+        "write_bytes": 151216128,
+        "io_errors": 0,
+        "tail_cache_fill_bytes": 36985728
+      }
+    }
+  },
+  "fio": {
+    "p50": 497.664,
+    "p95": 659.456,
+    "p99": 737.28,
+    "mean": 494.147,
+    "submit_mean": 14.028,
+    "clat_mean": 480.243,
+    "rounds": 6,
+    "operations_per_round": 3072,
+    "bytes_per_round": 25202688,
+    "replay": {
+      "8192": 3063,
+      "12288": 9
+    }
+  },
+  "verification": {
+    "gnu-verified-test": 50,
+    "clang-final-test": 50,
+    "clang-fi-final-test": 53,
+    "installed_client_cross_stdlib": {
+      "gnu-consumer-clang-library": "C and C++17 SDK; standalone file process restart passed",
+      "clang-consumer-gnu-library": "C and C++17 SDK; standalone file process restart passed"
+    }
+  },
+  "binaries": {
+    "gnu": {
+      "kytestore_chunkserver": "09aa2ea11e3537dc8378a7df00cf2147c326f479a53100fa8d6d4978abca81d6",
+      "libkytestore_client.so": "da467dde2c48d8744469820bdd0c369c84c6997b277e50461cd4e2cad41fc81f",
+      "chunkserver_bench": "b5ef6b95e96df50ac684b6fb35de97a2c887f37ec1b69e66d29a15f22ae244e6",
+      "kytestore_ut": "0c478c3f7975db59c5c294032a5b11c318c63437295ff91ee508d6afa4df6073",
+      "external_client": "a10fcb547d65c1c19d859cef0e4fc96b5a596960d4ac3979bb66ff42d032e222"
+    },
+    "llvm": {
+      "kytestore_chunkserver": "4f7ad7ae891c71114db1cf5c58b1e1d678207a512606b1f2a0b2627b7bd9aa38",
+      "libkytestore_client.so": "830a52045d3bbb9469efde8bf223bc0740234b5ee366a617d14c01a0f9004c76",
+      "chunkserver_bench": "a716f79354b86d68983858952385a46d15d22a5e2d197aa6d6e5a1d87b523109",
+      "kytestore_ut": "06a04c2f89cb72a9370a14c712cc9c0a6dbbe0998545e21f323ef86071f3672f",
+      "external_client": "6405208a4a869250e75597f2ebb29dceaed6776d9c123b8a1e24bb1a147739d7"
+    }
+  },
+  "period": 17,
+  "time": {
+    "start": "2026-11-22T17:37:00.905452+08:00",
+    "end": "2026-11-22T17:40:02.971002+08:00"
+  },
+  "toolchains": {
+    "gnu": "GCC 12.2.0 and libstdc++ 12",
+    "llvm": "Clang 16.0.6 and libc++/libc++abi 16.0.6",
+    "dependencies": "Photon 2c70e439dd1ca01065ff4412ad465e5a4e1aaa12; LLVM Photon excludes file cache module; protobuf 3.21.12; Snappy 1.1.9; SPDK v25.09; jemalloc; production Release, no fault hooks or coverage"
+  },
+  "source_sha256": {
+    "src/common/request_context.cc": "1cdfc0952c396734a99875851128222e237fbae66c09ed3d47e0d8608b723fe2",
+    "include/kytestore/system_util.h": "0a7eba73447b1e1ec21a2a967c8fc9b6cff55a4bd278eb0e4d1eafac457d399a",
+    "src/service/metrics_reporter.cc": "66002e6d89a479dad91ea1e88fd3cf3034fe31fbea02fda526a63e658eea11c0",
+    "tests/benchmarks/chunkserver_bench.cc": "0329b8675ac0f88662fb4a57dede083110d6a7986765a90a9972ace232c11bfc",
+    "tests/benchmarks/run.py": "481565035786974a8d82900ebfcf26a75f9753d2dc3cda99a4de1757a3661b64",
+    "cmake/photon-optional-file-cache.patch": "bbb4c208142265f5323c9b4528a2b48f7678588dfa093bdae3f20647518a5561",
+    "scripts/check-client-modules.cmake": "77b6ef65fbe18c4489e5dc5a7f6fa5dd73b3cc50e3a6a042903e419971fcdf2d"
+  }
+}

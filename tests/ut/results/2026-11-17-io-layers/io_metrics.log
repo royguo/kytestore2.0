@@ -1,0 +1,6 @@
+2026/11/17 18:40:22.633341|INFO |th=00007F9AE983FA80|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 18:40:22.633369|DEBUG|th=00007F9AE983FA80|reset_handle.cpp:27|ResetHandle:push [this=00007F9AE984B2D0]
+[0m[90m2026/11/17 18:40:22.633380|DEBUG|th=00007F9AE983FA80|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1290340]
+[0m2026/11/17 18:40:22.991843|INFO |th=00007F9AE983FA80|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 18:40:22.991859|DEBUG|th=00007F9AE983FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007F9AE984B2D0]
+[0mPASS explicit per-fiber metrics, bounded DMA wait, IO/callback split and sampling

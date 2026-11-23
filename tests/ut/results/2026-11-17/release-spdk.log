@@ -1,0 +1,11 @@
+Internal ctest changing into directory: /tmp/kytestore-spdk-release
+Test project /tmp/kytestore-spdk-release
+    Start 1: kytestore_ut
+1/1 Test #1: kytestore_ut .....................   Passed   26.66 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Label Time Summary:
+ut    =  26.66 sec*proc (1 test)
+
+Total Test time (real) =  26.66 sec

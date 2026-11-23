@@ -1,0 +1,11 @@
+# Documentation rules
+
+These rules apply throughout `docs/`.
+
+- Put design discussions, alternatives, review findings, investigations and miscellaneous implementation notes in `discussion/`. Keep the context that explains why a decision was made.
+- Put publishable documentation in `publish/`. Describe behavior available in the current code, including prerequisites, error semantics and limits where relevant. Review these pages periodically and update them when module behavior changes. Check the implementation and its tests when revising a page.
+- Organize published pages by module or feature. Use descriptive filenames such as `sdk.md` and `replica-repair.md`. No sequence number is required. Link a new page from the appropriate index.
+- Preserve dated performance measurements in `benchmarks/` with the tested version, environment, workload and results.
+- Daily work logs have been retired. Record a design decision, an implemented contract or a performance result in its corresponding topic.
+- Write code and command comments in English. Keep the repository README in English and align its SDK examples with the installed public headers.
+- Write for readers with a fresh checkout. State design assumptions in the document and link to repository files or public upstream sources. Use configurable paths for examples and identify historical measurements by revision and device class. Follow the [contribution guide](../CONTRIBUTING.md) for publication of logs, archives and Git history.

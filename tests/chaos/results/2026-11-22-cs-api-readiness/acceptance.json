@@ -1,0 +1,193 @@
+{
+  "date": "2026-11-22",
+  "checkout_base": "bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63",
+  "version": "working tree, wire v13, Client ABI 5, metadata 14, data layout 7",
+  "backend": "/data00 direct-I/O SPDK AIO images on ext4",
+  "binary_sha256": {
+    "Release_ChunkServer": "62bf4f5b046a34b003e7fd7f23cb17c3e2e3a5dc3dbdfd4f98d8908352fd325e",
+    "Release_Client": "1da3c0a2672ba881db2af064691cc44c96af4d942588b4f82217404734dcf88f",
+    "fault_injection_ChunkServer": "93100e19eb6f7e2f005ae64faa2fee2ad05b2ee5fa1274d8aa368c9224468a2b"
+  },
+  "this_review": {
+    "release_ut": {
+      "passed": 50,
+      "failed": 0
+    },
+    "debug_fault_injection_ut": {
+      "passed": 53,
+      "failed": 0
+    },
+    "coverage": {
+      "line_total": 10792,
+      "line_covered": 9897,
+      "line_percent": 91.7,
+      "branch_total": 21570,
+      "branch_covered": 12054,
+      "branch_percent": 55.9
+    },
+    "coverage_scope": "compiled project src, include and tools; UT only"
+  },
+  "prior_chaos": [
+    {
+      "seed": 22680,
+      "server_sha256": "6b59e591fc82e965c1f849d3eac9543863039f33a4a8a7c7d6a9483188f85462",
+      "cases": 53,
+      "observations": 112,
+      "status": "passed",
+      "gaps": []
+    },
+    {
+      "seed": 22681,
+      "server_sha256": "93100e19eb6f7e2f005ae64faa2fee2ad05b2ee5fa1274d8aa368c9224468a2b",
+      "cases": 53,
+      "observations": 112,
+      "status": "passed",
+      "gaps": []
+    }
+  ],
+  "directed_spdk_aio": {
+    "read_and_confirmed_conflict": {
+      "id": 701,
+      "old_uid": 10826441021331413037,
+      "new_uid": 14456090606677847007,
+      "before": "AAAA",
+      "same_handle_read": "BBBB",
+      "read_code": 0,
+      "fresh_conflict_status": 4,
+      "conflict_message": "conflict: seal decision belongs to a retired replica",
+      "server_replied": 0,
+      "observed_eof": 18446744073709551615
+    },
+    "late_internal_seal_at": {
+      "same_request_eof": 4,
+      "same_request_seal_time": 111,
+      "code": 0,
+      "current_phase": 1,
+      "current_revision": 0,
+      "new_instance_append": 19,
+      "authoritative_seal": 4,
+      "persisted_after_restart": true
+    },
+    "startup": {
+      "chunk_header": {
+        "physical_offset": 1048576,
+        "io_depth": 4,
+        "one_cqe_delay_ms": 850,
+        "sealed_footer_timeout_ms": 150,
+        "probes_s_and_listening": [
+          [
+            0.2,
+            false
+          ],
+          [
+            0.45,
+            false
+          ],
+          [
+            0.65,
+            false
+          ]
+        ],
+        "ready_seconds_after_hit": 0.86,
+        "witness_and_target_bytes_verified": true
+      },
+      "writable_data": {
+        "physical_offset": 1052672,
+        "io_depth": 4,
+        "one_cqe_delay_ms": 850,
+        "sealed_footer_timeout_ms": 150,
+        "probes_s_and_listening": [
+          [
+            0.2,
+            false
+          ],
+          [
+            0.45,
+            false
+          ],
+          [
+            0.65,
+            false
+          ]
+        ],
+        "ready_seconds_after_hit": 0.863,
+        "witness_and_target_bytes_verified": true
+      }
+    },
+    "startup_lost_completion": {
+      "io_depth": 4,
+      "one_writable_page_no_cqe": true,
+      "probes": [
+        {
+          "elapsed_s": 0.2,
+          "listening": false
+        },
+        {
+          "elapsed_s": 0.5,
+          "listening": false
+        },
+        {
+          "elapsed_s": 1.0,
+          "listening": false
+        },
+        {
+          "elapsed_s": 1.5,
+          "listening": false
+        },
+        {
+          "elapsed_s": 2.0,
+          "listening": false
+        }
+      ],
+      "removed_injection_restart_target_witness_ok": true
+    },
+    "writable_open_replica": {
+      "open_result": 0,
+      "append_during_view": 8,
+      "append_after_close": "ok"
+    },
+    "spdk.trim": {
+      "public_trim_code": 7,
+      "detail": "io_error: fault injected: spdk.trim; broken_not_available",
+      "after_disposition": 9,
+      "page_still_original": true,
+      "page_zeroed": false
+    },
+    "spdk.flush": {
+      "public_trim_code": 7,
+      "detail": "io_error: fault injected: spdk.flush; broken_not_available",
+      "after_disposition": 9,
+      "page_still_original": false,
+      "page_zeroed": true
+    },
+    "healthy_sweep": {
+      "scrub_period_ms": 100,
+      "foreground": "GetInfo",
+      "spacing_ms": 25,
+      "requests_including_metrics_warmup": 157,
+      "active_seconds": 2.971,
+      "before": {
+        "pages": 0,
+        "passes": 0,
+        "deferred": 0
+      },
+      "active": {
+        "pages": 0,
+        "passes": 0,
+        "deferred": 29
+      },
+      "after_idle": {
+        "pages": 42,
+        "passes": 14,
+        "deferred": 30
+      }
+    },
+    "creation_profile": {
+      "C_Profile_Create_EC6_3_shard_4": 0,
+      "Create_Replica3_same_id": 3,
+      "internal_ReplicaInfo_type": 3,
+      "internal_ReplicaInfo_shard": 4,
+      "public_GetInfo_profile_fields": []
+    }
+  }
+}

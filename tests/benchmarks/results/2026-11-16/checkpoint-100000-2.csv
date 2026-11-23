@@ -1,0 +1,2 @@
+mode,connections,attempts,success,conflicts,errors,bytes,seconds,success_ops_s,MiB_s,p50_us,p99_us,p999_us,cpu_s,cpu_percent_one_core,maxrss_KiB,checkpoint_interval_us,extra_records,checkpoint_generation,os_voluntary_switches,os_involuntary_switches
+mixed,8,8000,8000,0,0,4096,2.64358,3026.2,11.8211,1854.41,9122.97,179744,2.71418,102.671,17948,100000,100000,2,5610,2018

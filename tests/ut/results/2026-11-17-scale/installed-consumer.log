@@ -1,0 +1,8 @@
+Internal ctest changing into directory: /tmp/kytestore-scale-consumer
+Test project /tmp/kytestore-scale-consumer
+    Start 1: installed_client_process
+1/1 Test #1: installed_client_process .........   Passed    2.05 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   2.05 sec

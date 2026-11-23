@@ -1,0 +1,9 @@
+{
+  "head": "96dd806528ced36626627042e2caf1ccb7f7a4be",
+  "status": "",
+  "files": {
+    "CMakeCache.txt": "c429f6ff453db2f899133ac6da21e853fb8208fdd9e08e213f4064442ab6a9a0",
+    "chunkserver_bench": "0980135c5ebffa82ae106ff6630e3bf9de36452dc7bed35a5e1e2498d0b2dc68",
+    "libkytestore_client.so.1": "e6277b5091b2e5ff063268422bf2794aad7ea7fbdf34c7c4d9353b7d3fc93a67"
+  }
+}

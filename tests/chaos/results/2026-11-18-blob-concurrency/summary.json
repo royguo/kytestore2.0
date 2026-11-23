@@ -1,0 +1,299 @@
+{
+  "source_base_commit": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "source_state": "working tree",
+  "storage": "SPDK AIO on dedicated preallocated /data00/tmp images, O_DIRECT verified on the server fd, ext4 /dev/vdb",
+  "release_sha256": "0bebe5b86a6fce34040e1f00cc850388e0186ba1e6a95b34a6b1023634480431",
+  "baseline_release_sha256": "a81f1410df45ff5b1440e64c3f47ca188868cc837fdd80ed162028a5a210233e",
+  "chaos_sha256": "d0eac37114c907dacd1deac2f5f9145d13a94b60e55e10848ee26f9d4f941e61",
+  "release_scale": {
+    "protocol": "Wire v5 over loopback TCP. Distinct IDs, thin 4090-byte logical capacity. Batch all requests on independent persistent connections before collecting ACKs. Retry only explicit Busy. Time excludes socket setup, format and restart. SIGKILL followed by GetInfo for every ID and byte checks on three nonempty samples.",
+    "configuration": {
+      "memory_limit_mib": 1536,
+      "fiber_stack_kib": 256,
+      "request_timeout_us": 8000000
+    },
+    "runs": [
+      {
+        "io_depth": 64,
+        "open_handle_limit": 128,
+        "metadata_bytes_after_ack": 2125056,
+        "case": "concurrent_creates",
+        "chunks": 10000,
+        "connections": 1024,
+        "busy_retries": 1141,
+        "create_seconds": 23.159797959029675,
+        "verified_after_restart": 10000,
+        "blob_creates_inflight": 0,
+        "blob_creates_peak": 64,
+        "blob_creates_limit": 64,
+        "blob_creates_rejected_total": 1141,
+        "handles_peak": 128,
+        "metadata_locators": 10000,
+        "metadata_preparing": 0
+      },
+      {
+        "io_depth": 256,
+        "open_handle_limit": 256,
+        "metadata_bytes_after_ack": 2125056,
+        "case": "concurrent_creates",
+        "chunks": 10000,
+        "connections": 1024,
+        "busy_retries": 768,
+        "create_seconds": 19.575442411005497,
+        "verified_after_restart": 10000,
+        "blob_creates_inflight": 0,
+        "blob_creates_peak": 256,
+        "blob_creates_limit": 256,
+        "blob_creates_rejected_total": 768,
+        "handles_peak": 256,
+        "metadata_locators": 10000,
+        "metadata_preparing": 0
+      },
+      {
+        "io_depth": 256,
+        "open_handle_limit": 256,
+        "metadata_bytes_after_ack": 442368,
+        "case": "concurrent_creates",
+        "chunks": 2048,
+        "connections": 1024,
+        "busy_retries": 768,
+        "create_seconds": 4.23370049521327,
+        "verified_after_restart": 2048,
+        "blob_creates_inflight": 0,
+        "blob_creates_peak": 256,
+        "blob_creates_limit": 256,
+        "blob_creates_rejected_total": 768,
+        "handles_peak": 256,
+        "metadata_locators": 2048,
+        "metadata_preparing": 0
+      }
+    ]
+  },
+  "durable_create_comparison": {
+    "configuration": {
+      "io_depth": 64,
+      "open_handle_limit": 128,
+      "connections": 64,
+      "blobs_per_round": 768,
+      "capacity_bytes": 4090,
+      "preallocate": false
+    },
+    "metric": "acknowledged Create per second on a fresh AIO image, same RPC workload and durability path. SIGKILL and verify all LSNs after each round.",
+    "rounds": [
+      {
+        "version": "before",
+        "round": 0,
+        "chunks": 768,
+        "connections": 64,
+        "seconds": 1.5474581755697727,
+        "creates_per_second": 496.29774305029156,
+        "busy": 0,
+        "verified_lsns": 768,
+        "sha256": "a81f1410df45ff5b1440e64c3f47ca188868cc837fdd80ed162028a5a210233e",
+        "gauges": null
+      },
+      {
+        "version": "after",
+        "round": 1,
+        "chunks": 768,
+        "connections": 64,
+        "seconds": 1.5360688529908657,
+        "creates_per_second": 499.97758792168344,
+        "busy": 0,
+        "verified_lsns": 768,
+        "sha256": "0bebe5b86a6fce34040e1f00cc850388e0186ba1e6a95b34a6b1023634480431",
+        "gauges": {
+          "blob_creates_inflight": 0,
+          "blob_creates_peak": 63,
+          "blob_creates_limit": 64,
+          "blob_creates_rejected_total": 0,
+          "handles_peak": 128,
+          "metadata_locators": 768,
+          "metadata_preparing": 0
+        }
+      },
+      {
+        "version": "after",
+        "round": 2,
+        "chunks": 768,
+        "connections": 64,
+        "seconds": 1.6120272353291512,
+        "creates_per_second": 476.4187497385466,
+        "busy": 0,
+        "verified_lsns": 768,
+        "sha256": "0bebe5b86a6fce34040e1f00cc850388e0186ba1e6a95b34a6b1023634480431",
+        "gauges": {
+          "blob_creates_inflight": 0,
+          "blob_creates_peak": 64,
+          "blob_creates_limit": 64,
+          "blob_creates_rejected_total": 0,
+          "handles_peak": 128,
+          "metadata_locators": 768,
+          "metadata_preparing": 0
+        }
+      },
+      {
+        "version": "before",
+        "round": 3,
+        "chunks": 768,
+        "connections": 64,
+        "seconds": 1.5494301803410053,
+        "creates_per_second": 495.6660905049463,
+        "busy": 0,
+        "verified_lsns": 768,
+        "sha256": "a81f1410df45ff5b1440e64c3f47ca188868cc837fdd80ed162028a5a210233e",
+        "gauges": null
+      },
+      {
+        "version": "before",
+        "round": 4,
+        "chunks": 768,
+        "connections": 64,
+        "seconds": 1.636469479650259,
+        "creates_per_second": 469.3029778741333,
+        "busy": 0,
+        "verified_lsns": 768,
+        "sha256": "a81f1410df45ff5b1440e64c3f47ca188868cc837fdd80ed162028a5a210233e",
+        "gauges": null
+      },
+      {
+        "version": "after",
+        "round": 5,
+        "chunks": 768,
+        "connections": 64,
+        "seconds": 1.5580341331660748,
+        "creates_per_second": 492.9288669943003,
+        "busy": 0,
+        "verified_lsns": 768,
+        "sha256": "0bebe5b86a6fce34040e1f00cc850388e0186ba1e6a95b34a6b1023634480431",
+        "gauges": {
+          "blob_creates_inflight": 0,
+          "blob_creates_peak": 64,
+          "blob_creates_limit": 64,
+          "blob_creates_rejected_total": 0,
+          "handles_peak": 128,
+          "metadata_locators": 768,
+          "metadata_preparing": 0
+        }
+      }
+    ],
+    "median_creates_per_second": {
+      "before": 495.6660905049463,
+      "after": 492.9288669943003
+    },
+    "median_change_percent": -0.5522313434549342
+  },
+  "aio_chaos": [
+    {
+      "seed": 20261122,
+      "observations": 61,
+      "status": "passed",
+      "independent_creates": {
+        "case": "independent_creates",
+        "independent_ack_ms": 5.050931125879288,
+        "reopened_lsn": 6,
+        "native_create_failure": 25,
+        "duplicate_codes": [
+          0,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "blob_creates_inflight": 2,
+        "blob_creates_peak": 2,
+        "blob_creates_limit": 2,
+        "blob_creates_rejected_total": 1,
+        "handles_peak": 4,
+        "metadata_locators": 8,
+        "metadata_preparing": 2
+      },
+      "concurrent_creates": {
+        "case": "concurrent_creates",
+        "chunks": 256,
+        "connections": 32,
+        "busy_retries": 348,
+        "create_seconds": 0.6079609841108322,
+        "verified_after_restart": 256,
+        "blob_creates_inflight": 0,
+        "blob_creates_peak": 8,
+        "blob_creates_limit": 8,
+        "blob_creates_rejected_total": 348,
+        "handles_peak": 16,
+        "metadata_locators": 256,
+        "metadata_preparing": 0
+      }
+    },
+    {
+      "seed": 20261123,
+      "observations": 61,
+      "status": "passed",
+      "independent_creates": {
+        "case": "independent_creates",
+        "independent_ack_ms": 5.421388894319534,
+        "reopened_lsn": 6,
+        "native_create_failure": 25,
+        "duplicate_codes": [
+          0,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3,
+          3
+        ],
+        "blob_creates_inflight": 2,
+        "blob_creates_peak": 2,
+        "blob_creates_limit": 2,
+        "blob_creates_rejected_total": 1,
+        "handles_peak": 4,
+        "metadata_locators": 8,
+        "metadata_preparing": 2
+      },
+      "concurrent_creates": {
+        "case": "concurrent_creates",
+        "chunks": 256,
+        "connections": 32,
+        "busy_retries": 366,
+        "create_seconds": 0.6208680607378483,
+        "verified_after_restart": 256,
+        "blob_creates_inflight": 0,
+        "blob_creates_peak": 8,
+        "blob_creates_limit": 8,
+        "blob_creates_rejected_total": 366,
+        "handles_peak": 16,
+        "metadata_locators": 256,
+        "metadata_preparing": 0
+      }
+    }
+  ],
+  "unified_ut": {
+    "release": {
+      "passed": 44,
+      "failed": 0
+    },
+    "debug": {
+      "passed": 47,
+      "failed": 0
+    },
+    "minimal": {
+      "passed": 11,
+      "failed": 0
+    }
+  },
+  "ut_coverage": {
+    "line_covered": 6195,
+    "line_total": 6614,
+    "line_percent": 93.7,
+    "function_percent": 95.5,
+    "branch_percent": 57.5
+  },
+  "reproduce": {
+    "release_scale": "python3 tests/chaos/run.py chunkserver --build-dir RELEASE_BUILD --data-dir /data00/tmp --create-scale 10000 1024 64 128 --seed 504 --rounds 1 --output NEW_DIRECTORY",
+    "full_chaos": "python3 tests/chaos/run.py chunkserver --build-dir FAULT_BUILD --data-dir /data00/tmp --seed 20261122 --trials 4 --rounds 2 --output NEW_DIRECTORY"
+  }
+}

@@ -1,0 +1,121 @@
+{
+  "date": "2026-11-20",
+  "source": "fe8babbaa386f838758b9916fc2ef45a8bd8865b",
+  "backend": "SPDK AIO, isolated /data00 images, TCP loopback, process restarts",
+  "release_chunkserver_sha256": "7747e096d8697a4331cd78f6eab36987d4c1db24885c3c63bf05b0b3a747ebf6",
+  "codes": {
+    "0": "Ok",
+    "2": "NotFound",
+    "3": "AlreadyExists",
+    "4": "Conflict",
+    "7": "IoError",
+    "19": "ChunkSealed",
+    "20": "ChunkBroken"
+  },
+  "states": {
+    "0": "Writable",
+    "1": "Sealed",
+    "2": "BrokenReadOnly"
+  },
+  "procedure": [
+    "Create matching logical chunks independently on two nodes, append the same known bytes and seal only the target. Use zero and nonzero seal times.",
+    "Stop the target, alter one data byte in its temporary AIO image, restart, and read the affected page. Check CRC failure and BrokenReadOnly. Kill and restart the target again.",
+    "Ask for whole replacement with a healthy Writable peer and a mock topology specifying Writable. Check the repair receipt, selected local UID and state, and the next Append.",
+    "On a separate fault-injection image, fail one ordinary Create at journal.write, kill and restart. Check GetInfo and retry Create with the same logical ID."
+  ],
+  "before_fix": {
+    "revision": "local logical-ID API changes on base 8dd2e9f8cb37eace542347e1187f3d80b40e8c3a, before sealed-history correction",
+    "observed": {
+      "seal_cases": [
+        {
+          "seal_time": 0,
+          "broken_after_restart": 2,
+          "repair_code": 0,
+          "after_state": 0,
+          "append_code": 0,
+          "new_uid": true
+        },
+        {
+          "seal_time": 73,
+          "broken_after_restart": 2,
+          "repair_code": 4,
+          "after_state": 2,
+          "append_code": 20,
+          "new_uid": false
+        }
+      ],
+      "uncommitted_create": {
+        "create_with_journal_error": 7,
+        "info_after_restart": 2,
+        "recreate_code": 3
+      }
+    }
+  },
+  "after_fix": {
+    "seal_cases": [
+      {
+        "seal_time": 0,
+        "broken_after_restart": 2,
+        "repair_code": 4,
+        "after_state": 2,
+        "append_code": 20,
+        "new_uid": false
+      },
+      {
+        "seal_time": 73,
+        "broken_after_restart": 2,
+        "repair_code": 4,
+        "after_state": 2,
+        "append_code": 20,
+        "new_uid": false
+      }
+    ],
+    "healthy_sealed": {
+      "mark_readonly": 19,
+      "whole_repair": 4
+    },
+    "uncommitted_create": {
+      "create_with_journal_error": 7,
+      "info_after_restart": 2,
+      "recreate_code": 3
+    }
+  },
+  "unit_suites": {
+    "lean": {
+      "passed": 12,
+      "failed": 0,
+      "binary_sha256": "fb3a15c6f7f73f4c6f450356079e2ccf77dd94450c03f38054934060d2b3de15"
+    },
+    "release": {
+      "passed": 48,
+      "failed": 0,
+      "binary_sha256": "ee49ab56422ff71fd7ba2135c321328a63d07fd09068281427a1c672e3b66913"
+    },
+    "fault_injection": {
+      "passed": 51,
+      "failed": 0,
+      "binary_sha256": "a50367ea8a7bce756c2db29878443e62a9b056e341c65773471e45b917bb552f"
+    }
+  },
+  "concurrent_suite_attempt": {
+    "observations_before_stop": 50,
+    "status": "failed",
+    "case": "concurrent_faults, setup Create before arming injections",
+    "observation": "RPC EOF while another AIO suite and unit suites were running. Server logged oldest request 580173 us, configured deadline 500000 us, store_fenced=0. Cause of delay not established."
+  },
+  "spdk_aio_chaos": {
+    "cpu_affinity": "6-15, owner 6",
+    "seed": 3895,
+    "trials": 2,
+    "rounds": [
+      {
+        "seed": 3895,
+        "exit": 0
+      }
+    ],
+    "binary_sha256": "bf5bc55ad80974aa33a5f6a231f7f5088bb833a067b68055cb9e2ec6caf00511",
+    "observations": 76,
+    "gaps": [],
+    "status": "passed"
+  }
+}

@@ -1,0 +1,38 @@
+#pragma once
+
+#include "kyte/local_chunk.h"
+#include "kyte/repair_client.h"
+
+namespace kyte::v2::local {
+
+// Owner-coroutine entry point for the maintainer. The caller chooses the repair kind.
+class ChunkRepairer {
+ public:
+  ChunkRepairer(LocalChunkStore& store, RepairTopologyClient& topology,ReplicaClient& peers)
+      : store_(store),topology_(topology),peers_(peers) {}
+  ChunkRepairer(LocalChunkStore& store, RepairTopologyClient& topology,ReplicaClient& peers,ChunkRepairOptions options)
+      : ChunkRepairer(store,topology,peers) { store.ConfigureRepair(options); }
+  const auto& Stats() const noexcept { return stats_; }
+  Result Quarantine(uint64_t id,uint64_t revision,uint64_t observed_sn,IoDeadline deadline={});
+  Result Repair(const ChunkRepairRequest& request,ChunkRepairResult& output,IoDeadline deadline={});
+  Result RepairInBackground(const ChunkRepairRequest& request);
+ private:
+  class Sources;
+  Result ResolveTopology(uint64_t id,RepairTopology&,IoDeadline);
+  Result Execute(const ChunkRepairRequest&,ChunkRepairResult&,IoDeadline);
+  Result Run(const ChunkRepairRequest&,const ChunkState&,ChunkRepairResult&,IoDeadline);
+  Result CompleteTail(const ChunkRepairRequest&,const ChunkState&,const RepairTopology&,Sources&,ChunkRepairResult&,IoDeadline);
+  Result CheckPageRepairTarget(uint64_t id,const ChunkState& selected) const;
+  Result RepairPages(const ChunkRepairRequest&,const ChunkState&,const DamageInfo& remaining,const RepairTopology&,Sources&,ChunkRepairResult&,IoDeadline);
+  Result VerifySealed(uint64_t id,const ChunkState&,const RepairTopology&,IoDeadline);
+  Result ReplaceChunk(const ChunkRepairRequest&,const ChunkState&,const RepairTopology&,Sources&,ChunkRepairResult&,IoDeadline);
+  Result Transfer(const ChunkRepairRequest&,const ChunkState&,Sources&,uint64_t begin,uint64_t end,
+                  uint64_t sequence,ChunkRepairResult&,IoDeadline,std::span<const DiscardedPages> discarded={},const ChunkState* prefix=nullptr);
+  Result PageSequence(uint64_t id,const ChunkState&,uint64_t first,uint64_t end,uint64_t& sequence,std::span<const DiscardedPages>,IoDeadline);
+  LocalChunkStore& store_;
+  RepairTopologyClient& topology_;
+  ReplicaClient& peers_;
+
+  std::array<RecoveryWorkStats::ReplicaWork,kytestore::client::kRepairNames.size()> stats_{};
+};
+}

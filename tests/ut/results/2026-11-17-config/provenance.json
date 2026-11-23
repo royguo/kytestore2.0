@@ -1,0 +1,145 @@
+{
+  "head": "aff76b80c418c635d5ebea9f741352868b374512",
+  "branch": "main",
+  "worktree": "dirty; pre-existing changes preserved",
+  "baseline_snapshot": "/tmp/kytestore-stage2-baseline-z_ekma1z/source.tar.gz",
+  "library_path": "/tmp/kytestore-hardening:/tmp/kytestore-client-deps/install/lib",
+  "builds": {
+    "debug": {
+      "path": "/tmp/kytestore-stage2",
+      "results": "/tmp/kytestore-stage2/ut-results-1207453",
+      "settings": {
+        "CMAKE_BUILD_TYPE:STRING": "Debug",
+        "KYTE_BUILD_BENCHMARKS:BOOL": "OFF",
+        "KYTE_BUILD_EXPERIMENTS:BOOL": "OFF",
+        "KYTE_ENABLE_COVERAGE:BOOL": "OFF",
+        "KYTE_ENABLE_FAULT_INJECTION:BOOL": "ON",
+        "KYTE_ENABLE_PHOTON:BOOL": "ON",
+        "KYTE_ENABLE_SPDK:BOOL": "ON",
+        "KYTE_JEMALLOC_LIBRARY:FILEPATH": "/usr/lib/x86_64-linux-gnu/libjemalloc.so",
+        "KYTE_PROCESS_ALLOCATOR:STRING": "jemalloc",
+        "LIBAIO_LIBRARY:FILEPATH": "/tmp/kytestore-client-deps/install/lib/libaio.so",
+        "PHOTON_ROOT:PATH": "/tmp/kytestore-client-deps/photon-build",
+        "SPDK_ROOT:PATH": "/tmp/kytestore-spdk-deps",
+        "KYTE_PROCESS_ALLOCATOR-STRINGS:INTERNAL": "jemalloc;system"
+      },
+      "sha256": {
+        "kytestore_ut": "61601e3e30ef885189802b9cae60380b6dec656ab96d871d23efd78238392221",
+        "kytestore_chunkserver": "36f38c62b557229f5e100f1d7e04496f4c29fd9de0d09397c6447165c9b5a625",
+        "libkytestore_client.so.1.0.0": "2c6a77e3f241b095a4dbff34521561dd2fde4cb717aabc8b724618f38f3f8f9e"
+      }
+    },
+    "release": {
+      "path": "/tmp/kytestore-stage2-release",
+      "results": "/tmp/kytestore-stage2-release/ut-results-1209028",
+      "settings": {
+        "CMAKE_BUILD_TYPE:STRING": "Release",
+        "KYTE_BUILD_BENCHMARKS:BOOL": "ON",
+        "KYTE_BUILD_EXPERIMENTS:BOOL": "OFF",
+        "KYTE_ENABLE_COVERAGE:BOOL": "OFF",
+        "KYTE_ENABLE_FAULT_INJECTION:BOOL": "OFF",
+        "KYTE_ENABLE_PHOTON:BOOL": "ON",
+        "KYTE_ENABLE_SPDK:BOOL": "ON",
+        "KYTE_JEMALLOC_LIBRARY:FILEPATH": "/usr/lib/x86_64-linux-gnu/libjemalloc.so",
+        "KYTE_PROCESS_ALLOCATOR:STRING": "jemalloc",
+        "LIBAIO_LIBRARY:FILEPATH": "/tmp/kytestore-client-deps/install/lib/libaio.so",
+        "PHOTON_ROOT:PATH": "/tmp/kytestore-client-deps/photon-build",
+        "SPDK_ROOT:PATH": "/tmp/kytestore-spdk-deps",
+        "KYTE_PROCESS_ALLOCATOR-STRINGS:INTERNAL": "jemalloc;system"
+      },
+      "sha256": {
+        "kytestore_ut": "a9696fec78d25a9439ddfe43b2fdfb391b9fdaf2ef7d3f41f0f11e3df5365df9",
+        "kytestore_chunkserver": "527f766563fd0a9d1d0f81fc27bdb78b0ea33cca991b27b9286b872d0c6b2af1",
+        "libkytestore_client.so.1.0.0": "c08149592d01859bfe8c1f8448e56a17adde97ec65bfb66c12541a6a3f33da81",
+        "chunkserver_bench": "20716de216b9bf0618ce9a8b4ee677315d71077960ba679a838707f6220e52e3"
+      }
+    },
+    "file": {
+      "path": "/tmp/kytestore-stage2-file",
+      "results": "/tmp/kytestore-stage2-file/ut-results-1209029",
+      "settings": {
+        "CMAKE_BUILD_TYPE:STRING": "Release",
+        "KYTE_BUILD_BENCHMARKS:BOOL": "OFF",
+        "KYTE_BUILD_EXPERIMENTS:BOOL": "OFF",
+        "KYTE_ENABLE_COVERAGE:BOOL": "OFF",
+        "KYTE_ENABLE_FAULT_INJECTION:BOOL": "OFF",
+        "KYTE_ENABLE_PHOTON:BOOL": "ON",
+        "KYTE_ENABLE_SPDK:BOOL": "OFF",
+        "KYTE_JEMALLOC_LIBRARY:FILEPATH": "/usr/lib/x86_64-linux-gnu/libjemalloc.so",
+        "KYTE_PROCESS_ALLOCATOR:STRING": "jemalloc",
+        "LIBAIO_LIBRARY:FILEPATH": "/tmp/kytestore-client-deps/install/lib/libaio.so",
+        "PHOTON_ROOT:PATH": "/tmp/kytestore-client-deps/photon-build",
+        "SPDK_ROOT:PATH": "",
+        "KYTE_PROCESS_ALLOCATOR-STRINGS:INTERNAL": "jemalloc;system"
+      },
+      "sha256": {
+        "kytestore_ut": "30cde2b054a47dafca5293865ee2c6cb8976b0dab33adc89d191650a3251316e",
+        "kytestore_chunkserver": "7e3db55263773113350787da165a6d262d772a680360dc10dad347700b20574d",
+        "libkytestore_client.so.1.0.0": "93169f32150e599023dbf69abb6fe6a9ed3b6f8b7386812b3401907a43c0a10b"
+      }
+    },
+    "minimal": {
+      "path": "/tmp/kytestore-stage2-minimal",
+      "results": "/tmp/kytestore-stage2-minimal/ut-results-1202712",
+      "settings": {
+        "CMAKE_BUILD_TYPE:STRING": "Release",
+        "KYTE_BUILD_BENCHMARKS:BOOL": "OFF",
+        "KYTE_BUILD_EXPERIMENTS:BOOL": "OFF",
+        "KYTE_ENABLE_COVERAGE:BOOL": "OFF",
+        "KYTE_ENABLE_FAULT_INJECTION:BOOL": "OFF",
+        "KYTE_ENABLE_PHOTON:BOOL": "OFF",
+        "KYTE_ENABLE_SPDK:BOOL": "OFF",
+        "KYTE_PROCESS_ALLOCATOR:STRING": "system",
+        "LIBAIO_LIBRARY:FILEPATH": "",
+        "PHOTON_ROOT:PATH": "",
+        "SPDK_ROOT:PATH": "",
+        "KYTE_PROCESS_ALLOCATOR-STRINGS:INTERNAL": "jemalloc;system"
+      },
+      "sha256": {
+        "kytestore_ut": "31600a34701714d9162480aa7ba398ad972bfeb07cf58c1925b7d1e6721d0bad"
+      }
+    },
+    "coverage": {
+      "path": "/tmp/kytestore-stage2-coverage",
+      "results": "/tmp/kytestore-stage2-coverage/ut-results-1209487",
+      "settings": {
+        "CMAKE_BUILD_TYPE:STRING": "Debug",
+        "KYTE_BUILD_BENCHMARKS:BOOL": "OFF",
+        "KYTE_BUILD_EXPERIMENTS:BOOL": "OFF",
+        "KYTE_ENABLE_COVERAGE:BOOL": "ON",
+        "KYTE_ENABLE_FAULT_INJECTION:BOOL": "ON",
+        "KYTE_ENABLE_PHOTON:BOOL": "ON",
+        "KYTE_ENABLE_SPDK:BOOL": "ON",
+        "KYTE_JEMALLOC_LIBRARY:FILEPATH": "/usr/lib/x86_64-linux-gnu/libjemalloc.so",
+        "KYTE_PROCESS_ALLOCATOR:STRING": "jemalloc",
+        "LIBAIO_LIBRARY:FILEPATH": "/tmp/kytestore-client-deps/install/lib/libaio.so",
+        "PHOTON_ROOT:PATH": "/tmp/kytestore-client-deps/photon-build",
+        "SPDK_ROOT:PATH": "/tmp/kytestore-spdk-deps",
+        "KYTE_PROCESS_ALLOCATOR-STRINGS:INTERNAL": "jemalloc;system"
+      },
+      "sha256": {
+        "kytestore_ut": "b24523daec49856f3fc891a6870994b8b78146a0421a4739869a577e8cc48ec0",
+        "kytestore_chunkserver": "6774dc60c3bdbce6e0c7f0dd758c8313cc6a4300ef086c981f7713ea9e9033cf",
+        "libkytestore_client.so.1.0.0": "e5e15144bb7ec07d1b4941eacc3190e534fc67cfe88b65c0088408bbc4560917"
+      }
+    }
+  },
+  "coverage_artifacts": "/tmp/kytestore-stage2/coverage-verified",
+  "installed_consumer": {
+    "prefix": "/tmp/kytestore-stage2-installed",
+    "build": "/tmp/kytestore-stage2-consumer",
+    "sha256": "c095eb1de2d3ac5f147510554c661ea0b8e8ebc2e25f934d3916d8290c5ba6a0",
+    "result": "1/1 CTest",
+    "configuration_command": [
+      "cmake",
+      "-S",
+      "tests/ut/installed_consumer",
+      "-B",
+      "/tmp/kytestore-stage2-consumer",
+      "-G",
+      "Ninja",
+      "-DCMAKE_PREFIX_PATH=/tmp/kytestore-stage2-installed",
+      "-DKYTESTORE_CHUNKSERVER_EXECUTABLE=/tmp/kytestore-stage2-release/kytestore_chunkserver"
+    ]
+  }
+}

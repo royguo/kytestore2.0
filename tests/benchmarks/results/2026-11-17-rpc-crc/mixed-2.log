@@ -1,0 +1,10 @@
+2026/11/17 12:41:59.655437|INFO |th=00007F8F67803000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 12:41:59.655461|DEBUG|th=00007F8F67803000|reset_handle.cpp:27|ResetHandle:push [this=00007F8F6780A010]
+[0m[90m2026/11/17 12:41:59.655477|DEBUG|th=00007F8F67803000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1101163]
+[0m2026/11/17 12:42:00.472113|INFO |th=00007F8F67803000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 12:42:00.472128|DEBUG|th=00007F8F67803000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F8F6780A010]
+[0mpayload_bytes,operations,p50_us,p99_us,small_during_large,elapsed_s,busy_retries
+67108864,16,42965.6,74880.2,1853,0.815857,0
+4096,1854,47.256,2538.16,1853,0.815857,0
+[WARNING 20721067798 ms chunkserver_client.cc:38] large client IO: op=3 chunk=1 bytes=67108864 exceeds soft limit 16 MiB; hard limit 64 MiB must not be exceeded
+[WARNING 20721067798 ms photon_chunk_server.cc:151] large server IO: op=3 chunk=1 bytes=67108864 exceeds soft limit 16 MiB; hard limit 64 MiB must not be exceeded

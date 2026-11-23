@@ -1,0 +1,26 @@
+#pragma once
+#include "kyte/chunkserver_config.h"
+#include "kyte/local_chunk.h"
+
+namespace kyte::v2::local {
+class DiskMetadataDirectory;
+class RepairTopologyClient;
+struct MembershipClients;
+class ChunkServerHost {
+ public:
+  using BackendFactory=Result (const ChunkServerConfig&,DiskMetadataDirectory&,MetadataBudget&,std::unique_ptr<ChunkFS>&);
+  // Owns parsing, preflight, placement, memory, Photon and service lifecycle.
+  static int Main(int argc,char** argv,BackendFactory& factory,RepairTopologyClient* topology=nullptr,
+                  MembershipClients* membership=nullptr);
+ private:
+  static Result Run(const ChunkServerConfig&,BackendFactory&,RepairTopologyClient*,MembershipClients&);
+  static Result Serve(const ChunkServerConfig&,ChunkFS&,class PhotonChunkJournal&,
+                      MemoryLocalKV&,const std::string& node_id,const std::string& disk_id,uint64_t generation,
+                      RepairTopologyClient*,MembershipClients&);
+  static int Report(const Result&);
+};
+class ChunkFSFactory {
+ public:
+  static Result Open(const ChunkServerConfig&,DiskMetadataDirectory&,MetadataBudget&,std::unique_ptr<ChunkFS>&);
+};
+}

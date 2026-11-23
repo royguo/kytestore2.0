@@ -1,0 +1,13 @@
+2026/11/17 15:09:23.721920|INFO |th=00007EFE79A1FA80|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/17 15:09:23.721938|DEBUG|th=00007EFE79A1FA80|reset_handle.cpp:27|ResetHandle:push [this=00007EFE79A2C2D0]
+[0m[90m2026/11/17 15:09:23.721982|DEBUG|th=00007EFE79A1FA80|reset_handle.cpp:27|ResetHandle:push [this=00007EFE79AABAC0]
+[0m[90m2026/11/17 15:09:23.721984|DEBUG|th=00007EFE79A1FA80|aio-wrapper.cpp:402|libaio_wrapper_init:libaio initialized
+[0m[90m2026/11/17 15:09:23.721986|DEBUG|th=00007EFE79A1FA80|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1171756]
+[0mrecovery candidates=0 pages=0 damaged=0 missing=0 (validated observed lengths; no data ACK journal)
+admin 127.0.0.1:32849 (loopback only; no authentication; runtime settings are volatile)
+listening 127.0.0.1:14833 disk_id=0f2145e1bd991c25d57d74b749f986ef (file-tail + bounded LRU; checkpoint hints; lifecycle journal + recovered chunks; IO-completion ACK only)
+[90m2026/11/17 15:09:24.855405|DEBUG|th=00007EFE79A1FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007EFE79AABAC0]
+[0m[90m2026/11/17 15:09:24.855419|DEBUG|th=00007EFE79A1FA80|aio-wrapper.cpp:424|libaio_wrapper_fini:libaio finished
+[0m2026/11/17 15:09:24.855422|INFO |th=00007EFE79A1FA80|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/17 15:09:24.855428|DEBUG|th=00007EFE79A1FA80|reset_handle.cpp:36|~ResetHandle:erase [this=00007EFE79A2C2D0]
+[0m

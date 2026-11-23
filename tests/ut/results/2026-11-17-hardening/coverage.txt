@@ -1,0 +1,55 @@
+------------------------------------------------------------------------------
+                           GCC Code Coverage Report
+Directory: .
+------------------------------------------------------------------------------
+File                                       Lines    Exec  Cover   Missing
+------------------------------------------------------------------------------
+include/kyte/admission.h                       2       2   100%
+include/kyte/chunk_recovery.h                  2       2   100%
+include/kyte/chunkserver.h                     1       1   100%
+include/kyte/internal_chunk_client.h          12      12   100%
+include/kyte/lifecycle.h                       1       1   100%
+include/kyte/local_chunk.h                    24      18    75%   77,111-115
+include/kyte/metaserver.h                      1       1   100%
+include/kyte/photon_memory.h                   0       0    --%
+include/kyte/rootserver.h                      1       1   100%
+include/kyte/status.h                          1       1   100%
+include/kytestore/client/result.h             39      38    97%   23
+include/kytestore/log.h                        5       5   100%
+include/kytestore/memory.h                    45      44    97%   22
+include/kytestore/memory/dma_pool.h           42      36    85%   30,47-50,59
+include/kytestore/memory_budget.h              6       6   100%
+include/kytestore/sdk.h                      115     111    96%   56,63,67,72
+src/chunkserver/chunk_format.h                34      34   100%
+src/chunkserver/chunk_journal.cc             317     304    95%   137,195,251-255,270,275-276,298,341,393
+src/chunkserver/chunk_recovery.cc             71      68    95%   15,21,45
+src/chunkserver/chunkserver.cc                14      14   100%
+src/chunkserver/local_chunk.cc               398     378    95%   50,83,91-94,111-114,140,163-164,200,287,290,377-378,395,451
+src/chunkserver/photon_checkpoint.cc         325     312    96%   169,211,231,233,248-249,302-303,314,332,351,388,414
+src/chunkserver/photon_file.cc               309     289    93%   37-39,76,80,83-85,95,121,143,201,212,226,266,282,286,309,313,393
+src/chunkserver/spdk_chunk.cc                564     515    91%   107,146,174,179-182,312-314,316-321,347,415-424,460,463,477-478,484-485,497,550-553,598-602,615,690-694
+src/chunkserver/spdk_shutdown.h               22      22   100%
+src/client/chunkserver_client.cc             104     102    98%   55,92
+src/client/client_c.cc                       184     170    92%   29,29,29,29,29,29,29,29,29,29,29,29,29,35
+src/client/client_core.cc                    288     258    89%   36,74-75,125,131,193,203-204,217-218,277-282,284-285,288,306-308,343-344,353,357-358,385,387,391
+src/common/common.cc                          34      34   100%
+src/common/crc32c.cc                          58      56    96%   98,119
+src/common/fault_injection.cc                 30      30   100%
+src/common/log.cc                             19      19   100%
+src/common/memory_budget.cc                   22      22   100%
+src/common/photon_memory.cc                   12      12   100%
+src/common/process_memory.cc                  36      26    72%   35-37,41,44-49
+src/metaserver/metaserver.cc                  14      14   100%
+src/rootserver/rootserver.cc                  14      14   100%
+src/sdk/sdk.cc                                14      14   100%
+src/service/admission.cc                     179     178    99%   87
+src/service/chunkserver_runner.cc             47      47   100%
+src/service/photon_admin.cc                  237     229    96%   23,161,255,257,272-273,276-277
+src/service/spdk_chunkserver_runner.cc        54      48    88%   27,39,52-55
+src/transport/chunk_wire.h                    61      61   100%
+src/transport/photon_chunk_server.cc         227     207    91%   33,36,112,115-117,127-128,130-136,155,188-190,262
+tools/chunk_demo.cc                           49      49   100%
+tools/chunkserver.cc                          55      32    58%   14-15,31-36,40-47,49-51,53,60-61,82
+------------------------------------------------------------------------------
+TOTAL                                       4089    3837    93%
+------------------------------------------------------------------------------

@@ -1,0 +1,8 @@
+Internal ctest changing into directory: /tmp/kytestore-stage2-consumer
+Test project /tmp/kytestore-stage2-consumer
+    Start 1: installed_client_process
+1/1 Test #1: installed_client_process .........   Passed    3.52 sec
+
+100% tests passed, 0 tests failed out of 1
+
+Total Test time (real) =   3.52 sec

@@ -1,0 +1,100 @@
+{
+  "target_io_limit_mib_s": 0,
+  "bytes_per_chunk": 134217747,
+  "window_pages": 1024,
+  "source_cpu": 0,
+  "target_cpu": 1,
+  "foreground_io": "read",
+  "mode": "SPDK AIO O_DIRECT two processes; TCP loopback; target foreground 4 KiB QD1",
+  "results": [
+    {
+      "round": 1,
+      "page_us": 2829,
+      "whole_us": 1821623,
+      "mib_s": 70.26701909221173,
+      "foreground_alone": {
+        "count": 1190,
+        "p50_us": 214.348,
+        "p99_us": 773.665,
+        "max_us": 1960.315
+      },
+      "foreground_with_repair": {
+        "count": 1212,
+        "p50_us": 1399.9035,
+        "p99_us": 3313.216,
+        "max_us": 41760.601
+      }
+    },
+    {
+      "round": 2,
+      "page_us": 3494,
+      "whole_us": 1823279,
+      "mib_s": 70.20319880819775,
+      "foreground_alone": {
+        "count": 1106,
+        "p50_us": 258.523,
+        "p99_us": 649.65,
+        "max_us": 1001.567
+      },
+      "foreground_with_repair": {
+        "count": 1169,
+        "p50_us": 1393.852,
+        "p99_us": 3266.73,
+        "max_us": 42140.954
+      }
+    },
+    {
+      "round": 3,
+      "page_us": 2980,
+      "whole_us": 1821510,
+      "mib_s": 70.2713782080867,
+      "foreground_alone": {
+        "count": 777,
+        "p50_us": 399.269,
+        "p99_us": 1083.073,
+        "max_us": 1511.152
+      },
+      "foreground_with_repair": {
+        "count": 1203,
+        "p50_us": 1339.437,
+        "p99_us": 3251.854,
+        "max_us": 42096.832
+      }
+    },
+    {
+      "trimmed_source": true,
+      "code": 22,
+      "old_verified_bytes": 12265
+    }
+  ],
+  "artifacts": "/data00/tmp/kyte-lifecycle-model-B3ueMd/replica-repair.bu7i34rv",
+  "start": "2026-11-20T21:49:43.985168+08:00",
+  "finish": "2026-11-20T21:50:12.603969+08:00",
+  "revision": "f074ffde25bcd2d85da029b1b0ed9e102ae62b68",
+  "git_status": "",
+  "kernel": "Linux-5.15.120.bsk.3-amd64-x86_64-with-glibc2.36",
+  "command": [
+    "tests/benchmarks/replica_repair.py",
+    "--build-dir",
+    "/data00/tmp/kyte-boot-sn-review-fNQorTeS/release",
+    "--data-dir",
+    "/data00/tmp/kyte-lifecycle-model-B3ueMd",
+    "--output",
+    "/data00/tmp/kyte-lifecycle-model-B3ueMd/v12-bench-read-0.json",
+    "--mib",
+    "128",
+    "--rounds",
+    "3",
+    "--ec-mib",
+    "0",
+    "--foreground",
+    "read",
+    "--io-mib-per-second",
+    "0"
+  ],
+  "sha256": {
+    "kytestore_chunkserver": "2a0e6b69d42b3c441ead0b7fb120e3c197469a120059b3b804dcbb589d2ba600",
+    "kytestore_ut": "c94b23b218fb72f552fc9e4cb92809770c1be4720c55804fde6903631d92594d",
+    "libkytestore_client.so": "bb7dc986f4a3efb850641c2d257942a4f1e8b7b5b24fa813b2861cbba167249f"
+  }
+}

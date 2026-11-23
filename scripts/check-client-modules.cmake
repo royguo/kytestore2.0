@@ -1,0 +1,36 @@
+execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE symbols ERROR_VARIABLE error)
+if(NOT code EQUAL 0)
+  message(FATAL_ERROR "Cannot inspect client exports: ${error}")
+endif()
+string(REPLACE "\n" ";" lines "${symbols}")
+set(exports 0)
+foreach(line IN LISTS lines)
+  # llvm-nm also prints the version suffix on the absolute ELF version node.
+  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_CLIENT_7(@@KYTESTORE_CLIENT_7)?$")
+    continue()
+  endif()
+  if(NOT line MATCHES " T kytestore_[a-z0-9_]+@@KYTESTORE_CLIENT_7$")
+    message(FATAL_ERROR "Unexpected client ABI export: ${line}")
+  endif()
+  math(EXPR exports "${exports}+1")
+endforeach()
+if(NOT exports EQUAL 25 OR NOT symbols MATCHES "kytestore_client_exchange_trace@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_client_open_target@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_with_profile@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_append_with_result@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_mark_readonly@@KYTESTORE_CLIENT_7")
+  message(FATAL_ERROR "Missing Client C ABI exports")
+endif()
+execute_process(COMMAND "${NM}" -C --defined-only "${CLIENT}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE symbols)
+if(NOT code EQUAL 0 OR symbols MATCHES "kyte::v2::local::(ChunkRepairer|LocalChunkStore|MemoryLocalKV|PhotonChunkServer|PhotonFileChunkFS|PhotonSpdkChunkFS|DiskMetadataDirectory|PhotonChunkJournal|PhotonChunkMetaCheckpoint|RecoverChunks|ChunkServerAdminEndpoint|ChunkServerMetricsReporter|MetricsEncoder)" OR symbols MATCHES "kyte::AdmissionController")
+  message(FATAL_ERROR "Client library contains server/storage implementation or cannot be inspected")
+endif()
+execute_process(COMMAND "${NM}" -C --defined-only "${SERVER}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE symbols)
+if(NOT code EQUAL 0 OR symbols MATCHES "kytestore::client::ClientCore" OR symbols MATCHES "kytestore_client_open" OR (NOT IO_ENGINES AND symbols MATCHES "PhotonFileChunkFS"))
+  message(FATAL_ERROR "Standalone ChunkServer contains the SDK, ClientCore or test file storage, or cannot be inspected")
+endif()
+if(IO_ENGINES AND NOT symbols MATCHES "PhotonFileChunkFS")
+  message(FATAL_ERROR "Experimental ChunkServer is missing its requested directory layout")
+endif()
+message(STATUS "PASS ${exports} C ABI exports; client/server implementation boundaries")

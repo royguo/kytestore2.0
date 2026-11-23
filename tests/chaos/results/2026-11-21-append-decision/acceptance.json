@@ -1,0 +1,182 @@
+{
+  "source_baseline": "c32eb6dec2918b7ddd70f8cf12720ae9da889d92",
+  "workspace": "feature/chunk-repair with the changes in this worklog",
+  "data_backend": "SPDK AIO on /data00; independent O_DIRECT images",
+  "unit_tests": [
+    {
+      "configuration": "SPDK + Photon + fault injection",
+      "passed": 53,
+      "failed": 0,
+      "binary_sha256": "b234fbd937ba77ad0475d07db54b9ac368dcd83335bab02deff94cff65e9bce4"
+    },
+    {
+      "configuration": "SPDK + Photon",
+      "passed": 50,
+      "failed": 0,
+      "binary_sha256": "edcbfea694b2edfcca97420d7aae94e018024ebe8b38e88983141c8fd69a6c56"
+    },
+    {
+      "configuration": "core only",
+      "passed": 12,
+      "failed": 0,
+      "binary_sha256": "395a2b824da012df28306475e0333a92176d6af702c0e144094b66b7790930a9"
+    }
+  ],
+  "package_consumers": [
+    "C11",
+    "C++17"
+  ],
+  "chaos_rounds": [
+    {
+      "seed": 21181,
+      "started": "2026-11-21T23:27:18+0800",
+      "finished": "2026-11-21T23:30:41+0800",
+      "elapsed_seconds": 202.223,
+      "observations": 104,
+      "status": "passed",
+      "backend": "spdk-aio",
+      "scope": "full",
+      "binary_sha256": "822c7b369bd25869ae17e79dd6fec52dde2506691fe7662e8eda65269aaef184",
+      "client_sha256": {
+        "kytestore_ut": "43ff4f5da29300bc29a4d9dd3c7d655d910c07c6cfe0b77813c486e9e1ed6111",
+        "libkytestore_client.so": "11b5e5b7fef6b31331eade02af7fa9be97233cff324c41e0354b042bc9c5f557"
+      },
+      "round_results_sha256": "e683cd7c730d6e46426ec4b16b36c9f8b897d26e7a29e8f26cdaf33be7c2d625"
+    },
+    {
+      "seed": 21183,
+      "started": "2026-11-21T23:32:41+0800",
+      "finished": "2026-11-21T23:36:08+0800",
+      "elapsed_seconds": 207.015,
+      "observations": 104,
+      "status": "passed",
+      "backend": "spdk-aio",
+      "scope": "full",
+      "binary_sha256": "67e6fc1f63893021a7e39e688b3cb0339312fe7f414e67051bf535694e0a14f3",
+      "client_sha256": {
+        "kytestore_ut": "b234fbd937ba77ad0475d07db54b9ac368dcd83335bab02deff94cff65e9bce4",
+        "libkytestore_client.so": "df3efbe8bf5e960d4713a29b30e8d44f4c8df4337a34a42769ebebca808f3c86"
+      },
+      "round_results_sha256": "e4c5c20172220dc3045d257112f45f32a0e8d94e8e95a522e01d55dc9cf9122f"
+    }
+  ],
+  "final_chaos_command": "python3 -B tests/chaos/run.py chunkserver --backend spdk-aio --build-dir BUILD --data-dir EMPTY_DIR --output NEW_RESULT_DIR --rounds 1 --trials 4 --seed 21183",
+  "append_decision_fixture_sha256": "1d1111015227cf7f57011280a35aeb8ac3fc3916666b08705c61b3950869b233",
+  "final_chaos_case_counts": {
+    "allocation_pressure": 1,
+    "append_failure_prefix": 2,
+    "append_recovery": 1,
+    "async_flush": 2,
+    "authoritative_append_and_seal": 1,
+    "broken_read_policy": 1,
+    "capacity_change": 1,
+    "checkpoint_eof_hint": 1,
+    "checkpoint_publication_crash": 2,
+    "chunk_headers": 1,
+    "concurrent_creates": 1,
+    "concurrent_faults": 1,
+    "concurrent_pwrite": 1,
+    "continuous_replica_faults": 1,
+    "cpu_pressure": 1,
+    "crash_during_flush": 1,
+    "crash_first_append": 1,
+    "degraded_ec_install": 1,
+    "fenced_recreate_delete": 2,
+    "flush_error": 2,
+    "full_journal_recovery": 1,
+    "independent_creates": 1,
+    "injection": 25,
+    "io_hang": 2,
+    "maintenance_isolation": 1,
+    "maintenance_scrub_repair": 1,
+    "missing_journal": 1,
+    "network_crc": 1,
+    "normal_service": 1,
+    "page_swap_and_delete": 1,
+    "pending_delete_reclaim": 1,
+    "pwrite_oracle": 1,
+    "qps_limit": 1,
+    "queued_deadline": 2,
+    "queued_read_deadline": 1,
+    "random_crash": 10,
+    "recovery_read_isolation": 1,
+    "repair_gc_retry": 1,
+    "repair_page_sequences": 1,
+    "replica_fault": 17,
+    "resize_failure_and_seal": 1,
+    "retention_isolation": 1,
+    "seal_footer_recovery": 1,
+    "shutdown_late_completion": 1,
+    "slow_write_admission": 1,
+    "stale_suffix_sequence": 1,
+    "write_sequence_barrier": 1,
+    "zero_suffix": 1
+  },
+  "final_focus": [
+    {
+      "case": "append_recovery",
+      "first_zero_eof": 4082,
+      "preserved_length_on_mismatch": 4086,
+      "concurrent_writers": 8,
+      "crc_readonly_and_matching_retry_survived_restart": true
+    },
+    {
+      "case": "authoritative_append_and_seal",
+      "interrupted_seal_completed": true,
+      "replicas": 3,
+      "decisions": 6,
+      "confirmed_prefix": 4183,
+      "final_size": 12376,
+      "verified_suffix_bytes": 8294,
+      "repaired_pages": [
+        [
+          1,
+          1
+        ]
+      ],
+      "early_mismatch": true,
+      "completed_before_device_error": true,
+      "restart_verified": true
+    },
+    {
+      "case": "append_failure_prefix",
+      "site": "aio.submit_error",
+      "code": 25,
+      "write_recovery_required": false,
+      "published_prefix_verified": true,
+      "restarted": true
+    },
+    {
+      "case": "append_failure_prefix",
+      "site": "spdk.write_complete",
+      "code": 12,
+      "write_recovery_required": true,
+      "published_prefix_verified": true,
+      "restarted": true
+    },
+    {
+      "case": "normal_service",
+      "workers": 8,
+      "verified_write_read_pairs": 512,
+      "recreated_id_verified": true,
+      "verified_restarts": 2,
+      "seconds": 1.6851471588015556
+    },
+    {
+      "case": "maintenance_scrub_repair",
+      "verified_bytes": 2097171,
+      "page_verified": 4082,
+      "cold_crc_found": true,
+      "discard_preserved": true,
+      "foreground_deferred_ticks": 476,
+      "auto_attempts": 2,
+      "auto_completed": 1,
+      "install_survived_restart": true,
+      "accelerated_seconds": 0.1139,
+      "donor_connections": 3,
+      "donor_charged_bytes": 6303744,
+      "donor_seconds": 1.6178
+    }
+  ],
+  "final_report": "full-matrix.json"
+}

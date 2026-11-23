@@ -1,0 +1,90 @@
+{
+  "source_head": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "working_tree_build": true,
+  "backend": "SPDK AIO on per-case 64 MiB O_DIRECT files under /data00/tmp (ext4)",
+  "binary_sha256": "cfdfe2c2ad34c8f791b823a84ccbe152c5940710f4f001d0745314b846c39390",
+  "runner": "python3 tests/chaos/run.py chunkserver --backend spdk-aio --data-dir /data00/tmp --seed 20261119 --trials 4 --rounds 3",
+  "rounds": [
+    {
+      "seed": 20261119,
+      "observations": 58,
+      "status": "passed",
+      "availability_gaps": 0
+    },
+    {
+      "seed": 20261120,
+      "observations": 58,
+      "status": "passed",
+      "availability_gaps": 0
+    },
+    {
+      "seed": 20261121,
+      "observations": 58,
+      "status": "passed",
+      "availability_gaps": 0
+    }
+  ],
+  "per_round_checks": {
+    "capacity_change": {
+      "mixed_policies": 2,
+      "overflow_eof": 1042983,
+      "checked_bytes": 2085966,
+      "old_and_new_defaults": true,
+      "growth_rejected_after_restart": true,
+      "dirty_first_format": true
+    },
+    "allocation_pressure": {
+      "thin_empty": 12,
+      "thick_reserved": 7,
+      "thin_write_nospace": true,
+      "retry_after_delete": true
+    },
+    "resize_failure_and_seal": {
+      "failed_barriers": 2,
+      "restarted_and_sealed": true
+    },
+    "concurrent_pwrite": {
+      "same_chunk_read_during_write": true,
+      "grouped_crossing_rejected": true
+    },
+    "pwrite_oracle": {
+      "verified_overwrites": 96,
+      "recovered_chunks": 2,
+      "corrupt_boundary_rejected": true
+    }
+  },
+  "additional_forced_memory_pressure_restarts": 6,
+  "unit_tests": {
+    "release": {
+      "passed": 44,
+      "binary_sha256": "275f1e8aad17724265622cd0c00abe0aecaaec76f1fc8b4595127b45521fd267"
+    },
+    "debug": {
+      "passed": 47,
+      "binary_sha256": "f913ad573faf36384a051f65309b9d7f64313eddd66c8388904bb08b8bcd1dad"
+    }
+  },
+  "coverage_from_clean_ut": {
+    "line_covered": 6056,
+    "line_total": 6431,
+    "line_percent": 94.2,
+    "function_percent": 96.2,
+    "branch_percent": 57.8
+  },
+  "installed_sdk": {
+    "release_server": "db08a1695e4f0ea667847110db053234121b0e83ef0ed4ad2dd26c000708b571",
+    "installed_client": "efcb0332fc13e7bc33ca98c09033ca0dde468d2ab75d1e3f2bbb4d6215236a3b",
+    "public_api": "C++17",
+    "file_empty_allocated_bytes": [
+      8192,
+      0
+    ],
+    "file_observed_eof": 115,
+    "aio_mib": 176,
+    "capacity": 4090,
+    "accepted_payload": 67108864,
+    "observed_eof": 67112954,
+    "larger_payload_refused": true,
+    "full_readback_before_and_after_sigkill": true
+  }
+}

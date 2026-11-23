@@ -1,0 +1,18 @@
+mixed/8/checkpoint_us=0/extra=100000 runs=3 success_ops_s=10051.7 p50_us=706.599 p99_us=2285.84 p999_us=3705.57 cpu_percent_one_core=40.845 maxrss_KiB=11828.0 success=8000.0 conflicts=0.0 errors=0.0
+mixed/8/checkpoint_us=100000/extra=100000 runs=3 success_ops_s=9088.62 p50_us=749.991 p99_us=2615.29 p999_us=5467.55 cpu_percent_one_core=49.757 maxrss_KiB=17872.0 success=8000.0 conflicts=0.0 errors=0.0
+Crc32c/4096 runs=3 MiB_s=8303.45 ns_per_crc=470.437 checksum=523114047249855.0
+append/1 runs=3 success_ops_s=4237.55 p50_us=172.282 p99_us=1096.73 p999_us=3001.56 cpu_percent_one_core=28.653 maxrss_KiB=3764.0 success=1000.0 conflicts=0.0 errors=0.0
+append/32 runs=3 success_ops_s=7501.55 p50_us=3824.92 p99_us=10360.7 p999_us=19119.4 cpu_percent_one_core=37.122 maxrss_KiB=5684.0 success=32000.0 conflicts=0.0 errors=0.0
+append/8 runs=3 success_ops_s=7636.88 p50_us=889.266 p99_us=3082.32 p999_us=5304.25 cpu_percent_one_core=34.298 maxrss_KiB=4276.0 success=8000.0 conflicts=0.0 errors=0.0
+hot-append/1 runs=3 success_ops_s=4618.79 p50_us=173.768 p99_us=714.883 p999_us=2238.51 cpu_percent_one_core=31.403 maxrss_KiB=3892.0 success=1000.0 conflicts=0.0 errors=0.0
+hot-append/32 runs=3 success_ops_s=1182.65 p50_us=618.824 p99_us=3614.84 p999_us=5500.49 cpu_percent_one_core=74.734 maxrss_KiB=4788.0 success=1000.0 conflicts=31000.0 errors=0.0
+hot-append/8 runs=3 success_ops_s=3563.6 p50_us=241.633 p99_us=1045.34 p999_us=2251.33 cpu_percent_one_core=60.15 maxrss_KiB=4020.0 success=1000.0 conflicts=7000.0 errors=0.0
+hot-read/1 runs=3 success_ops_s=10225.3 p50_us=92.518 p99_us=489.285 p999_us=1002.24 cpu_percent_one_core=38.193 maxrss_KiB=3636.0 success=1000.0 conflicts=0.0 errors=0.0
+hot-read/32 runs=3 success_ops_s=7977.11 p50_us=3805.06 p99_us=8640.08 p999_us=12708.8 cpu_percent_one_core=37.212 maxrss_KiB=5428.0 success=32000.0 conflicts=0.0 errors=0.0
+hot-read/8 runs=3 success_ops_s=7315.58 p50_us=948.08 p99_us=3325.39 p999_us=6117.75 cpu_percent_one_core=40.042 maxrss_KiB=4276.0 success=8000.0 conflicts=0.0 errors=0.0
+mixed/1 runs=3 success_ops_s=3811.01 p50_us=236.702 p99_us=787.674 p999_us=2925.39 cpu_percent_one_core=28.371 maxrss_KiB=3892.0 success=1000.0 conflicts=0.0 errors=0.0
+mixed/32 runs=3 success_ops_s=11491.9 p50_us=2648.18 p99_us=8011.76 p999_us=12256.1 cpu_percent_one_core=46.272 maxrss_KiB=5940.0 success=32000.0 conflicts=0.0 errors=0.0
+mixed/8 runs=3 success_ops_s=10360.6 p50_us=683.729 p99_us=2666.83 p999_us=5208.56 cpu_percent_one_core=44.049 maxrss_KiB=4276.0 success=8000.0 conflicts=0.0 errors=0.0
+read/1 runs=3 success_ops_s=8030.88 p50_us=103.867 p99_us=487.231 p999_us=1273.47 cpu_percent_one_core=25.797 maxrss_KiB=3636.0 success=1000.0 conflicts=0.0 errors=0.0
+read/32 runs=3 success_ops_s=42446.3 p50_us=623.637 p99_us=2314.05 p999_us=8565.26 cpu_percent_one_core=88.782 maxrss_KiB=5812.0 success=32000.0 conflicts=0.0 errors=0.0
+read/8 runs=3 success_ops_s=28277.1 p50_us=187.074 p99_us=967.991 p999_us=1652.96 cpu_percent_one_core=61.431 maxrss_KiB=4276.0 success=8000.0 conflicts=0.0 errors=0.0

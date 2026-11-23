@@ -1,0 +1,11 @@
+2026/11/18 00:56:00.806293|INFO |th=00007F4F5E403000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
+[90m2026/11/18 00:56:00.806320|DEBUG|th=00007F4F5E403000|reset_handle.cpp:27|ResetHandle:push [this=00007F4F5E40A010]
+[0m[90m2026/11/18 00:56:00.806337|DEBUG|th=00007F4F5E403000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1818005]
+[0m2026/11/18 00:56:03.382986|INFO |th=00007F4F5E403000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
+[90m2026/11/18 00:56:03.382998|DEBUG|th=00007F4F5E403000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F4F5E40A010]
+[0mbackend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
+spdk-aio,chunks,append,2,64,1,1,67108864,4,227.959,332161,332468,1.14716,291184,4,1028,0,0,0,0
+spdk-aio,chunks,read,2,64,1,1,67108864,4,176.378,330936,357697,1.48712,291184,4,1028,0,0,0,0
+aio_image=/workspace/kytestore-aio-tests-20261118/aio-trial-z_80lk_f/device.img size=286261248 allocated=286265344 direct_io=1
+[WARNING 20765108950 ms chunkserver_client.cc:41] large client IO: op=2 chunk=1 bytes=67108864 exceeds soft limit 16 MiB; hard limit 64 MiB must not be exceeded
+[WARNING 20765108957 ms photon_chunk_server.cc:252] large server IO: op=2 chunk=1 bytes=67108864 exceeds soft limit 16 MiB; hard limit 64 MiB must not be exceeded

@@ -1,0 +1,215 @@
+{
+  "tested_revision": "f074ffde25bcd2d85da029b1b0ed9e102ae62b68",
+  "branch": "feature/chunk-repair",
+  "date": "2026-11-20T21:51:31.561935+08:00",
+  "kernel": "5.15.120.bsk.3-amd64",
+  "backend": "SPDK AIO O_DIRECT on /data00, ext4 guest /dev/vdb, TCP loopback",
+  "metadata_bytes": {
+    "directory_record": 128,
+    "previous_directory_record": 104,
+    "checkpoint_record": 64,
+    "journal_event": 4096,
+    "rpc_info": 64,
+    "rpc_replica": 56,
+    "c_info": 80
+  },
+  "suites": {
+    "base": {
+      "passed": 12,
+      "failed": 0,
+      "log_sha256": "e98b9b6d3a1af1ae0f651a3022d1c62390c6fbc88da6b42d34a78587375648f6",
+      "ut_binary_sha256": "0b98240740d0649bd35f960782c32aacb35a780306925ae3a4f0f973d78152b8",
+      "runtime_evidence": "/data00/tmp/kyte-boot-sn-review-fNQorTeS/lean/ut-results-3902190"
+    },
+    "photon_spdk_release": {
+      "passed": 48,
+      "failed": 0,
+      "log_sha256": "1db2da98fb2fd88c2e04248a1aa16258bc360347b4910ce70ff6190b466dac88",
+      "ut_binary_sha256": "c94b23b218fb72f552fc9e4cb92809770c1be4720c55804fde6903631d92594d",
+      "runtime_evidence": "/data00/tmp/kyte-boot-sn-review-fNQorTeS/release/ut-results-3902285"
+    },
+    "photon_spdk_fault_injection": {
+      "passed": 51,
+      "failed": 0,
+      "log_sha256": "963c6be45241b2c22444a90f9030e256ae3055d78492ae74837fec7c985e0915",
+      "ut_binary_sha256": "9c61ec3138046fe4bb7509e85fbae0345c30e8948f72796c656661bd9a17011a",
+      "runtime_evidence": "/data00/tmp/kyte-boot-sn-review-fNQorTeS/build/ut-results-3902284"
+    }
+  },
+  "storage_chaos": {
+    "manifest": {
+      "backend": "spdk-aio",
+      "seed": 3911,
+      "trials": 2,
+      "rounds": [
+        {
+          "seed": 3911,
+          "exit": 0
+        }
+      ],
+      "binary_sha256": "be0eb16b40ad12247ddb7f9557eeff0c6ed80e5ca041aed041cbdf2c7a83c5ed"
+    },
+    "observations": 76,
+    "gaps": [],
+    "results": "aio-3911.json"
+  },
+  "previous_run": {
+    "revision": "819424766ee3d9fe8f82756522006ba579b1b12e",
+    "seed": 3895,
+    "observations": 76,
+    "gaps": []
+  },
+  "install_gate": {
+    "cases": {
+      "normal": {
+        "uid": 11853122922422375237,
+        "state": {
+          "eof": 16367,
+          "phase": 1,
+          "health": 0,
+          "readable_end": 16367,
+          "sn": 1
+        },
+        "verified_data_bytes": 12285,
+        "discarded_pages": 1,
+        "source_sha256": "5fffa9ce4f2b4444cb89b6f7d6cffc6a6cfc136336258c099ef88825d1fdfe7e"
+      },
+      "repair.before_replace_pause": {
+        "uid": 5447575591774447104,
+        "state": {
+          "eof": 16367,
+          "phase": 1,
+          "health": 0,
+          "readable_end": 16367,
+          "sn": 7
+        },
+        "verified_data_bytes": 12285,
+        "discarded_pages": 1,
+        "source_sha256": "5fffa9ce4f2b4444cb89b6f7d6cffc6a6cfc136336258c099ef88825d1fdfe7e"
+      },
+      "repair.after_replace_pause": {
+        "uid": 5006672060955258188,
+        "state": {
+          "eof": 16367,
+          "phase": 1,
+          "health": 0,
+          "readable_end": 16367,
+          "sn": 8
+        },
+        "verified_data_bytes": 12285,
+        "discarded_pages": 1,
+        "source_sha256": "5fffa9ce4f2b4444cb89b6f7d6cffc6a6cfc136336258c099ef88825d1fdfe7e"
+      }
+    },
+    "artifacts": "/data00/tmp/kyte-lifecycle-model-B3ueMd/replica-lifecycle.3u8liu3_"
+  },
+  "replace_gate": {
+    "target_io_limit_mib_s": 64,
+    "bytes_per_chunk": 4194323,
+    "window_pages": 1024,
+    "source_cpu": 2,
+    "target_cpu": 3,
+    "foreground_io": "read",
+    "mode": "SPDK AIO O_DIRECT two processes; TCP loopback; target foreground 4 KiB QD1",
+    "results": [
+      {
+        "round": 1,
+        "page_us": 2660,
+        "whole_us": 150056,
+        "mib_s": 26.656835580130164,
+        "foreground_alone": {
+          "count": 658,
+          "p50_us": 541.8610000000001,
+          "p99_us": 1017.145,
+          "max_us": 1657.608
+        },
+        "foreground_with_repair": {
+          "count": 364,
+          "p50_us": 360.4545,
+          "p99_us": 1527.296,
+          "max_us": 3205.309
+        }
+      },
+      {
+        "crash": "repair.before_replace_pause",
+        "selected_new": false,
+        "verified": 4194323,
+        "receipt": {
+          "code": 12,
+          "verified": 0,
+          "uid": 0,
+          "published": 0,
+          "us": 176328,
+          "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed"
+        }
+      },
+      {
+        "crash": "repair.after_replace_pause",
+        "selected_new": true,
+        "verified": 4194323,
+        "receipt": {
+          "code": 12,
+          "verified": 0,
+          "uid": 0,
+          "published": 0,
+          "us": 180156,
+          "detail": "io_error: transport: Connection reset by peer; RPC outcome unconfirmed"
+        }
+      },
+      {
+        "trimmed_source": true,
+        "code": 22,
+        "old_verified_bytes": 12265
+      },
+      {
+        "ec_round": 1,
+        "state": "sealed",
+        "shard_bytes": 4194323,
+        "source_shards": 6,
+        "page_us": 5520,
+        "whole_us": 223538,
+        "mib_s": 17.89413039309653
+      }
+    ],
+    "artifacts": "/data00/tmp/kyte-lifecycle-model-B3ueMd/replica-repair.9d3hrzvc",
+    "start": "2026-11-20T21:47:35.958776+08:00",
+    "finish": "2026-11-20T21:47:42.250889+08:00",
+    "revision": "f074ffde25bcd2d85da029b1b0ed9e102ae62b68",
+    "git_status": "",
+    "kernel": "Linux-5.15.120.bsk.3-amd64-x86_64-with-glibc2.36",
+    "command": [
+      "tests/benchmarks/replica_repair.py",
+      "--build-dir",
+      "/data00/tmp/kyte-boot-sn-review-fNQorTeS/build",
+      "--data-dir",
+      "/data00/tmp/kyte-lifecycle-model-B3ueMd",
+      "--output",
+      "/data00/tmp/kyte-lifecycle-model-B3ueMd/v12-replace-crash.json",
+      "--rounds",
+      "1",
+      "--mib",
+      "4",
+      "--ec-mib",
+      "4",
+      "--crash-points",
+      "--io-mib-per-second",
+      "64"
+    ],
+    "sha256": {
+      "kytestore_chunkserver": "f834303babf9d2487b73c87e1c65ad91bfde04dcd4ac887ecb6f00213dba96b8",
+      "kytestore_ut": "9c61ec3138046fe4bb7509e85fbae0345c30e8948f72796c656661bd9a17011a",
+      "libkytestore_client.so": "ab3e7d2324ec110bb30f1c172b8ff9ce4212e84acb40fb640a53e101a8e87ee4"
+    }
+  },
+  "binaries_sha256": {
+    "kytestore_chunkserver": "f834303babf9d2487b73c87e1c65ad91bfde04dcd4ac887ecb6f00213dba96b8",
+    "kytestore_ut": "9c61ec3138046fe4bb7509e85fbae0345c30e8948f72796c656661bd9a17011a",
+    "libkytestore_client.so": "ab3e7d2324ec110bb30f1c172b8ff9ce4212e84acb40fb640a53e101a8e87ee4",
+    "chunkserver_chaos": "be0eb16b40ad12247ddb7f9557eeff0c6ed80e5ca041aed041cbdf2c7a83c5ed"
+  },
+  "fixture_sha256": {
+    "tests/chaos/replica_lifecycle.py": "5ce35c1d5ab1ad677b5c8272f6c53b5ba91d17eca8b988b2e59eda15502c7599",
+    "tests/chaos/aio.py": "78d8aee35bb4884802e3ed32819e3f759ac27c5c7c052f3a728902b51f9ad43c",
+    "tests/benchmarks/replica_repair.py": "6fd46e7ca71e90b64571010e29fbe5bc13fcc5fa9fc74b08ad31e1b5946fbd64"
+  }
+}

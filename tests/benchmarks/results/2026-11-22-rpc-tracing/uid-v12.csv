@@ -1,0 +1,13 @@
+suite,trial,backend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
+chunkserver,1,spdk-aio,chunks,append,4,64,4,4,4096,512,19.3759,739.394,1498.02,0.121747,102784,512,512,0,0,1,0
+chunkserver,1,spdk-aio,chunks,read,4,64,4,4,4096,512,27.3703,479.598,1245.54,0.086373,102784,512,512,0,0,1,0
+chunkserver,2,spdk-aio,chunks,append,4,64,4,4,4096,512,22.122,677.266,1292.38,0.108822,103084,512,512,0,0,1,0
+chunkserver,2,spdk-aio,chunks,read,4,64,4,4,4096,512,30.8997,458.298,919.029,0.080023,103084,512,512,0,0,1,0
+chunkserver,3,spdk-aio,chunks,append,4,64,4,4,4096,512,21.1708,714.523,1219.4,0.112474,102892,512,512,0,0,1,0
+chunkserver,3,spdk-aio,chunks,read,4,64,4,4,4096,512,26.5271,591.475,1152.06,0.09206,102892,512,512,0,0,1,0
+chunkserver,1,spdk-aio,chunks,append,4,64,4,4,65536,512,188.951,1124.14,2525.32,0.199115,104064,512,512,0,0,1,0
+chunkserver,1,spdk-aio,chunks,read,4,64,4,4,65536,512,170.211,1410.75,2483.58,0.219483,104064,512,512,0,0,1,0
+chunkserver,2,spdk-aio,chunks,append,4,64,4,4,65536,512,191.582,1134.32,2477.27,0.199039,104380,512,512,0,0,1,0
+chunkserver,2,spdk-aio,chunks,read,4,64,4,4,65536,512,169.762,1286.93,2544.07,0.218294,104380,512,512,0,0,1,0
+chunkserver,3,spdk-aio,chunks,append,4,64,4,4,65536,512,189.332,1139.69,2953.3,0.199775,104448,512,512,0,0,1,0
+chunkserver,3,spdk-aio,chunks,read,4,64,4,4,65536,512,175.934,1234.2,2598.31,0.213436,104448,512,512,0,0,1,0

@@ -1,0 +1,565 @@
+{
+  "base_commit": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "source_state": "working tree with uncommitted capacity and PWrite changes",
+  "backend": "SPDK AIO on fresh scratch file images under /data00/tmp, O_DIRECT verified on ready processes, /dev/vdb ext4",
+  "sha256": {
+    "kytestore_chunkserver": "db08a1695e4f0ea667847110db053234121b0e83ef0ed4ad2dd26c000708b571",
+    "chunkserver_chaos": "cfdfe2c2ad34c8f791b823a84ccbe152c5940710f4f001d0745314b846c39390",
+    "chunkserver_bench": "e9418d95561d9448712542f43d4df9ed3390a144508629a5e981dcda9c2d2b2c",
+    "libkytestore_client.so.1": "efcb0332fc13e7bc33ca98c09033ca0dde468d2ab75d1e3f2bbb4d6215236a3b"
+  },
+  "lifecycle_and_recovery": {
+    "deleted_quota": {
+      "fixture": "Release, max_records=8, 8 distinct thin Create/Delete pairs, then Create with a ninth ID before and after process kill/reopen",
+      "result": {
+        "case": "deleted_record_quota",
+        "limit": 8,
+        "after_reclaim": {
+          "records": 8,
+          "locators": 0,
+          "bytes": 1440
+        },
+        "deleted": 8,
+        "new_create": 31,
+        "restart_new_create": 31
+      }
+    },
+    "orphan_blob": {
+      "fixture": "64 MiB images, default 8 MiB thick blobs. Inject exactly one journal.write error at Create in the chaos server, kill, and load the same image without injection. Query that ID, then fill the disk using fresh IDs. The clean control uses the same image geometry.",
+      "affected": {
+        "case": "orphan",
+        "further_thick_creates": 6,
+        "full_code": 25,
+        "create_error": 7,
+        "get": 2,
+        "retry_create": 3,
+        "delete": 2,
+        "records": 0,
+        "locators": 1
+      },
+      "control": {
+        "case": "orphan-control",
+        "further_thick_creates": 7,
+        "full_code": 25
+      }
+    },
+    "footer_read_failure": {
+      "fixture": "For each fresh image write and seal 3 chunks, kill, arm spdk.read during startup, skip one footer read and fail the next one exactly once, then reopen without faults and verify all 3 byte ranges.",
+      "trials": [
+        {
+          "trial": 0,
+          "error_code": 7,
+          "error": "io_error: fault injected: spdk.read",
+          "opened_rpc": false,
+          "chunks_verified_next_start": 3
+        },
+        {
+          "trial": 1,
+          "error_code": 24,
+          "error": "io_timeout: fault injected: spdk.read",
+          "opened_rpc": false,
+          "chunks_verified_next_start": 3
+        },
+        {
+          "trial": 2,
+          "error_code": 7,
+          "error": "io_error: fault injected: spdk.read",
+          "opened_rpc": false,
+          "chunks_verified_next_start": 3
+        }
+      ]
+    },
+    "tail_scan": {
+      "fixture": "Release, six chunks per image; empty thick, nonempty thick, nonempty thin, sealed thick. Each nonempty chunk contains exactly one byte. Kill then repeat startup and readback three times. Counters are recovery data/footer pages; each page spans 4096 bytes.",
+      "results": [
+        {
+          "case": "recovery_empty",
+          "chunks": 6,
+          "capacity": 8372230,
+          "trials": [
+            {
+              "ms_to_ready": 184.36,
+              "candidates": 6,
+              "pages": 0,
+              "damaged": 0,
+              "empty_fast_paths": 6,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 184.36,
+              "candidates": 6,
+              "pages": 0,
+              "damaged": 0,
+              "empty_fast_paths": 6,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 173.86,
+              "candidates": 6,
+              "pages": 0,
+              "damaged": 0,
+              "empty_fast_paths": 6,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            }
+          ]
+        },
+        {
+          "case": "recovery_thick",
+          "chunks": 6,
+          "capacity": 8372230,
+          "trials": [
+            {
+              "ms_to_ready": 276.66,
+              "candidates": 6,
+              "pages": 12288,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 275.52,
+              "candidates": 6,
+              "pages": 12288,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 275.49,
+              "candidates": 6,
+              "pages": 12288,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            }
+          ]
+        },
+        {
+          "case": "recovery_thin",
+          "chunks": 6,
+          "capacity": 8372230,
+          "trials": [
+            {
+              "ms_to_ready": 183.7,
+              "candidates": 6,
+              "pages": 1536,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 183.79,
+              "candidates": 6,
+              "pages": 1536,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 183.95,
+              "candidates": 6,
+              "pages": 1536,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            }
+          ]
+        },
+        {
+          "case": "recovery_sealed",
+          "chunks": 6,
+          "capacity": 8372230,
+          "trials": [
+            {
+              "ms_to_ready": 184.36,
+              "candidates": 6,
+              "pages": 6,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 174.19,
+              "candidates": 6,
+              "pages": 6,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            },
+            {
+              "ms_to_ready": 173.54,
+              "candidates": 6,
+              "pages": 6,
+              "damaged": 0,
+              "empty_fast_paths": 0,
+              "missing": 0,
+              "rollback": 0,
+              "recovered_seals": 0
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "read_isolation": {
+    "cold_open": {
+      "fixture": "5 chunks, max_open_handles=3, unchanged io_depth=32, request timeout 200 ms. Suppress a native AIO completion during Create of a sixth chunk. Read a full page through a cached handle; read another using an uncached handle on a separate connection; query the latter via GetInfo. Kill, load without injection and verify both byte ranges.",
+      "trials": [
+        {
+          "case": "stalled_create_cold_open",
+          "round": 0,
+          "configured_ms": 200,
+          "hot_ms": 1.95,
+          "hot_code": 0,
+          "cold_ready_at_550ms": false,
+          "cold_code": null,
+          "getinfo_code": 0,
+          "inflight_at_550ms": 2,
+          "restart_verified": true
+        },
+        {
+          "case": "stalled_create_cold_open",
+          "round": 1,
+          "configured_ms": 200,
+          "hot_ms": 2.22,
+          "hot_code": 0,
+          "cold_ready_at_550ms": false,
+          "cold_code": null,
+          "getinfo_code": 0,
+          "inflight_at_550ms": 2,
+          "restart_verified": true
+        },
+        {
+          "case": "stalled_create_cold_open",
+          "round": 2,
+          "configured_ms": 200,
+          "hot_ms": 2.04,
+          "hot_code": 0,
+          "cold_ready_at_550ms": false,
+          "cold_code": null,
+          "getinfo_code": 0,
+          "inflight_at_550ms": 2,
+          "restart_verified": true
+        }
+      ]
+    },
+    "queued_read": {
+      "fixture": "Controlled io_depth=1, request timeout 150 ms; hold the first append coroutine at spdk.resume for 600 ms. Send a full-page read for a different chunk, check the socket and inflight count at 320 ms. All six runs verified the second chunk on a fresh request after the delay. The last three trials also retained the exception text.",
+      "trials": [
+        {
+          "case": "queued_read",
+          "round": 0,
+          "configured_ms": 150,
+          "hold_ms": 600,
+          "read_after_ms": 599.62,
+          "read_result": "RuntimeError",
+          "first_result": "RuntimeError",
+          "readable_before_320ms": false,
+          "inflight_at_320ms": 2
+        },
+        {
+          "case": "queued_read",
+          "round": 1,
+          "configured_ms": 150,
+          "hold_ms": 600,
+          "read_after_ms": 599.72,
+          "read_result": "RuntimeError",
+          "first_result": "RuntimeError",
+          "readable_before_320ms": false,
+          "inflight_at_320ms": 2
+        },
+        {
+          "case": "queued_read",
+          "round": 2,
+          "configured_ms": 150,
+          "hold_ms": 600,
+          "read_after_ms": 599.91,
+          "read_result": "RuntimeError",
+          "first_result": "RuntimeError",
+          "readable_before_320ms": false,
+          "inflight_at_320ms": 2
+        },
+        {
+          "case": "queued_read",
+          "round": 3,
+          "configured_ms": 150,
+          "hold_ms": 600,
+          "read_after_ms": 599.5,
+          "read_result": "RuntimeError: unexpected EOF",
+          "first_result": "RuntimeError: unexpected EOF",
+          "readable_before_320ms": false,
+          "inflight_at_320ms": 2
+        },
+        {
+          "case": "queued_read",
+          "round": 4,
+          "configured_ms": 150,
+          "hold_ms": 600,
+          "read_after_ms": 599.55,
+          "read_result": "RuntimeError: unexpected EOF",
+          "first_result": "RuntimeError: unexpected EOF",
+          "readable_before_320ms": false,
+          "inflight_at_320ms": 2
+        },
+        {
+          "case": "queued_read",
+          "round": 5,
+          "configured_ms": 150,
+          "hold_ms": 600,
+          "read_after_ms": 599.94,
+          "read_result": "RuntimeError: unexpected EOF",
+          "first_result": "RuntimeError: unexpected EOF",
+          "readable_before_320ms": false,
+          "inflight_at_320ms": 2
+        }
+      ]
+    }
+  },
+  "forward_pwrite": {
+    "fixture": "Release, new thin chunk, write a single byte at offset 32 MiB. Check EOF, the first zero page, and the final 4090 gap bytes plus the supplied byte. Physical bytes come from the PWrite operation counter, reservation is computed from PayloadReservation(length).",
+    "result": {
+      "case": "forward_gap",
+      "payload": 1,
+      "logical_offset": 33554432,
+      "physical_write_bytes": 33607680,
+      "elapsed_ms": 126.07,
+      "admission_reserved_bytes": 8194
+    }
+  },
+  "steady_state_benchmark": {
+    "method": "Real SDK, C client, loopback RPC and SPDK AIO, eight producer threads on separate chunks. Each configuration runs one warmup and three measured trials, verifies every read, samples 1/8 of operations. Fixture uses a volatile lifecycle outside the measured data path. Throughput and P99 are medians across trials; backend_io_over_chunk is the ratio of sampled stage elapsed-time sums, and includes completion polling.",
+    "results": [
+      {
+        "operation": "append",
+        "channels": 2,
+        "payload_bytes": 65536,
+        "operations_per_trial": 1024,
+        "median_mib_s": 152.07,
+        "median_trial_p99_ms": 5.802,
+        "mib_s_by_trial": [
+          135.83,
+          152.071,
+          160.679
+        ],
+        "backend_io_over_chunk_by_trial": [
+          0.98,
+          0.976,
+          0.975
+        ],
+        "io_pending_peak_by_trial": [
+          2,
+          2,
+          1
+        ],
+        "busy_retries": 0,
+        "max_io_waiters": 0,
+        "dma_refusals": 0
+      },
+      {
+        "operation": "read",
+        "channels": 2,
+        "payload_bytes": 65536,
+        "operations_per_trial": 1024,
+        "median_mib_s": 188.43,
+        "median_trial_p99_ms": 4.194,
+        "mib_s_by_trial": [
+          174.599,
+          199.148,
+          188.425
+        ],
+        "backend_io_over_chunk_by_trial": [
+          0.977,
+          0.974,
+          0.975
+        ],
+        "io_pending_peak_by_trial": [
+          2,
+          2,
+          2
+        ],
+        "busy_retries": 0,
+        "max_io_waiters": 0,
+        "dma_refusals": 0
+      },
+      {
+        "operation": "append",
+        "channels": 8,
+        "payload_bytes": 65536,
+        "operations_per_trial": 1024,
+        "median_mib_s": 181.47,
+        "median_trial_p99_ms": 5.475,
+        "mib_s_by_trial": [
+          181.765,
+          178.427,
+          181.465
+        ],
+        "backend_io_over_chunk_by_trial": [
+          0.995,
+          0.995,
+          0.995
+        ],
+        "io_pending_peak_by_trial": [
+          8,
+          8,
+          8
+        ],
+        "busy_retries": 0,
+        "max_io_waiters": 0,
+        "dma_refusals": 0
+      },
+      {
+        "operation": "read",
+        "channels": 8,
+        "payload_bytes": 65536,
+        "operations_per_trial": 1024,
+        "median_mib_s": 169.6,
+        "median_trial_p99_ms": 5.365,
+        "mib_s_by_trial": [
+          169.601,
+          171.104,
+          169.55
+        ],
+        "backend_io_over_chunk_by_trial": [
+          0.996,
+          0.995,
+          0.996
+        ],
+        "io_pending_peak_by_trial": [
+          8,
+          8,
+          8
+        ],
+        "busy_retries": 0,
+        "max_io_waiters": 0,
+        "dma_refusals": 0
+      },
+      {
+        "operation": "append",
+        "channels": 8,
+        "payload_bytes": 1048576,
+        "operations_per_trial": 192,
+        "median_mib_s": 183.66,
+        "median_trial_p99_ms": 51.251,
+        "mib_s_by_trial": [
+          183.326,
+          183.865,
+          183.661
+        ],
+        "backend_io_over_chunk_by_trial": [
+          0.997,
+          0.996,
+          0.997
+        ],
+        "io_pending_peak_by_trial": [
+          8,
+          8,
+          8
+        ],
+        "busy_retries": 0,
+        "max_io_waiters": 0,
+        "dma_refusals": 0
+      },
+      {
+        "operation": "read",
+        "channels": 8,
+        "payload_bytes": 1048576,
+        "operations_per_trial": 192,
+        "median_mib_s": 178.91,
+        "median_trial_p99_ms": 50.159,
+        "mib_s_by_trial": [
+          178.913,
+          178.923,
+          178.885
+        ],
+        "backend_io_over_chunk_by_trial": [
+          0.996,
+          0.996,
+          0.995
+        ],
+        "io_pending_peak_by_trial": [
+          8,
+          8,
+          8
+        ],
+        "busy_retries": 0,
+        "max_io_waiters": 0,
+        "dma_refusals": 0
+      }
+    ]
+  },
+  "single_stream_batch_comparison": {
+    "method": "1 thread, 1 channel, 1 chunk, 64 operations of 1 MiB per operation type. One warmup pair and three measured pairs, alternating order.",
+    "results": [
+      {
+        "batch_pages": 64,
+        "operation": "append",
+        "mib_s_by_trial": [
+          202.231,
+          201.246,
+          202.276
+        ],
+        "median_mib_s": 202.231,
+        "backend_submissions_per_request": 5,
+        "peak_outstanding": 1
+      },
+      {
+        "batch_pages": 64,
+        "operation": "read",
+        "mib_s_by_trial": [
+          179.093,
+          179.054,
+          179.119
+        ],
+        "median_mib_s": 179.093,
+        "backend_submissions_per_request": 5,
+        "peak_outstanding": 1
+      },
+      {
+        "batch_pages": 256,
+        "operation": "append",
+        "mib_s_by_trial": [
+          209.62,
+          211.441,
+          210.485
+        ],
+        "median_mib_s": 210.485,
+        "backend_submissions_per_request": 2,
+        "peak_outstanding": 1
+      },
+      {
+        "batch_pages": 256,
+        "operation": "read",
+        "mib_s_by_trial": [
+          176.576,
+          178.956,
+          179.103
+        ],
+        "median_mib_s": 178.956,
+        "backend_submissions_per_request": 2,
+        "peak_outstanding": 1
+      }
+    ]
+  }
+}

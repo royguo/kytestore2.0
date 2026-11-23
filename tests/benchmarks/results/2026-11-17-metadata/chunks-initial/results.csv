@@ -1,0 +1,13 @@
+trial,variant,backend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
+1,metadata,spdk-malloc,chunks,append,2,64,32,32,65536,4096,1581.71,1223.51,1536.07,0.338143,400404,4096,4096,0,0,2,0
+1,metadata,spdk-malloc,chunks,read,2,64,32,32,65536,4096,1913.89,1016.55,1340.85,0.314091,400404,4096,4096,0,0,2,0
+1,baseline,spdk-malloc,chunks,append,2,64,32,32,65536,4096,1755.71,1091.04,1418.8,0.333579,400592,4096,4096,0,0,2,0
+1,baseline,spdk-malloc,chunks,read,2,64,32,32,65536,4096,1737.8,1123.25,1419.18,0.337601,400592,4096,4096,0,0,2,0
+2,baseline,spdk-malloc,chunks,append,2,64,32,32,65536,4096,1773.04,1089.47,1400.4,0.337831,400856,4096,4096,0,0,1,0
+2,baseline,spdk-malloc,chunks,read,2,64,32,32,65536,4096,1799.92,1086.98,1439.53,0.33157,400856,4096,4096,0,0,1,0
+2,metadata,spdk-malloc,chunks,append,2,64,32,32,65536,4096,1617.22,1194.96,1538.21,0.333159,400648,4096,4096,0,0,1,0
+2,metadata,spdk-malloc,chunks,read,2,64,32,32,65536,4096,1837.9,1060.23,1364.78,0.329521,400648,4096,4096,0,0,1,0
+3,metadata,spdk-malloc,chunks,append,2,64,32,32,65536,4096,1667.23,1140.1,1418.76,0.324927,400000,4096,4096,0,0,2,0
+3,metadata,spdk-malloc,chunks,read,2,64,32,32,65536,4096,1784.95,1108.8,1431.98,0.334705,400000,4096,4096,0,0,2,0
+3,baseline,spdk-malloc,chunks,append,2,64,32,32,65536,4096,1775.85,1089.41,1377.83,0.317579,400192,4096,4096,0,0,1,0
+3,baseline,spdk-malloc,chunks,read,2,64,32,32,65536,4096,1978.02,987.421,1219.6,0.305656,400192,4096,4096,0,0,1,0

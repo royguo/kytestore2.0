@@ -1,0 +1,339 @@
+{
+  "worktree_base": "9b64a11bd64728d18d545a1071ff3d5257b6014b",
+  "working_tree_modified": true,
+  "date": "2026-11-20",
+  "backend": "spdk-aio",
+  "image_mib": 64,
+  "binary_sha256": {
+    "kytestore_chunkserver": "0760a2d4d21eb74add243586fff840d98737e0e00efda1475969ca8cf6e33dc9",
+    "libkytestore_client.so": "3691c86629099803df7515128ef558cea7ce8bf79415123978779cbb96af6510",
+    "chunkserver_chaos": "19ee65deff4cad5fe80c7b3daf3fd2f29727b81a7c34f727ab8705836f6674d3"
+  },
+  "release_sdk_disk_full": [
+    {
+      "seed": 9501,
+      "method": "whole",
+      "old": 317,
+      "operation_bytes": 1567488,
+      "first_reply": {
+        "code": 25,
+        "offset": 18446744073709551615,
+        "detail": "no_space: spdk blob page IO: No space left on device; tail outcome uncertain, writes require recovery"
+      },
+      "published_eof_before_restart": 317,
+      "flags_before_restart": 4,
+      "eof_after_restart": 1040910,
+      "recovered_request_prefix_bytes": 1040593,
+      "recovered_prefix_matches": true,
+      "second_reply": {
+        "code": 0,
+        "offset": 1040910,
+        "detail": ""
+      },
+      "eof_after_second_restart": 2608398,
+      "matches_single_append": false,
+      "matches_client_operations": true,
+      "control_chunk_intact": true,
+      "wanted_sha256": "3dac6c7421fe8adf7e561ea151cfc951c1abe97aa42671f046f85072b84a667b",
+      "actual_sha256": "4ca91c012c5ab9cd66cb8edaad11f9960376ac273b4e2d61ae03f84d4fc932f7"
+    },
+    {
+      "seed": 9502,
+      "method": "remaining",
+      "old": 317,
+      "operation_bytes": 1567488,
+      "first_reply": {
+        "code": 25,
+        "offset": 18446744073709551615,
+        "detail": "no_space: spdk blob page IO: No space left on device; tail outcome uncertain, writes require recovery"
+      },
+      "published_eof_before_restart": 317,
+      "flags_before_restart": 4,
+      "eof_after_restart": 1040910,
+      "recovered_request_prefix_bytes": 1040593,
+      "recovered_prefix_matches": true,
+      "second_reply": {
+        "code": 0,
+        "offset": 1040910,
+        "detail": ""
+      },
+      "eof_after_second_restart": 1567805,
+      "matches_single_append": true,
+      "matches_client_operations": true,
+      "control_chunk_intact": true,
+      "wanted_sha256": "3246856e3ee221c90ed4bff69589b7b3d1751761c400341fd451a79ce3bc4224",
+      "actual_sha256": "3246856e3ee221c90ed4bff69589b7b3d1751761c400341fd451a79ce3bc4224"
+    },
+    {
+      "seed": 9503,
+      "method": "whole",
+      "old": 317,
+      "operation_bytes": 1567488,
+      "first_reply": {
+        "code": 25,
+        "offset": 18446744073709551615,
+        "detail": "no_space: spdk blob page IO: No space left on device; tail outcome uncertain, writes require recovery"
+      },
+      "published_eof_before_restart": 317,
+      "flags_before_restart": 4,
+      "eof_after_restart": 1040910,
+      "recovered_request_prefix_bytes": 1040593,
+      "recovered_prefix_matches": true,
+      "second_reply": {
+        "code": 0,
+        "offset": 1040910,
+        "detail": ""
+      },
+      "eof_after_second_restart": 2608398,
+      "matches_single_append": false,
+      "matches_client_operations": true,
+      "control_chunk_intact": true,
+      "wanted_sha256": "48d90a3451719116f2d672ae38659c8bfbde112feecc7124e67d8b0b6d05c662",
+      "actual_sha256": "c864833466ffa33cd0da9b0af409e02027b54477d1d8bcadd6e3faa5731cb32f"
+    }
+  ],
+  "journal_error_comparisons": [
+    {
+      "operation": "delete",
+      "fault": "journal.write",
+      "operation_code": 7,
+      "info_during_fence": {
+        "code": 0,
+        "state": "Writable",
+        "eof": 8611,
+        "chunk_journal_sn": 2,
+        "flags": 0
+      },
+      "info_after_restart": {
+        "code": 0,
+        "state": "Writable",
+        "eof": 8611,
+        "chunk_journal_sn": 2,
+        "flags": 1
+      },
+      "witness_read_during_fence": 27,
+      "witness_ok_after_restart": true,
+      "target_read_after_restart": 0
+    },
+    {
+      "operation": "delete",
+      "fault": "journal.sync",
+      "operation_code": 7,
+      "info_during_fence": {
+        "code": 0,
+        "state": "Writable",
+        "eof": 8611,
+        "chunk_journal_sn": 2,
+        "flags": 0
+      },
+      "info_after_restart": {
+        "code": 0,
+        "state": "Deleted",
+        "eof": 8611,
+        "chunk_journal_sn": 3,
+        "flags": 1
+      },
+      "witness_read_during_fence": 27,
+      "witness_ok_after_restart": true,
+      "target_read_after_restart": 21
+    },
+    {
+      "operation": "create",
+      "fault": "journal.write",
+      "operation_code": 7,
+      "info_during_fence": {
+        "code": 2
+      },
+      "info_after_restart": {
+        "code": 2
+      },
+      "witness_read_during_fence": 27,
+      "witness_ok_after_restart": true,
+      "target_read_after_restart": 2
+    },
+    {
+      "operation": "create",
+      "fault": "journal.sync",
+      "operation_code": 7,
+      "info_during_fence": {
+        "code": 2
+      },
+      "info_after_restart": {
+        "code": 0,
+        "state": "Writable",
+        "eof": 0,
+        "chunk_journal_sn": 2,
+        "flags": 1
+      },
+      "witness_read_during_fence": 27,
+      "witness_ok_after_restart": true,
+      "target_read_after_restart": 0
+    }
+  ],
+  "chaos_observations_per_round": [
+    {
+      "case": "normal_service"
+    },
+    {
+      "case": "allocation_pressure"
+    },
+    {
+      "case": "queued_deadline",
+      "queue": "writer"
+    },
+    {
+      "case": "queued_read_deadline"
+    },
+    {
+      "case": "append_failure_prefix",
+      "site": "aio.submit_error"
+    },
+    {
+      "case": "append_failure_prefix",
+      "site": "spdk.write_complete"
+    },
+    {
+      "case": "flush_error",
+      "site": "aio.flush_submit_error"
+    },
+    {
+      "case": "flush_error",
+      "site": "aio.flush_complete_error"
+    },
+    {
+      "case": "crash_during_flush"
+    },
+    {
+      "case": "random_crash",
+      "mode": "header"
+    },
+    {
+      "case": "random_crash",
+      "mode": "partial"
+    },
+    {
+      "case": "random_crash",
+      "mode": "sent"
+    },
+    {
+      "case": "random_crash",
+      "mode": "acked"
+    },
+    {
+      "case": "random_crash",
+      "mode": "delete"
+    },
+    {
+      "case": "random_crash",
+      "mode": "seal"
+    },
+    {
+      "case": "pending_delete_reclaim"
+    },
+    {
+      "case": "network_crc"
+    },
+    {
+      "case": "injection",
+      "site": "rpc.receive_error"
+    },
+    {
+      "case": "injection",
+      "site": "rpc.send_error"
+    },
+    {
+      "case": "checkpoint_publication_crash",
+      "stage": "before_head"
+    },
+    {
+      "case": "checkpoint_publication_crash",
+      "stage": "after_head"
+    }
+  ],
+  "chaos_rounds": [
+    {
+      "seed": 2701,
+      "observations": 21,
+      "normal_write_read_pairs": 512,
+      "crash_mode_lost_acked_bytes": {
+        "header": 0,
+        "partial": 0,
+        "sent": 0,
+        "acked": 0,
+        "delete": 0,
+        "seal": 0
+      },
+      "recovered_request_prefix_bytes": 1040593,
+      "verified_suffix_retry": true,
+      "gaps": []
+    },
+    {
+      "seed": 2702,
+      "observations": 21,
+      "normal_write_read_pairs": 512,
+      "crash_mode_lost_acked_bytes": {
+        "header": 0,
+        "partial": 0,
+        "sent": 0,
+        "acked": 0,
+        "delete": 0,
+        "seal": 0
+      },
+      "recovered_request_prefix_bytes": 1040593,
+      "verified_suffix_retry": true,
+      "gaps": []
+    },
+    {
+      "seed": 2703,
+      "observations": 21,
+      "normal_write_read_pairs": 512,
+      "crash_mode_lost_acked_bytes": {
+        "header": 0,
+        "partial": 0,
+        "sent": 0,
+        "acked": 0,
+        "delete": 0,
+        "seal": 0
+      },
+      "recovered_request_prefix_bytes": 1040593,
+      "verified_suffix_retry": true,
+      "gaps": []
+    }
+  ],
+  "integrated_chaos": {
+    "seed": 2704,
+    "trials": 1,
+    "rounds": [
+      {
+        "seed": 2704,
+        "exit": 0
+      }
+    ],
+    "observations": 69,
+    "status": "passed",
+    "gaps": [],
+    "normal_service": {
+      "case": "normal_service",
+      "workers": 8,
+      "verified_write_read_pairs": 512,
+      "recreated_id_verified": true,
+      "verified_restarts": 2,
+      "seconds": 1.5062521360814571
+    },
+    "allocation_pressure": {
+      "case": "allocation_pressure",
+      "thick_reserved": 12,
+      "empty_thin_needs_cluster": true,
+      "first_cluster_writable": true,
+      "next_cluster_nospace": true,
+      "retry_after_delete": true,
+      "partial_append_code": 25,
+      "recovered_request_bytes": 1040593,
+      "verified_suffix_retry": true
+    }
+  },
+  "raw_observations": {
+    "chaos_rounds": "targeted-rounds.json",
+    "integrated_chaos": "full-matrix.json"
+  }
+}
