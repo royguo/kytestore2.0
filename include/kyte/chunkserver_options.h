@@ -79,6 +79,8 @@ struct PhotonChunkServerOptions {
   std::string node_id, disk_id; // Host identity and mounted disk identity used in Append responses.
 };
 struct ChunkRepairOptions {
+  static constexpr size_t kMaxAttemptsPerSourceSet=8;
+  static constexpr size_t kMaxSourceSetsPerJob=9;
   static constexpr size_t kMaxWindowPages=4096;
   static constexpr size_t kMaxInflightSourceBytes=KYTESTORE_IO_HARD_LIMIT;
   static constexpr uint64_t kViewLifetimeUs=60000000;
@@ -88,6 +90,10 @@ struct ChunkRepairOptions {
   uint64_t scrub_interval_us=10000; // Zero pauses the sweep.
   size_t scrub_pages=8;
   uint64_t retry_interval_us=30000000; // Minimum delay between sweeps of failed repairs.
+  size_t attempts_per_source_set=3; // Includes the initial attempt.
+  constexpr bool ValidSourceAttempts() const {
+    return attempts_per_source_set>=1 && attempts_per_source_set<=kMaxAttemptsPerSourceSet;
+  }
 };
 struct ChunkServerAdminOptions {
   static constexpr size_t kMaxConnections=16;

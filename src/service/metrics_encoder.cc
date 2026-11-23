@@ -194,6 +194,8 @@ void MetricsEncoder::Visit(const MetricsSnapshot& s,const Visitor& emit) {
     const std::string_view kind=kytestore::client::kRepairNames[i];
     emit("kytestore_chunkserver_replica_repair_attempts_total","counter",r.attempts,{{"kind",kind}});
     emit("kytestore_chunkserver_replica_repair_completed_total","counter",r.completed,{{"kind",kind}});
+    emit("kytestore_chunkserver_replica_repair_retries_total","counter",r.retries,{{"kind",kind}});
+    emit("kytestore_chunkserver_replica_repair_source_reselections_total","counter",r.source_reselections,{{"kind",kind}});
     emit("kytestore_chunkserver_replica_repair_verified_bytes_total","counter",r.verified_bytes,{{"kind",kind}});
     emit("kytestore_chunkserver_replica_repair_duration_seconds_total","counter",r.duration_us/1000000.0,{{"kind",kind}});
   }

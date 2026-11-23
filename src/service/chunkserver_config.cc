@@ -11,7 +11,7 @@
 
 namespace kyte::v2::local {
 enum class ChunkServerConfigLoader::Key {
-  NodeConfigDir, AdvertiseAddress, Heartbeat, RepairWindow, RepairRate, ScrubInterval, ScrubPages, RepairRetry, RepairTopology, ListenAddress, AdminPort, ChunkMetaCheckpointInterval, ChunkMetaCheckpointBatch, JournalRecords,
+  NodeConfigDir, AdvertiseAddress, Heartbeat, RepairWindow, RepairRate, ScrubInterval, ScrubPages, RepairRetry, RepairSourceAttempts, RepairTopology, ListenAddress, AdminPort, ChunkMetaCheckpointInterval, ChunkMetaCheckpointBatch, JournalRecords,
   MetadataRecords, MetadataMemory, Memory, RuntimeReserve, WorkingHeadroom, RssHeadroom, DeploymentMemory,
   TailCache, StopWritingCapacityRate, Connections, RequestTimeout, DrainTimeout,
   AdminConnections, Inflight, InflightBytes, Qps, Window,
@@ -30,7 +30,8 @@ std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Option
     {Key::Qps,"max-qps"},{Key::Window,"sample-window-us"},{Key::Inflight,"max-inflight"},{Key::InflightBytes,"max-inflight-bytes"},
     {Key::RepairWindow,"repair-window-pages"},
     {Key::RepairRate,"repair-io-mib-per-second"},{Key::ScrubInterval,"scrub-interval-us"},
-    {Key::ScrubPages,"scrub-pages"},{Key::RepairRetry,"repair-retry-interval-us"},{Key::RepairTopology,"mock-repair-topology"},{Key::ListenAddress,"listen-address"},{Key::AdminPort,"admin-port"},
+    {Key::ScrubPages,"scrub-pages"},{Key::RepairRetry,"repair-retry-interval-us"},
+    {Key::RepairSourceAttempts,"repair-source-attempts"},{Key::RepairTopology,"mock-repair-topology"},{Key::ListenAddress,"listen-address"},{Key::AdminPort,"admin-port"},
     {Key::ChunkMetaCheckpointInterval,"chunk-meta-checkpoint-interval-us"},{Key::ChunkMetaCheckpointBatch,"chunk-meta-checkpoint-batch-records"},
     {Key::JournalRecords,"journal-segment-records"},{Key::Memory,"memory-limit-mib"},
     {Key::MetadataRecords,"metadata-max-records"},{Key::MetadataMemory,"metadata-memory-mib"},
@@ -171,6 +172,7 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c,Key key,std::string_
     case Key::ScrubInterval: c.repair.scrub_interval_us=n;break;
     case Key::ScrubPages: c.repair.scrub_pages=n;break;
     case Key::RepairRetry: c.repair.retry_interval_us=n;break;
+    case Key::RepairSourceAttempts: c.repair.attempts_per_source_set=n;break;
     case Key::RepairWindow:
       if(!n || n>ChunkRepairOptions::kMaxWindowPages) return {Code::kInvalidArgument,"repair-window-pages out of range"};
       c.repair.window_pages=n; break;
@@ -272,7 +274,7 @@ bool ChunkServerConfigLoader::IsOnline(Key key,bool host,bool metrics) {
     case Key::Heartbeat: return host;
     case Key::IdlePoll: case Key::StopWritingCapacityRate: return host;
     case Key::ChunkMetaCheckpointInterval: case Key::ChunkMetaCheckpointBatch: case Key::JournalRecords:
-    case Key::ScrubPages: case Key::ScrubInterval: case Key::RepairRetry: case Key::RepairRate: case Key::RepairWindow: return host;
+    case Key::ScrubPages: case Key::ScrubInterval: case Key::RepairRetry: case Key::RepairSourceAttempts: case Key::RepairRate: case Key::RepairWindow: return host;
     default: return false;
   }
 }
@@ -300,6 +302,7 @@ Result ChunkServerConfigLoader::ValidateOnline(const ChunkServerConfig& c) {
   if(!c.membership.interval_seconds || c.membership.interval_seconds>MembershipOptions::kMaxIntervalSeconds)
     return {Code::kInvalidArgument,"heartbeat interval must be 1..86400 seconds"};
   const auto& r=c.repair;
+  if(!r.ValidSourceAttempts()) return {Code::kInvalidArgument,"repair-source-attempts out of range"};
   if(!r.io_mib_per_second) return {Code::kInvalidArgument,"repair-io-mib-per-second must be positive"};
   if(!r.window_pages || r.window_pages>ChunkRepairOptions::kMaxWindowPages ||
      !r.scrub_pages || r.scrub_pages>ChunkRepairOptions::kMaxScrubPages ||
@@ -488,6 +491,7 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c,Key k) {
     case Key::ScrubInterval:return number(c.repair.scrub_interval_us);
     case Key::ScrubPages:return number(c.repair.scrub_pages);
     case Key::RepairRetry:return number(c.repair.retry_interval_us);
+    case Key::RepairSourceAttempts:return number(c.repair.attempts_per_source_set);
     case Key::RepairRate:return number(c.repair.io_mib_per_second);
     case Key::RepairWindow:return number(c.repair.window_pages);
     case Key::BatchPages:return number(c.spdk.batch_pages); case Key::IoDepth:return number(c.spdk.max_inflight_io);

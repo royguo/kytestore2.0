@@ -79,6 +79,7 @@ class ConfigTest {
       {"/disk","0","--heartbeat-interval-seconds=86401"},{"/disk","0","--listen-address=0.0.0.0"},
       {"/disk","0","--advertise-address=0.0.0.0"},{"/disk","0","--advertise-address=bad"},
       {"/disk","0","--scrub-interval-us=999"},{"/disk","0","--scrub-pages=65"},
+      {"/disk","0","--repair-source-attempts=0"},{"/disk","0","--repair-source-attempts=9"},
       {"/disk","0","--repair-retry-interval-us=0"},{"/disk","0","--repair-io-mib-per-second=0"},
       {"/disk","0","--metadata-max-records=0"},{"/disk","0","--metadata-max-records=10000001"},
       {"/disk","0","--metadata-memory-mib=0"},{"/disk","0","--metadata-memory-mib=1024"},

@@ -142,7 +142,7 @@ class ReplicaTrial:
                 continue
             # Each completed write window contains two pages. A fault that first
             # fires during the readback pass leaves all four write windows in place.
-            repaired_pages = min((hit_call-1)*2, 8) if hit_call else 8
+            repaired_pages = min((hit_call-1)*2, 8) if hit_call and not committed else 8
             repaired = mode == "pages" and 1 <= page < 1+repaired_pages
             if mode == "pages" and 1 <= page <= 8 and not repaired:
                 aio.require(code == 22, f"unrepaired page {page} returned data")
@@ -183,15 +183,14 @@ class ReplicaTrial:
         hit_call = int(matches[0]) if hit else None
         aio.require(len(matches) <= 1 and (hit or self.probability < 1_000_000), f"unexercised fault {self.rule}")
         fenced = hit and site in ("journal.write", "journal.sync", "meta.put")
-        committed = not hit or site in ("journal.sync", "meta.put", "repair.after_replace_pause", "spdk.delete_flush")
-        if hit and site != "spdk.delete_flush":
+        retryable = site in ("repair.window_buffer", "rpc.send_error", "repair.staged_payload_corrupt", "repair.before_replace")
+        committed = not hit or retryable or site in ("journal.sync", "meta.put", "repair.after_replace_pause", "spdk.delete_flush")
+        if hit and not retryable and site != "spdk.delete_flush":
             expected_codes = {self.error}
             if self.mode in KIND:
                 aio.require(not receipt["published"], f"failed repair reported publication: {receipt}")
             if self.paused or site == "journal.sync" or (fenced and (self.mode in KIND or self.mode == "seal")):
                 expected_codes = {12}
-            if site == "rpc.send_error":
-                expected_codes = {7, 10, 11, 12, 24}
             aio.require(receipt["code"] in expected_codes, f"{self.mode} at {site}: unexpected fault receipt {receipt}")
         else:
             aio.require(receipt["code"] == 0, f"unexpected failure {receipt}")
@@ -376,22 +375,13 @@ def degraded_ec(suite):
     target.put(WITNESS, witness)
     target.oracle(expected_shard=shards[wanted], witness=witness)
     source.arm()
-    failed = control(ut, target, CHUNK, KIND["install"])
+    result = control(ut, target, CHUNK, KIND["install"])
     source.wait_hit("spdk.read")
     source.disarm()
-    aio.require(failed["code"] == 24 and not failed["published"] and target.call(7, CHUNK)[0] == 2
-                and target.call(3, CHUNK, 0, 1)[0] == 2, f"incomplete EC shard became visible: {failed}")
     damaged = [s for s in candidates if source.info(100+s)[2] == 4]
-    aio.require(len(damaged) == 1 and damaged[0] in candidates[:6] and f"shard={damaged[0]}" in failed["detail"],
-                f"failed to identify exactly one timed-out source: {failed} {damaged}")
+    aio.require(len(damaged) == 1 and damaged[0] in candidates[:6],
+                f"failed to identify exactly one timed-out source: {damaged}")
     aio.require(target.ok(3, WITNESS, 0, len(witness)) == witness, "source timeout interrupted other target IO")
-    end = time.monotonic()+10
-    while True:
-        result = control(ut, target, CHUNK, KIND["install"])
-        if result["code"] != 8:
-            break
-        aio.require(time.monotonic() < end, "failed EC stage blocked retry")
-        time.sleep(.05)
     aio.require(result["code"] == 0 and result["published"] and result["verified"] == size,
                 f"EC reconstruction with six healthy shards failed: {result}")
     target.verify(CHUNK, shards[wanted], size)
@@ -405,8 +395,76 @@ def degraded_ec(suite):
         node.stop()
         shutil.rmtree(node.image_directory)
     suite.record("degraded_ec_install", target_shard=wanted, candidates=candidates, failed_shard=damaged[0],
-                 node_seed=source.seed, hit_call=skip+1, failure=failed, selected_uid=uid,
+                 node_seed=source.seed, hit_call=skip+1, selected_uid=uid,
                  source_shards_used=6, verified_bytes=size, verified_after_restart=True)
+
+
+def live_source_reselection(suite):
+    busy, healthy, target = (suite.node("live-donor-"+role) for role in ("busy", "healthy", "target"))
+    mirror, ec, insufficient = 400, 401, 402
+    size, wanted = 8*PAGE+77, 2
+    payload = aio.pattern(suite.seed, mirror, size)
+    shards = ec_shards(size)
+    options = ["--scrub-interval-us=0", "--repair-window-pages=2"]
+    rows = []
+    def location(chunk, profile, index, node, donor_id, shard):
+        return (f"{chunk} {size} {size} sealed 53 {profile} {index} 127.0.0.1 {node.port} "
+                f"{donor_id} {shard} 1 - {node.node_id} {node.disk_id}\n")
+    try:
+        busy.start(rules=[("spdk.read", 1_000_000, 0, 1000, 8, 0)], extra=options)
+        healthy.start(extra=options)
+        for node in (busy, healthy):
+            node.ok(1, mirror, size)
+            node.ok(2, mirror, 0, size, payload)
+            node.finalize(mirror, size, 1, 53)
+            rows.append(location(mirror, "replica_1", "-", node, mirror, "-"))
+        for shard in (0, 1, 3, 4, 5, 6, 7, wanted):
+            node = busy if shard in (4, wanted) else healthy
+            donor_id = 100+shard
+            node.ok(1, donor_id, size, (2 << 8) | ((shard+1) << 16))
+            node.ok(2, donor_id, 0, size, shards[shard])
+            node.finalize(donor_id, size, 1, 53)
+            rows.append(location(ec, "ec_6_3", wanted, node, donor_id, shard))
+            if shard not in (7, wanted):
+                rows.append(location(insufficient, "ec_6_3", wanted, node, donor_id, shard))
+        plan = target.root/"topology"
+        plan.write_text("".join(rows))
+        target_options = [*options, f"--mock-repair-topology={plan}"]
+        target.start(extra=target_options)
+        target.ok(1, mirror, size)
+        target.ok(2, mirror, 0, PAGE, payload[:PAGE])
+        uid = target.unique_id(mirror)
+        aio.require(seal(target,mirror,size,1,uid,53)[0]==32, "short replica did not request suffix repair")
+        busy.arm()
+        target.configure(scrub_interval_us=10000)
+        wait_for(lambda: target.info(mirror)[2]==1)
+        target.verify(mirror, payload, size)
+        aio.require(target.unique_id(mirror)==uid, "suffix repair changed the target instance")
+        ut = target.binary.parent/"kytestore_ut"
+        result = control(ut, target, ec, KIND["install"])
+        aio.require(result["code"]==0 and result["published"] and result["verified"]==size, str(result))
+        target.verify(ec, shards[wanted], size)
+        failed = control(ut, target, insufficient, KIND["install"])
+        aio.require(failed["code"]==8 and not failed["published"] and target.call(7,insufficient)[0]==2,
+                    f"insufficient EC members published a shard: {failed}")
+        reselections = target.logs[-1].read_text().splitlines()
+        for chunk, expected in ((mirror,1), (ec,2)):
+            count = sum(f"repair_source_reselect chunk={chunk} " in line for line in reselections)
+            aio.require(count==expected, f"unexpected source reselections for {chunk}: {count}")
+        aio.require(busy.info(mirror)[2]==1 and busy.info(100+wanted)[2]==1 and busy.info(104)[2]==1,
+                    "fallback required the busy source to go offline or lose its healthy descriptor")
+        target.stop(crash=True)
+        target.start(extra=target_options)
+        target.verify(mirror, payload, size)
+        target.verify(ec, shards[wanted], size)
+        aio.require(target.call(7,insufficient)[0]==2, "restart exposed an incomplete EC installation")
+        suite.record("live_source_reselection", mirror_bytes=size, ec_bytes=size, mirror_reselections=1,
+                     ec_reselections=2, insufficient_ec_code=failed["code"], verified_after_restart=True)
+    finally:
+        for node in (target, healthy, busy):
+            node.stop()
+    for node in (target, healthy, busy):
+        shutil.rmtree(node.image_directory)
 
 
 def wait_for(predicate, timeout=15):
@@ -654,7 +712,10 @@ def scrub_repair(suite):
     snapshot = target.metrics(after=time.time())
     attempts = counter(snapshot,"scrub_repair_attempts_total")
     successes = counter(snapshot,"scrub_repair_completed_total")
-    aio.require(successes==1 and attempts>=1+fault_build, "automatic repair retry counters missing")
+    aio.require(successes==1 and attempts>=1, "automatic repair completion counters missing")
+    if fault_build:
+        retries=re.search(r'^kytestore_chunkserver_replica_repair_retries_total\{[^\n]*kind="whole"[^\n]*\} (\S+)$',snapshot,re.M)
+        aio.require(retries and float(retries[1])>=1, "target buffer failure did not retry the copy")
     # An entirely absent directory entry requires an authoritative InstallReplica request.
     aio.require(target.call(7,missing)[0]==2, "scrub resurrected an absent chunk")
     install = control(ut,target,missing,KIND["install"])
@@ -697,6 +758,7 @@ def maintenance(suite):
 
 def run(suite, trials):
     maintenance(suite)
+    live_source_reselection(suite)
     choices = [case for case in CASES if not case[1].endswith("_pause") and case[1] != "spdk.delete_flush"]
     for number, (mode, site, error) in enumerate(CASES):
         ReplicaTrial(suite, number, mode, site, error, 1_000_000).run()

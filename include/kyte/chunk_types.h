@@ -315,7 +315,10 @@ struct RecoveryWorkStats {
   RepairTrafficStats traffic;
   struct Work { uint64_t attempts=0,successes=0,failures=0; };
   Work repair,reclaim;
-  struct ReplicaWork { uint64_t attempts=0,completed=0,verified_bytes=0,duration_us=0; };
+  struct ReplicaWork {
+    uint64_t attempts=0,completed=0,verified_bytes=0,duration_us=0;
+    uint64_t retries=0,source_reselections=0;
+  };
   std::array<ReplicaWork,kytestore::client::kRepairNames.size()> replicas{};
   uint64_t retry_scan_max_us=0;
 };

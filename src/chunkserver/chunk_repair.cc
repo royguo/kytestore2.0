@@ -10,6 +10,32 @@ namespace kyte::v2::local {
 class ChunkRepairer::Sources {
  public:
   explicit Sources(RepairBandwidth& budget) : budget_(budget) {}
+  bool SourceFailed() const { return failed_source_!=nullptr; }
+  bool SelectAlternates(RepairTopology& fresh,bool opened,std::vector<ReplicaLocation>& failed_donors,
+                        std::vector<ReplicaLocation>& rotated_members) const {
+    // Read errors identify a donor. A local transfer or readback error only
+    // identifies a set. Rotate one member and keep its healthy EC partners eligible.
+    const ReplicaLocation* alternate=nullptr;
+    if(failed_source_) {
+      // An open can fail against an obsolete address hint. A newly resolved
+      // endpoint for that same disk can establish a fresh, identity-checked view.
+      const bool changed_endpoint=!opened && std::any_of(fresh.sources.begin(),fresh.sources.end(),[&](const auto& location) {
+        return location.SameReplica(*failed_source_) &&
+               (location.host!=failed_source_->host || location.port!=failed_source_->port);
+      });
+      if(!changed_endpoint) failed_donors.push_back(*failed_source_);
+    }
+    else if(opened) {
+      alternate=NextMember(rotated_members);
+      if(!alternate) return false;
+      rotated_members.push_back(*alternate);
+      if(count_==1) failed_donors.push_back(*alternate);
+    }
+    std::erase_if(fresh.sources,[&](const auto& location) {
+      return Contains(failed_donors,location) || (alternate && location.SameReplica(*alternate));
+    });
+    return CanSupply(fresh);
+  }
   Result Open(ReplicaClient& client,const RepairTopology& topology,uint64_t logical_id,IoDeadline deadline) {
     kytestore::tracing::StageTimer source(IoStage::RepairSource);
     const bool ec=topology.options.replica_type==kytestore::ReplicaType::Ec6_3;
@@ -22,7 +48,7 @@ class ChunkRepairer::Sources {
       for(const auto& location:topology.sources) {
         if(location.shard!=topology.options.ec_shard_index) continue;
         auto result=OpenOne(client,topology,location,0,deadline);
-        if(result.ok()) { count_=1; return {}; }
+        if(result.ok()) { count_=1; failed_source_=nullptr; return {}; }
         failure=std::move(result);
       }
     }
@@ -35,12 +61,13 @@ class ChunkRepairer::Sources {
       }
       auto result=OpenOne(client,topology,location,count_,deadline);
       if(!result.ok()) { failure=std::move(result); continue; }
-      if(!ec) { count_=1; return {}; }
+      if(!ec) { count_=1; failed_source_=nullptr; return {}; }
       used[location.shard]=true;
       shards[count_++]=location.shard;
       if(count_==EcRepair::kData) {
         if(!codec_.Prepare(shards,topology.options.ec_shard_index))
           return {Code::kInvalidArgument,"singular EC repair matrix"};
+        failed_source_=nullptr;
         return {};
       }
     }
@@ -82,6 +109,23 @@ class ChunkRepairer::Sources {
     return {};
   }
  private:
+  static bool Contains(std::span<const ReplicaLocation> locations,const ReplicaLocation& candidate) {
+    return std::any_of(locations.begin(),locations.end(),[&](const auto& entry){ return entry.SameReplica(candidate); });
+  }
+  const ReplicaLocation* NextMember(std::span<const ReplicaLocation> tried) const {
+    for(size_t i=0;i<count_;++i)
+      if(!Contains(tried,*locations_[i])) return locations_[i];
+    return nullptr;
+  }
+  static bool CanSupply(const RepairTopology& plan) {
+    if(plan.options.replica_type!=kytestore::ReplicaType::Ec6_3) return !plan.sources.empty();
+    std::array<bool,EcRepair::kTotal> distinct{};
+    for(const auto& location:plan.sources) {
+      if(location.shard==plan.options.ec_shard_index) return true;
+      if(location.shard<distinct.size()) distinct[location.shard]=true;
+    }
+    return std::count(distinct.begin(),distinct.end(),true)>=EcRepair::kData;
+  }
   static Result SourceError(Result result,const ReplicaLocation& source,uint64_t opened_uid=0) {
     result.message+="; source="+source.host+" port="+std::to_string(source.port)+" chunk="+std::to_string(source.chunk_id);
     if(opened_uid) result.message+=" uid="+std::to_string(opened_uid);
@@ -90,15 +134,19 @@ class ChunkRepairer::Sources {
   }
   Result OpenOne(ReplicaClient& client,const RepairTopology& topology,const ReplicaLocation& location,size_t slot,IoDeadline deadline) {
     if(deadline.Expired()) return IoDeadline::Rejected();
+    auto failed=[&](Result error,uint64_t uid=0) {
+      failed_source_=&location;
+      return SourceError(std::move(error),location,uid);
+    };
     std::unique_ptr<ReplicaReader> reader;
     auto result=client.Open(location,reader,deadline);
-    if(!result.ok()) return SourceError(std::move(result),location);
-    if(!reader) return {Code::kInternal,"missing source view"};
+    if(!result.ok()) return failed(std::move(result));
+    if(!reader) return failed({Code::kInternal,"missing source view"});
     const auto& d=reader->descriptor;
     if((d.seal_revision!=topology.revision) || !d.unique_id || d.length!=topology.length || d.disposition!=topology.final_state || d.readable_end!=d.length ||
        d.seal_time!=topology.seal_time || d.options.replica_type!=topology.options.replica_type ||
        d.options.ec_shard_index!=location.shard || d.options.capacity!=topology.options.capacity)
-      return SourceError({Code::kConflict,"source differs from authoritative descriptor"},location,d.unique_id);
+      return failed({Code::kConflict,"source differs from authoritative descriptor"},d.unique_id);
     readers_[slot]=std::move(reader);
     locations_[slot]=&location;
     return {};
@@ -107,10 +155,15 @@ class ChunkRepairer::Sources {
     size_t bytes=0;
     for(const auto& b:buffers) bytes+=b.iov_len;
     auto result=budget_.Acquire(RepairTraffic::Receive,bytes,deadline);
-    if(result.ok()) result=readers_[slot]->Read(offset,buffers,deadline);
-    if(!result.ok()) return SourceError(std::move(result),*locations_[slot],readers_[slot]->descriptor.unique_id);
+    if(!result.ok()) return result;
+    result=readers_[slot]->Read(offset,buffers,deadline);
+    if(!result.ok()) {
+      failed_source_=locations_[slot];
+      return SourceError(std::move(result),*failed_source_,readers_[slot]->descriptor.unique_id);
+    }
     return result;
   }
+  const ReplicaLocation* failed_source_=nullptr;
   std::array<const ReplicaLocation*,EcRepair::kData> locations_{};
   std::array<std::unique_ptr<ReplicaReader>,EcRepair::kData> readers_;
   RepairBandwidth& budget_;
@@ -241,7 +294,7 @@ Result ChunkRepairer::Transfer(const ChunkRepairRequest& request,const ChunkStat
         if(!verify) {
           if(request.kind==RepairKind::Pages) {
             // Source reads and bandwidth waits can yield to a new local damage report.
-            result=CheckPageRepairTarget(request.chunk_id,dest);
+            result=CheckRepairTarget(request.chunk_id,dest);
             if(!result.ok()) return result;
           }
           result=fs.WritePages(key,index,pages,nullptr,fs.RecoveryIoDeadline(deadline));
@@ -264,8 +317,27 @@ Result ChunkRepairer::Transfer(const ChunkRepairRequest& request,const ChunkStat
   output.verified_bytes=end-begin;
   return {};
 }
+bool ChunkRepairer::RetryableFailure(Code code) {
+  switch(code) {
+    case Code::kBusy: case Code::kUnavailable: case Code::kIoError: case Code::kIoTimeout:
+    case Code::kDeadlineExceeded: case Code::kNoSpace: case Code::kOutOfMemory:
+    case Code::kCrcFailed: case Code::kCorruption: case Code::kInvalidPage: return true;
+    default: return false;
+  }
+}
 Result ChunkRepairer::ResolveTopology(uint64_t id,RepairTopology& plan,IoDeadline deadline) {
-  return topology_.Resolve(id,plan,deadline.Capped(kytestore::client::ClientOptions::kDefaultTimeoutUs));
+  Result result;
+  const size_t max_attempts=store_.repair_options_.attempts_per_source_set;
+  for(size_t attempt=0;attempt<max_attempts;++attempt) {
+    if(deadline.Expired()) return IoDeadline::Rejected();
+    if(store_.bandwidth_.Stopping()) return {Code::kUnavailable,"repair is stopping"};
+    RepairTopology next;
+    result=topology_.Resolve(id,next,deadline.Capped(kytestore::client::ClientOptions::kDefaultTimeoutUs));
+    if(result.ok()) { plan=std::move(next); return {}; }
+    if(!RetryableFailure(result.code)) break;
+    if(store_.cooperative_yield_) store_.cooperative_yield_();
+  }
+  return result;
 }
 Result ChunkRepairer::Run(const ChunkRepairRequest& req,const ChunkState& old,ChunkRepairResult& out,IoDeadline deadline) {
   const bool install=req.kind==RepairKind::InstallReplica;
@@ -307,16 +379,67 @@ Result ChunkRepairer::Run(const ChunkRepairRequest& req,const ChunkState& old,Ch
         return {Code::kConflict,"page repair intersects an authoritative discard range"};
     }
   }
-  Sources sources(store_.bandwidth_);
-  result=sources.Open(peers_,topology,req.chunk_id,deadline);
-  if(!result.ok()) return result;
-  if(deadline.Expired()) return IoDeadline::Rejected();
-  if(suffix) return CompleteTail(req,old,topology,sources,out,deadline);
-  return whole?ReplaceChunk(req,old,topology,sources,out,deadline):RepairPages(req,old,remaining,topology,sources,out,deadline);
+  return RepairWithSources(req,old,remaining,topology,out,deadline);
+}
+
+Result ChunkRepairer::RepairWithSources(const ChunkRepairRequest& req,const ChunkState& old,const DamageInfo& remaining,
+                                        RepairTopology& topology,ChunkRepairResult& out,IoDeadline deadline) {
+  Result result;
+  auto& stats=stats_[size_t(req.kind)];
+  const bool whole=req.kind!=RepairKind::Pages;
+  // Keep one private generation across attempts. Only a verified publication can select it.
+  uint64_t staging_uid=0;
+  std::vector<ReplicaLocation> failed_donors,rotated_members;
+  for(size_t round=0;round<ChunkRepairOptions::kMaxSourceSetsPerJob;++round) {
+    const size_t max_attempts=store_.repair_options_.attempts_per_source_set;
+    for(size_t attempt=1;attempt<=max_attempts;++attempt) {
+      if(deadline.Expired()) return IoDeadline::Rejected();
+      if(store_.bandwidth_.Stopping()) return {Code::kUnavailable,"repair is stopping"};
+      if(round || attempt>1) ++stats.retries;
+      out={};
+      Sources sources(store_.bandwidth_);
+      result=sources.Open(peers_,topology,req.chunk_id,deadline);
+      const bool opened=result.ok();
+      if(opened) {
+        if(deadline.Expired()) return IoDeadline::Rejected();
+        if(req.kind!=RepairKind::InstallReplica) {
+          auto current=CheckRepairTarget(req.chunk_id,old);
+          if(!current.ok()) return current;
+        }
+        if(req.kind==RepairKind::MissingTail) result=CompleteTail(req,old,topology,sources,staging_uid,out,deadline);
+        else if(whole) result=ReplaceChunk(req,old,topology,sources,staging_uid,out,deadline);
+        else result=RepairPages(req,old,remaining,topology,sources,out,deadline);
+      }
+      if(result.ok() || store_.IsFenced() || out.published ||
+         (!sources.SourceFailed() && !RetryableFailure(result.code))) return result;
+      sources.Close();
+      // A partially created object belongs to GC. A committed or newly fenced target
+      // must be re-observed by the next job before another repair can act on it.
+      if(!staging_uid && whole && store_.fs_.HasRepairGarbage(req.chunk_id)) return result;
+      if(req.kind!=RepairKind::InstallReplica && !CheckRepairTarget(req.chunk_id,old).ok()) return result;
+      if(store_.cooperative_yield_) store_.cooperative_yield_();
+      if(attempt!=max_attempts) continue;
+
+      if(round+1==ChunkRepairOptions::kMaxSourceSetsPerJob) return result;
+      RepairTopology fresh;
+      auto resolved=ResolveTopology(req.chunk_id,fresh,deadline);
+      if(!resolved.ok()) return resolved;
+      if(!topology.SameTarget(fresh)) return {Code::kConflict,"repair authority changed during source reselection"};
+
+      if(!sources.SelectAlternates(fresh,opened,failed_donors,rotated_members)) return result;
+      ++stats.source_reselections;
+      LOG(WARNING,kytestore::logging::Fields{old.unique_id},
+          "repair_source_reselect chunk=%llu revision=%llu round=%zu candidates=%zu code=%s detail=%s",
+          (unsigned long long)req.chunk_id,(unsigned long long)topology.revision,round+1,fresh.sources.size(),
+          kytestore::client::CodeName(result.code),result.message.c_str());
+      topology.sources=std::move(fresh.sources);
+    }
+  }
+  return result;
 }
 
 Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req,const ChunkState& old,const RepairTopology& topology,
-                                   Sources& sources,ChunkRepairResult& out,IoDeadline deadline) {
+                                   Sources& sources,uint64_t& staging_uid,ChunkRepairResult& out,IoDeadline deadline) {
   auto& fs=store_.fs_;
   ChunkState dest=old;
   dest.length=topology.length; dest.seal_time=topology.seal_time;
@@ -328,7 +451,7 @@ Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req,const ChunkStat
   // Discarded ranges may contain abandoned physical pages. A fresh replacement
   // gives them zero backing without modifying a prefix currently served to readers.
   for(const auto& r:topology.discarded) if(r.first+r.count>first)
-    return ReplaceChunk(req,old,topology,sources,out,deadline);
+    return ReplaceChunk(req,old,topology,sources,staging_uid,out,deadline);
   auto result=fs.EnsureLength(old.Object(req.chunk_id),dest.length);
   uint64_t sn=0;
   if(result.ok()) result=PageSequence(req.chunk_id,old,first,ChunkFormat::DataPages(old.length),sn,topology.discarded,deadline);
@@ -366,14 +489,15 @@ Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req,const ChunkStat
   out.unique_id=dest.unique_id; out.published=true;
   return {};
 }
-Result ChunkRepairer::CheckPageRepairTarget(uint64_t id,const ChunkState& selected) const {
-  if(store_.IsFenced()) return {Code::kJournalUnavailable,"journal failed during page repair"};
+Result ChunkRepairer::CheckRepairTarget(uint64_t id,const ChunkState& selected) const {
+  if(store_.IsFenced()) return {Code::kJournalUnavailable,"journal failed during repair"};
   ChunkState current;
   auto result=store_.GetState(id,current);
   if(!result.ok()) return result;
   if(store_.marking_.contains(id) || current.unique_id!=selected.unique_id || current.status!=selected.status ||
-     current.length!=selected.length || current.chunk_journal_sn!=selected.chunk_journal_sn || current.damage!=selected.damage)
-    return {Code::kConflict,"target or recorded damage changed during page repair"};
+     current.length!=selected.length || current.chunk_journal_sn!=selected.chunk_journal_sn || current.damage!=selected.damage ||
+     current.target!=selected.target || current.recheck_pending!=selected.recheck_pending || current.read_limit!=selected.read_limit)
+    return {Code::kConflict,"target or recorded damage changed during repair"};
   return {};
 }
 Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req,const ChunkState& old,const DamageInfo& remaining,const RepairTopology& topology,Sources& sources,
@@ -402,7 +526,7 @@ Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req,const ChunkState
   result=Transfer(req,old,sources,req.first_page*kPayloadBytes,end,sn,out,deadline);
   store_.DropTail(req.chunk_id);
   if(!result.ok()) return result;
-  result=CheckPageRepairTarget(req.chunk_id,old);
+  result=CheckRepairTarget(req.chunk_id,old);
   if(!result.ok()) return result;
   out.unique_id=old.unique_id;
   ChunkState current=old;
@@ -417,7 +541,7 @@ Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req,const ChunkState
   RepairTopology fresh;
   result=ResolveTopology(req.chunk_id,fresh,deadline);
   if(!result.ok()) return result;
-  result=CheckPageRepairTarget(req.chunk_id,old);
+  result=CheckRepairTarget(req.chunk_id,old);
   if(!result.ok()) return result;
   if(!topology.SameTarget(fresh) || deadline.Expired())
     return {Code::kConflict,"target or authority changed during page verification"};
@@ -479,7 +603,7 @@ Result ChunkRepairer::VerifySealed(uint64_t id,const ChunkState& state,const Rep
   return {};
 }
 Result ChunkRepairer::ReplaceChunk(const ChunkRepairRequest& req,const ChunkState& old,const RepairTopology& topology,
-                                   Sources& sources,ChunkRepairResult& out,IoDeadline deadline) {
+                                   Sources& sources,uint64_t& staging_uid,ChunkRepairResult& out,IoDeadline deadline) {
   auto& fs=store_.fs_;
   if(!store_.lifecycle_) return {Code::kJournalUnavailable,"whole replacement requires a lifecycle journal"};
   auto result=store_.lifecycle_->AdmitChange();
@@ -489,18 +613,23 @@ Result ChunkRepairer::ReplaceChunk(const ChunkRepairRequest& req,const ChunkStat
   dest.options=install?topology.options:old.options;
   dest.target={topology.revision,topology.length,topology.seal_time};
   dest.replacement=true;
-  result=ChunkHeader::NewUniqueId(dest.unique_id);
-  if(!result.ok()) return result;
-  if(dest.unique_id==old.unique_id) return {Code::kConflict,"replacement identity collision"};
-  const auto key=dest.Object(req.chunk_id);
-  result=store_.bandwidth_.Acquire(RepairTraffic::Write,kPageBytes,deadline);
-  if(!result.ok()) return result;
-  fs.repair_garbage.insert(key);
-  result=fs.CreateDurable(key,dest.options,dest.unique_id);
-  if(!result.ok()) {
-    if(result.code==Code::kAlreadyExists) fs.repair_garbage.erase(key);
-    return result;
+  dest.unique_id=staging_uid;
+  if(!staging_uid) {
+    result=ChunkHeader::NewUniqueId(dest.unique_id);
+    if(!result.ok()) return result;
+    if(dest.unique_id==old.unique_id) return {Code::kConflict,"replacement identity collision"};
+    result=store_.bandwidth_.Acquire(RepairTraffic::Write,kPageBytes,deadline);
+    if(!result.ok()) return result;
+    const auto key=dest.Object(req.chunk_id);
+    fs.repair_garbage.insert(key);
+    result=fs.CreateDurable(key,dest.options,dest.unique_id);
+    if(!result.ok()) {
+      if(result.code==Code::kAlreadyExists) fs.repair_garbage.erase(key);
+      return result;
+    }
+    staging_uid=dest.unique_id;
   }
+  const auto key=dest.Object(req.chunk_id);
   result=fs.EnsureLength(key,dest.length);
   if(!result.ok()) return result;
   uint64_t sn=0;
@@ -593,9 +722,9 @@ Result ChunkRepairer::RepairInBackground(const ChunkRepairRequest& req) {
   return Execute(req,receipt,IoDeadline{});
 }
 Result ChunkRepairer::Execute(const ChunkRepairRequest& req,ChunkRepairResult& output,IoDeadline deadline) try {
-  if(size_t(req.kind)>=stats_.size() || !store_.repair_options_.window_pages ||
+  if(size_t(req.kind)>=stats_.size() || !store_.repair_options_.ValidSourceAttempts() || !store_.repair_options_.window_pages ||
      store_.repair_options_.window_pages>ChunkRepairOptions::kMaxWindowPages)
-    return {Code::kInvalidArgument,"invalid repair kind, window or throttle"};
+    return {Code::kInvalidArgument,"invalid repair kind, window or source attempt count"};
   auto& stats=stats_[size_t(req.kind)];
   ++stats.attempts;
   const auto started=kytestore::SystemUtil::MonotonicMicros();

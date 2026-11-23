@@ -36,12 +36,19 @@ class Peer final : public ReplicaClient {
   ReplicaDescriptor descriptor;
   size_t opened=0,closed=0;
   bool fail=false;
+  std::function<Result(const ReplicaLocation&)> on_open;
+  std::function<Result(uint16_t,uint16_t,uint64_t)> on_read;
   class View final : public ReplicaReader {
    public:
-    View(Peer& peer,size_t index) : peer_(peer),data_(peer.data.at(index)) { ++peer.opened; }
+    View(Peer& peer,const ReplicaLocation& location) : peer_(peer),port_(location.port),shard_(location.shard),
+        data_(peer.data.at(shard_==KYTESTORE_NO_EC_SHARD?0:shard_)) { ++peer.opened; }
     ~View() { ++peer_.closed; }
     Result Read(uint64_t offset,std::span<const iovec> buffers,IoDeadline) override {
       if(peer_.fail) return {Code::kIoError,"source disk EIO"};
+      if(peer_.on_read) {
+        auto result=peer_.on_read(port_,shard_,offset);
+        if(!result.ok()) return result;
+      }
       for(const auto& b:buffers) {
         if(offset>data_.size() || b.iov_len>data_.size()-offset) return {Code::kReadPastEnd,{}};
         std::memcpy(b.iov_base,data_.data()+offset,b.iov_len);
@@ -50,10 +57,14 @@ class Peer final : public ReplicaClient {
       return {};
     }
    private:
-    Peer& peer_; const std::string& data_;
+    Peer& peer_; uint16_t port_,shard_; const std::string& data_;
   };
   Result Open(const ReplicaLocation& source,std::unique_ptr<ReplicaReader>& out,IoDeadline) override {
-    out=std::make_unique<View>(*this,source.shard==KYTESTORE_NO_EC_SHARD?0:source.shard);
+    if(on_open) {
+      auto result=on_open(source);
+      if(!result.ok()) return result;
+    }
+    out=std::make_unique<View>(*this,source);
     out->descriptor=descriptor;
     out->descriptor.unique_id+=source.chunk_id;
     out->descriptor.options.ec_shard_index=source.shard;
@@ -67,10 +78,18 @@ class Gate final : public ChunkFS {
   PhotonFileChunkFS& fs;
   bool armed=false,entered=false,release=false;
   bool pause_reclaim=false,reclaim_entered=false;
-  Result Create(ChunkObjectKey k,ChunkCreateProfile o,uint64_t uid) override { return fs.Create(k,o,uid); }
+  size_t failed_stage_reads=0,staged_creates=0;
+  Result Create(ChunkObjectKey k,ChunkCreateProfile o,uint64_t uid) override {
+    if(k.generation) ++staged_creates;
+    return fs.Create(k,o,uid);
+  }
   Result ReadPage(ChunkObjectKey k,uint64_t n,Page& p,IoTrace* t) override { return fs.ReadPage(k,n,p,t); }
   Result WritePage(ChunkObjectKey k,uint64_t n,const Page& p,IoTrace* t) override { return fs.WritePage(k,n,p,t); }
   Result ReadPages(ChunkObjectKey k,uint64_t n,std::span<Page> pages,IoTrace* t,IoDeadline d) override {
+    if(k.generation && failed_stage_reads) {
+      --failed_stage_reads;
+      return {Code::kIoError,"staging readback failed"};
+    }
     if(armed && !k.generation && n==1) {
       armed=false; entered=true;
       while(!release) photon::thread_usleep(100);
@@ -448,12 +467,92 @@ void RestoreMissingObject(const std::string& path) {
   photon::thread_join(reading); photon::thread_join(deleting);
   assert(deleted && !cold.Stats().defects);
 }
+void SourceReselection(const std::string& path) {
+  std::filesystem::create_directory(path);
+  PhotonFileChunkFS fs(path); Check(fs.Ready());
+  PhotonChunkJournal journal(path,fs.disk_id()); Check(journal.Ready());
+  MemoryLocalKV kv; Gate gate(fs); LocalChunkStore store(kv,gate);
+  store.SetLifecycle(&journal);
+  store.SetCooperativeYield([] { photon::thread_usleep(1); });
+  constexpr size_t size=6*kPayloadBytes+13;
+  constexpr auto attempts=ChunkRepairOptions{}.attempts_per_source_set;
+  const ChunkCreateProfile mirror{size,false,kytestore::ReplicaType::Replica3};
+  Meta meta; Peer peer; ec_repair::Encode(peer.data,size);
+  ChunkRepairer repair(store,meta,peer,{2});
+  ChunkRepairResult receipt; std::string data;
+  auto mirrors=[&](uint64_t id) {
+    meta.topology={size,17,ChunkStatus::Sealed,mirror,
+        {{"first",1,KYTESTORE_NO_EC_SHARD,id,{"node1","disk1"}}},4};
+    peer.descriptor={330,size,17,ChunkStatus::Sealed,mirror,size,4};
+  };
+  // The only known endpoint refuses the connection. A fresh lookup supplies a new donor.
+  mirrors(300);
+  size_t opens=0,lookups=0;
+  peer.on_open=[&](const auto& location) -> Result {
+    if(location.port!=1) return {};
+    ++opens; return {Code::kUnavailable,"source offline"};
+  };
+  meta.during_resolve=[&] {
+    if(++lookups==2) meta.topology.sources.push_back({"second",2,KYTESTORE_NO_EC_SHARD,300,{"node2","disk2"}});
+  };
+  Check(repair.Repair({300,RepairKind::InstallReplica},receipt));
+  assert(receipt.published && opens==attempts && lookups==3);
+  Check(store.Read(300,0,size,data)); assert(data==peer.data[0]);
+  mirrors(304); opens=lookups=0;
+  meta.during_resolve=[&] { if(++lookups==2) meta.topology.sources.front().port=9; };
+  Check(repair.Repair({304,RepairKind::InstallReplica},receipt));
+  assert(receipt.published && opens==attempts && lookups==3);
+
+  // A target-side readback error identifies no donor. Rotate the source after
+  // retrying the full transfer, reusing one unpublished physical generation.
+  mirrors(301); meta.during_resolve={};
+  meta.topology.sources.push_back({"second",2,KYTESTORE_NO_EC_SHARD,301,{"node2","disk2"}});
+  std::vector<uint16_t> opened_ports;
+  peer.on_open=[&](const auto& location) -> Result { opened_ports.push_back(location.port); return {}; };
+  gate.failed_stage_reads=attempts;
+  const auto created=gate.staged_creates;
+  Check(repair.Repair({301,RepairKind::InstallReplica},receipt));
+  assert(opened_ports.size()==attempts+1 && std::count(opened_ports.begin(),opened_ports.end(),1)==attempts &&
+         opened_ports.back()==2 && receipt.published && gate.staged_creates==created+1);
+  Check(store.Read(301,0,size,data)); assert(data==peer.data[0]);
+
+  // A changed seal decision during failover must leave the logical ID absent.
+  mirrors(302); lookups=0; peer.on_open={}; peer.fail=true;
+  meta.during_resolve=[&] { if(++lookups==2) ++meta.topology.revision; };
+  assert(repair.Repair({302,RepairKind::InstallReplica},receipt).code==Code::kConflict && !receipt.published);
+  ChunkState missing; assert(store.ReplicaInfo(302,missing).code==Code::kNotFound);
+  Check(store.ReclaimRepairObjects());
+
+  // Lose the direct shard mirror, then lose a shard in the middle of the first
+  // decoding set after some target pages have been written. A duplicate shard
+  // cannot fill its place. The independent encoder supplies the expected bytes.
+  meta.during_resolve={}; peer.fail=false;
+  auto ec=mirror; ec.replica_type=kytestore::ReplicaType::Ec6_3; ec.ec_shard_index=2;
+  meta.topology={size,17,ChunkStatus::Sealed,ec,{},4};
+  for(uint16_t shard:{0,1,3,4,5,6,6,7,2})
+    meta.topology.sources.push_back({"ec",uint16_t(20+shard),shard,500+uint64_t(shard)});
+  peer.descriptor.options=ec;
+  size_t mirror_failures=0,shard_failures=0,spare_reads=0;
+  peer.on_read=[&](uint16_t,uint16_t shard,uint64_t offset) -> Result {
+    if(offset && shard==2) { ++mirror_failures; return {Code::kBusy,"pinned mirror busy"}; }
+    if(offset && shard==4) { ++shard_failures; return {Code::kCrcFailed,"bad donor page"}; }
+    if(shard==7) ++spare_reads;
+    return {};
+  };
+  Check(repair.Repair({303,RepairKind::InstallReplica},receipt));
+  assert(mirror_failures==attempts && shard_failures==attempts && spare_reads && receipt.verified_bytes==size);
+  assert(receipt.published && peer.opened==peer.closed);
+  Check(store.Read(303,0,size,data)); assert(data==peer.data[2]);
+  const auto& stats=repair.Stats()[size_t(RepairKind::InstallReplica)];
+  assert(stats.source_reselections==5);
+}
 int Entry(int argc,char** argv) {
   assert(argc==2 && photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_LIBAIO)==0);
   Run(argv[1]);
   SealedRepairLifecycle(std::string(argv[1])+"/sealed-repair");
   InstallationAndQuarantine(std::string(argv[1])+"/installation");
   RestoreMissingObject(std::string(argv[1])+"/missing-object");
+  SourceReselection(std::string(argv[1])+"/source-reselection");
   photon::fini(); return 0;
 }
 }

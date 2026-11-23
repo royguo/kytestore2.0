@@ -202,15 +202,15 @@ class StartupTest:
         self.check_affinity(owner, helpers)
         config = self.admin_request()
         assert "max_inflight=16 " in config and "max_qps=1000000 " in config, config
-        assert "repair_io_mib_per_second=128" in config
+        assert "repair_io_mib_per_second=128" in config and "repair_source_attempts=3" in config
         assert "heartbeat_interval_seconds=60" in config
         for invalid in ("device_mib=256", "admin_port=18", "repair_io_mib_per_second=0", "heartbeat_interval_seconds=0",
                         "heartbeat_interval_seconds=86401", "node_config_dir=other", "advertise_address=127.0.0.2",
-                        "scrub_pages=65", "request_timeout_us=0", "repair_retry_interval_us=99"):
+                        "repair_source_attempts=9", "scrub_pages=65", "request_timeout_us=0", "repair_retry_interval_us=99"):
             self.admin_request("repair_window_pages=11&"+invalid, status=400)
             assert self.admin_request()==config
         update = ("heartbeat_interval_seconds=1&scrub_interval_us=0&scrub_pages=5&repair_window_pages=9&repair_io_mib_per_second=8&"
-                  "repair_retry_interval_us=1000000&chunk_meta_checkpoint_interval_us=10000&"
+                  "repair_retry_interval_us=1000000&repair_source_attempts=2&chunk_meta_checkpoint_interval_us=10000&"
                   "chunk_meta_checkpoint_batch_records=32&journal_segment_records=64&request_timeout_us=3000000&"
                   "rejected_drain_timeout_us=200000&metrics_sample_every=8&metrics_timeout_ms=300")
         update += "&idle_poll_us=20"

@@ -13,6 +13,11 @@ struct ReplicaLocation {
   uint16_t port=0,shard=KYTESTORE_NO_EC_SHARD;
   uint64_t chunk_id=0;
   kytestore::ChunkServerTarget target;
+  bool SameReplica(const ReplicaLocation& other) const {
+    if(chunk_id!=other.chunk_id || shard!=other.shard) return false;
+    if(!target.Empty() || !other.target.Empty()) return target==other.target;
+    return host==other.host && port==other.port;
+  }
 };
 struct DiscardedPages {
   uint64_t first=0,count=0;
@@ -43,7 +48,7 @@ struct RepairTopology {
     return true;
   }
 };
-// The authority supplies a single topology for the lifetime of one repair.
+// Donor locations may change during repair. The sealed target must stay identical.
 // Each source binds its own physical instance when the target opens a read view.
 class RepairTopologyClient {
  public:

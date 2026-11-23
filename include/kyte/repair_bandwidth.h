@@ -14,6 +14,7 @@ class RepairBandwidth {
   const auto& Stats() const noexcept { return stats_; }
   void SetWait(void (*sleep)(uint64_t),void (*yield)()) { sleep_=sleep;yield_=yield; }
   void Stop() { stopping_=true; }
+  bool Stopping() const noexcept { return stopping_; }
  private:
   struct Waiter {
     RepairBandwidth& budget;
