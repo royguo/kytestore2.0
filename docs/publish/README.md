@@ -8,5 +8,5 @@
 | [Replica repair](replica-repair.md) | Selecting a repair operation, validating its source and publishing the result |
 | [Chunk operations toolkit](chunk-tools.md) | Online status, replica checks, manual repair and read-only offline metadata inspection |
 | [Observability](observability.md) | Metrics collection and delivery, periodic log summaries and per-request timing |
-
-[Control-plane metastore](metastore.md) describes the MySQL driver, transaction outcomes and schema deployment.
+| [Control-plane metastore](metastore.md) | Connection pool, transaction outcomes and schema deployment |
+| [RootServer](rootserver.md) | Starting multiple instances, node and disk registration, fencing and address resolution |

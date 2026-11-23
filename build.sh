@@ -37,6 +37,5 @@ cmake -S "$root" -B "$build" "${deps[@]}" "$@" \
     -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=OFF \
     -DKYTE_ENABLE_FAULT_INJECTION=OFF -DKYTE_ENABLE_COVERAGE=OFF -DBUILD_TESTING=OFF \
     -DKYTE_BUILD_BENCHMARKS=OFF -DKYTE_BUILD_EXPERIMENTS=OFF -DKYTE_RELEASE_BUNDLE=ON
-cmake --build "$build" --parallel "$jobs" --target kytestore_chunkserver chunk_tools \
-    kytestore_client kyte_chunk_demo kyte_spdk_demo
+cmake --build "$build" --parallel "$jobs" --target kytestore_bundle_targets
 python3 "$root/scripts/package-release.py" "$root" "$build" "$output"

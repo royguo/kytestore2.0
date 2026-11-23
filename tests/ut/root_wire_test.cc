@@ -1,0 +1,42 @@
+#include "kyte/protocol/root_rpc.h"
+#include <cassert>
+#include <cstring>
+
+namespace kytestore::tests::root_wire {
+using namespace kyte::root;
+int Entry(int, char**) {
+  RootWire::Request request{RootWire::Request::Report,
+      {std::string(32,'a'), {"127.0.0.1", 12}, {std::string(32,'b')}, 1, std::string(32,'c')}, 0};
+  RootWire::Request decoded{};
+  RootWire::Frame frame;
+  assert(RootWire::Encode(request, frame).ok());
+  assert(RootWire::Decode(frame, decoded).ok());
+  assert(decoded.op == request.op && decoded.report.attempt_id == request.report.attempt_id &&
+         decoded.report.endpoint == request.report.endpoint);
+  frame.back() = 'x';
+  assert(RootWire::Decode(frame, decoded).code == Code::kProtocolError);
+  frame.fill('x');
+  assert(RootWire::Decode(frame, decoded).code == Code::kProtocolError);
+  request.report.attempt_id.clear();
+  assert(RootWire::Encode(request, frame).code == Code::kInvalidArgument);
+  request.session = UINT64_MAX;
+  assert(RootWire::Encode(request, frame).ok() && RootWire::Decode(frame, decoded).ok() && decoded.session == UINT64_MAX);
+  request.report.endpoint.ip = "0.0.0.0";
+  assert(RootWire::Encode(request, frame).code == Code::kInvalidArgument);
+
+  RootWire::Reply reply{{{Code::kBusy, std::string(500,'x') + "\t\n"},0,123},{}}, parsed{};
+  RootWire::Encode(reply, frame);
+  assert(RootWire::Decode(frame, parsed).ok() && parsed.heartbeat.status.code == Code::kBusy);
+  assert(parsed.heartbeat.retry_after_us == 123 && !parsed.heartbeat.status.message.empty());
+  frame.fill(0);
+  constexpr char invalid[] = "KRS1\tREPLY\t999\t0\t0\t\t0\tinvalid";
+  std::memcpy(frame.data(), invalid, sizeof(invalid));
+  assert(RootWire::Decode(frame, parsed).code == Code::kProtocolError);
+  std::vector<ChunkServerEndpoint> endpoints;
+  assert(MembershipPolicy::ParseEndpoints("rs-a:10,127.0.0.1:65535", endpoints).ok() && endpoints.size() == 2);
+  for (auto value : {"x", "x:0", ":1", "x:65536", "x:5,", "x:2,,y:3", "x!:1"})
+    assert(MembershipPolicy::ParseEndpoints(value, endpoints).code == Code::kInvalidArgument && endpoints.size() == 2);
+  assert(MembershipPolicy::ParseEndpoints("", endpoints).ok() && endpoints.empty());
+  return 0;
+}
+}  // namespace kytestore::tests::root_wire

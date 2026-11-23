@@ -12,7 +12,7 @@
 
 namespace kyte::v2::local {
 enum class ChunkServerConfigLoader::Key {
-  NodeConfigDir, AdvertiseAddress, Heartbeat, RepairWindow, RepairRate, ScrubInterval, ScrubPages, RepairRetry, RepairSourceAttempts, RepairTopology, ListenAddress, AdminPort, ChunkMetaCheckpointInterval, ChunkMetaCheckpointBatch, JournalRecords,
+  NodeConfigDir, AdvertiseAddress, RootEndpoints, Heartbeat, RepairWindow, RepairRate, ScrubInterval, ScrubPages, RepairRetry, RepairSourceAttempts, RepairTopology, ListenAddress, AdminPort, ChunkMetaCheckpointInterval, ChunkMetaCheckpointBatch, JournalRecords,
   MetadataRecords, MetadataMemory, Memory, RuntimeReserve, WorkingHeadroom, RssHeadroom, DeploymentMemory,
   TailCache, StopWritingCapacityRate, Connections, RequestTimeout, DrainTimeout,
   AdminConnections, Inflight, InflightBytes, Qps, Window,
@@ -56,7 +56,7 @@ std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Option
     {Key::MetricsCluster,"metrics-cluster"},{Key::MetricsNode,"metrics-node"},
     {Key::MetricsToken,"metrics-bearer-token-file"},{Key::MetricsCa,"metrics-ca-file"},
     {Key::MetricsTimeout,"metrics-timeout-ms"},{Key::MetricsSample,"metrics-sample-every"},
-    {Key::NodeConfigDir,"node-config-dir"},{Key::AdvertiseAddress,"advertise-address"},{Key::Heartbeat,"heartbeat-interval-seconds"}
+    {Key::RootEndpoints,"rootserver-endpoints"},{Key::NodeConfigDir,"node-config-dir"},{Key::AdvertiseAddress,"advertise-address"},{Key::Heartbeat,"heartbeat-interval-seconds"}
   };
   return options;
 }
@@ -71,6 +71,7 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c,Key key,std::string_
     }
     return {Code::kInvalidArgument,"io-engine must be auto, spdk-aio, spdk-uring or photon-uring"};
   }
+  if(key==Key::RootEndpoints) return root::MembershipPolicy::ParseEndpoints(text,c.membership.rootserver_endpoints);
   using kytestore::SystemUtil;
   if(key==Key::MetricsUrl) {c.metrics.remote_write_url=text;return {};}
   if(key==Key::RepairTopology) { c.mock_repair_topology=text; return {}; }
@@ -421,6 +422,14 @@ std::string_view ChunkServerConfigLoader::BackendName(const ChunkServerConfig& c
 std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c,Key k) {
   const auto number=[](uint64_t n){return std::to_string(n);};
   switch(k) {
+    case Key::RootEndpoints: {
+      std::string value;
+      for (const auto& e:c.membership.rootserver_endpoints) {
+        if (!value.empty()) value+=',';
+        value+=e.ip+':'+std::to_string(e.port);
+      }
+      return value.empty()?"standalone":value;
+    }
     case Key::NodeConfigDir:return c.membership.node_config_dir;
     case Key::Heartbeat:return number(c.membership.interval_seconds);
     case Key::AdvertiseAddress:return c.membership.advertise_address;

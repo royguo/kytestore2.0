@@ -4,6 +4,10 @@
 #include <mysqld_error.h>
 #include <array>
 #include <condition_variable>
+#ifdef KYTE_BUNDLED_MYSQL_AUTH
+#include <dlfcn.h>
+#include <filesystem>
+#endif
 #include <mutex>
 
 namespace kyte::metastore {
@@ -15,6 +19,18 @@ class MysqlDriver {
     thread_local Thread thread;
     return thread.ready;
   }
+#ifdef KYTE_BUNDLED_MYSQL_AUTH
+  static const std::string& PluginDirectory() {
+    static const std::string directory = []() -> std::string {
+      Dl_info info{};
+      if (!dladdr(reinterpret_cast<const void*>(&mysql_get_client_info), &info) || !info.dli_fname) return {};
+      auto lib = std::filesystem::path(info.dli_fname).parent_path();
+      std::error_code error;
+      return std::filesystem::is_regular_file(lib / "caching_sha2_password.so", error) ? lib.string() : std::string{};
+    }();
+    return directory;
+  }
+#endif
   static bool Disconnected(unsigned error) {
     return error == CR_SERVER_GONE_ERROR || error == CR_SERVER_LOST || error == CR_SERVER_LOST_EXTENDED ||
            error == CR_CONNECTION_ERROR || error == CR_CONN_HOST_ERROR;
@@ -71,6 +87,11 @@ struct MysqlSession::Impl {
     if (!handle) return {Code::kOutOfMemory, "initializing MySQL connection"};
     my_bool reconnect = false, verify = true;
     auto* conn = handle.get();
+#ifdef KYTE_BUNDLED_MYSQL_AUTH
+    const auto& plugins = MysqlDriver::PluginDirectory();
+    if (!plugins.empty() && mysql_options(conn, MYSQL_PLUGIN_DIR, plugins.c_str()))
+      return Error(mysql_errno(conn), mysql_error(conn));
+#endif
     if (mysql_options(conn, MYSQL_OPT_RECONNECT, &reconnect) ||
         mysql_options(conn, MYSQL_OPT_CONNECT_TIMEOUT, &config.io_timeout_seconds) ||
         mysql_options(conn, MYSQL_OPT_READ_TIMEOUT, &config.io_timeout_seconds) ||

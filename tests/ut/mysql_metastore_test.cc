@@ -50,7 +50,8 @@ int Entry(int, char**) {
     Require(schema.Version("other",version));
     assert(version == 1);
   }
-  const std::string binary = std::string(800, 's') + std::string("\0'", 2);
+  std::string binary;
+  for (unsigned i = 0; i < 1024; ++i) binary.push_back(static_cast<char>(i % 256));
   Require(first->Begin());
   Require(first->Write("INSERT INTO fixture VALUES(?,?)",{UINT64_MAX,std::string_view(binary)}));
   MysqlRows rows;

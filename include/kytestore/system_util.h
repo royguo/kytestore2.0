@@ -10,6 +10,9 @@
 namespace kytestore {
 class SystemUtil {
  public:
+  static bool ValidStorageId(std::string_view id) noexcept {
+    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
+  }
   static long ThreadId() noexcept { return ::syscall(SYS_gettid); }
   static uint64_t UnixNanos() noexcept {
     timespec now{};

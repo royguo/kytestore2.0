@@ -1,5 +1,5 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-add_executable(kytestore_ut main.cc metastore_test.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
+add_executable(kytestore_ut main.cc metastore_test.cc root_wire_test.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
   ec_repair_test.cc localkv_test.cc local_chunk_test.cc metadata_test.cc spdk_shutdown_test.cc admission_test.cc)
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_compile_options(kytestore_ut PRIVATE -UNDEBUG)
@@ -56,6 +56,7 @@ if(KYTE_TEST_MYSQL_INTEGRATION)
   if(NOT KYTE_ENABLE_MYSQL)
     message(FATAL_ERROR "MySQL integration cases require KYTE_ENABLE_MYSQL=ON")
   endif()
-  target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_MYSQL_INTEGRATION=1)
+  add_dependencies(kytestore_ut kytestore_rootserver)
+  target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_MYSQL_INTEGRATION=1 KYTE_TEST_ROOTSERVER="$<TARGET_FILE:kytestore_rootserver>")
   target_sources(kytestore_ut PRIVATE mysql_metastore_test.cc)
 endif()

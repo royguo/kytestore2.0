@@ -1,5 +1,7 @@
 UT_CASE(metastore, Basic)
+UT_CASE(root_wire, Basic)
 #ifdef KYTE_TEST_MYSQL_INTEGRATION
+UT_CASE(rootserver_process, Basic)
 UT_CASE(mysql_metastore, Basic)
 UT_CASE(mysql_metastore_driver, Helper)
 #endif

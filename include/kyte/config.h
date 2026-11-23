@@ -1,13 +1,11 @@
 #pragma once
 #include "kyte/status.h"
+#include "kyte/metastore/options.h"
 #include <cstdint>
 #include <string>
 #include <vector>
 namespace kyte::v2 {
-struct ControlPlaneOptions {
-  std::string foundationdb_cluster_file;
-  std::string key_prefix;
-};
+using ControlPlaneOptions = metastore::MetaStoreOptions;
 struct DiskOptions { std::string id; std::string directory; };
 struct ChunkServerOptions {
   std::string node_id;
@@ -16,6 +14,9 @@ struct ChunkServerOptions {
   std::vector<DiskOptions> disks;
   uint64_t minimum_io_bytes = 4096;
 };
-Status Validate(const ControlPlaneOptions& options);
+inline Status Validate(const ControlPlaneOptions& options) {
+  auto result = options.Validate();
+  return result.ok() ? Status{} : Status::InvalidConfig(std::move(result.message));
+}
 Status Validate(const ChunkServerOptions& options);
 }

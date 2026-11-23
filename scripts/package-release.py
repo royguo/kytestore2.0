@@ -99,6 +99,8 @@ def verify(stage):
         versions.update(tuple(map(int, s.split("."))) for s in
                         re.findall(r"\bGLIBC_(\d+(?:\.\d+)+)\b", output("readelf", "-V", binary)))
     subprocess.run([stage / "bin/chunk_tools", "--version"], env=CLEAN_ENV, check=True)
+    if (stage / "bin/kytestore_rootserver").is_file():
+        subprocess.run([stage / "bin/kytestore_rootserver", "--help"], env=CLEAN_ENV, check=True)
     return ".".join(map(str, max(versions)))
 
 
@@ -224,7 +226,8 @@ def package(root, build, out):
             "architecture": platform.machine(), "required_glibc": minimum,
             "compiler": output(cache.get("CMAKE_CXX_COMPILER") or cache["KYTE_CLANGXX"], "--version").splitlines()[0],
             "backend": "spdk-aio", "tools": ["chunk_tools", "stop-chunkserver.py"],
-            "servers": ["kytestore_chunkserver"], "demos": ["kyte_chunk_demo", "kyte_spdk_demo"],
+            "servers": [name for name in ("kytestore_chunkserver", "kytestore_rootserver") if (stage / "bin" / name).is_file()],
+            "demos": ["kyte_chunk_demo", "kyte_spdk_demo"],
             "static_components": static_inputs(cache),
             "runtime_data": {"openssl_config_for_minimal_hosts": "share/kytestore/openssl.cnf",
                              "https_trust_store": "deployment"},

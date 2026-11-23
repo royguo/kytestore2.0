@@ -1,6 +1,7 @@
 #pragma once
 #include "kyte/chunk_types.h"
 #include "kyte/crc32c.h"
+#include "kytestore/system_util.h"
 #include <string_view>
 
 namespace kyte::v2::local {
@@ -53,7 +54,7 @@ class MetadataEncoding {
     return true;
   }
   static bool ValidStorageId(std::string_view id) {
-    return id.size()==32 && id.find_first_not_of("0123456789abcdef")==id.npos;
+    return kytestore::SystemUtil::ValidStorageId(id);
   }
   static uint32_t UpdateCrc(uint32_t crc,const char* data,size_t size) { return ~ExtendCrc32c(~crc,{data,size}); }
   static uint32_t Policy(const ChunkCreateProfile& options,bool recheck_pending) {

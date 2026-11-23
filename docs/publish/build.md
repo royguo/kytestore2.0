@@ -17,6 +17,10 @@ Build Photon, protobuf and Snappy with the server's C++ standard library. Applic
 - Set `PHOTON_ROOT` to the Photon build directory containing `include/` and `output/libphoton.a`. Set `LIBAIO_LIBRARY` to the full path of the Linux libaio library. The pinned dependency revisions are recorded in the [third-party inventory](../../THIRD_PARTY.md).
 - Install development files for OpenSSL, zlib, protobuf (including `protoc`), Snappy and libcurl 7.85 or newer. Executables use jemalloc by default. Set `-DKYTE_PROCESS_ALLOCATOR=system` to select the system allocator.
 
+## RootServer
+
+Install the MariaDB Connector/C development package and enable `-DKYTE_ENABLE_MYSQL=ON` to build `kytestore_rootserver`. RootServer can be built on its own. Pass the same option to `./build.sh -- -DKYTE_ENABLE_MYSQL=ON` to include it and the connector in the release bundle. For connectors with a loadable MySQL 8 authentication plugin, CMake locates `caching_sha2_password.so` beside the connector installation. Set `KYTE_MARIADB_AUTH_PLUGIN` to its file path for a custom layout. [RootServer deployment](rootserver.md)
+
 ## Relocatable Linux bundle
 
 After configuring the dependency prefixes described on this page, run the root build script. It uses a separate Release build directory, Clang/libc++ by default, the SPDK AIO backend and the production targets. Packaging requires Python 3.9+, Git, patchelf, GNU binutils, flock, ldd and sha256sum. The build host provides the development headers and static archives.

@@ -24,14 +24,16 @@ void CheckLifecycle(const Options& valid) {
 }
 int Entry(int, char**) {
   try {
-    ControlPlaneOptions root{"/unused/fdb.cluster", "/kyte/root"};
-    ControlPlaneOptions meta{"/unused/fdb.cluster", "/kyte/meta"};
+    ControlPlaneOptions meta;
+    meta.database="control"; meta.user="tester";
+    RootServerOptions root; root.metastore=meta; root.port=0;
     ChunkServerOptions chunk{"node1", {{"disk1", "/unused/disk1"}}, 4096};
-    CheckLifecycle<RootServer>(root); CheckLifecycle<MetaServer>(meta);
+    CheckLifecycle<MetaServer>(meta);
     CheckLifecycle<ChunkServer>(chunk);
     RootServer retry; Require(!retry.Initialize({}).ok()); Require(retry.state() == ModuleState::kCreated); Require(retry.Initialize(root).ok());
-    Require(!Validate(ControlPlaneOptions{"relative", "/root"}).ok());
-    Require(!Validate(ControlPlaneOptions{"/file", "/"}).ok());
+    Require(!retry.Initialize(root).ok());
+    retry.Close(); Require(!retry.Start().ok());
+    auto invalid=meta; invalid.backend="unknown"; Require(!Validate(invalid).ok());
     const auto valid_chunk = chunk;
     chunk.disks.clear(); Require(!Validate(chunk).ok());
     chunk = valid_chunk;

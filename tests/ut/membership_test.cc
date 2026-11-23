@@ -58,7 +58,7 @@ class MembershipTest {
     auto renewed=root.Report(other_host,0);
     assert(renewed.status.ok());
     now+=9000000;
-    other_host.interval_seconds=1;
+    other_host.interval_seconds=1; ++other_host.heartbeat_sn;
     assert(root.Report(other_host,renewed.session).status.ok());
     now+=2000000;
     assert(root.Report(second,0).retry_after_us==1); // Only the holder can shorten its own lease.

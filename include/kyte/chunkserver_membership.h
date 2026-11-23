@@ -7,24 +7,10 @@
 
 namespace kyte::v2::local {
 using kytestore::ChunkServerEndpoint;
-struct ChunkServerReport {
-  std::string node_id;
-  ChunkServerEndpoint endpoint;
-  // A process owns one disk. This is a partial report, never a full host inventory.
-  std::array<std::string,1> disk_ids;
-  uint64_t interval_seconds=MembershipOptions::kDefaultIntervalSeconds;
-};
-struct RootHeartbeatReply {
-  Result status;
-  uint64_t session=0,retry_after_us=0;
-};
-
-class RootServerClient {
+using root::ChunkServerReport;
+using root::RootHeartbeatReply;
+class RootServerClient : public root::Membership {
  public:
-  virtual ~RootServerClient()=default;
-  // Zero registers. Nonzero renews an existing session and cannot acquire another.
-  virtual RootHeartbeatReply Report(const ChunkServerReport&,uint64_t session)=0;
-  virtual Result Resolve(std::string_view node,std::string_view disk,ChunkServerEndpoint& endpoint,uint64_t timeout_us=UINT64_MAX) const=0;
   static kytestore_status_t ResolveTarget(void* context,const char* node,const char* disk,uint64_t timeout_us,
                                           kytestore_target_endpoint_t* endpoint,kytestore_error_t* error);
 };
@@ -51,8 +37,10 @@ class MockRootServerClient final : public RootServerClient {
   struct Registration {
     std::string node;
     ChunkServerEndpoint endpoint;
-    uint64_t session=0,expires_us=0;
+    uint64_t session=0,expires_us=0,heartbeat_sn=0,period=0;
   };
+  struct Receipt { std::string disk; uint64_t session; };
+  std::map<std::string, Receipt, std::less<>> receipts_;
   Clock clock_;
   uint64_t generation_=0;
   std::map<std::string,Registration,std::less<>> disks_;
@@ -76,7 +64,7 @@ class ChunkServerMembership {
  private:
   MembershipClients clients_;
   ChunkServerReport report_;
-  uint64_t session_=0,expires_us_=0;
+  uint64_t session_=0,expires_us_=0,last_heartbeat_sn_=0;
   uint64_t confirmed_interval_us_=0,next_root_us_=0;
 };
 }

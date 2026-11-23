@@ -1,5 +1,6 @@
 #pragma once
 #include "kyte/admission.h"
+#include "kyte/root/membership.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -33,9 +34,8 @@ struct ServerPlacementOptions {
   int numa_node=-1;
   std::vector<unsigned> helper_cpus;
 };
-struct MembershipOptions {
-  static constexpr uint64_t kDefaultIntervalSeconds=60,kMaxIntervalSeconds=86400;
-  static constexpr uint64_t LeaseMicros(uint64_t interval_seconds) { return 2*interval_seconds*1000000; }
+struct MembershipOptions : root::LeasePolicy {
+  std::vector<kytestore::ChunkServerEndpoint> rootserver_endpoints;
   std::string node_config_dir="/var/lib/kytestore",advertise_address;
   uint64_t interval_seconds=kDefaultIntervalSeconds;
 };

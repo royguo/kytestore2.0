@@ -1,8 +1,7 @@
 #include "kyte/chunkserver_membership.h"
-#include "kyte/protocol/metadata_encoding.h"
+#include "kyte/store_identity.h"
 #include "kytestore/log.h"
 #include <algorithm>
-#include <arpa/inet.h>
 #include <cstdio>
 
 namespace kyte::v2::local {
@@ -23,20 +22,24 @@ kytestore_status_t RootServerClient::ResolveTarget(void* context,const char* nod
 }
 RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,uint64_t session) {
   const auto& disk=report.disk_ids.front();
-  in_addr address{};
-  if(!MetadataEncoding::ValidStorageId(report.node_id) || !MetadataEncoding::ValidStorageId(disk) ||
-     !report.endpoint.port || report.endpoint.ip.find('\0')!=std::string::npos || ::inet_pton(AF_INET,report.endpoint.ip.c_str(),&address)!=1 ||
-     address.s_addr==INADDR_ANY || !report.interval_seconds || report.interval_seconds>MembershipOptions::kMaxIntervalSeconds)
-    return {{Code::kInvalidArgument,"invalid membership report"}};
+  if (auto valid = root::MembershipPolicy::Validate(report); !valid.ok()) return {valid};
   const auto now=clock_();
   auto found=disks_.find(disk);
   if(found!=disks_.end() && found->second.node!=report.node_id)
     return {{Code::kConflict,"disk registered with another node"}};
-  if(session) {
-    if(found==disks_.end()) return {{Code::kNotFound,"no registration for this disk"}};
-    if(found->second.session!=session || found->second.endpoint!=report.endpoint)
-      return {{Code::kConflict,"membership session superseded"}};
-    if(now>found->second.expires_us) return {{Code::kNotFound,"membership session expired"}};
+  if (!session && !report.attempt_id.empty()) {
+    auto it = receipts_.find(report.attempt_id);
+    if (it != receipts_.end()) {
+      if (it->second.disk != disk) return {{Code::kConflict, "registration attempt belongs to another disk"}};
+      session = it->second.session;
+    }
+  }
+  if (session) {
+    if (found == disks_.end()) return {{Code::kNotFound, "no registration for this disk"}};
+    auto check = root::MembershipPolicy::CheckSession(session, found->second.session, found->second.endpoint == report.endpoint);
+    if (check.ok()) check = root::MembershipPolicy::CheckHeartbeat(report, found->second.heartbeat_sn, found->second.period);
+    if (!check.ok()) return {check};
+    if (now > found->second.expires_us) return {{Code::kNotFound, "membership session expired"}};
   }
   if(!session) {
     uint64_t wait_us=0;
@@ -46,7 +49,7 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
       if(!record.session) continue;
       if(id!=disk && record.endpoint==report.endpoint) reused_endpoint=&record;
       if(record.node!=report.node_id || now>record.expires_us) continue;
-      if((record.endpoint.ip!=report.endpoint.ip || (id==disk && record.endpoint.port!=report.endpoint.port)) &&
+      if(root::MembershipPolicy::Conflicts(report,id,record.endpoint) &&
          record.expires_us-now+1>wait_us) {
         wait_us=record.expires_us-now+1;
         incumbent=&record.endpoint;
@@ -56,10 +59,13 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
     // Re-registering the same address is immediate and fences any earlier incarnation.
     if(generation_==UINT64_MAX) return {{Code::kOutOfRange,"membership session exhausted"}};
     session=++generation_;
+    if (!report.attempt_id.empty()) receipts_.emplace(report.attempt_id, Receipt{disk, session});
     found=disks_.insert_or_assign(disk,Registration{report.node_id,report.endpoint,session}).first;
     // One data listener serves one disk. Publish the new owner before retiring the old route.
     if(reused_endpoint) reused_endpoint->session=0;
   }
+  found->second.heartbeat_sn=report.heartbeat_sn;
+  found->second.period=report.interval_seconds;
   found->second.expires_us=now+MembershipOptions::LeaseMicros(report.interval_seconds);
   return {{},session,0};
 }
@@ -90,16 +96,25 @@ Result MockMetaServerClient::Heartbeat(std::string_view node,std::string_view di
 Result ChunkServerMembership::RootHeartbeat() {
   const auto start=kytestore::SystemUtil::MonotonicMicros();
   // Keep the period sent in this call stable across a yielding client.
-  const ChunkServerReport sent=report_;
+  if (report_.attempt_id.empty()) {
+    auto result = StoreIdentity::RandomId(report_.attempt_id);
+    if (!result.ok()) return result;
+  }
+  if (last_heartbeat_sn_ == UINT64_MAX) return {Code::kOutOfRange, "heartbeat sequence exhausted"};
+  report_.heartbeat_sn = ++last_heartbeat_sn_;
+  ChunkServerReport sent=report_;
   auto session=session_;
   const auto proposed_expiry=start+MembershipOptions::LeaseMicros(sent.interval_seconds);
   // Root may apply a shorter lease even when its reply is lost.
   if(session) expires_us_=std::min(expires_us_,proposed_expiry);
   auto reply=clients_.root.Report(sent,session);
-  if(session && reply.status.code==Code::kNotFound) {
+  if(reply.status.code==Code::kNotFound) {
     // Root explicitly allows re-registration after expiry. A superseded holder
     // keeps presenting its old token and cannot evict the current listener.
     session=session_=expires_us_=0;
+    auto result = StoreIdentity::RandomId(report_.attempt_id);
+    if (!result.ok()) return result;
+    sent.attempt_id = report_.attempt_id;
     reply=clients_.root.Report(sent,0);
   }
   next_root_us_=report_.interval_seconds*1000000;

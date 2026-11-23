@@ -1,5 +1,5 @@
 #include "kyte/chunkserver_runner.h"
-#include "kyte/chunkserver_membership.h"
+#include "kyte/root_client.h"
 #include "kyte/protocol/metadata_format.h"
 #include "kyte/store_identity.h"
 #include "kyte/process_resources.h"
@@ -104,8 +104,10 @@ int ChunkServerHost::Main(int argc,char** argv,BackendFactory& factory,RepairTop
     if(!result.ok()) return Report(result);
     MockRootServerClient root;
     MockMetaServerClient meta;
-    MembershipClients local_clients{root,meta};
-    if(!membership) LOG(INFO,"membership_clients=in_process_mock");
+    NetworkRootServerClient network(config.membership.rootserver_endpoints);
+    const bool standalone=config.membership.rootserver_endpoints.empty();
+    MembershipClients local_clients{standalone?static_cast<RootServerClient&>(root):network,meta};
+    if(!membership) LOG(INFO,"membership_root=%s membership_meta=in_process_mock",standalone?"standalone":"network");
     return Report(Run(config,factory,topology,membership?*membership:local_clients));
   } catch(const MetadataBudget::Limit&) {
     return Report({Code::kMetadataLimitExceeded,{}});

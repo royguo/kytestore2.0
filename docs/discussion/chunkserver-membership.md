@@ -1,5 +1,7 @@
 # ChunkServer 节点身份、注册与心跳
 
+本文保留单进程 mock 的设计与测试背景。跨进程 RS 的部署、持久化会话和换址等待以[当前实现文档](../publish/rootserver.md)为准。
+
 每台主机使用一个持久化 `node_id`，每个 ChunkServer 进程管理一个 `disk_id`。RootServer 按这两个 ID 解析当前 RPC 地址。MetaServer 的心跳只携带逻辑 ID 和注册会话。一个 Chunk 的 `unique_id` 仍标识该盘上的 Chunk 实例。[Client 接口与报告字段](../../include/kyte/chunkserver_membership.h)
 
 ## 首次启用与重启

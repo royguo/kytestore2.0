@@ -12,7 +12,7 @@ Applications will address data by Blob ID and byte offset. The planned SDK lets 
 
 ## Development status
 
-The standalone ChunkServer is the implemented storage module. It persists Chunks on one disk, recovers them after restart, verifies page checksums and repairs sealed replicas. Contributors can exercise this module with the single-node Chunk SDK. The RootServer and MetaServer provide lifecycle scaffolding. Distributed membership, placement and Blob metadata are still under development. [Single-node SDK example](docs/publish/sdk.md#build-a-single-node-chunk-sdk-example) · [Replica repair](docs/publish/replica-repair.md)
+The ChunkServer persists Chunks on one disk, recovers them after restart, verifies page checksums and repairs sealed replicas. The single-node Chunk SDK exercises this data path. RootServer instances share a MySQL metastore to register ChunkServers, renew their sessions and resolve live disk endpoints. MetaServer placement and Blob metadata are under development. [Single-node SDK example](docs/publish/sdk.md#build-a-single-node-chunk-sdk-example) · [Replica repair](docs/publish/replica-repair.md) · [RootServer deployment](docs/publish/rootserver.md)
 
 ## Build and test
 

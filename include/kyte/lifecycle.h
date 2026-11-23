@@ -2,8 +2,7 @@
 #include "kyte/status.h"
 namespace kyte::v2 {
 enum class ModuleState { kCreated, kInitialized, kRunning, kStopped, kClosed };
-// Configuration/lifecycle skeleton only. No threads, network or IO are started.
-// Owners serialize calls; concurrency model is deliberately reserved for phase 2.
+// The owning module serializes lifecycle transitions around its resource operations.
 class Lifecycle {
  public:
   Status CheckCanInitialize() const;

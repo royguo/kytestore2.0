@@ -1,7 +1,7 @@
 #pragma once
 #include <string>
 namespace kyte::v2 {
-enum class ErrorCode { kOk, kInvalidConfig, kInvalidState };
+enum class ErrorCode { kOk, kInvalidConfig, kInvalidState, kStartupFailed };
 struct Status {
   ErrorCode code = ErrorCode::kOk;
   std::string message;

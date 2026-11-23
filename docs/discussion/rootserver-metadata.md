@@ -1,6 +1,6 @@
 # RootServer membership storage
 
-RootServer owns the association between a node ID, disk ID, session and advertised endpoint. MetaServer owns Chunk placement, seal decisions and authoritative trim ranges. The current single-node implementations use mock clients. The following is a proposal for the distributed control plane. [Existing membership contract](chunkserver-membership.md)
+RootServer owns the association between a node ID, disk ID, session and advertised endpoint. MetaServer owns Chunk placement, seal decisions and authoritative trim ranges. The initial single-node implementation used mock clients. This design guided the first distributed membership service. See the [published RootServer contract](../publish/rootserver.md) for the implemented behavior. [Existing membership contract](chunkserver-membership.md)
 
 ## Storage boundary
 

@@ -9,6 +9,8 @@
 | `experiments/` | 短期 CRC、DMA/分层 SPDK IO、内存分配器、native AIO 实验 | 显式 `KYTE_BUILD_EXPERIMENTS=ON`；默认不构建 |
 | `ut/` | 确定性正确性、边界、错误路径、集成与恢复回归 | 唯一 UT 二进制 `kytestore_ut` |
 
+启用 `KYTE_ENABLE_MYSQL=ON` 和 `KYTE_TEST_MYSQL_INTEGRATION=ON` 后，统一 UT 还会在独立临时数据库内测试事务、schema 迁移和双 RootServer 的注册仲裁。SPDK 构建会让真实 CS 在其中一台 RS 停机后继续续租，并用 SDK 验证读写。[Metastore 测试配置](../docs/publish/metastore.md) · [RootServer](../docs/publish/rootserver.md)
+
 开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](../docs/benchmarks/2026-11-22/chunk-io-engines.md)
 
 ```sh

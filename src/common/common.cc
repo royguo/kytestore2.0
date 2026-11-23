@@ -19,11 +19,6 @@ void Lifecycle::Stop() noexcept {
   if (state_ == ModuleState::kRunning || state_ == ModuleState::kInitialized) state_ = ModuleState::kStopped;
 }
 void Lifecycle::Close() noexcept { Stop(); state_ = ModuleState::kClosed; }
-Status Validate(const ControlPlaneOptions& options) {
-  if (options.foundationdb_cluster_file.empty() || !std::filesystem::path(options.foundationdb_cluster_file).is_absolute()) return Status::InvalidConfig("FoundationDB cluster file must be an absolute path");
-  if (options.key_prefix.empty() || options.key_prefix.front() != '/' || options.key_prefix == "/") return Status::InvalidConfig("control-plane key prefix must be a non-root absolute prefix");
-  return {};
-}
 Status Validate(const ChunkServerOptions& options) {
   if (options.node_id.empty()) return Status::InvalidConfig("ChunkServer node_id is required");
   if (options.minimum_io_bytes != 4096) return Status::InvalidConfig("minimum IO must be 4096 bytes");
