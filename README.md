@@ -1,5 +1,7 @@
 # KyteStore
 
+[![Full unit tests on main](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+
 Kytestore is a general-purpose distributed BLOB storage system that can power your database, object store, and more.
 
 ## BLOB API
