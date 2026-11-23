@@ -344,22 +344,32 @@ class MetricsProcess:
                 f"--web.listen-address=127.0.0.1:{port}", "--web.enable-remote-write-receiver", "--web.enable-lifecycle"],
                 stdout=log, stderr=subprocess.STDOUT)
 
-        def query(expression):
+        def get(path):
             c = http.client.HTTPConnection("127.0.0.1", port, timeout=2)
-            c.request("GET", "/api/v1/query?" + urllib.parse.urlencode({"query": expression}))
-            response = c.getresponse()
-            payload = json.loads(response.read())
-            c.close()
-            assert response.status == 200, payload
-            return payload["data"]["result"]
+            try:
+                c.request("GET", path)
+                response = c.getresponse()
+                return response.status, response.read()
+            finally:
+                c.close()
+
+        def query(expression):
+            status, body = get("/api/v1/query?" + urllib.parse.urlencode({"query": expression}))
+            assert status == 200, (status, body)
+            return json.loads(body)["data"]["result"]
 
         try:
             def ready():
+                if prom.poll() is not None:
+                    raise AssertionError((self.root / "prometheus.log").read_text())
                 try:
-                    query("1")
-                    return True
+                    status, body = get("/-/ready")
                 except (OSError, http.client.HTTPException):
                     return False
+                if status == 503:
+                    return False
+                assert status == 200, (status, body)
+                return True
             self.wait(ready)
             self.start(f"http://127.0.0.1:{port}/api/v1/write")
             self.exercise()
