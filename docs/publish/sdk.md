@@ -2,11 +2,32 @@
 
 ## Blob interface
 
-`BlobSdk::CreateBlob(options, handle)` fixes the replication mode at creation. The declared modes are `Replica1`, `Replica3` and `Ec6_3`. A Blob spans Chunks. `Blob::Append(data)` returns the Blob-relative start and confirmed byte count, and `Blob::Read(offset, length, output)` uses that same address space. The distributed runtime and a concrete `BlobSdk` factory are pending. [Blob SDK header](../../include/kytestore/blob_sdk.h)
+Include `<kytestore/sdk.h>` for C++17 or `<kytestore/c/blob.h>` for C. Both use the installed CMake target `KyteStore::sdk_cpp` and `libkytestore_sdk.so.6`. Local initialization, Blob ID conversion, argument validation and completion handling are implemented. Valid operations that need the distributed Blob service currently return `Unsupported`. The following table gives the frozen signatures and their intended service semantics. [C++ interface](../../include/kytestore/blob_sdk.h) · [C ABI](../../include/kytestore/c/blob.h)
+
+| C++ call | Inputs, outputs and completion |
+|---|---|
+| `sdk.Initialize(options)` | Copies 1–32 comma-separated MetaServer `host:port` endpoints locally. The request timeout covers a whole foreground call, with zero selecting 30,000 ms. Invalid endpoints or a second initialization return `InvalidArgument`. |
+| `sdk.CreateBlob(options, id)` | Exclusively creates an empty named Blob with positive capacity in bytes. The default policy is `Replica3`. A name collision returns `AlreadyExists`. Failure clears the output ID. |
+| `sdk.LookupBlobId(name, id)` | Resolves the current byte-exact name. Subsequent operations use the ID. Failure clears it. |
+| `sdk.OpenBlob(id, mode, handle)` | Opens into an empty output handle. `ReadOnly` acquires a read view. `Append` also acquires exclusive write ownership. |
+| `sdk.StatBlob(id, stat)` | Returns capacity, absolute EOF in `used_size_bytes`, `first_valid_offset`, redundancy type and `link_count`. The readable range is `[first_valid_offset, used_size_bytes)`. Failure clears the result. |
+| `sdk.HardLinkBlob(id, new_name)`, `RenameBlob(id, old_name, new_name)`, `UnlinkBlob(id, name)` | Add, move or remove one binding. Names share the same ID, contents and writer. Removing the final name retires the object. |
+| `sdk.ListBlobNames(id, after_name, limit, page)` | Takes an exclusive cursor (empty for the first page) and 1–256 slots. The page owns its names and `has_more`. Each page reads the current bindings in byte order. On failure the page is empty. |
+| `sdk.TruncateBlob(id, new_length)` | Sets the absolute EOF within the current readable range, including both endpoints. A new writer appends from that EOF. |
+| `sdk.FTruncateBlob(id, before_offset, first_valid_offset)` | Keeps the Chunk at the absolute offset and its immediate predecessor. Earlier whole Chunks can be released. Returns the actual start, including on a successful no-op. The append cursor stays at EOF. Failure clears the output. |
+| `sdk.DeleteBlob(id)` | Deletes an object with one remaining name. Multiple names return `Conflict`. Physical reclamation proceeds in the background. |
+| `handle.Append(data, result)`, `AppendAsync(data, result, done)` | Final success identifies the complete call's absolute Blob offset and length. Failure sets `{UINT64_MAX, 0}`. |
+| `handle.PRead(offset, buffer, length, bytes_read)`, `PReadAsync(offset, buffer, length, bytes_read, done)` | A read starting before the view's retained start or beyond EOF returns `OutOfRange`. At EOF it returns zero bytes. A failed read delivers zero valid bytes. |
+| `handle.Sync(synced_end)` | Requests a durable boundary for the writer's retained prefix. Returns the absolute end on success and zero on failure. The caller may continue appending. |
+| `handle.Close()` | Drains accepted I/O and closes the handle. An empty or closed handle may be closed repeatedly. The same ID can be opened later. |
+
+Blob names are 1–255 non-NUL bytes, including any slashes or trailing spaces. A live object has at least one name. Blob IDs have two nonzero 64-bit fields. `FormatBlobId(id, text)` and `ParseBlobId(text, id)` work offline and use exactly 32 lowercase hexadecimal digits, namespace first. For example, `{1, 42}` formats as `0000000000000001000000000000002a`. [Installed C and C++ examples](../../tests/ut/installed_consumer)
+
+Every call returns a primary status and an underlying cause code. An asynchronous submission returning `OK` delivers exactly one final callback, possibly inline. A rejection returns its error immediately and produces zero callbacks. Keep the SDK, handle, buffers, outputs and completion alive through completion. Each concurrent request needs its own outputs. Append and PRead accept up to 64 MiB per call. A failed Append with `OutcomeUnknown` may have written data. Reissuing it can duplicate those bytes. [Status codes](../../include/kytestore/c/status.h)
 
 ## Single-node Chunk SDK
 
-The Chunk SDK provides direct access to one ChunkServer for development and integration. Include `<kytestore/sdk.h>` and use `kytestore::Sdk::Chunks()` or construct `kytestore::ChunkSdk`. Open a session with a direct endpoint or a logical target and an address resolver. Calls can originate on ordinary application threads. Quiesce callers before closing, moving or destroying the handle. [Buildable example](#build-a-single-node-chunk-sdk-example) · [Chunk SDK header](../../include/kytestore/chunk_sdk.h)
+Internal tools that access one ChunkServer can explicitly link `KyteStore::client`, include `<kytestore/chunk_sdk.h>` and construct `kytestore::ChunkSdk`. Open a session with a direct endpoint or a logical target and an address resolver. Calls can originate on ordinary application threads. Quiesce callers before closing, moving or destroying the handle. [Buildable example](#build-a-single-node-chunk-sdk-example) · [Chunk Client header](../../include/kytestore/chunk_sdk.h)
 
 ## Chunk operations
 
@@ -107,7 +128,7 @@ From the repository root, install the Client package from a Photon-enabled build
 
 ```sh
 export KYTESTORE_PREFIX="$PWD/sdk-install"
-cmake --build build-client --target kytestore_client
+cmake --build build-client --target kytestore_client kytestore_sdk_cpp
 cmake --install build-client --prefix "$KYTESTORE_PREFIX"
 ```
 
@@ -118,13 +139,13 @@ cmake_minimum_required(VERSION 3.20)
 project(chunk_example LANGUAGES CXX)
 find_package(KyteStoreClient 7 CONFIG REQUIRED)
 add_executable(chunk_example example.cc)
-target_link_libraries(chunk_example PRIVATE KyteStore::sdk_cpp)
+target_link_libraries(chunk_example PRIVATE KyteStore::client)
 ```
 
 Save the following as `example.cc`. It creates Chunk 42 on one disk, appends five bytes at offset zero, seals the confirmed prefix and reads it back.
 
 ```cpp
-#include <kytestore/sdk.h>
+#include <kytestore/chunk_sdk.h>
 #include <cstdint>
 #include <iostream>
 #include <string>
@@ -136,8 +157,7 @@ int report(const kytestore::Status& status) {
 }
 
 int main() {
-  kytestore::Sdk sdk;
-  auto& chunks = sdk.Chunks();
+  kytestore::ChunkSdk chunks;
   kytestore::ChunkSdkOptions connection;
   connection.host = "127.0.0.1";
   connection.port = 19000;

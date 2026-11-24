@@ -1,37 +1,205 @@
 #pragma once
 
-#include "kytestore/replica_type.h"
+#include "kytestore/c/blob.h"
 #include "kytestore/sdk_status.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <new>
+#include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace kytestore {
+using BlobId = kytestore_blob_id_t;
+using BlobAppendResult = kytestore_blob_append_result_t;
+
+enum class BlobOpenMode : uint32_t { ReadOnly = KYTESTORE_BLOB_READ_ONLY, Append = KYTESTORE_BLOB_APPEND };
+
+struct SdkOptions {
+  std::string_view metaserver_endpoints{};
+  uint32_t request_timeout_ms = KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS;
+};
+
 struct BlobCreateOptions {
-  explicit constexpr BlobCreateOptions(ReplicaType type) noexcept : replica_type(type) {}
-  ReplicaType replica_type;  // Fixed for the lifetime of the created Blob.
+  uint64_t capacity_bytes = 0;
+  ReplicaType replica_type = ReplicaType::Replica3;
+  std::string_view blob_name{};  // Required and borrowed for the duration of CreateBlob.
 };
 
-struct BlobAppendResult : Status {
-  uint64_t blob_offset = UINT64_MAX;  // Start of the confirmed range, if any.
-  uint64_t confirmed_bytes = 0;
+struct BlobStat {
+  uint64_t capacity_bytes = 0, used_size_bytes = 0, first_valid_offset = 0;
+  ReplicaType replica_type{};
+  uint32_t link_count = 0;
 };
 
-// Public contract for a logical object. Implementations own the Chunk mapping
-// and cursor. Offsets in this interface are measured from the start of the Blob.
-class Blob {
+struct BlobNamePage {
+  std::vector<std::string> names;
+  bool has_more = false;
+};
+
+namespace detail {
+inline Status BlobStatus(kytestore_blob_status_t result) noexcept {
+  Status status{result.code, {}, result.cause_code};
+  if (!status.ok()) {
+    try {
+      status.message = kytestore_status_label(result.code);
+    } catch (const std::bad_alloc&) {
+      // The original status must reach the caller even during memory pressure.
+    }
+  }
+  return status;
+}
+inline kytestore_blob_string_view_t BlobView(std::string_view value) noexcept {
+  return {value.data(), value.size()};
+}
+}  // namespace detail
+
+inline Status FormatBlobId(BlobId id, std::string& text) {
+  char buffer[KYTESTORE_BLOB_ID_TEXT_SIZE + 1];
+  auto status = kytestore_blob_id_format(id, buffer);
+  text.clear();
+  if (status.code == KYTESTORE_OK) {
+    try {
+      text.assign(buffer, KYTESTORE_BLOB_ID_TEXT_SIZE);
+    } catch (const std::bad_alloc&) {
+      status.code = KYTESTORE_OUT_OF_MEMORY;
+    }
+  }
+  return detail::BlobStatus(status);
+}
+inline Status ParseBlobId(std::string_view text, BlobId& id) {
+  return detail::BlobStatus(kytestore_blob_id_parse(detail::BlobView(text), &id));
+}
+
+// The caller owns this object until Done is called. A completion may run
+// inline. A rejected submission leaves ownership with the caller immediately.
+class BlobCompletion {
  public:
-  virtual ~Blob() = default;
-  virtual BlobAppendResult Append(std::string_view data) = 0;
-  virtual Status Read(uint64_t blob_offset, size_t length, std::string& output) = 0;
+  virtual ~BlobCompletion() = default;
+  virtual void Done(Status final_status) noexcept = 0;
+
+ private:
+  friend class BlobHandle;
+  kytestore_blob_completion_t Native() noexcept {
+    return {[](void* self, kytestore_blob_status_t status) {
+      static_cast<BlobCompletion*>(self)->Done(detail::BlobStatus(status));
+    }, this};
+  }
 };
 
-// Contract only. A concrete service and an open-by-identity API require the
-// distributed metadata layer. Create supplies a handle on success.
-class BlobSdk {
+class BlobHandle {
  public:
-  virtual ~BlobSdk() = default;
-  virtual Status CreateBlob(const BlobCreateOptions& options, std::unique_ptr<Blob>& output) = 0;
+  BlobHandle() = default;
+  BlobHandle(const BlobHandle&) = delete;
+  BlobHandle& operator=(const BlobHandle&) = delete;
+  BlobHandle(BlobHandle&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
+  BlobHandle& operator=(BlobHandle&& other) noexcept {
+    if (this != &other) {
+      kytestore_blob_handle_release(handle_);
+      handle_ = std::exchange(other.handle_, nullptr);
+    }
+    return *this;
+  }
+  ~BlobHandle() { kytestore_blob_handle_release(handle_); }
+
+  // A final OK supplies the appended range. OutcomeUnknown means some or all
+  // bytes may already be present, so replaying data can duplicate the append.
+  Status Append(std::string_view data, BlobAppendResult& out) {
+    return detail::BlobStatus(kytestore_blob_append(handle_, data.data(), data.size(), &out, {}));
+  }
+  // Async calls borrow buffers, outputs and the completion until Done. A
+  // successful submission delivers the final status exactly once, possibly inline.
+  Status AppendAsync(std::string_view data, BlobAppendResult& out, BlobCompletion& done) {
+    return detail::BlobStatus(kytestore_blob_append(handle_, data.data(), data.size(), &out, done.Native()));
+  }
+  Status PRead(uint64_t offset, void* buffer, size_t length, size_t& bytes_read) const {
+    return detail::BlobStatus(kytestore_blob_pread(handle_, offset, buffer, length, &bytes_read, {}));
+  }
+  Status PReadAsync(uint64_t offset, void* buffer, size_t length, size_t& bytes_read, BlobCompletion& done) const {
+    return detail::BlobStatus(kytestore_blob_pread(handle_, offset, buffer, length, &bytes_read, done.Native()));
+  }
+  Status Sync(uint64_t& synced_end) { return detail::BlobStatus(kytestore_blob_sync(handle_, &synced_end)); }
+  Status Close() { return detail::BlobStatus(kytestore_blob_close(handle_)); }
+
+ private:
+  friend class Sdk;
+  kytestore_blob_handle_t* handle_ = nullptr;
+};
+
+class Sdk {
+ public:
+  Sdk() = default;
+  Sdk(const Sdk&) = delete;
+  Sdk& operator=(const Sdk&) = delete;
+  ~Sdk() { kytestore_blob_client_release(client_); }
+
+  // Initializes local configuration without waiting for a reachable server.
+  Status Initialize(const SdkOptions& options) {
+    return detail::BlobStatus(kytestore_blob_client_init(
+        {detail::BlobView(options.metaserver_endpoints), options.request_timeout_ms}, &client_));
+  }
+  Status CreateBlob(const BlobCreateOptions& options, BlobId& id) const {
+    return detail::BlobStatus(kytestore_blob_create(client_,
+        {options.capacity_bytes, static_cast<uint16_t>(options.replica_type), detail::BlobView(options.blob_name)}, &id));
+  }
+  Status LookupBlobId(std::string_view blob_name, BlobId& id) const {
+    return detail::BlobStatus(kytestore_blob_lookup_id(client_, detail::BlobView(blob_name), &id));
+  }
+  Status HardLinkBlob(BlobId id, std::string_view new_name) const {
+    return detail::BlobStatus(kytestore_blob_hard_link(client_, id, detail::BlobView(new_name)));
+  }
+  Status RenameBlob(BlobId id, std::string_view old_name, std::string_view new_name) const {
+    return detail::BlobStatus(kytestore_blob_rename(client_, id, detail::BlobView(old_name), detail::BlobView(new_name)));
+  }
+  Status UnlinkBlob(BlobId id, std::string_view name) const {
+    return detail::BlobStatus(kytestore_blob_unlink(client_, id, detail::BlobView(name)));
+  }
+  Status ListBlobNames(BlobId id, std::string_view after_name, uint32_t limit, BlobNamePage& page) const {
+    if (!limit || limit > KYTESTORE_BLOB_NAME_PAGE_MAX) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, KYTESTORE_OK});
+    }
+    try {
+      std::unique_ptr<kytestore_blob_name_entry_t[]> slots(new kytestore_blob_name_entry_t[limit]);
+      uint32_t count = 0;
+      uint8_t more = 0;
+      auto status = kytestore_blob_list_names(client_, id, detail::BlobView(after_name), limit, slots.get(), &count, &more);
+      // after_name may borrow the last name from the caller's previous page.
+      page.names.clear();
+      page.has_more = false;
+      if (status.code == KYTESTORE_OK) {
+        page.names.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) page.names.emplace_back(slots[i].data, slots[i].size);
+        page.has_more = more != 0;
+      }
+      return detail::BlobStatus(status);
+    } catch (const std::bad_alloc&) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_OUT_OF_MEMORY, KYTESTORE_OK});
+    }
+  }
+  Status OpenBlob(BlobId id, BlobOpenMode mode, BlobHandle& out) const {
+    return detail::BlobStatus(kytestore_blob_open(client_, id, static_cast<uint32_t>(mode), &out.handle_));
+  }
+  Status StatBlob(BlobId id, BlobStat& out) const {
+    kytestore_blob_stat_t stat{};
+    auto status = kytestore_blob_stat(client_, id, &stat);
+    out = {stat.capacity_bytes, stat.used_size_bytes, stat.first_valid_offset,
+           static_cast<ReplicaType>(stat.replica_type), stat.link_count};
+    return detail::BlobStatus(status);
+  }
+  // Shorten the tail to an absolute offset at or above first_valid_offset.
+  Status TruncateBlob(BlobId id, uint64_t new_length) const {
+    return detail::BlobStatus(kytestore_blob_truncate(client_, id, new_length));
+  }
+  Status FTruncateBlob(BlobId id, uint64_t before_offset, uint64_t& first_valid_offset) const {
+    return detail::BlobStatus(kytestore_blob_ftruncate(client_, id, before_offset, &first_valid_offset));
+  }
+  Status DeleteBlob(BlobId id) const { return detail::BlobStatus(kytestore_blob_delete(client_, id)); }
+
+ private:
+  kytestore_blob_client_t* client_ = nullptr;
 };
 }  // namespace kytestore

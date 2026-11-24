@@ -1,20 +1,20 @@
 # SDK 与 Client Library
 
-SDK 分为直连一个 ChunkServer 的 Chunk 接口和面向终端应用的 Blob 接口。现在可运行的入口是 `kytestore::Sdk::Chunks()`，也可以直接构造 `kytestore::ChunkSdk`。Blob 的公开头文件只定义契约。
+本文保留单机 Chunk Client 开发阶段的接口与打包设计。当前对外入口为 `kytestore::Sdk` 的 Blob 接口，单机工具显式使用内部 Chunk Client。当前安装目标、错误与回调契约见[公开 SDK 文档](../publish/sdk.md)。
 
 | 调用方 | 操作对象及地址 | 创建参数 | 追加和返回值 |
 |---|---|---|---|
-| 单节点工具、测试和上层存储客户端 | `ChunkSdk` 连接一个 host/port，以本地 `chunk_id` 操作 | 使用盘默认值，或指定容量（用户字节）和是否预分配 | `AppendChunk(id, expect_offset, data)` 校验该 Chunk 的逻辑 EOF。回执提供本机的写入起点、EOF、节点、盘和实例。 |
-| 终端应用 | `BlobSdk` 创建一个逻辑 Blob，持有 `Blob` 句柄。一个 Blob 由顺序排列的 Chunk 组成 | `BlobCreateOptions` 必须指定 `ReplicaType`，模式在创建时确定，对整份 Blob 生效 | `Blob::Append(data)` 由未来的实现维护各 Chunk 游标，返回 Blob 内的逻辑起点和确认字节数。`Blob::Read(blob_offset, length, output)` 使用同一地址空间。 |
+| 单节点工具、测试和上层存储客户端 | `ChunkSdk` 连接一个 host/port，以本地 `chunk_id` 操作 | 使用盘默认值，或指定容量（用户字节）和是否预分配 | `AppendChunk(id, unique_id, expect_offset, data)` 校验该 Chunk 的逻辑 EOF。回执提供本机的写入起点、EOF、节点、盘和实例。 |
+| 终端应用 | `Sdk` 创建逻辑 Blob，可按名称查得 BlobId，再按 ID 调用 `OpenBlob` 获得 `BlobHandle`。一个 Blob 由顺序排列的 Chunk 组成 | `BlobCreateOptions` 必须提供名称和正容量，`ReplicaType` 默认三副本，冗余模式在创建时确定 | `BlobHandle::Append` 返回 Blob 内的逻辑起点和确认字节数，`PRead` 使用同一地址空间。两者均有异步形式。 |
 | 副本放置与修复 | 内部 Client 向指定盘创建已经选好的副本或 EC 分片 | `ChunkCreateProfile` 包含物理角色、分片号和几何参数，CS 把这些标签写入本地 header | 多副本确认策略属于上层。单节点写入只比较本地 EOF。 |
 
-Blob 目前只有可编译的接口契约。逻辑 ID、持久映射、重开和写者接管在分布式控制面阶段确定。文中的 spdk blob 是存放一个本地 Chunk 实例的物理对象，终端 Blob 可以横跨多个 Chunk 和磁盘。[Chunk 接口](../../include/kytestore/chunk_sdk.h) · [Blob 契约](../../include/kytestore/blob_sdk.h)
+Blob SDK 已实现本地初始化和 ID 转换，持久映射、重开和写者接管属于分布式控制面。文中的 spdk blob 是存放一个本地 Chunk 实例的物理对象，终端 Blob 可以横跨多个 Chunk 和磁盘。[Chunk 接口](../../include/kytestore/chunk_sdk.h) · [Blob 契约](../../include/kytestore/blob_sdk.h)
 
 ## 模块与命名
 
 ```mermaid
 flowchart LR
-  S["Sdk::Chunks() / ChunkSdk"] --> C["Client C ABI"]
+  S["Internal ChunkSdk"] --> C["Client C ABI"]
   J["未来 Java SDK / JNI"] -.-> C
   C --> R["ClientCore"]
   R --> P["ChunkServerClient"]
@@ -31,7 +31,7 @@ flowchart LR
 
 | 层 | 名称及文件 | CMake target / 产物 |
 |---|---|---|
-| 公共 C++ SDK | `Sdk`、`ChunkSdk`、`BlobSdk`、`Status`。[sdk.h](../../include/kytestore/sdk.h) | `kytestore_sdk_cpp` / `KyteStore::sdk_cpp`，header-only |
+| 公共 C++ SDK | `Sdk`、`BlobHandle`、`Status`。[sdk.h](../../include/kytestore/sdk.h) | `KyteStore::sdk_cpp`，`libkytestore_sdk.so.6` |
 | 稳定 C 边界 | `kytestore_client_t`、`kytestore_client_*`、`kytestore_chunk_*`；[client.h](../../include/kytestore/c/client.h) | `kytestore_client` / `KyteStore::client`，`libkytestore_client.so` |
 | Client 运行时 | `kytestore::client::ClientCore`；[client_core.h](../../include/kytestore/client/client_core.h) | `kytestore_client_core`，内部静态库 |
 | ChunkServer RPC 代理 | `kytestore::client::ChunkServerClient`；[chunkserver_client.h](../../include/kytestore/client/chunkserver_client.h) | `kytestore_chunkserver_client`，内部静态库 |
@@ -54,7 +54,7 @@ JNI 调用这里的 C ABI。Java binding、RootServer/MetaServer 的路由逻辑
 |---|---|---|
 | `CreateChunk` | `kytestore_chunk_create` | 上层传入 ID。已占用返回 AlreadyExists，回收中返回 Busy，回收完成后可显式新建空 Chunk |
 | `CreateChunk(id, options)` | `kytestore_chunk_create_with_options` | 指定正的逻辑容量和预分配策略。 |
-| `AppendChunk(id, expect_offset, data)` | `kytestore_chunk_append_with_result` | 必须给出逻辑起点。CS 不匹配时回传本地 EOF、节点、盘和实例。 |
+| `AppendChunk(id, unique_id, expect_offset, data)` | `kytestore_chunk_append_with_result` | 必须给出逻辑起点。CS 不匹配时回传本地 EOF、节点、盘和实例。 |
 | `ChunkAppendTask::Write(sdk, data)` | 同上 | 写任务保存一个 Chunk 的 expect_offset，回执成功后推进。 |
 | `MarkChunkReadOnly(mismatch)` | `kytestore_chunk_mark_readonly` | 客户端显式隔离回执所指 Chunk，服务端核对实例和 EOF 后提交 journal |
 | `ReadChunk` | 内部使用 `kytestore_chunk_read_allocated` | 精确读取；失败字符串为空 |
@@ -102,48 +102,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client
 ```
 
-`KYTE_ENABLE_PHOTON=OFF` 仍保留不依赖 Photon 的默认构建；不会生成本页的新 Client/SDK 目标。
-安装目录包含两层 SDK 的公开头文件、C ABI、共享库及 `KyteStoreClient` CMake package，不安装内部 Photon 或服务端头文件。
-运行时仍需系统提供 libaio、C/C++ runtime 等动态依赖；若依赖安装在非标准位置，应配置动态加载器搜索路径。
-服务端可执行文件在构建目录中，本次安装规则仅发布 Client/SDK。
-
-外部工程只需：
-
-```cmake
-find_package(KyteStoreClient CONFIG REQUIRED)
-target_link_libraries(my_cpp_app PRIVATE KyteStore::sdk_cpp)
-# For a C application, use target_link_libraries(my_c_app PRIVATE KyteStore::client).
-```
-
-配置工程时设置 `-DCMAKE_PREFIX_PATH=/path/to/kytestore-install`，无需提供 Photon 或仓库内部 include 路径。
-例如 C++ 调用：
-
-```cpp
-#include <kytestore/sdk.h>
-
-int main() {
-  kytestore::Sdk sdk;
-  auto& chunks = sdk.Chunks();
-  kytestore::ChunkSdkOptions connection;
-  connection.port = 19000;
-  if (!chunks.Open(connection).ok()) return 1;
-  if (!chunks.CreateChunk(42, {128ULL << 20, false}).ok()) return 2;
-  auto appended = chunks.AppendChunk(42, 0, "hello");
-  if (!appended.ok()) return 3;
-  std::string data;
-  if (!chunks.ReadChunk(42, 0, 5, data).ok() || data != "hello") return 4;
-  kytestore::ChunkSealOptions seal{};
-  seal.final_size = 5;
-  seal.revision = 1;
-  seal.seal_time = 1;
-  seal.unique_id = appended.info.unique_id;
-  if (!chunks.SealChunk(42, seal).ok()) return 5;
-  return 0;
-}
-```
-
-启动 `build-client/kytestore_chunkserver /path/to/disk 19000` 后再运行应用；示例使用尚未创建过的 Chunk ID。
-数据监听地址可配置，管理端口固定 loopback。GetChunkInfo 查询当前盘的观察信息。
+默认构建安装面向应用的 Blob SDK 和 C ABI。`KYTE_ENABLE_PHOTON=ON` 另外安装内部单盘 Client。C/C++ Blob 应用链接 `KyteStore::sdk_cpp`，单盘工具链接 `KyteStore::client` 并显式包含 Chunk 接口。完整的外部工程示例使用安装包进行验证。[Blob 接口](../publish/sdk.md#blob-interface) · [单盘示例](../publish/sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## 验证
 

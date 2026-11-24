@@ -80,7 +80,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client --prefix "$PWD/sdk-install"
 ```
 
-The install prefix contains the public headers, `libkytestore_client.so.7` with its linker symlink, and the version 7 `KyteStoreClient` CMake package. Use a matching wire v15 ChunkServer. Consumers set `CMAKE_PREFIX_PATH` to this prefix and link `KyteStore::sdk_cpp` for C++ or `KyteStore::client` for C. The SPDK-enabled build below produces the server executable. [SDK quick start with a local server](sdk.md#build-a-single-node-chunk-sdk-example)
+The version 7 `KyteStoreClient` CMake package exports `KyteStore::sdk_cpp` for Blob applications. It links `libkytestore_sdk.so.6`, which exposes the Blob ABI and builds independently of Photon. Photon-enabled installs also provide the internal `KyteStore::client` target with `libkytestore_client.so.7` and its own include directory for tools that talk to a wire v15 ChunkServer. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## Build the ChunkServer
 

@@ -1,4 +1,4 @@
-#include "kytestore/sdk.h"
+#include "kytestore/chunk_sdk.h"
 #include <type_traits>
 #include <cassert>
 #include <algorithm>
@@ -9,9 +9,6 @@
 #include <thread>
 #include <vector>
 namespace kytestore::tests::sdk {
-static_assert(std::is_abstract_v<BlobSdk> && std::is_abstract_v<Blob>);
-static_assert(!std::is_default_constructible_v<BlobCreateOptions>);
-static_assert(std::is_same_v<decltype(std::declval<Sdk&>().Chunks()), ChunkSdk&>);
 static_assert(!std::is_invocable_v<decltype(&ChunkSdk::AppendChunk), ChunkSdk&, uint64_t, std::string_view>);
 inline constexpr size_t kPagePayload = 4082;
 
@@ -161,8 +158,7 @@ int Entry(int argc, char** argv) {
          options.max_connections==c_options.max_connections && options.max_append_batch==c_options.max_append_batch &&
          options.metrics_sample_every==c_options.metrics_sample_every);
   options.port = static_cast<uint16_t>(std::stoul(argv[2]));
-  kytestore::Sdk owner;
-  auto& sdk = owner.Chunks();
+  kytestore::ChunkSdk sdk;
   Check(sdk.Open(options));
   assert(sdk.Open(options).code == KYTESTORE_INVALID_ARGUMENT);
   std::string output;

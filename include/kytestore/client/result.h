@@ -17,12 +17,7 @@ enum class Code : std::int32_t {
 #undef KYTESTORE_CPP_STATUS
 };
 inline constexpr const char* CodeName(Code code) noexcept {
-  switch(code) {
-#define KYTESTORE_CODE_NAME(cpp,c,number,label) case Code::cpp: return label;
-    KYTESTORE_STATUS_CODES(KYTESTORE_CODE_NAME)
-#undef KYTESTORE_CODE_NAME
-  }
-  return "unknown_status";
+  return kytestore_status_label(static_cast<kytestore_status_t>(code));
 }
 inline constexpr bool IsValidCode(uint64_t value) noexcept { return value<=static_cast<uint64_t>(Code::kSealNeedsRepair); }
 inline Code IoCode(int error) {

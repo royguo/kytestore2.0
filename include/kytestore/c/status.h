@@ -46,4 +46,18 @@ enum {
 #undef KYTESTORE_C_STATUS
 };
 
+#ifdef __cplusplus
+static constexpr
+#else
+static inline
+#endif
+const char* kytestore_status_label(kytestore_status_t code) {
+  switch (code) {
+#define KYTESTORE_STATUS_LABEL(cpp, c, number, label) case KYTESTORE_##c: return label;
+    KYTESTORE_STATUS_CODES(KYTESTORE_STATUS_LABEL)
+#undef KYTESTORE_STATUS_LABEL
+    default: return "unknown_status";
+  }
+}
+
 #endif

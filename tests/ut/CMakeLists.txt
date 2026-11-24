@@ -1,13 +1,14 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
-add_executable(kytestore_ut main.cc metastore_test.cc root_wire_test.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
+add_executable(kytestore_ut main.cc blob_sdk_test.cc metastore_test.cc root_wire_test.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
   ec_repair_test.cc localkv_test.cc local_chunk_test.cc metadata_test.cc spdk_shutdown_test.cc admission_test.cc)
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_compile_options(kytestore_ut PRIVATE -UNDEBUG)
 target_compile_definitions(kytestore_ut PRIVATE
   KYTE_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}" KYTE_TEST_BUILD_DIR="${PROJECT_BINARY_DIR}"
+  KYTE_TEST_BLOB_SDK="$<TARGET_FILE:kytestore_sdk_cpp>"
   KYTE_TEST_IO_ENGINES="$<BOOL:${KYTE_ENABLE_IO_ENGINE_EXPERIMENTS}>"
   KYTE_TEST_PYTHON="${Python3_EXECUTABLE}" KYTE_TEST_NM="${CMAKE_NM}")
-target_link_libraries(kytestore_ut PRIVATE kyte_metastore kyte_rootserver kyte_metaserver kyte_chunkserver
+target_link_libraries(kytestore_ut PRIVATE kytestore_sdk_cpp kyte_metastore kyte_rootserver kyte_metaserver kyte_chunkserver
   kyte_local_chunk kyte_admission kyte_server_config kytestore_process_allocator ${CMAKE_DL_LIBS})
 if(KYTE_ENABLE_PHOTON)
   target_sources(kytestore_ut PRIVATE lifecycle_recovery_test.cc photon_lifecycle_fs_test.cc

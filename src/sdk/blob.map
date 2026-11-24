@@ -1,0 +1,4 @@
+KYTESTORE_BLOB_6 {
+  global: kytestore_blob_*;
+  local: *;
+};

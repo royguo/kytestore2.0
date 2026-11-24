@@ -72,7 +72,7 @@ namespace aio_demo_process { int Entry(int,char**) {
 } }
 namespace module_boundaries { int Entry(int,char**) {
   return Command({"cmake",std::string("-DNM=")+KYTE_TEST_NM,std::string("-DCLIENT=")+KYTE_TEST_CLIENT,
-    std::string("-DSERVER=")+KYTE_TEST_SERVER,"-DIO_ENGINES=" KYTE_TEST_IO_ENGINES,"-P",std::string(KYTE_TEST_SOURCE_DIR)+"/scripts/check-client-modules.cmake"});
+    std::string("-DSERVER=")+KYTE_TEST_SERVER,"-DBLOB_SDK=" KYTE_TEST_BLOB_SDK,"-DIO_ENGINES=" KYTE_TEST_IO_ENGINES,"-P",std::string(KYTE_TEST_SOURCE_DIR)+"/scripts/check-client-modules.cmake"});
 } }
 namespace replica_repair_process { int Entry(int argc,char** argv) {
   if(argc!=2) return 2;

@@ -45,7 +45,7 @@ def exercise(bundle, work):
     # Even if the host has this SONAME, the isolated loader must report it missing.
     moved_so = lib / "libkytestore_client.so.7"
     main = "int kytestore_test_client_c(int,char**); int main(int n,char**v){return kytestore_test_client_c(n,v);}"
-    subprocess.run([os.environ.get("CC", "cc"), "-I", moved / "include", "-x", "c", "-",
+    subprocess.run([os.environ.get("CC", "cc"), "-I", moved / "include", "-I", lib / "kytestore/internal/include", "-x", "c", "-",
                     Path(__file__).with_name("client_c_test.c"), "-L", lib, "-lkytestore_client",
                     f"-Wl,-rpath-link,{lib}", "-Wl,-rpath,$ORIGIN/../lib", "-o", moved / "bin/check_client"],
                    input=main, text=True, check=True)

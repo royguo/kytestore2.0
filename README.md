@@ -6,9 +6,9 @@ Kytestore is a general-purpose distributed BLOB storage system that can power yo
 
 ## BLOB API
 
-Applications will address data by Blob ID and byte offset. The planned SDK lets an application choose replication or erasure coding when it creates a Blob, append bytes and read a byte range. An append reports its starting Blob offset and the number of bytes confirmed. KyteStore will manage Chunk placement, replica identities and repair behind this interface.
+The C++17 SDK exposes an append-only Blob by name and stable ID. Include `<kytestore/sdk.h>`, link `KyteStore::sdk_cpp`, and initialize the client with `sdk.Initialize({"127.0.0.1:19001"})`. Set the name, capacity and replication policy in `BlobCreateOptions`, then call `sdk.CreateBlob(options, id)`. Other applications can resolve any hard link with `LookupBlobId` and open the same ID.
 
-**The BLOB API is in development.** The C++ header declares `BlobSdk::CreateBlob`, `Blob::Append` and `Blob::Read`. The distributed implementation and SDK factory are pending. [BLOB interface](include/kytestore/blob_sdk.h)
+Use `Append` and `PRead` on the open handle, or their asynchronous counterparts. A successful Append returns the Blob offset and length. `Sync` requests a durable boundary. `TruncateBlob` shortens the tail and `FTruncateBlob` releases whole Chunks from the front while preserving absolute offsets. The SDK implements local calls and validation. Distributed operations currently return `Unsupported` pending the MetaServer data service. [SDK calls and completion semantics](docs/publish/sdk.md#blob-interface)
 
 ## Development status
 

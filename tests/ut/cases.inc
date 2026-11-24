@@ -1,3 +1,4 @@
+UT_CASE(blob_sdk, Basic)
 UT_CASE(metastore, Basic)
 UT_CASE(root_wire, Basic)
 #ifdef KYTE_TEST_MYSQL_INTEGRATION

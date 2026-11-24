@@ -1,0 +1,67 @@
+#include <kytestore/c/blob.h>
+#include <assert.h>
+
+_Static_assert(sizeof(kytestore_blob_append_result_t) == 2 * sizeof(uint64_t), "Append returns offset and length");
+
+static void completed(void* count, kytestore_blob_status_t result) {
+  (void)result;
+  ++*(unsigned*)count;
+}
+
+int main(void) {
+  kytestore_blob_client_t* client = NULL;
+  const kytestore_blob_id_t object = {1, 42};
+  char text[KYTESTORE_BLOB_ID_TEXT_SIZE + 1];
+  kytestore_blob_id_t parsed;
+  assert(kytestore_blob_id_format(object, text).code == KYTESTORE_OK);
+  assert(kytestore_blob_id_parse((kytestore_blob_string_view_t){text, sizeof(text)-1}, &parsed).code == KYTESTORE_OK);
+  assert(parsed.high == object.high && parsed.low == object.low);
+  assert(kytestore_blob_id_format(object, NULL).code == KYTESTORE_INVALID_ARGUMENT);
+  unsigned count = 0;
+  kytestore_blob_stat_t stat = {0};
+  assert(kytestore_blob_client_init((kytestore_blob_sdk_options_t){{"localhost:1", 11}, 0}, &client).code == KYTESTORE_OK);
+  const kytestore_blob_string_view_t name = {"logs/current", 12};
+  const kytestore_blob_create_options_t options = {4096, KYTESTORE_REPLICA_3, name};
+  kytestore_blob_id_t id = {3, 4};
+  assert(kytestore_blob_create(client, options, &id).code == KYTESTORE_UNSUPPORTED);
+  const kytestore_blob_create_options_t missing_name = {4096, KYTESTORE_REPLICA_3, {NULL, 0}};
+  assert(kytestore_blob_create(client, missing_name, &id).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_blob_lookup_id(client, name, &id).code == KYTESTORE_UNSUPPORTED);
+  assert(id.high == 0 && id.low == 0);
+  assert(kytestore_blob_lookup_id(client, (kytestore_blob_string_view_t){NULL, 1}, &id).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_blob_lookup_id(client, name, NULL).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_blob_rename(client, (kytestore_blob_id_t){1, 2}, name,
+      (kytestore_blob_string_view_t){"logs/old", 8}).code == KYTESTORE_UNSUPPORTED);
+  assert(kytestore_blob_stat(client, (kytestore_blob_id_t){1, 2}, &stat).code == KYTESTORE_UNSUPPORTED);
+  assert(!stat.link_count && !stat.first_valid_offset);
+  assert(kytestore_blob_hard_link(client, object, name).code == KYTESTORE_UNSUPPORTED);
+  assert(kytestore_blob_unlink(client, object, name).code == KYTESTORE_UNSUPPORTED);
+  kytestore_blob_name_entry_t slots[1];
+  uint32_t names = 8;
+  uint8_t more = 1;
+  assert(kytestore_blob_list_names(client, object, (kytestore_blob_string_view_t){0}, 1, slots, &names, &more).code == KYTESTORE_UNSUPPORTED);
+  assert(!names && !more);
+  more = 1;
+  assert(kytestore_blob_list_names(client, object, name, 1, slots, NULL, &more).code == KYTESTORE_INVALID_ARGUMENT && !more);
+  uint64_t offset = 7;
+  assert(kytestore_blob_ftruncate(client, object, 150, &offset).code == KYTESTORE_UNSUPPORTED && !offset);
+  assert(kytestore_blob_ftruncate(client, object, 0, NULL).code == KYTESTORE_INVALID_ARGUMENT);
+  offset = 7;
+  assert(kytestore_blob_sync(NULL, &offset).code == KYTESTORE_CLOSED && !offset);
+  assert(kytestore_blob_sync(NULL, NULL).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_blob_truncate(client, (kytestore_blob_id_t){1, 2}, 0).code == KYTESTORE_UNSUPPORTED);
+  kytestore_blob_append_result_t append = {0};
+  kytestore_blob_completion_t done = {completed, &count};
+  size_t bytes = 1;
+  char buffer = 'x';
+  assert(kytestore_blob_append(NULL, &buffer, 1, &append, (kytestore_blob_completion_t){0}).code == KYTESTORE_CLOSED);
+  assert(append.offset == UINT64_MAX && append.length == 0);
+  append = (kytestore_blob_append_result_t){12, 4};
+  assert(kytestore_blob_append(NULL, &buffer, 1, &append, done).code == KYTESTORE_CLOSED);
+  assert(append.offset == UINT64_MAX && append.length == 0);
+  assert(kytestore_blob_pread(NULL, 0, &buffer, 1, &bytes, done).code == KYTESTORE_CLOSED);
+  assert(count == 0 && bytes == 0 && buffer == 'x');
+  assert(kytestore_blob_close(NULL).code == KYTESTORE_OK);
+  kytestore_blob_client_release(client);
+  return 0;
+}

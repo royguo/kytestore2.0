@@ -50,6 +50,31 @@ endforeach()
 # Experimental code intentionally has no target/dependency in the normal build.
 
 find_package(Threads REQUIRED)
+include(CMakePackageConfigHelpers)
+add_library(kytestore_sdk_cpp SHARED src/sdk/blob_client.cc)
+add_library(KyteStore::sdk_cpp ALIAS kytestore_sdk_cpp)
+target_compile_features(kytestore_sdk_cpp PUBLIC cxx_std_17)
+target_include_directories(kytestore_sdk_cpp PUBLIC
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_membership)
+set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk_cpp VERSION 6.0.0 SOVERSION 6
+  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON INSTALL_RPATH "$ORIGIN")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  target_link_options(kytestore_sdk_cpp PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
+  set_property(TARGET kytestore_sdk_cpp APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
+endif()
+install(TARGETS kytestore_sdk_cpp EXPORT KyteStoreClientTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(FILES include/kytestore/sdk.h include/kytestore/blob_sdk.h include/kytestore/sdk_status.h include/kytestore/replica_type.h
+  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kytestore)
+install(FILES include/kytestore/c/blob.h include/kytestore/c/status.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kytestore/c)
+configure_package_config_file(cmake/KyteStoreClientConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
+  INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
+write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
+  VERSION 7.0.0 COMPATIBILITY SameMajorVersion)
+install(EXPORT KyteStoreClientTargets NAMESPACE KyteStore:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
+  DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
+
 option(KYTE_ENABLE_MYSQL "Build the MySQL metadata backend and distributed control plane" OFF)
 add_library(kyte_metastore STATIC src/metastore/options.cc src/metastore/schema.cc)
 target_include_directories(kyte_metastore PUBLIC include)
@@ -75,6 +100,7 @@ endif()
 
 add_library(kyte_membership STATIC src/common/membership.cc src/common/root_rpc.cc)
 target_include_directories(kyte_membership PUBLIC include)
+set_target_properties(kyte_membership PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_sources(kyte_rootserver PRIVATE src/rootserver/store.cc)
 target_link_libraries(kyte_rootserver PUBLIC kyte_metastore kyte_membership PRIVATE kytestore_util Threads::Threads)
 target_link_libraries(kyte_metaserver PUBLIC kyte_metastore)
@@ -147,37 +173,20 @@ if(KYTE_ENABLE_PHOTON)
 
   add_library(kytestore_client SHARED src/client/client_c.cc)
   target_link_libraries(kytestore_client PRIVATE kytestore_client_core)
+  set(chunk_client_headers ${CMAKE_INSTALL_LIBDIR}/kytestore/internal/include)
   target_include_directories(kytestore_client PUBLIC
-    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:include>)
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<INSTALL_INTERFACE:${chunk_client_headers}> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
   set_target_properties(kytestore_client PROPERTIES VERSION 7.0.0 SOVERSION 7
     EXPORT_NAME client CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
   target_link_options(kytestore_client PRIVATE -Wl,--no-undefined
     "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/client/client.map")
   set_property(TARGET kytestore_client APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/client/client.map")
   add_library(KyteStore::client ALIAS kytestore_client)
-  add_library(kytestore_sdk_cpp INTERFACE)
-  target_link_libraries(kytestore_sdk_cpp INTERFACE kytestore_client)
-  target_compile_features(kytestore_sdk_cpp INTERFACE cxx_std_17)
-  set_target_properties(kytestore_sdk_cpp PROPERTIES EXPORT_NAME sdk_cpp)
-  add_library(KyteStore::sdk_cpp ALIAS kytestore_sdk_cpp)
-
-  include(CMakePackageConfigHelpers)
-  install(TARGETS kytestore_client kytestore_sdk_cpp EXPORT KyteStoreClientTargets
-    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
-  install(FILES include/kytestore/c/client_metrics.h include/kytestore/c/client.h include/kytestore/c/status.h include/kytestore/c/io_limits.h DESTINATION include/kytestore/c)
-  install(FILES include/kytestore/sdk.h include/kytestore/chunk_sdk.h include/kytestore/blob_sdk.h
-    include/kytestore/sdk_status.h include/kytestore/chunk_options.h include/kytestore/replica_type.h
-    DESTINATION include/kytestore)
-  configure_package_config_file(cmake/KyteStoreClientConfig.cmake.in
-    "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
-    INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
-  write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
-    VERSION 7.0.0 COMPATIBILITY SameMajorVersion)
-  install(EXPORT KyteStoreClientTargets NAMESPACE KyteStore::
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
-  install(FILES "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
-    "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
-    DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
+  install(TARGETS kytestore_client EXPORT KyteStoreClientTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+  install(FILES include/kytestore/c/client_metrics.h include/kytestore/c/client.h include/kytestore/c/io_limits.h
+    DESTINATION ${chunk_client_headers}/kytestore/c)
+  install(FILES include/kytestore/chunk_sdk.h include/kytestore/chunk_options.h DESTINATION ${chunk_client_headers}/kytestore)
 
   add_library(kytestore_chunkserver_runtime STATIC src/service/store_identity.cc src/service/chunkserver_membership.cc src/client/root_client.cc src/client/replica_client.cc src/service/mock_repair_topology.cc src/common/photon_memory.cc
     src/transport/photon_chunk_server.cc src/chunkserver/photon_chunk_meta_checkpoint.cc
@@ -257,7 +266,7 @@ if(KYTE_ENABLE_SPDK)
   set_target_properties(kytestore_client PROPERTIES INSTALL_RPATH "$ORIGIN")
   install(TARGETS kytestore_chunkserver chunk_tools kyte_chunk_demo kyte_spdk_demo
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-  add_custom_target(kytestore_bundle_targets DEPENDS kytestore_chunkserver chunk_tools kytestore_client kyte_chunk_demo kyte_spdk_demo)
+  add_custom_target(kytestore_bundle_targets DEPENDS kytestore_chunkserver chunk_tools kytestore_client kytestore_sdk_cpp kyte_chunk_demo kyte_spdk_demo)
   if(TARGET kytestore_rootserver)
     add_dependencies(kytestore_bundle_targets kytestore_rootserver)
   endif()
