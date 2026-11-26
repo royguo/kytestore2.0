@@ -59,7 +59,7 @@ class ChunkClient final : public ChunkControlClient {
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
   Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
                               InventoryPage&) override;
-  Status InspectTail(const Call&, const ChunkPlan&, TailProgress&) override;
+  Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) override;
   struct Unit {
     ChunkKey group;
     ReplicaSlot slot;

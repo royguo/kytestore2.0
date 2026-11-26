@@ -152,6 +152,7 @@ class ChunkFS {
   void SetRecoveryIoTimeout(uint64_t timeout_us) { recovery_io_timeout_us_=timeout_us; }
   IoDeadline RecoveryIoDeadline(IoDeadline job) const { return job.Capped(recovery_io_timeout_us_); }
   // Persist the object and its mapping before publishing Create or a repaired object.
+  virtual Result SyncData(ChunkObjectKey) { return {Code::kUnsupported,"data flush unsupported"}; }
   virtual Result SyncCreated(ChunkObjectKey) { return {Code::kInvalidArgument, "lifecycle durability unsupported"}; }
   virtual Result Seal(ChunkObjectKey, std::uint64_t, std::uint64_t, std::uint64_t) { return {Code::kInvalidArgument, "seal unsupported"}; }
   virtual Result Delete(ChunkObjectKey) { return {Code::kInvalidArgument, "delete unsupported"}; }
@@ -230,6 +231,7 @@ class LocalChunkStore {
   Code CheckAppendTarget(uint64_t id,uint64_t unique_id,uint64_t expect_offset,AppendObservation& observation);
   Result Create(std::uint64_t id, ChunkCreateProfile options = {}, uint64_t* created_uid = nullptr);
   Result Seal(std::uint64_t id,std::uint64_t uid,std::uint64_t seal_time);
+  Result SyncChunk(uint64_t id,uint64_t uid,uint64_t end);
   Result FreezeChunk(uint64_t id,uint64_t unique_id,ChunkFreezeToken token,ChunkInfo& observation);
   Result FinalizeSeal(uint64_t id,uint64_t unique_id,SealTarget target,uint64_t& observed,ChunkFreezeToken token={});
   Result SealAt(uint64_t id,uint64_t uid,uint64_t expected_eof,uint64_t seal_time,uint64_t& actual_eof);

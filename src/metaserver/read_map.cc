@@ -67,7 +67,7 @@ Status Service::OpenRead(const Call& c, BlobId id, BlobReadMap& out) {
     const auto& b = blob.state;
     snapshot.info = {id, b.capacity_bytes, b.first_valid_offset, b.first_valid_offset, b.map_version,
                      b.replica_type, b.ec, b.replica_count};
-    if (!snapshot.Valid(id) || b.sealed_prefix_end < b.first_valid_offset || b.sealed_prefix_end > b.capacity_bytes)
+    if (!snapshot.Valid(id) || b.sealed_prefix_end < b.first_valid_offset || b.sealed_prefix_end > b.CapacityEnd())
       return {KYTESTORE_CORRUPTION, "invalid Blob read boundaries"};
     ReadMapBuilder builder(snapshot);
     while (snapshot.info.eof < b.sealed_prefix_end) {
@@ -90,7 +90,7 @@ Status Service::OpenRead(const Call& c, BlobId id, BlobReadMap& out) {
     }
     if (blob.active) {
       const auto& tail = tx.Required<GroupRecord>({Table::Group, blob.active});
-      return builder.Append(tail, blob.active, tail.confirmed, GroupState::Active, b.capacity_bytes);
+      return builder.Append(tail, blob.active, tail.confirmed, GroupState::Active, b.CapacityEnd());
     }
     return {};
   });

@@ -201,14 +201,16 @@ struct Cases {
     p.tail = f.chunks.Write(rotation.active, "bb");
     auto sync = f.Mut();
     Decision<DurableEnd> barrier;
-    Ok(f.a->SyncWriter(sync, p, 12302, barrier));
-    assert(std::holds_alternative<Pending>(barrier));
+    assert(f.a->SyncWriter(f.Mut(), p, 12302, 3, barrier).code == KYTESTORE_CONFLICT);
+    assert(f.a->SyncWriter(sync, p, 12302, 7, barrier).code == KYTESTORE_BUSY);
+    // An unavailable historical receipt must never take ownership of the writer.
+    Ok(f.a->CheckinChunk(f.call, p.position, *p.tail, confirmed));
     std::vector<ReplicaWork> tasks, claimed;
     Ok(f.b->ClaimWork(f.call, "lost", 1, tasks));
     assert(tasks.size() == 1);
     f.ExpireClaims();
     Ok(f.a->ClaimWork(f.call, "new", 64, claimed));
-    assert(claimed.size() == 6);
+    assert(claimed.size() == 3);
     assert(f.a->ReportWork(f.call, tasks[0].ticket, tasks[0].target, {}, {}).code == KYTESTORE_CONFLICT);
     for (const auto& task : claimed) {
       WorkEvidence e;
@@ -220,14 +222,14 @@ struct Cases {
       Ok(f.a->ReportWork(f.call, task.ticket, task.target, {}, e));
     }
     f.Restart();
-    Ok(f.b->SyncWriter(sync, p, 12302, barrier));
+    Ok(f.b->SyncWriter(sync, p, 12302, 7, barrier));
     assert(std::get<DurableEnd>(barrier).synced_end == 12302);
     BlobReadMap map;
     Ok(f.a->OpenRead(f.call, id, map));
     assert(map.Valid(id) && map.blocks.front().groups.size() == 2 && map.info.eof == 12302);
     ReadView view;
     Ok(f.a->GetChunks(f.call, id, {0, UINT64_MAX}, view));
-    assert(view.chunks.size() == 2 && view.state.synced_end == 12302 && !view.state.open_tail);
+    assert(view.chunks.size() == 1 && view.state.synced_end == 12302 && view.state.open_tail->plan.key == rotation.active.key);
     const auto& disk = first.replicas[0].target;
     auto d = f.root.SessionFor(disk);
     Ok(f.a->Heartbeat(f.call, d));
@@ -306,7 +308,7 @@ struct Cases {
     assert(restored.first > damaged.first && restored.second > damaged.second);
     BlobState info;
     Ok(f.a->StatBlob(f.call, id, info));
-    p = {{w.owner, info.map_version, 12302}, {}};
+    p.position.map_version = info.map_version;
     rotation = Rotate(f,p,rotation.active.key);
     p = {{w.owner, rotation.map_version, 12302}, f.chunks.Write(rotation.active, "third")};
     Decision<AdoptedEnd> end;
@@ -332,6 +334,20 @@ struct Cases {
     assert(view.chunks.size() == 1 && view.chunks[0].mapped_length == 1 && view.chunks[0].seal_length == 2);
   }
   static void Recovery() {
+    {
+      Fixture fresh;
+      const auto session = Session(fresh);
+      const auto blob = Create(fresh, "unpublished-cut");
+      const auto writer = Open(fresh, blob, session.session_id);
+      auto tail = fresh.chunks.Write(writer.view.state.open_tail->plan, "unpublished");
+      const auto mutation = fresh.Mut();
+      Decision<AdoptedEnd> settled;
+      Ok(fresh.a->TruncateBlob(mutation, blob, tail.confirmed_length, settled));
+      assert(std::holds_alternative<Pending>(settled));
+      fresh.Pump();
+      Ok(fresh.b->TruncateBlob(mutation, blob, tail.confirmed_length, settled));
+      assert(std::get<AdoptedEnd>(settled).adopted_end == tail.confirmed_length);
+    }
     Fixture f;
     auto s = Session(f);
     auto id = Create(f, "late");
@@ -339,6 +355,8 @@ struct Cases {
     auto plan = w.view.state.open_tail->plan;
     auto t = f.chunks.Write(plan, "written before checkin");
     Decision<AdoptedEnd> no_change;
+    uint64_t checked = 0;
+    Ok(f.a->CheckinChunk(f.call, Position(w), t, checked));
     Ok(f.a->TruncateBlob(f.Mut(), id, t.confirmed_length, no_change));
     assert(std::get<AdoptedEnd>(no_change).map_version == w.view.state.map_version);
     assert(f.b->TruncateBlob(f.Mut(), id, t.confirmed_length + 1, no_change).code == KYTESTORE_OUT_OF_RANGE);

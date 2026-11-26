@@ -147,9 +147,9 @@ class Driver {
 
     // Lose both replies on the first endpoint after each commit. The peer must
     // return the original decision even when the original name is already gone.
-    auto replay = [&](auto mutate) {
+    auto replay = [&](auto mutate, const char* site = "ms.names.drop_reply") {
 #ifdef KYTE_ENABLE_FAULT_INJECTION
-      kytestore::fault::Configure(7, {{"ms.names.drop_reply", 1000000, 0, 2, client::Code::kUnavailable}});
+      kytestore::fault::Configure(7, {{site, 1000000, 0, 2, client::Code::kUnavailable}});
 #endif
       Sdk fresh;
       Ok(fresh.Initialize({address}));
@@ -159,6 +159,10 @@ class Driver {
       kytestore::fault::Reset();
 #endif
     };
+    replay([&](Sdk& s) { return s.TruncateBlob(a, 0); }, "ms.extent.drop_reply");
+    uint64_t first = 9;
+    replay([&](Sdk& s) { return s.FTruncateBlob(a, 0, first); }, "ms.extent.drop_reply");
+    assert(!first);
     replay([&](Sdk& s) { return s.HardLinkBlob(a, "names/replay"); });
     replay([&](Sdk& s) { return s.RenameBlob(a, "names/replay", "names/moved"); });
     assert(sdk.LookupBlobId("names/replay", found).code == KYTESTORE_NOT_FOUND);
@@ -189,9 +193,10 @@ class Driver {
     BlobId id{};
     Ok(sdk.CreateBlob({4096, ReplicaType::Replica, "~last", {}, 1}, id));
     std::vector<std::string> aliases;
+    std::string prefix(KYTESTORE_BLOB_NAME_MAX_BYTES - 4, char(0xff));
+    prefix.front() = 'p';
     for (uint32_t i = 0; i < KYTESTORE_BLOB_NAME_PAGE_MAX; ++i) {
-      auto& alias = aliases.emplace_back("pages/" + std::to_string(1000 + i));
-      alias.resize(KYTESTORE_BLOB_NAME_MAX_BYTES, char(0xff));
+      auto& alias = aliases.emplace_back(prefix + std::to_string(1000 + i));
       Ok(sdk.HardLinkBlob(id, alias));
     }
     kytestore_blob_client_t* client = nullptr;
@@ -205,7 +210,9 @@ class Driver {
     assert(count == aliases.size() && more);
     for (size_t i = 0; i < slots.size(); ++i)
       assert(slots[i].data[slots[i].size] == 0 && std::string_view(slots[i].data, slots[i].size) == aliases[i]);
-    constexpr kytestore_blob_string_view_t first{"c-api/names", 11}, alias{"c-api/alias", 11}, moved{"c-api/moved", 11};
+    const std::string source = prefix + "name", link = prefix + "link", target = prefix + "move";
+    const kytestore_blob_string_view_t first{source.data(), source.size()}, alias{link.data(), link.size()},
+                                       moved{target.data(), target.size()};
     kytestore_blob_create_options_t create{};
     create.capacity_bytes = 4096;
     create.replica_type = KYTESTORE_REPLICA;
@@ -214,6 +221,10 @@ class Driver {
     assert(kytestore_blob_create(client, create, &object).code == KYTESTORE_OK);
     assert(kytestore_blob_hard_link(client, object, alias).code == KYTESTORE_OK);
     assert(kytestore_blob_rename(client, object, alias, moved).code == KYTESTORE_OK);
+    kytestore_blob_id_t found{};
+    assert(kytestore_blob_lookup_id(client, moved, &found).code == KYTESTORE_OK &&
+           found.high == object.high && found.low == object.low);
+    assert(kytestore_blob_lookup_id(client, alias, &found).code == KYTESTORE_NOT_FOUND);
     assert(kytestore_blob_delete(client, object).code == KYTESTORE_CONFLICT);
     assert(kytestore_blob_unlink(client, object, first).code == KYTESTORE_OK);
     assert(kytestore_blob_delete(client, object).code == KYTESTORE_OK);

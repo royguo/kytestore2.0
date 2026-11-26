@@ -242,6 +242,9 @@ Result ChunkServerClient::MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t o
   return impl_->Call(Operation::MarkReadOnly,id,observed_eof,unique_id,{},out);
 }
 Result ChunkServerClient::Delete(uint64_t id,uint64_t uid) { return impl_->MutateInstance(Operation::Delete,id,uid,0,0); }
+Result ChunkServerClient::SyncChunk(uint64_t id,uint64_t uid,uint64_t end) {
+  return impl_->MutateInstance(Operation::Sync,id,uid,end,0);
+}
 Result ChunkServerClient::Trim(uint64_t id,uint64_t uid,uint64_t offset,uint64_t length) {
   return impl_->MutateInstance(Operation::Trim,id,uid,offset,length);
 }

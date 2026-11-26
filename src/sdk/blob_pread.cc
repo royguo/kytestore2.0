@@ -76,7 +76,9 @@ Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bo
   // A failed speculative batch leaves each original call its own refresh allowance.
   attempt.refreshed = speculative;
   Status s;
-  if (!speculative && !writer_ && (offset > read_map_->map.info.eof || (length && offset == read_map_->map.info.eof))) {
+  // Public admission has checked the exclusive end for overflow. A discarded prefix stays out of range.
+  if (!speculative && !writer_ && offset + length > read_map_->map.info.eof &&
+      offset >= read_map_->map.info.first) {
     attempt.refreshed = true;
     s = runtime_->read_maps.Refresh(id_, BlobMetrics::EndOfFile, read_map_);
   }

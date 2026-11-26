@@ -22,7 +22,7 @@ bool MetaIoWire::Decode(const ControlFrame::Frame& f, Header& h) {
   r(h.op, h.scope, h.timeout_us, h.id.high, h.id.low, h.size, h.crc);
   const auto prefix = f.size() - r.bytes.size();
   r(checksum);
-  return checksum == Crc32c({f.data(), prefix}) && h.op <= Op::QueryOperation && h.scope && h.timeout_us &&
+  return checksum == Crc32c({f.data(), prefix}) && h.op <= Op::FTruncate && h.scope && h.timeout_us &&
          h.size <= kMaxBody && (!Mutation(h.op) || h.id.high || h.id.low);
 }
 bool MetaIoWire::Receive(int fd, const Header& h, std::string& data, const v2::local::IoDeadline& deadline) {

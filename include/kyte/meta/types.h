@@ -126,6 +126,10 @@ struct BlobState {
   ReplicaType replica_type = ReplicaType::Replica;
   uint32_t link_count = 0;
   std::optional<OpenTail> open_tail;
+  // Capacity limits retained bytes. Absolute positions survive front truncation.
+  constexpr uint64_t CapacityEnd() const noexcept {
+    return first_valid_offset > UINT64_MAX - capacity_bytes ? UINT64_MAX : first_valid_offset + capacity_bytes;
+  }
   uint64_t synced_end = 0;
   kytestore::EcLayout ec{};
   uint16_t replica_count = 0;
@@ -247,7 +251,7 @@ struct WriterPosition {
 
 struct WriterProgress {
   WriterPosition position;
-  std::optional<TailProgress> tail;  // Absent after a Sync that closed the active segment.
+  std::optional<TailProgress> tail;  // Present while a group is active on this writer.
   bool outcome_unknown = false;  // Some issued bytes have no definitive completion.
 };
 

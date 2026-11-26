@@ -36,7 +36,7 @@ Status Service::Placement(const Mutation& m, BlobId id, Targets& disks, std::opt
     }
     return status;
   });
-  if (!s.ok() || !needed || b.state.sealed_prefix_end == b.state.capacity_bytes)
+  if (!s.ok() || !needed || b.state.sealed_prefix_end == b.state.CapacityEnd())
     return s;
   const auto slots = BlobValidation::Slots(b.state.replica_type, b.state.ec, b.state.replica_count);
   if (!slots || slots > ReadMapInfo::kMaxSlots) return {KYTESTORE_CORRUPTION, "invalid stored placement width"};
@@ -60,7 +60,7 @@ PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& t
     if (p.replica_type == ReplicaType::EcUaw) p.redo_capacity_bytes = options_.redo_capacity;
     capacity = (capacity / p.packet_bytes) * p.packet_bytes * p.ec.data_units;
   }
-  p.capacity_bytes = std::min(capacity, b.state.capacity_bytes - p.blob_start);
+  p.capacity_bytes = std::min(capacity, b.state.CapacityEnd() - p.blob_start);
   p.replicas.reserve(targets.size());
   for (size_t i = 0; i < targets.size(); ++i) {
     ReplicaSlot slot;
@@ -255,7 +255,7 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         WriteView view;
         view.owner = {id, session, b.epoch};
         view.append_offset = b.state.sealed_prefix_end;
-        if (view.append_offset < b.state.capacity_bytes) {
+        if (view.append_offset < b.state.CapacityEnd()) {
           if (disks.empty())
             return {KYTESTORE_BUSY, "placement must be refreshed"};
           auto prior = Predecessor(tx, b);
@@ -263,7 +263,7 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         }
         Save(tx, b);
         const auto start = b.state.first_valid_offset;
-        s = ReadMap(tx, b, ChunkRange{start, b.state.capacity_bytes - start}, view.view);
+        s = ReadMap(tx, b, ChunkRange{start, b.state.CapacityEnd() - start}, view.view);
         if (s.ok())
           change.value = std::move(view);
         return s;
@@ -320,7 +320,7 @@ Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, Pr
           DropCandidate(tx, b);
         } else if (r.replace_candidate)
           return {KYTESTORE_CONFLICT, "candidate already committed or retired"};
-        if (b.state.sealed_prefix_end == b.state.capacity_bytes)
+        if (b.state.sealed_prefix_end == b.state.CapacityEnd())
           return {KYTESTORE_OUT_OF_RANGE, "blob capacity reached"};
         if (disks.empty())
           return {KYTESTORE_BUSY, "placement must be refreshed"};
@@ -380,7 +380,7 @@ Status Service::CommitChunk(const Mutation& m, const CommitChunkRequest& r, Comm
                     Seal(tx, b, cut - b.state.sealed_prefix_end);
                   g.chunk.plan.blob_start = cut;
                   g.chunk.plan.capacity_bytes =
-                      std::min(g.chunk.plan.capacity_bytes, b.state.capacity_bytes - cut);
+                      std::min(g.chunk.plan.capacity_bytes, b.state.CapacityEnd() - cut);
                   g.confirmed = end - cut;
                   g.state = GroupState::Active;
                   b.active = b.prepared;

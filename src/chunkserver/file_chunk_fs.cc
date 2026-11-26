@@ -385,6 +385,14 @@ Result PhotonFileChunkFS::Create(ChunkObjectKey id,ChunkCreateProfile options,ui
   }
   return {};
 }
+Result PhotonFileChunkFS::SyncData(ChunkObjectKey id) {
+  KYTE_FAULT_RETURN("chunk.sync_data");
+  Impl::FilePin pin;
+  auto result=impl_->Open(id,pin);
+  if(!result.ok()) return result;
+  FileIo::DurableTask task{FileIo::DurableTask::Action::SyncFile,pin.get(),impl_->directory_fd,{},{}};
+  return impl_->ExecuteLifecycle(task);
+}
 Result PhotonFileChunkFS::SyncCreated(ChunkObjectKey id) {
   KYTE_FAULT_RETURN("file.sync_created");
   Impl::FilePin pin;auto result=impl_->Open(id,pin);if(!result.ok()) return result;

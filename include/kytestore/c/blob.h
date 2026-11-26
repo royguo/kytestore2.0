@@ -22,7 +22,7 @@ typedef struct { const char* data; size_t size; } kytestore_blob_string_view_t;
 typedef struct { kytestore_status_t code, cause_code; } kytestore_blob_status_t;
 
 enum {
-  KYTESTORE_BLOB_NAME_MAX_BYTES = 255,
+  KYTESTORE_BLOB_NAME_MAX_BYTES = 1024,  // Bytes in the full name, excluding the terminating NUL.
   KYTESTORE_BLOB_NAME_PAGE_MAX = 256,
   KYTESTORE_BLOB_ID_TEXT_SIZE = 32,
   KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS = 30000,
@@ -114,11 +114,12 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_open(kytestore_blob_cl
     uint32_t mode, kytestore_blob_handle_t** empty_handle);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_stat(kytestore_blob_client_t*, kytestore_blob_id_t id,
     kytestore_blob_stat_t* stat);
-// Shorten EOF to an absolute offset in [first_valid_offset, EOF].
+// Shorten EOF within [first_valid_offset, EOF]. EC_AW requires a stripe boundary.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_truncate(kytestore_blob_client_t*, kytestore_blob_id_t id,
     uint64_t new_length);
 // Release whole Chunks before the target and its predecessor. On success the
-// output is the actual retained start. EOF and the writer's cursor remain valid.
+// output is the actual retained start. Released bytes replenish logical capacity.
+// EOF and the writer's cursor keep their original absolute positions.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_ftruncate(kytestore_blob_client_t*, kytestore_blob_id_t id,
     uint64_t before_offset, uint64_t* first_valid_offset);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_client_t*, kytestore_blob_id_t id);
@@ -131,11 +132,13 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_
 // sets {UINT64_MAX, 0} and PRead reports zero valid bytes.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t*, const void* data, size_t length,
     kytestore_blob_append_result_t* result, kytestore_blob_completion_t);
-// A reader refreshes its complete map once beyond EOF or on a nonempty read at EOF.
-// At the refreshed EOF it returns zero bytes. A later start returns OutOfRange.
+// A read handle refreshes its map once when the requested range extends past cached EOF.
+// It returns the available prefix up to the published EOF, zero bytes at EOF, or OutOfRange
+// for a start outside the retained range. An empty read beyond EOF also checks its offset.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_pread(kytestore_blob_handle_t*, uint64_t offset,
     void* buffer, size_t length, size_t* bytes_read, kytestore_blob_completion_t);
-// Return the writer's absolute durable prefix end, or zero on failure.
+// Ordered after admitted handle I/O. Return the writer's absolute durable end,
+// or zero on failure. An unresolved Append returns OUTCOME_UNKNOWN.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_sync(kytestore_blob_handle_t*, uint64_t* synced_end);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_close(kytestore_blob_handle_t*);
 

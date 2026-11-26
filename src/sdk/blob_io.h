@@ -22,6 +22,7 @@ class BlobIo {
   Status Append(std::string_view, kytestore_blob_append_result_t&);
   Status Read(uint64_t, char*, size_t, size_t&, bool speculative = false);
   Status Close();
+  Status Sync(uint64_t&);
 
  private:
   using Op = BlobDirectory::Wire::Op;
@@ -59,6 +60,7 @@ class BlobIo {
   };
   Status Activate();
   Status Rotate();
+  Status FinishSync();
   Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
   std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
   Status WritePart(std::string_view);
@@ -89,7 +91,8 @@ class BlobIo {
   std::vector<std::shared_ptr<ChunkSdk>> active_;
   std::string tail_;
   StripeEncoder encoder_;
-  kyte::meta::OperationId close_id_{}, prepare_id_{};
+  kyte::meta::OperationId close_id_{}, prepare_id_{}, sync_id_{};
+  bool protect_partial_tail_ = false;
   std::optional<kyte::meta::ChunkKey> replace_candidate_;
   uint64_t failed_create_slots_ = 0;
   std::optional<Activation> activation_;

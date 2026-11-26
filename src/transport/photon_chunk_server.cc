@@ -386,6 +386,7 @@ struct PhotonChunkServer::Impl {
       else if((op==Operation::Append || op==Operation::Read) && length>kHardLimit) invalid=Code::kRequestTooLarge;
       else if(((op==Operation::Delete || op==Operation::Info) && (length || offset)) ||
               (op==Operation::Create && (!create_options.SetFlags(length) || (!offset && length)))) invalid=Code::kInvalidArgument;
+      else if(op==Operation::Sync && (length || offset>uint64_t(INT64_MAX))) invalid=Code::kInvalidArgument;
       else if(FrameCodec::IsRepairControl(op) && source!=uint64_t(RpcRequestSource::Internal)) invalid=Code::kInvalidArgument;
       else if((op==Operation::ReplicaInfo || op==Operation::OpenReplica || op==Operation::Repair || op==Operation::ScheduleInstall) &&
               (offset || length!=(op==Operation::Repair?RepairFields{}.size():0)))
@@ -609,6 +610,7 @@ struct PhotonChunkServer::Impl {
           } else if(op==Operation::Seal) result=store.FinalizeSeal(id,seal_uid,
               {FrameCodec::Decode(seal_fields,SealSlot::Revision),offset,FrameCodec::Decode(seal_fields,SealSlot::Time)},assigned_offset,token);
           else if(op==Operation::Quarantine) result=repairer?repairer->Quarantine(id,offset,length,deadline):Result{Code::kUnavailable,"repair topology client is not configured"};
+          else if(op==Operation::Sync) result=store.SyncChunk(id,context.unique_id,offset);
           else if(op==Operation::Delete) result=store.Delete(id,FrameCodec::Decode(instance_fields,InstanceSlot::UniqueId));
           else if(op==Operation::MarkReadOnly) result=store.MarkReadOnly(id,length,offset);
           else if(op==Operation::Trim) result=store.Trim(id,FrameCodec::Decode(instance_fields,InstanceSlot::UniqueId),offset,length);

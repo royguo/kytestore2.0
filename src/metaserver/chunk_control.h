@@ -11,7 +11,7 @@ class ChunkControl final : public ChunkControlClient {
  public:
   explicit ChunkControl(root::RootServerClient& roots) : roots_(roots) {}
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
-  Status InspectTail(const Call&, const ChunkPlan&, TailProgress&) override;
+  Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) override;
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override;
   Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
                               InventoryPage&) override;

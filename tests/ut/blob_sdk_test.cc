@@ -218,9 +218,9 @@ int Entry(int, char**) {
 #endif
   assert(sdk.OpenBlob(id, BlobOpenMode::Append, handle).code == open_failure);
   assert(sdk.StatBlob(id, stat).code == KYTESTORE_UNAVAILABLE);
-  assert(sdk.TruncateBlob(id, 0).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.TruncateBlob(id, 17).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.TruncateBlob(id, UINT64_MAX).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.TruncateBlob(id, 0).code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.TruncateBlob(id, 17).code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.TruncateBlob(id, UINT64_MAX).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.DeleteBlob(id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.CreateBlob({BlobCreateOptions::kMaxCapacityBytes + 1, ReplicaType::Replica, "too-large", {}, 1}, created).code ==
          KYTESTORE_OUT_OF_RANGE && !created.low);
@@ -229,7 +229,7 @@ int Entry(int, char**) {
   assert(sdk.StatBlob({}, stat).code == KYTESTORE_INVALID_ARGUMENT);
   assert(sdk.TruncateBlob({}, 17).code == KYTESTORE_INVALID_ARGUMENT);
   uint64_t first = 88;
-  assert(sdk.FTruncateBlob(id, UINT64_MAX, first).code == KYTESTORE_UNSUPPORTED && first == 0);
+  assert(sdk.FTruncateBlob(id, UINT64_MAX, first).code == KYTESTORE_UNAVAILABLE && first == 0);
   for (auto partial : {BlobId{0, 2}, BlobId{1, 0}}) {
     first = 88;
     assert(sdk.FTruncateBlob(partial, 0, first).code == KYTESTORE_INVALID_ARGUMENT && first == 0);

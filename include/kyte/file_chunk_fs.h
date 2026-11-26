@@ -27,6 +27,7 @@ class PhotonFileChunkFS final : public ChunkFS {
   Result InspectForRecovery(uint64_t,ChunkState&,RecoveryStats&,bool&,ChunkInspection) override;
   Result InspectChunk(uint64_t id,ChunkState&,RecoveryStats&,bool& retryable_io,ChunkInspection mode=ChunkInspection::Recover) override;
   Result Create(ChunkObjectKey id, ChunkCreateProfile options = {}, uint64_t unique_id = 0) override;
+  Result SyncData(ChunkObjectKey id) override;
   Result SyncCreated(ChunkObjectKey id) override;
   Result Seal(ChunkObjectKey id, uint64_t length, uint64_t seal_time,uint64_t unique_id) override;
   Result Delete(ChunkObjectKey id) override;

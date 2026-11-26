@@ -6,10 +6,10 @@ endif()
 string(REPLACE "\n" ";" blob_lines "${blob_symbols}")
 set(blob_exports "")
 foreach(line IN LISTS blob_lines)
-  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_BLOB_11(@@KYTESTORE_BLOB_11)?$")
+  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_BLOB_12(@@KYTESTORE_BLOB_12)?$")
     continue()
   endif()
-  if(NOT line MATCHES " T kytestore_blob_([a-z_]+)@@KYTESTORE_BLOB_11$")
+  if(NOT line MATCHES " T kytestore_blob_([a-z_]+)@@KYTESTORE_BLOB_12$")
     message(FATAL_ERROR "Unexpected Blob SDK export: ${line}")
   endif()
   list(APPEND blob_exports "${CMAKE_MATCH_1}")
@@ -40,13 +40,14 @@ foreach(entry IN ITEMS io_pool_create io_pool_destroy io_pool_stats io_post io_c
     message(FATAL_ERROR "Missing private SDK runtime entry: ${entry}")
   endif()
 endforeach()
-if(NOT exports EQUAL 41 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
+if(NOT exports EQUAL 42 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_client_exchange_deadline@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_client_exchange_trace@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_client_open_target@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_with_profile@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_append_with_result@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_mark_readonly@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_sync@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_freeze@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_seal_frozen@@KYTESTORE_CLIENT_7")
   message(FATAL_ERROR "Unexpected Client C ABI (found ${exports} exports): ${symbols}")

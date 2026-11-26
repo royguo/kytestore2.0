@@ -12,8 +12,15 @@ using root::Result;
 bool MetaCatalogWire::Matches(const Frame& frame) {
   return std::string_view(frame.data(), kMagic.size()) == kMagic;
 }
-Result MetaCatalogWire::Encode(const Request& req, Frame& frame) {
-  static_assert(sizeof(Header) == 80 && sizeof(Header) + KYTESTORE_BLOB_NAME_MAX_BYTES <= kBytes);
+std::span<char> MetaCatalogWire::NameBody(const Frame& frame, NameBuffer& buffer) {
+  Header h;
+  std::memcpy(&h, frame.data(), sizeof(h));
+  const auto size = be64toh(h.name_bytes);
+  if (size <= kInlineNameBytes || size > buffer.size()) return {};
+  return std::span(buffer).first(size);
+}
+Result MetaCatalogWire::Encode(const Request& req, Frame& frame, NameBuffer& buffer) {
+  static_assert(sizeof(Header) == 80 && sizeof(Header) < kBytes);
   const auto name = req.blob.blob_name;
   if (!req.namespace_id || !req.timeout_us || !meta::BlobValidation::ValidName({name.data(), name.size()}) ||
       (req.op != Op::Lookup && req.op != Op::Create) ||
@@ -35,20 +42,21 @@ Result MetaCatalogWire::Encode(const Request& req, Frame& frame) {
   header.stripe_size_bytes = htobe32(req.blob.ec.stripe_size_bytes);
   frame.fill(0);
   std::memcpy(frame.data(), &header, sizeof(header));
-  name.copy(frame.data() + sizeof(header), name.size());
+  name.copy(name.size() <= kInlineNameBytes ? frame.data() + sizeof(header) : buffer.data(), name.size());
   return {};
 }
-Result MetaCatalogWire::Decode(const Frame& frame, Request& out) {
+Result MetaCatalogWire::Decode(const Frame& frame, std::span<const char> body, Request& out) {
   Header h{};
   std::memcpy(&h, frame.data(), sizeof(h));
   const uint64_t size = be64toh(h.name_bytes);
+  const bool external = size > kInlineNameBytes;
   if (!Matches(frame) || !std::all_of(h.magic + kMagic.size(), h.magic + sizeof(h.magic), [](char c){return c == 0;}) ||
-      !size || size > KYTESTORE_BLOB_NAME_MAX_BYTES || h.reserved ||
-      !std::all_of(frame.begin() + sizeof(h) + size, frame.end(), [](char c){return c == 0;}))
+      !size || size > KYTESTORE_BLOB_NAME_MAX_BYTES || body.size() != (external ? size : 0) || h.reserved ||
+      !std::all_of(frame.begin() + sizeof(h) + (external ? 0 : size), frame.end(), [](char c){return c == 0;}))
     return {Code::kProtocolError, "invalid metadata frame"};
   Request req{static_cast<Op>(be64toh(h.op)), be64toh(h.scope), be64toh(h.timeout), be64toh(h.operation_high),
               be64toh(h.operation_low), {be64toh(h.capacity), static_cast<kytestore::ReplicaType>(be16toh(h.replica_type)),
-              std::string_view(frame.data() + sizeof(h), size), {be16toh(h.data_units), be16toh(h.parity_units),
+              std::string_view(external ? body.data() : frame.data() + sizeof(h), size), {be16toh(h.data_units), be16toh(h.parity_units),
               be32toh(h.stripe_size_bytes)}, be16toh(h.replica_count)}};
   if (!req.namespace_id || !req.timeout_us || !meta::BlobValidation::ValidName({req.blob.blob_name.data(), size}) ||
       (req.op != Op::Lookup && req.op != Op::Create) ||

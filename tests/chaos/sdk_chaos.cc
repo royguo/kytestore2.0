@@ -21,11 +21,11 @@ using Deadline = kyte::v2::local::IoDeadline;
 
 enum class Fault {
   Discovery, CreateReply, MapReply, ReadCrc, AllReadCrc, HandleBudget, AppendReply, CrcAndBusy, SlowDisk,
-  PendingRemoval, NamePage
+  PendingRemoval, NamePage, SyncReply
 };
 constexpr std::array kFaultNames{"drop_discovery", "drop_create_ack", "drop_read_map", "bad_replica_crc",
                                  "all_replica_crc", "handle_budget", "drop_append_ack", "crc_and_busy", "slow_disk_isolation",
-                                 "pending_removal", "invalid_name_page"};
+                                 "pending_removal", "invalid_name_page", "drop_sync_ack"};
 
 // Script only the peer responses used by the SDK. No service or database runs in this suite.
 class Peers {
@@ -69,7 +69,15 @@ class Peers {
       Check(status, "create");
       Require(id.high == kId.high && id.low == kId.low, "wrong blob ID");
       if (fault_ == Fault::AppendReply) WriteWithoutReceipt(sdk, id);
-      else if (fault_ == Fault::PendingRemoval) {
+      else if (fault_ == Fault::SyncReply) {
+        BlobHandle writer;
+        Check(sdk.OpenBlob(id, BlobOpenMode::Append, writer), "open barrier writer");
+        uint64_t end = 17;
+        Require(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && !end, "missing MS receipt published a barrier");
+        enabled_ = false;
+        Check(writer.Sync(end), "replay barrier");
+        Require(!end && !operation_changed_, "barrier retry changed the original decision");
+      } else if (fault_ == Fault::PendingRemoval) {
         Check(sdk.UnlinkBlob(id, "seeded"), "wait for final unlink decision");
         const auto late = sdk.DeleteBlob(id);
         Require(late.code == KYTESTORE_OUTCOME_UNKNOWN && late.cause_code == KYTESTORE_DEADLINE_EXCEEDED,
@@ -103,6 +111,8 @@ class Peers {
     Check(writer.AppendAsync(data_, out, done), "queue Append with a lost receipt");
     Require(done.Wait().code == KYTESTORE_OUTCOME_UNKNOWN && !out.length, "lost Append ACK reported a definite range");
     Require(writer.Append("next", out).code == KYTESTORE_OUTCOME_UNKNOWN, "uncertain writer accepted another append");
+    uint64_t end = 21;
+    Require(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && !end, "Sync certified an unresolved Append");
     for (const auto& count : append_calls_) Require(count.load() == 1, "missing or replayed unit Append");
     Require(hits_ == disks_.size(), "a disk observed unexpected append bytes, offset or UID");
   }
@@ -252,7 +262,9 @@ class Peers {
     if (!Socket::Transfer(fd, frame, false, deadline)) return;
     if (Catalog::Matches(frame)) {
       Catalog::Request req;
-      if (!Catalog::Decode(frame, req).ok()) return;
+      Catalog::NameBuffer name;
+      auto payload = Catalog::NameBody(frame, name);
+      if (!Socket::Transfer(fd, payload, false, deadline) || !Catalog::Decode(frame, payload, req).ok()) return;
       Catalog::Reply reply{kId.high, {}, kId};
       if (req.op == Catalog::Op::Create) {
         auto id = std::pair{req.operation_high, req.operation_low};
@@ -273,7 +285,7 @@ class Peers {
       return;
     }
     if (request.op != MapWire::Op::OpenRead) {
-      WriterReply(fd, request, deadline);
+      WriterReply(fd, request, body, deadline);
       return;
     }
     ++map_reads_;
@@ -350,7 +362,7 @@ class Peers {
   }
 
   // A single, empty two-replica placement is enough to exercise the public writer.
-  void WriterReply(int fd, const MapWire::Header& h, const Deadline& deadline) {
+  void WriterReply(int fd, const MapWire::Header& h, std::string_view input, const Deadline& deadline) {
     using namespace kyte::meta;
     using Op = MapWire::Op;
     RowWriter body;
@@ -377,6 +389,16 @@ class Peers {
         view.candidate = PreparedChunk{std::move(plan), {}, 5};
         body(Decision<WriteView>{std::move(view)});
       } else body(CommittedChunk{std::move(plan), 0, 0, 2});
+    } else if (h.op == Op::Sync) {
+      WriterProgress w;
+      uint64_t end, slots;
+      RowReader reader(input);
+      reader(w, end, slots);
+      if (!reader.bytes.empty() || end || slots || !w.tail || w.tail->confirmed_length ||
+          (sync_operation_ != OperationId{} && sync_operation_ != h.id)) operation_changed_ = true;
+      sync_operation_ = h.id;
+      if (enabled_ && fault_ == Fault::SyncReply) { ++hits_; return; }
+      body(Decision<DurableEnd>{DurableEnd{end, 2}});
     } else if (h.op == Op::Close) body(Decision<AdoptedEnd>{Pending{1000}});
     else if (h.op == Op::EndSession) body(std::monostate{});
     else return;
@@ -460,7 +482,7 @@ class Peers {
   // Catalog requests are serialized by the single mock MS listener worker.
   bool created_ = false;
   bool removing_name_ = false;
-  kyte::meta::OperationId removal_id_{};
+  kyte::meta::OperationId removal_id_{}, sync_operation_{};
   std::atomic<unsigned> removals_{0};
   std::pair<uint64_t, uint64_t> operation_{};
   std::array<kyte::protocol::ControlListener, 2> disks_;

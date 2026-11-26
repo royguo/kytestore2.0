@@ -265,6 +265,9 @@ kytestore_status_t kytestore_chunk_freeze(kytestore_client_t* client,uint64_t id
     kytestore_chunk_info_t* output,kytestore_error_t* error) {
   return ClientCUtil::ReadInfo(client,output,error,[&](ClientCore& core,auto& info){return core.FreezeChunk(id,uid,{epoch,freeze_operation_id},info);});
 }
+kytestore_status_t kytestore_chunk_sync(kytestore_client_t* client,uint64_t id,uint64_t uid,uint64_t end,kytestore_error_t* error) {
+  return ClientCUtil::Guard(error,[&] { return client ? client->core->SyncChunk(id,uid,end) : ClientCUtil::Invalid(); });
+}
 kytestore_status_t kytestore_chunk_trim(kytestore_client_t* client, uint64_t id, uint64_t unique_id, uint64_t offset,
                                        uint64_t length, kytestore_error_t* error) {
   return ClientCUtil::Guard(error, [&] { return client ? client->core->Trim(id, unique_id, offset, length) : ClientCUtil::Invalid(); });

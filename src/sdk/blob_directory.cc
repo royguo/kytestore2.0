@@ -92,12 +92,14 @@ Result BlobDirectory::Catalog(CatalogWire::Op op, BlobCreateOptions blob, BlobId
         if (!req.timeout_us)
           return {{Code::kDeadlineExceeded, "metadata attempt expired"}, control::AttemptSource::Local};
         CatalogWire::Frame frame;
-        auto status = CatalogWire::Encode(req, frame);
+        CatalogWire::NameBuffer name;
+        auto status = CatalogWire::Encode(req, frame, name);
         if (!status.ok()) return {std::move(status), control::AttemptSource::Local};
         bool submitted = false;
         CatalogWire::Reply reply;
         status = kyte::protocol::NativeControl::Send(endpoint, frame, deadline, submitted, [&](int fd) {
-          if (!kyte::protocol::ControlSocket::Transfer(fd, frame, false, deadline))
+          if (!kyte::protocol::ControlSocket::Transfer(fd, CatalogWire::NameBody(frame, name), true, deadline) ||
+              !kyte::protocol::ControlSocket::Transfer(fd, frame, false, deadline))
             return Result{Code::kUnavailable, "incomplete metadata reply"};
           return CatalogWire::Decode(frame, reply);
         });

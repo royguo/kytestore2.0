@@ -983,6 +983,22 @@ Result LocalChunkStore::VerifyPendingAppend(uint64_t id,ChunkState& state) {
   }
   return {};
 }
+Result LocalChunkStore::SyncChunk(uint64_t id,uint64_t uid,uint64_t end) {
+  if(!uid) return {Code::kInvalidArgument,"sync requires local unique_id"};
+  if(HasMutation(id) || RepairMutationBlocked(id) || deleting_.contains(id) || recovering_id_==id || marking_.contains(id))
+    return {Code::kBusy,"target has an active mutation"};
+  Mutation mutation(*this,id);
+  ChunkState state;
+  auto result=GetState(id,state);
+  if(!result.ok()) return result;
+  if(state.unique_id!=uid) return {Code::kConflict,"sync belongs to a retired replica"};
+  if(state.NeedsReclaim()) return {Code::kChunkDeleted,"deleted chunk"};
+  if(state.status!=ChunkStatus::Writable || state.target.revision) return {Code::kConflict,"sync requires a healthy writable chunk"};
+  if(lifecycle_failed_ || state.NeedsWriteRecovery() || state.recheck_pending)
+    return {Code::kOutcomeUnknown,"local write outcome is unresolved"};
+  if(state.length!=end) return {Code::kOffsetMismatch,"sync EOF differs from local EOF"};
+  return fs_.SyncData(state.Object(id));
+}
 Result LocalChunkStore::FreezeChunk(uint64_t id,uint64_t uid,ChunkFreezeToken token,ChunkInfo& observation) try {
   observation={};
   if(!uid || !token.Valid()) return {Code::kInvalidArgument,"freeze requires UID, writer epoch and freeze operation ID"};

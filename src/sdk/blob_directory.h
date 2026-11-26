@@ -29,6 +29,10 @@ class BlobDirectory {
   using Lease = memory::InstanceBudget::Lease;
   Status OpenRead(BlobId id, kyte::meta::BlobReadMap& map, Lease& retained);
   Status Remove(BlobId, std::optional<std::string_view> name);
+  Status Truncate(BlobId, uint64_t end);
+  Status FTruncate(BlobId, uint64_t before, uint64_t& first);
+  Status Sync(const kyte::meta::WriterProgress&, uint64_t end, uint64_t slots,
+              kyte::meta::OperationId&, kyte::meta::DurableEnd&);
   template <class Output, class... Input>
   Status Request(Wire::Op op, BlobId blob, Output& out, const Input&... input) {
     kyte::meta::OperationId id{};
@@ -37,6 +41,17 @@ class BlobDirectory {
   template <class Output, class... Input>
   Status RequestWithId(kyte::meta::OperationId& id, Wire::Op op, BlobId blob, Output& out, const Input&... input) {
     return DecodeRequest(id, op, blob, nullptr, out, input...);
+  }
+  // Busy is a definite, retryable rejection, including a rolled-back MySQL
+  // deadlock. Keep one operation identity and one deadline across attempts.
+  template<class Output, class... Input>
+  Status RequestWhenReady(kyte::meta::OperationId& id, Wire::Op op, BlobId blob, Output& out, const Input&... input) {
+    BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));
+    uint64_t backoff = 10'000;
+    for (;;) {
+      auto s = RequestWithId(id, op, blob, out, input...);
+      if (s.code != KYTESTORE_BUSY || !WaitForDecision(backoff)) return s;
+    }
   }
   template <class Output, class... Input>
   Status RequestRetained(Lease& retained, Wire::Op op, BlobId blob, Output& out, const Input&... input) {
@@ -90,6 +105,24 @@ class BlobDirectory {
   }
 
  private:
+  static bool WaitForDecision(uint64_t& backoff, uint64_t hint = 0);
+  Status Await(const kyte::meta::OperationQuery&, kyte::meta::Pending, kyte::meta::OperationValue&);
+  template<class T>
+  Status Complete(Status status, const kyte::meta::OperationQuery& query, kyte::meta::Decision<T>& decision, T& out) {
+    if (!status.ok()) return status;
+    if (auto* value = std::get_if<T>(&decision)) {
+      out = std::move(*value);
+      return {};
+    }
+    kyte::meta::OperationValue result;
+    status = Await(query, std::get<kyte::meta::Pending>(decision), result);
+    if (!status.ok()) return status;
+    if (auto* value = std::get_if<T>(&result)) {
+      out = std::move(*value);
+      return {};
+    }
+    return {KYTESTORE_OUTCOME_UNKNOWN, "unexpected metadata decision type", KYTESTORE_PROTOCOL_ERROR};
+  }
   Status Exchange(Wire::Op, BlobId, kyte::meta::OperationId&, std::string&, std::string&, Lease&,
                   kyte::meta::BlobReadMap* map = nullptr, Lease* retained = nullptr);
   struct Snapshot {

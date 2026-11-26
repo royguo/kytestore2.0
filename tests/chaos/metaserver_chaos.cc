@@ -1,3 +1,4 @@
+#include "kyte/protocol/read_sources.h"
 #include "frozen_placement_chaos.h"
 #include "../ut/metaserver_fixture.h"
 #include "kyte/meta/tail_verification.h"
@@ -250,13 +251,19 @@ void Scenario::Trial(unsigned trial) {
   std::string bytes(length, '\0');
   for (auto& byte : bytes) byte = static_cast<char>(rng_());
   auto tail = f_.chunks.Write(active, bytes, 1);
+  uint64_t checked = 0;
+  Run("checkin", [&](Service& ms) { return ms.CheckinChunk(f_.call, pos, tail, checked); });
+  Check(checked == bytes.size(), "checkin lost confirmed tail");
   m = f_.Mut();
   auto first = Wait<RetainedStart>("observe open tail",
                                    [&](Service& ms, auto& d) { return ms.FTruncateBlob(m, id, bytes.size(), d); });
   Check(first.first_valid_offset == 0, "first group incorrectly reclaimed");
-  uint64_t checked = 0;
-  Run("checkin", [&](Service& ms) { return ms.CheckinChunk(f_.call, pos, tail, checked); });
-  Check(checked == bytes.size(), "checkin lost confirmed tail");
+  auto beyond = f_.Mut();
+  Run("reject a front cut beyond the live EOF", [&](Service& ms) {
+    Decision<RetainedStart> rejected;
+    auto s = ms.FTruncateBlob(beyond, id, bytes.size() + 1, rejected);
+    return s.code == KYTESTORE_OUT_OF_RANGE ? Status{} : s.ok() ? Status{KYTESTORE_INTERNAL, "accepted an invalid front cut"} : s;
+  });
   CheckRead(id, bytes);
   auto original = active;
   std::string carried;
@@ -288,7 +295,9 @@ void Scenario::Trial(unsigned trial) {
   bytes += suffix;
   auto sync = f_.Mut();
   auto durable = Wait<DurableEnd>("sync", [&](Service& ms, auto& d) {
-    return ms.SyncWriter(sync, {pos, next}, bytes.size(), d);
+    auto s = ms.SyncWriter(sync, {pos, next}, bytes.size(), kyte::protocol::ReadSources::Mask(active.replicas.size()), d);
+    if (s.code == KYTESTORE_BUSY) f_.Pump();
+    return s;
   });
   Check(durable.synced_end == bytes.size(), "Sync advanced to wrong byte");
   CheckRead(id, bytes);
@@ -305,8 +314,8 @@ void Scenario::Trial(unsigned trial) {
         "repair returned wrong sealed version");
 
   // Die before another Checkin. A new MS/worker must fence the old writer and recover the unpublished suffix.
-  pos = {w.owner, durable.map_version, durable.synced_end};
-  active = prepare_next({pos,{}}, active.key).active;
+  pos.map_version = durable.map_version;
+  active = prepare_next({pos,next}, active.key).active;
   std::string last(aw ? geometry.stripe_size_bytes : 1 + rng_() % 255, char(rng_()));
   f_.chunks.Write(active, last, 1);
   bytes += last;

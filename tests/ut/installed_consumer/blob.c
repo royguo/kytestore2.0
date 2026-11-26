@@ -50,12 +50,12 @@ int main(void) {
   more = 1;
   assert(kytestore_blob_list_names(client, object, name, 1, slots, NULL, &more).code == KYTESTORE_INVALID_ARGUMENT && !more);
   uint64_t offset = 7;
-  assert(kytestore_blob_ftruncate(client, object, 150, &offset).code == KYTESTORE_UNSUPPORTED && !offset);
+  assert(kytestore_blob_ftruncate(client, object, 150, &offset).code == KYTESTORE_UNAVAILABLE && !offset);
   assert(kytestore_blob_ftruncate(client, object, 0, NULL).code == KYTESTORE_INVALID_ARGUMENT);
   offset = 7;
   assert(kytestore_blob_sync(NULL, &offset).code == KYTESTORE_CLOSED && !offset);
   assert(kytestore_blob_sync(NULL, NULL).code == KYTESTORE_INVALID_ARGUMENT);
-  assert(kytestore_blob_truncate(client, (kytestore_blob_id_t){1, 2}, 0).code == KYTESTORE_UNSUPPORTED);
+  assert(kytestore_blob_truncate(client, (kytestore_blob_id_t){1, 2}, 0).code == KYTESTORE_UNAVAILABLE);
   kytestore_blob_append_result_t append = {0};
   kytestore_blob_completion_t done = {completed, &count};
   size_t bytes = 1;

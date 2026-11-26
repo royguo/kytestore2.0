@@ -21,6 +21,10 @@ class ClusterClient {
   }
 
   void Run(std::string_view action, std::string_view identity, size_t adopted) {
+    if (action == "resize" || action == "verify-resize") {
+      Resize(action == "resize", identity);
+      return;
+    }
     if (action == "capacity-boundary") {
       DefaultCapacityBoundary();
       return;
@@ -61,6 +65,20 @@ class ClusterClient {
     Check(FormatBlobId(id_, formatted), "format ID");
     Require(formatted == identity, "name resolved to a different Blob");
     if (action == "namespace-reuse") return NamespaceReuse();
+    if (action == "sync-outage") {
+      auto writer = Writer();
+      Require(Write(writer, step_, false) == base_.size(), "write before failed barrier");
+      Signal("READY");
+      uint64_t end = 9;
+      Require(!writer.Sync(end).ok() && !end, "one unavailable unit produced a durable watermark");
+      Signal("REJECTED");
+      Check(writer.Sync(end), "retry Sync after disk return");
+      Require(end == base_.size() + step_.size(), "retry used the wrong durable EOF");
+      Require(Write(writer, marker_, false) == end, "Sync retry duplicated an Append");
+      Check(writer.Close(), "close after barrier retry");
+      std::cout << "ADOPTED " << step_.size() << std::endl;
+      return;
+    }
     if (action == "verify-replacement") return Verify(marker_);
     if (action == "control-alive") return;
     if (action == "readable" || action == "unreadable" || action == "routed-read") {
@@ -209,6 +227,79 @@ class ClusterClient {
     std::string formatted;
     Check(FormatBlobId(id_, formatted), "format replacement ID");
     std::cout << "REPLACEMENT " << formatted << std::endl;
+  }
+
+  void Resize(bool create, std::string_view identity) {
+    const bool aw = options_.replica_type == ReplicaType::EcAw;
+    const size_t part = aw ? 8192 : 8223, cut = 5 * part - (aw ? 0 : 13);
+    options_.capacity_bytes = 4 * part;
+    const auto payload = Payload(seed_, 6 * part);
+    const auto bytes = std::string_view(payload);
+    if (create) {
+      Check(sdk_.CreateBlob(options_, id_), "create resize Blob");
+      uint64_t synced = UINT64_MAX, first = UINT64_MAX;
+      auto writer = Writer(true);
+      Check(writer.Sync(synced), "sync empty writer");
+      Require(!synced, "empty barrier returned data");
+      for (size_t i = 0; i != 4; ++i) {
+        // Queue a write then immediately enqueue the barrier on the same handle.
+        BlobAppendResult appended{};
+        Completion done;
+        Check(writer.AppendAsync(bytes.substr(i * part, part), appended, done), "queue before Sync");
+        Check(writer.Sync(synced), "sync admitted Append");
+        Check(done.Wait(), "complete ordered Append");
+        Require(appended.offset == i * part && synced == (i + 1) * part, "Sync passed an admitted Append");
+        if (i != 3) {
+          Check(writer.Close(), "close extent");
+          writer = Writer();
+        }
+      }
+      Check(writer.Sync(synced), "repeat unchanged barrier");
+      Check(sdk_.TruncateBlob(id_, synced), "truncate to the live EOF");
+      Require(sdk_.FTruncateBlob(id_, synced + 1, first).code == KYTESTORE_OUT_OF_RANGE && !first, "invalid front cut");
+      // A full writer reopened before the head release starts without a prepared group.
+      if (aw) {
+        Check(writer.Close(), "close at capacity");
+        writer = Writer();
+      }
+      Check(sdk_.FTruncateBlob(id_, 2 * part, first), "release at a group boundary");
+      Require(first == part, "front cut failed to retain the predecessor");
+      Check(sdk_.FTruncateBlob(id_, synced, first), "release completed groups up to EOF");
+      Require(first == 2 * part, "front cut moved the wrong number of groups");
+      Check(sdk_.FTruncateBlob(id_, 0, first), "repeat an older front cut");
+      Require(first == 2 * part, "front cut regressed");
+      Require(Write(writer, bytes.substr(synced), false) == 4 * part, "released bytes did not replenish capacity");
+      Check(writer.Sync(synced), "sync above original absolute capacity");
+      Require(synced == 6 * part, "barrier after front cut lost the absolute position");
+      if (aw) Require(sdk_.TruncateBlob(id_, cut + 1).code == KYTESTORE_INVALID_ARGUMENT, "unaligned EC_AW tail cut");
+      Check(sdk_.TruncateBlob(id_, cut), "fence the live writer and cut a retained group");
+      BlobAppendResult late{};
+      Require(!writer.Append(marker_, late).ok() && !late.length, "stale writer appended after truncation");
+      auto successor = Writer();
+      Require(Write(successor, marker_, false) == cut, "replacement writer did not resume at cut");
+      Check(successor.Sync(synced), "sync replacement suffix");
+      Require(synced == cut + marker_.size(), "wrong replacement durable end");
+      Check(successor.Close(), "close successor");
+    } else Check(sdk_.LookupBlobId(name_, id_), "resolve resized Blob after restart");
+
+    BlobStat stat{};
+    Check(sdk_.StatBlob(id_, stat), "stat resized Blob");
+    Require(stat.first_valid_offset == 2 * part && stat.used_size_bytes == cut + marker_.size(), "resized bounds changed");
+    BlobHandle reader;
+    Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "open retained interval");
+    uint64_t rejected = 7;
+    Require(reader.Sync(rejected).code == KYTESTORE_INVALID_ARGUMENT && !rejected, "reader accepted a durability barrier");
+    char byte = 0;
+    size_t got = 1;
+    Require(reader.PRead(stat.first_valid_offset - 1, &byte, 1, got).code == KYTESTORE_OUT_OF_RANGE && !got,
+            "fresh reader exposed discarded prefix");
+    ReadExactly(reader, stat.first_valid_offset, bytes.substr(stat.first_valid_offset, cut - stat.first_valid_offset), true);
+    ReadExactly(reader, cut, marker_, false);
+    Check(reader.Close(), "close retained reader");
+    std::string formatted;
+    Check(FormatBlobId(id_, formatted), "format resized ID");
+    if (create) std::cout << "ID " << formatted << ' ' << stat.used_size_bytes << std::endl;
+    else Require(formatted == identity, "resized Blob changed identity");
   }
 
   void DefaultCapacityBoundary() {

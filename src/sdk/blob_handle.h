@@ -21,6 +21,7 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     size_t* read = nullptr;
     uint64_t offset = 0;
     size_t bytes = 0;
+    uint64_t* synced_end = nullptr;
   };
   BlobHandleState(std::shared_ptr<BlobRuntime> runtime, BlobId id, bool writer, Lease charge)
       : runtime_(std::move(runtime)), charge_(std::move(charge)), io_(runtime_, id, writer) {}
@@ -90,6 +91,10 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     if (deadline.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
     try {
       BlobDeadline scope(deadline);
+      if (op.synced_end) {
+        auto s = io_.Sync(*op.synced_end);
+        return {s.code, s.cause_code};
+      }
       auto s = op.append ? io_.Append({op.input, op.bytes}, *op.append)
                          : io_.Read(op.offset, op.output, op.bytes, *op.read, speculative);
       return {s.code, s.cause_code};

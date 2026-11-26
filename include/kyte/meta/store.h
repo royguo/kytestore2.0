@@ -155,7 +155,7 @@ class MetadataStore {
 
 class ChunkControlClient : public ReplicaInspectionClient {
  public:
-  virtual Status InspectTail(const Call&, const ChunkPlan&, TailProgress&) = 0;
+  virtual Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) = 0;
   // Validate the plan/instance at the CS. For an unbound instance, verify its persisted
   // creation plan before acting. Physical effects must be idempotent across claim generations.
   virtual Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) = 0;

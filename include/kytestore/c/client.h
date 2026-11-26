@@ -196,6 +196,9 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read_allocated(
 // Includes Sealed/Broken/Deleted records. Does not claim a durable ACK boundary.
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_get_info(
     kytestore_client_t*, uint64_t id, kytestore_chunk_info_t*, kytestore_error_t*);
+// Flush this exact healthy, writable physical instance at its confirmed EOF.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_sync(
+    kytestore_client_t*, uint64_t id, uint64_t unique_id, uint64_t end, kytestore_error_t*);
 // Supply the local unique_id observed when deciding to discard or delete.
 // A different instance returns CONFLICT. Trim accepts bytes within the sealed EOF
 // and discards only wholly covered interior data pages. An empty effective range succeeds.

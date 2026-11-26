@@ -24,7 +24,7 @@ from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
-          "transient_disk", "namespace_reuse")
+          "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk")
 LAYOUTS = ("replica", "aw", "uaw")
 
 
@@ -428,7 +428,7 @@ class Workload:
     def trial(self, rng):
         row, c = self.row, self.cluster
         fault = row["fault"]
-        created = self.run("create")
+        created = self.run("resize" if fault == "resize_restart" else "create")
         match = re.fullmatch(r"ID ([0-9a-f]{32}) ([1-9]\d*)", created[0]) if len(created) == 1 else None
         if not match:
             raise RuntimeError(f"missing create receipt: {created}")
@@ -439,9 +439,25 @@ class Workload:
         result = None
         if fault in ("kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "takeover_missing_disk"):
             finish = self.interrupt_writer(rng)
+        elif fault == "sync_missing_disk":
+            with ExitStack() as stack:
+                writer, event, log = self.barrier(stack, "sync-outage")
+                victim = rng.choice(c.connected_disks(writer.pid))
+                row["victims"] = [victim]
+                c.live[victim].send_signal(signal.SIGSTOP)
+                try:
+                    writer.stdin.write(b"continue\n")
+                    event(b"REJECTED")
+                finally:
+                    c.live[victim].send_signal(signal.SIGCONT)
+                output, _ = writer.communicate(b"continue\n", timeout=15)
+                log.write(output)
+                if writer.returncode:
+                    raise RuntimeError("failed to resume barrier on restored disk")
+                result = output.decode().splitlines()
         elif fault == "transient_disk":
             result = self.transient_disk(rng)
-        elif fault == "cold_restart":
+        elif fault in ("cold_restart", "resize_restart"):
             order = rng.sample(c.roles, len(c.roles))
             row["restart_order"] = order
             for role in c.roles:
@@ -450,6 +466,10 @@ class Workload:
                 c.start(role)
             for role in c.roles:
                 c.ready(role)
+            if fault == "resize_restart":
+                self.run("verify-resize")
+                c.check_live()
+                return
         else:
             role = {"restart_rs": "rs", "restart_ms": "ms"}.get(fault)
             with ExitStack() as stack:
@@ -530,8 +550,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest = dict(suite="cluster", backend="external MySQL, one RS, two MS processes, public SDK and seven SPDK AIO disks",
-                    seed=args.seed, faults=list(faults), trials=[], passed=False,
-                    deferred_sdk_apis=["Sync", "TruncateBlob", "FTruncateBlob"])
+                    seed=args.seed, faults=list(faults), trials=[], passed=False)
     evidence = output / "manifest.json"
     try:
         binaries = ("kytestore_rootserver", "kytestore_metaserver", "kytestore_chunkserver",
@@ -573,7 +592,8 @@ def main():
                 # Reopen every earlier Blob after subsequent independent faults.
                 for row in manifest["trials"]:
                     if row["round"] == n:
-                        cluster.workload(row).run("verify-replacement" if row["fault"] == "namespace_reuse" else "verify")
+                        action = {"namespace_reuse": "verify-replacement", "resize_restart": "verify-resize"}.get(row["fault"], "verify")
+                        cluster.workload(row).run(action)
                 cluster.check_live()
         passed = [row for row in manifest["trials"] if row["passed"]]
         coverage = {layout: sorted({row["fault"] for row in passed if row["layout"] == layout}) for layout in LAYOUTS}

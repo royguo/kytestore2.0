@@ -205,7 +205,7 @@ Status Service::ReadMap(Transaction& tx, const BlobRecord& b, const ChunkRange& 
     return {KYTESTORE_OFFSET_OVERFLOW, "range overflow"};
   uint64_t start = r.cursor ? r.cursor->next_offset : r.offset;
   const uint64_t end = r.offset + r.length;
-  if (start < b.state.first_valid_offset || start > b.state.capacity_bytes ||
+  if (start < b.state.first_valid_offset || start > b.state.CapacityEnd() ||
       (!b.active && start > b.state.sealed_prefix_end))
     return {KYTESTORE_OUT_OF_RANGE, "offset outside readable range"};
   if (start < r.offset || start > end)

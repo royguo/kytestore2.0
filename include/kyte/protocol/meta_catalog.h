@@ -3,6 +3,7 @@
 #include "kyte/protocol/control_frame.h"
 #include "kyte/root/membership.h"
 #include "kytestore/blob_types.h"
+#include <span>
 
 namespace kyte::protocol {
 // Catalog names are byte strings, so only the reply uses delimited text fields.
@@ -20,8 +21,11 @@ class MetaCatalogWire : public ControlFrame {
     kytestore::BlobId id{};
   };
   static bool Matches(const Frame&);
-  static root::Result Encode(const Request&, Frame&);
-  static root::Result Decode(const Frame&, Request&);
+  // Short names fit in the control frame. A longer name travels as one bounded body.
+  using NameBuffer = std::array<char, KYTESTORE_BLOB_NAME_MAX_BYTES>;
+  static std::span<char> NameBody(const Frame&, NameBuffer&);
+  static root::Result Encode(const Request&, Frame&, NameBuffer&);
+  static root::Result Decode(const Frame&, std::span<const char> body, Request&);
   static void Encode(const Reply&, Frame&);
   static root::Result Decode(const Frame&, Reply&);
  private:
@@ -33,6 +37,7 @@ class MetaCatalogWire : public ControlFrame {
     uint16_t data_units, parity_units;
     uint32_t stripe_size_bytes;
   };
-  static constexpr std::string_view kMagic = "KMC4";
+  static constexpr size_t kInlineNameBytes = kBytes - sizeof(Header);
+  static constexpr std::string_view kMagic = "KMC5";
 };
 }

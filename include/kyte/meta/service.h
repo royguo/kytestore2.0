@@ -50,7 +50,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status CheckinChunk(const Call&, const WriterPosition&, const TailProgress&, uint64_t& checkin_end) override;
   Status PrepareChunk(const Mutation&, const PrepareChunkRequest&, PreparedChunk&) override;
   Status CommitChunk(const Mutation&, const CommitChunkRequest&, CommittedChunk&) override;
-  Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, Decision<DurableEnd>&) override;
+  Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots, Decision<DurableEnd>&) override;
   Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) override;
   Status TruncateBlob(const Mutation&, BlobId, uint64_t new_length, Decision<AdoptedEnd>&) override;
   Status FTruncateBlob(const Mutation&, BlobId, uint64_t before_offset, Decision<RetainedStart>&) override;
@@ -146,6 +146,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static void BeginFence(Transaction&, BlobRecord&);
   static bool Fenced(Transaction&, BlobRecord&, bool discard, uint64_t& end);
   static void FinishRecovery(Transaction&, BlobRecord&);
+  struct TailBound { ChunkKey key{}; uint64_t end = 0; };
+  Status ProbeTail(const Call&, BlobId, uint64_t offset, bool tail_cut, std::optional<TailBound>&);
   static void Cut(Transaction&, BlobRecord&, uint64_t end);
   static bool DurableThrough(Transaction&, const BlobRecord&, uint64_t end);
   static void FinishPending(Transaction&, BlobRecord&);

@@ -30,7 +30,10 @@ class MetaIoWire {
     Rename,
     Unlink,
     DeleteBlob,
-    QueryOperation
+    QueryOperation,
+    Sync,
+    Truncate,
+    FTruncate
   };
   struct Header {
     Op op{};

@@ -2,17 +2,17 @@
 
 ## Blob interface
 
-The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. SDK ABI 11 adds two fields to the options structure passed by value. Rebuild applications compiled against ABI 10. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
+The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. SDK ABI 12 widens the caller-owned name slots used by ListBlobNames. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(blob_app LANGUAGES C)
-find_package(KyteStoreClient 11 CONFIG REQUIRED)
+find_package(KyteStoreClient 12 CONFIG REQUIRED)
 add_executable(blob_app main.c)
 target_link_libraries(blob_app PRIVATE KyteStore::sdk)
 ```
 
-The public SDK implements Blob creation, lookup, stat, name management and deletion through MS. Photon-enabled builds also implement Open, Append, direct and degraded PRead, and Close. The reserved Sync, TruncateBlob and FTruncateBlob calls currently return `Unsupported`.
+The public SDK implements Blob creation, lookup, stat, name management, deletion and truncation through MS. Photon-enabled builds also implement Open, Append, Sync, direct and degraded PRead, and Close.
 
 | C++ call | Inputs, outputs and completion |
 |---|---|
@@ -26,17 +26,23 @@ The public SDK implements Blob creation, lookup, stat, name management and delet
 | `sdk.RenameBlob(id, old_name, new_name)` | Atomically moves a binding. A stale source returns `Conflict` for a live ID. An occupied destination returns `AlreadyExists`. Renaming a current binding to itself succeeds. |
 | `sdk.UnlinkBlob(id, name)` | Removes the named binding if it still belongs to the ID. Other bindings keep the Blob live. Removing its final name retires the ID. |
 | `sdk.ListBlobNames(id, after_name, limit, page)` | Takes an exclusive cursor (empty for the first page) and 1–256 slots. The page owns its names and `has_more`. Each page reads the current bindings in byte order. On failure the page is empty. |
-| `sdk.TruncateBlob(id, new_length)` | Sets the absolute EOF within the current readable range, including both endpoints. A new writer appends from that EOF. |
-| `sdk.FTruncateBlob(id, before_offset, first_valid_offset)` | Keeps the Chunk at the absolute offset and its immediate predecessor. Earlier whole Chunks can be released. Returns the actual start, including on a successful no-op. The append cursor stays at EOF. Failure clears the output. |
+| `sdk.TruncateBlob(id, new_length)` | Sets the absolute EOF within the current readable range, including both endpoints. A shortening cut fences the active writer. A new writer appends from the adopted EOF. Replica and EC_UAW accept byte offsets. EC_AW requires a full logical stripe boundary. |
+| `sdk.FTruncateBlob(id, before_offset, first_valid_offset)` | Keeps the Chunk at the absolute offset and its immediate predecessor. Earlier whole Chunks can be released. At a group boundary the target is the group beginning there. At EOF the target is the last nonempty group. Returns the actual start, including on a successful no-op. The live writer can use the released capacity at the original absolute EOF. Failure clears the output. |
 | `sdk.DeleteBlob(id)` | Deletes an object with one remaining name. Multiple names return `Conflict`. Physical reclamation proceeds in the background. |
 | `handle.Append(data, result)`, `AppendAsync(data, result, done)` | Final success identifies the complete call's absolute Blob offset and length. Failure sets `{UINT64_MAX, 0}`. |
-| `handle.PRead(offset, buffer, length, bytes_read)`, `PReadAsync(offset, buffer, length, bytes_read, done)` | On a read handle, a start beyond cached EOF, or a nonempty read at cached EOF, refreshes the full map once. A start beyond the refreshed EOF or below the retained start returns `OutOfRange`. At the confirmed EOF a read succeeds with zero bytes. A read starting inside the visible range may return a short prefix up to EOF. A failed read delivers zero valid bytes. |
-| `handle.Sync(synced_end)` | Requests a durable boundary for the writer's retained prefix. Returns the absolute end on success and zero on failure. The caller may continue appending. |
+| `handle.PRead(offset, buffer, length, bytes_read)`, `PReadAsync(offset, buffer, length, bytes_read, done)` | A read handle refreshes its map once when the requested range extends past cached EOF. A start below the retained start or beyond the refreshed EOF returns `OutOfRange`. A read spanning the published EOF returns the available prefix. A start exactly at that EOF succeeds with zero bytes. A failed read delivers zero valid bytes. |
+| `handle.Sync(synced_end)` | Waits behind previously admitted operations on this append handle. Returns the absolute durable end on success and zero on failure. A previous ambiguous Append yields `OutcomeUnknown`. A read-only handle yields `InvalidArgument`. |
 | `handle.Close()` | Drains accepted I/O and closes the handle. An empty or closed handle may be closed repeatedly. The same ID can be opened later. |
+
+A successful Append carries acknowledgements from the required ChunkServers. Explicit Sync additionally waits for a persistence barrier. The SDK flushes the bound active units in parallel at their individual physical EOFs, including the redo units for EC_UAW. On SPDK AIO each unit synchronizes spdk blob metadata and waits for the device flush. The file engine uses `fdatasync`. MS verifies writer progress, the complete set of flush acknowledgements and any earlier groups' durable Seal receipts before committing the recoverable prefix. Missing historical receipts are retried within the request deadline and leave the lease available.
+
+The writer keeps its handle and active group through Sync. If a later Append would share a partially filled physical page, the SDK conservatively starts a successor group on that Append. This preserves synchronized bytes across a torn page write. Full physical pages can continue in the same group. Frequent barriers on small writes can create additional groups. Repeating Sync at the same confirmed end reuses successful data flushes. A successful barrier relies on persistent devices that honor the flush contract.
+
+Truncation changes the view for newly opened readers. An older reader may still see data from its cached view. `used_size_bytes` is the absolute EOF. The retained byte count is `used_size_bytes - first_valid_offset`. The unused logical capacity is `capacity_bytes - (used_size_bytes - first_valid_offset)`. Physical reclamation runs asynchronously and an exhausted disk can still return `NoSpace`.
 
 Configure only RS seed addresses. Initialization is local. The first catalog call discovers the namespace and live MS addresses. The SDK caches the directory for up to 60 seconds, calls MS directly on a cache hit and refreshes after route failure. An empty directory returns `Unavailable`. A process bound to one namespace rejects a replacement address serving another. Concurrent callers share a directory refresh. An exhausted MS list can trigger one discovery under the original deadline and retry budget. Unchanged addresses retain their cooldown. Automatic Create retries keep the same operation ID and arguments across MS nodes. A confirmed receipt returns the original decision. An unconfirmed mutation returns `OutcomeUnknown` with its cause. [Directory Client](../../src/sdk/blob_directory.cc)
 
-Blob names are 1–255 non-NUL bytes, including any slashes or trailing spaces. A live object has at least one name. Blob IDs have two nonzero 64-bit fields. `FormatBlobId(id, text)` and `ParseBlobId(text, id)` work offline and use exactly 32 lowercase hexadecimal digits, namespace first. For example, `{1, 42}` formats as `0000000000000001000000000000002a`. [Installed C and C++ examples](../../tests/ut/installed_consumer)
+The full Blob name is 1–1024 non-NUL bytes, including slashes and trailing spaces. Each byte of a multibyte character counts toward the limit. The C terminator is excluded. Create, lookup, link, rename, unlink and nonempty list cursors reject longer names with `InvalidArgument`. A live object has at least one name. Blob IDs have two nonzero 64-bit fields. `FormatBlobId(id, text)` and `ParseBlobId(text, id)` work offline and use exactly 32 lowercase hexadecimal digits, namespace first. For example, `{1, 42}` formats as `0000000000000001000000000000002a`. [Installed C and C++ examples](../../tests/ut/installed_consumer)
 
 The SDK keeps one operation ID across automatic retries of each name mutation. A last Unlink or Delete commits the retirement and frees the name in one transaction. New lookups can bind that name to a new ID immediately. A fresh open of the retired ID returns `NotFound`. A previously opened reader has best-effort access until its cached view expires or physical data is reclaimed. An already accepted removal can continue on MS after the caller's deadline. The SDK returns `OutcomeUnknown` with cause `DeadlineExceeded` if it is still waiting for the writer fence. Retain the original BlobId when reconciling an uncertain result. [SDK removal](../../src/sdk/blob_names.cc) · [MS catalog](../../src/metaserver/catalog.cc)
 
@@ -79,6 +85,8 @@ For EC, pass the mode and optional `EcLayout{data_units, parity_units, stripe_si
 | Replica | N complete copies on N nodes | Any byte length. All N disks must acknowledge. A lost or failed receipt after submission returns `OutcomeUnknown`. | Try other eligible copies within the call deadline. A single-copy Blob has no alternate read source. |
 | EC AW | D data + P parity | Start and length must be whole logical stripes. Misalignment returns `InvalidArgument` before data submission. | Use D independent data or parity units to reconstruct the requested columns. |
 | EC UAW | D data + P parity + P redo | Any byte length. A partial stripe requires acknowledgements from its affected data units and all P redo units. Finishing a stripe requires its remaining data and all P formal parity units. | Full stripes use the AW decoder. For a partial stripe the SDK validates the selected redo chain and verifies the reconstructed tail against its SHA-256 digest. |
+
+Each required CS acknowledges direct I/O completion. Ordinary Append lets devices cache writes, so a shared power failure can lose an acknowledged tail on devices with volatile write caches. CS issues a device flush when sealing a Chunk. [SDK receipt checks](../../src/sdk/blob_io.cc) · [CS device flush](../../src/chunkserver/spdk_chunk.cc)
 
 Create commits the empty Blob name, ID and policy in MySQL. At write Open or rotation, MS prepares a private placement. If fewer than the requested number of independent nodes are available, placement returns `Unavailable` and leaves the group unpublished. The SDK creates the units in parallel, binds the UID returned by each disk, and commits the entire group to MS. Only an activated group can receive application writes. MS records an opaque creation tag with the candidate. After retirement, it can use that tag to discover the local UID even when the SDK lost the Create reply. Nonempty Append runs directly against the selected ChunkServers and returns its actual Blob offset. The UAW writer retains up to one partial stripe for the next append. Group rotation retains any adopted tail and redo with its sealed predecessor. [Placement and activation](../../src/metaserver/groups.cc) · [Writer](../../src/sdk/blob_io.cc)
 
@@ -169,7 +177,7 @@ sequenceDiagram
     MS-->>SDK: Complete routing snapshot, in one or more frames
     SDK-->>App: Ready with the published EOF
     App->>SDK: PRead(offset, length)
-    opt Start beyond cached EOF, or nonempty read at EOF
+    opt Start at or above retained start and request end exceeds cached EOF
         SDK->>MS: OpenRead(id) once
         alt Refresh succeeds
             MS-->>SDK: Complete mapping and published EOF
@@ -201,7 +209,7 @@ sequenceDiagram
     end
 ```
 
-The SDK installs a snapshot only after validating the last frame. A failed EOF lookup returns the lookup error. The previous map can still serve later reads inside its published range.
+A successful writer `Sync` publishes bytes through `synced_end`. A successful writer `Close` publishes the final EOF. A subsequent `PRead` on an existing read handle can read across its old EOF in the same call. Reads fully covered by the cached map go directly to CS. The SDK installs a refreshed snapshot after validating the last frame. A failed EOF lookup returns its error and zero valid bytes. The previous map can still serve later in-range reads.
 
 Cache size follows the number of readable groups and their shard counts. A group stores its 64-bit start and group ID. Each slot stores a 64-bit physical Chunk ID and a 16-bit index into a per-block target dictionary. Slots are ordered by role, and up to 128 groups share disk identities and addresses in one block. At the same Blob size, many short sealed groups take more space than a few full groups. During refresh, the old and incoming snapshots coexist until the swap. [Read map structures](../../include/kyte/meta/types.h) · [128 GiB measurement](../benchmarks/2026-11-25/blob-read-map.md)
 
@@ -320,7 +328,7 @@ In your application's `CMakeLists.txt`, link the installed target. C application
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(chunk_example LANGUAGES CXX)
-find_package(KyteStoreClient 11 CONFIG REQUIRED)
+find_package(KyteStoreClient 12 CONFIG REQUIRED)
 add_executable(chunk_example example.cc)
 target_link_libraries(chunk_example PRIVATE KyteStore::client)
 ```

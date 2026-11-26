@@ -65,6 +65,17 @@ int Entry(int,char**) {
     PhotonSpdkChunkFS fs;Check(fs.Initialize(options));
     MemoryLocalKV kv;LocalChunkStore store(kv,fs,fs.LogicalCapacity());Lifecycle lifecycle;store.SetLifecycle(&lifecycle);
     const std::string base(3*kPayloadBytes+17,'a');
+    uint64_t uid=0;
+    Check(store.Create(99,{},&uid));
+    Check(store.Append(99,uid,0,base));
+    assert(store.SyncChunk(99,uid+1,base.size()).code==Code::kConflict);
+    assert(store.SyncChunk(99,uid,base.size()-1).code==Code::kOffsetMismatch);
+    kytestore::fault::Configure(99,{{"chunk.sync_data",1000000,0,1,Code::kIoTimeout}});
+    assert(store.SyncChunk(99,uid,base.size()).code==Code::kIoTimeout);
+    assert(kytestore::fault::Snapshot().front().hits==1);
+    kytestore::fault::Reset();
+    assert(store.SyncChunk(99,uid,base.size()).code==Code::kUnsupported);
+    Check(store.Append(99,uid,base.size(),"still writable"));
     uint64_t id=100;
     for(const std::string site:{"spdk.acquire","spdk.write","spdk.write_complete","spdk.read","spdk.create","spdk.delete","spdk.trim"}) {
       Check(store.Create(++id));Check(store.Append(id,kytestore::tests::ObservedUid(store,id),0,base));

@@ -43,8 +43,22 @@ def exercise(binary, env, owned=None):
                         "AND SUBSTRING(record_key,10,8)=UNHEX(LPAD(HEX(940),16,'0'))")
 
     run("schema")
-    run("discovery")
     run("contracts")
+    # A populated version-8 catalog can widen its keys without rewriting record bodies.
+    binding = ("SELECT HEX(body) FROM ms_records WHERE namespace_id=70 "
+               "AND LEFT(record_key,1)=X'03' AND SUBSTRING(record_key,18)='owned'")
+    original = sql(env, binding)
+    assert original
+    sql(env, "ALTER TABLE ms_records MODIFY COLUMN record_key VARBINARY(272) NOT NULL")
+    previous = "UPDATE kyte_schema_versions SET version=8 WHERE component='metaserver'"
+    sql(env, previous)
+    run("missing")
+    run("schema")
+    # Retry after a completed ALTER whose schema version has not been published yet.
+    sql(env, previous)
+    run("schema")
+    assert sql(env, binding) == original
+    run("discovery")
     assert receipt_rows() == "0"
     with MysqlGate(env) as gate:
         gate.set_online(True)

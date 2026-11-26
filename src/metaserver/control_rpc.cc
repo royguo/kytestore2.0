@@ -20,7 +20,10 @@ void MetaServer::Handle(int fd) {
     using Wire = protocol::MetaCatalogWire;
     Wire::Request req;
     Wire::Reply reply{scope};
-    reply.status = Wire::Decode(frame, req);
+    Wire::NameBuffer name;
+    const auto body = Wire::NameBody(frame, name);
+    if (!protocol::ControlSocket::Transfer(fd, body, false, deadline)) return;
+    reply.status = Wire::Decode(frame, body, req);
     if (reply.status.ok()) {
       if (!service) {
         reply.status = {root::Code::kUnavailable, "MetaServer is waiting for discovery or storage"};

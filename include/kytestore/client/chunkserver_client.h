@@ -31,6 +31,7 @@ class ChunkServerClient {
   Result MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t observed_eof);
   // Requires an explicitly bound node and disk. Only OK supplies a frozen
   // observation. Retry an uncertain outcome with the same UID and token.
+  Result SyncChunk(uint64_t id,uint64_t uid,uint64_t end);
   Result FreezeChunk(uint64_t id,uint64_t unique_id,ChunkFreezeToken token,ChunkInfo& observation);
   Result Seal(uint64_t id,kytestore_seal_info_t& decision,ChunkFreezeToken token={});
   Result ScheduleInstall(uint64_t id);

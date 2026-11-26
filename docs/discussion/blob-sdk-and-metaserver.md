@@ -1,6 +1,6 @@
 # Blob SDK data paths and MetaServer responsibilities
 
-This is a proposal for distributed Blob design. Regular appends are completed in ChunkServer (CS) replicas, while range-based reads are accessed directly through the SDK to CS. MetaServer (MS) is responsible for write operations, placement, segment boundaries, Blob tail truncation, header release, and deletion decisions, as well as maintaining a Trim list within Chunks. The current repository provides Blob SDK interfaces, single-disk Chunk Clients, and RootServer (RS) member services. MS's Blob data services, as well as the following protocols such as session switching and takeover, are still to be implemented. [Existing SDK Interfaces](../publish/sdk.md) · [MS Service Entrance](../../src/metaserver/metaserver.cc) · [MS Interfaces and MySQL Design](metaserver-api-and-mysql.md)
+The SDK appends and reads Blob data directly through ChunkServers (CS). MetaServer (MS) owns writer leases, placement, group boundaries, tail truncation, prefix reclamation and deletion. This design describes how control operations affect the data path. [Published SDK contract](../publish/sdk.md) · [MS service](../publish/metaserver.md) · [MS interfaces and MySQL design](metaserver-api-and-mysql.md)
 
 ## Foreground call paths
 
@@ -14,7 +14,7 @@ The counting of regular reads and writes is based on the premise of three replic
 | The same open Chunk is growing, and an old EOF is read | Parallelly query the readable length from the CS at the original end. Directly read from CS if the request covers it | 0 |
 | The original end is insufficient to cover the request, the mapping is invalid, or the segment is missing | `GetChunks` refreshes the required mappings. When new segments are opened, query the corresponding CS segment as needed, and then read the data. | Usually 1, calculate across pages |
 | First write, open the segment, and normally close the write handle | Obtained the plan through `OpenWrite`, `AddChunk`, and `CloseWriter`. Adopted the old boundary or reclaimed the write rights. | Each 1, create a segment with another CS RPC |
-| Explicit Sync | Writing to the queue determines the barrier cut-off point. The SyncWriter first fixes the boundary of the open segment, then collects the persistent evidence of the required replicas and registers the recoverable prefixes. The successful evidence for the same prefix can be reused. | The new persistence boundary requires MS confirmation |
+| Explicit Sync | The handle queue orders the barrier after previously admitted appends. The SDK flushes the active units at their individual physical EOFs. MS checks the receipts for active and sealed groups and records the durable EOF. | One MS confirmation when receipts are ready |
 | FTruncateBlob | According to the absolute offset request MS, release the complete segment to obtain the actual readable starting point. The target should only verify the landing point with CS when the open end is reached and the progress is insufficient. The old segment will then be reclaimed. | 1 within an adopted extent |
 | Create, HardLink, Rename, Unlink, ListBlobNames, Stat, Truncate, Delete | Create, move, and list names, as well as remove non-last names, only access MS. When querying the current length of the open tail, it is also necessary to detect CS. Truncating the active tail or deleting the last name with writers requires completing write-side isolation. | Calculated by operations |
 
@@ -56,7 +56,7 @@ The lifecycle of the identified signatures, parameters, errors, names, and handl
 
 ### Multiple names for one Blob
 
-The first version assigned a cluster to each namespace. Names must exactly match 1 to 255 non-NUL bytes, can include slashes, and the case and trailing space are significant. Each name directly maps to a BlobId. Once the application holds the ID, it can be used to create links, open handles, and perform subsequent read and write operations. The SDK queries the current binding of names through MS strong read operations. After an old name is reused by another object, only the new name query will yield a new ID. CS data requests continue to use ChunkId and existing instance verification.[Name table and BlobId allocation](metaserver-api-and-mysql.md#name-indexes-and-object-identity)
+The first version assigned a cluster to each namespace. Names contain 1–1024 non-NUL bytes. Slashes, case and trailing spaces are significant. Each name directly maps to a BlobId. Once the application holds the ID, it can be used to create links, open handles, and perform subsequent read and write operations. The SDK queries the current binding of names through MS strong read operations. After an old name is reused by another object, only the new name query will yield a new ID. CS data requests continue to use ChunkId and existing instance verification.[Name table and BlobId allocation](metaserver-api-and-mysql.md#name-indexes-and-object-identity)
 
 | Operation | Current binding | Caller-visible behavior |
 |---|---|---|

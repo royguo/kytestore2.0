@@ -39,7 +39,7 @@ class BlobMetadataClient : public BlobCatalog {
   virtual Status CheckinChunk(const Call&, const WriterPosition&, const TailProgress&, uint64_t& checkin_end) = 0;
   virtual Status PrepareChunk(const Mutation&, const PrepareChunkRequest&, PreparedChunk&) = 0;
   virtual Status CommitChunk(const Mutation&, const CommitChunkRequest&, CommittedChunk&) = 0;
-  virtual Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, Decision<DurableEnd>&) = 0;
+  virtual Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots, Decision<DurableEnd>&) = 0;
   virtual Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) = 0;
 
   virtual Status TruncateBlob(const Mutation&, BlobId, uint64_t new_length, Decision<AdoptedEnd>&) = 0;

@@ -31,7 +31,7 @@ bool BlobReadMap::Valid(BlobId expected) const noexcept {
   if (!slots || (BlobValidation::IsEc(info.replica_type) && !BlobValidation::ValidEc(info.ec, info.replica_type)) ||
       !info.map_version || !BlobValidation::ValidId(expected) ||
       info.blob.high != expected.high || info.blob.low != expected.low || !info.capacity ||
-      info.capacity > KYTESTORE_BLOB_MAX_CAPACITY_BYTES || info.first > info.eof || info.eof > info.capacity ||
+      info.capacity > KYTESTORE_BLOB_MAX_CAPACITY_BYTES || info.first > info.eof || info.eof - info.first > info.capacity ||
       blocks.empty() != (info.first == info.eof)) return false;
   uint64_t previous = 0;
   bool first = true;

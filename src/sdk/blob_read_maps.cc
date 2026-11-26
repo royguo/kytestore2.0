@@ -19,7 +19,7 @@ Status BlobReadMaps::Open(BlobId id, View& out) try {
 
 Status BlobReadMaps::Refresh(BlobId id, BlobMetrics::Refresh reason, View& view) {
   if (reason == BlobMetrics::EndOfFile) {
-    // An EOF miss must observe an Append that completed before this read started.
+    // A reader crossing EOF must observe a Sync or writer Close that finished before this read.
     metrics_.Refreshed(reason);
     return Open(id, view);
   }

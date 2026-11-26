@@ -28,7 +28,7 @@ enum class RepairReplySlot : size_t { UniqueId, VerifiedBytes, Published };
 using ReplicaFields=std::array<unsigned char,64>;
 enum class ReplicaSlot : size_t { UniqueId, Eof, SealTime, Disposition, Capacity, Profile, ReadableEnd, SealRevision };
 using InfoFields=std::array<unsigned char,128+KYTESTORE_MAX_DAMAGE_RANGES*16>;
-enum class Operation : uint64_t { Create=1, Append=2, Read=3, Delete=5, Trim=6, Info=7, MarkReadOnly=9, OpenReplica=10, Repair=11, ReplicaInfo=12, ScheduleInstall=13, Quarantine=14, Seal=15, BindTarget=16 };
+enum class Operation : uint64_t { Create=1, Append=2, Read=3, Sync=4, Delete=5, Trim=6, Info=7, MarkReadOnly=9, OpenReplica=10, Repair=11, ReplicaInfo=12, ScheduleInstall=13, Quarantine=14, Seal=15, BindTarget=16 };
 enum class HeaderSlot : size_t { Magic=0, OperationOrStatus=1, ChunkId=2, Offset=3, CreatedUid=3, Length=4, Tag=5, Crc=6, UniqueId=7, SealMode=7, ResponseCause=7, TraceId=8, MaxTimeoutMs=9 };
 enum class InfoSlot : size_t { Length=0, Capacity=1, Disposition=2, SealTime=3, ChunkJournalSn=4, RecoveryFlags=5, Preallocate=6, ReadableEnd=7, SealRevision, FinalSize, TargetTime, DamageReasons, RangeCount, UniqueId, FirstRange,
   WriterEpoch=FirstRange+2*KYTESTORE_MAX_DAMAGE_RANGES, FreezeOperationId };
@@ -59,7 +59,7 @@ class FrameCodec {
     return reply;
   }
   static constexpr bool RequiresInstance(Operation op) {
-    return op==Operation::Delete || op==Operation::Trim;
+    return op==Operation::Delete || op==Operation::Trim || op==Operation::Sync;
   }
   static constexpr uint64_t BodyBytes(Operation op,uint64_t length) {
     if(RequiresInstance(op)) return InstanceFields{}.size();
@@ -105,7 +105,7 @@ class FrameCodec {
   static bool ValidOperation(uint64_t word) {
     const auto op=GetOperation(word);
     if(GetSource(word)>1 || (word&0x00ffffffffffff00ULL & ~kGroupedAppend) ||
-       (word&0xff)==4 || op<Operation::Create || (op>Operation::Info && op<Operation::MarkReadOnly) || op>Operation::Seal) return false;
+       op<Operation::Create || (op>Operation::Info && op<Operation::MarkReadOnly) || op>Operation::Seal) return false;
     return op==Operation::Append || !(word&kGroupedAppend);
   }
   static ReplicaFields EncodeReplica(const client::ReplicaDescriptor& descriptor) {

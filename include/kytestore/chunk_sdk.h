@@ -115,6 +115,9 @@ class ChunkSdk {
     observation={}; observation.struct_size=sizeof(observation); observation.version=KYTESTORE_CHUNK_INFO_VERSION;
     return Invoke([&](auto* e){ return kytestore_chunk_freeze(client_,id,uid,token.writer_epoch,token.freeze_operation_id,&observation,e); });
   }
+  Status SyncChunk(uint64_t id, uint64_t uid, uint64_t end) {
+    return Invoke([&](auto* e) { return kytestore_chunk_sync(client_, id, uid, end, e); });
+  }
   Status TrimChunk(uint64_t id, uint64_t unique_id, uint64_t offset, uint64_t length) {
     return Invoke([&](auto* e) { return kytestore_chunk_trim(client_, id, unique_id, offset, length, e); });
   }

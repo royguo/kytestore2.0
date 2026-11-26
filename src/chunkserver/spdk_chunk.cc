@@ -989,6 +989,19 @@ Result PhotonSpdkChunkFS::ReadPages(ChunkObjectKey id,uint64_t index,std::span<P
 Result PhotonSpdkChunkFS::WritePages(ChunkObjectKey id,uint64_t index,std::span<const Page> pages, IoTrace* trace,IoDeadline deadline) {
   return impl_->Transfer(id,index,const_cast<Page*>(pages.data()),pages.size(),true,trace,deadline,true);
 }
+Result PhotonSpdkChunkFS::SyncData(ChunkObjectKey id) {
+  KYTE_FAULT_RETURN("chunk.sync_data");
+  auto& p=*impl_;
+  if(p.options.device==SpdkChunkOptions::Device::Malloc)
+    return {Code::kUnsupported,"volatile SPDK memory device has no persistence barrier"};
+  Impl::BlobPin pin;
+  auto result=p.Open(id,pin);
+  if(!result.ok()) return result;
+  Impl::Completion sync(&p);
+  spdk_blob_sync_md(pin.get(),Impl::Completion::Done,&sync);
+  if(const int rc=sync.Wait()) return SpdkRuntime::Error("sync spdk blob metadata",rc);
+  return p.Flush();
+}
 Result PhotonSpdkChunkFS::SyncCreated(ChunkObjectKey id) {
   auto& p=*impl_; auto result=p.Available(); if(!result.ok()) return result;
   const auto found=p.records.find(id);

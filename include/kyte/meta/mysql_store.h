@@ -9,6 +9,7 @@ namespace kyte::meta {
 // ApplySchema is an explicit deployment step. Serving a different or missing schema fails closed.
 class MysqlMetadataStore final : public MetadataStore {
  public:
+  static constexpr uint32_t kSchemaVersion = 9;
   MysqlMetadataStore(metastore::MetaStoreOptions options, uint64_t namespace_id);
   Status ApplySchema();
   Status CheckSchema();

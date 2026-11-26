@@ -33,6 +33,7 @@ class PhotonSpdkChunkFS final : public ChunkFS {
   Result EnsureLength(ChunkObjectKey id,uint64_t length) override;
   Result ReadPage(ChunkObjectKey id, uint64_t index, Page& page, IoTrace* trace = nullptr) override;
   Result WritePage(ChunkObjectKey id, uint64_t index, const Page& page, IoTrace* trace = nullptr) override;
+  Result SyncData(ChunkObjectKey id) override;
   Result SyncCreated(ChunkObjectKey id) override;
   Result Seal(ChunkObjectKey id,uint64_t length,uint64_t seal_time,uint64_t unique_id) override;
   Result Delete(ChunkObjectKey id) override;

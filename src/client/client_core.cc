@@ -357,6 +357,7 @@ struct ClientCore::Impl : ClientCoreUtil {
       }
       case Operation::Read: result=Normalize(rpc.ReadInto(first.id,first.offset,first.length,first.read_output,&group.trace,first.unique_id)); break;
       case Operation::Info: result=Normalize(rpc.GetInfo(first.id,*first.info_output,first.unique_id)); break;
+      case Operation::Sync: result=Normalize(rpc.SyncChunk(first.id,first.unique_id,first.offset)); break;
       case Operation::Freeze: result=Normalize(rpc.FreezeChunk(first.id,first.unique_id,*first.freeze_token,*first.info_output)); break;
       case Operation::Seal: result=Normalize(rpc.Seal(first.id,*first.seal_info,first.freeze_token?*first.freeze_token:ChunkFreezeToken{})); break;
       case Operation::Delete: result=Normalize(rpc.Delete(first.id,first.unique_id)); break;
@@ -532,7 +533,7 @@ struct ClientCore::Impl : ClientCoreUtil {
                 const ChunkFreezeToken* freeze=nullptr) {
     if(info) *info={}; if(assigned) *assigned=op==Operation::Create?0:UINT64_MAX;
     if(freeze && (!freeze->Valid() || !options.target.Valid())) return {Code::kInvalidArgument,"writer recovery requires epoch, freeze operation ID and an explicit node/disk"};
-    if((op==Operation::Append || op==Operation::Trim || op==Operation::Delete || op==Operation::Freeze) && !unique_id) return {Code::kInvalidArgument,"local unique_id is required"};
+    if((op==Operation::Append || op==Operation::Trim || op==Operation::Delete || op==Operation::Freeze || op==Operation::Sync) && !unique_id) return {Code::kInvalidArgument,"local unique_id is required"};
     const bool payload=op==Operation::Append||op==Operation::Read;
     if(payload || op==Operation::Trim) {
       auto range=ValidateRange(offset,length); if(!range.ok()) return range;
@@ -673,6 +674,9 @@ Result ClientCore::Read(uint64_t id,uint64_t offset,size_t length,std::string& o
 }
 Result ClientCore::GetInfo(uint64_t id,ChunkInfo& info,uint64_t creation_tag) { return impl_->Submit(Operation::Info,id,0,0,{},creation_tag,nullptr,&info); }
 Result ClientCore::Trim(uint64_t id,uint64_t uid,uint64_t offset,uint64_t length) { return impl_->Submit(Operation::Trim,id,offset,length,{},uid); }
+Result ClientCore::SyncChunk(uint64_t id,uint64_t uid,uint64_t end) {
+  return impl_->Submit(Operation::Sync,id,end,0,{},uid);
+}
 Result ClientCore::FreezeChunk(uint64_t id,uint64_t uid,ChunkFreezeToken token,ChunkInfo& info) {
   return impl_->Submit(Operation::Freeze,id,0,0,{},uid,nullptr,&info,nullptr,nullptr,nullptr,nullptr,nullptr,&token);
 }

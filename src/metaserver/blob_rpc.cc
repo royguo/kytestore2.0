@@ -127,6 +127,20 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<Decision<std::monostate>, BlobId>(
               r, output, [&](auto id, auto& out) { return service->DeleteBlob(m, id, out); });
           break;
+        case Wire::Op::Sync:
+          s = InvokeBlobMethod<Decision<DurableEnd>, WriterProgress, uint64_t, uint64_t>(
+              r, output, [&](const auto& progress, auto end, auto slots, auto& out) {
+                return service->SyncWriter(m, progress, end, slots, out);
+              });
+          break;
+        case Wire::Op::Truncate:
+          s = InvokeBlobMethod<Decision<AdoptedEnd>, BlobId, uint64_t>(
+              r, output, [&](auto id, auto end, auto& out) { return service->TruncateBlob(m, id, end, out); });
+          break;
+        case Wire::Op::FTruncate:
+          s = InvokeBlobMethod<Decision<RetainedStart>, BlobId, uint64_t>(
+              r, output, [&](auto id, auto before, auto& out) { return service->FTruncateBlob(m, id, before, out); });
+          break;
         case Wire::Op::QueryOperation:
           s = InvokeBlobMethod<OperationState, OperationQuery>(
               r, output, [&](const auto& query, auto& out) { return service->QueryOperation(call, query, out); });
@@ -192,6 +206,8 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
   if (s.ok() && (h.op == Wire::Op::HardLink || h.op == Wire::Op::Rename ||
                  h.op == Wire::Op::Unlink || h.op == Wire::Op::DeleteBlob) &&
       kytestore::fault::Inject("ms.names.drop_reply", injected)) return;
+  if (s.ok() && (h.op == Wire::Op::Sync || h.op == Wire::Op::Truncate || h.op == Wire::Op::FTruncate) &&
+      kytestore::fault::Inject("ms.extent.drop_reply", injected)) return;
 #endif
   RowWriter reply;
   reply(s, uint32_t(hint.Encode()));

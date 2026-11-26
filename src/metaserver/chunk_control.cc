@@ -250,8 +250,31 @@ Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, W
                                 work.target.chunk.placement_revision, slot.slot, std::move(info)};
   return {};
 }
-Status ChunkControl::InspectTail(const Call&, const ChunkPlan&, TailProgress&) {
-  return {KYTESTORE_UNAVAILABLE, "a physical unit EOF cannot attest the writer's protected blob end"};
+Status ChunkControl::InspectTail(const Call& call, const ChunkPlan& plan, uint64_t& upper_bound) {
+  // A successful logical append requires all its data. These observations can
+  // rule out a requested EOF, but cannot promote an unacknowledged append.
+  upper_bound = 0;
+  PhysicalAttempt attempt(call.timeout_us);
+  const size_t count = plan.replica_type == ReplicaType::EcUaw ? plan.ec.data_units : 1;
+  if (!count || count > plan.replicas.size()) return {KYTESTORE_CORRUPTION, "invalid tail placement"};
+  uint64_t observed = 0;
+  for (size_t i = 0; i < count; ++i) {
+    const auto& unit = plan.replicas[i];
+    kytestore::ChunkSdk disk;
+    auto s = OpenDisk(call, unit, attempt.limit, disk);
+    if (!s.ok()) return s;
+    kytestore::ChunkInfo info{};
+    s = disk.GetChunkInfo(unit.unit_chunk_id, info);
+    if (!s.ok()) return s;
+    if (info.id != unit.unit_chunk_id || info.unique_id != unit.unique_id || info.phase != KYTESTORE_PHASE_UNSEALED ||
+        info.health != KYTESTORE_HEALTH_HEALTHY || (info.recovery_flags & (KYTESTORE_WRITE_RECOVERY_REQUIRED | KYTESTORE_RECOVERY_RETRY_PENDING | KYTESTORE_TAIL_ROLLED_BACK)) ||
+        info.observed_size > plan.unit_capacity_bytes)
+      return {KYTESTORE_BUSY, "tail instance has no stable length observation"};
+    observed += info.observed_size;
+  }
+  if (plan.replica_type == ReplicaType::EcAw) observed *= plan.ec.data_units;
+  upper_bound = std::min(plan.capacity_bytes, observed);
+  return {};
 }
 Status ChunkControl::ReplicaDigest(kytestore::ChunkSdk& disk, uint64_t id, uint64_t uid, uint64_t begin, uint64_t end, Digest& digest) {
   std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(EVP_MD_CTX_new(), EVP_MD_CTX_free);

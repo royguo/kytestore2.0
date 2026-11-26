@@ -37,7 +37,7 @@ class MysqlTransaction final : public Transaction {
     MysqlRows rows;
     Require(db.Query(sql, {}, rows));
     Require(db.CheckAuthority(rows));
-    static const auto version = std::to_string(RecordFormat::kVersion);
+    static const auto version = std::to_string(MysqlMetadataStore::kSchemaVersion);
     if (rows.size() != 1 || rows[0].size() != 2 || rows[0][1] != version)
       throw StoreFailure{{KYTESTORE_UNAVAILABLE, "MS schema version " + version + " is required"}};
   }
@@ -199,7 +199,6 @@ Status MysqlMetadataStore::Schema(bool apply) {
   using namespace metastore;
   static constexpr MysqlColumn columns[] = {
       {"namespace_id", "bigint unsigned"}, {"record_key", "varbinary(272)"}, {"body", "mediumblob"}};
-  static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 272);
   static constexpr MysqlIndex indexes[] = {{"PRIMARY", "namespace_id,record_key", true}};
   static constexpr MysqlTable records{
       "ms_records",
@@ -207,6 +206,11 @@ Status MysqlMetadataStore::Schema(bool apply) {
       "NOT NULL,"
       "body MEDIUMBLOB NOT NULL,PRIMARY KEY(namespace_id,record_key)) ENGINE=InnoDB",
       columns, indexes};
+  // Widen only the SQL key. Existing version-8 row bodies and their checksums stay valid.
+  static_assert(RecordFormat::kVersion == 8, "Register a schema step when changing the stored row format");
+  static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 1041);
+  static constexpr MysqlColumn wide_columns[] = {columns[0], {"record_key", "varbinary(1041)"}, columns[2]};
+  static constexpr MysqlTable wide_records{records.name, {}, wide_columns, indexes};
   if (!namespace_id_) return {KYTESTORE_INVALID_ARGUMENT, "missing MS namespace"};
   std::unique_ptr<MysqlSession> db;
   try {
@@ -221,10 +225,19 @@ Status MysqlMetadataStore::Schema(bool apply) {
       return result;
     };
     const auto verify = [&] { return backend.VerifyTable(records); };
+    const auto verify_wide = [&] { return backend.VerifyTable(wide_records); };
+    const auto widen = [&]() -> metastore::Result {
+      auto result = verify_wide();
+      if (result.code != metastore::Code::kConflict) return result;
+      result = verify();
+      if (!result.ok()) return result;
+      return db->Admin("ALTER TABLE ms_records MODIFY COLUMN record_key VARBINARY(1041) NOT NULL");
+    };
     const SchemaStep steps[] = {{[&] { return backend.EnsureTable(records); }, verify},
                                 {require_empty, verify}, {require_empty, verify},
-                                {require_empty, verify}, {require_empty, verify}, {require_empty, verify}, {require_empty, verify}, {require_empty, verify}};
-    static_assert(std::size(steps) == RecordFormat::kVersion);
+                                {require_empty, verify}, {require_empty, verify}, {require_empty, verify},
+                                {require_empty, verify}, {require_empty, verify}, {widen, verify_wide}};
+    static_assert(std::size(steps) == kSchemaVersion);
     const SchemaPlan plan{"metaserver", steps};
     MysqlTransaction::Require(apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan));
     return {};

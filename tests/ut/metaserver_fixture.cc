@@ -212,14 +212,14 @@ TailProgress ChunkClient::Write(const ChunkPlan& p, std::string_view bytes, uint
   proofs[p.key.chunk_id] = t;
   return t;
 }
-Status ChunkClient::InspectTail(const Call&, const ChunkPlan& p, TailProgress& out) {
+Status ChunkClient::InspectTail(const Call&, const ChunkPlan& p, uint64_t& out) {
   auto s = faults_.Check("ms.cs.inspect");
   if (!s.ok())
     return s;
   auto i = proofs.find(p.key.chunk_id);
   if (i == proofs.end())
     return {KYTESTORE_NOT_FOUND, "no physical instance for the planned tail"};
-  out = i->second;
+  out = i->second.confirmed_length;
   return {};
 }
 Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& out) {

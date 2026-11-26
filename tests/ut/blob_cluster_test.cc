@@ -133,7 +133,8 @@ class Cluster {
     Pause("PAUSE_CONTROL");
     Read(cached, 2 * stripe, payload.substr(2 * stripe, 9));
     Read(cached, 0, payload.substr(0, 9));
-    const auto unavailable = cached.PRead(2 * stripe + 8197, &byte, 1, got);
+    char suffix[2]{};
+    const auto unavailable = cached.PRead(2 * stripe + 8195, suffix, sizeof(suffix), got);
     assert(!got && (unavailable.code == KYTESTORE_UNAVAILABLE || unavailable.code == KYTESTORE_DEADLINE_EXCEEDED ||
                     unavailable.code == KYTESTORE_IO_TIMEOUT));
     Read(cached, 2 * stripe - 3, payload.substr(2 * stripe - 3, 12));
@@ -203,6 +204,7 @@ class Cluster {
     // The two outages partition the eligible set, so at least one forces failover.
     degraded(mirror, 0, {0, 1, 2, 3}, 0, "mirror", true, 2);
     degraded(mirror, 0, {4}, 0, "mirror");
+    VerifyPublishedEof();
     VerifySdkSharingAndBatching();
     VerifyUawSpare();
     VerifyReplacement(mirror, "mirror");
@@ -512,6 +514,40 @@ class Cluster {
     auto at = text.find(key);
     assert(at != std::string::npos);
     return std::stoull(text.substr(at + key.size()));
+  }
+  void VerifyPublishedEof() {
+    BlobId id;
+    Ok(sdk_.CreateBlob({128, ReplicaType::Replica, "published-eof", {}, 3}, id));
+    BlobHandle writer, reader;
+    Ok(sdk_.OpenBlob(id, BlobOpenMode::Append, writer));
+    Write(writer, "ab", 0);
+    uint64_t end = 0;
+    Ok(writer.Sync(end));
+    assert(end == 2);
+
+    Sdk observer;
+    Ok(observer.Initialize({address_}));
+    Ok(observer.OpenBlob(id, BlobOpenMode::ReadOnly, reader));
+    constexpr std::string_view refreshes = "kytestore_sdk_blob_read_map_refreshes_total{reason=\"eof\"}";
+    size_t got = 1;
+    Read(reader, 0, "ab");
+    Ok(reader.PRead(2, nullptr, 0, got));
+    assert(!got && Metric(observer, refreshes) == 0);
+
+    Write(writer, "cd", 2);
+    Ok(writer.Sync(end));
+    assert(end == 4);
+    char bytes[3];
+    Completion done;
+    Ok(reader.PReadAsync(1, bytes, sizeof(bytes), got, done));
+    Ok(done.promise.get_future().get());
+    assert(got == 3 && std::string_view(bytes, got) == "bcd" && Metric(observer, refreshes) == 1);
+
+    Write(writer, "ef", 4);
+    Ok(writer.Close());
+    Read(reader, 3, "def");
+    assert(Metric(observer, refreshes) == 2);
+    Ok(reader.Close());
   }
   class Gate final : public BlobCompletion {
    public:
