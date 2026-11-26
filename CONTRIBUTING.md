@@ -4,7 +4,7 @@ Start with the [build guide](docs/publish/build.md) and the [test guide](tests/R
 
 Use Clang with libc++ for all routine builds and tests. Keep C++ source compatible with libstdc++.
 
-Format changed C and C++ files with `clang-format-16 -i path/to/file`. The repository uses Google style with a 120-column limit. CI checks the same configuration. Field documentation and entry-point conventions are in the [repository rules](AGENTS.md).
+Format changed C and C++ files with `clang-format-16 -i path/to/file`. Run `python3 scripts/ci/check-format.py` from the repository root to run the same check as CI, including the 120-column limit. Field documentation and entry-point conventions are in the [repository rules](AGENTS.md).
 
 GitHub Actions runs the full `kytestore_ut` suite on pull requests, pushes to `main`, and manual runs of the CI workflow. It builds with Clang and libc++, enables Photon, SPDK, io_uring engine tests and fault injection, and runs the Prometheus integration inside the metrics test. A disposable MySQL 8.4 service exercises the metastore and multi-instance RootServer. CI also runs seeded SDK, ChunkServer, RootServer, MetaServer and multi-process cluster chaos tests and preserves their evidence. The job runs on a Linux VM with temporary AIO images. Its `full-ut-results` artifact contains per-case results, JUnit output and diagnostic logs. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
 

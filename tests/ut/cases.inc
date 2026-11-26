@@ -77,7 +77,7 @@ UT_CASE(replica_control, Helper)
 UT_CASE(spdk_recovery, Helper)
 UT_CASE(spdk_recovery_process, Basic)
 #ifdef KYTE_HAS_IO_ENGINES
-UT_CASE(io_engine_process,Basic)
+UT_CASE(io_engine_process, Basic)
 #endif
 UT_CASE(spdk_client_process, Basic)
 UT_CASE(chunk_tools_process, Basic)

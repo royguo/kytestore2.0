@@ -9,14 +9,14 @@ message WriteRequest {
   reserved 2, 3;
 }
 message TimeSeries {
-  repeated Label labels = 1;  // Complete label set identifying this series.
+  repeated Label labels = 1;    // Complete label set identifying this series.
   repeated Sample samples = 2;  // Samples in timestamp order for this label set.
 }
 message Label {
-  string name = 1;  // Label key, including __name__ for the metric name.
+  string name = 1;   // Label key, including __name__ for the metric name.
   string value = 2;  // Value of this label in the series identity.
 }
 message Sample {
-  double value = 1;  // Numeric measurement at this timestamp.
+  double value = 1;     // Numeric measurement at this timestamp.
   int64 timestamp = 2;  // Milliseconds since the Unix epoch.
 }

@@ -47,8 +47,8 @@ jobs:
       - name: Install system dependencies
         run: sudo bash scripts/ci/install-ubuntu-deps.sh --with-tests
 
-      - name: Check C and C++ formatting
-        run: git ls-files -z -- '*.h' '*.hh' '*.hpp' '*.c' '*.cc' '*.cpp' '*.cxx' | xargs -0 -r clang-format-16 --dry-run --Werror
+      - name: Check C, C++ and protocol formatting
+        run: python3 scripts/ci/check-format.py
 
       - name: Restore compiled dependencies
         id: deps
