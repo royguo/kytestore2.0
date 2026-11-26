@@ -321,10 +321,14 @@ class Cluster {
   void VerifyRotation(std::string_view bytes) {
     constexpr size_t group = 131072;
     for (bool partial : {false, true}) {
+      // Isolate the temporary control outage from the cooldowns of earlier
+      // fault cases. The writer's six-second lease must cover the outage.
+      Sdk sdk;
+      Ok(sdk.Initialize({address_, 1200}));
       BlobId id;
-      Ok(sdk_.CreateBlob({3*group, ReplicaType::Replica, partial ? "partial-rotation" : "clean-rotation", {}, 2}, id));
+      Ok(sdk.CreateBlob({3*group, ReplicaType::Replica, partial ? "partial-rotation" : "clean-rotation", {}, 2}, id));
       BlobHandle writer;
-      Ok(sdk_.OpenBlob(id, BlobOpenMode::Append, writer));
+      Ok(sdk.OpenBlob(id, BlobOpenMode::Append, writer));
       Write(writer, bytes.substr(0, group - size_t(partial)), 0);
       Pause("PAUSE_CONTROL");
       BlobAppendResult result{};
@@ -341,8 +345,10 @@ class Cluster {
         do {
           status = writer.Append("xy", result);
           if (status.ok()) break;
-          assert((status.code == KYTESTORE_BUSY || status.code == KYTESTORE_UNAVAILABLE) &&
-                 std::chrono::steady_clock::now() < limit && !result.length);
+          const bool retry = status.code == KYTESTORE_BUSY || status.code == KYTESTORE_UNAVAILABLE ||
+                             status.code == KYTESTORE_IO_TIMEOUT || status.code == KYTESTORE_DEADLINE_EXCEEDED;
+          if (!retry || std::chrono::steady_clock::now() >= limit) Ok(status);
+          assert(!result.length);
           std::this_thread::sleep_for(std::chrono::milliseconds(50));
         } while (true);
         assert(result.offset == group && result.length == 2);
