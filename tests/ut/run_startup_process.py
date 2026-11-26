@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Configuration/preflight/affinity contract against real standalone processes."""
-from aio_image import create_image, disk_args
+from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
 import http.client
 import os
 from pathlib import Path
@@ -194,7 +194,7 @@ class StartupTest:
         available_helpers = sorted(os.sched_getaffinity(0) - {owner})
         helpers = {available_helpers[0]} if available_helpers else {owner}
         image = create_image(self.root / "data")
-        args = [*disk_args(image.parent, data), "--fiber-stack-kib=512", "--max-connections=16", "--max-inflight=16",
+        args = [*disk_args(image.parent, data), *SDK_CONTRACT_RATES, "--fiber-stack-kib=512", "--max-connections=16", "--max-inflight=16",
                 "--chunk-meta-checkpoint-interval-us=50000", "--chunk-meta-checkpoint-batch-records=2", "--journal-segment-records=4",
                 "--metrics-node=display-only", "--metrics-interval-seconds=1", f"--cpu={owner}"]
         if available_helpers:

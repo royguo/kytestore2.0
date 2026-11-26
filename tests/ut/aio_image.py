@@ -1,5 +1,9 @@
 """Prepare private disk directories for standalone process tests."""
 
+# These SDK fixtures assert immediate operation results while bursting large reads and writes.
+# The admission suite exercises bandwidth rejection and refill against a controlled clock.
+SDK_CONTRACT_RATES = ("--read-mib-per-second=0", "--write-mib-per-second=0")
+
 
 def create_image(data_dir, mib=1024):
     # Shared SDK tests create several default-size, preallocated 64 MiB Chunks.

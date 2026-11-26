@@ -13,7 +13,7 @@ import ssl
 import struct
 import subprocess
 import sys
-from aio_image import create_image, disk_args
+from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
 import tempfile
 import threading
 import time
@@ -154,7 +154,7 @@ class MetricsProcess:
         disk = self.root / f"disk-{self.counter}"
         self.image = create_image(disk)
         self.log = self.root / f"server-{self.counter}.log"
-        args = [self.server_binary, *disk_args(disk), "--format-spdk", "--metrics-interval-seconds=1", "--metrics-node=test-node",
+        args = [self.server_binary, *disk_args(disk), *SDK_CONTRACT_RATES, "--format-spdk", "--metrics-interval-seconds=1", "--metrics-node=test-node",
                 "--metrics-cluster=test-cluster", "--metrics-timeout-ms=200", "--chunk-meta-checkpoint-interval-us=0", *extra]
         if url:
             args.append("--metrics-remote-write-url=" + url)

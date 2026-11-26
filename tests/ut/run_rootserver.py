@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from aio_image import create_image, disk_args
+from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
 from mysql_fixture import sql
 
 
@@ -209,7 +209,7 @@ def live_cs(binary, client, a, b, stop_first):
         data, meta, node = path / "data", path / "meta", path / "node"
         create_image(data)
         with (path / "cs.log").open("w+") as log:
-            argv = [binary, *disk_args(data, meta), "--format-spdk", "--heartbeat-interval-seconds=1",
+            argv = [binary, *disk_args(data, meta), *SDK_CONTRACT_RATES, "--format-spdk", "--heartbeat-interval-seconds=1",
                     f"--rootserver-endpoints=localhost:{a},127.0.0.1:{b}", f"--node-config-dir={node}"]
             proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
             try:
@@ -254,7 +254,7 @@ def cs_before_root(binary, client, rs):
         data = path / "data"
         create_image(data)
         with (path / "cs.log").open("w+") as log:
-            args = [binary, *disk_args(data, path / "meta"), "--format-spdk", f"--node-config-dir={path/'node'}",
+            args = [binary, *disk_args(data, path / "meta"), *SDK_CONTRACT_RATES, "--format-spdk", f"--node-config-dir={path/'node'}",
                     f"--rootserver-endpoints=127.0.0.1:{root_port}", "--heartbeat-interval-seconds=1"]
             cs = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
             try:

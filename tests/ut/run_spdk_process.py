@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real SPDK AIO image, C/SDK processes, graceful and crash restart. No raw disks."""
-from aio_image import create_image, disk_args
+from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
 import os
 from pathlib import Path
 import re
@@ -21,7 +21,7 @@ def start(format_device=False):
     path = directory / f"server-{len(logs)}.log"
     log = path.open("w")
     logs.append(path)
-    args = [server_binary, *disk_args(data)]
+    args = [server_binary, *disk_args(data), *SDK_CONTRACT_RATES]
     if format_device:
         args.append("--format-spdk")
     server = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)

@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from aio_image import create_image
+from aio_image import SDK_CONTRACT_RATES, create_image
 
 
 def exercise(bundle, work):
@@ -61,7 +61,7 @@ def exercise(bundle, work):
         identity = work / f"pid-{fresh}.json"
         with log.open("w") as output, identity.open("w") as child_info:
             options = ["--format-spdk"] if fresh else []
-            args = command("kytestore_chunkserver", 0, "--disk-data-dir=/disk/data",
+            args = command("kytestore_chunkserver", 0, *SDK_CONTRACT_RATES, "--disk-data-dir=/disk/data",
                            "--disk-meta-dir=/disk/meta", "--node-config-dir=/disk/node", "--admin-port=0", *options)
             split = args.index("--")
             args[split:split] = ["--info-fd", str(child_info.fileno())]

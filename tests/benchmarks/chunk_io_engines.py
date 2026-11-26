@@ -28,9 +28,9 @@ def now():
 
 
 @contextmanager
-def service(binary, engine, target, fresh, log_path, abrupt=False, owner=8, helpers=(16, 17)):
+def service(binary, engine, target, fresh, log_path, abrupt=False, owner=8, helpers=(16, 17), extra_args=()):
     args = [str(binary), "0", f"--disk-data-dir={target}", f"--disk-meta-dir={target.parent / 'meta'}", "--io-engine="+engine, f"--cpu={owner}",
-            "--admin-port=0", "--node-config-dir="+str(target.parent/"node")]
+            "--admin-port=0", "--node-config-dir="+str(target.parent/"node"), *extra_args]
     if helpers:
         args.append("--helper-cpus="+",".join(map(str, helpers)))
     if fresh:
