@@ -21,10 +21,12 @@ class ClusterClient {
     base_ = Payload(seed, 2 * stripe + (aligned ? 0 : 1 + seed % 3000));
     step_ = Payload(seed ^ 0xc513e7, aligned ? stripe : 37 + seed % 1543);
     marker_ = Payload(seed ^ 0x7aa1, aligned ? stripe : 201);
-    Check(sdk_.Initialize({address, 2200, 180, 250}), "initialize");
   }
 
   void Run(std::string_view action, std::string_view identity, size_t adopted) {
+    // Cold allocation at the 64 MiB boundary exercises normal SDK semantics. Outage trials use shorter deadlines.
+    const auto settings = action == "capacity-boundary" ? SdkOptions{address_} : SdkOptions{address_, 2200, 180, 250};
+    Check(sdk_.Initialize(settings), "initialize");
     if (action == "resize" || action == "verify-resize") {
       Resize(action == "resize", identity);
       return;

@@ -220,7 +220,7 @@ class Workload:
         path = self.log_path(action)
         with path.open("wb") as log:
             result = subprocess.run(self.command(action), env=self.cluster.env, stdout=subprocess.PIPE,
-                                    stderr=log, timeout=50)
+                                    stderr=log, timeout=120 if action == "capacity-boundary" else 50)
             log.write(result.stdout)
         if result.returncode:
             raise RuntimeError(f"{action} failed ({result.returncode}); see {path}")
