@@ -27,8 +27,8 @@ class IoWorker {
     Job* next = nullptr;   // Next job in dispatch order.
   };
   struct Fiber {
-    photon::semaphore signal;                                     // Semaphore used to park this coroutine.
-    kytestore_io_context context{&signal, UINT64_MAX, 0, false};  // Per-coroutine deadline and callback state.
+    photon::semaphore signal;                                        // Semaphore used to park this coroutine.
+    kytestore_io_context context{&signal, UINT64_MAX, 0, 0, false};  // Per-coroutine deadline and callback state.
   };
 
  public:
@@ -176,6 +176,12 @@ kytestore_io_context* kytestore_io_current() {
   if (!photon::CURRENT) return nullptr;
   const auto key = kytestore::client::IoWorker::Key();
   return key == UINT64_MAX ? nullptr : static_cast<kytestore_io_context*>(photon::thread_getspecific(key));
+}
+uint64_t kytestore_client_exchange_receipt_deadline(uint64_t until) {
+  static thread_local uint64_t native = 0;
+  auto* task = kytestore_io_current();
+  auto& clock = task ? task->receipt_deadline_us : native;
+  return until == UINT64_MAX ? clock : std::exchange(clock, until);
 }
 void kytestore_io_park(kytestore_io_context* ctx, uint64_t us) {
   static_cast<photon::semaphore*>(ctx->waiter)->wait(1, us);

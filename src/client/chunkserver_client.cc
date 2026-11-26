@@ -40,6 +40,13 @@ struct ChunkServerClient::Impl {
   uint64_t timeout = ClientOptions::kDefaultTimeoutUs;  // Request timeout in microseconds.
   uint64_t sequence = 0;                                // Next RPC correlation sequence.
   uint64_t last_request_us = 0;                         // Timestamp of the latest request in microseconds.
+  // A lane owns the stream and has no pending replies here. Readability means EOF, error or a stray frame.
+  bool IdleDisconnected(uint64_t now) const {
+    if (!stream) return true;
+    if (!last_request_us || now - last_request_us < ClientOptions::kIdlePeerProbeUs) return false;
+    pollfd peer{stream->get_underlay_fd(), POLLIN, 0};
+    return ::poll(&peer, 1, 0) > 0;
+  }
   Result MutateInstance(Operation op, uint64_t id, uint64_t uid, uint64_t offset, uint64_t length) {
     if (!uid) return {Code::kInvalidArgument, "local unique_id is required"};
     InstanceFields fields;
@@ -52,7 +59,8 @@ struct ChunkServerClient::Impl {
               std::string& output, void* direct = nullptr, ClientGroupTrace* trace = nullptr, bool grouped = false,
               uint64_t* actual_offset = nullptr, kytestore_append_info_t* receipt = nullptr,
               std::span<const iovec> destination = {}, uint64_t operation_timeout = 0, uint64_t expect_uid = 0,
-              kytestore_seal_info_t* seal = nullptr, std::optional<SealMode> recovery_mode = std::nullopt) {
+              kytestore_seal_info_t* seal = nullptr, std::optional<SealMode> recovery_mode = std::nullopt,
+              uint64_t receipt_deadline_us = 0) {
     if (kytestore::SystemUtil::ThreadId() != owner) return {Code::kInvalidArgument, "wrong client owner thread"};
     if (source != RequestOrigin::Sdk && source != RequestOrigin::Internal)
       return {Code::kInvalidArgument, "RPC source"};
@@ -70,17 +78,11 @@ struct ChunkServerClient::Impl {
       return {Code::kInvalidArgument, "writer recovery requires an expected node and disk"};
     if (!stream) return {Code::kUnavailable, "client disconnected", true, false};
     const auto now = SystemUtil::MonotonicMicros();
-    if (last_request_us && now - last_request_us >= ClientOptions::kIdlePeerProbeUs) {
-      // This serialized stream has no outstanding response. Readability on an idle
-      // connection indicates FIN, a socket error, or an unsolicited frame. All
-      // three permit a fresh handshake before the first byte of this request.
-      pollfd peer{stream->get_underlay_fd(), POLLIN, 0};
-      if (::poll(&peer, 1, 0) > 0) {
-        stream.reset();
-        Result lost{Code::kUnavailable, "idle ChunkServer connection closed before send", true, false};
-        lost.transport_before_send = true;
-        return lost;
-      }
+    if (IdleDisconnected(now)) {
+      stream.reset();
+      Result lost{Code::kUnavailable, "idle ChunkServer connection closed before send", true, false};
+      lost.transport_before_send = true;
+      return lost;
     }
     last_request_us = now;
     Header request{};
@@ -134,6 +136,8 @@ struct ChunkServerClient::Impl {
         return result;
       }
     }
+    // Only a fully transmitted mutation can use this shared receipt window. Never extend admission or send.
+    if (receipt_deadline_us) deadline = PhotonWireIO::Deadline(PhotonWireIO::Deadline::Until(receipt_deadline_us));
     {
       ClientStageScope wait(trace, KYTESTORE_CLIENT_RESPONSE_WAIT);
       if (!PhotonWireIO::ReceiveHeader(stream.get(), response, deadline)) {
@@ -180,7 +184,8 @@ struct ChunkServerClient::Impl {
         std::array<iovec, 64> batch;
         const auto count = std::min(batch.size(), destination.size());
         std::copy_n(destination.begin(), count, batch.begin());
-        if (!PhotonWireIO::ReceiveV(stream.get(), batch.data(), count, deadline, &crc, nullptr)) {
+        if (!PhotonWireIO::ReceiveV(stream.get(), batch.data(), count, deadline, &crc, nullptr,
+                                    trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
           auto result = ClientTransport::Error(true);
           stream.reset();
           return result;
@@ -215,6 +220,8 @@ struct ChunkServerClient::Impl {
     }
     auto checked = verify();
     if (!checked.ok()) return checked;
+    if (receipt_deadline_us && deadline.Expired())
+      return UnknownMutation({Code::kDeadlineExceeded, "append receipt arrived after the collection window"});
     if (op == Operation::Append) {
       const auto actual = FrameCodec::Decode(response, HeaderSlot::Offset);
       const auto eof = FrameCodec::Decode(metadata, AppendSlot::ObservedEof);
@@ -308,6 +315,7 @@ Result ChunkServerClient::Connect(const std::string& host, uint16_t port, uint64
   if (observed) *observed = std::move(actual);
   return result;
 }
+bool ChunkServerClient::IdleDisconnected() const { return impl_->IdleDisconnected(SystemUtil::MonotonicMicros()); }
 Result ChunkServerClient::SetTimeout(uint64_t timeout) {
   if (kytestore::SystemUtil::ThreadId() != impl_->owner || timeout == 0 || timeout > ClientOptions::kMaxTimeoutUs)
     return {Code::kInvalidArgument, "client owner/timeout"};
@@ -340,7 +348,8 @@ Result ChunkServerClient::Append(uint64_t id, uint64_t unique_id, uint64_t expec
 }
 Result ChunkServerClient::AppendV(uint64_t id, uint64_t unique_id, uint64_t expect_offset,
                                   std::span<const std::string_view> parts, ClientGroupTrace* trace, bool grouped,
-                                  uint64_t* assigned_offset, kytestore_append_info_t* info) {
+                                  uint64_t* assigned_offset, kytestore_append_info_t* info,
+                                  uint64_t receipt_deadline_us) {
   if (assigned_offset) *assigned_offset = UINT64_MAX;
   if (info) *info = AppendInfo(id, expect_offset, 0);
   uint64_t length = 0;
@@ -354,7 +363,7 @@ Result ChunkServerClient::AppendV(uint64_t id, uint64_t unique_id, uint64_t expe
   if (!unique_id) return {Code::kInvalidArgument, "append requires the local unique_id"};
   std::string out;
   return impl_->Call(Operation::Append, id, expect_offset, length, parts, out, nullptr, trace, grouped, assigned_offset,
-                     info, {}, 0, unique_id);
+                     info, {}, 0, unique_id, nullptr, std::nullopt, receipt_deadline_us);
 }
 Result ChunkServerClient::ReadInto(uint64_t id, uint64_t offset, size_t length, void* output, ClientGroupTrace* trace,
                                    uint64_t uid) {
@@ -460,16 +469,23 @@ Result ChunkServerClient::OpenReplica(uint64_t id, ReplicaDescriptor& descriptor
   }
   return {};
 }
-Result ChunkServerClient::ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers) {
-  size_t bytes = 0;
+Result ChunkServerClient::ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers,
+                                    ClientGroupTrace* trace, uint64_t uid) {
+  size_t bytes;
+  auto status = ReadVectorSize(buffers, bytes);
+  if (!status.ok()) return status;
+  std::string unused;
+  return impl_->Call(Operation::Read, id, offset, bytes, {}, unused, nullptr, trace, false, nullptr, nullptr, buffers,
+                     0, uid);
+}
+Result ChunkServerClient::ReadVectorSize(std::span<const iovec> buffers, size_t& bytes) {
+  bytes = 0;
   for (const auto& v : buffers) {
-    if (!v.iov_len || !v.iov_base) return {Code::kInvalidArgument, "empty repair buffer"};
-    if (v.iov_len > kHardLimit - bytes) return {Code::kRequestTooLarge, "repair read exceeds hard limit"};
+    if (!v.iov_len || !v.iov_base) return {Code::kInvalidArgument, "empty read segment"};
+    if (v.iov_len > kHardLimit - bytes) return {Code::kRequestTooLarge, "read exceeds hard limit"};
     bytes += v.iov_len;
   }
-  std::string unused;
-  return impl_->Call(Operation::Read, id, offset, bytes, {}, unused, nullptr, nullptr, false, nullptr, nullptr,
-                     buffers);
+  return {};
 }
 Result ChunkServerClient::GetInfo(uint64_t id, ChunkInfo& info, uint64_t creation_tag) {
   info = {};

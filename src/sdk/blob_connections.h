@@ -1,20 +1,24 @@
 #pragma once
+#include <sys/uio.h>
+
 #include <condition_variable>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <span>
 
 #include "blob_condition.h"
 #include "blob_directory.h"
 #include "blob_metrics.h"
 #include "blob_read_health.h"
+#include "blob_read_slots.h"
 #include "kytestore/chunk_sdk.h"
 
 namespace kytestore::blob {
 class BlobConnections {
  public:
   BlobConnections(BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory, uint32_t timeout_ms,
-                  uint32_t cooldown_ms, uint32_t threads, uint32_t depth)
+                  uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes = 1)
       : directory_(directory),
         metrics_(metrics),
         memory_(memory),
@@ -22,6 +26,7 @@ class BlobConnections {
         health_(uint64_t(cooldown_ms) * 1000, memory::InstanceBudget::Lease(memory)),
         threads_(threads),
         depth_(depth),
+        lanes_(std::min(depth, lanes)),
         pool_charge_(memory) {}
   struct NetworkStats {
     uint32_t threads = 0;  // Number of configured network threads.
@@ -39,7 +44,10 @@ class BlobConnections {
 #endif
   }
   Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, char* output, size_t length, bool probe,
-              bool& skipped);
+              bool& skipped, BlobReadSlots* slots = nullptr);
+  Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, std::span<const iovec> output, size_t length,
+              bool probe, bool& skipped, BlobReadSlots* slots, bool localize_range_fault = false);
+  size_t RpcLimit() const { return depth_; }
   void RejectRedoRange(const kyte::meta::ReadSlice::Unit& source, uint64_t at, size_t length) {
     health_.Finish({}, source, at, length, KYTESTORE_CRC_FAILED);
   }
@@ -66,7 +74,7 @@ class BlobConnections {
   memory::InstanceBudget& memory_;
   const uint64_t timeout_us_;
   BlobReadHealth health_;
-  const uint32_t threads_, depth_;
+  const uint32_t threads_, depth_, lanes_;
   memory::InstanceBudget::Lease pool_charge_;
 #ifdef KYTE_BLOB_DATA_CLIENT
   Status EnsurePool();

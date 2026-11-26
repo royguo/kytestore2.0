@@ -175,12 +175,13 @@ void BlobIds() {
 int Entry(int, char**) {
   static_assert(!std::is_copy_constructible_v<BlobHandle>);
   static_assert(std::is_nothrow_move_constructible_v<BlobHandle>);
-  static_assert(
-      std::is_same_v<decltype(&BlobHandle::Append), Status (BlobHandle::*)(std::string_view, BlobAppendResult&)>);
+  static_assert(std::is_same_v<decltype(&BlobHandle::Append),
+                               Status (BlobHandle::*)(std::string_view, BlobAppendResult&, uint32_t)>);
   static_assert(std::is_same_v<decltype(&BlobHandle::AppendAsync),
-                               Status (BlobHandle::*)(std::string_view, BlobAppendResult&, BlobCompletion&)>);
+                               Status (BlobHandle::*)(std::string_view, BlobAppendResult&, BlobCompletion&, uint32_t)>);
   static_assert(std::is_same_v<decltype(&Sdk::CreateBlob), Status (Sdk::*)(const BlobCreateOptions&, BlobId&) const>);
   static_assert(SdkOptions{}.request_timeout_ms == 30000);
+  static_assert(SdkOptions{}.read_timeout_ms == 300 && SdkOptions{}.write_timeout_ms == 300);
   Sdk sdk;
   BlobCreateOptions options;
   options.capacity_bytes = 128ull << 20;

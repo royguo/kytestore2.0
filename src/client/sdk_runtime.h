@@ -8,10 +8,11 @@
 // coroutine stacks stay in the Client DSO.
 struct kytestore_io_pool;
 struct kytestore_io_context {
-  void* waiter;                 // Wait mechanism for this coroutine.
-  uint64_t blob_deadline_us;    // Inherited Blob deadline in monotonic microseconds.
-  uint64_t client_deadline_us;  // Inherited Chunk Client deadline in microseconds.
-  bool in_callback;             // Execution is inside an application callback.
+  void* waiter;                      // Wait mechanism for this coroutine.
+  uint64_t blob_deadline_us;         // Inherited Blob deadline in monotonic microseconds.
+  uint64_t client_deadline_us;       // Inherited Chunk Client deadline in microseconds.
+  uint64_t receipt_deadline_us = 0;  // Absolute limit for receiving already transmitted Append receipts.
+  bool in_callback;                  // Execution is inside an application callback.
 };
 struct kytestore_io_stats {
   uint32_t threads;  // Number of SDK network threads.
@@ -29,6 +30,8 @@ KYTESTORE_CLIENT_API kytestore_io_stats kytestore_io_pool_stats(const kytestore_
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_post(kytestore_io_pool*, size_t stack_size, kytestore_io_job,
                                                           void*);
 KYTESTORE_CLIENT_API kytestore_io_context* kytestore_io_current();
+// UINT64_MAX reads the current value. Zero disables the receipt extension.
+KYTESTORE_CLIENT_API uint64_t kytestore_client_exchange_receipt_deadline(uint64_t until);
 KYTESTORE_CLIENT_API void kytestore_io_park(kytestore_io_context*, uint64_t timeout_us);
 KYTESTORE_CLIENT_API void kytestore_io_wake(kytestore_io_context*);
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_pooled(kytestore_io_pool*,

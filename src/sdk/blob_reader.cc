@@ -23,6 +23,7 @@ bool BlobIo::ReadAttempt::ReserveFaults() {
 }
 void BlobIo::ReadAttempt::Fork(const ReadAttempt& parent) {
   charge = parent.charge.Sibling();
+  slots = parent.slots;
   refreshed = parent.refreshed;
   if (!parent.faults.empty() && ReserveFaults()) {
     faults.assign(parent.faults.begin(), parent.faults.end());
@@ -64,7 +65,7 @@ uint64_t BlobIo::ReadAttempt::Eligible(const ReadSlice& slice, unsigned count, E
 
 void BlobIo::ReadAttempt::Observe(const ReadSlice::Unit& unit, uint64_t offset, uint64_t length, const Status& s,
                                   bool cooling) {
-  if (!ReadSources::SourceFailure(s.code)) {
+  if (!ReadSources::SourceFailure(s.code) || s.cause_code == KYTESTORE_BUSY) {
     // The SDK could not try this route, so a different map cannot explain the failure.
     refresh_reason.reset();
     return;
@@ -80,7 +81,7 @@ void BlobIo::ReadAttempt::Observe(const ReadSlice::Unit& unit, uint64_t offset, 
 }
 
 Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, ReplicaType type, EcLayout ec, size_t count,
-                             uint64_t local, char* out) {
+                             uint64_t local, char* out, const VerifiedRead* verified) {
   const auto deadline = BlobDeadline::Current();
   const uint64_t eligible_slots = request.Eligible(slice, count, ec);
   if (!eligible_slots) return {KYTESTORE_UNAVAILABLE, "no eligible source for the requested extent"};
@@ -95,7 +96,8 @@ Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, Repli
     const auto remaining = deadline.Remaining();
     const auto direct = alternatives ? remaining / 2 : remaining - (request.refreshed ? 0 : remaining / 4);
     BlobDeadline attempt(deadline.Capped(direct));
-    first = disks_.Read(id_, slice.Source(primary), slice.offset, out, slice.length, request.probe, cooling);
+    first = disks_.Read(id_, slice.Source(primary), slice.offset, out, slice.length, request.probe, cooling,
+                        request.slots.get());
     if (!first.ok()) request.Observe(slice.Source(primary), slice.offset, slice.length, first, cooling);
     if (first.ok()) {
       runtime_->metrics.Served(BlobMetrics::Direct);
@@ -110,7 +112,8 @@ Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, Repli
       alternatives &= ~ReadSources::Bit(i);
       const auto remaining = deadline.Remaining();
       BlobDeadline attempt(deadline.Capped((remaining - remaining / 8) / left));
-      auto s = disks_.Read(id_, slice.Source(i), slice.offset, out, slice.length, request.probe, cooling);
+      auto s = disks_.Read(id_, slice.Source(i), slice.offset, out, slice.length, request.probe, cooling,
+                           request.slots.get());
       if (s.ok()) {
         runtime_->metrics.Served(BlobMetrics::Alternate);
         return {};
@@ -123,7 +126,7 @@ Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, Repli
   // A fanout of slow donors shares the caller's budget with a possible map refresh.
   const auto remaining = deadline.Remaining();
   BlobDeadline recovery(request.refreshed ? deadline : deadline.Capped(remaining - remaining / 4));
-  auto recovered = Recover(request, slice, ec, local, eligible_slots & ~ReadSources::Bit(slice.slot), out);
+  auto recovered = Recover(request, slice, ec, local, eligible_slots & ~ReadSources::Bit(slice.slot), out, verified);
   if (recovered.code == KYTESTORE_UNAVAILABLE && !first.ok() && eligible(slice.slot)) return first;
   if (recovered.ok())
     runtime_->metrics.Served(slice.tail && local >= slice.tail->parity_prefix ? BlobMetrics::EcTail
@@ -132,7 +135,7 @@ Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, Repli
 }
 
 Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec, uint64_t local, uint64_t eligible,
-                       char* out) {
+                       char* out, const VerifiedRead* verified) {
   const size_t k = ec.data_units, p = ec.parity_units, packet = ec.stripe_size_bytes / k;
   const auto* cut = slice.tail && local >= slice.tail->parity_prefix ? &*slice.tail : nullptr;
   uint64_t used = 0, window = 0;
@@ -149,13 +152,21 @@ Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec
   const auto zero_bytes = cut ? (k - (used + packet - 1) / packet) * packet : 0;
   if (!charge.TryGrow(sizeof(BlobReadBatch) + (k + p) * 1280 + used + zero_bytes + 4096))
     return {KYTESTORE_OUT_OF_MEMORY, "EC read workspace reservation exhausted"};
-  auto batch =
-      std::make_shared<BlobReadBatch>(runtime_, id_, slice, ec, cut != nullptr, request.probe, std::move(charge));
+  if (!request.TryLimitRpcs(std::min(disks_.RpcLimit(), BlobReadPlanner::kDefaults.parallelism)))
+    return {KYTESTORE_OUT_OF_MEMORY, "EC donor window reservation exhausted"};
+  auto batch = std::make_shared<BlobReadBatch>(runtime_, id_, slice, ec, cut != nullptr, request.probe,
+                                               std::move(charge), request.slots);
   std::vector<std::string> pieces(k + p);
   std::vector<uint16_t> rows;
   rows.reserve(k + p);
   uint64_t donors = 0;
+  std::array<const char*, ReadMapInfo::kMaxSlots> borrowed{};
   for (size_t row = 0; row < k + p; ++row) {
+    if (!cut && verified && row != slice.slot && row < k &&
+        (borrowed[row] = verified->Row(ec, row, slice.offset, slice.length))) {
+      rows.push_back(row);
+      continue;
+    }
     if (cut && row < k && row * packet >= used) {
       pieces[row].resize(packet, 0);
       rows.push_back(row);
@@ -183,14 +194,16 @@ Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec
   bool digest_failed = false;
   while (!deadline.Expired()) {
     const size_t needed = rows.size() < k ? k - rows.size() : 1;
-    while (launched < batch->Size() && pending < needed) {
+    const size_t limit = request.slots->Limit();
+    while (launched < batch->Size() && pending < std::min(needed, limit)) {
       batch->Submit(launched++);
       ++pending;
     }
     if (!pending) break;
     BlobReadBatch::Reply reply;
-    if (!batch->Next(reply, launched < batch->Size())) {
-      if (launched < batch->Size() && !deadline.Expired()) {
+    const bool spare = launched < batch->Size() && pending < limit;
+    if (!batch->Next(reply, spare)) {
+      if (spare && !deadline.Expired()) {
         batch->Submit(launched++);
         ++pending;
       }
@@ -233,9 +246,11 @@ Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec
     kyte::protocol::RsDecoder codec;
     if (!codec.Prepare(k, p, rows, slice.slot)) return request.InvalidMapping("invalid decoding rows");
     std::memset(out, 0, slice.length);
-    for (size_t i = 0; i < rows.size(); ++i)
-      codec.Accumulate(i, reinterpret_cast<const uint8_t*>(pieces[rows[i]].data()), reinterpret_cast<uint8_t*>(out),
-                       slice.length);
+    for (size_t i = 0; i < rows.size(); ++i) {
+      const auto row = rows[i];
+      const auto* input = borrowed[row] ? borrowed[row] : pieces[row].data();
+      codec.Accumulate(i, reinterpret_cast<const uint8_t*>(input), reinterpret_cast<uint8_t*>(out), slice.length);
+    }
   }
   return {};
 }

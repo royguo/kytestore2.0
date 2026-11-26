@@ -32,18 +32,26 @@ enum class Fault {
   SlowDisk,
   PendingRemoval,
   NamePage,
-  SyncReply
+  SyncReply,
+  MultiReadCrc,
+  MultiReadNewMap,
+  LateWriteReceipt,
+  PartialWriteReceipt,
+  RejectedWrite
 };
-constexpr std::array kFaultNames{"drop_discovery",      "drop_create_ack", "drop_read_map",     "bad_replica_crc",
-                                 "all_replica_crc",     "handle_budget",   "drop_append_ack",   "crc_and_busy",
-                                 "slow_disk_isolation", "pending_removal", "invalid_name_page", "drop_sync_ack"};
+constexpr std::array kFaultNames{
+    "drop_discovery",          "drop_create_ack",    "drop_read_map",      "bad_replica_crc",
+    "all_replica_crc",         "handle_budget",      "drop_append_ack",    "crc_and_busy",
+    "slow_disk_isolation",     "pending_removal",    "invalid_name_page",  "drop_sync_ack",
+    "multipread_range_crc",    "multipread_new_map", "late_write_receipt", "partial_write_receipt",
+    "definite_write_rejection"};
 
 // Script only the peer responses used by the SDK. No service or database runs in this suite.
 class Peers {
  public:
   Peers(Fault fault, uint64_t seed) : fault_(fault), data_(Payload(seed, 8192)) {
     for (size_t i = 0; i < disks_.size(); ++i)
-      Require(disks_[i].Start("127.0.0.1", 0, 2, [this, i](int fd) { Disk(fd, i); }).ok(), "start mock disk");
+      Require(disks_[i].Start("127.0.0.1", 0, 4, [this, i](int fd) { Disk(fd, i); }).ok(), "start mock disk");
     Require(meta_.Start("127.0.0.1", 0, 1, [this](int fd) { Meta(fd); }).ok(), "start mock MS");
     Require(root_.Start("127.0.0.1", 0, 1, [this](int fd) { Discover(fd); }).ok(), "start mock RS");
   }
@@ -84,6 +92,9 @@ class Peers {
       Require(id.high == kId.high && id.low == kId.low, "wrong blob ID");
       if (fault_ == Fault::AppendReply)
         WriteWithoutReceipt(sdk, id);
+      else if (fault_ == Fault::LateWriteReceipt || fault_ == Fault::PartialWriteReceipt ||
+               fault_ == Fault::RejectedWrite)
+        WriteReceiptTrial(sdk, id);
       else if (fault_ == Fault::SyncReply) {
         BlobHandle writer;
         Check(sdk.OpenBlob(id, BlobOpenMode::Append, writer), "open barrier writer");
@@ -133,9 +144,45 @@ class Peers {
     Require(hits_ == disks_.size(), "a disk observed unexpected append bytes, offset or UID");
   }
 
+  void WriteReceiptTrial(Sdk& sdk, BlobId id) {
+    BlobHandle writer;
+    Check(sdk.OpenBlob(id, BlobOpenMode::Append, writer), "open writer for receipt decision");
+    BlobAppendResult first{}, second{};
+    if (fault_ == Fault::RejectedWrite) {
+      auto rejected = writer.Append(data_, first, 150);
+      Require(rejected.code == KYTESTORE_BUSY && first.offset == UINT64_MAX && map_reads_ == 1,
+              "definite rejection must refresh MS before returning");
+      enabled_ = false;
+      Check(writer.Append(data_, second, 150), "explicit application retry");
+      Require(second.offset == 0 && second.length == data_.size(), "retry changed offset");
+      for (auto& count : append_calls_) Require(count == 2, "unexpected internal retry");
+      return;
+    }
+    Completion a, b;
+    Check(writer.AppendAsync(data_, first, a, 150), "submit timed Append");
+    if (fault_ == Fault::PartialWriteReceipt)
+      Check(writer.AppendAsync("dependent", second, b, 500), "queue dependent Append");
+    auto status = a.Wait();
+    if (fault_ == Fault::LateWriteReceipt) {
+      Require(status.ok() && first.offset == 0 && first.length == data_.size(), "lost a verified late receipt");
+    } else {
+      Require(status.code == KYTESTORE_OUTCOME_UNKNOWN && first.offset == UINT64_MAX,
+              "a partial set of valid receipts cannot authorize success");
+      auto cancelled = b.Wait();
+      Require(cancelled.code == KYTESTORE_CANCELLED && cancelled.cause_code == KYTESTORE_OUTCOME_UNKNOWN &&
+                  second.offset == UINT64_MAX,
+              "dependent append transmitted after a partial write");
+      // A FIFO barrier observes completion of the asynchronous read-only refresh.
+      uint64_t end = 0;
+      Require(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && map_reads_ == 1, "unresolved writer not refreshed");
+    }
+    for (auto& count : append_calls_) Require(count == 1, "issued an extra unit write");
+  }
+
   void SlowDiskTrial(const std::string& addr, uint32_t depth) {
     Sdk sdk;
     SdkOptions opts{addr, 5000, 3000, 100};
+    opts.read_timeout_ms = 3000;  // The gate deliberately holds a healthy source while checking the shared depth.
     opts.io_threads = 1;
     opts.max_inflight_rpcs = depth;
     Check(sdk.Initialize(opts), "initialize a bounded network owner");
@@ -204,6 +251,13 @@ class Peers {
       size_t got = 1;
       Require(h.PRead(0, &byte, 1, got).code == KYTESTORE_OUT_OF_MEMORY && !got && map_reads_ == before,
               "local connection admission refreshed metadata");
+      char second{};
+      BlobReadRange ranges[] = {{7, &byte, 1}, {8, &second, 1}};
+      auto sparse = h.MultiPRead(ranges, std::size(ranges));
+      Require(sparse.code == KYTESTORE_OUT_OF_MEMORY && map_reads_ == before,
+              "batch memory admission refreshed metadata");
+      for (const auto& r : ranges)
+        Require(r.status.code == KYTESTORE_OUT_OF_MEMORY && !r.bytes_read, "batch memory rejection exposed bytes");
       std::vector<BlobHandle> readers;
       for (size_t i = 0; i < 256; ++i) {
         BlobHandle next;
@@ -223,7 +277,43 @@ class Peers {
       size_t at = seed % 2048, length = 1 + seed % 4096;
       auto expected = std::string_view(data_).substr(at, length);
       const auto before = map_reads_.load();
-      if (fault_ == Fault::AllReadCrc) {
+      if (fault_ == Fault::MultiReadCrc || fault_ == Fault::MultiReadNewMap) {
+        std::array<std::array<char, 16>, 3> buffers{};
+        BlobReadRange ranges[] = {{4112, buffers[0].data(), 16},
+                                  {4096, buffers[1].data(), 16},
+                                  {fault_ == Fault::MultiReadCrc ? 4080U : 9U, buffers[2].data(), 16}};
+        Completion done;
+        Check(h.MultiPReadAsync(ranges, std::size(ranges), done), "submit multi-range read");
+        const auto result = done.Wait();
+        Require(map_reads_ == before + 1, "batch did not share one metadata refresh");
+        if (fault_ == Fault::MultiReadCrc) {
+          Require(result.code == KYTESTORE_CRC_FAILED && ranges[1].status.code == result.code &&
+                      !ranges[1].bytes_read && merged_crc_ == 1,
+                  "merged CRC failure was not localized to its bad range");
+        } else {
+          Check(result, "replacement read map");
+        }
+        for (size_t i = 0; i < std::size(ranges); ++i) {
+          if (fault_ == Fault::MultiReadCrc && i == 1) continue;
+          auto expected = data_.substr(ranges[i].offset, ranges[i].length);
+          if (fault_ == Fault::MultiReadNewMap)
+            for (auto& byte : expected) byte ^= 0x55;
+          Require(!ranges[i].status.code && ranges[i].bytes_read == expected.size() &&
+                      std::string_view(buffers[i].data(), buffers[i].size()) == expected,
+                  "healthy range returned unverified bytes or bytes from the previous map");
+        }
+        if (fault_ == Fault::MultiReadCrc) {
+          BlobReadRange mixed[] = {{data_.size() + 1, nullptr, 0}, {4096, buffers[0].data(), 1}};
+          for (const auto first : {KYTESTORE_OUT_OF_RANGE, KYTESTORE_CRC_FAILED}) {
+            const auto s = h.MultiPRead(mixed, std::size(mixed));
+            Require(s.code == first && mixed[0].status.code == first && mixed[1].status.code != first &&
+                        !mixed[0].bytes_read && !mixed[1].bytes_read,
+                    "batch error ordering changed between EOF validation and physical completion");
+            std::swap(mixed[0], mixed[1]);
+          }
+          Require(map_reads_ == before + 3, "combined EOF and source faults spent multiple refreshes per batch");
+        }
+      } else if (fault_ == Fault::AllReadCrc) {
         Completion done;
         std::string out(length, '?');
         size_t got = 123;
@@ -327,12 +417,15 @@ class Peers {
     kyte::meta::BlobReadMap map;
     const auto eof = data_.size() - (fault_ == Fault::AllReadCrc && !publish_last_byte_);
     map.info = {kId, 65536, 0, eof, 1, ReplicaType::Replica, {}, 2};
+    const bool replaced = fault_ == Fault::MultiReadNewMap && map_reads_ > 1;
+    if (replaced) ++map.info.map_version;
     auto& block = map.blocks.emplace_back();
     block.groups.push_back({0, 1});
+    if (fault_ == Fault::MultiReadCrc) block.groups.back().eligible_slots = 1;
     for (size_t i = 0; i < disks_.size(); ++i) {
       block.targets.push_back({Target(i), {"127.0.0.1", disks_[i].port()}});
       block.chunk_ids.push_back(1);
-      block.unique_ids.push_back(i + 1);
+      block.unique_ids.push_back(i + 1 + (replaced ? 10 : 0));
       block.target_indices.push_back(i);
     }
     if (fault_ == Fault::SlowDisk) {
@@ -408,7 +501,7 @@ class Peers {
     body(kyte::meta::Status{}, uint32_t{0});
     if (h.op == Op::Session || h.op == Op::Renew) {
       body(SessionLease{kId.high, 1, 1, 60'000'000});
-    } else if (h.op == Op::OpenWrite || h.op == Op::Commit) {
+    } else if (h.op == Op::OpenWrite || h.op == Op::Commit || h.op == Op::Stat) {
       ChunkPlan plan;
       plan.key = {1, 0, 1};
       plan.writer_epoch = 1;
@@ -417,12 +510,21 @@ class Peers {
       for (uint16_t i = 0; i < disks_.size(); ++i)
         plan.replicas.push_back({i,
                                  Target(i),
-                                 h.op == Op::Commit ? uint64_t(i + 1) : 0,
+                                 h.op != Op::OpenWrite ? uint64_t(i + 1) : 0,
                                  UnitRole::Replica,
                                  i,
                                  1,
                                  {"127.0.0.1", disks_[i].port()}});
-      if (h.op == Op::OpenWrite) {
+      if (h.op == Op::Stat) {
+        ++map_reads_;
+        BlobState state;
+        state.blob = kId;
+        state.capacity_bytes = 65536;
+        state.replica_count = 2;
+        state.map_version = 2;
+        state.open_tail = OpenTail{std::move(plan)};
+        body(state);
+      } else if (h.op == Op::OpenWrite) {
         WriteView view;
         view.owner = {kId, 1, 1};
         auto& state = view.view.state;
@@ -488,10 +590,28 @@ class Peers {
         body.resize(len);
         if (!Socket::Transfer(fd, body, false, deadline) || body != data_) return;
         ++hits_;
-        return;  // Each peer accepted exactly these bytes before disconnecting.
+        if (fault_ == Fault::AppendReply) return;
+        if (i && (fault_ == Fault::LateWriteReceipt || fault_ == Fault::PartialWriteReceipt))
+          std::this_thread::sleep_for(std::chrono::milliseconds(fault_ == Fault::LateWriteReceipt ? 195 : 375));
+        const bool reject = fault_ == Fault::RejectedWrite && enabled_;
+        const auto id = Codec::Decode(h, Slot::ChunkId);
+        wire::AppendFields fields{};
+        const auto target = Target(i);
+        Codec::Encode(fields, wire::AppendSlot::Chunk, id);
+        Codec::Encode(fields, wire::AppendSlot::UniqueId, i + 1);
+        Codec::Encode(fields, wire::AppendSlot::ObservedEof, reject ? 0 : len);
+        Codec::Encode(fields, wire::AppendSlot::NodeBytes, target.node_id.size());
+        body.assign(reinterpret_cast<const char*>(fields.data()), fields.size());
+        body += target.node_id;
+        body += target.disk_id;
+        Codec::Encode(reply, Slot::ChunkId, body.size());
+        Codec::Encode(reply, Slot::Offset, reject ? UINT64_MAX : 0);
+        Codec::Encode(reply, Slot::OperationOrStatus, reject ? KYTESTORE_BUSY : KYTESTORE_OK);
       } else if (op == wire::Operation::Read) {
         const auto at = Codec::Decode(h, Slot::Offset);
-        if (Codec::Decode(h, Slot::ChunkId) != 1 || Codec::Decode(h, Slot::UniqueId) != i + 1 || at > data_.size() ||
+        const auto uid = Codec::Decode(h, Slot::UniqueId);
+        const bool replaced = fault_ == Fault::MultiReadNewMap && map_reads_ > 1 && uid == i + 11;
+        if (Codec::Decode(h, Slot::ChunkId) != 1 || (uid != i + 1 && !replaced) || at > data_.size() ||
             len > data_.size() - at)
           return;
         if (fault_ == Fault::SlowDisk) {
@@ -506,7 +626,17 @@ class Peers {
         // Corrupt the first selected replica regardless of the SDK's affinity seed.
         int unset = -1;
         if (fault_ == Fault::ReadCrc) bad_disk_.compare_exchange_strong(unset, static_cast<int>(i));
-        if (fault_ == Fault::CrcAndBusy && i == 1) {
+        if (fault_ == Fault::MultiReadCrc && at <= 4096 && 4096 < at + len) {
+          ++hits_;
+          if (at == 4080 && len == 48) ++merged_crc_;
+          corrupt = true;
+        } else if (fault_ == Fault::MultiReadNewMap && replaced) {
+          for (auto& byte : body) byte ^= 0x55;
+        } else if (fault_ == Fault::MultiReadNewMap && at <= 4096 && 4096 < at + len) {
+          ++hits_;
+          Codec::Encode(reply, Slot::OperationOrStatus, KYTESTORE_CONFLICT);
+          body.clear();
+        } else if (fault_ == Fault::CrcAndBusy && i == 1) {
           ++hits_;
           Codec::Encode(reply, Slot::OperationOrStatus, static_cast<uint64_t>(client::Code::kBusy));
           body.clear();
@@ -532,6 +662,7 @@ class Peers {
   std::atomic<bool> enabled_{true}, operation_changed_{false};
   std::atomic<unsigned> hits_{0};
   std::atomic<unsigned> map_reads_{0};
+  std::atomic<unsigned> merged_crc_{0};
   std::atomic<bool> publish_last_byte_{false};
   std::atomic<int> bad_disk_{-1};
   std::array<std::atomic<unsigned>, 2> append_calls_{};

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/uio.h>
 
 #include "kytestore/c/client.h"
 
@@ -88,6 +89,14 @@ int kytestore_test_client_c(int argc, char** argv) {
   uint64_t bytes = 0;
   check(kytestore_chunk_read(client, 101, 0, output, sizeof(output), &bytes, &error));
   assert(bytes == sizeof(data) && memcmp(data, output, sizeof(data)) == 0);
+  struct iovec scatter[] = {{output + 30, 17}, {output + 2, 23}};
+  memset(output, 0xff, sizeof(output));
+  check(kytestore_chunk_read_unitv(client, 101, observed_uid(client, 101), 13, scatter, 2, &error));
+  assert(!memcmp(output + 30, data + 13, 17) && !memcmp(output + 2, data + 30, 23));
+  assert(output[25] == 0xff && output[29] == 0xff && output[47] == 0xff);
+  assert(kytestore_chunk_read_unitv(client, 101, observed_uid(client, 101) ^ 1, 13, scatter, 2, &error) ==
+         KYTESTORE_CONFLICT);
+  assert(kytestore_chunk_read_unitv(client, 101, 0, 13, scatter, 2, &error) == KYTESTORE_INVALID_ARGUMENT);
   assert(kytestore_chunk_read_unit(client, 101, observed_uid(client, 101) ^ 1, 0, output, 1, &bytes, &error) ==
              KYTESTORE_CONFLICT &&
          !bytes);

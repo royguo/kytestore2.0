@@ -12,13 +12,12 @@
 #include <cerrno>
 #include <chrono>
 #include <condition_variable>
-#include <deque>
 #include <mutex>
 #include <thread>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
+#include "chunk_rpc_queue.h"
 #include "chunkserver_route.h"
 #include "cooperative_condition.h"
 #include "kyte/photon_log.h"
@@ -63,6 +62,12 @@ class ClientCoreUtil {
   static Result Normalize(Result result) { return NormalizeTransport(std::move(result)); }
 };
 struct ClientCore::Impl : ClientCoreUtil {
+  struct ReadDestination {
+    ReadDestination(void* data = nullptr) : data(data) {}
+    explicit ReadDestination(std::span<const iovec> buffers) : vectors(buffers) {}
+    void* data = nullptr;            // Contiguous caller storage, including storage granted after admission.
+    std::span<const iovec> vectors;  // Alternatively, ordered segments borrowed through synchronous completion.
+  };
   struct Request {
     Operation operation;                             // Requested Chunk operation.
     uint64_t id;                                     // Logical Chunk ID.
@@ -71,7 +76,7 @@ struct ClientCore::Impl : ClientCoreUtil {
     uint64_t bytes;                                  // Bytes charged to admission.
     std::string_view input;                          // Borrowed input bytes for the request.
     Clock::time_point deadline;                      // Absolute deadline shared by its stages.
-    void* read_output = nullptr;                     // Caller buffer for a read.
+    ReadDestination read_output;                     // Destination retained until transport stops accessing it.
     ChunkInfo* info_output = nullptr;                // Caller output for Chunk metadata.
     uint64_t unique_id = 0;                          // Expected local physical incarnation.
     kytestore_seal_info_t* seal_info = nullptr;      // Optional output for seal observations.
@@ -91,6 +96,8 @@ struct ClientCore::Impl : ClientCoreUtil {
     uint64_t queue_end_us = 0;                       // End of queue residence in microseconds.
     uint64_t bridge_us = 0;                          // Time attributed to the dispatch bridge in microseconds.
     uint64_t prepare_us = 0;                         // Time spent preparing the request in microseconds.
+    ChunkRpcQueue<Request>::Link link{};             // Borrowed scheduling links valid while pending.
+    uint64_t receipt_us = 0;                         // Absolute monotonic end of the optional append receipt window.
   };
   struct Group {
     std::array<Request*, ClientOptions::kMaxAppendBatch> requests{};  // Requests coalesced into this dispatch.
@@ -133,6 +140,11 @@ struct ClientCore::Impl : ClientCoreUtil {
         try {
           IoSlot slot(parent->pool, Remaining(group));
           result = slot ? parent->Execute(*this, mutation_issued) : ChunkServerRoute::Deadline::Rejected();
+          // One short budget can expire while this batch waits for a global slot or bind. Only reads may
+          // disperse again. Give still-live members their own deadline, taking a slot if this lane has none.
+          if (!result.ok() && group.count > 1 && !group.individual_results &&
+              group.first().operation == Operation::Read && !Remaining(group))
+            result = parent->ExecuteSeparately(*this, mutation_issued, !slot);
         } catch (const std::bad_alloc&) {
           result.code = mutation_issued ? Code::kOutcomeUnknown : Code::kOutOfMemory;
           rpc.Close();
@@ -165,7 +177,7 @@ struct ClientCore::Impl : ClientCoreUtil {
   std::mutex shutdown_mutex;                // Serializes client shutdown.
   CooperativeCondition ready;               // Notifies the dispatcher of ready work.
   CooperativeCondition drained;             // Signals completion of a drain.
-  std::deque<Request*> queue;               // Requests awaiting selection.
+  ChunkRpcQueue<Request> queue;             // Requests awaiting selection.
   uint64_t inflight = 0;                    // Active request count.
   uint64_t inflight_bytes = 0;              // Bytes reserved for active requests.
   ClientStats counters;                     // Current and cumulative client counts.
@@ -225,7 +237,6 @@ struct ClientCore::Impl : ClientCoreUtil {
   int wake_fd = -1;                             // Event descriptor waking the dispatcher.
   photon::thread* dispatcher = nullptr;         // Coroutine selecting and dispatching ready groups.
   std::vector<std::unique_ptr<Lane>> lanes;     // Owner-only below this boundary.
-  std::unordered_set<uint64_t> writers;         // Chunks with an active serialized write.
   explicit Impl(const ClientOptions& o) : options(o), route(o) {}
   ~Impl() {
     if (wake_fd >= 0) ::close(wake_fd);
@@ -289,7 +300,10 @@ struct ClientCore::Impl : ClientCoreUtil {
     tracing::PhotonContextScope active(context);
     ClientStageScope prepare(&lane.group.trace, KYTESTORE_CLIENT_GROUP_PREPARE);
     KYTE_FAULT_DELAY("client.execute", photon::thread_usleep);
-    if (lane.retired || lane.bound_generation != route.Generation()) {
+    // A CS can close its idle socket. Rebind before selecting the first payload transmission. Once issued,
+    // Blob Append is never retried here, including when send fails before writing its first byte.
+    if (lane.retired || lane.bound_generation != route.Generation() ||
+        (pool && first.operation == Operation::Append && lane.rpc.IdleDisconnected())) {
       auto connected =
           route.Connect(lane.rpc, lane.bound_generation, ChunkServerRoute::Deadline(Remaining(lane.group)));
       lane.SetRetired(!connected.ok());
@@ -300,7 +314,7 @@ struct ClientCore::Impl : ClientCoreUtil {
     auto timed = lane.rpc.SetTimeout(us);
     if (!timed.ok()) return timed;
     auto result = Issue(lane, mutation_issued, prepare);
-    if (result.transport_before_send && Remaining(lane.group)) {
+    if ((!pool || first.operation != Operation::Append) && result.transport_before_send && Remaining(lane.group)) {
       route.Observe(lane.bound_generation, result);
       lane.SetRetired(true);
       mutation_issued = false;
@@ -395,11 +409,13 @@ struct ClientCore::Impl : ClientCoreUtil {
       mutation_issued = true;
       uint64_t assigned = UINT64_MAX;
       kytestore_append_info_t receipt{};
+      uint64_t until = first.receipt_us;
+      for (auto* r : std::span(group.requests).first(group.count)) until = std::min(until, r->receipt_us);
       result = Normalize(rpc.AppendV(first.id, first.unique_id, first.offset, {parts.data(), group.count}, &group.trace,
-                                     group.count > 1, &assigned, &receipt));
+                                     group.count > 1, &assigned, &receipt, until));
       // A rejected aggregate has issued no write. Individual calls retain the
       // contract permitting one append to cross the soft capacity boundary.
-      if (group.count > 1 && result.code == Code::kChunkCapacityExceeded)
+      if (!pool && group.count > 1 && result.code == Code::kChunkCapacityExceeded)
         return ExecuteSeparately(lane, mutation_issued);
       for (size_t i = 0; i < group.count; ++i) {
         auto& request = *group.requests[i];
@@ -433,8 +449,28 @@ struct ClientCore::Impl : ClientCoreUtil {
         break;
       }
       case Operation::Read:
-        result = Normalize(
-            rpc.ReadInto(first.id, first.offset, first.length, first.read_output, &group.trace, first.unique_id));
+        if (group.count > 1) {
+          std::array<iovec, ClientOptions::kMaxAppendBatch> segments;
+          size_t count = 0;
+          for (auto* r : std::span(group.requests).first(group.count)) {
+            if (r->read_output.vectors.empty())
+              segments[count++] = {r->read_output.data, size_t(r->length)};
+            else
+              for (auto segment : r->read_output.vectors) segments[count++] = segment;
+          }
+          result = Normalize(
+              rpc.ReadIntoV(first.id, first.offset, std::span(segments).first(count), &group.trace, first.unique_id));
+          if (!result.ok()) {
+            if (result.transport_failure) lane.SetRetired(true);
+            return ExecuteSeparately(lane, mutation_issued);
+          }
+          break;
+        }
+        result = first.read_output.vectors.empty()
+                     ? Normalize(rpc.ReadInto(first.id, first.offset, first.length, first.read_output.data,
+                                              &group.trace, first.unique_id))
+                     : Normalize(rpc.ReadIntoV(first.id, first.offset, first.read_output.vectors, &group.trace,
+                                               first.unique_id));
         break;
       case Operation::Info:
         result = Normalize(rpc.GetInfo(first.id, *first.info_output, first.unique_id));
@@ -457,7 +493,7 @@ struct ClientCore::Impl : ClientCoreUtil {
     }
     return result;
   }
-  Result ExecuteSeparately(Lane& lane, bool& mutation_issued) {
+  Result ExecuteSeparately(Lane& lane, bool& mutation_issued, bool acquire_slot = false) {
     Group original = lane.group;
     original.individual_results = true;
     for (size_t i = 0; i < original.count; ++i) {
@@ -468,7 +504,8 @@ struct ClientCore::Impl : ClientCoreUtil {
       bool issued = false;
       Result result;
       try {
-        result = Execute(lane, issued);
+        IoSlot slot(acquire_slot ? pool : nullptr, Remaining(lane.group));
+        result = slot ? Execute(lane, issued) : ChunkServerRoute::Deadline::Rejected();
       } catch (const std::bad_alloc&) {
         result.code = issued ? Code::kOutcomeUnknown : Code::kOutOfMemory;
         lane.rpc.Close();
@@ -489,48 +526,41 @@ struct ClientCore::Impl : ClientCoreUtil {
   // No connection, socket wait or storage operation runs under this OS mutex.
   bool Select(Lane& lane) {
     std::lock_guard lock(mutex);
-    if (queue.empty()) return false;
+    if (!queue.Size()) return false;
     const auto now = Clock::now();
     const auto now_us = std::chrono::duration_cast<std::chrono::microseconds>(now.time_since_epoch()).count();
-    for (auto* r : queue)
-      if (r->deadline <= now) {
-        EndQueued(*r, now_us);
-        ++metrics.queue_expired;
-        if (r->sampled) r->completed_us = now_us;
-        r->result.code = Code::kDeadlineExceeded;
-        r->done = true;
-        r->started = true;
-        ++metrics.completing;
-        r->completion.notify_one();
-      }
-    queue.erase(std::remove_if(queue.begin(), queue.end(), [](auto* r) { return r->done; }), queue.end());
-    auto selected = std::find_if(queue.begin(), queue.end(),
-                                 [&](auto* r) { return !Mutates(r->operation) || !writers.contains(r->id); });
-    if (selected == queue.end()) return false;
-    auto* first = *selected;
-    if (Mutates(first->operation)) writers.insert(first->id);  // Allocate before claiming caller buffers.
     auto& group = lane.group;
-    group.count = 1;
-    group.requests[0] = first;
+    size_t segments = 0;
+    auto compatible = [&](const Request& first, const Request& r, size_t total) {
+      if (first.operation != r.operation || first.unique_id != r.unique_id || !first.length || !r.length ||
+          total >= kBatchTarget || r.length > kBatchTarget - total ||
+          r.trace_options.trace_id != first.trace_options.trace_id ||
+          r.trace_options.max_timeout_ms != first.trace_options.max_timeout_ms ||
+          r.trace_options.force_log != first.trace_options.force_log)
+        return false;
+      if (first.operation == Operation::Append) return !pool || first.receipt_us == r.receipt_us;
+      if (first.operation != Operation::Read || !first.unique_id) return false;
+      if (!segments) segments = std::max<size_t>(1, first.read_output.vectors.size());
+      const auto extra = std::max<size_t>(1, r.read_output.vectors.size());
+      if (extra > group.requests.size() || segments > group.requests.size() - extra) return false;
+      segments += extra;
+      return true;
+    };
+    group.count =
+        queue.Take(now, std::span(group.requests).first(options.max_append_batch), compatible, [&](Request& r) {
+          EndQueued(r, now_us);
+          ++metrics.queue_expired;
+          if (r.sampled) r.completed_us = now_us;
+          r.result.code = Code::kDeadlineExceeded;
+          r.done = r.started = true;
+          ++metrics.completing;
+          r.completion.notify_one();
+        });
+    if (!group.count) return false;
+    auto* first = group.requests[0];
     group.trace = {};
     group.trace.sampled = first->sampled;
     group.individual_results = false;
-    uint64_t total = first->length;
-    if (first->operation == Operation::Append) {
-      for (auto it = std::next(selected); it != queue.end() && group.count < options.max_append_batch; ++it) {
-        auto* r = *it;
-        if (r->id != first->id) continue;
-        if (r->operation != first->operation) break;  // Lifecycle/read boundary: never batch across it.
-        if (total >= kBatchTarget || r->length > kBatchTarget - total) break;
-        if (r->trace_options.trace_id != first->trace_options.trace_id ||
-            r->trace_options.max_timeout_ms != first->trace_options.max_timeout_ms ||
-            r->trace_options.force_log != first->trace_options.force_log)
-          break;
-        if (r->unique_id != first->unique_id || r->offset != first->offset + total) break;
-        group.requests[group.count++] = r;
-        total += r->length;
-      }
-    }
     const auto selected_us = group.trace.sampled ? SystemUtil::MonotonicMicros() : 0;
     for (size_t i = 0; i < group.count; ++i) {
       auto& r = *group.requests[i];
@@ -544,7 +574,6 @@ struct ClientCore::Impl : ClientCoreUtil {
       ++metrics.operations[operation].groups;
       metrics.operations[operation].fragments += group.count;
     }
-    queue.erase(std::remove_if(queue.begin(), queue.end(), [](auto* r) { return r->started; }), queue.end());
     if (group.trace.sampled) {
       group.selected_us = SystemUtil::MonotonicMicros();
       *group.trace.Time(KYTESTORE_CLIENT_SELECT) = group.selected_us - now_us;
@@ -566,7 +595,7 @@ struct ClientCore::Impl : ClientCoreUtil {
         if (group.trace.touched & (1u << i)) ClientMetrics::Observe(m.group[i], group.trace.us[i]);
     }
     metrics.executing -= group.count;
-    if (Mutates(group.first().operation)) writers.erase(group.first().id);
+    if (Mutates(group.first().operation)) queue.FinishWrite(group.first().id);
     for (size_t i = 0; i < group.count; ++i) {
       auto* r = group.requests[i];
       if (!group.individual_results) {
@@ -577,6 +606,8 @@ struct ClientCore::Impl : ClientCoreUtil {
           r->result.message.clear();
         }
       }
+      if (r->operation == Operation::Read && r->result.ok() && Clock::now() >= r->deadline)
+        r->result.code = Code::kDeadlineExceeded;
       if (r->sampled) r->completed_us = SystemUtil::MonotonicMicros();
       ++metrics.completing;
       r->done = true;
@@ -586,7 +617,7 @@ struct ClientCore::Impl : ClientCoreUtil {
     lane.busy = false;
     --counters.active_channels;
     // New arrivals signal wake_fd. Only queued work can now use the released lane or writer.
-    if (!queue.empty()) photon::thread_interrupt(dispatcher);
+    if (queue.Size()) photon::thread_interrupt(dispatcher);
     // Never access a caller-owned Request after unlocking.
     return !stopping;
   }
@@ -626,7 +657,8 @@ struct ClientCore::Impl : ClientCoreUtil {
       initialized = true;
       ready.notify_all();
     }
-    for (auto* r : queue) {
+    queue.Drain([&](Request& request) {
+      auto* r = &request;
       const auto now = r->sampled ? SystemUtil::MonotonicMicros() : 0;
       EndQueued(*r, now);
       if (r->sampled) r->completed_us = now;
@@ -634,8 +666,7 @@ struct ClientCore::Impl : ClientCoreUtil {
       r->done = true;
       ++metrics.completing;
       r->completion.notify_one();
-    }
-    queue.clear();
+    });
     drained.notify_all();
   }
   void Run() {
@@ -647,7 +678,6 @@ struct ClientCore::Impl : ClientCoreUtil {
     try {
       const auto count = std::min(options.max_connections, options.max_inflight_requests);
       lanes.reserve(count);
-      writers.reserve(count);
       for (uint32_t i = 0; i < count; ++i) lanes.emplace_back(std::make_unique<Lane>(this));
       Result result;
       {
@@ -700,8 +730,8 @@ struct ClientCore::Impl : ClientCoreUtil {
     drained.wait(lock, [&] { return !owner_pending && inflight == 0; });
   }
   Result Submit(Operation op, uint64_t id, uint64_t offset, uint64_t length, std::string_view input,
-                uint64_t unique_id = 0, void* output = nullptr, ChunkInfo* info = nullptr, uint64_t* assigned = nullptr,
-                ReadAllocator allocate = nullptr, void* context = nullptr,
+                uint64_t unique_id = 0, ReadDestination output = nullptr, ChunkInfo* info = nullptr,
+                uint64_t* assigned = nullptr, ReadAllocator allocate = nullptr, void* context = nullptr,
                 kytestore_append_info_t* append_info = nullptr, kytestore_seal_info_t* seal_info = nullptr,
                 const ChunkFreezeToken* freeze = nullptr) {
     if (info) *info = {};
@@ -721,7 +751,8 @@ struct ClientCore::Impl : ClientCoreUtil {
       auto valid = ValidatePayload(length);
       if (!valid.ok()) return valid;
     }
-    if (op == Operation::Read && length && !output && !allocate) return {Code::kInvalidArgument, "null read buffer"};
+    if (op == Operation::Read && length && !output.data && output.vectors.empty() && !allocate)
+      return {Code::kInvalidArgument, "null read buffer"};
     const auto begin = Clock::now();
     auto expires = begin + std::chrono::microseconds(options.timeout_us);
     const auto caller_deadline_us = CallerDeadline();
@@ -733,6 +764,7 @@ struct ClientCore::Impl : ClientCoreUtil {
           begin + std::chrono::microseconds(std::min<uint64_t>(options.timeout_us, caller_deadline_us - began_us));
     }
     Request request{op, id, offset, length, PayloadReservation(payload ? length : 0), input, expires};
+    if (pool && op == Operation::Append) request.receipt_us = kytestore_client_exchange_receipt_deadline(UINT64_MAX);
     request.submitted_us = std::chrono::duration_cast<std::chrono::microseconds>(begin.time_since_epoch()).count();
     request.trace_options = tracing::Context::Options();
     request.unique_id = unique_id;
@@ -784,7 +816,7 @@ struct ClientCore::Impl : ClientCoreUtil {
       lock.unlock();
       Code failure = Code::kOk;
       try {
-        request.read_output = allocate(context, length);
+        request.read_output.data = allocate(context, length);
       } catch (const std::bad_alloc&) {
         failure = Code::kOutOfMemory;
       } catch (...) {
@@ -792,7 +824,7 @@ struct ClientCore::Impl : ClientCoreUtil {
       }
       lock.lock();
       if (request.sampled) request.prepare_us = SystemUtil::MonotonicMicros() - preparing_us;
-      if (failure != Code::kOk || !request.read_output) {
+      if (failure != Code::kOk || !request.read_output.data) {
         release();
         return Failed(request, {failure == Code::kInternal ? failure : Code::kOutOfMemory,
                                 "read buffer allocation failed; not sent"});
@@ -807,7 +839,7 @@ struct ClientCore::Impl : ClientCoreUtil {
       }
     }
     try {
-      queue.push_back(&request);
+      queue.Push(request, Mutates(op));
     } catch (const std::bad_alloc&) {
       release();
       return Failed(request, {Code::kOutOfMemory, "queue allocation failed; not sent"});
@@ -816,13 +848,13 @@ struct ClientCore::Impl : ClientCoreUtil {
     --metrics.preparing;
     preparing = false;
     metrics.queued_bytes += request.bytes;
-    metrics.queue_peak = std::max<uint64_t>(metrics.queue_peak, queue.size());
+    metrics.queue_peak = std::max<uint64_t>(metrics.queue_peak, queue.Size());
     Notify();
     if (!request.completion.wait_until(lock, request.deadline, [&] { return request.done; })) {
       if (!request.started) {
         EndQueued(request, request.sampled ? SystemUtil::MonotonicMicros() : 0);
         ++metrics.queue_expired;
-        queue.erase(std::find(queue.begin(), queue.end(), &request));
+        queue.Cancel(request);
         release();
         return Failed(request, {Code::kDeadlineExceeded, "client queue deadline exceeded; not sent"});
       }
@@ -858,7 +890,7 @@ Result ClientCore::Open(const ClientOptions& options, std::unique_ptr<ClientCore
 ClientStats ClientCore::GetStats() const {
   std::lock_guard lock(impl_->mutex);
   auto stats = impl_->counters;
-  stats.queued = impl_->queue.size();
+  stats.queued = impl_->queue.Size();
   stats.inflight = impl_->inflight;
   stats.inflight_bytes = impl_->inflight_bytes;
   return stats;
@@ -872,12 +904,14 @@ ClientMetricsSnapshot ClientCore::GetMetrics() const {
   result.struct_size = sizeof(result);
   result.version = KYTESTORE_CLIENT_METRICS_VERSION;
   result.sample_every = impl_->options.metrics_sample_every;
-  result.queued = impl_->queue.size();
+  result.queued = impl_->queue.Size();
   result.inflight = impl_->inflight;
   result.inflight_bytes = impl_->inflight_bytes;
-  if (!impl_->queue.empty()) result.oldest_queued_us = SystemUtil::MonotonicMicros() - impl_->queue.front()->queued_us;
-  for (const auto* r : impl_->queue)
-    if (ClientCoreUtil::Mutates(r->operation) && impl_->writers.contains(r->id)) ++result.writer_blocked;
+  const auto now = SystemUtil::MonotonicMicros();
+  impl_->queue.VisitPending([&](const auto& r, bool blocked) {
+    result.oldest_queued_us = std::max(result.oldest_queued_us, now - r.queued_us);
+    result.writer_blocked += blocked;
+  });
   result.request_limit = impl_->options.max_inflight_requests;
   result.byte_limit = impl_->options.max_inflight_bytes;
   result.channels = std::min(impl_->options.max_connections, impl_->options.max_inflight_requests);
@@ -906,6 +940,13 @@ Result ClientCore::MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t observ
 }
 Result ClientCore::ReadInto(uint64_t id, uint64_t offset, size_t length, void* output, uint64_t uid) {
   return impl_->Submit(Operation::Read, id, offset, length, {}, uid, output);
+}
+Result ClientCore::ReadUnitIntoV(uint64_t id, uint64_t uid, uint64_t offset, std::span<const iovec> output) {
+  if (!uid) return {Code::kInvalidArgument, "unbound unit read"};
+  size_t bytes;
+  auto status = ChunkServerClient::ReadVectorSize(output, bytes);
+  return status.ok() ? impl_->Submit(Operation::Read, id, offset, bytes, {}, uid, Impl::ReadDestination(output))
+                     : status;
 }
 Result ClientCore::ReadAllocated(uint64_t id, uint64_t offset, size_t length, ReadAllocator allocate, void* context) {
   if (!allocate) return {Code::kInvalidArgument, "null read allocator"};

@@ -49,6 +49,7 @@ class BlobExecutor {
     if (!count) return {};
     if (count == 1) return fn(0);
     const auto deadline = BlobDeadline::Current();
+    const auto receipt = BlobDeadline::Receipt();
     std::vector<Status> results(count);
     BlobCondition ready;
     std::mutex mutex;
@@ -56,7 +57,7 @@ class BlobExecutor {
     auto& pool = Units();
     for (size_t i = 0; i < count; ++i) {
       auto run = [&, i](bool started) {
-        BlobDeadline scope(deadline);
+        BlobDeadline scope(deadline, receipt);
         try {
           if (!started)
             results[i].code = KYTESTORE_OUT_OF_MEMORY;

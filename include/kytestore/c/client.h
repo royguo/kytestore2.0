@@ -1,6 +1,7 @@
 #ifndef KYTESTORE_C_CLIENT_H
 #define KYTESTORE_C_CLIENT_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "kytestore/c/client_metrics.h"
@@ -20,6 +21,7 @@ extern "C" {
 
 #define KYTESTORE_CLIENT_ABI_VERSION 7u
 typedef struct kytestore_client kytestore_client_t;
+struct iovec;
 
 // Trace settings for synchronous SDK calls on the current caller thread.
 // A nonzero ID and force_log emit one stage summary regardless of elapsed time.
@@ -255,6 +257,10 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read_into(kytestore_clie
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read_unit(kytestore_client_t*, uint64_t id, uint64_t unique_id,
                                                                   uint64_t offset, void* buffer, uint64_t length,
                                                                   uint64_t* bytes_read, kytestore_error_t*);
+// Read consecutive bytes of one bound unit into ordered, caller-owned segments. On error discard every segment.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read_unitv(kytestore_client_t*, uint64_t id, uint64_t unique_id,
+                                                                   uint64_t offset, const struct iovec* buffers,
+                                                                   size_t count, kytestore_error_t*);
 // Allocate the final destination only after reserving Client resources. Called
 // at most once, on the calling thread, before sending; NULL means allocation
 // failure. The caller owns/frees the destination, and discards it on failure.

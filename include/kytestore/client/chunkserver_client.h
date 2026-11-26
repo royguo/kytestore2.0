@@ -23,12 +23,13 @@ class ChunkServerClient {
   Result Connect(const std::string& host, std::uint16_t port,
                  std::uint64_t timeout_us = ClientOptions::kDefaultTimeoutUs, const ChunkServerTarget& expected = {},
                  ChunkServerTarget* observed = nullptr);
+  bool IdleDisconnected() const;  // Owner-only preflight before issuing an Append on a reused stream.
   Result SetTimeout(std::uint64_t timeout_us);
   Result Create(std::uint64_t id, ChunkCreateProfile options = {}, uint64_t* created_uid = nullptr);
   Result Append(std::uint64_t id, uint64_t unique_id, std::uint64_t expect_offset, std::string_view data);
   Result AppendV(std::uint64_t id, uint64_t unique_id, uint64_t expect_offset, std::span<const std::string_view> parts,
                  ClientGroupTrace* trace = nullptr, bool grouped = false, uint64_t* assigned_offset = nullptr,
-                 kytestore_append_info_t* info = nullptr);
+                 kytestore_append_info_t* info = nullptr, uint64_t receipt_deadline_us = 0);
   Result MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t observed_eof);
   // Requires an explicitly bound node and disk. Only OK supplies a frozen
   // observation. Retry an uncertain outcome with the same UID and token.
@@ -40,7 +41,9 @@ class ChunkServerClient {
   Result GetReplicaInfo(uint64_t id, ReplicaDescriptor& descriptor);
   Result Repair(const ChunkRepairRequest&, ChunkRepairResult&);
   Result OpenReplica(uint64_t id, ReplicaDescriptor& descriptor);
-  Result ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers);
+  Result ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers, ClientGroupTrace* trace = nullptr,
+                   uint64_t uid = 0);
+  static Result ReadVectorSize(std::span<const iovec>, size_t& bytes);
   Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0);
   // Buffer may contain partial bytes on failure; caller must discard them.
   Result ReadInto(std::uint64_t id, std::uint64_t offset, std::size_t length, void* output,

@@ -35,7 +35,10 @@ int main() {
   char buffer{};
   std::size_t received = 1;
   assert(handle.Append("data", result).code == KYTESTORE_CLOSED);
-  assert(handle.AppendAsync("data", result, done).code == KYTESTORE_CLOSED);
-  assert(handle.PReadAsync(0, &buffer, 1, received, done).code == KYTESTORE_CLOSED);
+  assert(handle.AppendAsync("data", result, done, 55).code == KYTESTORE_CLOSED);
+  assert(handle.PReadAsync(0, &buffer, 1, received, done, 67).code == KYTESTORE_CLOSED);
+  kytestore::BlobReadRange ranges[] = {{0, &buffer, 1, 0, {}}};
+  assert(handle.MultiPRead(ranges, 1).code == KYTESTORE_CLOSED);
+  assert(handle.MultiPReadAsync(ranges, 1, done, 79).code == KYTESTORE_CLOSED);
   assert(done.calls == 0 && received == 0 && handle.Close().ok());
 }

@@ -12,6 +12,7 @@
 #include "kyte/meta/mysql_store.h"
 #include "kyte/protocol/uaw_redo.h"
 #include "kyte/root/client.h"
+#include "kytestore/c/io_limits.h"
 #include "kytestore/chunk_sdk.h"
 #include "kytestore/sdk.h"
 #include "kytestore/system_util.h"
@@ -20,7 +21,13 @@ namespace kytestore::tests::blob_cluster_driver {
 using namespace kyte::meta;
 class Cluster {
  public:
-  Cluster(std::string address) : address_(std::move(address)) { Ok(sdk_.Initialize({address_, 3000})); }
+  // Outage cases deliberately stop services across multiple source attempts. Give data and control calls
+  // the scenario budget. Individual queue-expiry cases set their own short deadline.
+  static SdkOptions OutageOptions(SdkOptions options) {
+    options.read_timeout_ms = options.write_timeout_ms = options.request_timeout_ms;
+    return options;
+  }
+  Cluster(std::string address) : address_(std::move(address)) { Ok(sdk_.Initialize(OutageOptions({address_, 3000}))); }
   static void Ok(const auto& s, unsigned line = __builtin_LINE()) {
     if (!s.ok()) {
       std::cerr << "unexpected status at line " << line << " code=" << int(s.code) << " " << s.message;
@@ -103,6 +110,7 @@ class Cluster {
     Write(writer, payload.substr(7 * packet, packet), 7 * packet);
     Write(writer, payload.substr(stripe, stripe), stripe);
     Read(writer, stripe - 7, payload.substr(stripe - 7, 31));
+    VerifySparseRead(writer, payload, sdk_);
     Pause("RESUME_CONTROL");
     Write(writer, payload.substr(2 * stripe, 8193), 2 * stripe);
     // An idle writer must renew its lease independently of the application.
@@ -125,7 +133,7 @@ class Cluster {
     }
     // The same opened route table serves both groups after a failed refresh.
     Sdk offline;
-    Ok(offline.Initialize({address_, 500}));
+    Ok(offline.Initialize(OutageOptions({address_, 500})));
     BlobHandle cached;
     Ok(offline.OpenBlob(id, BlobOpenMode::ReadOnly, cached));
     Pause("PAUSE_CONTROL");
@@ -135,6 +143,11 @@ class Cluster {
     const auto unavailable = cached.PRead(2 * stripe + 8195, suffix, sizeof(suffix), got);
     assert(!got && (unavailable.code == KYTESTORE_UNAVAILABLE || unavailable.code == KYTESTORE_DEADLINE_EXCEEDED ||
                     unavailable.code == KYTESTORE_IO_TIMEOUT));
+    char known = 0;
+    BlobReadRange offline_ranges[] = {{2 * stripe + 8195, suffix, 2}, {11, &known, 1}};
+    assert(!cached.MultiPRead(offline_ranges, 2).ok());
+    assert(offline_ranges[0].status.code && !offline_ranges[0].bytes_read);
+    assert(!offline_ranges[1].status.code && offline_ranges[1].bytes_read == 1 && known == payload[11]);
     Read(cached, 2 * stripe - 3, payload.substr(2 * stripe - 3, 12));
     assert(Metric(offline, "kytestore_sdk_blob_parallel_read_groups_total") >= 2);
     Pause("RESUME_CONTROL");
@@ -249,6 +262,7 @@ class Cluster {
       degraded(aw, 0, {0}, 17, payload.substr(17, 97));
       if (geometry.parity_units == 1) {
         degraded(aw, 0, {0, 1}, 17, payload.substr(17, 97), false);
+        degraded(aw, 0, {0, 1}, 13, payload.substr(13, n + 91), false);
         VerifyReplacement(aw, payload.substr(0, 3 * n));
       }
     }
@@ -259,6 +273,7 @@ class Cluster {
     Write(extent, payload.substr(0, 256U << 10), 0);
     Ok(extent.Close());
     VerifySharedCooldown(stalled, payload.substr(0, 4096));
+    VerifyPlannedRead(stalled, payload.substr(17, (256U << 10) - 36));
     degraded(stalled, 0, {0, 1}, 0, payload.substr(0, 256U << 10));
     BlobId snapshot;
     Ok(sdk_.CreateBlob({2 * stripe, ReplicaType::EcUaw, "snapshot-tail", {5, 2, 5 * 32768}}, snapshot));
@@ -269,6 +284,7 @@ class Cluster {
     Write(partial, payload.substr(tail_start + 65539, 17), tail_start + 65539);
     Ok(partial.Close());
     degraded(snapshot, 0, {0, 1}, tail_start + 17, payload.substr(tail_start + 17, 97));
+    degraded(snapshot, 0, {0}, tail_start - 91, payload.substr(tail_start - 91, 91 + 65553));
     VerifyReplacement(snapshot, payload.substr(0, tail_start + 65556));
 
     VerifyPartialFailure({2U << 20, ReplicaType::EcUaw, "lost-parity"}, 7 * packet, 10, packet, payload);
@@ -292,7 +308,7 @@ class Cluster {
   static constexpr size_t kLostStripe = 512U << 10, kLostEnd = kLostStripe + 65536 + 68;
   void CreatingWriter() {
     Sdk isolated;
-    Ok(isolated.Initialize({address_, 20000}));
+    Ok(isolated.Initialize(OutageOptions({address_, 20000})));
     BlobId id;
     Ok(isolated.LookupBlobId("private-orphan", id));
     BlobHandle handle;
@@ -305,7 +321,7 @@ class Cluster {
       // Isolate the temporary control outage from the cooldowns of earlier
       // fault cases. The writer's six-second lease must cover the outage.
       Sdk sdk;
-      Ok(sdk.Initialize({address_, 1200}));
+      Ok(sdk.Initialize(OutageOptions({address_, 1200})));
       BlobId id;
       Ok(sdk.CreateBlob({3 * group, ReplicaType::Replica, partial ? "partial-rotation" : "clean-rotation", {}, 2}, id));
       BlobHandle writer;
@@ -516,6 +532,61 @@ class Cluster {
     assert(at != std::string::npos);
     return std::stoull(text.substr(at + key.size()));
   }
+  // The two 64 KiB intervals share a physical column across stripes. Smaller intervals at the same starts
+  // leave a physical hole. Check wire work as well as contents, with the ranges in reverse Blob order.
+  static void VerifySparseRead(BlobHandle& handle, std::string_view bytes, Sdk& sdk) {
+    constexpr size_t packet = 64U << 10, stripe = 8 * packet;
+    constexpr std::string_view direct = "kytestore_sdk_blob_read_extents_total{route=\"direct\"}";
+    std::string first(packet + 2, '?'), second(packet + 2, '?');
+    for (size_t length : {packet, size_t{4096}}) {
+      BlobReadRange ranges[] = {{stripe, second.data() + 1, length}, {0, first.data() + 1, length}};
+      const auto before = Metric(sdk, direct);
+      Completion cb;
+      Ok(handle.MultiPReadAsync(ranges, 2, cb));
+      Ok(cb.promise.get_future().get());
+      assert(Metric(sdk, direct) - before == (length == packet ? 1 : 2));
+      for (const auto& r : ranges)
+        assert(!r.status.code && r.bytes_read == length &&
+               std::string_view(static_cast<char*>(r.buffer), length) == bytes.substr(r.offset, length));
+      assert(first.front() == '?' && first.back() == '?' && second.front() == '?' && second.back() == '?');
+    }
+    // Cross an ordinary PRead boundary, request overlapping input including a duplicate, and leave an empty slot.
+    BlobReadRange overlap[] = {
+        {packet - 3, first.data(), 7}, {packet - 3, second.data(), 7}, {7, nullptr, 0}, {packet, first.data() + 9, 3}};
+    Ok(handle.MultiPRead(overlap, std::size(overlap)));
+    for (const auto& r : overlap) {
+      assert(!r.status.code && r.bytes_read == r.length);
+      if (r.length)
+        assert(std::string_view(static_cast<char*>(r.buffer), r.length) == bytes.substr(r.offset, r.length));
+    }
+    Completion rejected;
+    auto never = rejected.promise.get_future();
+    BlobReadRange bad[] = {{0, first.data(), 3, 99}, {4, first.data() + 2, 1, 98}};
+    auto invalid = [&](kytestore_status_t expected) {
+      assert(handle.MultiPReadAsync(bad, 2, rejected).code == expected && bad[0].bytes_read == 99);
+    };
+    invalid(KYTESTORE_INVALID_ARGUMENT);
+    bad[1].buffer = bad;
+    invalid(KYTESTORE_INVALID_ARGUMENT);
+    bad[1].buffer = nullptr;
+    invalid(KYTESTORE_INVALID_ARGUMENT);
+    bad[1].buffer = second.data();
+    bad[1].offset = UINT64_MAX;
+    invalid(KYTESTORE_OFFSET_OVERFLOW);
+    bad[1].offset = 0;
+    bad[1].length = KYTESTORE_IO_HARD_LIMIT;
+    invalid(KYTESTORE_REQUEST_TOO_LARGE);
+    assert(handle.MultiPReadAsync(nullptr, 1, rejected).code == KYTESTORE_INVALID_ARGUMENT);
+    assert(handle.MultiPReadAsync(bad, KYTESTORE_BLOB_MAX_READ_RANGES + 1, rejected).code ==
+           KYTESTORE_REQUEST_TOO_LARGE);
+    assert(never.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    Completion empty;
+    Ok(handle.MultiPReadAsync(nullptr, 0, empty));
+    Ok(empty.promise.get_future().get());
+    Ok(handle.MultiPRead(overlap, 1));
+    assert(overlap[0].bytes_read == 7);
+  }
+
   void VerifyPublishedEof() {
     BlobId id;
     Ok(sdk_.CreateBlob({128, ReplicaType::Replica, "published-eof", {}, 3}, id));
@@ -548,6 +619,16 @@ class Cluster {
     Ok(writer.Close());
     Read(reader, 3, "def");
     assert(Metric(observer, refreshes) == 2);
+    char outputs[10]{};
+    BlobReadRange mixed[] = {
+        {8, nullptr, 0}, {5, outputs, 4}, {6, outputs + 4, 1}, {7, outputs + 5, 1}, {2, outputs + 6, 2}};
+    auto status = reader.MultiPRead(mixed, std::size(mixed));
+    assert(status.code == KYTESTORE_OUT_OF_RANGE && mixed[0].status.code == status.code && !mixed[0].bytes_read);
+    assert(!mixed[1].status.code && mixed[1].bytes_read == 1 && outputs[0] == 'f');
+    assert(!mixed[2].status.code && !mixed[2].bytes_read);
+    assert(mixed[3].status.code == KYTESTORE_OUT_OF_RANGE && !mixed[3].bytes_read);
+    assert(!mixed[4].status.code && mixed[4].bytes_read == 2 && std::string_view(outputs + 6, 2) == "cd");
+    assert(Metric(observer, refreshes) == 3);
     Ok(reader.Close());
   }
   class Gate final : public BlobCompletion {
@@ -566,6 +647,21 @@ class Cluster {
     Ok(sdk_.OpenBlob(id, BlobOpenMode::Append, writer));
     constexpr size_t count = 8;
     const std::string data = "01234567";
+    {
+      Gate gate;
+      BlobAppendResult marker{}, expired{}, dependent{};
+      Completion timeout, cancelled;
+      Ok(writer.AppendAsync({}, marker, gate));
+      gate.entered.get_future().wait();
+      Ok(writer.AppendAsync("x", expired, timeout, 2));
+      Ok(writer.AppendAsync("y", dependent, cancelled, 3000));
+      std::this_thread::sleep_for(std::chrono::milliseconds(12));
+      gate.release.set_value();
+      assert(timeout.promise.get_future().get().code == KYTESTORE_DEADLINE_EXCEEDED);
+      const auto status = cancelled.promise.get_future().get();
+      assert(status.code == KYTESTORE_CANCELLED && status.cause_code == KYTESTORE_DEADLINE_EXCEEDED);
+      assert(expired.offset == UINT64_MAX && dependent.offset == UINT64_MAX);
+    }
     Gate gate;
     BlobAppendResult empty{};
     Ok(writer.AppendAsync({}, empty, gate));
@@ -583,7 +679,7 @@ class Cluster {
     assert(Metric(sdk_, "kytestore_sdk_blob_batched_requests_total{operation=\"append\"}") >= count);
 
     Sdk reader;
-    Ok(reader.Initialize({address_, 3000}));
+    Ok(reader.Initialize(OutageOptions({address_, 3000})));
     BlobHandle a, b;
     Ok(reader.OpenBlob(id, BlobOpenMode::ReadOnly, a));
     Ok(reader.OpenBlob(id, BlobOpenMode::ReadOnly, b));
@@ -611,6 +707,37 @@ class Cluster {
     assert(bad.promise.get_future().get().code == KYTESTORE_OUT_OF_RANGE && !missed);
     assert(Metric(reader, "kytestore_sdk_blob_batched_requests_total{operation=\"pread\"}") == count);
     assert(Metric(reader, "kytestore_sdk_blob_disk_connections_total") == 1);
+    {
+      Gate gate;
+      Completion timeout, scatter;
+      Ok(a.PReadAsync(0, nullptr, 0, zero, gate));
+      gate.entered.get_future().wait();
+      BlobReadRange request[] = {{0, &output[0], 1}, {4, &output[1], 1}};
+      Ok(a.MultiPReadAsync(request, 2, scatter, 2));
+      Ok(a.PReadAsync(0, &outside, 1, missed, timeout, 2));
+      std::this_thread::sleep_for(std::chrono::milliseconds(12));
+      gate.release.set_value();
+      assert(scatter.promise.get_future().get().code == KYTESTORE_DEADLINE_EXCEEDED);
+      assert(timeout.promise.get_future().get().code == KYTESTORE_DEADLINE_EXCEEDED && !missed);
+      for (auto& r : request) assert(r.status.code == KYTESTORE_DEADLINE_EXCEEDED && !r.bytes_read);
+    }
+    Gate head, multi;
+    Completion following, empty_batch;
+    Ok(a.PReadAsync(0, nullptr, 0, zero, head));
+    head.entered.get_future().wait();
+    BlobReadRange batch[] = {{4, &output[0], 1}, {0, &output[1], 1}};
+    Ok(a.MultiPReadAsync(batch, std::size(batch), multi));
+    Ok(a.PReadAsync(2, &output[2], 1, got[2], following));
+    Ok(a.MultiPReadAsync(nullptr, 0, empty_batch));
+    auto after = following.promise.get_future();
+    head.release.set_value();
+    multi.entered.get_future().wait();
+    assert(output[0] == '4' && output[1] == '0' && batch[0].bytes_read == 1 && batch[1].bytes_read == 1);
+    assert(after.wait_for(std::chrono::seconds(0)) == std::future_status::timeout);
+    multi.release.set_value();
+    Ok(after.get());
+    Ok(empty_batch.promise.get_future().get());
+    assert(output[2] == '2' && got[2] == 1);
     Ok(a.Close());
     Ok(b.Close());
 
@@ -705,12 +832,20 @@ class Cluster {
     constexpr uint64_t data_one = 1ULL << 1, redo_zero = 1ULL << 4, redo_one = 1ULL << 5;
     publish(data_one | redo_zero | redo_one, donor);
     Sdk reader;
-    Ok(reader.Initialize({address_, 8000, 3000}));
+    Ok(reader.Initialize(OutageOptions({address_, 8000, 3000})));
     BlobHandle handle;
     Ok(reader.OpenBlob(id, BlobOpenMode::ReadOnly, handle));
     const unsigned spare = group.plan.replicas.at(5).target == donor.target ? 4 : 5;
     Pause("STOP_UNIT " + group.plan.replicas.at(spare).target.disk_id);
-    auto reading = std::async(std::launch::async, [&] { Read(handle, 0, std::string_view(original).substr(0, 128)); });
+    auto reading = std::async(std::launch::async, [&] {
+      char a[57], b[31];
+      BlobReadRange reads[] = {{0, a, sizeof(a)}, {97, b, sizeof(b)}};
+      Ok(handle.MultiPRead(reads, std::size(reads)));
+      for (const auto& r : reads)
+        assert(!r.status.code && r.bytes_read == r.length &&
+               std::string_view(static_cast<char*>(r.buffer), r.length) ==
+                   std::string_view(original).substr(r.offset, r.length));
+    });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!Metric(reader, "kytestore_sdk_blob_uaw_digest_mismatches_total")) {
       assert(std::chrono::steady_clock::now() < deadline);
@@ -730,9 +865,53 @@ class Cluster {
     publish(group.eligible_slots, group.plan.replicas[1]);
   }
 
+  void VerifyPlannedRead(BlobId stalled, std::string_view expected) {
+    // Four columns span sixteen stripes. Even with one network slot, each column is a single
+    // UID-bound read and a lost column can collect enough decoding inputs across successive completions.
+    Sdk narrow;
+    SdkOptions narrow_options{address_, 3000, 125};
+    narrow_options.read_timeout_ms = 3000;
+    narrow_options.max_inflight_rpcs = 1;
+    Ok(narrow.Initialize(narrow_options));
+    BlobHandle planned;
+    Ok(narrow.OpenBlob(stalled, BlobOpenMode::ReadOnly, planned));
+    const std::string direct = "kytestore_sdk_blob_read_extents_total{route=\"direct\"}";
+    const auto before = Metric(narrow, direct);
+    Read(planned, 17, expected);
+    assert(Metric(narrow, direct) - before == 4);
+    // More logical fragments than fit in one planning window, with a full public descriptor array.
+    std::array<BlobReadRange, KYTESTORE_BLOB_MAX_READ_RANGES> many;
+    constexpr size_t length = 3 * 4096 + 1;
+    std::string storage(many.size() * length, '?');
+    for (size_t i = 0; i < many.size(); ++i)
+      many[i] = {17 + i * 7919 % (expected.size() - length), storage.data() + i * length, length, 0, {}};
+    Ok(planned.MultiPRead(many.data(), many.size()));
+    for (const auto& r : many)
+      assert(!r.status.code && r.bytes_read == length &&
+             std::string_view(static_cast<char*>(r.buffer), length) == expected.substr(r.offset - 17, length));
+    Pause("STOP_UNIT " + Groups(stalled).front().plan.replicas.front().target.disk_id);
+    std::string scattered(expected.size() + 2, '?');
+    Completion callback;
+    size_t got = 0;
+    Ok(planned.PReadAsync(17, scattered.data() + 1, expected.size(), got, callback));
+    Ok(callback.promise.get_future().get());
+    assert(got == expected.size() && std::string_view(scattered).substr(1, got) == expected);
+    assert(scattered.front() == '?' && scattered.back() == '?');
+    assert(Metric(narrow, "kytestore_sdk_blob_inflight_rpcs_peak") == 1);
+    char a[23], b[47], c[19];
+    BlobReadRange ranges[] = {{16384 + 31, a, sizeof(a)}, {4096 + 31, b, sizeof(b)}, {31, c, sizeof(c)}};
+    Ok(planned.MultiPRead(ranges, std::size(ranges)));
+    for (const auto& r : ranges) {
+      assert(!r.status.code && r.bytes_read == r.length);
+      assert(std::string_view(static_cast<char*>(r.buffer), r.length) == expected.substr(r.offset - 17, r.length));
+    }
+    assert(Metric(narrow, "kytestore_sdk_blob_inflight_rpcs_peak") == 1);
+    Pause("RESUME_UNIT");
+    Ok(planned.Close());
+  }
   void VerifySharedCooldown(BlobId id, std::string_view expected) {
     Sdk sdk;
-    Ok(sdk.Initialize({address_, 3000, 125, 5000}));
+    Ok(sdk.Initialize(OutageOptions({address_, 3000, 125, 5000})));
     BlobHandle first, second;
     Ok(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, first));
     Ok(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, second));
@@ -913,7 +1092,7 @@ class Cluster {
     const auto original = Groups(id).front().plan;
     const auto& old = original.replicas.front();
     Sdk readers;
-    Ok(readers.Initialize({address_, 8000, 150}));
+    Ok(readers.Initialize(OutageOptions({address_, 8000, 150})));
     BlobHandle cached, concurrent;
     BlobStat published;
     const auto publish_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);

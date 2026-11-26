@@ -73,6 +73,7 @@ class PhotonWireIO {
   // Exact transfers with a single operation deadline shared by CRC, header and body.
   struct Deadline : kyte::v2::local::IoDeadline {
     using IoDeadline::IoDeadline;
+    explicit Deadline(IoDeadline end) : IoDeadline(end) {}
     bool Apply(photon::net::ISocketStream* stream) const {
       const auto left = Remaining();
       if (!left) {
@@ -127,7 +128,7 @@ class PhotonWireIO {
   // Scatter directly into final payload locations, checking only received bytes.
   // Like SendV, advance descriptors after partial transfers; never flatten data.
   static bool ReceiveV(photon::net::ISocketStream* s, iovec* vectors, size_t count, const Deadline& deadline,
-                       uint32_t* crc, IoTrace* trace = nullptr) {
+                       uint32_t* crc, IoTrace* trace = nullptr, uint64_t* crc_us = nullptr) {
     IoStageScope receive(trace, IoStage::Receive);
     size_t worked = 0;
     if (trace) {
@@ -155,19 +156,21 @@ class PhotonWireIO {
       IoTrace::Add(trace, IoCounter::ReceiveBytes, n);
       worked += n;
       size_t remaining = n;
-      IoStageScope checksum(trace, IoStage::RequestCrc);
-      while (remaining) {
-        const auto bytes = std::min(remaining, vectors->iov_len);
-        if (crc) *crc = kyte::v2::local::ExtendCrc32c(*crc, {static_cast<char*>(vectors->iov_base), bytes});
-        remaining -= bytes;
-        vectors->iov_base = static_cast<char*>(vectors->iov_base) + bytes;
-        vectors->iov_len -= bytes;
-        if (!vectors->iov_len) {
-          ++vectors;
-          --count;
+      {
+        CrcTimer cpu(crc_us);
+        IoStageScope checksum(trace, IoStage::RequestCrc);
+        while (remaining) {
+          const auto bytes = std::min(remaining, vectors->iov_len);
+          if (crc) *crc = kyte::v2::local::ExtendCrc32c(*crc, {static_cast<char*>(vectors->iov_base), bytes});
+          remaining -= bytes;
+          vectors->iov_base = static_cast<char*>(vectors->iov_base) + bytes;
+          vectors->iov_len -= bytes;
+          if (!vectors->iov_len) {
+            ++vectors;
+            --count;
+          }
         }
       }
-      checksum.Stop();
       if (worked >= kWorkQuantum) {
         worked = 0;
         photon::thread_yield();

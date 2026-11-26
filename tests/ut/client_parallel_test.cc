@@ -567,6 +567,63 @@ void DeleteAfterLostReply() {
     peer.Join();
   }
 }
+enum class ScatterFault { None, BadPage, LateReply };
+// Hold the only lane until both logical readers are pending. The wire sees one UID-bound physical interval.
+// A failed aggregate is localized without retaining either caller's output after its completion.
+static void ScatterQueuedReads(ScatterFault fault) {
+  std::promise<void> entered, release;
+  Peer peer([&](int listener) {
+    int fd = Accept(listener);
+    auto gate = Read(fd);
+    entered.set_value();
+    release.get_future().wait();
+    Reply(fd, gate, Code::kOk, "g");
+    auto merged = Read(fd);
+    assert(Get(merged.header, 2) == 2 && Get(merged.header, 3) == 0 && Get(merged.header, 4) == 4 &&
+           Get(merged.header, 7) == 7);
+    if (fault == ScatterFault::LateReply) {
+      // Withhold the aggregate response until the short deadline closes its stream. Only the long reader
+      // can be reissued against a freshly bound CS connection.
+      char byte;
+      assert(recv(fd, &byte, 1, 0) == 0);
+      close(fd);
+      fd = Accept(listener);
+      auto right = Read(fd);
+      assert(Get(right.header, 3) == 2 && Get(right.header, 4) == 2);
+      Reply(fd, right, Code::kOk, "cd");
+    } else if (fault == ScatterFault::BadPage) {
+      Reply(fd, merged, Code::kCrcFailed, "bad page");
+      auto left = Read(fd);
+      assert(Get(left.header, 3) == 0 && Get(left.header, 4) == 2);
+      Reply(fd, left, Code::kOk, "ab");
+      auto right = Read(fd);
+      assert(Get(right.header, 3) == 2 && Get(right.header, 4) == 2);
+      Reply(fd, right, Code::kCrcFailed, "bad page");
+    } else
+      Reply(fd, merged, Code::kOk, "abcd");
+    close(fd);
+  });
+  auto client = Open(peer.port);
+  char g{}, a{}, b{}, right[2]{};
+  auto gate = std::async(std::launch::async, [&] { return client->ReadInto(1, 0, 1, &g); });
+  entered.get_future().wait();
+  auto later = std::async(std::launch::async, [&] { return client->ReadInto(2, 2, 2, right, 7); });
+  Wait([&] { return client->GetStats().queued == 1; });
+  const iovec buffers[] = {{&a, 1}, {&b, 1}};
+  auto earlier = std::async(std::launch::async, [&] {
+    if (fault == ScatterFault::LateReply) ClientCore::ExchangeCallerDeadline(SystemUtil::MonotonicMicros() + 150000);
+    return client->ReadUnitIntoV(2, 7, 0, buffers);
+  });
+  Wait([&] { return client->GetStats().queued == 2; });
+  release.set_value();
+  Check(gate.get());
+  const auto left = earlier.get();
+  assert(fault == ScatterFault::LateReply ? left.code == Code::kDeadlineExceeded : left.ok() && a == 'a' && b == 'b');
+  assert(g == 'g');
+  auto result = later.get();
+  assert(fault == ScatterFault::BadPage ? result.code == Code::kCrcFailed
+                                        : (result.ok() && std::string_view(right, 2) == "cd"));
+}
 void ReadIntoFailure() {
   Peer peer([](int listener) {
     int fd = Accept(listener);
@@ -1005,6 +1062,9 @@ int Entry(int, char**) {
   AggregationAndOffsets(true);
   AggregationAndOffsets(false, true);
   AggregationAndOffsets(false, false, true);
+  ScatterQueuedReads(ScatterFault::None);
+  ScatterQueuedReads(ScatterFault::BadPage);
+  ScatterQueuedReads(ScatterFault::LateReply);
   ReadIntoFailure();
   InvalidAppendReceipt();
   LostSingleResponse();

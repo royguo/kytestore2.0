@@ -13,13 +13,14 @@
 
 namespace kytestore {
 using BlobAppendResult = kytestore_blob_append_result_t;
+using BlobReadRange = kytestore_blob_read_range_t;
 
 enum class BlobOpenMode : uint32_t { ReadOnly = KYTESTORE_BLOB_READ_ONLY, Append = KYTESTORE_BLOB_APPEND };
 
 struct SdkOptions {
   std::string_view rootserver_endpoints{};  // Comma-separated RootServer seed addresses used for discovery.
   uint32_t request_timeout_ms =
-      KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS;  // Deadline for a complete foreground call in milliseconds.
+      KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS;  // Deadline for a control-plane call in milliseconds.
   uint32_t read_source_timeout_ms =
       KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS;  // Deadline for one physical read source in milliseconds.
   uint32_t read_source_cooldown_ms =
@@ -29,6 +30,9 @@ struct SdkOptions {
   uint32_t io_threads = KYTESTORE_BLOB_DEFAULT_IO_THREADS;  // Number of CS network threads in this SDK.
   uint32_t max_inflight_rpcs =
       KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS;  // Maximum concurrent physical CS requests across the SDK.
+  uint32_t read_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;   // End-to-end read deadline in milliseconds.
+  uint32_t write_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;  // Append send deadline in milliseconds.
+  uint32_t connections_per_disk = 1;  // Physical streams sharing the SDK-wide RPC limit per disk (1 or 2).
 };
 
 struct BlobStat {
@@ -107,19 +111,31 @@ class BlobHandle {
 
   // A final OK supplies the appended range. OutcomeUnknown means some or all
   // bytes may already be present, so replaying data can duplicate the append.
-  Status Append(std::string_view data, BlobAppendResult& out) {
-    return detail::BlobStatus(kytestore_blob_append(handle_, data.data(), data.size(), &out, {}));
+  Status Append(std::string_view data, BlobAppendResult& out, uint32_t timeout_ms = 0) {
+    return detail::BlobStatus(
+        kytestore_blob_append_with_timeout(handle_, data.data(), data.size(), &out, timeout_ms, {}));
   }
   // Async calls borrow buffers, outputs and the completion until Done. A
   // successful submission delivers the final status exactly once, possibly inline.
-  Status AppendAsync(std::string_view data, BlobAppendResult& out, BlobCompletion& done) {
-    return detail::BlobStatus(kytestore_blob_append(handle_, data.data(), data.size(), &out, done.Native()));
+  Status AppendAsync(std::string_view data, BlobAppendResult& out, BlobCompletion& done, uint32_t timeout_ms = 0) {
+    return detail::BlobStatus(
+        kytestore_blob_append_with_timeout(handle_, data.data(), data.size(), &out, timeout_ms, done.Native()));
   }
-  Status PRead(uint64_t offset, void* buffer, size_t length, size_t& bytes_read) const {
-    return detail::BlobStatus(kytestore_blob_pread(handle_, offset, buffer, length, &bytes_read, {}));
+  Status PRead(uint64_t offset, void* buffer, size_t length, size_t& bytes_read, uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(
+        kytestore_blob_pread_with_timeout(handle_, offset, buffer, length, &bytes_read, timeout_ms, {}));
   }
-  Status PReadAsync(uint64_t offset, void* buffer, size_t length, size_t& bytes_read, BlobCompletion& done) const {
-    return detail::BlobStatus(kytestore_blob_pread(handle_, offset, buffer, length, &bytes_read, done.Native()));
+  Status PReadAsync(uint64_t offset, void* buffer, size_t length, size_t& bytes_read, BlobCompletion& done,
+                    uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(
+        kytestore_blob_pread_with_timeout(handle_, offset, buffer, length, &bytes_read, timeout_ms, done.Native()));
+  }
+  Status MultiPRead(BlobReadRange* ranges, size_t count, uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(kytestore_blob_multipread_with_timeout(handle_, ranges, count, timeout_ms, {}));
+  }
+  Status MultiPReadAsync(BlobReadRange* ranges, size_t count, BlobCompletion& done, uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(
+        kytestore_blob_multipread_with_timeout(handle_, ranges, count, timeout_ms, done.Native()));
   }
   Status Sync(uint64_t& synced_end) { return detail::BlobStatus(kytestore_blob_sync(handle_, &synced_end)); }
   Status Close() { return detail::BlobStatus(kytestore_blob_close(handle_)); }
@@ -138,10 +154,10 @@ class Sdk {
 
   // Initializes local configuration without waiting for a reachable server.
   Status Initialize(const SdkOptions& options) {
-    return detail::BlobStatus(kytestore_blob_client_init(
+    return detail::BlobStatus(kytestore_blob_client_init_with_io_options(
         {detail::BlobView(options.rootserver_endpoints), options.request_timeout_ms, options.read_source_timeout_ms,
          options.read_source_cooldown_ms, options.max_memory_bytes, options.io_threads, options.max_inflight_rpcs},
-        &client_));
+        {options.read_timeout_ms, options.write_timeout_ms, options.connections_per_disk}, &client_));
   }
   Status GetMetricsText(std::string& text) const {
     char buffer[KYTESTORE_BLOB_METRICS_TEXT_CAPACITY];

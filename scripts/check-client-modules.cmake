@@ -15,7 +15,7 @@ foreach(line IN LISTS blob_lines)
   list(APPEND blob_exports "${CMAKE_MATCH_1}")
 endforeach()
 list(SORT blob_exports)
-if(NOT blob_exports STREQUAL "append;client_init;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list_names;lookup_id;metrics_text;open;pread;rename;stat;sync;truncate;unlink")
+if(NOT blob_exports STREQUAL "append;append_with_timeout;client_init;client_init_with_io_options;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list_names;lookup_id;metrics_text;multipread;multipread_with_timeout;open;pread;pread_with_timeout;rename;stat;sync;truncate;unlink")
   message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
 endif()
 execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"
@@ -40,7 +40,8 @@ foreach(entry IN ITEMS io_pool_create io_pool_destroy io_pool_stats io_post io_c
     message(FATAL_ERROR "Missing private SDK runtime entry: ${entry}")
   endif()
 endforeach()
-if(NOT exports EQUAL 42 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
+if(NOT exports EQUAL 44 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_read_unitv@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_client_exchange_deadline@@KYTESTORE_CLIENT_7" OR

@@ -28,8 +28,9 @@ class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
     bool cooling = false;  // Source was under cooldown.
   };
   BlobReadBatch(std::shared_ptr<BlobRuntime> runtime, BlobId blob, const kyte::meta::ReadSlice& slice, EcLayout ec,
-                bool tail, bool probe, memory::InstanceBudget::Lease charge)
+                bool tail, bool probe, memory::InstanceBudget::Lease charge, std::shared_ptr<BlobReadSlots> slots)
       : runtime_(std::move(runtime)),
+        slots_(std::move(slots)),
         charge_(std::move(charge)),
         blob_(blob),
         group_(slice.group_id),
@@ -49,6 +50,7 @@ class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
   void Complete(Reply);
   Status Fetch(const Input&, std::string&, bool& cooling);
   std::shared_ptr<BlobRuntime> runtime_;
+  std::shared_ptr<BlobReadSlots> slots_;
   memory::InstanceBudget::Lease charge_;
   BlobId blob_;
   uint64_t group_;

@@ -1,3 +1,4 @@
+#include <array>
 #include <iostream>
 #include <thread>
 
@@ -25,7 +26,8 @@ class ClusterClient {
 
   void Run(std::string_view action, std::string_view identity, size_t adopted) {
     // Cold allocation at the 64 MiB boundary exercises normal SDK semantics. Outage trials use shorter deadlines.
-    const auto settings = action == "capacity-boundary" ? SdkOptions{address_} : SdkOptions{address_, 2200, 180, 250};
+    auto settings = action == "capacity-boundary" ? SdkOptions{address_} : SdkOptions{address_, 2200, 180, 250};
+    settings.read_timeout_ms = settings.write_timeout_ms = settings.request_timeout_ms;
     Check(sdk_.Initialize(settings), "initialize");
     if (action == "resize" || action == "verify-resize") {
       Resize(action == "resize", identity);
@@ -106,6 +108,7 @@ class ClusterClient {
         Require(pos != metrics.npos && std::stoull(metrics.substr(pos + key.size())) > 0,
                 "expected a degraded read on the selected disk");
         ReadExactly(h, 0, base_, true);
+        VerifySparse(h, base_);
         std::cout << "ROUTE " << route << std::endl;
       } else if (action == "readable")
         ReadExactly(h, 0, base_, true);
@@ -312,6 +315,11 @@ class ClusterClient {
     size_t got = 1;
     Require(reader.PRead(stat.first_valid_offset - 1, &byte, 1, got).code == KYTESTORE_OUT_OF_RANGE && !got,
             "fresh reader exposed discarded prefix");
+    BlobReadRange mixed[] = {{stat.first_valid_offset - 1, nullptr, 0}, {stat.first_valid_offset, &byte, 1}};
+    const auto sparse = reader.MultiPRead(mixed, std::size(mixed));
+    Require(sparse.code == KYTESTORE_OUT_OF_RANGE && mixed[0].status.code == sparse.code && !mixed[0].bytes_read &&
+                !mixed[1].status.code && mixed[1].bytes_read == 1 && byte == bytes[stat.first_valid_offset],
+            "sparse reader lost the retained neighbor of a discarded range");
     ReadExactly(reader, stat.first_valid_offset, bytes.substr(stat.first_valid_offset, cut - stat.first_valid_offset),
                 true);
     ReadExactly(reader, cut, marker_, false);
@@ -379,6 +387,21 @@ class ClusterClient {
     Require(out.length == data.size(), "incomplete Append reported success");
     return out.offset;
   }
+  static void VerifySparse(BlobHandle& handle, std::string_view expected) {
+    std::array<std::array<char, 31>, 3> outputs{};
+    const auto width = std::min(expected.size(), outputs.front().size());
+    const auto last = expected.size() - width;
+    BlobReadRange ranges[] = {
+        {last, outputs[0].data(), width}, {0, outputs[1].data(), width}, {last / 2, outputs[2].data(), width}};
+    Completion done;
+    Check(handle.MultiPReadAsync(ranges, std::size(ranges), done), "submit sparse read");
+    Check(done.Wait(), "complete sparse read");
+    for (const auto& r : ranges)
+      Require(!r.status.code && r.bytes_read == width &&
+                  std::string_view(static_cast<char*>(r.buffer), width) == expected.substr(r.offset, width),
+              "sparse read returned different bytes or length");
+  }
+
   void Verify(std::string_view expected) {
     BlobStat stat;
     Check(sdk_.StatBlob(id_, stat), "stat");
@@ -388,6 +411,7 @@ class ClusterClient {
     BlobHandle reader;
     Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "open reader");
     ReadExactly(reader, 0, expected, false);
+    VerifySparse(reader, expected);
     const auto at = seed_ % expected.size();
     ReadExactly(reader, at, expected.substr(at), true);
     char suffix[2]{};

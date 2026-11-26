@@ -21,7 +21,7 @@ Status BlobIo::WriterSlice(uint64_t at, uint64_t length, ReadSlice& slice, bool 
   if (progress_.tail) {
     const auto& tail = view_.state.open_tail;
     const auto mask = tail && tail->plan.key == plan_.key ? tail->eligible_slots : UINT64_MAX;
-    find(plan_, progress_.tail->confirmed_length, progress_.tail->uaw, mask);
+    find(plan_, progress_.tail->confirmed_length, progress_.tail->uaw, mask & writer_read_slots_);
   }
   if (!plan) {
     for (const auto& c : view_.chunks) {
@@ -93,13 +93,16 @@ Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bo
     auto refresh = runtime_->read_maps.Refresh(id_, reason, read_map_);
     if (!refresh.ok()) {
       s.cause_code = refresh.code;
-    } else if (reason == BlobMetrics::StaleSource || !previous.map_version ||
-               previous.map_version != read_map_->map.info.map_version || previous.eof != read_map_->map.info.eof) {
+    } else if (BlobReadMaps::RetryAfterRefresh(reason, previous, read_map_)) {
       // A writer still owns its local active tail. Identical exhausted routes cannot add a source.
       auto retried = ReadMapped(attempt, offset, data, length, read);
       if (retried.code == KYTESTORE_UNAVAILABLE && !retried.cause_code) retried.cause_code = s.code;
       s = std::move(retried);
     }
+  }
+  if (s.ok() && BlobDeadline::Current().Expired()) {
+    read = 0;
+    s = {KYTESTORE_DEADLINE_EXCEEDED, "read verification exceeded the request deadline"};
   }
   if (!s.ok() && !speculative) {
     runtime_->metrics.Failed();
@@ -118,6 +121,8 @@ Status BlobIo::ReadMapped(ReadAttempt& attempt, uint64_t offset, char* data, siz
   const auto [first, visible] = ReadableRange();
   if (offset < first || offset > visible) return {KYTESTORE_OUT_OF_RANGE, "read offset outside published Blob range"};
   const size_t wanted = std::min<uint64_t>(length, visible - offset);
+  auto policy = BlobReadPlanner::kDefaults;
+  policy.parallelism = std::min(policy.parallelism, disks_.RpcLimit());
   size_t done = 0;
   while (done < wanted) {
     const auto at = offset + done;
@@ -130,7 +135,7 @@ Status BlobIo::ReadMapped(ReadAttempt& attempt, uint64_t offset, char* data, siz
     }
     const auto first_length = std::min<uint64_t>(left, first_slice.group_end - at);
     if (first_length == left) {
-      auto result = ReadRange(attempt, at, data + done, left, first_slice);
+      auto result = ReadRange(attempt, at, data + done, left, first_slice, policy);
       if (!result.ok()) return result;
       done += left;
       break;
@@ -142,7 +147,7 @@ Status BlobIo::ReadMapped(ReadAttempt& attempt, uint64_t offset, char* data, siz
     size_t groups = 1;
     // A writer may fetch a missing historical mapping only after every worker
     // borrowing the previous page has joined. Known groups are immutable here.
-    while (groups < slices.size() && boundaries[groups] < left) {
+    while (groups < std::min(slices.size(), policy.parallelism) && boundaries[groups] < left) {
       const auto pos = at + boundaries[groups];
       auto& next = slices[groups];
       status = LocateSlice(pos, left - boundaries[groups], next, false);
@@ -150,8 +155,10 @@ Status BlobIo::ReadMapped(ReadAttempt& attempt, uint64_t offset, char* data, siz
       if (!status.ok()) return status;
       boundaries[++groups] = std::min<uint64_t>(left, next.group_end - at);
     }
-    if (groups == 1) {
-      status = ReadRange(attempt, at, data + done, first_length, first_slice);
+    if (groups == 1 || !attempt.TryLimitRpcs(policy.parallelism)) {
+      auto share = policy;
+      if (groups > 1) share.parallelism = 1;
+      status = ReadRange(attempt, at, data + done, first_length, first_slice, share);
       if (!status.ok()) return status;
       done += first_length;
       continue;
@@ -160,8 +167,11 @@ Status BlobIo::ReadMapped(ReadAttempt& attempt, uint64_t offset, char* data, siz
     for (size_t i = 0; i < groups; ++i) attempts[i].Fork(attempt);
     runtime_->metrics.ReadGroups(groups);
     status = BlobExecutor::Parallel(runtime_, groups, [&](size_t i) {
+      const BlobReadPlanner::Policy share{policy.unit_bytes,
+                                          policy.parallelism / groups + (i < policy.parallelism % groups),
+                                          policy.parallel_bytes / groups};
       return ReadRange(attempts[i], at + boundaries[i], data + done + boundaries[i], boundaries[i + 1] - boundaries[i],
-                       slices[i]);
+                       slices[i], share);
     });
     for (size_t i = 0; i < groups; ++i) attempt.Merge(attempts[i]);
     if (!status.ok()) return status;
@@ -182,34 +192,50 @@ Status BlobIo::LocateSlice(uint64_t at, size_t length, ReadSlice& slice, bool fe
   return {};
 }
 
-Status BlobIo::ReadRange(ReadAttempt& attempt, uint64_t offset, char* data, size_t wanted, ReadSlice slice) {
+Status BlobIo::ReadRange(ReadAttempt& attempt, uint64_t offset, char* data, size_t wanted, ReadSlice slice,
+                         BlobReadPlanner::Policy policy) {
+  const auto type = writer_ ? view_.state.replica_type : read_map_->map.info.replica_type;
+  const auto geometry = writer_ ? view_.state.ec : read_map_->map.info.ec;
+  const size_t slots = slice.plan ? slice.plan->replicas.size() : read_map_->map.info.Slots();
+  // The mapper already proved this interval contiguous. Keep one-packet reads on the caller's stack.
+  if (wanted == slice.length && wanted <= KYTESTORE_IO_HARD_LIMIT)
+    return ReadExtent(attempt, slice, type, geometry, slots, offset - slice.group_start, data);
+  BlobReadActivity::Scan scan(runtime_->read_activity, slice.group_id, type != ReplicaType::Replica);
   size_t done = 0;
   while (done < wanted) {
     if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "expired during blob read"};
-    if (done) {
-      slice = {};
-      auto s = LocateSlice(offset + done, wanted - done, slice, false);
-      if (!s.ok()) return s;
-    }
-    slice.length = std::min<uint64_t>(slice.length, KYTESTORE_IO_HARD_LIMIT);
-    const auto type = writer_ ? view_.state.replica_type : read_map_->map.info.replica_type;
-    const auto geometry = writer_ ? view_.state.ec : read_map_->map.info.ec;
-    const size_t slots = slice.plan ? slice.plan->replicas.size() : read_map_->map.info.Slots();
     const auto local = offset + done - slice.group_start;
-    attempt.skipped = false;
-    attempt.refresh_reason = BlobMetrics::SourcesExhausted;
-    auto status = ReadSliceData(attempt, slice, type, geometry, slots, local, data + done);
-    if (!status.ok() && attempt.skipped && !BlobDeadline::Current().Expired()) {
-      // An advisory cooldown must not mask the last surviving readable quorum.
-      attempt.probe = true;
-      status = ReadSliceData(attempt, slice, type, geometry, slots, local, data + done);
-      attempt.probe = false;
+    auto window =
+        BlobReadPlanner::Next(type, geometry, local, wanted - done, slice.tail ? slice.tail->parity_prefix : UINT64_MAX,
+                              slice.eligible_slots, policy, scan.Count());
+    Status status;
+    if (window.columns == 1) {
+      slice.slot = slice.Position(geometry, local, window.length);
+      status = ReadExtent(attempt, slice, type, geometry, slots, local, data + done);
+    } else {
+      // Scheduling is optional under memory pressure. Inline reads still use the exact coalesced ranges.
+      if (window.workers > 1 && !attempt.TryLimitRpcs(policy.parallelism)) window.workers = 1;
+      status = ReadColumns(attempt, slice, window, type, geometry, slots, data + done);
     }
     if (!status.ok()) return status;
-    attempt.refresh_reason.reset();
-    done += slice.length;
+    done += window.length;
   }
   return {};
+}
+
+Status BlobIo::ReadExtent(ReadAttempt& attempt, const ReadSlice& slice, ReplicaType type, EcLayout ec, size_t slots,
+                          uint64_t local, char* out, const VerifiedRead* verified) {
+  attempt.skipped = false;
+  attempt.refresh_reason = BlobMetrics::SourcesExhausted;
+  auto status = ReadSliceData(attempt, slice, type, ec, slots, local, out, verified);
+  if (!status.ok() && attempt.skipped && !BlobDeadline::Current().Expired()) {
+    // An advisory cooldown must not mask the last surviving readable quorum.
+    attempt.probe = true;
+    status = ReadSliceData(attempt, slice, type, ec, slots, local, out, verified);
+    attempt.probe = false;
+  }
+  if (status.ok()) attempt.refresh_reason.reset();
+  return status;
 }
 }  // namespace kytestore::blob
 #endif

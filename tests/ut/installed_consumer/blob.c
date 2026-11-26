@@ -70,7 +70,17 @@ int main(void) {
   assert(append.offset == UINT64_MAX && append.length == 0);
   assert(kytestore_blob_pread(NULL, 0, &buffer, 1, &bytes, done).code == KYTESTORE_CLOSED);
   assert(count == 0 && bytes == 0 && buffer == 'x');
+  kytestore_blob_read_range_t ranges[] = {{.offset = 7, .buffer = &buffer, .length = 1, .bytes_read = 9}};
+  assert(kytestore_blob_multipread(NULL, ranges, 1, done).code == KYTESTORE_CLOSED);
+  assert(count == 0 && ranges[0].bytes_read == 9);
   assert(kytestore_blob_close(NULL).code == KYTESTORE_OK);
+  assert(kytestore_blob_append_with_timeout(NULL, "x", 1, &append, 37, done).code == KYTESTORE_CLOSED);
+  assert(kytestore_blob_pread_with_timeout(NULL, 0, &buffer, 1, &bytes, 37, done).code == KYTESTORE_CLOSED);
+  assert(kytestore_blob_multipread_with_timeout(NULL, ranges, 1, 37, done).code == KYTESTORE_CLOSED && !count);
+  kytestore_blob_client_release(client);
+  client = NULL;
+  const kytestore_blob_io_options_t io = {.read_timeout_ms = 47, .write_timeout_ms = 83, .connections_per_disk = 2};
+  assert(kytestore_blob_client_init_with_io_options(sdk_options, io, &client).code == KYTESTORE_OK);
   kytestore_blob_client_release(client);
   return 0;
 }

@@ -1,4 +1,4 @@
-"""Compile the installed README examples and run them against the installed servers."""
+"""Build the installed README and SDK guide examples and check their bytes on a live cluster."""
 import os
 from pathlib import Path
 import re
@@ -12,14 +12,16 @@ from mysql_fixture import private_database
 
 
 def exercise(prefix, work):
-    guide = (prefix / "share/doc/kytestore/getting-started.md").read_text()
-    api = guide.split("## Blob API\n", 1)[1].split("## Architecture\n", 1)[0]
+    docs = prefix / "share/doc/kytestore"
+    guide = (docs / "sdk-examples.md").read_text()
+    readme = (docs / "getting-started.md").read_text()
     examples = work / "examples"
     examples.mkdir()
-    for language, filename in (("c", "blob.c"), ("cpp", "blob.cc"), ("cmake", "CMakeLists.txt")):
-        blocks = re.findall(rf"^```{language}\n(.*?)^```$", api, re.M | re.S)
+    for document, language, filename in ((guide, "c", "blob.c"), (guide, "cpp", "blob.cc"),
+                                         (guide, "cmake", "CMakeLists.txt"), (readme, "cpp", "random_read.cc")):
+        blocks = re.findall(rf"^```{language}\n(.*?)^```$", document, re.M | re.S)
         if not blocks:
-            raise ValueError(f"README has no {language} example")
+            raise ValueError(f"installed documentation has no source for {filename}")
         (examples / filename).write_text("\n".join(blocks))
 
     build = examples / "build"
@@ -39,6 +41,17 @@ def exercise(prefix, work):
                     if output != message + "\n":
                         raise AssertionError(f"{name} {mode} returned {output!r}")
                     print(f"PASS {name} {mode} read back {message!r}", flush=True)
+                blob_name = f"release/{name}-async"
+                samples = subprocess.check_output([build / "random_read", cluster.address, blob_name],
+                                                  env=env, text=True, timeout=30).splitlines()
+                payload = message.encode()
+                if len(samples) != 2:
+                    raise AssertionError(f"expected two samples from {blob_name}, got {samples!r}")
+                for sample in samples:
+                    offset, value = map(int, sample.split())
+                    if not 0 <= offset < len(payload) or value != payload[offset]:
+                        raise AssertionError(f"incorrect random read from {blob_name}: {sample!r}")
+                print(f"PASS README random read on {blob_name}", flush=True)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 print(f"{log.name}\n{log.read_text(errors='replace')[-2000:]}", file=sys.stderr)

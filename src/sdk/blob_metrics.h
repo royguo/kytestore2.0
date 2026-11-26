@@ -17,6 +17,7 @@ class BlobMetrics {
   enum Refresh { EndOfFile, StaleSource, SourcesExhausted };
   void Served(Route route) noexcept { routes_[route].fetch_add(1, std::memory_order_relaxed); }
   void Refreshed(Refresh reason) noexcept { refreshes_[reason].fetch_add(1, std::memory_order_relaxed); }
+  void WriteRefresh() noexcept { write_refreshes_.fetch_add(1, std::memory_order_relaxed); }
   void JoinedRefresh() noexcept { refresh_joins_.fetch_add(1, std::memory_order_relaxed); }
   void Failed() noexcept { failures_.fetch_add(1, std::memory_order_relaxed); }
 
@@ -43,6 +44,8 @@ class BlobMetrics {
     out.Family("kytestore_sdk_blob_read_map_refreshes");
     for (size_t i = 0; i < reasons.size(); ++i)
       out.Sample(refreshes_[i].load(std::memory_order_relaxed), {{"reason", reasons[i]}});
+    out.Family("kytestore_sdk_blob_append_failure_map_refreshes");
+    out.Sample(write_refreshes_.load(std::memory_order_relaxed));
     out.Family("kytestore_sdk_blob_read_map_refresh_joins");
     out.Sample(refresh_joins_.load(std::memory_order_relaxed));
     out.Family("kytestore_sdk_blob_read_failures");
@@ -69,7 +72,7 @@ class BlobMetrics {
  private:
   std::array<std::atomic<uint64_t>, 4> routes_{};
   std::array<std::atomic<uint64_t>, 3> refreshes_{};
-  std::atomic<uint64_t> refresh_joins_{};
+  std::atomic<uint64_t> refresh_joins_{}, write_refreshes_{};
   std::array<std::atomic<uint64_t>, 2> batched_{};
   std::atomic<uint64_t> connects_{}, groups_{}, digest_mismatches_{};
   std::atomic<uint64_t> failures_{}, skips_{}, probes_{};

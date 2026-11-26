@@ -1,6 +1,6 @@
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_executable(kytestore_ut main.cc blob_sdk_test.cc blob_read_map_test.cc metaserver_api_test.cc metastore_test.cc control_endpoint_pool_test.cc root_wire_test.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
-  ec_repair_test.cc localkv_test.cc local_chunk_test.cc metadata_test.cc spdk_shutdown_test.cc admission_test.cc)
+  chunk_rpc_queue_test.cc blob_read_planner_test.cc ec_repair_test.cc localkv_test.cc local_chunk_test.cc metadata_test.cc spdk_shutdown_test.cc admission_test.cc)
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_sources(kytestore_ut PRIVATE metaserver_fixture.cc metaserver_service_test.cc metaserver_placement_test.cc
   metaserver_replica_health_test.cc stripe_encoder_test.cc ${PROJECT_SOURCE_DIR}/src/sdk/stripe_encoder.cc)

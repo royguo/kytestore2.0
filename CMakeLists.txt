@@ -64,7 +64,8 @@ find_package(Threads REQUIRED)
 include(CMakePackageConfigHelpers)
 add_library(kytestore_sdk_cpp SHARED
   src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_control_executor.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
-  src/sdk/blob_io.cc src/sdk/blob_pread.cc src/sdk/blob_reader.cc src/sdk/blob_read_batch.cc
+  src/sdk/blob_io.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
+  src/sdk/blob_reader.cc src/sdk/blob_read_batch.cc
   src/sdk/blob_read_maps.cc src/sdk/stripe_encoder.cc)
 add_library(KyteStore::sdk ALIAS kytestore_sdk_cpp)
 add_library(KyteStore::sdk_cpp ALIAS kytestore_sdk_cpp)

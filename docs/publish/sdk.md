@@ -16,7 +16,7 @@ The public SDK implements Blob creation, lookup, stat, name management, deletion
 
 | C++ call | Inputs, outputs and completion |
 |---|---|
-| `sdk.Initialize(options)` | Copies 1–32 comma-separated RootServer `host:port` endpoints locally. The request timeout covers a whole foreground call, with zero selecting 30,000 ms. Invalid endpoints or a second initialization return `InvalidArgument`. |
+| `sdk.Initialize(options)` | Copies 1–32 comma-separated RootServer `host:port` endpoints locally. Control calls default to 30 seconds. Data reads and appends each default to 300 ms. Invalid endpoints or a second initialization return `InvalidArgument`. |
 | `sdk.GetMetricsText(text)` | Returns an OpenMetrics snapshot for this SDK instance. Counters cover successful read extents by route, map refresh attempts by reason, failed public reads, cooldown skips and recovery probes. |
 | `sdk.CreateBlob(options, id)` | Exclusively creates an empty named Blob with capacity from 1 byte through 128 GiB inclusive. A larger capacity returns `OutOfRange`. The default policy is `Replica` with three copies. A name collision returns `AlreadyExists`. Failure clears the output ID. |
 | `sdk.LookupBlobId(name, id)` | Resolves the current byte-exact name. Subsequent operations use the ID. Failure clears it. |
@@ -31,6 +31,7 @@ The public SDK implements Blob creation, lookup, stat, name management, deletion
 | `sdk.DeleteBlob(id)` | Deletes an object with one remaining name. Multiple names return `Conflict`. Physical reclamation proceeds in the background. |
 | `handle.Append(data, result)`, `AppendAsync(data, result, done)` | Final success identifies the complete call's absolute Blob offset and length. Failure sets `{UINT64_MAX, 0}`. |
 | `handle.PRead(offset, buffer, length, bytes_read)`, `PReadAsync(offset, buffer, length, bytes_read, done)` | A read handle refreshes its map once when the requested range extends past cached EOF. A start below the retained start or beyond the refreshed EOF returns `OutOfRange`. A read spanning the published EOF returns the available prefix. A start exactly at that EOF succeeds with zero bytes. A failed read delivers zero valid bytes. |
+| `handle.MultiPRead(ranges, count)`, `MultiPReadAsync(ranges, count, done)` | Read independent absolute offsets on one handle. Each range receives the same EOF semantics as PRead. A batch can contain both successes and errors. The single final status is the first failed range in input order, including its cause. |
 | `handle.Sync(synced_end)` | Waits behind previously admitted operations on this append handle. Returns the absolute durable end on success and zero on failure. A previous ambiguous Append yields `OutcomeUnknown`. A read-only handle yields `InvalidArgument`. |
 | `handle.Close()` | Drains accepted I/O and closes the handle. An empty or closed handle may be closed repeatedly. The same ID can be opened later. |
 
@@ -120,24 +121,102 @@ The writer can read its acknowledged range immediately. An independent reader op
 
 A read-only handle uses one CS RPC per healthy replicated extent. All handles of one SDK prefer eligible disks with a cached or in-progress connection. A stable per-SDK ranking breaks ties, including on the first cold read. Concurrent callers opening the same disk share one dial. Independent SDK instances disperse hot reads across the eligible copies. Every physical Blob read supplies the UID published by MS, including the first replica or data column. An independently recreated Chunk with the same logical ID cannot satisfy an old Blob map. The single-node Chunk API still permits reads by Chunk ID. Direct EC reads go to the addressed data column. A failed source can trigger parallel reads of independent rows. A full EC stripe needs D independent equations. For a partial UAW stripe, the SDK verifies the reconstructed bytes against the MS digest. Each additional eligible equation unlocks new combinations. Verification stops on a match, exhaustion of the eligible combinations, or the request deadline. Attributing the mismatch to a particular disk requires separate evidence. Outstanding donors retain private buffers through completion. [Source selection](../../include/kyte/protocol/read_sources.h) · [SDK reader](../../src/sdk/blob_reader.cc)
 
-Configure these limits once in C++ `SdkOptions` or C `kytestore_blob_sdk_options_t` at initialization. Zero selects the default for each field.
+Configure these limits in C++ `SdkOptions`. In C, pass `kytestore_blob_sdk_options_t` and `kytestore_blob_io_options_t` to `kytestore_blob_client_init_with_io_options`. The original C initializer uses the data-path defaults. Zero selects the default for each field.
 
 | Setting | Default | Scope |
 |---|---:|---|
 | `io_threads` | 2 | Physical network threads per SDK, shared by every CS connection. Range 1–64. The first disk connection starts the pool. |
 | `max_inflight_rpcs` | 64 | Concurrent physical CS operations across all disks in this SDK. Range 1–65,536. A cold connection bind also consumes a slot. |
 | `max_memory_bytes` | 512 MiB | Shared managed-memory budget for one SDK and all its handles. A failed required reservation returns `OutOfMemory`. |
-| `request_timeout_ms` | 30,000 ms | End-to-end deadline from public admission through queuing, data RPCs, map refresh and recovery. |
+| `request_timeout_ms` | 30,000 ms | Deadline for control-plane operations such as Open, Sync and Close. |
+| `read_timeout_ms` | 300 ms | Absolute budget for an admitted PRead or MultiPRead, including queuing, fallback, and verification. |
+| `write_timeout_ms` | 300 ms | Budget for queuing, encoding, group rotation, and sending the complete Append. |
+| `connections_per_disk` | 1 | One or two streams share the disk queue and SDK-wide RPC slots. Two reserves an extra lane stack per cached disk. |
 | `read_source_timeout_ms` | 500 ms | Maximum time for one physical source attempt, including connection setup and the Read RPC. The remaining call budget can shorten an attempt to leave time for alternatives. |
 | `read_source_cooldown_ms` | 5,000 ms | Avoid a recently failed source across all handles belonging to this SDK instance. |
 
 A transport timeout or disconnect cools the disk. A page integrity error, redo verification failure or explicit range I/O error cools the matching physical instance and byte range. A UID conflict affects only that instance. A busy server or a local queue deadline leaves shared disk health intact. After cooldown one caller probes the source. When healthy alternatives cannot supply the data, the SDK can probe early within the original deadline. The cache holds up to 256 hints and never changes persistent Chunk health. [Read health](../../src/sdk/blob_read_health.h)
 
-A PRead spanning known Chunk Groups dispatches up to four disjoint ranges at a time. The caller handles one range. Across the process, at most three unit workers can coordinate additional ranges, leaving the other unit workers available for data and EC donors. A writer that needs another historical mapping first joins readers of its current view. A healthy single-group read stays on its calling worker.
+A read uses the group boundaries, eligible slots, data-column count and stripe size in the handle's adopted map. In one group a healthy replicated extent or a read within one EC packet uses one direct RPC. The packet size is the logical stripe size divided by the number of data columns. Across stripes the SDK combines consecutive bytes of one physical Chunk into one UID-bound RPC. Its response scatters directly into the requested buffer positions. Healthy reads transfer exactly the requested bytes. The planner ends a window at a group or UAW protection boundary. [Read planner](../../src/sdk/blob_read_planner.h)
+
+For a single scan the default policy targets 256 KiB per data-column RPC and at most 64 destination segments. It preserves a natural packet larger than the target and reads only the requested overlap of a partial packet. For concurrent direct EC reads the SDK targets 512 KiB of payload and at most four physical requests per PRead, within the SDK-wide RPC limit. A single packet can exceed the byte target. For example, an aligned 1 MiB read with eight data columns and a 512 KiB stripe issues eight 128 KiB RPCs with up to four in flight. An aligned 2 MiB read on the same group issues eight 256 KiB RPCs with up to two in flight.
+
+When multiple handles in one SDK scan the same group, each scan reads one natural packet at a time. This lets the handles overlap their own requests and gives small reads opportunities to use the same CS connections. The SDK rechecks contention at each window or packet boundary, so the remaining scan can resume coalescing once its peers finish. Single-packet reads bypass the activity counter. A fixed-size table indexes activity by group hash. Two groups sharing a bucket can conservatively take the same scheduling path. These are internal scheduling defaults. [Read activity](../../src/sdk/blob_read_slots.h)
+
+Different data columns and groups share a rolling limit on physical RPCs per PRead, also subject to the SDK-wide limit. A writer joins readers of its current view before fetching another historical mapping. If a column read fails, the SDK discards every byte from that RPC and retries or reconstructs only the missing ranges. Formal EC recovery can reuse verified byte ranges already in the output buffer. UAW tail reconstruction verifies the published tail proof. A completion is delivered after all workers borrowing the caller's output have joined. [Column reads](../../src/sdk/blob_read_columns.cc) · [Recovery](../../src/sdk/blob_reader.cc)
 
 Each PRead can refresh its map once, within the deadline set at admission. The same allowance covers EOF discovery, stale physical identities and exhaustion of the cached replicas or EC combinations for an extent. A successful alternate read completes directly. A source failure can trigger a lookup after fallback and any last-resort cooldown probe have failed. Admission errors such as `Busy` and `OutOfMemory` take their usual error path. If MS returns the same map version and EOF for exhausted sources, the SDK returns the original data error. If the lookup itself fails after a data error, its status is recorded as the cause. A failed PRead reports zero valid bytes. [PRead and multi-group dispatch](../../src/sdk/blob_pread.cc) · [Source selection and EC decoding](../../src/sdk/blob_reader.cc)
 
 Concurrent fault-driven refreshes for the same Blob, map version and published EOF share one in-flight lookup per SDK instance. Each waiter keeps its own deadline. The validated snapshot is immutable and charged once to the SDK's memory budget. Handles continue using their own views until they refresh. Cold opens and EOF discovery fetch a fresh snapshot. The OpenMetrics refresh reasons are `eof`, `stale_source` and `sources_exhausted`. The separate refresh-join counter counts waiting callers. [Refresh coordination](../../src/sdk/blob_read_maps.cc)
+
+### Reading multiple ranges
+
+C and C++ share the descriptor layout. Each destination and the descriptor array must remain writable and alive until
+completion. Source intervals may repeat or overlap. Destination intervals must be disjoint from each other and from the
+descriptor array. A zero-length range accepts a null buffer and still checks its absolute offset. An empty batch succeeds
+on an open handle and observes FIFO completion order.
+
+```cpp
+char header[32], trailer[16];
+kytestore::BlobReadRange ranges[] = {{0, header, sizeof(header), 0, {}}, {4096, trailer, sizeof(trailer), 0, {}}};
+auto status = handle.MultiPRead(ranges, 2);
+// Inspect both entries even when the batch fails. Only bytes_read bytes of a successful range are valid.
+if (ranges[0].status.code == KYTESTORE_OK && ranges[0].bytes_read) consume(header, ranges[0].bytes_read);
+```
+
+In C, pass an array of `kytestore_blob_read_range_t` to `kytestore_blob_multipread(handle, ranges, count, completion)`.
+
+```c
+char header[32], trailer[16];
+kytestore_blob_read_range_t ranges[] = {
+    {.offset = 0, .buffer = header, .length = sizeof(header)},
+    {.offset = 4096, .buffer = trailer, .length = sizeof(trailer)}};
+kytestore_blob_status_t status = kytestore_blob_multipread(handle, ranges, 2, (kytestore_blob_completion_t){0});
+```
+
+A null callback waits for completion. A batch accepts at most 128 ranges and 64 MiB summed across the requested
+lengths, including duplicates. Excess returns `RequestTooLarge`, an overflowing Blob end returns `OffsetOverflow`,
+and invalid destinations return `InvalidArgument`. Rejection leaves the descriptors untouched. An admitted
+asynchronous call receives one callback after all work borrowing the caller's buffers has joined.
+
+The planner binds all ranges to one handle view. It groups exact adjacent physical intervals on the same Chunk
+incarnation and side of a UAW proof boundary. A CS reply scatters directly into their destinations. With eight
+64 KiB data packets per stripe, an uncontended scan of two 64 KiB ranges at offsets 0 and 512 KiB uses one 128 KiB RPC.
+Two 4 KiB reads at those offsets leave a physical gap and use two 4 KiB RPCs. Replica fallback, formal EC decoding
+and UAW tail verification share the request deadline and physical RPC budget. When a combined response fails its
+CRC, the SDK verifies the affected fragments independently. A failure in one range leaves successful neighbors usable.
+
+Each batch can refresh its read map once. If a source change leads the reader to adopt a replacement view, it
+reevaluates all ranges on that view before completing. If EOF discovery fails, ranges already covered by the cached
+map can still complete within the deadline. [Range planner](../../src/sdk/blob_read_planner.h) · [MultiPRead](../../src/sdk/blob_multipread.cc)
+
+### Data deadlines and write receipts
+
+C++ Append, PRead and MultiPRead accept an optional final timeout in milliseconds, including their asynchronous variants.
+C callers can use the corresponding `_with_timeout` entry points. Zero inherits the configured default. Each admitted
+operation keeps one monotonic deadline through both queues, physical fan-out and source selection.
+
+| Observation | Public result | Next action |
+|---|---|---|
+| Append expires before any payload is sent, or every unit explicitly rejects it | `DeadlineExceeded` or the definite rejection, with an invalid output range | The SDK refreshes the active group. The application can submit a new Append after addressing the cause. |
+| All required units acknowledge the exact disk, incarnation, offset and length | `OK` and the actual Blob range | Continue from the returned end. |
+| A unit may have written, a receipt is missing, or an earlier part of this Append already advanced | `OutcomeUnknown` and its underlying cause, with an invalid range | The writer stops accepting payload. Reconcile against the MS-adopted prefix after fencing. |
+| A predecessor failed before this queued write was dispatched | `Cancelled`, with the predecessor's status in `cause_code` | This request sent zero bytes. Its caller decides what to submit once the predecessor is resolved. |
+
+After transmission, every unit in the Append shares the same receipt deadline, the original deadline plus the smaller of
+the original budget and 500 ms. For a 300 ms write this permits up to 600 ms from admission for receipts. A new stripe
+or group cannot start in that extra window. The parent joins its physical borrowers before releasing buffers.
+A synchronous failure attempts a bounded, read-only MS Stat before returning. For an asynchronous failure, the SDK
+marks queued dependent writes immediately and delivers their completions in FIFO order. The handle refreshes before
+fresh work resumes. Stat retrieves the active placement even for an empty tail. A new route or excluded unit requires
+the application to reopen the writer. A failed refresh preserves the original write result. Callback scheduling and
+this separate refresh can add time beyond the data deadline. [Reconciling a timed-out Append](../discussion/blob-sdk-completion.md#reconciling-a-timed-out-append)
+
+The planner chooses units and splits ranges. The disk queue gives each ready Chunk one bounded dispatch and puts it
+behind other ready Chunks. Reads and mutations alternate when both are eligible. Each Chunk has one mutation in flight.
+Adjacent UID-bound reads scatter into caller buffers, with up to 16 nearby requests considered per turn. Overlap and
+holes use independent transfers. Logical proof verification and partial-range status stay with each caller.
+[Scheduler](../../src/client/chunk_rpc_queue.h) · [Handle admission](../../src/sdk/blob_handle.h)
 
 ### SDK admission and asynchronous I/O
 
@@ -145,12 +224,12 @@ Concurrent fault-driven refreshes for the same Blob, map version and published E
 |---|---|
 | Application thread | Create, Lookup and Stat call the control plane synchronously. A synchronous Append or PRead on an idle handle starts on the caller. If another request owns the handle's FIFO, the caller queues and waits for its result. |
 | Four request workers per process | A coroutine drains each ready handle FIFO and runs its callbacks in order. While it waits for disk or metadata I/O, its worker can run other handles. A blocking application callback occupies the worker until it returns. |
-| Sixteen shard workers per process | Replica fan-out, EC donors and multi-group reads run as independently scheduled coroutines. The request and shard pools start on first use. |
-| Up to `io_threads` network threads per SDK | The Chunk Client assigns each disk connection to one Photon event loop. All handles share its RPC lane. A lane takes a global RPC slot when it has work ready for the wire. Requests queued behind a busy disk leave slots available to other disks. |
+| Sixteen shard workers per process | Replica fan-out, direct EC columns, decoding donors and multi-group reads share this pool. A parallel read also executes work on its calling worker. The request and shard pools start on first use. |
+| Up to `io_threads` network threads per SDK | The Chunk Client assigns each disk connection to one Photon event loop. All handles share its scheduling queue and bounded RPC lanes. A lane takes a global RPC slot when it has work ready for the wire. Requests queued behind a busy disk leave slots available to other disks. |
 | Four control workers per process | A coordinator coroutine waiting for a synchronous MS or RS call parks while a worker executes it. The pool starts on first use and admits up to 1,024 waiting calls. |
 | One maintenance thread per SDK with writer sessions | The first writer session starts a thread for lease renewal and progress check-ins across that SDK's writers. |
 
-For C Append and PRead, pass a zero-initialized `kytestore_blob_completion_t` to wait, or set its `done` and `context` fields for asynchronous completion. Callbacks have no thread affinity. Keep them short and hand off expensive work to the application's executor. Waiting synchronously on the same active handle or closing it from its callback returns `Busy`. [Handle dispatch](../../src/sdk/blob_handle.h) · [Worker pools](../../src/sdk/blob_executor.h) · [Writer sessions](../../src/sdk/blob_sessions.cc)
+For C Append, PRead and MultiPRead, pass a zero-initialized `kytestore_blob_completion_t` to wait, or set its `done` and `context` fields for asynchronous completion. Callbacks have no thread affinity. Keep them short and hand off expensive work to the application's executor. Waiting synchronously on the same active handle or closing it from its callback returns `Busy`. [Handle dispatch](../../src/sdk/blob_handle.h) · [Worker pools](../../src/sdk/blob_executor.h) · [Writer sessions](../../src/sdk/blob_sessions.cc)
 
 The SDK reserves memory for handles, metadata responses and retained maps, queued request records, bound disk connections, writer state, batch staging and EC workspaces. A map refresh holds its previous and replacement reservations until the new snapshot validates. A rejected Open leaves its output empty. If an MS mutation may already have accepted the writer when the local reply runs out of memory, Open returns `OutOfMemory` with an `OutcomeUnknown` cause. Close releases the handle's state as soon as its admitted work and callbacks drain. Cached connections can outlive the last handle. When a different disk needs that budget, its dial can reclaim idle connections. Each SDK reserves the native network stacks once when its pool starts. It charges the dispatcher stack, RPC lane stack and transport allowance to each cached disk. Outstanding coordinator and shard tasks reserve their coroutine stacks. A late donor retains its own workspace through completion. Process-wide worker thread stacks, application buffers, allocator overhead outside these reservations and kernel socket memory have separate ownership. The limit measures admission credits in bytes. Process RSS also includes memory owned by the application, runtime and operating system.
 
@@ -271,7 +350,7 @@ The `node_id` and `disk_id` in an Append receipt identify the disk that answered
 
 `target_refresh_failures` defaults to 3. Set it to 1–16 to tune the consecutive-failure threshold shared by all connections on the handle. Transport failures, `Unavailable`, `IoTimeout` and `IoError` count, including an IO error or timeout reported as the cause of an uncertain Append. An ordinary server reply, including `OffsetMismatch`, `NotFound` or `Busy`, resets the streak. A local deadline leaves the counter unchanged. At the threshold the Client invalidates the cached address, coalesces concurrent lookups, and binds a fresh connection. A dial to a cached address reserves part of the deadline for a lookup and another dial. Each lookup receives the remaining time and must yield the Client IO owner while waiting. The application must keep the resolver context alive through close. C callers can use `kytestore_client_open_target`. [C interface](../../include/kytestore/c/client.h) · [Client options](../../include/kytestore/chunk_options.h)
 
-Reconnection restores service for later calls. The Client can retry a request once when the transport confirms that zero bytes were sent and time remains. After a Delete returns OutcomeUnknown, the Client can make up to two further attempts within the original deadline, on the same logical node, disk and UID. An acknowledged Delete or confirmed absence completes that pending deletion. A confirmed UID conflict is returned to the caller. If the attempts still cannot establish the outcome, the Client returns the original OutcomeUnknown. A fresh Delete that finds no replica returns NotFound. Create leaves AlreadyExists and unknown outcomes to the caller. If the connection fails after an Append could have reached the peer, the caller receives `OutcomeUnknown` and reconciles the attempted range before issuing another Append. [Client dispatch](../../src/client/client_core.cc)
+Reconnection restores service for later calls. The standalone Chunk Client can retry once after a proven zero-byte send. Blob Append leaves every data retry to its caller. A reused idle stream can be rebound before its first send. After a Delete returns OutcomeUnknown, the Client can make up to two further attempts within the original deadline, on the same logical node, disk and UID. An acknowledged Delete or confirmed absence completes that pending deletion. A confirmed UID conflict is returned to the caller. If the attempts still cannot establish the outcome, the Client returns the original OutcomeUnknown. A fresh Delete that finds no replica returns NotFound. Create leaves AlreadyExists and unknown outcomes to the caller. If the connection fails after an Append could have reached the peer, the caller receives `OutcomeUnknown` and reconciles the attempted range before issuing another Append. [Client dispatch](../../src/client/client_core.cc)
 
 ## Slow RPC traces
 

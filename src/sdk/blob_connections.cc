@@ -124,13 +124,13 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
   opts.target = target;
   opts.host = address.ip;
   opts.port = address.port;
-  opts.max_connections = 1;
+  opts.max_connections = lanes_;
   opts.timeout_us = std::min(directory_.TimeoutUs(), ChunkSdkOptions::kMaxTimeoutUs);
   memory::InstanceBudget::Lease charge(memory_);
   auto started = EnsurePool();
   if (!started.ok()) return started;
-  constexpr uint64_t required =
-      (256U << 10) + KYTESTORE_CHUNK_CLIENT_LANE_STACK_BYTES + KYTESTORE_CLIENT_DISPATCH_STACK_BYTES;
+  const uint64_t required =
+      (256U << 10) + uint64_t(lanes_) * KYTESTORE_CHUNK_CLIENT_LANE_STACK_BYTES + KYTESTORE_CLIENT_DISPATCH_STACK_BYTES;
   while (!charge.TryGrow(required)) {
     if (required > memory_.Limit()) return {KYTESTORE_OUT_OF_MEMORY, "disk connection exceeds SDK limit"};
     std::shared_ptr<Entry> idle;
@@ -154,9 +154,17 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
 }
 
 Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_t offset, char* output, size_t length,
-                             bool last_resort, bool& skipped) {
+                             bool last_resort, bool& skipped, BlobReadSlots* slots) {
+  const iovec segment{output, length};
+  return Read(blob, source, offset, {&segment, 1}, length, last_resort, skipped, slots);
+}
+Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_t offset, std::span<const iovec> output,
+                             size_t length, bool last_resort, bool& skipped, BlobReadSlots* slots,
+                             bool localize_range_fault) {
   skipped = false;
   if (!source.uid) return {KYTESTORE_CONFLICT, "unbound Blob read source"};
+  BlobReadSlots::Permit permit(slots);
+  if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "read window deadline", KYTESTORE_BUSY};
   BlobDeadline attempt(BlobDeadline::Current().Capped(timeout_us_));
   if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, {}};
   auto probe = health_.Begin(source, offset, length, last_resort);
@@ -171,9 +179,13 @@ Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_
     bool dialed = false;
     auto status = Get(source.target, source.endpoint, blob, disk, &dialed);
     if (status.ok()) {
-      uint64_t got = 0;
-      status = disk->ReadUnitInto(source.id, source.uid, offset, output, length, got);
-      if (status.ok() && got != length) status = {KYTESTORE_READ_PAST_END, "short unit read inside adopted range"};
+      if (output.size() == 1) {
+        uint64_t got = 0;
+        status = disk->ReadUnitInto(source.id, source.uid, offset, output.front().iov_base, length, got);
+        if (status.ok() && got != length) status = {KYTESTORE_READ_PAST_END, "short unit read inside adopted range"};
+      } else {
+        status = disk->ReadUnitIntoV(source.id, source.uid, offset, output.data(), output.size());
+      }
     }
     // A disconnected read can be replayed safely. Local queue deadlines and
     // a failed RS lookup do not provide disk-health evidence.
@@ -184,7 +196,11 @@ Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_
                         ? KYTESTORE_UNAVAILABLE
                         : cause;
     }
-    health_.Finish(probe, source, offset, length, disk || dialed ? status.code : KYTESTORE_BUSY);
+    // A scatter read can fail on just one constituent page. Its narrower retries record the affected interval.
+    using Sources = kyte::protocol::ReadSources;
+    const bool ambiguous = localize_range_fault && Sources::SourceFailure(status.code) &&
+                           Sources::Scope(status.code) == Sources::FaultScope::Range;
+    health_.Finish(probe, source, offset, length, (disk || dialed) && !ambiguous ? status.code : KYTESTORE_BUSY);
     return status;
   } catch (...) {
     health_.Finish(probe, source, offset, length, KYTESTORE_INTERNAL);

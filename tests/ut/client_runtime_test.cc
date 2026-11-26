@@ -1,5 +1,6 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <array>
@@ -227,7 +228,7 @@ void IdleThenFragmentedResponse() {
   kytestore_client_close(client);
 }
 void CorruptResponses() {
-  for (unsigned mode = 0; mode < 4; ++mode) {
+  for (unsigned mode = 0; mode < 5; ++mode) {
     Peer peer([&](int fd) {
       const auto request = Request(fd);
       Header response{};
@@ -238,12 +239,21 @@ void CorruptResponses() {
       Encode(response, 6, FrameCrc(response, body));
       if (mode == 3)
         Encode(response, 6, Decode(response, 6) ^ 1);
+      else if (mode == 4)
+        body.back() ^= 1;
       else
         body[0] ^= 1;
       assert(send(fd, response.data(), response.size(), MSG_NOSIGNAL) == ssize_t(response.size()));
       if (!body.empty()) assert(send(fd, body.data(), body.size(), MSG_NOSIGNAL) == ssize_t(body.size()));
     });
-    if (mode == 2) {
+    if (mode == 4) {
+      auto* client = Open(peer.port);
+      char output[11] = "??????????";
+      const iovec buffers[] = {{output + 6, 3}, {output, 4}};
+      assert(kytestore_chunk_read_unitv(client, 1, 42, 0, buffers, 2, nullptr) == KYTESTORE_CRC_FAILED);
+      assert(output[4] == '?' && output[5] == '?' && output[9] == '?');
+      kytestore_client_close(client);
+    } else if (mode == 2) {
       kytestore::ChunkSdk sdk;
       kytestore::ChunkSdkOptions options;
       options.port = peer.port;

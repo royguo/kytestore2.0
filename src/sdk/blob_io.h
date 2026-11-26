@@ -1,5 +1,6 @@
 #pragma once
 #include "blob_executor.h"
+#include "blob_read_planner.h"
 #include "blob_runtime.h"
 #include "kyte/protocol/read_sources.h"
 #include "stripe_encoder.h"
@@ -19,14 +20,23 @@ class BlobIo {
         writer_(writer),
         progress_(lease_->progress) {}
   Status Open();
+  void RefreshAfterWriteFailure() noexcept;
   bool CanBatch(bool append, uint64_t offset, size_t prefix, size_t total) const;
   Status Append(std::string_view, kytestore_blob_append_result_t&);
   Status Read(uint64_t, char*, size_t, size_t&, bool speculative = false);
+  Status MultiRead(std::span<kytestore_blob_read_range_t>);
+  static void FailReadRanges(std::span<kytestore_blob_read_range_t> ranges, kytestore_status_t error) noexcept {
+    for (auto& r : ranges) {
+      r.bytes_read = 0;
+      r.status = {error, 0};
+    }
+  }
   Status Close();
   Status Sync(uint64_t&);
 
  private:
   using Op = BlobDirectory::Wire::Op;
+  class MultiReadPass;
   struct ReadAttempt {
     struct Fault {
       ChunkServerTarget disk;                         // Disk identity affected by the error.
@@ -40,7 +50,15 @@ class BlobIo {
     explicit ReadAttempt(memory::InstanceBudget& memory) : charge(memory) {}
     memory::InstanceBudget::Lease charge;  // Reservation for this read attempt.
     std::vector<Fault> faults;             // Source failures retained for retry decisions.
-    size_t inherited = 0;                  // Number of failure entries inherited from the parent read.
+    std::shared_ptr<BlobReadSlots> slots;  // Optional per-PRead admission shared with groups and late donors.
+    bool TryLimitRpcs(size_t limit) {
+      if (slots) return true;
+      auto reservation = charge.Sibling();
+      if (!reservation.TryGrow(sizeof(BlobReadSlots) + 64)) return false;
+      slots = std::make_shared<BlobReadSlots>(limit, std::move(reservation));
+      return true;
+    }
+    size_t inherited = 0;  // Number of failure entries inherited from the parent read.
     bool ReserveFaults();
     void Fork(const ReadAttempt&);
     void Merge(ReadAttempt&);
@@ -56,6 +74,16 @@ class BlobIo {
     uint64_t Eligible(const kyte::meta::ReadSlice&, unsigned count, EcLayout) const;
     void Observe(const kyte::meta::ReadSlice::Unit&, uint64_t offset, uint64_t length, const Status&, bool cooling);
   };
+  struct VerifiedRead {
+    const char* data;  // Caller buffer containing completed, CRC-verified direct reads.
+    uint64_t start;    // First group-relative byte in this buffer.
+    size_t length;     // Logical window length in bytes.
+    uint64_t columns;  // Bit i is set once every requested byte of data column i is verified.
+    std::span<const BlobReadPlanner::Fragment> fragments{};  // Ordered sparse window for MultiPRead.
+    std::span<const kytestore_blob_read_range_t> ranges{};   // Descriptors owning the sparse destinations.
+    size_t group = 0;  // Only rows from this adopted group can contribute to decoding.
+    const char* Row(EcLayout, size_t row, uint64_t unit_offset, size_t bytes) const;
+  };
   Status Install(kyte::meta::PreparedChunk, bool reserve_retry = false);
   struct Activation {
     kyte::meta::ChunkPlan placement;               // Placement to install when the commit is confirmed.
@@ -69,13 +97,18 @@ class BlobIo {
   Status FinishSync();
   Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
   std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
-  Status WritePart(std::string_view);
+  Status WritePart(std::string_view, bool& redo_full);
   Status ReadMapped(ReadAttempt&, uint64_t, char*, size_t, size_t&);
   Status LocateSlice(uint64_t, size_t, kyte::meta::ReadSlice&, bool fetch);
-  Status ReadRange(ReadAttempt&, uint64_t, char*, size_t, kyte::meta::ReadSlice);
+  Status ReadRange(ReadAttempt&, uint64_t, char*, size_t, kyte::meta::ReadSlice, BlobReadPlanner::Policy);
+  Status ReadColumns(ReadAttempt&, const kyte::meta::ReadSlice&, const BlobReadPlanner::Window&, ReplicaType, EcLayout,
+                     size_t slots, char*);
+  Status ReadExtent(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, size_t slots, uint64_t local,
+                    char*, const VerifiedRead* verified = nullptr);
   Status ReadSliceData(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, size_t slots, uint64_t local,
-                       char*);
-  Status Recover(ReadAttempt&, const kyte::meta::ReadSlice&, EcLayout, uint64_t local, uint64_t eligible, char*);
+                       char*, const VerifiedRead*);
+  Status Recover(ReadAttempt&, const kyte::meta::ReadSlice&, EcLayout, uint64_t local, uint64_t eligible, char*,
+                 const VerifiedRead*);
 
   Status CheckLease() const;
   void LogControlFailure(const char* operation, const Status&, uint64_t group = 0) const;
@@ -88,6 +121,8 @@ class BlobIo {
   BlobDirectory::Lease view_charge_, writer_charge_, history_charge_;
   BlobId id_;
   bool writer_, closed_ = false;
+  bool write_route_stale_ = false;           // MS retired or isolated this private writer placement.
+  uint64_t writer_read_slots_ = UINT64_MAX;  // Latest MS eligibility for the bound active group.
   Status failure_;
   BlobReadMaps::View read_map_;
   kyte::meta::ReadView view_;  // Writer progress and the first page supplied by OpenWrite.

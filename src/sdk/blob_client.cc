@@ -1,5 +1,8 @@
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <new>
+#include <span>
 #include <stdexcept>
 
 #include "blob_directory.h"
@@ -36,6 +39,36 @@ class BlobClient {
     }
   }
   static kytestore_blob_status_t Public(const Status& s) noexcept { return {s.code, s.cause_code}; }
+
+  // Validate every borrowed interval before queue admission or touching any output. Only destinations must be
+  // disjoint. Sorting their addresses leaves the descriptors and the caller's error ordering intact.
+  static kytestore_blob_status_t ValidateRanges(const kytestore_blob_read_range_t* ranges, size_t count,
+                                                size_t& bytes) {
+    if (count > KYTESTORE_BLOB_MAX_READ_RANGES) return {KYTESTORE_REQUEST_TOO_LARGE, 0};
+    if (!count) return Ok;
+    const auto descriptors = reinterpret_cast<uintptr_t>(ranges);
+    if (!ranges || count * sizeof(*ranges) > UINTPTR_MAX - descriptors) return Invalid;
+    const auto end = descriptors + count * sizeof(*ranges);
+    std::array<std::pair<uintptr_t, uintptr_t>, KYTESTORE_BLOB_MAX_READ_RANGES> destinations;
+    size_t used = 0;
+    for (const auto& range : std::span(ranges, count)) {
+      if (range.length > KYTESTORE_IO_HARD_LIMIT - bytes) return {KYTESTORE_REQUEST_TOO_LARGE, 0};
+      if (range.length > UINT64_MAX - range.offset) return {KYTESTORE_OFFSET_OVERFLOW, 0};
+      if (!range.length) continue;
+      const auto at = reinterpret_cast<uintptr_t>(range.buffer);
+      if (!at || range.length > UINTPTR_MAX - at) return Invalid;
+      const auto limit = at + range.length;
+      if (at < end && descriptors < limit) return Invalid;
+      destinations[used++] = {at, limit};
+      bytes += range.length;
+    }
+    if (used > 1) {
+      std::sort(destinations.begin(), destinations.begin() + used);
+      for (size_t i = 1; i < used; ++i)
+        if (destinations[i].first < destinations[i - 1].second) return Invalid;
+    }
+    return Ok;
+  }
 
   static kytestore_blob_status_t Catalog(kytestore_blob_client_t* client, kyte::protocol::MetaCatalogWire::Op op,
                                          BlobCreateOptions options, BlobId& id) noexcept {
@@ -102,6 +135,12 @@ kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blob_string_view_t tex
 
 kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t options,
                                                    kytestore_blob_client_t** client) {
+  return kytestore_blob_client_init_with_io_options(options, {}, client);
+}
+kytestore_blob_status_t kytestore_blob_client_init_with_io_options(kytestore_blob_sdk_options_t options,
+                                                                   kytestore_blob_io_options_t io,
+                                                                   kytestore_blob_client_t** client) {
+  if (io.connections_per_disk > 2) return BlobClient::Invalid;
   if (options.io_threads > KYTESTORE_BLOB_MAX_IO_THREADS ||
       options.max_inflight_rpcs > KYTESTORE_BLOB_MAX_INFLIGHT_RPCS)
     return BlobClient::Invalid;
@@ -111,7 +150,7 @@ kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t 
     std::vector<kytestore::ChunkServerEndpoint> parsed;
     if (!kyte::root::MembershipPolicy::ParseEndpoints({endpoints.data, endpoints.size}, parsed).ok())
       return BlobClient::Invalid;
-    *client = new kytestore_blob_client{std::make_shared<kytestore::blob::BlobRuntime>(std::move(parsed), options)};
+    *client = new kytestore_blob_client{std::make_shared<kytestore::blob::BlobRuntime>(std::move(parsed), options, io)};
     return BlobClient::Ok;
   } catch (const std::length_error&) {
     return {KYTESTORE_LENGTH_OVERFLOW, KYTESTORE_OK};
@@ -278,6 +317,12 @@ kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_client_t* client, k
 kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t* handle, const void* data, size_t length,
                                               kytestore_blob_append_result_t* result,
                                               kytestore_blob_completion_t completion) {
+  return kytestore_blob_append_with_timeout(handle, data, length, result, 0, completion);
+}
+kytestore_blob_status_t kytestore_blob_append_with_timeout(kytestore_blob_handle_t* handle, const void* data,
+                                                           size_t length, kytestore_blob_append_result_t* result,
+                                                           uint32_t timeout_ms,
+                                                           kytestore_blob_completion_t completion) {
   if (!result) return BlobClient::Invalid;
   *result = {UINT64_MAX, 0};
   if (!handle) return BlobClient::Closed;
@@ -287,13 +332,18 @@ kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t* handle, c
     auto state = std::atomic_load(&handle->state);
     if (!state) return BlobClient::Closed;
     return state->Submit({length ? static_cast<const char*>(data) : "", nullptr, result, nullptr, 0, length},
-                         completion);
+                         completion, timeout_ms);
   });
 }
 
 kytestore_blob_status_t kytestore_blob_pread(kytestore_blob_handle_t* handle, uint64_t offset, void* buffer,
                                              size_t length, size_t* bytes_read,
                                              kytestore_blob_completion_t completion) {
+  return kytestore_blob_pread_with_timeout(handle, offset, buffer, length, bytes_read, 0, completion);
+}
+kytestore_blob_status_t kytestore_blob_pread_with_timeout(kytestore_blob_handle_t* handle, uint64_t offset,
+                                                          void* buffer, size_t length, size_t* bytes_read,
+                                                          uint32_t timeout_ms, kytestore_blob_completion_t completion) {
   if (!bytes_read) return BlobClient::Invalid;
   *bytes_read = 0;
   if (!handle) return BlobClient::Closed;
@@ -303,7 +353,27 @@ kytestore_blob_status_t kytestore_blob_pread(kytestore_blob_handle_t* handle, ui
   return BlobClient::Guard([&] {
     auto state = std::atomic_load(&handle->state);
     if (!state) return BlobClient::Closed;
-    return state->Submit({nullptr, static_cast<char*>(buffer), nullptr, bytes_read, offset, length}, completion);
+    return state->Submit({nullptr, static_cast<char*>(buffer), nullptr, bytes_read, offset, length}, completion,
+                         timeout_ms);
+  });
+}
+
+kytestore_blob_status_t kytestore_blob_multipread(kytestore_blob_handle_t* handle, kytestore_blob_read_range_t* ranges,
+                                                  size_t count, kytestore_blob_completion_t completion) {
+  return kytestore_blob_multipread_with_timeout(handle, ranges, count, 0, completion);
+}
+kytestore_blob_status_t kytestore_blob_multipread_with_timeout(kytestore_blob_handle_t* handle,
+                                                               kytestore_blob_read_range_t* ranges, size_t count,
+                                                               uint32_t timeout_ms,
+                                                               kytestore_blob_completion_t completion) {
+  if (!handle) return BlobClient::Closed;
+  kytestore::blob::BlobHandleState::Operation op;
+  auto status = BlobClient::ValidateRanges(ranges, count, op.bytes);
+  if (status.code) return status;
+  op.ranges.emplace(ranges, count);
+  return BlobClient::Guard([&] {
+    auto state = std::atomic_load(&handle->state);
+    return state ? state->Submit(op, completion, timeout_ms) : BlobClient::Closed;
   });
 }
 

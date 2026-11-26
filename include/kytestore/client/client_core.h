@@ -3,12 +3,14 @@
 #include <cstddef>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 
 #include "kytestore/client/metrics.h"
 #include "kytestore/client/result.h"
 
 struct kytestore_io_pool;
+struct iovec;
 namespace kytestore::client {
 // Managed, synchronous direct-endpoint client. Concurrent application threads
 // submit to a bounded queue; one native owner schedules bounded Photon RPC channels.
@@ -32,6 +34,7 @@ class ClientCore {
   using ReadAllocator = void* (*)(void*, uint64_t);
   Result ReadAllocated(std::uint64_t id, std::uint64_t offset, std::size_t length, ReadAllocator, void* context);
   Result ReadInto(std::uint64_t id, std::uint64_t offset, std::size_t length, void* output, uint64_t uid = 0);
+  Result ReadUnitIntoV(uint64_t id, uint64_t uid, uint64_t offset, std::span<const iovec> output);
   Result Read(std::uint64_t id, std::uint64_t offset, std::size_t length, std::string& output);
   Result Trim(std::uint64_t id, std::uint64_t unique_id, std::uint64_t offset, std::uint64_t length);
   Result SyncChunk(uint64_t id, uint64_t uid, uint64_t end);

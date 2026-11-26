@@ -24,6 +24,11 @@ class BlobReadMaps {
       : directory_(directory), metrics_(metrics), memory_(memory) {}
   Status Open(BlobId, View&);
   Status Refresh(BlobId, BlobMetrics::Refresh, View&);
+  static bool RetryAfterRefresh(BlobMetrics::Refresh reason, const kyte::meta::ReadMapInfo& old, const View& current) {
+    const auto& now = current->map.info;
+    return reason == BlobMetrics::StaleSource || !old.map_version || old.map_version != now.map_version ||
+           old.eof != now.eof || old.first != now.first;
+  }
 
  private:
   struct Pending {

@@ -1,3 +1,5 @@
+#include <sys/uio.h>
+
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -309,6 +311,13 @@ kytestore_status_t kytestore_chunk_read_unit(kytestore_client_t* client, uint64_
     auto result = client->core->ReadInto(id, offset, length, buffer, uid);
     if (result.ok()) *bytes_read = length;
     return result;
+  });
+}
+kytestore_status_t kytestore_chunk_read_unitv(kytestore_client_t* client, uint64_t id, uint64_t uid, uint64_t offset,
+                                              const iovec* buffers, size_t count, kytestore_error_t* error) {
+  return ClientCUtil::Guard(error, [&]() -> Result {
+    if (!client || !uid || (count && !buffers)) return ClientCUtil::Invalid();
+    return client->core->ReadUnitIntoV(id, uid, offset, {buffers, count});
   });
 }
 kytestore_status_t kytestore_chunk_read_allocated(kytestore_client_t* client, uint64_t id, uint64_t offset,

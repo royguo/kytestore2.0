@@ -23,6 +23,12 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     uint64_t offset = 0;                               // Absolute Blob offset for a read.
     size_t bytes = 0;                                  // Requested byte count.
     uint64_t* synced_end = nullptr;                    // Caller output for the durable Sync end.
+    std::optional<std::span<kytestore_blob_read_range_t>>
+        ranges{};  // MultiPRead descriptors borrowed until completion.
+    kytestore_blob_status_t Fail(kytestore_status_t code) const {
+      if (ranges) BlobIo::FailReadRanges(*ranges, code);
+      return {code, 0};
+    }
   };
   BlobHandleState(std::shared_ptr<BlobRuntime> runtime, BlobId id, bool writer, Lease charge)
       : runtime_(std::move(runtime)), charge_(std::move(charge)), io_(runtime_, id, writer) {}
@@ -30,9 +36,14 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     BlobDeadline scope(BlobDeadline::Deadline(runtime_->directory.TimeoutUs()));
     return io_.Open();
   }
-  kytestore_blob_status_t Submit(Operation op, kytestore_blob_completion_t callback) {
+  kytestore_blob_status_t Submit(Operation op, kytestore_blob_completion_t callback, uint32_t timeout_ms = 0) {
     const bool synchronous = !callback.done;
-    const BlobDeadline::Deadline deadline(runtime_->directory.TimeoutUs());
+    const uint64_t budget = op.synced_end ? runtime_->directory.TimeoutUs()
+                                          : uint64_t(timeout_ms  ? timeout_ms
+                                                     : op.append ? runtime_->write_timeout_ms
+                                                                 : runtime_->read_timeout_ms) *
+                                                1000;
+    const BlobDeadline::Deadline deadline(budget);
     return CompletionWait::Run(callback, [&](kytestore_blob_completion_t done) -> kytestore_blob_status_t {
       bool inline_run = false;
       {
@@ -42,7 +53,7 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
           return {KYTESTORE_BUSY, 0};
         Lease charge(runtime_->memory);
         if (!charge.TryGrow(sizeof(Job) + 256)) return {KYTESTORE_OUT_OF_MEMORY, 0};
-        jobs_.push_back({op, done, deadline, std::move(charge), {}, !synchronous});
+        jobs_.push_back({op, done, deadline, std::move(charge), {}, !synchronous, budget});
         if (!running_) {
           inline_run = synchronous;
           if (!inline_run) {
@@ -86,14 +97,21 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     Lease charge;                        // Managed memory reserved until completion.
     kytestore_blob_status_t status{};    // Result delivered to the caller.
     bool async = false;                  // Request was submitted with a callback.
+    uint64_t budget_us = 0;  // Original budget, used for compatible batching and the bounded receipt window.
   };
+  static constexpr uint64_t kMaxReceiptUs = 500000;
   static constexpr size_t kBatchJobs = 16;
   using Batch = std::array<Job, kBatchJobs>;
 
-  kytestore_blob_status_t Execute(const Operation& op, BlobDeadline::Deadline deadline, bool speculative = false) {
-    if (deadline.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+  kytestore_blob_status_t Execute(const Operation& op, BlobDeadline::Deadline deadline, uint64_t budget,
+                                  bool speculative = false) {
+    if (deadline.Expired()) return op.Fail(KYTESTORE_DEADLINE_EXCEEDED);
     try {
-      BlobDeadline scope(deadline);
+      BlobDeadline scope(deadline, op.append ? deadline.ExpiresUs() + std::min(budget, kMaxReceiptUs) : 0);
+      if (op.ranges) {
+        auto s = io_.MultiRead(*op.ranges);
+        return {s.code, s.cause_code};
+      }
       if (op.synced_end) {
         auto s = io_.Sync(*op.synced_end);
         return {s.code, s.cause_code};
@@ -102,13 +120,14 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
                          : io_.Read(op.offset, op.output, op.bytes, *op.read, speculative);
       return {s.code, s.cause_code};
     } catch (const std::bad_alloc&) {
-      return {KYTESTORE_OUT_OF_MEMORY, 0};
+      return op.Fail(KYTESTORE_OUT_OF_MEMORY);
     } catch (...) {
-      return {KYTESTORE_INTERNAL, 0};
+      return op.Fail(KYTESTORE_INTERNAL);
     }
   }
   bool Compatible(const Job& first, const Job& next, size_t total) const {
-    if (!first.async || !next.async || !first.op.bytes || !next.op.bytes ||
+    if (first.status.code || next.status.code || first.budget_us != next.budget_us || !first.async || !next.async ||
+        first.op.ranges || next.op.ranges || !first.op.bytes || !next.op.bytes ||
         bool(first.op.append) != bool(next.op.append) || total >= KYTESTORE_APPEND_BATCH_TARGET ||
         next.op.bytes > KYTESTORE_APPEND_BATCH_TARGET - total)
       return false;
@@ -145,10 +164,10 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     }
     // An unsuccessful combined read leaves the individual calls their usual
     // stale-map refresh allowance and their own absolute deadlines.
-    const auto status = Execute(op, deadline, !op.append);
+    const auto status = Execute(op, deadline, first.budget_us, !op.append);
     // An unresolved append may have reached every unit. Each original caller
     // gets OutcomeUnknown and its invalid range, and no payload is replayed.
-    if (status.code != KYTESTORE_OK && (!op.append || status.code != KYTESTORE_OUTCOME_UNKNOWN)) return false;
+    if (status.code != KYTESTORE_OK && !op.append) return false;
     if (!op.append && read != bytes) return false;
     runtime_->metrics.Batched(bool(op.append), jobs.size());
     pos = 0;
@@ -159,7 +178,10 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
           *job.op.append = {range.offset + pos, job.op.bytes};
         else {
           std::memcpy(job.op.output, buffer.get() + pos, job.op.bytes);
-          *job.op.read = job.op.bytes;
+          if (job.deadline.Expired())
+            job.status = job.op.Fail(KYTESTORE_DEADLINE_EXCEEDED);
+          else
+            *job.op.read = job.op.bytes;
         }
       }
       pos += job.op.bytes;
@@ -174,6 +196,15 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     for (;;) {
       Batch batch;
       size_t count = 0, bytes = 0;
+      // Cancelled requests are completed in FIFO order before a potentially slow MS lookup. New work on this
+      // writer cannot observe a partially refreshed view. Other handles own their own drain and keep running.
+      bool refresh = false;
+      if (refresh_pending_) {
+        std::lock_guard lock(mutex_);
+        refresh = refresh_pending_ && (jobs_.empty() || jobs_.front().status.code != KYTESTORE_CANCELLED);
+        if (refresh) refresh_pending_ = false;
+      }
+      if (refresh) io_.RefreshAfterWriteFailure();
       {
         std::lock_guard lock(mutex_);
         if (jobs_.empty()) {
@@ -188,11 +219,27 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
         } while (count < batch.size() && !jobs_.empty() && Compatible(batch[0], jobs_.front(), bytes));
       }
       const bool combined = started && count > 1 && RunBatch(std::span(batch).first(count), bytes);
+      kytestore_status_t failure = KYTESTORE_OK;
       for (auto& job : std::span(batch).first(count)) {
-        if (!started)
-          job.status = {KYTESTORE_OUT_OF_MEMORY, 0};
-        else if (!combined)
-          job.status = Execute(job.op, job.deadline);
+        // A cancelled constituent has never lent its payload to a transport.
+        if (!combined && !job.status.code) {
+          if (failure && job.op.append)
+            job.status = {KYTESTORE_CANCELLED, failure};
+          else if (!started)
+            job.status = job.op.Fail(KYTESTORE_OUT_OF_MEMORY);
+          else
+            job.status = Execute(job.op, job.deadline, job.budget_us);
+        }
+        if (job.op.append && job.status.code && job.status.code != KYTESTORE_CANCELLED && !failure) {
+          failure = job.status.code;
+          {
+            std::lock_guard lock(mutex_);
+            for (auto& next : jobs_)
+              if (next.op.append && !next.status.code) next.status = {KYTESTORE_CANCELLED, failure};
+            refresh_pending_ = job.async;
+          }
+          if (!job.async) io_.RefreshAfterWriteFailure();
+        }
         const bool outer = InCallback();
         InCallback() = true;
         job.done.done(job.done.context, job.status);
@@ -227,6 +274,6 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
   BlobCondition drained_;
   std::deque<Job> jobs_;
   size_t pending_ = 0, reserved_ = 0;
-  bool running_ = false, closing_ = false;
+  bool running_ = false, closing_ = false, refresh_pending_ = false;
 };
 }  // namespace kytestore::blob

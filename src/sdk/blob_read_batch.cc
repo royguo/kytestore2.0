@@ -25,15 +25,17 @@ void BlobReadBatch::Submit(size_t i) {
   if (code) Complete({i, {code, "cannot schedule shard read"}, {}});
 }
 void BlobReadBatch::Run(size_t i) {
-  {
-    std::lock_guard lock(mutex_);
-    if (finished_) return;
-  }
   Reply reply{i, {}, {}};
   try {
     const size_t waves = (inputs_.size() + BlobExecutor::kUnitWorkers - 1) / BlobExecutor::kUnitWorkers;
     BlobDeadline scope(deadline_.Capped(deadline_.Remaining() / waves));
-    reply.status = Fetch(inputs_[i], reply.bytes, reply.cooling);
+    BlobReadSlots::Permit permit(slots_.get());
+    {
+      std::lock_guard lock(mutex_);
+      if (finished_) return;
+    }
+    reply.status = permit.Expired() ? Status{KYTESTORE_DEADLINE_EXCEEDED, "donor read window deadline", KYTESTORE_BUSY}
+                                    : Fetch(inputs_[i], reply.bytes, reply.cooling);
   } catch (const std::bad_alloc&) {
     reply.status.code = KYTESTORE_OUT_OF_MEMORY;
   } catch (...) {

@@ -4,6 +4,7 @@ Browse results by the date of the run. Each entry identifies the workload and th
 
 | Date | Workload | Measured path |
 |---|---|---|
+| [2026-11-27](2026-11-27/sdk-rpc-queue.md) | SDK Chunk RPC scheduling and timeouts | Independent fair-queue simulation and alternating SDK builds against 14 SPDK AIO disks |
 | [2026-11-26](2026-11-26/README.md) | [Blob foreground I/O](2026-11-26/blob-foreground-path.md) | Direct PRead across three layouts, UAW allocation counts and 4 KiB Append A/B, standalone encoder and LZ4 costs |
 | [2026-11-26](2026-11-26/README.md) | [4 KiB EC_UAW Append](2026-11-26/uaw-append.md) | Serial public SDK writes to 14 SPDK AIO ChunkServers and an isolated 8+3 stripe encoder |
 | [2026-11-26](2026-11-26/README.md) | [SDK read scheduling with a stalled disk](2026-11-26/sdk-rpc-scheduling.md) | Healthy 4 KiB PRead with up to four other handles waiting on one loopback disk |
