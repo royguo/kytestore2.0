@@ -303,8 +303,8 @@ int EmitParityVectors() {
 }
 int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "--parity-vectors") return EmitParityVectors();
-  char path[] = "/tmp/kyte-v2-test-XXXXXX";
-  if (!mkdtemp(path)) return 2;
+  auto path = (std::filesystem::temp_directory_path() / "kyte-v2-test-XXXXXX").string();
+  if (!mkdtemp(path.data())) return 2;
   try {
     TestPolicy();
     TestEc();
