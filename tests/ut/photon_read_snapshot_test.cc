@@ -67,14 +67,14 @@ class ReadSnapshotTest {
     }
   };
   struct Operation {
-    LocalChunkStore* store;
-    bool append;
-    std::uint64_t offset;
-    std::string input;
-    std::size_t size;
-    Result result;
-    std::string output;
-    bool done = false;
+    LocalChunkStore* store;  // Store receiving the test operation.
+    bool append;             // Select append rather than read.
+    std::uint64_t offset;    // Logical byte offset.
+    std::string input;       // Owned bytes for the write.
+    std::size_t size;        // Requested byte count.
+    Result result;           // Final status of the operation.
+    std::string output;      // Bytes returned by the read.
+    bool done = false;       // Coroutine has completed.
     void Run() {
       result = append ? store->Append(1, kytestore::tests::ObservedUid(*store, 1), offset, input)
                       : store->Read(1, offset, size, output);
@@ -330,7 +330,7 @@ class ReadSnapshotTest {
     PhotonChunkServer server(store);
     Check(server.Start());
     struct Reader {
-      std::uint16_t port;
+      std::uint16_t port;  // Loopback port for the test reader.
       void Run() {
         PhotonChunkClient client;
         Check(client.Connect("127.0.0.1", port));

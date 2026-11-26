@@ -6,6 +6,8 @@
 #include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
+// Claim the byte-exact name, allocate the logical ID and install both name indexes in the same transaction.
+// The first writer obtains physical placement separately, so creating an empty Blob needs no storage RPC.
 Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions& o, BlobId& out) {
   const auto ec = BlobValidation::Layout(o.replica_type, o.ec);
   return Decide(m, MutationMethod::CreateBlob, 0, Arguments().Add(o), out,

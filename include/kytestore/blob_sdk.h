@@ -17,21 +17,28 @@ using BlobAppendResult = kytestore_blob_append_result_t;
 enum class BlobOpenMode : uint32_t { ReadOnly = KYTESTORE_BLOB_READ_ONLY, Append = KYTESTORE_BLOB_APPEND };
 
 struct SdkOptions {
-  std::string_view rootserver_endpoints{};
-  uint32_t request_timeout_ms = KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS;
-  uint32_t read_source_timeout_ms = KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS;
-  uint32_t read_source_cooldown_ms = KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS;
-  uint64_t max_memory_bytes = KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES;
-  uint32_t io_threads = KYTESTORE_BLOB_DEFAULT_IO_THREADS;
-  uint32_t max_inflight_rpcs = KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS;
+  std::string_view rootserver_endpoints{};  // Comma-separated RootServer seed addresses used for discovery.
+  uint32_t request_timeout_ms =
+      KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS;  // Deadline for a complete foreground call in milliseconds.
+  uint32_t read_source_timeout_ms =
+      KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS;  // Deadline for one physical read source in milliseconds.
+  uint32_t read_source_cooldown_ms =
+      KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS;  // Time to avoid a failed read source in milliseconds.
+  uint64_t max_memory_bytes =
+      KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES;  // Managed memory budget shared by this SDK's handles in bytes.
+  uint32_t io_threads = KYTESTORE_BLOB_DEFAULT_IO_THREADS;  // Number of CS network threads in this SDK.
+  uint32_t max_inflight_rpcs =
+      KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS;  // Maximum concurrent physical CS requests across the SDK.
 };
 
 struct BlobStat {
-  uint64_t capacity_bytes = 0, used_size_bytes = 0, first_valid_offset = 0;
-  ReplicaType replica_type{};
-  uint32_t link_count = 0;
-  EcLayout ec{};
-  uint16_t replica_count = 0;
+  uint64_t capacity_bytes = 0;      // Capacity in retained logical bytes.
+  uint64_t used_size_bytes = 0;     // Absolute published EOF in bytes.
+  uint64_t first_valid_offset = 0;  // Absolute first retained byte.
+  ReplicaType replica_type{};       // Protection scheme set at creation.
+  uint32_t link_count = 0;          // Current number of names for this Blob.
+  EcLayout ec{};                    // Stripe geometry for EC modes.
+  uint16_t replica_count = 0;       // Configured copy count, zero for EC.
 };
 
 namespace detail {

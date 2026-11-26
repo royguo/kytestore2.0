@@ -13,8 +13,8 @@ namespace kytestore::client {
 class CooperativeCondition {
   using Clock = std::chrono::steady_clock;
   struct Waiter {
-    kytestore_io_context* context;
-    Waiter* next;
+    kytestore_io_context* context;  // Coroutine context to resume.
+    Waiter* next;                   // Next waiting context in the list.
   };
 
  public:

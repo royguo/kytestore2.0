@@ -37,15 +37,20 @@ inline constexpr std::array<std::string_view, size_t(Stage::Count)> kStageNames 
     "send",          "admission", "dispatch",    "journal_wait", "journal_io", "repair_source",
     "repair_budget", "header",    "io_queue",    "storage_meta"};
 struct Timings {
-  std::array<uint64_t, kStageNames.size()> us{};
-  uint64_t started_us = 0, tag = 0, offset = 0, length = 0;
-  bool internal = false;
-  std::string_view operation;
-  uint32_t touched = 0;
-  uint32_t backend_submissions = 0;
-  uint64_t backend_first_submit_ns = 0, backend_last_callback_ns = 0;
-  long backend_callback_tid = 0;
-  bool finished = false, reported = false;
+  std::array<uint64_t, kStageNames.size()> us{};  // Elapsed microseconds by request stage.
+  uint64_t started_us = 0;                        // Monotonic start time in microseconds.
+  uint64_t tag = 0;                               // RPC request correlation tag.
+  uint64_t offset = 0;                            // Requested logical byte offset.
+  uint64_t length = 0;                            // Requested payload bytes.
+  bool internal = false;                          // Request is internal repair or maintenance traffic.
+  std::string_view operation;                     // RPC operation associated with these timings.
+  uint32_t touched = 0;                           // Stages for which timing was recorded.
+  uint32_t backend_submissions = 0;               // Number of backend submissions.
+  uint64_t backend_first_submit_ns = 0;           // First backend submission timestamp in nanoseconds.
+  uint64_t backend_last_callback_ns = 0;          // Last observed storage callback timestamp in nanoseconds.
+  long backend_callback_tid = 0;                  // OS thread delivering that callback.
+  bool finished = false;                          // Timing has finished for this request.
+  bool reported = false;                          // The trace has already been reported.
   void BackendCompletion(uint64_t submitted_ns, uint64_t completed_ns) noexcept {
     // Pipelined submissions may complete in a different order.
     if (backend_submissions == 0 || submitted_ns < backend_first_submit_ns) backend_first_submit_ns = submitted_ns;
@@ -62,10 +67,12 @@ struct Timings {
 };
 // The owner of a scope keeps the identity strings alive until all synchronous work returns.
 struct Context {
-  std::string_view node_id, disk_id;
-  uint64_t chunk_id = 0, unique_id = 0;
-  kytestore_trace_options_t trace{};
-  Timings* timings = nullptr;
+  std::string_view node_id;           // Stable serving node identity.
+  std::string_view disk_id;           // Stable serving disk identity.
+  uint64_t chunk_id = 0;              // Logical Chunk in this request.
+  uint64_t unique_id = 0;             // Expected or observed physical incarnation.
+  kytestore_trace_options_t trace{};  // Caller-supplied trace options.
+  Timings* timings = nullptr;         // Optional timing sink for this request.
   static Context* Current() noexcept;
   static Timings* CurrentTimings() noexcept {
     const auto* ctx = Current();

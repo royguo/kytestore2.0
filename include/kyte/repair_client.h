@@ -16,12 +16,13 @@ using kytestore::client::ChunkRepairRequest;
 using kytestore::client::ChunkRepairResult;
 using kytestore::client::RepairKind;
 struct ReplicaLocation {
-  std::string host;
-  uint16_t port = 0, shard = KYTESTORE_NO_EC_SHARD;
-  uint64_t chunk_id = 0;
-  kytestore::ChunkServerTarget target;
-  uint64_t unique_id = 0;
-  std::optional<uint64_t> sealed_length;
+  std::string host;                        // Address of the source ChunkServer.
+  uint16_t port = 0;                       // Source RPC port.
+  uint16_t shard = KYTESTORE_NO_EC_SHARD;  // EC row index, or the no-shard sentinel for replicas.
+  uint64_t chunk_id = 0;                   // Physical source Chunk ID.
+  kytestore::ChunkServerTarget target;     // Expected node and disk identity.
+  uint64_t unique_id = 0;                  // Expected source incarnation.
+  std::optional<uint64_t> sealed_length;   // Physical bytes certified for this source when supplied.
   bool SameReplica(const ReplicaLocation& other) const {
     if (chunk_id != other.chunk_id || shard != other.shard || unique_id != other.unique_id) return false;
     if (!target.Empty() || !other.target.Empty()) return target == other.target;
@@ -29,19 +30,22 @@ struct ReplicaLocation {
   }
 };
 struct RepairTopology {
-  uint64_t length = 0, seal_time = 0;
-  ChunkStatus final_state = ChunkStatus::Sealed;
-  ChunkCreateProfile options;
-  std::vector<ReplicaLocation> sources;
-  uint64_t revision = 0;
+  uint64_t length = 0;                            // Authoritative target length in bytes.
+  uint64_t seal_time = 0;                         // Seal timestamp expected after repair.
+  ChunkStatus final_state = ChunkStatus::Sealed;  // Disposition to install after verification.
+  ChunkCreateProfile options;                     // Target creation and layout profile.
+  std::vector<ReplicaLocation> sources;           // Eligible replica or EC donors.
+  uint64_t revision = 0;                          // Seal authority revision.
   // Complete MS discard decision for this sealed target, in logical data pages.
-  std::vector<DiscardedPages> discarded;
-  kytestore::EcLayout ec{};  // Authoritative MS geometry. Local header hints are advisory.
-  uint64_t placement_revision = 0, trim_revision = 0, target_uid = 0;
-  uint64_t group_id = 0;
-  std::optional<meta::ReadTail> tail;
-  uint64_t formal_prefix = UINT64_MAX;  // Bytes per formal unit protected by ordinary parity.
-  uint64_t source_revision = 0;         // Revalidate donors before authorizing a new installation.
+  std::vector<DiscardedPages> discarded;  // MS-authoritative complete discarded page ranges.
+  kytestore::EcLayout ec{};               // Authoritative MS geometry. Local header hints are advisory.
+  uint64_t placement_revision = 0;        // Revision of physical slot bindings.
+  uint64_t trim_revision = 0;             // Revision of the discard decision.
+  uint64_t target_uid = 0;                // Expected current local incarnation.
+  uint64_t group_id = 0;                  // Logical group containing the target.
+  std::optional<meta::ReadTail> tail;     // Partial-stripe evidence for UAW.
+  uint64_t formal_prefix = UINT64_MAX;    // Bytes per formal unit protected by ordinary parity.
+  uint64_t source_revision = 0;           // Revalidate donors before authorizing a new installation.
   static constexpr size_t kMaxDiscardRanges = 1024;
   bool SameTarget(const RepairTopology& next) const {
     return revision == next.revision && placement_revision == next.placement_revision &&

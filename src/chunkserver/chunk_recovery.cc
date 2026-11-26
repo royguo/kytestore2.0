@@ -285,6 +285,8 @@ Result ChunkRecovery::RetryPending(LocalChunkStore& store, MemoryLocalKV& direct
   }
   return last_error;
 }
+// Rebuild the catalog from its checkpoint and lifecycle journal first. Then inspect the referenced objects
+// using their recorded state and EOF. Persist changed lifecycle decisions before exposing the recovered catalog.
 Result RecoverChunks(const std::string& directory, const std::string& disk_id, ChunkFS& fs, PhotonChunkJournal& journal,
                      MemoryLocalKV& kv, RecoveryStats& stats, uint64_t& generation) try {
   auto result = journal.Ready();

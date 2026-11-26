@@ -19,12 +19,15 @@ using kytestore::client::Result;
 
 struct RetryOptions {
   static constexpr uint64_t kMinTimeoutSampleUs = 50'000;
-  unsigned retries_per_endpoint = 1, max_extra_attempts = 5, failures_to_open = 3;
-  uint64_t initial_cooldown_us = 5'000'000, max_cooldown_us = 30'000'000;
+  unsigned retries_per_endpoint = 1;         // Additional attempts on one endpoint.
+  unsigned max_extra_attempts = 5;           // Extra attempts allowed across the entire call.
+  unsigned failures_to_open = 3;             // Consecutive failures that trigger cooldown.
+  uint64_t initial_cooldown_us = 5'000'000;  // Initial endpoint cooldown in microseconds.
+  uint64_t max_cooldown_us = 30'000'000;     // Upper bound for an endpoint cooldown in microseconds.
 };
 struct RetryBudget {
-  Deadline deadline;
-  unsigned extra_attempts_left;
+  Deadline deadline;             // Absolute deadline shared by all attempts.
+  unsigned extra_attempts_left;  // Remaining retries across all peers.
   explicit RetryBudget(uint64_t timeout_us, RetryOptions options = {})
       : deadline(timeout_us), extra_attempts_left(options.max_extra_attempts) {}
 };
@@ -32,16 +35,21 @@ enum class Service { Root, Meta };
 enum class AttemptSource { Reply, Transport, Local };
 enum class Replay { ConfirmedNoEffectOnly, ReadOnly, IdempotentMutation };
 struct AttemptResult {
-  Result status;
-  AttemptSource source = AttemptSource::Reply;
+  Result status;                                // Result of this transport attempt.
+  AttemptSource source = AttemptSource::Reply;  // Origin used to classify the result for retry.
   static AttemptResult Transport(Result, bool submitted);
 };
 struct EndpointPreference {
-  size_t affinity = 0;
-  std::optional<Endpoint> observer;
+  size_t affinity = 0;               // Seed for the first endpoint index when no observer is preferred.
+  std::optional<Endpoint> observer;  // RootServer that observed a conflicting registration, preferred on retry.
 };
 struct RetryStats {
-  uint64_t retries = 0, switches = 0, opened = 0, probes = 0, recovered = 0, exhausted = 0;
+  uint64_t retries = 0;    // Additional attempts issued.
+  uint64_t switches = 0;   // Moves to a different endpoint.
+  uint64_t opened = 0;     // Cooldown circuits opened.
+  uint64_t probes = 0;     // Attempts probing a cooling endpoint.
+  uint64_t recovered = 0;  // Peers restored after a successful probe.
+  uint64_t exhausted = 0;  // Calls that exhausted the retry budget.
 };
 
 class ControlEndpointPool {
@@ -67,17 +75,20 @@ class ControlEndpointPool {
   using Refresh = std::function<Result(RetryBudget&)>;
   Result Run(RetryBudget&, Replay, const Send&, const EndpointPreference*, const Refresh&);
   struct Peer {
-    Endpoint address;
-    unsigned failures = 0;
-    uint64_t generation = 0, until = 0, backoff = 0;
-    bool probing = false, foreign = false;
+    Endpoint address;         // Peer network address.
+    unsigned failures = 0;    // Recorded consecutive failures.
+    uint64_t generation = 0;  // Peer generation for validating late results.
+    uint64_t until = 0;       // Monotonic cooldown deadline in microseconds.
+    uint64_t backoff = 0;     // Current cooldown interval in microseconds.
+    bool probing = false;     // A recovery probe is in progress.
+    bool foreign = false;     // Endpoint belongs to another namespace.
   };
   using PeerPtr = std::shared_ptr<Peer>;
   struct Ticket {
-    PeerPtr peer;
-    uint64_t generation = 0;
-    size_t slots = 1;
-    bool foreign = false;
+    PeerPtr peer;             // Peer selected for this attempt.
+    uint64_t generation = 0;  // Generation observed when selecting the peer.
+    size_t slots = 1;         // Number of candidate endpoint slots.
+    bool foreign = false;     // Selection observed a foreign namespace.
   };
   Ticket Acquire(const std::vector<PeerPtr>& visited, const PeerPtr& same, const EndpointPreference*);
   void Complete(const Ticket&, const AttemptResult&, bool local_timeout);

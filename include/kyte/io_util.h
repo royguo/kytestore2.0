@@ -11,7 +11,7 @@ namespace kyte::v2::local {
 class IoUtil {
  public:
   struct Fd {
-    int value = -1;
+    int value = -1;  // Owned file descriptor.
     ~Fd() {
       if (value >= 0) ::close(value);
     }
@@ -21,7 +21,7 @@ class IoUtil {
     Fd& operator=(const Fd&) = delete;
   };
   struct Directory {
-    DIR* value = nullptr;
+    DIR* value = nullptr;  // Owned directory stream.
     ~Directory() {
       if (value) ::closedir(value);
     }

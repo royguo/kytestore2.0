@@ -26,8 +26,9 @@ class RateLimit {
   std::atomic<uint64_t> next_{0};
 };
 struct Fields {
-  std::optional<uint64_t> unique_id;
-  std::string_view node_id{}, disk_id{};
+  std::optional<uint64_t> unique_id;  // Local physical Chunk incarnation for log context.
+  std::string_view node_id{};         // Stable node identity for log context.
+  std::string_view disk_id{};         // Stable disk identity for log context.
 };
 void WriteV(Level, const char* file, int line, const Fields&, const char* format, va_list args) noexcept;
 void Write(Level, const char* file, int line, const Fields&, const char* format, ...) noexcept

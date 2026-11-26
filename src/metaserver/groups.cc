@@ -216,6 +216,8 @@ Status Service::SetProgress(Transaction& tx, BlobRecord& b, const WriterProgress
   if (s.ok()) Save(tx, g);
   return s;
 }
+// Grant an epoch only after checking the session and resolving any previous owner. Prepared placement
+// is private to that writer until the physical bindings are confirmed through CommitChunk.
 Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decision<WriteView>& out) {
   Targets disks;
   return Decide(
@@ -307,6 +309,8 @@ Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, Pr
       },
       [&] { return Placement(m, id, disks, std::nullopt, r.replace_candidate, r.failed_create_slots); });
 }
+// Validate the owner, predecessor and staged slot identities against the prepared group. The transaction
+// adopts the old end and publishes the new mapping together so readers cannot observe a gap.
 Status Service::CommitChunk(const Mutation& m, const CommitChunkRequest& r, CommittedChunk& out) {
   const auto id = r.writer.position.owner.blob;
   return Decide(m, MutationMethod::CommitChunk, id.low, Arguments().Add(r), out,

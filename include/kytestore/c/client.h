@@ -25,7 +25,9 @@ typedef struct kytestore_client kytestore_client_t;
 // A nonzero ID and force_log emit one stage summary regardless of elapsed time.
 // With force_log cleared, a zero threshold only correlates ordinary log events.
 typedef struct kytestore_trace_options {
-  uint64_t trace_id, max_timeout_ms, force_log;
+  uint64_t trace_id;        // Correlation ID, zero disables request tracing.
+  uint64_t max_timeout_ms;  // Slow-trace logging threshold in milliseconds.
+  uint64_t force_log;       // Nonzero forces a trace log for this ID.
 } kytestore_trace_options_t;
 KYTESTORE_CLIENT_API kytestore_trace_options_t kytestore_client_exchange_trace(kytestore_trace_options_t options);
 // Scope a native caller's disk operations to an outer CLOCK_MONOTONIC deadline
@@ -35,12 +37,12 @@ KYTESTORE_CLIENT_API uint64_t kytestore_client_exchange_deadline(uint64_t monoto
 // Fixed v1 layout, caller-owned, optional on every call. Messages are truncated
 // to 255 bytes and NUL-terminated; no cross-library allocation/free is required.
 typedef struct kytestore_error {
-  char message[252];
+  char message[252];    // NUL-terminated diagnostic text.
   uint32_t cause_code;  // Underlying status of an uncertain operation, or KYTESTORE_OK.
 } kytestore_error_t;
 typedef struct kytestore_target_endpoint {
-  char ip[16];
-  uint16_t port;
+  char ip[16];    // NUL-terminated IPv4 address.
+  uint16_t port;  // TCP port of the ChunkServer.
 } kytestore_target_endpoint_t;
 // Called on the Client IO owner. The resolver must honor timeout_us and keep the
 // requested node/disk fixed. Its context must remain valid through Client shutdown.
@@ -49,36 +51,36 @@ typedef kytestore_status_t (*kytestore_resolve_target_fn)(void* context, const c
                                                           kytestore_error_t* error);
 // Configuration borrowed by the standard RS resolver for the lifetime of a bound Chunk Client.
 typedef struct {
-  const char* rootserver_seeds;
-  uint64_t namespace_id;
+  const char* rootserver_seeds;  // Comma-separated RootServer seeds for resolution.
+  uint64_t namespace_id;         // Expected service namespace.
 } kytestore_resolver_config_t;
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_resolve_disk(void*, const char*, const char*, uint64_t,
                                                                       kytestore_target_endpoint_t*, kytestore_error_t*);
 typedef struct kytestore_client_options {
-  uint32_t struct_size;
-  uint32_t abi_version;
-  const char* host;  // Numeric IPv4; copied by open. Default: 127.0.0.1.
-  uint16_t port;
+  uint32_t struct_size;            // Size of the caller-supplied ABI structure in bytes.
+  uint32_t abi_version;            // Version selecting this C ABI layout.
+  const char* host;                // Numeric IPv4; copied by open. Default: 127.0.0.1.
+  uint16_t port;                   // Target RPC port.
   uint16_t reserved;               // Must be zero.
   uint32_t max_inflight_requests;  // Includes the executing request and queue.
-  uint64_t timeout_us;
-  uint64_t max_inflight_bytes;  // Conservative reservations, not an RSS limit.
+  uint64_t timeout_us;             // Per-call timeout in microseconds.
+  uint64_t max_inflight_bytes;     // Conservative reservations, not an RSS limit.
 } kytestore_client_options_t;
 
 // Current extended options. Initialize with options_v2_init; old layouts are rejected.
 typedef struct kytestore_client_options_v2 {
-  kytestore_client_options_t base;
-  uint32_t max_connections;       // 1..64 Photon channels on one internal OS owner.
-  uint32_t max_append_batch;      // 1..64 adjacent appends per batch. A request above 4 MiB travels alone.
-  uint64_t metrics_sample_every;  // 0: counters only; 1: all timing; N: probability 1/N, <=1000000.
+  kytestore_client_options_t base;  // Base Client options including size and version.
+  uint32_t max_connections;         // 1..64 Photon channels on one internal OS owner.
+  uint32_t max_append_batch;        // 1..64 adjacent appends per batch. A request above 4 MiB travels alone.
+  uint64_t metrics_sample_every;    // 0: counters only; 1: all timing; N: probability 1/N, <=1000000.
 } kytestore_client_options_v2_t;
 
 typedef struct kytestore_client_target_options {
-  const char* expect_node_id;
-  const char* expect_disk_id;
-  uint32_t target_refresh_failures;
-  kytestore_resolve_target_fn resolve_target;
-  void* resolve_context;
+  const char* expect_node_id;                  // Expected stable node ID at bind time.
+  const char* expect_disk_id;                  // Expected stable disk ID at bind time.
+  uint32_t target_refresh_failures;            // Consecutive failures before resolving the route again.
+  kytestore_resolve_target_fn resolve_target;  // Callback to obtain the next endpoint.
+  void* resolve_context;                       // Caller-owned context passed to the resolver.
 } kytestore_client_target_options_t;
 
 enum {
@@ -103,10 +105,20 @@ enum { KYTESTORE_CHUNK_INFO_VERSION = 6, KYTESTORE_NODE_ID_MAX = 255, KYTESTORE_
 // Offsets without an observation are UINT64_MAX. unique_id=0 means unknown.
 // server_replied is set only after validating the complete response and its CRC.
 typedef struct kytestore_append_info {
-  uint64_t chunk_id, expect_offset, request_length, assigned_offset, observed_eof, unique_id, request_tag;
-  uint64_t rpc_expect_offset, rpc_length;  // Shared by all SDK calls coalesced into this RPC.
-  uint32_t server_replied, cause_code;
-  char node_id[KYTESTORE_NODE_ID_MAX + 1], disk_id[KYTESTORE_DISK_ID_MAX + 1];
+  uint64_t chunk_id;         // Logical Chunk ID addressed by the caller.
+  uint64_t expect_offset;    // Caller-supplied Chunk byte offset.
+  uint64_t request_length;   // Original caller payload size in bytes.
+  uint64_t assigned_offset;  // Actual offset assigned to this caller.
+  uint64_t observed_eof;     // Local logical EOF reported by the responding disk.
+  uint64_t unique_id;        // Disk-local incarnation reported for this Chunk.
+  uint64_t request_tag;      // Correlation tag of the physical RPC.
+  // Shared by all SDK calls coalesced into this RPC.
+  uint64_t rpc_expect_offset;               // Starting offset of the possibly coalesced RPC.
+  uint64_t rpc_length;                      // Payload bytes in the possibly coalesced RPC.
+  uint32_t server_replied;                  // Nonzero when a CS supplied these observations.
+  uint32_t cause_code;                      // Underlying error accompanying the append result.
+  char node_id[KYTESTORE_NODE_ID_MAX + 1];  // Identity of the responding node.
+  char disk_id[KYTESTORE_DISK_ID_MAX + 1];  // Identity of the responding disk.
 } kytestore_append_info_t;
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_append_with_result(kytestore_client_t*, uint64_t id,
                                                                            uint64_t unique_id, uint64_t expect_offset,
@@ -130,19 +142,33 @@ enum {
                          KYTESTORE_DAMAGE_UNKNOWN_RANGE
 };
 typedef struct kytestore_page_range {
-  uint64_t first, count;
+  uint64_t first;  // First affected data-page index.
+  uint64_t count;  // Number of consecutive pages.
 } kytestore_page_range_t;
 typedef struct kytestore_chunk_info {
-  uint32_t struct_size;  // Initialize to sizeof(kytestore_chunk_info_t).
-  uint32_t version;      // Set to KYTESTORE_CHUNK_INFO_VERSION.
-  uint64_t id, observed_size, capacity, seal_time, lifecycle_chunk_journal_sn;
-  uint32_t state, recovery_flags;
-  uint32_t preallocate, phase, health;
-  uint64_t readable_end;
-  uint64_t seal_revision, final_size, target_seal_time, unique_id;
-  uint32_t damage_reasons, damage_range_count;
-  kytestore_page_range_t damaged_pages[KYTESTORE_MAX_DAMAGE_RANGES];
-  uint64_t writer_epoch, freeze_operation_id;  // Nonzero for an instance frozen by writer recovery.
+  uint32_t struct_size;                                               // Initialize to sizeof(kytestore_chunk_info_t).
+  uint32_t version;                                                   // Set to KYTESTORE_CHUNK_INFO_VERSION.
+  uint64_t id;                                                        // Logical Chunk ID.
+  uint64_t observed_size;                                             // Locally observed logical EOF in bytes.
+  uint64_t capacity;                                                  // Configured logical capacity in bytes.
+  uint64_t seal_time;                                                 // Local seal timestamp.
+  uint64_t lifecycle_chunk_journal_sn;                                // Last local lifecycle journal sequence.
+  uint32_t state;                                                     // Combined lifecycle and health code.
+  uint32_t recovery_flags;                                            // Bitmask of startup recovery observations.
+  uint32_t preallocate;                                               // Whether physical preallocation was requested.
+  uint32_t phase;                                                     // Lifecycle phase independent of health.
+  uint32_t health;                                                    // Replica health independent of phase.
+  uint64_t readable_end;                                              // Exclusive readable prefix end in bytes.
+  uint64_t seal_revision;                                             // Authority revision of the seal decision.
+  uint64_t final_size;                                                // Authoritative seal end in bytes.
+  uint64_t target_seal_time;                                          // Timestamp supplied for the target seal.
+  uint64_t unique_id;                                                 // Disk-local physical incarnation.
+  uint32_t damage_reasons;                                            // Bitmask of observed damage reasons.
+  uint32_t damage_range_count;                                        // Number of populated damage ranges.
+  kytestore_page_range_t damaged_pages[KYTESTORE_MAX_DAMAGE_RANGES];  // Bounded list of damaged data-page ranges.
+  // Nonzero for an instance frozen by writer recovery.
+  uint64_t writer_epoch;         // Writer generation fenced on this instance.
+  uint64_t freeze_operation_id;  // Persistent token of the freeze operation.
 } kytestore_chunk_info_t;
 
 // Local snapshots, safe alongside operations/Shutdown (not Close). Initialize
@@ -250,7 +276,11 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_sync(kytestore_client_t*
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_trim(kytestore_client_t*, uint64_t id, uint64_t unique_id,
                                                              uint64_t offset, uint64_t length, kytestore_error_t*);
 typedef struct kytestore_seal_info {
-  uint64_t final_size, revision, seal_time, observed_eof, unique_id;
+  uint64_t final_size;      // Requested authoritative seal EOF in bytes.
+  uint64_t revision;        // Revision of the seal decision.
+  uint64_t seal_time;       // Timestamp bound to the decision.
+  uint64_t observed_eof;    // Actual local EOF reported by CS.
+  uint64_t unique_id;       // Local Chunk incarnation returned by CS.
   uint32_t server_replied;  // Verified reply, including errors without an observed EOF (UINT64_MAX).
 } kytestore_seal_info_t;
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_seal(kytestore_client_t*, uint64_t id, uint64_t final_size,

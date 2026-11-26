@@ -8,10 +8,10 @@ namespace kytestore::blob {
 class NativeControlWorkers {
  public:
   struct Task {
-    void (*run)(void*);
-    void* argument;
-    BlobCondition finished;
-    bool done = false;
+    void (*run)(void*);      // Function executed by the control worker.
+    void* argument;          // Opaque function argument.
+    BlobCondition finished;  // Notifies the submitting coroutine.
+    bool done = false;       // The control operation completed.
   };
   NativeControlWorkers() {
     try {

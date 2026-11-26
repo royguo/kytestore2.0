@@ -22,9 +22,9 @@ class BlobExecutor {
     if (startup_) return startup_;
     constexpr size_t stack = 256U << 10;
     struct Job {
-      std::shared_ptr<BlobRuntime> owner;
-      Action run;
-      memory::InstanceBudget::Lease charge;
+      std::shared_ptr<BlobRuntime> owner;    // Runtime retained until the job finishes.
+      Action run;                            // Function scheduled on the worker.
+      memory::InstanceBudget::Lease charge;  // Memory reserved for the job.
     };
     auto charge = memory::InstanceBudget::Lease(runtime->memory);
     if (!charge.TryGrow(stack + sizeof(Job) + 256)) return KYTESTORE_OUT_OF_MEMORY;

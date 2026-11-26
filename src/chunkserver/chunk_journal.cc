@@ -39,29 +39,40 @@ class JournalIo {
 
 struct PhotonChunkJournal::Impl {
   enum Command : unsigned { Idle, Append, Stop, Rotate };
-  const std::string directory, disk_id;
-  JournalOptions options;
-  const bool create_if_missing;
-  const long owner = kytestore::SystemUtil::ThreadId();
-  photon::mutex mutex{0};
-  std::atomic<unsigned> command{Idle};
-  std::atomic<bool> initialized{false}, exited{false};
-  std::atomic<uint64_t> durable_chunk_journal_sn{0};
-  Result init_result, result;
-  JournalRecord request, last_record;
-  JournalSegment current;
-  ChunkMetaCheckpointHead head;
-  ChunkMetaCheckpointRef selected;
-  std::deque<uint64_t> snapshots, archives;
-  JournalMaintenanceStats maintenance;
-  std::function<void()> segment_full, checkpoint_published;
-  bool pruning = false, chunk_meta_checkpoint_active = false, failed = false;
-  uint64_t last_generation = 0, sweep_after = 0;
-  int fd = -1, dirfd = -1, read_fd = -1;
-  PhotonChunkMetaCheckpoint* chunk_meta_checkpoint = nullptr;
-  MemoryLocalKV* kv = nullptr;
-  kytestore::tracing::Context submission_context;
-  std::thread worker;
+  const std::string directory;                           // Directory containing local journal segments.
+  const std::string disk_id;                             // Disk identity embedded in durable records.
+  JournalOptions options;                                // Rotation and retention configuration.
+  const bool create_if_missing;                          // Permit initialization when no journal exists.
+  const long owner = kytestore::SystemUtil::ThreadId();  // Thread ID owning the foreground journal interface.
+  photon::mutex mutex{0};                                // Serializes commands crossing the owner/worker boundary.
+  std::atomic<unsigned> command{Idle};                   // Mailbox state for the current journal operation.
+  std::atomic<bool> initialized{false};                  // Worker startup has reported its result.
+  std::atomic<bool> exited{false};                       // Worker has exited its command loop.
+  std::atomic<uint64_t> durable_chunk_journal_sn{0};     // Highest journal sequence known to be durable.
+  Result init_result;                                    // Initial open or recovery status.
+  Result result;                                         // Result for the outstanding command.
+  JournalRecord request;                                 // Record handed off for append.
+  JournalRecord last_record;                             // Most recently recorded lifecycle change.
+  JournalSegment current;                                // Sequence boundaries of the active segment.
+  ChunkMetaCheckpointHead head;                          // Current and fallback checkpoint references.
+  ChunkMetaCheckpointRef selected;                       // Checkpoint selected as replay base.
+  std::deque<uint64_t> snapshots;                        // Snapshot generations tracked for retention.
+  std::deque<uint64_t> archives;                         // Archived segment identifiers tracked for retention.
+  JournalMaintenanceStats maintenance;                   // Checkpoint and rotation counters.
+  std::function<void()> segment_full;                    // Notification when a segment reaches its cap.
+  std::function<void()> checkpoint_published;            // Notification after a checkpoint is published.
+  bool pruning = false;                                  // A retention sweep is in progress.
+  bool chunk_meta_checkpoint_active = false;             // A checkpoint is collecting its snapshot.
+  bool failed = false;                                   // A journal failure has fenced further changes.
+  uint64_t last_generation = 0;                          // Latest checkpoint generation seen.
+  uint64_t sweep_after = 0;  // Checkpoint generation after which obsolete snapshots may be swept.
+  int fd = -1;               // Descriptor for direct journal appends.
+  int dirfd = -1;            // Directory descriptor for durable namespace operations.
+  int read_fd = -1;          // Descriptor used for replay reads.
+  PhotonChunkMetaCheckpoint* chunk_meta_checkpoint = nullptr;  // Optional checkpoint worker attached to this journal.
+  MemoryLocalKV* kv = nullptr;                                 // Metadata catalog attached to the checkpoint process.
+  kytestore::tracing::Context submission_context;              // Trace context transferred with the submitted command.
+  std::thread worker;                                          // Thread performing durable file operations.
   Impl(std::string dir, std::string id, JournalOptions settings, bool create)
       : directory(std::move(dir)),
         disk_id(std::move(id)),
@@ -516,7 +527,7 @@ Result PhotonChunkJournal::PruneObsolete(const std::atomic<bool>& stopping) {
   std::atomic<bool> done = false;
   impl_->pruning = true;
   struct Guard {
-    bool& busy;
+    bool& busy;  // Busy flag cleared when this operation leaves scope.
     ~Guard() { busy = false; }
   } guard{impl_->pruning};
   auto run = [&] {

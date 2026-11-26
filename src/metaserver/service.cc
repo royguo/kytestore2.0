@@ -50,6 +50,8 @@ uint64_t Service::Next(Transaction& tx, std::string_view name) {
   tx.Put(std::move(key), value);
   return value;
 }
+// Check the persistent decision by operation ID and argument digest. When a preflight is needed it runs
+// outside the write transaction. Check replay again inside the transaction before recording effects and result.
 Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t scope, const Arguments& args,
                             Change& out, const Action& action, const Before& before) {
   if (!m.operation_id.high && !m.operation_id.low) return {KYTESTORE_INVALID_ARGUMENT, "missing operation ID"};

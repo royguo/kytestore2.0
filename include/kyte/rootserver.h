@@ -13,11 +13,11 @@
 
 namespace kyte::v2 {
 struct RootServerOptions {
-  ControlPlaneOptions metastore;
-  uint64_t cluster_id = 0;
-  std::string listen_address = "127.0.0.1";
-  uint16_t port = 9700;
-  unsigned workers = 4;
+  ControlPlaneOptions metastore;             // Backend connection and schema settings.
+  uint64_t cluster_id = 0;                   // Configured cluster identity scoping shared storage.
+  std::string listen_address = "127.0.0.1";  // Address to bind for RS RPCs.
+  uint16_t port = 9700;                      // RS listening port.
+  unsigned workers = 4;                      // Control worker count.
   static constexpr unsigned kMaxWorkers = 128;
   static constexpr unsigned kDependencyRetryMaxMs = 3000;
   static constexpr uint64_t kFrameTimeoutUs = 3000000;

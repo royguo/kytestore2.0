@@ -18,11 +18,14 @@
 namespace kyte::v2::local {
 struct MaintenanceScheduler::Impl {
   struct Slot {
-    uint64_t interval_us = 0, due_us = 0, requested_at_us = 0;
-    Callback run;
-    bool can_pause = false;
-    IoUtil::Fd timer, wake;
-    photon::join_handle* fiber = nullptr;
+    uint64_t interval_us = 0;              // Desired interval in microseconds.
+    uint64_t due_us = 0;                   // Next due time in monotonic microseconds.
+    uint64_t requested_at_us = 0;          // Time the pending execution was requested in microseconds.
+    Callback run;                          // Module-owned callback to dispatch.
+    bool can_pause = false;                // Task can be paused by configuration.
+    IoUtil::Fd timer;                      // Periodic timer descriptor.
+    IoUtil::Fd wake;                       // Descriptor for explicit notifications.
+    photon::join_handle* fiber = nullptr;  // Join handle of task's coroutine.
     bool Arm() {
       const auto us = interval_us;
       due_us = us ? kytestore::SystemUtil::MonotonicMicros() + us : UINT64_MAX;
@@ -34,14 +37,16 @@ struct MaintenanceScheduler::Impl {
       return rc == 0;
     }
   };
-  MaintenanceScheduler& owner;
-  std::array<Slot, MaintenanceStats::kNames.size()> slots;
-  IoUtil::Fd stop_fd;
-  kytestore::memory::Reservation stack;
-  pthread_t timer_thread{};
-  bool launched = false;
-  std::atomic<bool> stopping{false}, ready{false}, exited{false};
-  std::atomic<int> system_error{0};
+  MaintenanceScheduler& owner;                              // Scheduler receiving task notifications.
+  std::array<Slot, MaintenanceStats::kNames.size()> slots;  // Per-task timing and execution state.
+  IoUtil::Fd stop_fd;                                       // Event descriptor used to request shutdown.
+  kytestore::memory::Reservation stack;                     // Memory reservation for the timer thread stack.
+  pthread_t timer_thread{};                                 // Timer thread dispatching maintenance.
+  bool launched = false;                                    // Timer thread was successfully created.
+  std::atomic<bool> stopping{false};                        // Stop requested for the scheduling loop.
+  std::atomic<bool> ready{false};                           // Thread has reported initialization.
+  std::atomic<bool> exited{false};                          // Scheduling thread has finished.
+  std::atomic<int> system_error{0};                         // System error observed at startup or in the loop.
 
   explicit Impl(MaintenanceScheduler& scheduler) : owner(scheduler) {}
   static bool Signal(int fd) {

@@ -236,6 +236,8 @@ Result ChunkRepairer::ResolveTopology(uint64_t id, RepairTopology& plan, IoDeadl
   }
   return result;
 }
+// Resolve the authoritative sealed extent, trim and donor revisions before selecting sources. Each attempt
+// uses one coherent plan. Installation must still match the local instance and current authority.
 Result ChunkRepairer::Run(const ChunkRepairRequest& req, const ChunkState& old, ChunkRepairResult& out,
                           IoDeadline deadline, RepairTopology* resolved) {
   const bool install = req.kind == RepairKind::InstallReplica;
@@ -382,9 +384,9 @@ Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req, const ChunkSta
   readers.overwriting = true;
   if (readers.count) readers.overlapped = true;
   struct Guard {
-    LocalChunkStore& store;
-    ChunkObjectKey key;
-    LocalChunkStore::Readers& readers;
+    LocalChunkStore& store;             // Store tracking concurrent readers.
+    ChunkObjectKey key;                 // Exact physical object being read.
+    LocalChunkStore::Readers& readers;  // Read accounting released on scope exit.
     ~Guard() {
       readers.overwriting = false;
       if (!readers.count) store.active_reads_.erase(key);
@@ -405,7 +407,7 @@ Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req, const ChunkSta
     return {Code::kConflict, "suffix repair target changed"};
   store_.publishing_repair_ = true;
   struct Publish {
-    bool& active;
+    bool& active;  // Publication flag restored when the operation leaves scope.
     ~Publish() { active = false; }
   } publish{store_.publishing_repair_};
   result = store_.PersistState(req.chunk_id, dest);
@@ -464,9 +466,9 @@ Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req, const ChunkStat
   readers.overwriting = true;
   if (readers.count) readers.overlapped = true;
   struct Overwrite {
-    LocalChunkStore& store;
-    ChunkObjectKey key;
-    LocalChunkStore::Readers& readers;
+    LocalChunkStore& store;             // Store tracking overlapping reads and overwrites.
+    ChunkObjectKey key;                 // Physical object generation being overwritten.
+    LocalChunkStore::Readers& readers;  // Reader state updated when the overwrite finishes.
     ~Overwrite() {
       readers.overwriting = false;
       if (!readers.count) store.active_reads_.erase(key);
@@ -498,7 +500,7 @@ Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req, const ChunkStat
     return {Code::kConflict, "target or authority changed during page verification"};
   store_.publishing_repair_ = true;
   struct Publish {
-    bool& active;
+    bool& active;  // Publication flag restored when the operation leaves scope.
     ~Publish() { active = false; }
   } publish{store_.publishing_repair_};
   result = store_.PersistState(req.chunk_id, current);
@@ -633,7 +635,7 @@ Result ChunkRepairer::ReplaceChunk(const ChunkRepairRequest& req, const ChunkSta
   if (!install) fs.repair_garbage.insert(old.Object(req.chunk_id));
   store_.publishing_repair_ = true;
   struct PublishGuard {
-    bool& value;
+    bool& value;  // Publication state restored when this guard exits.
     ~PublishGuard() { value = false; }
   } publication{store_.publishing_repair_};
 #ifdef KYTE_ENABLE_FAULT_INJECTION
@@ -733,8 +735,8 @@ Result ChunkRepairer::Execute(const ChunkRepairRequest& req, ChunkRepairResult& 
   ++stats.attempts;
   const auto started = kytestore::SystemUtil::MonotonicMicros();
   struct Timing {
-    RecoveryWorkStats::ReplicaWork& stats;
-    uint64_t started;
+    RecoveryWorkStats::ReplicaWork& stats;  // Repair-kind counters updated by this scope.
+    uint64_t started;                       // Monotonic operation start in microseconds.
     ~Timing() { stats.duration_us += kytestore::SystemUtil::MonotonicMicros() - started; }
   } timing{stats, started};
   if (store_.IsFenced()) return {Code::kJournalUnavailable, {}};
@@ -765,15 +767,15 @@ Result ChunkRepairer::Execute(const ChunkRepairRequest& req, ChunkRepairResult& 
       if (!result.ok()) return result;
     }
     struct Reservation {
-      LocalKV* kv;
-      uint64_t id;
+      LocalKV* kv;  // Metadata catalog holding the create reservation.
+      uint64_t id;  // Reserved logical Chunk ID.
       ~Reservation() {
         if (kv) kv->CancelCreate(id);
       }
     } reservation{install ? store_.kv_ : nullptr, req.chunk_id};
     store_.repair_target_ = req.chunk_id;
     struct TargetGuard {
-      std::optional<uint64_t>& id;
+      std::optional<uint64_t>& id;  // Active target identity cleared on scope exit.
       ~TargetGuard() { id.reset(); }
     } guard{store_.repair_target_};
     result = Run(req, old, output, deadline, resolved);

@@ -14,15 +14,14 @@
 #include <stdexcept>
 #include <unordered_map>
 namespace kyte::v2 {
-namespace {
 constexpr uint64_t kHole = std::numeric_limits<uint64_t>::max();
-void SyncFd(int fd) {
+static void SyncFd(int fd) {
   if (fsync(fd)) throw std::runtime_error("metadata fsync failed");
 }
-void Parse(bool success) {
+static void Parse(bool success) {
   if (!success) throw std::runtime_error("invalid manifest");
 }
-uint64_t HashText(const std::string& value) {
+static uint64_t HashText(const std::string& value) {
   uint64_t h = 14695981039346656037ULL;
   for (unsigned char c : value) {
     h ^= c;
@@ -30,7 +29,7 @@ uint64_t HashText(const std::string& value) {
   }
   return h;
 }
-}  // namespace
+
 LocalChunkVolume::LocalChunkVolume(std::string directory, std::vector<Disk> disks, uint64_t capacity)
     : directory_(std::move(directory)), capacity_(capacity), io_(std::move(disks)), owner_(std::this_thread::get_id()) {
   // Keep this prototype bounded: 4 GiB logical chunk, 1M page-map entries.

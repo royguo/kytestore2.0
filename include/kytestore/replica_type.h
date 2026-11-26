@@ -8,8 +8,9 @@ enum { KYTESTORE_REPLICA = 1, KYTESTORE_EC_AW = 3, KYTESTORE_EC_UAW = 4, KYTESTO
 // The logical stripe is divisible by D and at most 16 MiB. A zero stripe selects D * 64 KiB.
 // Omitting both counts selects 8+3. Replication takes an empty EC layout.
 typedef struct {
-  uint16_t data_units, parity_units;
-  uint32_t stripe_size_bytes;
+  uint16_t data_units;         // Number of data rows per stripe.
+  uint16_t parity_units;       // Number of parity rows per stripe.
+  uint32_t stripe_size_bytes;  // Logical bytes in a complete stripe across all data rows.
 } kytestore_ec_layout_t;
 
 #ifdef __cplusplus

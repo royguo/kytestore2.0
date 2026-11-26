@@ -121,9 +121,9 @@ class BlobDirectory {
   Status Exchange(Wire::Op, BlobId, kyte::meta::OperationId&, std::string&, std::string&, Lease&,
                   kyte::meta::BlobReadMap* map = nullptr, Lease* retained = nullptr);
   struct Snapshot {
-    Lease charge;
-    kyte::root::ServiceDirectory directory;
-    uint64_t expires_us = 0;
+    Lease charge;                            // Memory reservation for the directory snapshot.
+    kyte::root::ServiceDirectory directory;  // Discovered namespace and MetaServer routes.
+    uint64_t expires_us = 0;                 // Monotonic expiry time in microseconds.
   };
   using SnapshotPtr = std::shared_ptr<const Snapshot>;
   client::Result Refresh(SnapshotPtr&, kyte::control::RetryBudget&, bool forced);

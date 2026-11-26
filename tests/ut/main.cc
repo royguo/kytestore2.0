@@ -25,9 +25,9 @@ enum class Kind { Basic, Directory, Helper };
 #include "cases.inc"
 #undef UT_CASE
 struct Case {
-  const char* name;
-  int (*entry)(int, char**);
-  Kind kind;
+  const char* name;           // Test case name used for selection and reporting.
+  int (*entry)(int, char**);  // Entry function invoked by the unified test runner.
+  Kind kind;                  // Execution category used by the runner.
 };
 const Case cases[] = {
 #define UT_CASE(name, kind) {#name, name::Entry, Kind::kind},

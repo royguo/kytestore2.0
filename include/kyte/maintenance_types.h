@@ -24,7 +24,7 @@ struct MaintenanceSchedule {
   static constexpr std::array<const char*, size_t(MaintenanceTask::Count)> kNames = {
       "chunk_meta_checkpoint", "recovery",       "metrics",       "rpc_watchdog", "retention", "blob_audit",
       "repair_scrub",          "root_heartbeat", "meta_heartbeat"};
-  std::array<uint64_t, kNames.size()> intervals;
+  std::array<uint64_t, kNames.size()> intervals;  // Periods in microseconds indexed by maintenance task.
   static constexpr MaintenanceSchedule Host(uint64_t chunk_meta_checkpoint_us, uint64_t metrics_seconds, bool spdk,
                                             uint64_t scrub_us = ChunkRepairOptions{}.scrub_interval_us,
                                             uint64_t heartbeat_seconds = MembershipOptions::kDefaultIntervalSeconds) {
@@ -48,11 +48,17 @@ struct MaintenanceStats {
   static constexpr auto kNames = MaintenanceSchedule::kNames;
   static constexpr std::array<uint64_t, 3> kBoundsUs = {1000, 100000, UINT64_MAX};
   struct Task {
-    uint64_t interval_us = 0, started = 0, completed = 0, failures = 0, last_duration_us = 0, last_delay_us = 0;
-    uint64_t started_at_us = 0, total_duration_us = 0;
-    Code last_code = Code::kOk;
-    std::array<uint64_t, kBoundsUs.size()> durations{};
+    uint64_t interval_us = 0;        // Configured interval in microseconds.
+    uint64_t started = 0;            // Task executions started.
+    uint64_t completed = 0;          // Task executions completed.
+    uint64_t failures = 0;           // Executions returning errors.
+    uint64_t last_duration_us = 0;   // Duration of the latest execution in microseconds.
+    uint64_t last_delay_us = 0;      // Delay from due time to last start in microseconds.
+    uint64_t started_at_us = 0;      // Monotonic timestamp of the current or last start in microseconds.
+    uint64_t total_duration_us = 0;  // Accumulated execution time in microseconds.
+    Code last_code = Code::kOk;      // Most recent task status.
+    std::array<uint64_t, kBoundsUs.size()> durations{};  // Execution duration histogram.
   };
-  std::array<Task, kNames.size()> tasks{};
+  std::array<Task, kNames.size()> tasks{};  // Per-task execution statistics.
 };
 }  // namespace kyte::v2::local

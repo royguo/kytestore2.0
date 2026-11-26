@@ -15,8 +15,8 @@ namespace kytestore::blob {
 class BlobReadMaps {
  public:
   struct Snapshot {
-    BlobDirectory::Lease charge;
-    kyte::meta::BlobReadMap map;
+    BlobDirectory::Lease charge;  // SDK memory charge retained by the snapshot.
+    kyte::meta::BlobReadMap map;  // Immutable published Blob routing map.
   };
   using View = std::shared_ptr<const Snapshot>;
 
@@ -28,11 +28,11 @@ class BlobReadMaps {
  private:
   struct Pending {
     explicit Pending(BlobDirectory::Lease reservation) : charge(std::move(reservation)) {}
-    BlobDirectory::Lease charge;
-    BlobCondition ready;
-    View snapshot;
-    Status status;
-    bool done = false;
+    BlobDirectory::Lease charge;  // Memory held by this shared refresh.
+    BlobCondition ready;          // Notifies callers waiting on the same refresh.
+    View snapshot;                // Validated map returned to waiting readers.
+    Status status;                // Final refresh status.
+    bool done = false;            // The lookup has completed.
   };
   using Key = std::tuple<uint64_t, uint64_t, uint64_t, uint64_t>;  // Blob ID, map version, published EOF.
   BlobDirectory& directory_;

@@ -6,12 +6,14 @@
 
 namespace kytestore::blob {
 struct BlobWriterLease {
-  BlobId id{};
-  kyte::meta::SessionLease lease;
-  std::atomic<uint64_t> expires{0};
-  uint64_t renew_at = 0, reported_end = 0, reported_group = 0;
-  std::mutex mutex;
-  kyte::meta::WriterProgress progress;
+  BlobId id{};                          // Blob whose owner is being renewed.
+  kyte::meta::SessionLease lease;       // MS-issued session and acknowledged renewal sequence.
+  std::atomic<uint64_t> expires{0};     // Local monotonic lease expiry in microseconds.
+  uint64_t renew_at = 0;                // Next scheduled renewal in microseconds.
+  uint64_t reported_end = 0;            // Group-relative end already reported to MS.
+  uint64_t reported_group = 0;          // Group for which that end was reported.
+  std::mutex mutex;                     // Protects progress shared with background check-in.
+  kyte::meta::WriterProgress progress;  // Last writer position and receipt evidence.
   // Foreground ownership is serialized by the handle. Publication skips a
   // transition until its writes become visible under the short snapshot lock.
   struct Updating {
@@ -23,10 +25,11 @@ struct BlobWriterLease {
       std::lock_guard lock(writer.mutex);
       writer.updating = false;
     }
-    BlobWriterLease& writer;
+    BlobWriterLease& writer;  // Writer lease whose update flag this scope holds.
   };
-  bool updating = false, ready = false;
-  std::atomic<bool> closed{false};
+  bool updating = false;            // Foreground mutation is changing the progress snapshot.
+  bool ready = false;               // Writer setup completed and check-in may run.
+  std::atomic<bool> closed{false};  // Stop renewing this session.
 };
 
 // Renewal and optional progress publication share a clock across this SDK's

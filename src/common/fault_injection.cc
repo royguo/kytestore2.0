@@ -11,9 +11,9 @@ namespace kytestore::fault {
 class FaultRegistry {
  public:
   struct State {
-    Rule rule;
-    Stats stats;
-    uint64_t random;
+    Rule rule;        // Active injection rule.
+    Stats stats;      // Visit and trigger counts.
+    uint64_t random;  // Per-rule deterministic random state.
   };
   inline static std::mutex mutex;
   inline static std::atomic<bool> enabled{true};

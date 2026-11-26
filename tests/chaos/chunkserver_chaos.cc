@@ -23,8 +23,8 @@ void Check(const Result& r) {
   if (!r.ok()) throw std::runtime_error(r.message);
 }
 struct Scenario {
-  const char* site;
-  unsigned op;
+  const char* site;  // Fault injection site exercised by the scenario.
+  unsigned op;       // Operation selected for that fault.
 };
 const Scenario scenarios[] = {{"file.write", 0},
                               {"file.write_complete", 0},

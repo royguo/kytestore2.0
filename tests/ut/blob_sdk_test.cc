@@ -78,8 +78,8 @@ void CompletionSemantics() {
 
   kytestore_blob_completion_t pending{};
   struct Observation {
-    unsigned calls = 0;
-    kytestore_blob_status_t status{};
+    unsigned calls = 0;                // Number of completion deliveries observed.
+    kytestore_blob_status_t status{};  // Final status received by the callback.
   } observed;
   const kytestore_blob_completion_t callback{[](void* ptr, kytestore_blob_status_t status) {
                                                auto& result = *static_cast<Observation*>(ptr);

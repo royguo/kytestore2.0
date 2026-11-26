@@ -25,7 +25,9 @@
 
 namespace kytestore::experiments::aio_submit {
 struct Sample {
-  uint64_t submit = 0, cq_wait = 0, resume_wait = 0;
+  uint64_t submit = 0;       // Nanoseconds spent submitting the request.
+  uint64_t cq_wait = 0;      // Nanoseconds from submission to observed completion.
+  uint64_t resume_wait = 0;  // Nanoseconds from completion to coroutine resumption.
 };
 long owner = 0;
 bool measuring = false;
@@ -47,7 +49,7 @@ void Owner() {
   if (::syscall(SYS_gettid) != owner) std::abort();
 }
 struct File {
-  int fd = -1;
+  int fd = -1;  // Owned descriptor for the experimental file.
   explicit File(const std::string& path) {
     fd = ::open(path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_DIRECT | O_CLOEXEC | O_NOFOLLOW, 0600);
     if (fd < 0) throw std::runtime_error(std::string("open probe file: ") + std::strerror(errno));

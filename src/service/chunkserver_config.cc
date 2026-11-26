@@ -83,9 +83,9 @@ enum class ChunkServerConfigLoader::Key {
   MetricsSample
 };
 struct ChunkServerConfigLoader::Option {
-  Key key;
-  const char* name;
-  bool flag = false;
+  Key key;            // Internal option selector.
+  const char* name;   // External configuration or flag name.
+  bool flag = false;  // Option accepts flag syntax.
 };
 std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Options() {
   static constexpr Option options[] = {{Key::ControlQps, "max-control-qps"},

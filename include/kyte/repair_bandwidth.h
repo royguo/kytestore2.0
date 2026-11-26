@@ -21,8 +21,9 @@ class RepairBandwidth {
 
  private:
   struct Waiter {
-    RepairBandwidth& budget;
-    Waiter *prev, *next = nullptr;
+    RepairBandwidth& budget;  // Owning process-wide repair bandwidth limiter.
+    Waiter* prev;             // Previous waiter in admission order.
+    Waiter* next = nullptr;   // Next waiter in admission order.
     explicit Waiter(RepairBandwidth& owner);
     ~Waiter();
   };

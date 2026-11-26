@@ -6,8 +6,13 @@
 namespace kytestore::memory {
 enum class MemoryKind { Heap, Stack, External };
 struct BudgetSnapshot {
-  std::uint64_t limit = 0, used = 0, peak = 0, rejected = 0;
-  std::uint64_t heap = 0, stacks = 0, external = 0;
+  std::uint64_t limit = 0;     // Process budget limit in bytes.
+  std::uint64_t used = 0;      // Bytes currently reserved.
+  std::uint64_t peak = 0;      // Maximum simultaneously reserved bytes.
+  std::uint64_t rejected = 0;  // Failed budget reservations.
+  std::uint64_t heap = 0;      // Heap reservations in bytes.
+  std::uint64_t stacks = 0;    // Stack reservations in bytes.
+  std::uint64_t external = 0;  // Externally managed reservations in bytes.
 };
 // A process-wide live-allocation budget. Configure only at startup/quiescence;
 // zero disables the limit, not accounting. It is not an RSS/cgroup limit.

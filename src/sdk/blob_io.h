@@ -29,21 +29,26 @@ class BlobIo {
   using Op = BlobDirectory::Wire::Op;
   struct ReadAttempt {
     struct Fault {
-      ChunkServerTarget disk;
-      uint64_t chunk, uid, offset, length;
-      kyte::protocol::ReadSources::FaultScope scope;
+      ChunkServerTarget disk;                         // Disk identity affected by the error.
+      uint64_t chunk;                                 // Physical Chunk ID affected.
+      uint64_t uid;                                   // Chunk incarnation observed.
+      uint64_t offset;                                // First byte of the failed range.
+      uint64_t length;                                // Length of the failed range in bytes.
+      kyte::protocol::ReadSources::FaultScope scope;  // Scope at which this failure applies.
     };
     ReadAttempt() = default;
     explicit ReadAttempt(memory::InstanceBudget& memory) : charge(memory) {}
-    memory::InstanceBudget::Lease charge;
-    std::vector<Fault> faults;
-    size_t inherited = 0;
+    memory::InstanceBudget::Lease charge;  // Reservation for this read attempt.
+    std::vector<Fault> faults;             // Source failures retained for retry decisions.
+    size_t inherited = 0;                  // Number of failure entries inherited from the parent read.
     bool ReserveFaults();
     void Fork(const ReadAttempt&);
     void Merge(ReadAttempt&);
     // Set by a failed source search. An admission or mapping error clears the reason.
-    std::optional<BlobMetrics::Refresh> refresh_reason;
-    bool refreshed = false, skipped = false, probe = false;
+    std::optional<BlobMetrics::Refresh> refresh_reason;  // Reason for refreshing the published map.
+    bool refreshed = false;                              // The attempt already consumed its map refresh.
+    bool skipped = false;                                // At least one source was skipped due to cooldown.
+    bool probe = false;                                  // Permit a last-resort attempt against a cooling source.
     Status InvalidMapping(const char* message) {
       refresh_reason.reset();
       return {KYTESTORE_CORRUPTION, message};
@@ -53,11 +58,11 @@ class BlobIo {
   };
   Status Install(kyte::meta::PreparedChunk, bool reserve_retry = false);
   struct Activation {
-    kyte::meta::ChunkPlan placement;
-    kyte::meta::CommitChunkRequest request;
-    kyte::meta::TailProgress tail;
-    std::vector<std::shared_ptr<ChunkSdk>> disks;
-    kyte::meta::OperationId id{};
+    kyte::meta::ChunkPlan placement;               // Placement to install when the commit is confirmed.
+    kyte::meta::CommitChunkRequest request;        // Metadata mutation arguments retained across retries.
+    kyte::meta::TailProgress tail;                 // Staged progress and receipts held until activation is confirmed.
+    std::vector<std::shared_ptr<ChunkSdk>> disks;  // Bound clients for the candidate slots.
+    kyte::meta::OperationId id{};                  // Stable operation ID for committing the candidate.
   };
   Status Activate();
   Status Rotate();

@@ -13,10 +13,10 @@ class MaintenanceScheduler {
  public:
   using Callback = std::function<Result(const std::atomic<bool>& stopping)>;
   struct Job {
-    MaintenanceTask task;
-    uint64_t interval_us;
-    Callback run;
-    bool allow_notify_only = false;
+    MaintenanceTask task;            // Maintenance task kind.
+    uint64_t interval_us;            // Preferred interval in microseconds.
+    Callback run;                    // Owning module's callback for this task.
+    bool allow_notify_only = false;  // Task may run only when explicitly signaled.
   };
   MaintenanceScheduler();
   ~MaintenanceScheduler();

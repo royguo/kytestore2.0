@@ -7,8 +7,11 @@
 namespace kytestore::memory {
 // Global operator new uses these counters before dynamic initialization.
 struct ProcessBudgetCounters {
-  std::atomic<uint64_t> limit{0}, used{0}, peak{0}, rejected{0};
-  std::atomic<uint64_t> by_kind[3]{};
+  std::atomic<uint64_t> limit{0};      // Process memory limit in bytes.
+  std::atomic<uint64_t> used{0};       // Bytes currently reserved.
+  std::atomic<uint64_t> peak{0};       // Peak bytes reserved.
+  std::atomic<uint64_t> rejected{0};   // Reservations refused.
+  std::atomic<uint64_t> by_kind[3]{};  // Bytes indexed by reservation kind.
 };
 static constinit ProcessBudgetCounters budget;
 

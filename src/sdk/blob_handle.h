@@ -16,13 +16,13 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
  public:
   using Lease = memory::InstanceBudget::Lease;
   struct Operation {
-    const char* input = nullptr;
-    char* output = nullptr;
-    kytestore_blob_append_result_t* append = nullptr;
-    size_t* read = nullptr;
-    uint64_t offset = 0;
-    size_t bytes = 0;
-    uint64_t* synced_end = nullptr;
+    const char* input = nullptr;                       // Borrowed input bytes for an append.
+    char* output = nullptr;                            // Borrowed output buffer for a read.
+    kytestore_blob_append_result_t* append = nullptr;  // Append result supplied by the caller.
+    size_t* read = nullptr;                            // Read byte count supplied by the caller.
+    uint64_t offset = 0;                               // Absolute Blob offset for a read.
+    size_t bytes = 0;                                  // Requested byte count.
+    uint64_t* synced_end = nullptr;                    // Caller output for the durable Sync end.
   };
   BlobHandleState(std::shared_ptr<BlobRuntime> runtime, BlobId id, bool writer, Lease charge)
       : runtime_(std::move(runtime)), charge_(std::move(charge)), io_(runtime_, id, writer) {}
@@ -65,6 +65,8 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
       return {};
     });
   }
+  // Exclude new submissions before waiting for the FIFO owner. Its last callback can still be using caller
+  // buffers. A timed-out Close retains the state so the caller can finish the same close later.
   Status Close() {
     BlobDeadline scope(BlobDeadline::Deadline(runtime_->directory.TimeoutUs()));
     std::unique_lock lock(mutex_);
@@ -78,12 +80,12 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
 
  private:
   struct Job {
-    Operation op;
-    kytestore_blob_completion_t done{};
-    BlobDeadline::Deadline deadline;
-    Lease charge;
-    kytestore_blob_status_t status{};
-    bool async = false;
+    Operation op;                        // Requested operation and borrowed arguments.
+    kytestore_blob_completion_t done{};  // Final completion and its caller context.
+    BlobDeadline::Deadline deadline;     // Deadline fixed at admission.
+    Lease charge;                        // Managed memory reserved until completion.
+    kytestore_blob_status_t status{};    // Result delivered to the caller.
+    bool async = false;                  // Request was submitted with a callback.
   };
   static constexpr size_t kBatchJobs = 16;
   using Batch = std::array<Job, kBatchJobs>;

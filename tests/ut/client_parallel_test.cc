@@ -50,8 +50,8 @@ uint32_t FrameCrc(Header h, std::string_view body = {}) {
                                        body);
 }
 struct Frame {
-  Header header;
-  std::string body;
+  Header header;     // Decoded protocol header.
+  std::string body;  // Owned bytes carried after the header.
 };
 Frame Read(int fd) {
   Frame f;
@@ -104,9 +104,9 @@ int Accept(int listener, const ChunkServerTarget& target = {"test-node", "test-d
   return fd;
 }
 struct Peer {
-  int listener;
-  uint16_t port;
-  std::thread worker;
+  int listener;        // Test peer's listening socket.
+  uint16_t port;       // Loopback TCP port assigned to the peer.
+  std::thread worker;  // Thread serving responses from the fixture.
   explicit Peer(std::function<void(int)> run) {
     listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     assert(listener >= 0);
@@ -144,9 +144,9 @@ void Wait(Fn fn) {
   assert(fn());
 }
 struct TestDirectory {
-  std::atomic<uint16_t> port{0};
-  std::atomic<unsigned> queries{0};
-  uint64_t lookup_delay_us = 0;
+  std::atomic<uint16_t> port{0};     // Endpoint returned by the test resolver.
+  std::atomic<unsigned> queries{0};  // Number of observed route lookups.
+  uint64_t lookup_delay_us = 0;      // Injected delay per route lookup in microseconds.
   static kytestore_status_t Resolve(void* context, const char* node, const char* disk, uint64_t timeout,
                                     kytestore_target_endpoint_t* out, kytestore_error_t*) {
     auto& dir = *static_cast<TestDirectory*>(context);
@@ -777,7 +777,8 @@ class ClientMetricsTest {
     assert(c->GetMetrics().operations[0].failed == 2);
   }
   struct AllocationGate {
-    std::promise<void> entered, release;
+    std::promise<void> entered;  // Signals entry into the controlled allocation.
+    std::promise<void> release;  // Allows the blocked allocation to continue.
   };
   static void* Allocate(void* context, size_t) {
     auto& g = *static_cast<AllocationGate*>(context);

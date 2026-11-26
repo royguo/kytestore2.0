@@ -71,7 +71,7 @@ class MysqlDriver {
 
  private:
   struct Thread {
-    bool ready = mysql_thread_init() == 0;
+    bool ready = mysql_thread_init() == 0;  // The helper thread is ready for work.
     ~Thread() {
       if (ready) mysql_thread_end();
     }
@@ -81,21 +81,21 @@ class MysqlDriver {
 using MysqlHandle = std::unique_ptr<MYSQL, decltype(&mysql_close)>;
 struct MysqlPoolState {
   MysqlPoolState(MetaStoreOptions config, MysqlPool::Isolation level) : options(std::move(config)), isolation(level) {}
-  MetaStoreOptions options;
-  const MysqlPool::Isolation isolation;
-  std::mutex mutex;
-  std::condition_variable available;
-  std::vector<MysqlHandle> idle;
-  unsigned open = 0;
-  bool closed = false;
+  MetaStoreOptions options;              // MySQL connection and pool limits.
+  const MysqlPool::Isolation isolation;  // Transaction isolation selected for new connections.
+  std::mutex mutex;                      // Mutex protecting the pool.
+  std::condition_variable available;     // Signals a returned connection or available slot.
+  std::vector<MysqlHandle> idle;         // Reusable idle database connections.
+  unsigned open = 0;                     // Number of opened or reserved connections.
+  bool closed = false;                   // Pool is shutting down.
   enum Stage { Connect, Reset, PoolWait, Begin, Query, Write, Admin, Savepoint, Commit, Rollback, Authority, Count };
   struct FailureLog {
-    kytestore::logging::RateLimit limit;
-    kytestore::logging::RateLimit recovery_limit;
-    std::atomic<uint64_t> occurrences{0};
-    std::atomic<bool> failing{false};
+    kytestore::logging::RateLimit limit;           // Rate limiter for repeated failures.
+    kytestore::logging::RateLimit recovery_limit;  // Rate limiter for recovery notices.
+    std::atomic<uint64_t> occurrences{0};          // Failures observed for this stage.
+    std::atomic<bool> failing{false};              // This stage is currently reporting a failure.
   };
-  std::array<FailureLog, Count> failures;
+  std::array<FailureLog, Count> failures;  // Per-stage failure reporting state.
   static constexpr const char* stage_names[]{"connect", "reset",     "acquire", "begin",    "query",    "write",
                                              "admin",   "savepoint", "commit",  "rollback", "authority"};
   void Recovered(Stage stage) {
@@ -125,10 +125,12 @@ struct MysqlPoolState {
 
 struct MysqlSession::Impl {
   explicit Impl(std::shared_ptr<MysqlPoolState> pool) : pool(std::move(pool)) {}
-  std::shared_ptr<MysqlPoolState> pool;
-  MysqlHandle handle{nullptr, mysql_close};
-  bool transaction = false, failed = false, discard = false;
-  MysqlPoolState::Stage stage = MysqlPoolState::Connect;
+  std::shared_ptr<MysqlPoolState> pool;                   // Shared owning connection pool.
+  MysqlHandle handle{nullptr, mysql_close};               // Leased native MySQL connection.
+  bool transaction = false;                               // A database transaction is active.
+  bool failed = false;                                    // Session observed an operation failure.
+  bool discard = false;                                   // Connection must be discarded instead of reused.
+  MysqlPoolState::Stage stage = MysqlPoolState::Connect;  // Database operation stage used to classify failure.
   Result Error(unsigned error, const char* message, bool uncertain = false) {
     if (MysqlDriver::Disconnected(error)) discard = true;
     if (transaction) failed = true;
@@ -391,9 +393,9 @@ Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> p
     return {};
   }
   struct Field {
-    std::array<char, 128> bytes;
-    unsigned long length = 0;
-    my_bool null = 0;
+    std::array<char, 128> bytes;  // Inline result buffer for this column.
+    unsigned long length = 0;     // Actual column length reported by MySQL.
+    my_bool null = 0;             // MySQL returned SQL NULL for this column.
   };
   std::vector<Field> fields(mysql_stmt_field_count(s));
   std::vector<MYSQL_BIND> bindings(fields.size());

@@ -20,15 +20,15 @@
 namespace kytestore::client {
 class IoWorker {
   struct Job {
-    IoWorker& owner;
-    size_t stack;
-    kytestore_io_job run;
-    void* arg;
-    Job* next = nullptr;
+    IoWorker& owner;       // I/O worker owning the job.
+    size_t stack;          // Stack bytes allocated for its coroutine.
+    kytestore_io_job run;  // Callback to run on the I/O worker.
+    void* arg;             // Opaque caller argument for that callback.
+    Job* next = nullptr;   // Next job in dispatch order.
   };
   struct Fiber {
-    photon::semaphore signal;
-    kytestore_io_context context{&signal, UINT64_MAX, 0, false};
+    photon::semaphore signal;                                     // Semaphore used to park this coroutine.
+    kytestore_io_context context{&signal, UINT64_MAX, 0, false};  // Per-coroutine deadline and callback state.
   };
 
  public:

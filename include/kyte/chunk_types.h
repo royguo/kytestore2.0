@@ -31,10 +31,10 @@ using Page = std::array<std::byte, kPageBytes>;
 // Move-only buffer loan. A backend may supply registered DMA memory. The loan
 // must end before closing that backend and must stay on its owner thread.
 struct PageBuffer {
-  Page* data = nullptr;
-  std::size_t count = 0;
-  void* owner = nullptr;
-  void (*release)(void*, Page*) noexcept = nullptr;
+  Page* data = nullptr;                              // First physical page of the allocation.
+  std::size_t count = 0;                             // Number of contiguous pages.
+  void* owner = nullptr;                             // Allocator context passed back on release.
+  void (*release)(void*, Page*) noexcept = nullptr;  // Returns data to its owner when the buffer is destroyed.
   PageBuffer() = default;
   PageBuffer(Page* p, std::size_t n, void* o, void (*f)(void*, Page*) noexcept)
       : data(p), count(n), owner(o), release(f) {}
@@ -62,10 +62,12 @@ struct PageBuffer {
 // One request owns all physical pages until storage/network completion. Payload
 // views omit headers and unrequested bytes. Loans stay on their ChunkFS owner.
 struct ChunkBuffer {
-  std::vector<PageBuffer> blocks;
-  std::shared_ptr<const Page> read_tail;
-  uint64_t offset = 0;
-  size_t length = 0, page_count = 0, block_pages = 0;
+  std::vector<PageBuffer> blocks;         // Owned runs of data pages.
+  std::shared_ptr<const Page> read_tail;  // Optional pinned last page from the tail cache.
+  uint64_t offset = 0;                    // First logical payload byte of this I/O.
+  size_t length = 0;                      // Requested payload length in bytes.
+  size_t page_count = 0;                  // Total number of physical pages spanned.
+  size_t block_pages = 0;                 // Pages per full allocation block.
   ChunkBuffer() = default;
   ChunkBuffer(const ChunkBuffer&) = delete;
   ChunkBuffer& operator=(const ChunkBuffer&) = delete;
@@ -120,13 +122,15 @@ constexpr bool IsBroken(ChunkStatus status) {
 // The original object uses generation zero. Replacements have a separate physical
 // namespace, so every uint64_t remains available to the logical Chunk ID allocator.
 struct ChunkObjectKey {
-  uint64_t id;
-  uint64_t generation;
+  uint64_t id;          // Logical Chunk ID shared across replacements.
+  uint64_t generation;  // Physical generation, zero denotes the original object.
   constexpr ChunkObjectKey(uint64_t id = 0, uint64_t generation = 0) : id(id), generation(generation) {}
   constexpr auto operator<=>(const ChunkObjectKey&) const = default;
 };
 struct SealTarget {
-  uint64_t revision = 0, size = 0, time = 0;
+  uint64_t revision = 0;  // Authority revision of this seal decision.
+  uint64_t size = 0;      // Requested final logical EOF in bytes.
+  uint64_t time = 0;      // Seal timestamp supplied by the authority.
   bool operator==(const SealTarget&) const = default;
 };
 enum DamageReason : uint32_t {
@@ -140,13 +144,15 @@ enum DamageReason : uint32_t {
 };
 struct DamageInfo {
   struct Range {
-    uint64_t first = 0, count = 0;
+    uint64_t first = 0;  // First affected zero-based data page.
+    uint64_t count = 0;  // Number of consecutive affected pages.
     bool operator==(const Range&) const = default;
   };
   static constexpr size_t kMaxRanges = KYTESTORE_MAX_DAMAGE_RANGES;
   static constexpr uint32_t kReasons = KYTESTORE_DAMAGE_ALL;
-  uint32_t reasons = 0, count = 0;
-  std::array<Range, kMaxRanges> pages{};
+  uint32_t reasons = 0;                   // Bitmask of observed damage reasons.
+  uint32_t count = 0;                     // Number of populated page ranges.
+  std::array<Range, kMaxRanges> pages{};  // Bounded list of damaged physical data-page ranges.
   bool operator==(const DamageInfo&) const = default;
   // Apply to a private copy before IO. Persist the remainder only after verified repair.
   Result RemovePages(Range repaired) {
@@ -202,19 +208,20 @@ struct DamageInfo {
 };
 // Copied with directory snapshots. Only damaged replicas allocate the range list.
 struct ReplicaControl {
-  SealTarget target{};
-  ChunkFreezeToken freeze{};
-  std::shared_ptr<const DamageInfo> damage;
-  uint64_t old_tail_write_seq_sn = 0;
-  uint32_t old_tail_crc = 0;
-  uint64_t pending_end = 0;
-  uint32_t pending_crc = 0;
+  SealTarget target{};                       // Authoritative seal decision for this instance.
+  ChunkFreezeToken freeze{};                 // Identity of the writer fence applied to this instance.
+  std::shared_ptr<const DamageInfo> damage;  // Shared evidence used to plan sealed replica repair.
+  uint64_t old_tail_write_seq_sn = 0;        // Write sequence of the tail before the uncertain write.
+  uint32_t old_tail_crc = 0;                 // Checksum of that earlier tail page.
+  uint64_t pending_end = 0;                  // Proposed logical EOF of the uncertain write in bytes.
+  uint32_t pending_crc = 0;                  // Checksum used to recognize the proposed write.
   void ClearPendingWrite() noexcept {
     pending_write = verify_old_tail = false;
     old_tail_write_seq_sn = pending_end = 0;
     old_tail_crc = pending_crc = 0;
   }
-  bool pending_write = false, verify_old_tail = false;
+  bool pending_write = false;    // A submitted write still needs reconciliation.
+  bool verify_old_tail = false;  // Recovery must verify the previous tail before treating it as valid.
   bool RecordDamage(uint32_t reason, uint64_t page = UINT64_MAX) {
     DamageInfo next = damage ? *damage : DamageInfo{};
     next.reasons |= reason;
@@ -234,9 +241,9 @@ struct ChunkState : ReplicaControl {
   ChunkState(uint64_t bytes = 0, ChunkDisposition disposition = ChunkStatus::Writable, uint64_t sealed_at = 0,
              uint64_t sequence = 0, uint32_t flags = 0)
       : length(bytes), status(disposition), seal_time(sealed_at), chunk_journal_sn(sequence), recovery_flags(flags) {}
-  std::uint64_t length = 0;
-  ChunkDisposition status{};
-  bool replacement = false;
+  std::uint64_t length = 0;          // Observed logical EOF in bytes.
+  ChunkDisposition status{};         // Current lifecycle phase and health.
+  bool replacement = false;          // The logical mapping selects a replacement object.
   uint64_t read_limit = UINT64_MAX;  // First untrusted byte of a sequence-inverted suffix.
   uint64_t ReadableEnd() const noexcept { return status.ReadableEnd(length, read_limit); }
   kytestore::client::ReplicaDescriptor Descriptor() const noexcept {
@@ -247,22 +254,22 @@ struct ChunkState : ReplicaControl {
       read_limit = std::min({read_limit, length, bound});
   }
   ChunkObjectKey Object(uint64_t id) const noexcept { return {id, replacement ? unique_id : 0}; }
-  bool verify_read_identity = false;  // Last recovery inspection ended in a device error.
-  std::uint64_t seal_time = 0;
-  std::uint64_t chunk_journal_sn = 0;
-  std::uint64_t unique_id = 0;       // Immutable identity of this physical creation.
-  std::uint32_t recovery_flags = 0;  // Current-startup observations, not an ACK history.
+  bool verify_read_identity = false;   // Last recovery inspection ended in a device error.
+  std::uint64_t seal_time = 0;         // Timestamp of the local seal.
+  std::uint64_t chunk_journal_sn = 0;  // Last applied lifecycle journal sequence.
+  std::uint64_t unique_id = 0;         // Immutable identity of this physical creation.
+  std::uint32_t recovery_flags = 0;    // Current-startup observations, not an ACK history.
   // Durable retry intent. The phase determines the target when IO is retried.
-  bool recheck_pending = false;
+  bool recheck_pending = false;  // A deferred recovery check still needs to run.
   // Preserve the journaled isolation policy while a startup transition awaits persistence.
   struct RecoverySource {
-    ChunkDisposition status;
-    bool recheck_pending;
-    uint64_t read_limit;
-    ReplicaControl control;
+    ChunkDisposition status;  // Disposition before the deferred recovery decision.
+    bool recheck_pending;     // Whether the original state already required a recheck.
+    uint64_t read_limit;      // Original readable byte boundary.
+    ReplicaControl control;   // Original freeze, seal and damage state.
   };
-  std::optional<RecoverySource> recovered_from{};
-  ChunkCreateProfile options{};
+  std::optional<RecoverySource> recovered_from{};  // Original metadata retained for a later recovery attempt.
+  ChunkCreateProfile options{};                    // Immutable creation profile used to interpret storage.
   bool NeedsSeal() const {
     return target.revision && (status == ChunkStatus::Writable || status == ChunkStatus::Frozen);
   }
@@ -305,7 +312,9 @@ struct ChunkState : ReplicaControl {
 };
 // Live allocation geometry. Unallocated thin extents consume no units.
 struct DiskAllocationSpace {
-  uint64_t total_units = 0, free_units = 0, unit_bytes = 0;
+  uint64_t total_units = 0;  // Allocation units addressable by the backend.
+  uint64_t free_units = 0;   // Currently unallocated units.
+  uint64_t unit_bytes = 0;   // Bytes per allocation unit.
   bool AllowsGrowth(unsigned rate, uint64_t growth, uint64_t reserved = 0) const {
     if (!unit_bytes) return true;
     if (free_units > total_units) return false;
@@ -316,8 +325,9 @@ struct DiskAllocationSpace {
   uint64_t UnitsFor(uint64_t bytes) const { return bytes / unit_bytes + (bytes % unit_bytes != 0); }
 };
 struct DiskSpaceUsage {
-  uint64_t logical_used_bytes = 0, logical_capacity_bytes = 0;
-  std::optional<uint64_t> physical_used_bytes;
+  uint64_t logical_used_bytes = 0;              // Sum of live logical data lengths in bytes.
+  uint64_t logical_capacity_bytes = 0;          // Sum of declared logical Chunk capacities in bytes.
+  std::optional<uint64_t> physical_used_bytes;  // Bytes allocated by the backend when measurable.
 };
 
 // Keep enough precision to subtract an individual chunk even after a gauge saturates.
@@ -344,55 +354,91 @@ class LogicalSpaceTotals {
   unsigned __int128 used_ = 0, capacity_ = 0;
 };
 struct KVRecord {
-  std::uint64_t id = 0;
-  ChunkState state;
-  std::uint64_t version = 0;
+  std::uint64_t id = 0;       // Logical Chunk key in the local catalog.
+  ChunkState state;           // Metadata captured for that key.
+  std::uint64_t version = 0;  // Mutation version used to validate the snapshot.
 };
 enum class RepairTraffic : size_t { Scrub, Receive, Serve, Send, Write, Verify, Count };
 struct RepairTrafficStats {
   static constexpr std::array<const char*, size_t(RepairTraffic::Count)> kNames = {"scrub", "receive", "serve",
                                                                                    "send",  "write",   "verify"};
-  std::array<uint64_t, kNames.size()> bytes{};
-  uint64_t wait_us = 0;
+  std::array<uint64_t, kNames.size()> bytes{};  // Transferred bytes indexed by repair traffic class.
+  uint64_t wait_us = 0;                         // Accumulated bandwidth-throttle wait in microseconds.
 };
 struct ScrubStats {
-  uint64_t passes = 0, inspected = 0, pages = 0, discarded = 0, defects = 0, deferred = 0;
-  uint64_t repair_attempts = 0, repair_completed = 0, repair_failures = 0;
+  uint64_t passes = 0;            // Completed scrub passes.
+  uint64_t inspected = 0;         // Chunks inspected.
+  uint64_t pages = 0;             // Data pages examined.
+  uint64_t discarded = 0;         // Discarded pages observed.
+  uint64_t defects = 0;           // Damage findings during inspection.
+  uint64_t deferred = 0;          // Checks deferred for a later pass.
+  uint64_t repair_attempts = 0;   // Repairs attempted by the patrol.
+  uint64_t repair_completed = 0;  // Successful patrol repairs.
+  uint64_t repair_failures = 0;   // Failed patrol repairs.
 };
 struct RecoveryWorkStats {
-  ScrubStats scrub;
-  RepairTrafficStats traffic;
+  ScrubStats scrub;            // Sealed Chunk inspection counters.
+  RepairTrafficStats traffic;  // Repair bandwidth and wait counters.
   struct Work {
-    uint64_t attempts = 0, successes = 0, failures = 0;
+    uint64_t attempts = 0;   // Total attempts started.
+    uint64_t successes = 0;  // Attempts completed successfully.
+    uint64_t failures = 0;   // Attempts that returned an error.
   };
-  Work repair, reclaim;
+  Work repair;   // Background repair attempt totals.
+  Work reclaim;  // Physical reclaim attempt totals.
   struct ReplicaWork {
-    uint64_t attempts = 0, completed = 0, verified_bytes = 0, duration_us = 0;
-    uint64_t retries = 0, source_reselections = 0;
+    uint64_t attempts = 0;             // Repair calls started.
+    uint64_t completed = 0;            // Repairs completed successfully.
+    uint64_t verified_bytes = 0;       // Payload bytes verified during repair.
+    uint64_t duration_us = 0;          // Cumulative repair duration in microseconds.
+    uint64_t retries = 0;              // Additional attempts after a failure.
+    uint64_t source_reselections = 0;  // Times repair chose new sources.
   };
-  std::array<ReplicaWork, kytestore::client::kRepairNames.size()> replicas{};
-  uint64_t retry_scan_max_us = 0;
+  std::array<ReplicaWork, kytestore::client::kRepairNames.size()>
+      replicas{};                  // Repair workload indexed by repair kind.
+  uint64_t retry_scan_max_us = 0;  // Longest retry-index scan in microseconds.
 };
 struct BlobAuditStats {
-  uint64_t passes = 0, locators = 0, records = 0, orphans = 0, missing = 0, duplicates = 0, invalid = 0, skipped = 0,
-           max_batch_us = 0;
+  uint64_t passes = 0;        // Audit passes completed.
+  uint64_t locators = 0;      // Physical spdk blob locators examined.
+  uint64_t records = 0;       // Local catalog records examined.
+  uint64_t orphans = 0;       // Locators with no matching record.
+  uint64_t missing = 0;       // Records missing their physical object.
+  uint64_t duplicates = 0;    // Duplicate physical identities found.
+  uint64_t invalid = 0;       // Locators with invalid geometry or identity.
+  uint64_t skipped = 0;       // Objects skipped during reconciliation.
+  uint64_t max_batch_us = 0;  // Longest audit batch in microseconds.
 };
 struct JournalMaintenanceStats {
-  uint64_t generation = 0, base_chunk_journal_sn = 0, chunk_meta_checkpoint_bytes = 0,
-           chunk_meta_checkpoint_records = 0, periodic = 0, forced = 0, noops = 0;
-  uint64_t barrier_wait_us = 0, barrier_hold_us = 0, snapshot_us = 0, rotate_us = 0;
-  uint64_t overlapping_appends = 0, rotations = 0;
-  uint64_t retention_pending = 0, retention_failures = 0, removed_files = 0, removed_bytes = 0;
+  uint64_t generation = 0;                     // Current checkpoint generation.
+  uint64_t base_chunk_journal_sn = 0;          // Journal sequence preceding the current segment.
+  uint64_t chunk_meta_checkpoint_bytes = 0;    // Bytes in the Chunk metadata checkpoint.
+  uint64_t chunk_meta_checkpoint_records = 0;  // Chunk records in the checkpoint.
+  uint64_t periodic = 0;                       // Periodically triggered checkpoints.
+  uint64_t forced = 0;                         // Forced checkpoints.
+  uint64_t noops = 0;                          // Attempts requiring no new snapshot.
+  uint64_t barrier_wait_us = 0;                // Time waiting for the journal barrier in microseconds.
+  uint64_t barrier_hold_us = 0;                // Time holding that barrier in microseconds.
+  uint64_t snapshot_us = 0;                    // Snapshot work in microseconds.
+  uint64_t rotate_us = 0;                      // Segment rotation work in microseconds.
+  uint64_t overlapping_appends = 0;            // Appends completed during snapshot work.
+  uint64_t rotations = 0;                      // Journal segment rotations.
+  uint64_t retention_pending = 0;              // Files still awaiting retention cleanup.
+  uint64_t retention_failures = 0;             // Failed retention cleanups.
+  uint64_t removed_files = 0;                  // Obsolete files removed.
+  uint64_t removed_bytes = 0;                  // Bytes reclaimed by retention.
 };
 enum class ChunkInspection { Recover, Scrub };
 // Owner-fiber progress for one physical inspection, never persisted.
 struct RecoveryProgress {
-  uint64_t last_io_us = 0, verified_end = 0;
-  const char* stage = "open";
-  bool header_verified = false, detached = false;
+  uint64_t last_io_us = 0;       // Latest observed I/O progress time in monotonic microseconds.
+  uint64_t verified_end = 0;     // Verified logical prefix end in bytes.
+  const char* stage = "open";    // Recovery step that last reported progress.
+  bool header_verified = false;  // Chunk header identity has been verified.
+  bool detached = false;         // The coordinator stopped waiting for this in-flight scan.
 };
 struct RecoveryStats {
-  RecoveryProgress* progress = nullptr;
+  RecoveryProgress* progress = nullptr;  // Optional per-attempt progress sink.
   bool BeginIo(const char* stage) {
     if (!progress) return true;
     if (progress->detached) return false;
@@ -409,68 +455,91 @@ struct RecoveryStats {
     rolled_back_chunks += s.rolled_back_chunks;
     recovered_seals += s.recovered_seals;
   }
-  uint64_t empty_fast_paths = 0, peak_concurrency = 0, scan_us = 0;
-  uint64_t files = 0, pages = 0, observed_bytes = 0, damaged_files = 0, missing_files = 0;
-  uint64_t rolled_back_chunks = 0, recovered_seals = 0;
-  uint64_t io_retries = 0, deferred_chunks = 0;
+  uint64_t empty_fast_paths = 0;    // Empty Chunks recovered without a full scan.
+  uint64_t peak_concurrency = 0;    // Maximum simultaneous scans.
+  uint64_t scan_us = 0;             // Time spent scanning in microseconds.
+  uint64_t files = 0;               // Chunk objects visited.
+  uint64_t pages = 0;               // Physical pages scanned.
+  uint64_t observed_bytes = 0;      // Data bytes observed.
+  uint64_t damaged_files = 0;       // Chunks diagnosed as damaged.
+  uint64_t missing_files = 0;       // Expected objects missing on disk.
+  uint64_t rolled_back_chunks = 0;  // Chunks with a recovered length below the prior boundary.
+  uint64_t recovered_seals = 0;     // Sealed states restored during recovery.
+  uint64_t io_retries = 0;          // Additional attempts following I/O errors.
+  uint64_t deferred_chunks = 0;     // Chunks left for background recheck.
 };
 struct RpcAdmissionStats {
-  uint64_t sdk_requests = 0;
-  uint64_t large_io_requests = 0;
-  uint64_t rpc_crc_failures = 0;
-  uint64_t internal_requests = 0;
-  uint64_t successful = 0;
-  uint64_t business_errors = 0;
-  uint64_t service_errors = 0;
-  uint64_t transport_errors = 0;
-  uint64_t connection_rejections = 0;
+  uint64_t sdk_requests = 0;           // Requests from user-facing clients.
+  uint64_t large_io_requests = 0;      // Requests exceeding the soft I/O threshold.
+  uint64_t rpc_crc_failures = 0;       // Frames rejected for a checksum mismatch.
+  uint64_t internal_requests = 0;      // Requests identified as internal traffic.
+  uint64_t successful = 0;             // Successful RPC completions.
+  uint64_t business_errors = 0;        // Requests rejected by a business rule.
+  uint64_t service_errors = 0;         // Server or storage failures.
+  uint64_t transport_errors = 0;       // Failed RPC transports.
+  uint64_t connection_rejections = 0;  // Connections rejected at admission.
 };
 // In-memory physical locator; only MappingFormat records are serialized.
 class SpdkBlobOperation;
 struct SpdkBlobLocator {
-  uint64_t blob_id = UINT64_MAX;
-  uint64_t clusters = 0;
+  uint64_t blob_id = UINT64_MAX;           // Backend spdk blob identifier.
+  uint64_t clusters = 0;                   // Allocation geometry in spdk clusters.
   SpdkBlobOperation* operation = nullptr;  // Borrowed from the active owner's coroutine stack.
-  uint64_t unique_id = 0;
-  bool duplicate = false, invalid_geometry = false;
+  uint64_t unique_id = 0;                  // Local physical Chunk identity recorded in the blob.
+  bool duplicate = false;                  // Multiple blobs claimed the same mapping.
+  bool invalid_geometry = false;           // Geometry failed local validation.
   bool Usable() const { return blob_id != UINT64_MAX && !duplicate && !invalid_geometry; }
-  bool delete_needs_flush = false;
-  bool thin = false;
+  bool delete_needs_flush = false;  // Deletion needs a metadata flush before reclamation completes.
+  bool thin = false;                // The spdk blob uses thin provisioning.
 };
 struct SpdkIoStats {
-  uint64_t submissions = 0, pages = 0, polls = 0, idle_sleeps = 0, wakeups = 0;
-  uint64_t dma_allocations = 0, dma_acquisitions = 0, dma_waits = 0, dma_peak = 0;
+  uint64_t submissions = 0;       // Requests submitted to storage.
+  uint64_t pages = 0;             // Physical pages submitted.
+  uint64_t polls = 0;             // Backend poll iterations.
+  uint64_t idle_sleeps = 0;       // Idle sleeps entered by the poller.
+  uint64_t wakeups = 0;           // Wakeups from idle polling.
+  uint64_t dma_allocations = 0;   // DMA backing allocations.
+  uint64_t dma_acquisitions = 0;  // Successful DMA buffer acquisitions.
+  uint64_t dma_waits = 0;         // DMA acquisitions that waited.
+  uint64_t dma_peak = 0;          // Peak concurrent DMA occupancy.
 };
 struct JournalSegment {
-  uint64_t base_chunk_journal_sn = 0, last_chunk_journal_sn = 0;
+  uint64_t base_chunk_journal_sn = 0;  // Sequence boundary preceding this segment.
+  uint64_t last_chunk_journal_sn = 0;  // Last journal sequence in this segment.
 };
 struct ChunkMetaCheckpointRef {
-  uint64_t cutoff = 0, generation = 0;
+  uint64_t cutoff = 0;      // Last journal sequence incorporated in the snapshot.
+  uint64_t generation = 0;  // Generation naming the checkpoint files.
 };
 struct ChunkMetaCheckpointHead {
-  ChunkMetaCheckpointRef current, previous;
+  ChunkMetaCheckpointRef current;   // Most recently published checkpoint.
+  ChunkMetaCheckpointRef previous;  // Previous retained recovery candidate.
 };
 struct JournalAnchor {
-  std::uint64_t base_chunk_journal_sn = 0, chunk_meta_checkpoint_generation = 0, last_chunk_journal_sn = 0;
+  std::uint64_t base_chunk_journal_sn = 0;             // Sequence preceding the active journal.
+  std::uint64_t chunk_meta_checkpoint_generation = 0;  // Checkpoint generation associated with this anchor.
+  std::uint64_t last_chunk_journal_sn = 0;             // Last sequence recorded by the anchor.
 };
 struct ChunkMetaCheckpointInfo {
-  uint64_t generation = 0, lifecycle_chunk_journal_sn = 0, records = 0;
-  DiskSpaceUsage space{};
+  uint64_t generation = 0;                  // Snapshot generation.
+  uint64_t lifecycle_chunk_journal_sn = 0;  // Last lifecycle journal sequence included.
+  uint64_t records = 0;                     // Number of serialized Chunk records.
+  DiskSpaceUsage space{};                   // Disk space accounting captured at the cut.
 };
 struct JournalRecord {
-  std::uint64_t chunk_journal_sn = 0;
-  std::uint64_t id = 0;
-  std::uint64_t length = 0;
-  std::uint64_t seal_time = 0;
-  ChunkDisposition status{};
-  ChunkCreateProfile options{};
-  bool recheck_pending = false;
-  uint64_t logical_delete_sn = 0;  // A physical_deleted record references its logical_deleted journal SN.
-  uint64_t unique_id = 0;
-  uint64_t replaces_unique_id = 0;  // Set only at the atomic replacement commit.
-  uint64_t read_limit = UINT64_MAX;
-  bool install = false;
-  ReplicaControl control{};
+  std::uint64_t chunk_journal_sn = 0;  // Monotonically increasing lifecycle sequence for replay.
+  std::uint64_t id = 0;                // Logical Chunk affected by this operation.
+  std::uint64_t length = 0;            // Logical EOF captured by the operation in bytes.
+  std::uint64_t seal_time = 0;         // Seal timestamp carried by this transition.
+  ChunkDisposition status{};           // Lifecycle and health after applying the record.
+  ChunkCreateProfile options{};        // Creation profile of the affected Chunk.
+  bool recheck_pending = false;        // Replay must schedule another local inspection.
+  uint64_t logical_delete_sn = 0;      // A physical_deleted record references its logical_deleted journal SN.
+  uint64_t unique_id = 0;              // Physical instance to which the record applies.
+  uint64_t replaces_unique_id = 0;     // Set only at the atomic replacement commit.
+  uint64_t read_limit = UINT64_MAX;    // Readable prefix limit in bytes.
+  bool install = false;                // Record publishes a staged replacement.
+  ReplicaControl control{};            // Freeze, seal and damage evidence recorded with the transition.
   bool ValidReplacement() const noexcept {
     if (!status.ValidBound(length, read_limit) ||
         !status.ValidFreezeOperationIdentity(control.freeze, control.target.revision))

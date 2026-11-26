@@ -8,10 +8,10 @@ namespace kytestore::blob {
 enum class ReplicaAckPolicy { All, Majority };
 
 struct ReplicaAppendDecision {
-  uint64_t confirmed_end;
-  size_t acknowledged;
-  bool accepted;
-  bool needs_reconciliation;
+  uint64_t confirmed_end;     // End in bytes supported by the selected acknowledgment policy.
+  size_t acknowledged;        // Number of independently validated receipts.
+  bool accepted;              // The configured receipt threshold was met.
+  bool needs_reconciliation;  // At least one replica still needs reconciliation.
 };
 
 // One writer owns the task and supplies one final receipt per target for this request.

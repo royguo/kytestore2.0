@@ -64,40 +64,53 @@ class ClientCoreUtil {
 };
 struct ClientCore::Impl : ClientCoreUtil {
   struct Request {
-    Operation operation;
-    uint64_t id, offset, length, bytes;
-    std::string_view input;
-    Clock::time_point deadline;
-    void* read_output = nullptr;
-    ChunkInfo* info_output = nullptr;
-    uint64_t unique_id = 0;
-    kytestore_seal_info_t* seal_info = nullptr;
-    const ChunkFreezeToken* freeze_token = nullptr;
-    uint64_t* assigned_offset = nullptr;
-    kytestore_append_info_t* append_info = nullptr;
-    kytestore_trace_options_t trace_options{};
-    Result result;
-    CooperativeCondition completion;
-    bool started = false, done = false, sampled = false;
-    uint64_t submitted_us = 0, queued_us = 0, selected_us = 0, completed_us = 0, queue_end_us = 0;
-    uint64_t bridge_us = 0, prepare_us = 0;
+    Operation operation;                             // Requested Chunk operation.
+    uint64_t id;                                     // Logical Chunk ID.
+    uint64_t offset;                                 // Requested Chunk byte offset.
+    uint64_t length;                                 // Requested payload length in bytes.
+    uint64_t bytes;                                  // Bytes charged to admission.
+    std::string_view input;                          // Borrowed input bytes for the request.
+    Clock::time_point deadline;                      // Absolute deadline shared by its stages.
+    void* read_output = nullptr;                     // Caller buffer for a read.
+    ChunkInfo* info_output = nullptr;                // Caller output for Chunk metadata.
+    uint64_t unique_id = 0;                          // Expected local physical incarnation.
+    kytestore_seal_info_t* seal_info = nullptr;      // Optional output for seal observations.
+    const ChunkFreezeToken* freeze_token = nullptr;  // Optional writer generation fence.
+    uint64_t* assigned_offset = nullptr;             // Caller output for the actual append offset.
+    kytestore_append_info_t* append_info = nullptr;  // Caller output for detailed append evidence.
+    kytestore_trace_options_t trace_options{};       // Trace options supplied by the caller.
+    Result result;                                   // Final status sent to the caller.
+    CooperativeCondition completion;                 // Notifies a caller waiting on completion.
+    bool started = false;                            // Transport work has started.
+    bool done = false;                               // Result is ready for consumption.
+    bool sampled = false;                            // Collect detailed stage timings for this request.
+    uint64_t submitted_us = 0;                       // Submission timestamp in microseconds.
+    uint64_t queued_us = 0;                          // Time the request entered the queue in microseconds.
+    uint64_t selected_us = 0;                        // Time it was selected in microseconds.
+    uint64_t completed_us = 0;                       // Time completion was recorded in microseconds.
+    uint64_t queue_end_us = 0;                       // End of queue residence in microseconds.
+    uint64_t bridge_us = 0;                          // Time attributed to the dispatch bridge in microseconds.
+    uint64_t prepare_us = 0;                         // Time spent preparing the request in microseconds.
   };
   struct Group {
-    std::array<Request*, ClientOptions::kMaxAppendBatch> requests{};
-    size_t count = 0;
-    bool individual_results = false;
-    ClientGroupTrace trace;
-    uint64_t selected_us = 0;
+    std::array<Request*, ClientOptions::kMaxAppendBatch> requests{};  // Requests coalesced into this dispatch.
+    size_t count = 0;                                                 // Number of populated request pointers.
+    bool individual_results = false;                                  // Members have distinct per-request results.
+    ClientGroupTrace trace;                                           // Timing measurements shared by this group.
+    uint64_t selected_us = 0;                                         // Selection timestamp in microseconds.
     Request& first() const { return *requests[0]; }
   };
   struct Lane {
-    Impl* parent;
-    ChunkServerClient rpc;
-    photon::semaphore signal;
-    photon::join_handle* join = nullptr;
-    Group group;
-    uint64_t bound_generation = 0;
-    bool busy = false, retired = false, rebind = false, finish = false;
+    Impl* parent;                         // ClientCore owning this lane.
+    ChunkServerClient rpc;                // ChunkServer transport bound to the lane.
+    photon::semaphore signal;             // Wakes the lane when work arrives.
+    photon::join_handle* join = nullptr;  // Join handle for the lane coroutine.
+    Group group;                          // Requests assigned to the current dispatch.
+    uint64_t bound_generation = 0;        // Route generation used to bind this connection.
+    bool busy = false;                    // Lane has an assigned request.
+    bool retired = false;                 // Lane was removed from active routing.
+    bool rebind = false;                  // Next use needs a new target binding.
+    bool finish = false;                  // Lane has been asked to terminate.
     explicit Lane(Impl* p) : parent(p) {}
     void SetRetired(bool value) {
       if (retired == value) return;
@@ -146,15 +159,18 @@ struct ClientCore::Impl : ClientCoreUtil {
       }
     }
   };
-  const ClientOptions options;
-  ChunkServerRoute route;
-  std::mutex mutex, shutdown_mutex;
-  CooperativeCondition ready, drained;
-  std::deque<Request*> queue;
-  uint64_t inflight = 0, inflight_bytes = 0;
-  ClientStats counters;
-  ClientMetricsSnapshot metrics{};
-  uint64_t random = 0x510e527fade682d1ULL;
+  const ClientOptions options;              // Immutable bounds and transport configuration.
+  ChunkServerRoute route;                   // Target routing and refresh state.
+  std::mutex mutex;                         // Protects request queues and lane accounting.
+  std::mutex shutdown_mutex;                // Serializes client shutdown.
+  CooperativeCondition ready;               // Notifies the dispatcher of ready work.
+  CooperativeCondition drained;             // Signals completion of a drain.
+  std::deque<Request*> queue;               // Requests awaiting selection.
+  uint64_t inflight = 0;                    // Active request count.
+  uint64_t inflight_bytes = 0;              // Bytes reserved for active requests.
+  ClientStats counters;                     // Current and cumulative client counts.
+  ClientMetricsSnapshot metrics{};          // Detailed per-operation measurements.
+  uint64_t random = 0x510e527fade682d1ULL;  // Pseudo-random state used for sampling.
   bool Sample() noexcept {
     if (!options.metrics_sample_every) return false;
     random ^= random << 13;
@@ -165,8 +181,8 @@ struct ClientCore::Impl : ClientCoreUtil {
   // Request timestamps belong to caller-owned stack storage. Every access that
   // crosses the native/Photon bridge is protected by mutex.
   struct RequestObservation {
-    Impl& self;
-    Request& request;
+    Impl& self;        // ClientCore recording completion metrics.
+    Request& request;  // Request whose outcome is being observed.
     ~RequestObservation() {
       const auto i = ClientMetrics::Index(request.operation);
       if (i >= ClientMetrics::kOperations.size()) return;
@@ -197,18 +213,19 @@ struct ClientCore::Impl : ClientCoreUtil {
     if (r.sampled) r.queue_end_us = now;
   }
 
-  bool initialized = false, stopping = false;
-  bool owner_failed = false;
-  Result initialization;
-  std::thread worker;
-  kytestore_io_pool* pool = nullptr;
-  bool owner_pending = false;
-  kytestore_trace_options_t opening_trace{};
-  ChunkServerRoute::Deadline opening_deadline;
-  int wake_fd = -1;
-  photon::thread* dispatcher = nullptr;
-  std::vector<std::unique_ptr<Lane>> lanes;  // Owner-only below this boundary.
-  std::unordered_set<uint64_t> writers;
+  bool initialized = false;                     // Owner runtime has initialized.
+  bool stopping = false;                        // Shutdown has been requested.
+  bool owner_failed = false;                    // Runtime owner failed to initialize or run.
+  Result initialization;                        // Status returned from startup.
+  std::thread worker;                           // Private I/O owner thread when used.
+  kytestore_io_pool* pool = nullptr;            // Shared SDK I/O worker pool when supplied.
+  bool owner_pending = false;                   // Work is pending on the owner loop.
+  kytestore_trace_options_t opening_trace{};    // Trace context of a connection attempt.
+  ChunkServerRoute::Deadline opening_deadline;  // Deadline of a connection attempt.
+  int wake_fd = -1;                             // Event descriptor waking the dispatcher.
+  photon::thread* dispatcher = nullptr;         // Coroutine selecting and dispatching ready groups.
+  std::vector<std::unique_ptr<Lane>> lanes;     // Owner-only below this boundary.
+  std::unordered_set<uint64_t> writers;         // Chunks with an active serialized write.
   explicit Impl(const ClientOptions& o) : options(o), route(o) {}
   ~Impl() {
     if (wake_fd >= 0) ::close(wake_fd);

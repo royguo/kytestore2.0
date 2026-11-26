@@ -28,38 +28,44 @@
 namespace kyte::v2::local {
 struct PhotonChunkMetaCheckpoint::Impl {
   enum class Command { Begin, Batch, Finish, Build, Abort };
-  const std::string directory, disk_id;
-  const long owner = kytestore::SystemUtil::ThreadId();
+  const std::string directory;                           // Directory containing checkpoint files.
+  const std::string disk_id;                             // Stable disk identity encoded in the snapshot.
+  const long owner = kytestore::SystemUtil::ThreadId();  // RTC thread owning checkpoint submission.
   // 0 = idle/completed, 1 = command published, 2 = stop. Release/acquire
   // transfers ownership of command, batch and result. One owner producer.
-  std::atomic<unsigned> mailbox{0};
-  std::atomic<bool> exited{false};
-  Command command = Command::Abort;
+  std::atomic<unsigned> mailbox{0};  // Cross-thread command state.
+  std::atomic<bool> exited{false};   // Checkpoint worker has finished.
+  Command command = Command::Abort;  // Operation requested by the owner.
   // Allocate maintenance workspace before starting the worker or serving RPCs.
-  std::vector<KVRecord> batch = std::vector<KVRecord>(ChunkMetaCheckpointOptions::kMaxBatchRecords);
-  alignas(kPageBytes) std::array<char, 64 * 1024> encoded;
+  std::vector<KVRecord> batch = std::vector<KVRecord>(
+      ChunkMetaCheckpointOptions::kMaxBatchRecords);        // Bounded staging array of metadata records.
+  alignas(kPageBytes) std::array<char, 64 * 1024> encoded;  // Page-aligned output buffer for direct writes.
   static_assert(kPageBytes % ChunkMetaCheckpointFormat::kRecordSize == 0 &&
                 ChunkMetaCheckpointFormat::kHeaderSize == ChunkMetaCheckpointFormat::kRecordSize);
-  size_t buffered = 0;
-  off_t file_offset = 0;
-  Result result;
-  std::uint64_t generation = 0, count = 0;
-  std::uint32_t crc = ~0U;
-  LogicalSpaceTotals logical_space;
-  std::optional<uint64_t> physical_used_bytes;
-  bool dumping = false;
-  int directory_fd = -1, output_fd = -1;
-  std::string temporary, final_name;
-  std::atomic<bool> need_lengths{false};
-  IoUtil::Fd wake{::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};
-  const ChunkJournalReader* input = nullptr;
-  ChunkMetaCheckpointHead head;
-  size_t batch_limit = 0, record_limit = 0;
-  PhotonChunkJournal* journal = nullptr;
-  MemoryLocalKV* bound_kv = nullptr;
-  uint64_t lifecycle_chunk_journal_sn = 0;
-  bool retain_two = true;
-  std::thread worker;
+  size_t buffered = 0;                                        // Encoded bytes awaiting a write.
+  off_t file_offset = 0;                                      // Absolute output file offset in bytes.
+  Result result;                                              // Result of the active checkpoint command.
+  std::uint64_t generation = 0;                               // Generation being serialized.
+  std::uint64_t count = 0;                                    // Number of serialized records.
+  std::uint32_t crc = ~0U;                                    // Running checksum of snapshot contents.
+  LogicalSpaceTotals logical_space;                           // Aggregate logical accounting at the snapshot cut.
+  std::optional<uint64_t> physical_used_bytes;                // Backend physical usage at the cut, when available.
+  bool dumping = false;                                       // A snapshot file is being produced.
+  int directory_fd = -1;                                      // Parent directory used for durable publication.
+  int output_fd = -1;                                         // Descriptor of the in-progress snapshot.
+  std::string temporary;                                      // Temporary snapshot name.
+  std::string final_name;                                     // Published generation name.
+  std::atomic<bool> need_lengths{false};                      // Worker requests up-to-date logical lengths.
+  IoUtil::Fd wake{::eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC)};  // Event descriptor used to wake the worker or owner.
+  const ChunkJournalReader* input = nullptr;                  // Reader supplying the checkpoint's stable journal view.
+  ChunkMetaCheckpointHead head;                               // Selected current and previous checkpoints.
+  size_t batch_limit = 0;                                     // Maximum rows staged per batch.
+  size_t record_limit = 0;                                    // Maximum catalog records admitted for this snapshot.
+  PhotonChunkJournal* journal = nullptr;                      // Journal used for publication and rotation.
+  MemoryLocalKV* bound_kv = nullptr;                          // Source catalog for logical lengths and mappings.
+  uint64_t lifecycle_chunk_journal_sn = 0;                    // Last lifecycle sequence included in this snapshot.
+  bool retain_two = true;                                     // Keep the previous checkpoint as fallback.
+  std::thread worker;                                         // Worker performing checkpoint file I/O.
   Impl(std::string dir, std::string id) : directory(std::move(dir)), disk_id(std::move(id)), worker(&Impl::Run, this) {}
   ~Impl() {
     // Destruction is owner-only after all callers return. Poll cooperatively,

@@ -34,9 +34,9 @@ class ClientMetrics {
 // Lives on a dispatched Group; never shared with producer threads. Commit to
 // the snapshot only under the existing bridge lock at completion.
 struct ClientGroupTrace {
-  bool sampled = false;
-  uint32_t touched = 0;
-  std::array<uint64_t, KYTESTORE_CLIENT_GROUP_STAGES> us{};
+  bool sampled = false;                                      // This group was selected for tracing.
+  uint32_t touched = 0;                                      // Stage-presence markers for the recorded timing slots.
+  std::array<uint64_t, KYTESTORE_CLIENT_GROUP_STAGES> us{};  // Elapsed microseconds by client group stage.
   uint64_t* Time(size_t stage) noexcept {
     if (!sampled) return nullptr;
     touched |= 1u << stage;

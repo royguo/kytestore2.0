@@ -415,10 +415,10 @@ void TestFileRecoveryReadRetry(const std::string& parent) {
 }
 #endif
 struct RaceOp {
-  LocalChunkStore* store;
-  bool remove;
-  Result result;
-  bool done = false;
+  LocalChunkStore* store;  // Store on which the concurrent operation runs.
+  bool remove;             // Select the deletion case.
+  Result result;           // Observed operation result.
+  bool done = false;       // Worker coroutine has finished.
   void Run() {
     std::string output;
     result = remove ? store->Delete(1, ObservedUid(*store, 1)) : store->Read(1, 0, 1, output);
@@ -464,9 +464,9 @@ void TestDeleteFencesLateReadError() {
   assert(state.status == ChunkStatus::LogicalDeleted);
 }
 struct TrimRace {
-  LocalChunkStore* store;
-  Result result;
-  bool done = false;
+  LocalChunkStore* store;  // Store under concurrent trim.
+  Result result;           // Result returned by trim.
+  bool done = false;       // Trim worker has finished.
   void Run() {
     result = store->Trim(1, ObservedUid(*store, 1), 0, kPayloadBytes);
     done = true;

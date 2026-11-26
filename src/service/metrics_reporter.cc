@@ -159,26 +159,41 @@ class RemoteWriteTransport {
 };
 
 struct ChunkServerMetricsReporter::Impl {
-  PhotonChunkServer& service;
-  MetricsOptions options;
-  std::atomic<uint64_t> timeout_ms;
-  Source extra;
-  const long owner = kytestore::SystemUtil::ThreadId();
-  kytestore::memory::Reservation external;
-  std::thread worker;
-  std::atomic<bool> stopping{false}, ready{false}, exited{false};
-  Result startup;
-  std::array<MetricsSnapshot, MetricsOptions::kQueueSlots> snapshots{};
-  std::atomic<uint64_t> produced{0}, consumed{0};
-  std::atomic<uint32_t> wake_sequence{0};
-  std::atomic<uint64_t> published{0}, snapshot_skips{0}, queue_skips{0}, encode_failures{0};
-  std::atomic<uint64_t> attempts{0}, successes{0}, retries{0}, permanent_failures{0}, shutdown_drops{0};
-  std::atomic<uint64_t> queued{0}, last_success_ms{0}, last_http_status{0}, cached_at_us{0};
-  std::atomic<uint64_t> queued_peak{0}, oldest_queued_at{0};
-  std::shared_ptr<const std::string> cached;
-  uint64_t started_ms = 0, sequence = 0;
-  MaintenanceScheduler* scheduler = nullptr;
-  std::atomic<uint64_t> cached_snapshots{0};
+  PhotonChunkServer& service;                            // ChunkServer supplying measurements.
+  MetricsOptions options;                                // Remote-write and labeling options.
+  std::atomic<uint64_t> timeout_ms;                      // Current HTTP upload timeout in milliseconds.
+  Source extra;                                          // Optional callback supplying additional measurements.
+  const long owner = kytestore::SystemUtil::ThreadId();  // Thread owning snapshot collection.
+  kytestore::memory::Reservation external;               // Memory reservation for reporter resources.
+  std::thread worker;                                    // Thread encoding and uploading metrics.
+  std::atomic<bool> stopping{false};                     // Stop requested.
+  std::atomic<bool> ready{false};                        // Reporter worker finished initialization.
+  std::atomic<bool> exited{false};                       // Reporter worker exited.
+  Result startup;                                        // Worker initialization result.
+  std::array<MetricsSnapshot, MetricsOptions::kQueueSlots> snapshots{};  // Bounded ring of aggregate snapshots.
+  std::atomic<uint64_t> produced{0};                                     // Producer position in the snapshot ring.
+  std::atomic<uint64_t> consumed{0};                                     // Consumer position in the snapshot ring.
+  std::atomic<uint32_t> wake_sequence{0};                                // Sequence used to wake the worker.
+  std::atomic<uint64_t> published{0};                                    // Snapshots published to the ring.
+  std::atomic<uint64_t> snapshot_skips{0};                               // Collection cycles skipped.
+  std::atomic<uint64_t> queue_skips{0};                                  // Enqueues skipped at the queue bound.
+  std::atomic<uint64_t> encode_failures{0};                              // Errors encoding a snapshot.
+  std::atomic<uint64_t> attempts{0};                                     // Upload attempts.
+  std::atomic<uint64_t> successes{0};                                    // Successful uploads.
+  std::atomic<uint64_t> retries{0};                                      // Retried uploads.
+  std::atomic<uint64_t> permanent_failures{0};                           // Permanent remote-write failures.
+  std::atomic<uint64_t> shutdown_drops{0};                               // Snapshots dropped on shutdown.
+  std::atomic<uint64_t> queued{0};                                       // Current queue depth.
+  std::atomic<uint64_t> last_success_ms{0};                              // Last successful upload time in milliseconds.
+  std::atomic<uint64_t> last_http_status{0};                             // Latest remote HTTP status.
+  std::atomic<uint64_t> cached_at_us{0};                                 // Monotonic cache timestamp in microseconds.
+  std::atomic<uint64_t> queued_peak{0};                                  // Peak queue occupancy.
+  std::atomic<uint64_t> oldest_queued_at{0};                             // Time the oldest queued snapshot entered.
+  std::shared_ptr<const std::string> cached;                             // Latest immutable rendered metrics.
+  uint64_t started_ms = 0;                                               // Process start time in milliseconds.
+  uint64_t sequence = 0;                                                 // Sequence assigned to the next snapshot.
+  MaintenanceScheduler* scheduler = nullptr;                             // Scheduler triggering collection.
+  std::atomic<uint64_t> cached_snapshots{0};                             // Number of cached snapshot publications.
   explicit Impl(PhotonChunkServer& value, MetricsOptions settings, Source source)
       : service(value), options(std::move(settings)), timeout_ms(options.timeout_ms), extra(std::move(source)) {}
   void CheckOwner() const {

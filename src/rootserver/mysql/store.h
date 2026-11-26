@@ -28,7 +28,9 @@ class MysqlRootStore final : public RootStore {
   uint64_t Observe(const std::string& disk, uint64_t session, uint64_t renewals, uint64_t interval);
   static constexpr size_t kMaxObservations = 65536;
   struct Observation {
-    uint64_t session, renewals, since;
+    uint64_t session;   // Registration session observed in the database.
+    uint64_t renewals;  // Last renewal counter seen for this disk session in MySQL.
+    uint64_t since;     // Local monotonic time in microseconds when that counter was first observed.
   };
   std::mutex mutex_;
   std::unordered_map<std::string, Observation> observations_;

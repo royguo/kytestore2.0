@@ -295,9 +295,10 @@ class LocalChunkStore {
   RepairBandwidth bandwidth_;
   // Intrusive owner-local list. Normal writes allocate nothing; only repair admission scans it.
   struct Mutation {
-    LocalChunkStore& store;
-    uint64_t id;
-    Mutation *next, *previous = nullptr;
+    LocalChunkStore& store;        // Catalog receiving this mutation.
+    uint64_t id;                   // Logical Chunk whose record is changing.
+    Mutation* next;                // Proposed record state.
+    Mutation* previous = nullptr;  // Previously installed record state.
     Mutation(LocalChunkStore& store, uint64_t id) : store(store), id(id), next(store.mutations_) {
       if (next) next->previous = this;
       store.mutations_ = this;
@@ -318,8 +319,8 @@ class LocalChunkStore {
   }
   std::set<uint64_t> sealing_;
   struct SealGuard {
-    std::set<uint64_t>& active;
-    uint64_t id;
+    std::set<uint64_t>& active;  // Set tracking in-progress seal operations.
+    uint64_t id;                 // Chunk whose seal reservation is held.
     SealGuard(LocalChunkStore& store, uint64_t chunk) : active(store.sealing_), id(chunk) { active.insert(id); }
     ~SealGuard() { active.erase(id); }
   };
@@ -333,9 +334,9 @@ class LocalChunkStore {
   struct WriteReservation;
   struct CachedPage;
   struct CachedTail {
-    std::uint64_t length;
-    std::shared_ptr<CachedPage> page;
-    std::list<std::uint64_t>::iterator lru;
+    std::uint64_t length;                    // Logical Chunk length covered by the cached tail.
+    std::shared_ptr<CachedPage> page;        // Retained tail data page.
+    std::list<std::uint64_t>::iterator lru;  // Position in the cache eviction list.
   };
   Result ReadData(uint64_t id, uint64_t offset, size_t length, ChunkBuffer& output, IoTrace* trace, IoDeadline deadline,
                   bool repair_source, uint64_t uid = 0);
@@ -371,9 +372,9 @@ class LocalChunkStore {
   std::list<std::uint64_t> lru_;
   std::map<std::uint64_t, CachedTail> cache_;
   struct ActiveFence {
-    ChunkStatus status;
-    uint64_t read_end;
-    std::shared_ptr<const DamageInfo> damage;
+    ChunkStatus status;                        // Disposition used to fence new mutations.
+    uint64_t read_end;                         // Logical prefix still readable in bytes.
+    std::shared_ptr<const DamageInfo> damage;  // Damage evidence for this fence.
   };
   std::map<std::uint64_t, ActiveFence> fenced_;
   std::set<std::uint64_t> deleting_;
@@ -390,13 +391,14 @@ class LocalChunkStore {
   bool lifecycle_failed_ = false;
   bool lifecycle_busy_ = false;
   struct Readers {
-    size_t count = 0;
-    bool overwriting = false, overlapped = false;
+    size_t count = 0;          // Reads currently sharing this object.
+    bool overwriting = false;  // An in-place update is active.
+    bool overlapped = false;   // Reads have overlapped an in-place update.
   };
   struct ReadPin {
-    LocalChunkStore& store;
-    ChunkObjectKey key;
-    Readers& readers;
+    LocalChunkStore& store;  // Store that owns the reader pin.
+    ChunkObjectKey key;      // Physical object generation protected by the pin.
+    Readers& readers;        // Shared accounting released when the read ends.
     ReadPin(LocalChunkStore& owner, ChunkObjectKey object);
     ~ReadPin();
     ReadPin(const ReadPin&) = delete;

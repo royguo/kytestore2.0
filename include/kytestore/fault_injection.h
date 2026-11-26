@@ -9,15 +9,17 @@
 #include "kytestore/client/result.h"
 namespace kytestore::fault {
 struct Rule {
-  std::string site;
-  uint32_t probability_ppm = 0;
-  uint64_t skip = 0, max_hits = UINT64_MAX;
-  client::Code code = client::Code::kIoError;
-  uint64_t delay_us = 0;  // Test-only cooperative delay, <= 1 second.
+  std::string site;                            // Injection point name or identifier.
+  uint32_t probability_ppm = 0;                // Trigger probability in parts per million.
+  uint64_t skip = 0;                           // Initial matching calls to skip.
+  uint64_t max_hits = UINT64_MAX;              // Maximum allowed triggers.
+  client::Code code = client::Code::kIoError;  // Error returned when injecting a failure.
+  uint64_t delay_us = 0;                       // Test-only cooperative delay, <= 1 second.
 };
 struct Stats {
-  std::string site;
-  uint64_t calls = 0, hits = 0;
+  std::string site;    // Injection point being measured.
+  uint64_t calls = 0;  // Visits to this injection point.
+  uint64_t hits = 0;   // Times the configured fault fired.
 };
 // Configure/Reset are safe between requests; one mutex orders concurrent hits.
 // Reproduction requires the same per-site call ordering (record seed + trace).

@@ -10,19 +10,19 @@ namespace kyte::root {
 class RootWire : public protocol::ControlFrame {
  public:
   struct Request {
-    enum Op { Report, Resolve, List, Discover, PublishMeta } op{};
-    ChunkServerReport report;
-    uint64_t session = 0;
-    DiskPage page{};
-    uint64_t namespace_id = 0;
-    MetaServerReport meta{};
-    ChunkServerEndpoint after{};
+    enum Op { Report, Resolve, List, Discover, PublishMeta } op{};  // Membership request selector.
+    ChunkServerReport report;                                       // ChunkServer heartbeat payload.
+    uint64_t session = 0;                                           // Registration session used by this request.
+    DiskPage page{};                                                // Disk page cursor and bound.
+    uint64_t namespace_id = 0;                                      // Namespace supplied by the caller.
+    MetaServerReport meta{};                                        // MetaServer publication payload.
+    ChunkServerEndpoint after{};                                    // Exclusive service endpoint cursor.
   };
   struct Reply {
-    RootHeartbeatReply heartbeat;
-    ChunkServerEndpoint endpoint;
-    size_t count = 0;
-    uint64_t namespace_id = 0;
+    RootHeartbeatReply heartbeat;  // Membership status, session and lease evidence.
+    ChunkServerEndpoint endpoint;  // Resolved service endpoint.
+    size_t count = 0;              // Number of returned directory entries.
+    uint64_t namespace_id = 0;     // Namespace served by this RootServer.
   };
   static std::span<char> PageBytes(std::span<Frame> frames) {
     return {reinterpret_cast<char*>(frames.data()), frames.size_bytes()};

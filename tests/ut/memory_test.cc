@@ -11,11 +11,11 @@
 #include <vector>
 namespace kytestore::tests::memory {
 struct alignas(4096) Aligned {
-  char value[4096]{};
+  char value[4096]{};  // Page-sized aligned payload used by the allocation test.
 };
 struct Object {
   static inline std::atomic<int> live{0};
-  int value;
+  int value;  // Integer payload checked across construction and destruction.
   explicit Object(int v) : value(v) { ++live; }
   ~Object() { --live; }
 };

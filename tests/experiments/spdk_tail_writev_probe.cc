@@ -44,7 +44,7 @@ class TailWritevProbe {
     const int fd = mkstemp(path.data());
     if (fd < 0) throw std::runtime_error("could not create scratch AIO image");
     struct Scratch {
-      const char* path;
+      const char* path;  // Private temporary directory used by this test.
       ~Scratch() { unlink(path); }
     } scratch{path.c_str()};
     const int sized = ftruncate(fd, 32 << 20);

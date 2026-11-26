@@ -2,8 +2,8 @@
 #include "kyte/contracts.h"
 namespace kyte::v2 {
 struct EcShard {
-  uint16_t index;
-  std::vector<uint8_t> bytes;
+  uint16_t index;              // Row ordinal in the EC stripe.
+  std::vector<uint8_t> bytes;  // Owned encoded shard payload.
 };
 // Correctness reference, not SIMD/production codec. Systematic Cauchy RS over
 // GF(256), polynomial 0x11d; codec identity "cauchy-gf256-11d", version 1.

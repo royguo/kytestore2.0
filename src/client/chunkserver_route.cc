@@ -38,7 +38,7 @@ Result ChunkServerRoute::Refresh(Deadline deadline) {
   if (!refresh_due_) return {};
   if (refresh_lock_.lock(deadline.Remaining()) != 0) return Deadline::Rejected();
   struct Unlock {
-    photon::mutex& mutex;
+    photon::mutex& mutex;  // Photon mutex released when this guard exits.
     ~Unlock() { mutex.unlock(); }
   } unlock{refresh_lock_};
   if (!refresh_due_) return {};

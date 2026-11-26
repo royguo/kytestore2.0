@@ -24,6 +24,8 @@ void BlobIo::LogControlFailure(const char* operation, const Status& s, uint64_t 
       operation, (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)group,
       kytestore_status_label(s.code), kytestore_status_label(s.cause_code), s.message.c_str());
 }
+// Readers need a published map. A writer first obtains a renewable session and exclusive epoch, then binds
+// the private candidate. Its initial position comes from MS, including any prefix adopted from an expired writer.
 Status BlobIo::Open() {
   if (!writer_) return runtime_->read_maps.Open(id_, read_map_);
   auto s = sessions_.Start(id_, lease_);
@@ -350,6 +352,8 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
   // Sync only publishes a monotonic watermark. A lost reply can be retried at
   // the same EOF; a new Append takes a new snapshot and retains tail protection.
   if (!bytes.empty()) sync_id_ = {};
+  // A public Append can cross both stripe and group boundaries. Retain its start until every step has receipts.
+  // Once any step has advanced the writer, a later failure leaves the application with an uncertain outcome.
   const auto start = end_;
   const auto length = bytes.size();
   try {
@@ -397,6 +401,8 @@ Status BlobIo::FinishSync() {
   if (s.code != KYTESTORE_OUTCOME_UNKNOWN) sync_id_ = {};
   return s;
 }
+// Flush the physical ends of the current units before asking MS to publish a durable logical end. Reuse the
+// mutation ID across ambiguous replies so a retry cannot certify a different barrier.
 Status BlobIo::Sync(uint64_t& synced_end) {
   if (closed_) return {KYTESTORE_CLOSED, {}};
   if (!writer_) return {KYTESTORE_INVALID_ARGUMENT, "Sync requires an append handle"};
@@ -427,6 +433,8 @@ Status BlobIo::Sync(uint64_t& synced_end) {
   if (s.ok()) synced_end = end_;
   return s;
 }
+// The handle FIFO has drained. A writer must resolve any pending activation, stop renewal and obtain the
+// adopted EOF from MS. Release the local view only after the decision agrees with this writer.
 Status BlobIo::Close() {
   if (closed_) return {};
   if (writer_) {

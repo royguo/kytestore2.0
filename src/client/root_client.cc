@@ -4,10 +4,10 @@
 
 namespace kyte::root {
 struct RootServerClient::Exchange {
-  RootWire::Request request{};
-  RootWire::Reply reply{};
-  std::vector<LiveDisk> disks;
-  std::vector<ChunkServerEndpoint> metas;
+  RootWire::Request request{};             // Request arguments held across retries.
+  RootWire::Reply reply{};                 // Decoded result of the exchange.
+  std::vector<LiveDisk> disks;             // Storage routes returned for a disk page.
+  std::vector<ChunkServerEndpoint> metas;  // Service endpoints returned for discovery.
 };
 RootServerClient::RootServerClient(std::vector<ChunkServerEndpoint> endpoints, RootTransport transport,
                                    control::RetryOptions options)

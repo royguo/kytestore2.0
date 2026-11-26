@@ -29,8 +29,9 @@ double Cpu() {
   return r.ru_utime.tv_sec + r.ru_utime.tv_usec / 1e6 + r.ru_stime.tv_sec + r.ru_stime.tv_usec / 1e6;
 }
 struct Sample {
-  double seconds = 0, cpu = 0;
-  std::vector<double> us;
+  double seconds = 0;      // Elapsed wall-clock seconds.
+  double cpu = 0;          // CPU usage measured during the sample.
+  std::vector<double> us;  // Operation latency samples in microseconds.
 };
 template <class Fn>
 Sample Measure(size_t n, Fn fn) {

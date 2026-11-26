@@ -16,23 +16,25 @@ static_assert(kAdmissionTrafficNames.size() == static_cast<size_t>(AdmissionTraf
 
 struct AdmissionRate {
   bool operator==(const AdmissionRate&) const = default;
-  uint64_t max_qps = 200000;
-  uint64_t mib_per_second = 0;
+  uint64_t max_qps = 200000;    // Maximum requests per second, zero disables the rate cap.
+  uint64_t mib_per_second = 0;  // Maximum payload throughput in MiB/s, zero disables the byte cap.
 };
 
 struct AdmissionConfig {
   bool operator==(const AdmissionConfig&) const = default;
   // Observation window for successful RPC latency.
-  uint64_t sample_window_us = 10000000;
+  uint64_t sample_window_us = 10000000;  // Latency observation window in microseconds.
   // 1.5 GiB/s of 4 KiB reads needs 393,216 requests/s.
-  AdmissionRate control{}, read{500000, 1536}, write{.mib_per_second = 500};
+  AdmissionRate control{};                     // Rate limits for control requests.
+  AdmissionRate read{500000, 1536};            // Independent user read limits.
+  AdmissionRate write{.mib_per_second = 500};  // Independent user write limits.
   const AdmissionRate& Rate(AdmissionTraffic traffic) const noexcept {
     if (traffic == AdmissionTraffic::Read) return read;
     if (traffic == AdmissionTraffic::Write) return write;
     return control;
   }
-  uint64_t max_inflight = 4096;
-  uint64_t max_inflight_bytes = KYTESTORE_DEFAULT_INFLIGHT_BYTES;
+  uint64_t max_inflight = 4096;                                    // Maximum admitted concurrent requests.
+  uint64_t max_inflight_bytes = KYTESTORE_DEFAULT_INFLIGHT_BYTES;  // Maximum aggregate admitted payload in bytes.
 };
 
 enum class AdmissionOutcome { Success, Failure, Neutral };
@@ -50,31 +52,32 @@ struct AdmissionTicket {
 
  private:
   friend class AdmissionController;
-  AdmissionController* owner = nullptr;
-  AdmissionTicket* previous = nullptr;
-  AdmissionTicket* next = nullptr;
-  uint64_t started_us = 0;
-  uint64_t bytes = 0;
+  AdmissionController* owner = nullptr;  // Controller responsible for releasing this admission.
+  AdmissionTicket* previous = nullptr;   // Older outstanding ticket in the intrusive list.
+  AdmissionTicket* next = nullptr;       // Newer outstanding ticket in the intrusive list.
+  uint64_t started_us = 0;               // Monotonic admission time in microseconds.
+  uint64_t bytes = 0;                    // Payload bytes reserved until completion.
 };
 
 struct AdmissionSnapshot {
-  uint64_t accepted = 0;
-  uint64_t rejected = 0;
-  uint64_t completed = 0;
-  uint64_t failed = 0;
-  uint64_t neutral = 0;
-  uint64_t inflight = 0;
-  uint64_t inflight_bytes = 0;
-  uint64_t samples = 0;
-  double avg_us = 0;
-  double variance_us2 = 0;
-  uint64_t p99_us = 0;
-  double jitter_ratio = 0;
-  uint64_t oldest_age_us = 0;
+  uint64_t accepted = 0;        // Requests admitted.
+  uint64_t rejected = 0;        // Requests denied admission.
+  uint64_t completed = 0;       // Admitted requests that finished.
+  uint64_t failed = 0;          // Completions classified as failures.
+  uint64_t neutral = 0;         // Completions excluded from service-failure feedback.
+  uint64_t inflight = 0;        // Requests currently holding admission.
+  uint64_t inflight_bytes = 0;  // Payload bytes held by those requests.
+  uint64_t samples = 0;         // Latency measurements in the window.
+  double avg_us = 0;            // Mean sampled latency in microseconds.
+  double variance_us2 = 0;      // Sampled latency variance in squared microseconds.
+  uint64_t p99_us = 0;          // Estimated 99th-percentile latency in microseconds.
+  double jitter_ratio = 0;      // Ratio of p99 to mean sampled latency.
+  uint64_t oldest_age_us = 0;   // Age of the oldest outstanding request in microseconds.
   struct Throttled {
-    uint64_t qps = 0, bandwidth = 0;
+    uint64_t qps = 0;        // Rejections at the request-rate cap.
+    uint64_t bandwidth = 0;  // Rejections at the byte-rate cap.
   };
-  std::array<Throttled, kAdmissionTrafficNames.size()> throttled{};
+  std::array<Throttled, kAdmissionTrafficNames.size()> throttled{};  // Rejections indexed by traffic class.
 };
 
 // All methods and tickets belong to one OS/Photon owner thread. No locks, yields,
@@ -97,12 +100,12 @@ class AdmissionController {
 
  private:
   struct Window {
-    uint64_t count = 0;
-    uint64_t min_latency = UINT64_MAX;
-    uint64_t max_latency = 0;
-    double sum = 0;
-    double sum_squares = 0;
-    std::array<uint64_t, 512> histogram{};
+    uint64_t count = 0;                     // Number of latency samples.
+    uint64_t min_latency = UINT64_MAX;      // Shortest sample in microseconds.
+    uint64_t max_latency = 0;               // Longest sample in microseconds.
+    double sum = 0;                         // Sum of sampled microseconds.
+    double sum_squares = 0;                 // Sum of squared sampled microseconds.
+    std::array<uint64_t, 512> histogram{};  // Latency samples indexed by bucket.
   };
   static size_t Bucket(uint64_t latency);
   static uint64_t BucketUpper(size_t bucket);
@@ -112,8 +115,10 @@ class AdmissionController {
     static constexpr double ByteBurst(const AdmissionRate& limit) {
       return double((limit.mib_per_second << 20) / 1000);
     }
-    double requests = 0, bytes = 0;
-    uint64_t updated = 0, next_request = 0;
+    double requests = 0;        // Available request tokens.
+    double bytes = 0;           // Available payload byte tokens.
+    uint64_t updated = 0;       // Monotonic time of the last refill in microseconds.
+    uint64_t next_request = 0;  // Earliest next request time for low-rate pacing in microseconds.
     void Refill(const AdmissionRate&, uint64_t now);
     void Configure(const AdmissionRate& old, const AdmissionRate& next, uint64_t now);
     AdmissionDecision Admit(const AdmissionRate&, uint64_t now, uint64_t payload);

@@ -205,7 +205,7 @@ Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, W
   if (init && photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) < 0)
     return {KYTESTORE_INTERNAL, "cannot start physical inspection runtime"};
   struct Runtime {
-    bool owned;
+    bool owned;  // Whether this scope owns Photon initialization.
     ~Runtime() {
       if (owned) photon::fini();
     }

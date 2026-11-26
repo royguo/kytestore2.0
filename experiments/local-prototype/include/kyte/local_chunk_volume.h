@@ -19,8 +19,8 @@ class LocalChunkVolume {
 
  private:
   struct Page {
-    uint64_t receipt;
-    uint64_t offset;
+    uint64_t receipt;  // Index of the write receipt backing this page.
+    uint64_t offset;   // Byte offset in that receipt's logical data.
   };
   void CheckThread() const;
   void Load();

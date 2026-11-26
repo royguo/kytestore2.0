@@ -3,16 +3,16 @@
 #include "kyte/reference_ec.h"
 namespace kyte::v2 {
 struct LocalShardReceipt {
-  uint16_t index;
-  FragmentRef fragment;
-  uint64_t checksum;
+  uint16_t index;        // Shard ordinal within this write.
+  FragmentRef fragment;  // Disk-local object containing the shard.
+  uint64_t checksum;     // Expected checksum of its stored bytes.
 };
 struct LocalWriteReceipt {
-  Protection protection;
-  uint64_t logical_bytes;
-  std::string codec;
-  uint32_t codec_version;
-  std::vector<LocalShardReceipt> shards;
+  Protection protection;                  // Protection policy applied to the write.
+  uint64_t logical_bytes;                 // Payload size before redundancy in bytes.
+  std::string codec;                      // Codec used to build these shards.
+  uint32_t codec_version;                 // Version needed to decode the receipt.
+  std::vector<LocalShardReceipt> shards;  // Locations and checksums indexed by shard.
 };
 // Local multi-directory integration harness. Not a distributed SDK/ChunkServer.
 // Receipts are caller-owned, not a durable logical extent map. No random overwrite.

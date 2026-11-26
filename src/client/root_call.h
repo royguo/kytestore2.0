@@ -6,13 +6,13 @@
 
 namespace kyte::root {
 struct RootCall {
-  const RootWire::Request& request;
-  const RootWire::Frame& frame;
-  v2::local::IoDeadline deadline;
-  RootWire::Reply reply{};
-  std::vector<LiveDisk> disks;
-  std::vector<ChunkServerEndpoint> metas;
-  bool submitted = false;
+  const RootWire::Request& request;        // Membership request being sent.
+  const RootWire::Frame& frame;            // Encoded frame borrowed for the exchange.
+  v2::local::IoDeadline deadline;          // Absolute attempt deadline.
+  RootWire::Reply reply{};                 // Decoded membership reply.
+  std::vector<LiveDisk> disks;             // Disks returned by a directory query.
+  std::vector<ChunkServerEndpoint> metas;  // MetaServer addresses returned by discovery.
+  bool submitted = false;                  // Request has crossed the submission boundary.
 
   template <class Reader>
   Result Receive(Reader read) {

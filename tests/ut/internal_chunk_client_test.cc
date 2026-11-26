@@ -55,15 +55,16 @@ class GateFS final : public ChunkFS {
 };
 template <typename Client>
 struct Writer {
-  Client& client;
-  uint64_t uid, offset;
-  Result result;
+  Client& client;   // Client submitting the write.
+  uint64_t uid;     // Expected physical incarnation.
+  uint64_t offset;  // Expected byte offset.
+  Result result;    // Final status from the write.
   void Run() { result = client.Append(1, uid, offset, "test"); }
 };
 struct RecoveryAttempt {
-  uint16_t port;
-  uint64_t uid;
-  Result result;
+  uint16_t port;  // RPC port used for the recovery attempt.
+  uint64_t uid;   // Physical incarnation being checked.
+  Result result;  // Result of the recovery attempt.
   void Run() {
     InternalChunkClient client;
     Check(client.Connect("127.0.0.1", port));

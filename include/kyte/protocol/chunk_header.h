@@ -2,11 +2,16 @@
 #include "kyte/protocol/metadata_format.h"
 
 namespace kyte::v2::local {
+// The first physical 4 KiB page binds the logical ID to its local incarnation. The encoder writes fields at
+// explicit offsets, zeros the reserved area and stores a CRC32C in the final four bytes. Use Encode and
+// Decode for the disk representation.
 struct ChunkHeader {
   static constexpr std::string_view kMagic = "KYTECHNK";
   static constexpr size_t kChecksumOffset = kPageBytes - sizeof(uint32_t);
-  uint64_t id = 0, unique_id = 0, create_time_us = 0;
-  ChunkCreateProfile options{};
+  uint64_t id = 0;               // Logical Chunk ID bound by the disk header.
+  uint64_t unique_id = 0;        // Local physical incarnation included in data-page CRCs to detect a misplaced page.
+  uint64_t create_time_us = 0;   // Creation time in microseconds since the Unix epoch.
+  ChunkCreateProfile options{};  // Persisted capacity, allocation and replica profile.
 
   static Result NewUniqueId(uint64_t& value);
   Result Initialize(uint64_t chunk_id, uint64_t instance, ChunkCreateProfile create_options);

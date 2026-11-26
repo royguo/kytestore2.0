@@ -118,9 +118,10 @@ void ReportFixture(MysqlSession& db) {
 }
 
 struct Scenario {
-  const char* name;
-  unsigned groups, calls;
-  bool open;
+  const char* name;  // Scenario label in the results.
+  unsigned groups;   // Number of groups in the workload.
+  unsigned calls;    // Number of calls to measure.
+  bool open;         // Include open operations in this scenario.
 };
 constexpr Scenario kScenarios[] = {
     {"get1", 1, 2048, false}, {"get8", 8, 1024, false}, {"open256", kGroups, 1024, true}};
@@ -284,7 +285,7 @@ void CompareGroupFetch() {
         }
       });
       struct StopWriter {
-        std::atomic<bool>& flag;
+        std::atomic<bool>& flag;  // Flag signaling the background writer to finish.
         ~StopWriter() { flag.store(true, std::memory_order_relaxed); }
       } guard{stop};
       std::vector<double> durations;

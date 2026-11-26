@@ -13,12 +13,12 @@ using kytestore::client::Result;
 // Each version verifies the complete physical contract at that version.
 // Apply steps must also succeed after a partially completed previous attempt.
 struct SchemaStep {
-  std::function<Result()> apply;
-  std::function<Result()> verify;
+  std::function<Result()> apply;   // Apply the migration step.
+  std::function<Result()> verify;  // Verify the resulting schema before advancing the version.
 };
 struct SchemaPlan {
-  std::string_view component;
-  std::span<const SchemaStep> steps;
+  std::string_view component;         // Owning metadata component.
+  std::span<const SchemaStep> steps;  // Migrations ordered by schema revision.
 };
 
 class SchemaBackend {

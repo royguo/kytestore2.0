@@ -5,8 +5,10 @@
 namespace kyte::protocol {
 // An MS acknowledges receipt of the CS observation; the RS owns the lease.
 struct MetaHeartbeat {
-  std::string node_id, disk_id;
-  uint64_t session = 0, namespace_id = 0;
+  std::string node_id;        // Stable identity of the reporting node.
+  std::string disk_id;        // Stable identity of its disk.
+  uint64_t session = 0;       // Current RS registration session.
+  uint64_t namespace_id = 0;  // Namespace discovered through RS.
 };
 class MetaHeartbeatWire : public ControlFrame {
  public:

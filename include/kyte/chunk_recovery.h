@@ -19,12 +19,13 @@ class RecoveryInspections {
 
  private:
   struct Probe {
-    ChunkState state;
-    RecoveryProgress progress;
-    RecoveryStats stats;
-    Result result;
-    photon::condition_variable finished;
-    bool done = false, retryable = false;
+    ChunkState state;                     // Local metadata being reconstructed.
+    RecoveryProgress progress;            // Latest validated boundary for a timed-out scan.
+    RecoveryStats stats;                  // Counters private to this recovery attempt.
+    Result result;                        // Final scan status.
+    photon::condition_variable finished;  // Notifies the waiting recovery coordinator.
+    bool done = false;                    // Scan has finished using its state.
+    bool retryable = false;               // The failure permits another bounded attempt.
   };
   std::map<ChunkObjectKey, Probe> probes_;
   photon::condition_variable changed_;

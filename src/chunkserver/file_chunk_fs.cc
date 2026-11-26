@@ -87,16 +87,18 @@ class FileIo {
   // ExecuteLifecycle serializes these operations per store. Data IO stays on the owner.
   struct DurableTask {
     enum class Action { SyncCreated, SyncFile, Unlink, Trim, Reserve, RecoverTail, ReserveWriteSequence };
-    Action action;
-    int fd;
-    int directory_fd;
-    std::string filename;
-    Result result;
-    std::atomic<bool> done{false};
-    uint64_t offset = 0, length = 0;
-    bool retryable_sync = false;
-    std::string_view disk_id{}, node_id{};
-    uint64_t write_seq_upper = 0;
+    Action action;                  // File operation for the worker.
+    int fd;                         // File descriptor for the requested operation.
+    int directory_fd;               // Parent directory descriptor for namespace changes.
+    std::string filename;           // Relative file name for the operation.
+    Result result;                  // Final I/O status published to the submitter.
+    std::atomic<bool> done{false};  // Worker has finished accessing the task.
+    uint64_t offset = 0;            // File byte offset of the requested extent.
+    uint64_t length = 0;            // Size of the requested extent in bytes.
+    bool retryable_sync = false;    // Sync failure is eligible for another attempt.
+    std::string_view disk_id{};     // Stable disk identity used by identity operations.
+    std::string_view node_id{};     // Expected owning node identity.
+    uint64_t write_seq_upper = 0;   // Reserved upper bound of the page write sequence.
     static Result SyncFile(int fd) {
       KYTE_FAULT_RETURN("file.sync_data");
       int rc;
@@ -160,24 +162,25 @@ class FileIo {
 };
 
 struct PhotonFileChunkFS::Impl {
-  DiskMetadataDirectory private_metadata;
-  DiskMetadataDirectory& metadata;
-  IoUtil::Fd data_directory;
-  bool use_uring = false;
-  size_t batch_pages = 1;
-  photon::semaphore io_slots{SpdkChunkOptions::kMaxIoDepth};
-  int directory_fd = -1;
-  Result ready;
-  HandleCache<int, -1, ChunkObjectKey> files;
+  DiskMetadataDirectory private_metadata;  // Fallback local metadata directory owned by this backend.
+  DiskMetadataDirectory& metadata;         // Selected per-disk metadata directory.
+  IoUtil::Fd data_directory;               // Owned descriptor for the data directory.
+  bool use_uring = false;                  // Use the io_uring path for file operations.
+  size_t batch_pages = 1;                  // Maximum number of pages in a data batch.
+  photon::semaphore io_slots{SpdkChunkOptions::kMaxIoDepth};  // Semaphore bounding concurrent data I/Os.
+  int directory_fd = -1;                                      // Directory descriptor used for relative operations.
+  Result ready;                                               // Backend initialization status.
+  HandleCache<int, -1, ChunkObjectKey> files;                 // Cache of open files indexed by physical object.
   using FilePin = HandleCache<int, -1, ChunkObjectKey>::Pin;
-  photon::mutex handle_mutex;
-  RtcEventRecorder events;
-  kytestore::metrics::QueueTracker data_pending;
-  long owner = kytestore::SystemUtil::ThreadId();
-  RecoveryInspections inspections;
-  bool recovering = false, recovered = false;
-  bool lifecycle_busy = false;
-  bool discard_supported = false;
+  photon::mutex handle_mutex;                      // Protects handle-cache mutations.
+  RtcEventRecorder events;                         // RTC thread observations for diagnostics.
+  kytestore::metrics::QueueTracker data_pending;   // Queue awaiting data I/O completion.
+  long owner = kytestore::SystemUtil::ThreadId();  // Thread owning the Photon file backend.
+  RecoveryInspections inspections;                 // Startup inspections still in flight.
+  bool recovering = false;                         // A startup scan is active.
+  bool recovered = false;                          // Initial recovery has completed.
+  bool lifecycle_busy = false;                     // An exclusive lifecycle operation is active.
+  bool discard_supported = false;                  // Backend supports physical range discard.
   Impl(const std::string& path, HandleCacheOptions options, std::string_view expected_node)
       : metadata(private_metadata), files(options.max_open_handles) {
     if (!options.max_open_handles || options.max_open_handles > HandleCacheOptions::kMaxOpenHandles) {
@@ -244,7 +247,7 @@ struct PhotonFileChunkFS::Impl {
     while (lifecycle_busy) photon::thread_usleep(1000);
     lifecycle_busy = true;
     struct Guard {
-      bool& busy;
+      bool& busy;  // Busy flag released on scope exit.
       ~Guard() { busy = false; }
     } guard{lifecycle_busy};
     return task.Execute();
@@ -317,7 +320,7 @@ struct PhotonFileChunkFS::Impl {
     if (!result.ok()) return result;
     if (deadline.Expired() || io_slots.wait(1, deadline.Remaining()) != 0) return IoDeadline::Rejected();
     struct Slot {
-      photon::semaphore& slots;
+      photon::semaphore& slots;  // Admission semaphore whose slot is returned at scope exit.
       ~Slot() { slots.signal(1); }
     } slot{io_slots};
     const size_t bytes = count * kPageBytes;
@@ -543,7 +546,7 @@ Result PhotonFileChunkFS::Recover(MemoryLocalKV& kv, RecoveryStats& stats) {
   if (!impl_->files.empty() || impl_->recovering || impl_->recovered)
     return {Code::kConflict, "recovery requires startup before serving"};
   struct RecoveryGuard {
-    bool& flag;
+    bool& flag;  // Recovery-in-progress flag reset on scope exit.
     explicit RecoveryGuard(bool& value) : flag(value) { flag = true; }
     ~RecoveryGuard() { flag = false; }
   } guard(impl_->recovering);

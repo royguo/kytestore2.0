@@ -22,13 +22,13 @@ struct BlobRuntime {
         sessions(directory, memory) {
     base.Grow(sizeof(BlobRuntime) + 1024 + 8 * options.rootserver_endpoints.size);
   }
-  memory::InstanceBudget memory;
-  memory::InstanceBudget::Lease base;
-  BlobMetrics metrics;
-  BlobDirectory directory;
-  BlobReadMaps read_maps;
-  BlobConnections disks;
-  BlobSessions sessions;
+  memory::InstanceBudget memory;       // Budget shared by all handles of this SDK.
+  memory::InstanceBudget::Lease base;  // Base memory charged to the runtime.
+  BlobMetrics metrics;                 // SDK-local counters.
+  BlobDirectory directory;             // RootServer discovery and MS calls.
+  BlobReadMaps read_maps;              // Shared read-map refresh coordinator.
+  BlobConnections disks;               // Reusable disk clients and source state.
+  BlobSessions sessions;               // Writer-session renewal scheduler.
 };
 
 }  // namespace kytestore::blob

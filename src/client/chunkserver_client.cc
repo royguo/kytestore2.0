@@ -29,15 +29,17 @@ class ClientTransport {
 };
 
 struct ChunkServerClient::Impl {
-  RequestOrigin source;
-  ChunkServerTarget bound_target;
-  bool explicitly_bound = false;
+  RequestOrigin source;            // Request origin used in framing.
+  ChunkServerTarget bound_target;  // Stable node and disk verified on this connection.
+  bool explicitly_bound = false;   // Target validation was explicitly requested.
   explicit Impl(RequestOrigin s) : source(s) {}
-  std::unique_ptr<photon::net::ISocketClient> dialer;
-  std::unique_ptr<photon::net::ISocketStream> stream;
-  photon::mutex lock;
-  long owner = kytestore::SystemUtil::ThreadId();
-  uint64_t timeout = ClientOptions::kDefaultTimeoutUs, sequence = 0, last_request_us = 0;
+  std::unique_ptr<photon::net::ISocketClient> dialer;   // Socket client used to establish the connection.
+  std::unique_ptr<photon::net::ISocketStream> stream;   // Currently connected RPC stream.
+  photon::mutex lock;                                   // Serializes exchanges on the stream.
+  long owner = kytestore::SystemUtil::ThreadId();       // Thread owning the Photon connection.
+  uint64_t timeout = ClientOptions::kDefaultTimeoutUs;  // Request timeout in microseconds.
+  uint64_t sequence = 0;                                // Next RPC correlation sequence.
+  uint64_t last_request_us = 0;                         // Timestamp of the latest request in microseconds.
   Result MutateInstance(Operation op, uint64_t id, uint64_t uid, uint64_t offset, uint64_t length) {
     if (!uid) return {Code::kInvalidArgument, "local unique_id is required"};
     InstanceFields fields;

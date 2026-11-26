@@ -13,9 +13,9 @@ namespace kyte::v2::local {
 // An exception after a possible durable mutation cannot be treated as a clean
 // rejection. Stop normal access without allocating a quarantine map entry.
 struct LocalChunkStore::ExceptionFence {
-  bool& fenced;
-  bool armed = false;
-  const int exceptions = std::uncaught_exceptions();
+  bool& fenced;                                       // Store mutation fence to raise on an unexpected exception.
+  bool armed = false;                                 // Cleanup must fence mutations if unwinding begins.
+  const int exceptions = std::uncaught_exceptions();  // Exception count captured at entry to detect unwinding.
   ~ExceptionFence() noexcept {
     if (armed && std::uncaught_exceptions() > exceptions) fenced = true;
   }
@@ -26,8 +26,8 @@ struct LocalChunkStore::CachedPage {
   ~CachedPage() { --*resident; }
   CachedPage(const CachedPage&) = delete;
   CachedPage& operator=(const CachedPage&) = delete;
-  std::shared_ptr<size_t> resident;
-  Page data{};
+  std::shared_ptr<size_t> resident;  // Shared byte-accounting counter for cached pages.
+  Page data{};                       // Owned aligned tail page.
 };
 
 struct LocalChunkStore::TailSnapshot {
@@ -49,10 +49,10 @@ struct LocalChunkStore::PendingTail {
     }
     snapshot.cached.reset();
   }
-  LocalChunkStore& store;
-  uint64_t id;
-  TailSnapshot snapshot;
-  bool published = false;
+  LocalChunkStore& store;  // Store receiving the completed tail.
+  uint64_t id;             // Logical Chunk owning this tail.
+  TailSnapshot snapshot;   // Tail data held across the write.
+  bool published = false;  // The new tail was installed in the cache.
 };
 
 Result ChunkFS::ExtendWriteSequence() {
@@ -60,7 +60,7 @@ Result ChunkFS::ExtendWriteSequence() {
   if (reserving_write_seq_) return {Code::kBusy, "disk write sequence reservation in progress"};
   reserving_write_seq_ = true;
   struct Reservation {
-    bool& busy;
+    bool& busy;  // Operation reservation released at scope exit.
     ~Reservation() { busy = false; }
   } reservation{reserving_write_seq_};
   // At startup the clock floor can be far ahead of the on-disk reservation.
@@ -149,8 +149,8 @@ bool LocalChunkStore::AcceptsNewGroups() const {
 }
 
 struct LocalChunkStore::WriteReservation {
-  LocalChunkStore& store;
-  uint64_t units = 0;
+  LocalChunkStore& store;  // Store that owns the write admission.
+  uint64_t units = 0;      // Physical allocation units held until completion.
   ~WriteReservation() { store.reserved_write_units_ -= units; }
 
   Result Admit(uint64_t allocated_extent, uint64_t requested_extent) {
@@ -206,7 +206,7 @@ Result LocalChunkStore::ReclaimRepairObjects() try {
   if (reclaiming_repair_ || fs_.repair_garbage.empty()) return {};
   reclaiming_repair_ = true;
   struct Guard {
-    LocalChunkStore& store;
+    LocalChunkStore& store;  // Store whose scoped operation must be finalized.
     ~Guard() {
       store.reclaiming_repair_ = false;
       store.reclaiming_object_.reset();
@@ -376,7 +376,7 @@ Result LocalChunkStore::PersistState(uint64_t id, ChunkState& state, LifecycleCh
     return {Code::kChunkBroken, "chunk isolated before seal journal"};
   lifecycle_busy_ = true;
   struct Guard {
-    bool& busy;
+    bool& busy;  // Busy flag cleared when the guarded operation exits.
     ~Guard() { busy = false; }
   } guard{lifecycle_busy_};
   Result result;
@@ -542,8 +542,8 @@ Result LocalChunkStore::Fence(std::uint64_t id, ChunkState state, Result reason,
     return reason;
   marking_.insert(id);
   struct MarkGuard {
-    std::set<uint64_t>& active;
-    uint64_t id;
+    std::set<uint64_t>& active;  // Set of Chunk IDs with a mark in progress.
+    uint64_t id;                 // Chunk removed from the set on completion.
     ~MarkGuard() { active.erase(id); }
   } mark{marking_, id};
   LOG_EVERY_N_SECONDS(WARNING, 1, kytestore::logging::Fields{state.unique_id},
@@ -695,8 +695,8 @@ Result LocalChunkStore::ReadTail(std::uint64_t id, const ChunkState& state, Tail
   IoTrace::Add(trace, IoCounter::TailMisses);
   ++tail_reads_[id];
   struct TailReadGuard {
-    std::unordered_map<std::uint64_t, std::size_t>& reads;
-    std::uint64_t id;
+    std::unordered_map<std::uint64_t, std::size_t>& reads;  // Active tail-read counts indexed by Chunk.
+    std::uint64_t id;                                       // Chunk whose reader count must be decremented.
     ~TailReadGuard() {
       const auto found = reads.find(id);
       if (--found->second == 0) reads.erase(found);
@@ -734,6 +734,8 @@ Result LocalChunkStore::ReadTail(std::uint64_t id, const ChunkState& state, Tail
   }
   return {};
 }
+// Reserve local metadata and disk space before creating the physical instance. Its header binds ID and UID.
+// The durable lifecycle record must precede publication of the live mapping and the successful response.
 Result LocalChunkStore::Create(std::uint64_t id, ChunkCreateProfile options, uint64_t* created_uid) try {
   if (created_uid) *created_uid = 0;
   ExceptionFence effects{lifecycle_failed_};
@@ -761,8 +763,8 @@ Result LocalChunkStore::Create(std::uint64_t id, ChunkCreateProfile options, uin
   result = kv_->PrepareCreate(id);
   if (!result.ok()) return result;
   struct PreparedCreate {
-    LocalKV& kv;
-    uint64_t id;
+    LocalKV& kv;                                // Catalog holding a provisional create.
+    uint64_t id;                                // Chunk ID reserved until the create commits or unwinds.
     ~PreparedCreate() { kv.CancelCreate(id); }  // No-op after publication.
   } prepared{*kv_, id};
   effects.armed = true;
@@ -849,8 +851,8 @@ Result LocalChunkStore::ReclaimDeleted(uint64_t id) try {
   if (active_reads_.contains(state.Object(id)) || !deleting_.insert(id).second)
     return {Code::kBusy, "chunk has an active reader or lifecycle operation"};
   struct Guard {
-    std::set<uint64_t>& ids;
-    uint64_t id;
+    std::set<uint64_t>& ids;  // Set of outstanding Chunk reservations.
+    uint64_t id;              // Chunk ID removed from the set at scope exit.
     ~Guard() { ids.erase(id); }
   } guard{deleting_, id};
   // Both backends confirm durable absence, including retries after a crash.
@@ -885,7 +887,7 @@ Result LocalChunkStore::RetryRecovery(uint64_t id) try {
   if (deleting_.contains(id) || recovering_id_ || HasMutation(id)) return {Code::kBusy, {}};
   recovering_id_ = id;
   struct Guard {
-    std::optional<uint64_t>& id;
+    std::optional<uint64_t>& id;  // Optional active Chunk ID cleared when this guard exits.
     ~Guard() { id.reset(); }
   } guard{recovering_id_};
   // Keep the published Broken state throughout physical inspection and journal sync.
@@ -963,6 +965,8 @@ Result LocalChunkStore::PendingTail::Pin(const ChunkState& state, IoTrace* trace
   }
   return {};
 }
+// Check the local incarnation and expected EOF before altering pages. Build the next tail under the writer
+// reservation, submit data and publish the new EOF only after completion. Uncertain writes retain repair evidence.
 Result LocalChunkStore::Append(uint64_t id, uint64_t unique_id, ChunkBuffer& input, IoTrace* trace, IoDeadline deadline,
                                bool grouped, uint64_t* assigned_offset, AppendObservation* observation) try {
   if (RepairMutationBlocked(id)) return {Code::kBusy, "chunk is in a repair task or source view"};
@@ -1413,6 +1417,7 @@ Result LocalChunkStore::SealChecked(uint64_t id, uint64_t uid, std::optional<uin
   return {Code::kInternal, {}};
 }
 Result LocalChunkStore::Delete(std::uint64_t id, std::uint64_t unique_id) try {
+  // Bind the request to the physical incarnation before claiming the mutation, even for a retried Delete.
   if (!unique_id) return {Code::kInvalidArgument, "local unique_id is required"};
   if (IsFenced()) return {Code::kJournalUnavailable, "lifecycle journal unavailable; server fenced"};
   ExceptionFence effects{lifecycle_failed_};
@@ -1430,11 +1435,13 @@ Result LocalChunkStore::Delete(std::uint64_t id, std::uint64_t unique_id) try {
   if (!result.ok()) return result;
   if (!deleting_.insert(id).second) return {Code::kBusy, "chunk deletion in progress"};
   struct Guard {
-    std::set<uint64_t>& ids;
-    uint64_t id;
+    std::set<uint64_t>& ids;  // Set tracking outstanding lifecycle operations.
+    uint64_t id;              // Chunk ID removed at scope exit.
     ~Guard() { ids.erase(id); }
   } guard{deleting_, id};
   effects.armed = true;
+  // Commit logical deletion before hiding the chunk from clients. Maintenance reclaims its SPDK blob and
+  // records physical deletion separately, so restart can resume an interrupted reclaim.
   state.SetStatus(ChunkStatus::LogicalDeleted);
   state.recheck_pending = false;
   state.recovery_flags &= ~kytestore::client::kWriteRecoveryRequired;
@@ -1477,8 +1484,8 @@ Result LocalChunkStore::Trim(std::uint64_t id, std::uint64_t unique_id, std::uin
   if (offset + length > tail_begin) return {Code::kInvalidArgument, "discard must preserve the final data page"};
   trimming_.insert(id);
   struct TrimGuard {
-    std::set<std::uint64_t>& set;
-    std::uint64_t id;
+    std::set<std::uint64_t>& set;  // Chunks with an active trim.
+    std::uint64_t id;              // Chunk released when this trim finishes.
     ~TrimGuard() { set.erase(id); }
   } guard{trimming_, id};
   // Trim is exceptional maintenance, unlike Append: drain existing readers and

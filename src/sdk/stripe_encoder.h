@@ -15,11 +15,11 @@ struct StripeStep {
   StripeStep& operator=(const StripeStep&) = delete;
   StripeStep(StripeStep&&) noexcept = default;
   StripeStep& operator=(StripeStep&&) noexcept = default;
-  std::vector<std::string_view> payloads;
-  std::vector<std::string> protection;
-  kyte::meta::Digest digest{};
-  uint64_t window_start = 0;
-  bool full = false;
+  std::vector<std::string_view> payloads;  // Borrowed unit payloads for this write step.
+  std::vector<std::string> protection;     // Owned encoded parity or redo buffers.
+  kyte::meta::Digest digest{};             // Expected logical partial-stripe digest.
+  uint64_t window_start = 0;               // Start of the retained redo window.
+  bool full = false;                       // This step completes a formal stripe.
 };
 class StripeEncoder {
  public:

@@ -15,19 +15,48 @@ inline constexpr size_t kWorkQuantum = 1U << 20;
 using Header = std::array<unsigned char, 80>;
 // Append replies use header slot 2 for the byte count of this prefix plus node/disk names.
 using AppendFields = std::array<unsigned char, 32>;
-enum class AppendSlot : size_t { Chunk = 0, ObservedEof = 1, UniqueId = 2, NodeBytes = 3 };
+enum class AppendSlot : size_t {
+  Chunk = 0,        // Physical Chunk ID named by the receipt.
+  ObservedEof = 1,  // Local logical EOF observed by CS in bytes.
+  UniqueId = 2,     // Disk-local physical incarnation.
+  NodeBytes = 3,    // Bytes of node ID following this prefix, with disk ID in the remaining identity bytes.
+};
 inline constexpr size_t kMaxAppendPrefix = AppendFields{}.size() + KYTESTORE_NODE_ID_MAX + KYTESTORE_DISK_ID_MAX;
 using InstanceFields = std::array<unsigned char, 8>;
 enum class InstanceSlot : size_t { UniqueId };
 enum class SealMode : uint64_t { FinalizeAtSize, FreezeAtLocalEnd };
 using SealFields = std::array<unsigned char, 40>;
-enum class SealSlot : size_t { Revision, Time, UniqueId, WriterEpoch, FreezeOperationId };
+enum class SealSlot : size_t {
+  Revision,           // Authority revision of the seal decision.
+  Time,               // Authority-supplied seal timestamp.
+  UniqueId,           // Disk-local incarnation to change.
+  WriterEpoch,        // Writer epoch contained in the freeze token.
+  FreezeOperationId,  // Persistent freeze decision consumed by final seal.
+};
 using RepairFields = std::array<unsigned char, 32>;
 using RepairReply = std::array<unsigned char, 24>;
-enum class RepairSlot : size_t { Kind, FirstPage, PageCount, TimeoutUs };
-enum class RepairReplySlot : size_t { UniqueId, VerifiedBytes, Published };
+enum class RepairSlot : size_t {
+  Kind,       // Range repair or whole-instance replacement.
+  FirstPage,  // First physical data page of the range.
+  PageCount,  // Number of consecutive pages.
+  TimeoutUs,  // Repair call budget in microseconds.
+};
+enum class RepairReplySlot : size_t {
+  UniqueId,       // Repaired disk-local incarnation.
+  VerifiedBytes,  // Byte count verified by repair.
+  Published,      // Nonzero if the repaired instance was installed.
+};
 using ReplicaFields = std::array<unsigned char, 64>;
-enum class ReplicaSlot : size_t { UniqueId, Eof, SealTime, Disposition, Capacity, Profile, ReadableEnd, SealRevision };
+enum class ReplicaSlot : size_t {
+  UniqueId,      // Disk-local physical incarnation.
+  Eof,           // Observed logical EOF in bytes.
+  SealTime,      // Local seal timestamp.
+  Disposition,   // Lifecycle phase and health bits.
+  Capacity,      // Configured logical capacity in bytes.
+  Profile,       // Encoded allocation policy and diagnostic layout.
+  ReadableEnd,   // Exclusive end of the readable prefix in bytes.
+  SealRevision,  // Authority revision of the seal.
+};
 using InfoFields = std::array<unsigned char, 128 + KYTESTORE_MAX_DAMAGE_RANGES * 16>;
 enum class Operation : uint64_t {
   Create = 1,
@@ -46,39 +75,41 @@ enum class Operation : uint64_t {
   Seal = 15,
   BindTarget = 16
 };
+// The fixed header contains ten big-endian 64-bit words. Several replies reuse request slots. Interpret each
+// word only after checking direction and operation. The CRC calculation first zeros the checksum word.
 enum class HeaderSlot : size_t {
-  Magic = 0,
-  OperationOrStatus = 1,
-  ChunkId = 2,
-  Offset = 3,
-  CreatedUid = 3,
-  Length = 4,
-  Tag = 5,
-  Crc = 6,
-  UniqueId = 7,
-  SealMode = 7,
-  ResponseCause = 7,
-  TraceId = 8,
-  MaxTimeoutMs = 9
+  Magic = 0,              // Protocol family and version signature.
+  OperationOrStatus = 1,  // Request opcode with origin flags, or the primary response status.
+  ChunkId = 2,            // Request Chunk ID, or the append-observation prefix length in a reply.
+  Offset = 3,             // Operation-specific byte offset or the assigned append offset in a reply.
+  CreatedUid = 3,         // Create reply alias for the new physical incarnation.
+  Length = 4,             // Operation-specific request length or total reply body size in bytes.
+  Tag = 5,                // Correlation tag echoed by the response.
+  Crc = 6,            // CRC32C over the canonical frame. Append also carries a separate header CRC in the high word.
+  UniqueId = 7,       // Physical identity or operation-specific request argument.
+  SealMode = 7,       // Seal request variant carried in the same word as UniqueId.
+  ResponseCause = 7,  // Underlying cause code in a response.
+  TraceId = 8,        // Optional end-to-end trace identifier, zero disables tracing.
+  MaxTimeoutMs = 9,   // Slow-trace threshold in milliseconds with the high bit selecting forced logging.
 };
 enum class InfoSlot : size_t {
-  Length = 0,
-  Capacity = 1,
-  Disposition = 2,
-  SealTime = 3,
-  ChunkJournalSn = 4,
-  RecoveryFlags = 5,
-  Preallocate = 6,
-  ReadableEnd = 7,
-  SealRevision,
-  FinalSize,
-  TargetTime,
-  DamageReasons,
-  RangeCount,
-  UniqueId,
-  FirstRange,
-  WriterEpoch = FirstRange + 2 * KYTESTORE_MAX_DAMAGE_RANGES,
-  FreezeOperationId
+  Length = 0,          // Observed local EOF in bytes.
+  Capacity = 1,        // Configured logical capacity in bytes.
+  Disposition = 2,     // Encoded lifecycle phase and replica health.
+  SealTime = 3,        // Timestamp of the local seal.
+  ChunkJournalSn = 4,  // Latest durable Chunk lifecycle journal sequence.
+  RecoveryFlags = 5,   // Recovery observations as a bitmask.
+  Preallocate = 6,     // Nonzero if preallocation was requested.
+  ReadableEnd = 7,     // Exclusive end of the safely readable prefix in bytes.
+  SealRevision,        // Revision of the authoritative seal decision.
+  FinalSize,           // Logical EOF requested by the seal decision.
+  TargetTime,          // Seal timestamp requested by the authority.
+  DamageReasons,       // Bitmask of recorded damage reasons.
+  RangeCount,          // Number of populated page ranges.
+  UniqueId,            // Physical incarnation on this disk.
+  FirstRange,          // First (page index, page count) pair in the fixed-size range area.
+  WriterEpoch = FirstRange + 2 * KYTESTORE_MAX_DAMAGE_RANGES,  // Writer generation in the applied freeze token.
+  FreezeOperationId,                                           // Persistent MS freeze decision identifier.
 };
 // Protocol layouts and canonical CRC rules; independent of Photon or sockets.
 class FrameCodec {

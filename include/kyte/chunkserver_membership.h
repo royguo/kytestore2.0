@@ -28,8 +28,8 @@ class NetworkMetaServerClient final : public MetaServerClient {
   control::ControlEndpointPool peers_;
 };
 struct MembershipClients {
-  root::Membership& root;
-  MetaServerClient& meta;
+  root::Membership& root;  // RootServer membership interface.
+  MetaServerClient& meta;  // MetaServer heartbeat interface.
 };
 
 // Owner-local mock of the RootServer endpoint. Share one instance across reporters in a test.
@@ -47,14 +47,17 @@ class MockRootServerClient final : public root::Membership {
 
  private:
   struct Registration {
-    std::string node;
-    ChunkServerEndpoint endpoint;
-    uint64_t session = 0, expires_us = 0, heartbeat_sn = 0, period = 0;
-    bool accepts_new_groups = false;
+    std::string node;                 // Stable identity of the reporting node.
+    ChunkServerEndpoint endpoint;     // Current advertised service address.
+    uint64_t session = 0;             // RootServer-issued registration session.
+    uint64_t expires_us = 0;          // Lease expiry in microseconds.
+    uint64_t heartbeat_sn = 0;        // Monotonic heartbeat number.
+    uint64_t period = 0;              // Advertised heartbeat interval in seconds.
+    bool accepts_new_groups = false;  // Placement may allocate new groups on this registration.
   };
   struct Receipt {
-    std::string disk;
-    uint64_t session;
+    std::string disk;  // Disk identity accepted by MetaServer.
+    uint64_t session;  // Registration session acknowledged for this disk.
   };
   std::map<std::string, Receipt, std::less<>> receipts_;
   Clock clock_;

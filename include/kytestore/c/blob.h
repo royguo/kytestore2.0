@@ -19,14 +19,16 @@ extern "C" {
 typedef struct kytestore_blob_client kytestore_blob_client_t;
 typedef struct kytestore_blob_handle kytestore_blob_handle_t;
 typedef struct {
-  uint64_t high, low;
+  uint64_t high;  // RootServer-issued namespace word.
+  uint64_t low;   // Blob sequence allocated by MS within that namespace.
 } kytestore_blob_id_t;
 typedef struct {
-  const char* data;
-  size_t size;
+  const char* data;  // Borrowed string bytes, which need no NUL terminator.
+  size_t size;       // Length in bytes excluding any terminator.
 } kytestore_blob_string_view_t;
 typedef struct {
-  kytestore_status_t code, cause_code;
+  kytestore_status_t code;        // Primary operation status, zero on success.
+  kytestore_status_t cause_code;  // Underlying cause when the primary status wraps another failure.
 } kytestore_blob_status_t;
 
 enum {
@@ -57,29 +59,33 @@ typedef struct {
   uint32_t max_inflight_rpcs;        // Physical CS RPCs across every disk. Zero selects the default.
 } kytestore_blob_sdk_options_t;
 typedef struct {
-  uint64_t capacity_bytes;  // Inclusive range: 1 through KYTESTORE_BLOB_MAX_CAPACITY_BYTES.
-  uint16_t replica_type;
+  uint64_t capacity_bytes;                 // Inclusive range: 1 through KYTESTORE_BLOB_MAX_CAPACITY_BYTES.
+  uint16_t replica_type;                   // Protection scheme selected at creation.
   kytestore_blob_string_view_t blob_name;  // Required, byte-exact, with no embedded NUL.
-  kytestore_ec_layout_t ec;
-  uint16_t replica_count;  // Replica: 1..64, or zero for the default of three. EC requires zero.
+  kytestore_ec_layout_t ec;                // Data rows, parity rows and stripe size for EC modes.
+  uint16_t replica_count;                  // Replica: 1..64, or zero for the default of three. EC requires zero.
 } kytestore_blob_create_options_t;
 typedef struct {
-  uint64_t capacity_bytes, used_size_bytes, first_valid_offset;  // used_size_bytes is the absolute EOF.
-  uint32_t link_count;
-  uint16_t replica_type;
-  kytestore_ec_layout_t ec;
-  uint16_t replica_count;  // Configured copies for replication, zero for EC.
+  uint64_t capacity_bytes;      // Capacity in retained logical bytes.
+  uint64_t used_size_bytes;     // Absolute published EOF in bytes.
+  uint64_t first_valid_offset;  // Absolute first retained byte.
+  uint32_t link_count;          // Number of current names.
+  uint16_t replica_type;        // Protection scheme set at creation.
+  kytestore_ec_layout_t ec;     // Stripe geometry for EC modes.
+  uint16_t replica_count;       // Configured copies for replication, zero for EC.
 } kytestore_blob_stat_t;
 typedef struct {
-  uint16_t size;
+  uint16_t size;                                 // Name length in bytes excluding the terminator.
   char data[KYTESTORE_BLOB_NAME_MAX_BYTES + 1];  // Owned bytes followed by NUL.
 } kytestore_blob_name_entry_t;
 typedef struct {
-  uint64_t offset, length;
+  uint64_t offset;  // Absolute starting byte offset, UINT64_MAX on failure.
+  uint64_t length;  // Acknowledged payload bytes, zero on failure.
 } kytestore_blob_append_result_t;
 typedef struct {
-  void (*done)(void* context, kytestore_blob_status_t status);
-  void* context;
+  void (*done)(void* context,
+               kytestore_blob_status_t status);  // Final-status callback, NULL selects synchronous completion.
+  void* context;                                 // Caller-owned object passed unchanged to the callback.
 } kytestore_blob_completion_t;
 
 // A Blob ID has two nonzero words. The canonical text has 32 lowercase hex

@@ -7,13 +7,13 @@
 namespace kytestore::client {
 struct ChunkCreateProfile {
   static constexpr uint64_t kDefaultCapacityBytes = UINT64_C(64) << 20;
-  std::uint64_t capacity = 0;
-  bool preallocate = false;
+  std::uint64_t capacity = 0;  // Requested logical capacity in bytes.
+  bool preallocate = false;    // Request eager physical allocation.
   // Optional header diagnostics. Local identity and storage policy exclude these hints.
-  ReplicaType replica_type = ReplicaType::Replica;
-  uint16_t ec_shard_index = KYTESTORE_NO_EC_SHARD;
+  ReplicaType replica_type = ReplicaType::Replica;  // Diagnostic redundancy tag recorded in the header.
+  uint16_t ec_shard_index = KYTESTORE_NO_EC_SHARD;  // Ordinal of an EC shard, or the no-shard sentinel.
   // Opaque ownership proof for conditional discovery of an interrupted Create. Zero means untagged.
-  uint64_t creation_tag = 0;
+  uint64_t creation_tag = 0;  // Creation token for conditional discovery of a private unit.
   constexpr bool operator==(const ChunkCreateProfile&) const noexcept = default;
   constexpr bool SameStorage(const ChunkCreateProfile& other) const noexcept {
     return capacity == other.capacity && preallocate == other.preallocate;

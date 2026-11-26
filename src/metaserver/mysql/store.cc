@@ -286,6 +286,8 @@ Status MysqlMetadataStore::Run(const Call& call, bool writable, const std::funct
       return result;
     }
     stage = "commit";
+    // The business callback has already executed. Losing the COMMIT reply can leave a durable decision;
+    // the operation ID is the authority for replay after reconnect.
     auto committed = MysqlTransaction::Storage(db->Commit());
     if (!committed.ok()) {
       if (!writable && committed.code == KYTESTORE_OUTCOME_UNKNOWN) committed.code = KYTESTORE_UNAVAILABLE;

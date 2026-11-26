@@ -8,20 +8,27 @@
 
 namespace kyte::v2::local {
 struct HandleCacheMetrics {
-  uint64_t resident = 0, capacity = 0, pinned = 0, peak = 0;
-  uint64_t hits = 0, misses = 0, evictions = 0, busy = 0, close_errors = 0;
+  uint64_t resident = 0;      // Handles currently cached.
+  uint64_t capacity = 0;      // Configured handle capacity.
+  uint64_t pinned = 0;        // Handles pinned by active operations.
+  uint64_t peak = 0;          // Maximum resident handles.
+  uint64_t hits = 0;          // Cache hits.
+  uint64_t misses = 0;        // Cache misses.
+  uint64_t evictions = 0;     // Handles evicted.
+  uint64_t busy = 0;          // Admissions rejected while handles were busy.
+  uint64_t close_errors = 0;  // Backend close failures.
 };
 // Owner-coroutine cache. Backends serialize setup for the same ID across yields.
 // Hot pins do not lock. An intrusive idle LRU needs no allocation on release.
 template <class Handle, Handle Invalid, class Key = uint64_t>
 class HandleCache {
   struct Entry {
-    Key id;
-    Handle handle = Invalid;
-    size_t pins = 0;
-    bool closing = false;
-    Entry* previous = nullptr;
-    Entry* next = nullptr;
+    Key id;                     // Key of this cached object.
+    Handle handle = Invalid;    // Backend handle owned by this entry.
+    size_t pins = 0;            // Number of users protecting it from eviction.
+    bool closing = false;       // Close has started for this entry.
+    Entry* previous = nullptr;  // Previous entry in the recency list.
+    Entry* next = nullptr;      // Next entry in the recency list.
   };
 
  public:

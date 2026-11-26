@@ -5,6 +5,8 @@
 #include "kyte/meta/service.h"
 
 namespace kyte::meta {
+// Use database time and a bounded expiry index scan. Mark the session closed before walking its owned Blobs.
+// Persist the continuation when the scan fills its budget so another MS can finish the same session.
 void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
   const auto now = tx.NowMicros();
   const auto expired = tx.Range({Table::SessionExpiry}, {Table::SessionExpiry, now, UINT64_MAX}, limit);

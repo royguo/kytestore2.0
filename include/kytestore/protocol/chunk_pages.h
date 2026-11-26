@@ -14,7 +14,8 @@ inline constexpr std::size_t kHeaderBytes = kPageWriteSeqOffset + sizeof(uint64_
 inline constexpr std::size_t kPayloadBytes = kPageBytes - kHeaderBytes;
 
 struct DiscardedPages {
-  uint64_t first = 0, count = 0;
+  uint64_t first = 0;  // First complete data-page index discarded.
+  uint64_t count = 0;  // Number of consecutive discarded pages.
   bool operator==(const DiscardedPages&) const = default;
 
   // The last data page anchors the sealed extent, even when its payload is full.

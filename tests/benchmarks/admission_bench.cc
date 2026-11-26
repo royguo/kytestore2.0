@@ -10,9 +10,9 @@
 #include "kyte/admission.h"
 
 struct Pending {
-  kyte::AdmissionTicket ticket;
-  uint64_t start = 0;
-  uint64_t done = 0;
+  kyte::AdmissionTicket ticket;  // Admission reservation held by this simulated request.
+  uint64_t start = 0;            // Simulated request start time.
+  uint64_t done = 0;             // Simulated completion time.
 };
 struct Earlier {
   bool operator()(const Pending* a, const Pending* b) const { return a->done > b->done; }

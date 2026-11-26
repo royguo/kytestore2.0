@@ -25,20 +25,20 @@ class AdminTransport {
   static Result Error() { return {kytestore::client::IoCode(errno), std::string("admin: ") + std::strerror(errno)}; }
 };
 struct ChunkServerAdminEndpoint::Impl {
-  PhotonChunkServer& service;
-  ChunkServerAdminOptions options;
-  ChunkServerConfig config;
-  HostUpdate update_host;
-  ChunkServerMetricsReporter* metrics = nullptr;
-  long owner = kytestore::SystemUtil::ThreadId();
-  photon::mutex lifecycle;
-  std::unique_ptr<photon::net::ISocketServer> listener;
-  std::set<photon::net::ISocketStream*> active;
-  photon::thread* accept_thread = nullptr;
-  photon::join_handle* accept_join = nullptr;
-  bool stopping = false;
-  uint16_t bound_port = 0;
-  uint64_t next_accept = 0;
+  PhotonChunkServer& service;                            // ChunkServer used by administrative operations.
+  ChunkServerAdminOptions options;                       // Administrative connection limits.
+  ChunkServerConfig config;                              // Effective configuration exposed by the endpoint.
+  HostUpdate update_host;                                // Callback that applies host configuration changes.
+  ChunkServerMetricsReporter* metrics = nullptr;         // Optional source of published metrics.
+  long owner = kytestore::SystemUtil::ThreadId();        // Owning RTC thread ID.
+  photon::mutex lifecycle;                               // Serializes listener lifecycle transitions.
+  std::unique_ptr<photon::net::ISocketServer> listener;  // Administrative HTTP listener.
+  std::set<photon::net::ISocketStream*> active;          // Connections currently served.
+  photon::thread* accept_thread = nullptr;               // Accept-loop coroutine.
+  photon::join_handle* accept_join = nullptr;            // Join handle for the accept loop.
+  bool stopping = false;                                 // Shutdown has been requested.
+  uint16_t bound_port = 0;                               // Actual bound TCP port.
+  uint64_t next_accept = 0;                              // Earliest permitted time to accept another connection.
   explicit Impl(PhotonChunkServer& value, ChunkServerAdminOptions settings, ChunkServerMetricsReporter* reporter)
       : service(value), options(settings), metrics(reporter) {
     config.rpc = service.Options();
@@ -285,8 +285,8 @@ struct ChunkServerAdminEndpoint::Impl {
   }
   void Serve(photon::net::ISocketStream* stream) noexcept {
     struct Guard {
-      Impl& self;
-      photon::net::ISocketStream* stream;
+      Impl& self;                          // Owning endpoint tracking this connection.
+      photon::net::ISocketStream* stream;  // Stream removed and closed at scope exit.
       ~Guard() {
         self.active.erase(stream);
         delete stream;

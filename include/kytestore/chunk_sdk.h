@@ -22,10 +22,10 @@ class RpcTraceScope {
   kytestore_trace_options_t previous_;
 };
 struct ChunkAppendResult : Status {
-  kytestore_append_info_t info{};
+  kytestore_append_info_t info{};  // Offset and target evidence from the responding ChunkServer.
 };
 struct ChunkSealResult : Status {
-  kytestore_seal_info_t info{};
+  kytestore_seal_info_t info{};  // Authoritative seal request and locally observed outcome.
 };
 using ChunkInfo = kytestore_chunk_info_t;
 using ChunkSdkMetrics = kytestore_client_metrics_t;

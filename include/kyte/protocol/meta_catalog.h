@@ -12,14 +12,17 @@ class MetaCatalogWire : public ControlFrame {
  public:
   enum class Op : uint64_t { Create = 1, Lookup = 2 };
   struct Request {
-    Op op{};
-    uint64_t namespace_id = 0, timeout_us = 0, operation_high = 0, operation_low = 0;
-    kytestore::BlobCreateOptions blob;
+    Op op{};                            // Catalog method selector.
+    uint64_t namespace_id = 0;          // RootServer-issued namespace.
+    uint64_t timeout_us = 0;            // Remaining request budget in microseconds.
+    uint64_t operation_high = 0;        // High word of the control operation ID.
+    uint64_t operation_low = 0;         // Low word of that ID.
+    kytestore::BlobCreateOptions blob;  // Blob on which the method operates.
   };
   struct Reply {
-    uint64_t namespace_id = 0;
-    root::Result status;
-    kytestore::BlobId id{};
+    uint64_t namespace_id = 0;  // Namespace echoed by MS.
+    root::Result status;        // Final catalog result.
+    kytestore::BlobId id{};     // Blob ID returned by the catalog operation.
   };
   static bool Matches(const Frame&);
   // Short names fit in the control frame. A longer name travels as one bounded body.
@@ -32,12 +35,20 @@ class MetaCatalogWire : public ControlFrame {
 
  private:
   struct Header {
-    char magic[8];
-    uint64_t op, scope, timeout, operation_high, operation_low, capacity, name_bytes;
-    uint16_t replica_type, replica_count;
-    uint32_t reserved;
-    uint16_t data_units, parity_units;
-    uint32_t stripe_size_bytes;
+    char magic[8];               // Magic and version signature for the catalog frame.
+    uint64_t op;                 // Catalog operation code.
+    uint64_t scope;              // Namespace of the requested Blob.
+    uint64_t timeout;            // Remaining RPC budget in microseconds.
+    uint64_t operation_high;     // High operation-ID word.
+    uint64_t operation_low;      // Low operation-ID word.
+    uint64_t capacity;           // Requested retained capacity in bytes.
+    uint64_t name_bytes;         // Encoded name size in bytes.
+    uint16_t replica_type;       // Protection scheme tag.
+    uint16_t replica_count;      // Number of copies for replication.
+    uint32_t reserved;           // Reserved wire bits.
+    uint16_t data_units;         // Number of EC data rows.
+    uint16_t parity_units;       // Number of EC parity rows.
+    uint32_t stripe_size_bytes;  // Logical stripe size in bytes.
   };
   static constexpr size_t kInlineNameBytes = kBytes - sizeof(Header);
   static constexpr std::string_view kMagic = "KMC5";

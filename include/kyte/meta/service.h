@@ -12,13 +12,16 @@
 
 namespace kyte::meta {
 struct ServiceOptions {
-  uint64_t session_lease_us = 60000000, claim_lease_us = 5000000;
-  uint64_t unit_capacity = kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;
-  uint64_t redo_capacity = kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;
-  uint32_t page_size = 64;
-  bool enable_uaw = true;
-  uint64_t missing_chunk_grace_us = 60'000'000;
-  uint64_t placement_refresh_us = 5'000'000;
+  uint64_t session_lease_us = 60000000;  // Writer session lifetime in microseconds.
+  uint64_t claim_lease_us = 5000000;     // Lifetime of a worker claim in microseconds.
+  uint64_t unit_capacity =
+      kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;  // Default usable bytes in one physical Chunk.
+  uint64_t redo_capacity =
+      kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;  // Maximum bytes available to one redo Chunk.
+  uint32_t page_size = 64;                                           // Default number of entries in a metadata page.
+  bool enable_uaw = true;                                            // Allow EC_UAW allocations.
+  uint64_t missing_chunk_grace_us = 60'000'000;  // Minimum failure duration before spare replacement in microseconds.
+  uint64_t placement_refresh_us = 5'000'000;     // Interval between placement-directory refreshes in microseconds.
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
   static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;
   static constexpr uint64_t kUnboundProbeRetryMaxUs = 1'800'000'000;
@@ -84,8 +87,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
 
  private:
   struct Change {
-    OperationValue value;
-    bool pending = false;
+    OperationValue value;  // Result to persist for replay.
+    bool pending = false;  // Deferred decision awaiting completion.
   };
   using Action = std::function<Status(Transaction&, Change&)>;
   using Before = std::function<Status()>;
@@ -149,8 +152,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static bool Fenced(Transaction&, BlobRecord&, bool discard, uint64_t& end);
   static void FinishRecovery(Transaction&, BlobRecord&);
   struct TailBound {
-    ChunkKey key{};
-    uint64_t end = 0;
+    ChunkKey key{};    // Bound group identity.
+    uint64_t end = 0;  // Exclusive extent boundary in bytes.
   };
   Status ProbeTail(const Call&, BlobId, uint64_t offset, bool tail_cut, std::optional<TailBound>&);
   static void Cut(Transaction&, BlobRecord&, uint64_t end);

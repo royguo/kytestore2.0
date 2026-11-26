@@ -174,6 +174,8 @@ Result ChunkServerHost::Run(const ChunkServerConfig& config, BackendFactory& fac
   kytestore::logging::SetProcessIdentity(node_id, metadata.disk_id());
   if (config.spdk.format && !metadata.created())
     return {Code::kConflict, "refuse format: metadata directory already has a disk.conf"};
+  // Bind the journal and storage backend to the verified disk identity. Replay lifecycle metadata and inspect
+  // physical objects before accepting foreground requests on this disk.
   PhotonChunkJournal journal(config.disk_meta_dir, metadata.disk_id(), config.journal, metadata.created());
   result = journal.Ready();
   if (!result.ok()) return result;
@@ -295,9 +297,9 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
   });
   // Drain all callbacks before destroying the modules they borrow, including on startup failure.
   struct MaintenanceGuard {
-    MaintenanceScheduler& scheduler;
-    PhotonChunkJournal& journal;
-    RepairBandwidth& budget;
+    MaintenanceScheduler& scheduler;  // Scheduler stopped when this guard exits.
+    PhotonChunkJournal& journal;      // Journal whose maintenance notification is detached.
+    RepairBandwidth& budget;          // Repair limiter whose waits must be stopped.
     ~MaintenanceGuard() {
       budget.Stop();
       journal.OnMaintenance({}, {});

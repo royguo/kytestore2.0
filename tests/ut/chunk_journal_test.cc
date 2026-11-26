@@ -24,8 +24,8 @@ static void Check(const Result& r) {
   }
 }
 struct Pulse {
-  bool done = false;
-  unsigned ticks = 0;
+  bool done = false;   // Test workload has finished.
+  unsigned ticks = 0;  // Scheduler ticks observed while the workload ran.
   void Run() {
     while (!done) {
       ++ticks;
@@ -34,9 +34,9 @@ struct Pulse {
   }
 };
 struct AppendTask {
-  PhotonChunkJournal* journal;
-  std::uint64_t id;
-  std::uint64_t chunk_journal_sn = 0;
+  PhotonChunkJournal* journal;         // Journal accepting the concurrent append.
+  std::uint64_t id;                    // Logical Chunk to journal.
+  std::uint64_t chunk_journal_sn = 0;  // Durable sequence returned by the append.
   void Run() {
     JournalRecord r;
     r.id = id;

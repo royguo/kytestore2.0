@@ -84,7 +84,9 @@ class BlobOverwriteProbe {
 
  private:
   struct PageIo {
-    size_t reads = 0, writes = 0, batches = 0;
+    size_t reads = 0;    // Physical page reads observed.
+    size_t writes = 0;   // Physical page writes observed.
+    size_t batches = 0;  // Batched I/O submissions observed.
   };
 
   static void WriteAt(PhotonSpdkChunkFS& fs, uint64_t id, uint64_t unique_id, size_t& eof, size_t offset, size_t length,

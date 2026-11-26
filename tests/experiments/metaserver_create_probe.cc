@@ -47,8 +47,8 @@ void Setup(MysqlSession& db) {
 }
 
 struct Outcome {
-  kytestore_status_t code;
-  uint64_t id;
+  kytestore_status_t code;  // Returned status of the simulated operation.
+  uint64_t id;              // Object identity returned by the operation.
   bool operator==(const Outcome&) const = default;
 };
 

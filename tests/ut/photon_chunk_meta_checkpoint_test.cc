@@ -22,9 +22,9 @@ void Check(const Result& status) {
   }
 }
 struct Progress {
-  MemoryLocalKV* kv;
-  bool stop = false;
-  std::size_t ticks = 0;
+  MemoryLocalKV* kv;      // Metadata catalog exercised during the scan.
+  bool stop = false;      // Signals that the progress loop should finish.
+  std::size_t ticks = 0;  // Scheduling turns observed while work is active.
   static void* Run(void* arg) {
     auto& self = *static_cast<Progress*>(arg);
     while (!self.stop) {

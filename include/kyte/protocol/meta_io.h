@@ -36,10 +36,12 @@ class MetaIoWire {
     FTruncate
   };
   struct Header {
-    Op op{};
-    uint64_t scope = 0, timeout_us = 0;
-    meta::OperationId id{};
-    uint32_t size = 0, crc = 0;
+    Op op{};                  // Metadata data-path opcode.
+    uint64_t scope = 0;       // Namespace on the wire.
+    uint64_t timeout_us = 0;  // Remaining RPC budget in microseconds.
+    meta::OperationId id{};   // Stable control operation ID.
+    uint32_t size = 0;        // Serialized body size in bytes.
+    uint32_t crc = 0;         // CRC32C of the serialized body, checked separately from the header CRC.
   };
   static constexpr size_t kMaxBody = meta::RecordFormat::kMaxBytes;
   static bool Mutation(Op op) {

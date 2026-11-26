@@ -5,9 +5,13 @@
 namespace kyte::meta {
 struct FrozenTailPlan {
   enum class Step { Wait, Adopt, Verify, Previous };
-  Step step = Step::Wait;
-  uint64_t prefix = 0, end = 0, redo_end = 0, probe_slots = 0, eligible = 0;
-  std::optional<ReadTail> proof;
+  Step step = Step::Wait;         // Next step in the frozen-tail decision.
+  uint64_t prefix = 0;            // Group-relative whole-stripe prefix supported by frozen data rows, in bytes.
+  uint64_t end = 0;               // Proposed group-relative logical end in bytes.
+  uint64_t redo_end = 0;          // Common physical redo end to inspect in bytes.
+  uint64_t probe_slots = 0;       // Mask of slots requiring another observation.
+  uint64_t eligible = 0;          // Mask of sources eligible for the decision.
+  std::optional<ReadTail> proof;  // Identity and digest of the proposed tail.
   uint64_t DataEnd(const ChunkPlan&, size_t slot) const;
 };
 

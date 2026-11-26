@@ -86,7 +86,7 @@ class ChunkServerBenchmark {
     }
   };
   struct Client {
-    std::atomic<uint64_t> busy{0};
+    std::atomic<uint64_t> busy{0};  // Number of outstanding calls assigned to this client.
     template <class Function>
     void Accepted(Function fn) {
       const auto until = Clock::now() + std::chrono::seconds(10);
@@ -99,7 +99,7 @@ class ChunkServerBenchmark {
         std::this_thread::sleep_for(std::chrono::microseconds(100));
       }
     }
-    kytestore::ChunkSdk sdk;
+    kytestore::ChunkSdk sdk;  // Chunk SDK instance used by the benchmark.
     void Open(uint16_t port, unsigned channels, unsigned batch, uint64_t sample) {
       kytestore::ChunkSdkOptions o;
       o.port = port;
@@ -118,12 +118,14 @@ class ChunkServerBenchmark {
     }
   };
   struct Sample {
-    double seconds = 0, cpu = 0;
-    std::vector<double> latency;
+    double seconds = 0;           // Elapsed wall-clock seconds.
+    double cpu = 0;               // CPU measurement for this interval.
+    std::vector<double> latency;  // Latency observations for the interval.
   };
   struct TraceOptions {
-    uint64_t timeout_ms, every;
-    bool one;
+    uint64_t timeout_ms;  // Slow-trace threshold in milliseconds.
+    uint64_t every;       // Trace every Nth request.
+    bool one;             // Force a trace on one selected request.
     bool Force(unsigned producer, size_t iteration, size_t iterations) const {
       return producer == 0 && ((one && iteration == iterations / 2) || (every && (iteration + 1) % every == 0));
     }

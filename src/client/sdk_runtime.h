@@ -8,13 +8,15 @@
 // coroutine stacks stay in the Client DSO.
 struct kytestore_io_pool;
 struct kytestore_io_context {
-  void* waiter;
-  uint64_t blob_deadline_us;
-  uint64_t client_deadline_us;
-  bool in_callback;
+  void* waiter;                 // Wait mechanism for this coroutine.
+  uint64_t blob_deadline_us;    // Inherited Blob deadline in monotonic microseconds.
+  uint64_t client_deadline_us;  // Inherited Chunk Client deadline in microseconds.
+  bool in_callback;             // Execution is inside an application callback.
 };
 struct kytestore_io_stats {
-  uint32_t threads, active, peak;
+  uint32_t threads;  // Number of SDK network threads.
+  uint32_t active;   // Current in-flight physical requests.
+  uint32_t peak;     // Highest observed concurrency.
 };
 using kytestore_io_job = void (*)(void*, bool);
 

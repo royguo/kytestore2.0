@@ -40,15 +40,27 @@ double Percentile(const std::vector<double>& values, double q) {
   return values[std::min(values.size() - 1, static_cast<size_t>(q * (values.size() - 1)))];
 }
 struct Worker {
-  PhotonChunkClient client;
-  uint64_t id = 0, length = 0, read_offset = 0, initial_bytes = 0;
-  size_t count = 0, bytes = 0, index = 0;
-  bool reads = false, mixed = false, hot = false, dynamic_tail = false;
-  uint64_t* shared_length = nullptr;
-  bool* start = nullptr;
-  size_t errors = 0, conflicts = 0, successful = 0;
-  std::vector<double> latencies, read_latencies, write_latencies;
-  uint64_t uid = 0;
+  PhotonChunkClient client;             // Physical client used by this worker.
+  uint64_t id = 0;                      // Target logical Chunk ID.
+  uint64_t length = 0;                  // Current Chunk EOF in bytes.
+  uint64_t read_offset = 0;             // Starting read offset in bytes.
+  uint64_t initial_bytes = 0;           // Bytes seeded before measurement.
+  size_t count = 0;                     // Number of operations requested.
+  size_t bytes = 0;                     // Payload size per operation in bytes.
+  size_t index = 0;                     // Worker ordinal.
+  bool reads = false;                   // Issue read requests.
+  bool mixed = false;                   // Mix read and write operations.
+  bool hot = false;                     // Share a hot Chunk with other workers.
+  bool dynamic_tail = false;            // Choose offsets from the changing tail.
+  uint64_t* shared_length = nullptr;    // Byte length shared among workers.
+  bool* start = nullptr;                // Start gate shared by the benchmark workers.
+  size_t errors = 0;                    // Failed operations.
+  size_t conflicts = 0;                 // Offset conflicts during concurrent writes.
+  size_t successful = 0;                // Operations completed successfully.
+  std::vector<double> latencies;        // Latency samples for all operations.
+  std::vector<double> read_latencies;   // Read-only latency samples.
+  std::vector<double> write_latencies;  // Write-only latency samples.
+  uint64_t uid = 0;                     // Expected physical Chunk incarnation.
   void Run() {
     while (!*start) photon::thread_yield();
     std::string input(bytes, static_cast<char>('a' + index % 26)), output;

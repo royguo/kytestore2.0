@@ -238,6 +238,8 @@ bool Service::Fenced(Transaction& tx, BlobRecord& b, bool discard, uint64_t& end
   return true;
 }
 void Service::FinishRecovery(Transaction& tx, BlobRecord& b) {
+  // A pending client operation owns its completion record. Otherwise wait for enough frozen replicas or
+  // shards to reconstruct a prefix before publishing its end and releasing the writer in the same transaction.
   if (b.pending) {
     FinishPending(tx, b);
     return;
@@ -345,6 +347,8 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
                   }
                   auto s = WriterCheck(tx, w.position, b);
                   if (!s.ok()) return s;
+                  // With an unresolved Append, persist the close intent so maintenance can fence the group
+                  // and finish this same operation after collecting the ChunkServers' observed lengths.
                   if (w.outcome_unknown && b.active) {
                     if (!w.tail && w.position.map_version != b.state.map_version)
                       return {KYTESTORE_CONFLICT, "unbound close refers to an older active-group view"};
@@ -360,6 +364,7 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
                     change.pending = true;
                     return {};
                   }
+                  // A clean close can publish the acknowledged prefix and release the lease together.
                   s = SetProgress(tx, b, w);
                   if (!s.ok()) return s;
                   if (b.active) Seal(tx, b, w.tail->confirmed_length);

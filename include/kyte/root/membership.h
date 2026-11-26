@@ -22,46 +22,49 @@ struct LeasePolicy {
   static constexpr uint64_t LeaseMicros(uint64_t seconds) { return 2 * seconds * 1000000; }
 };
 struct ChunkServerReport {
-  std::string node_id;
-  ChunkServerEndpoint endpoint;
+  std::string node_id;           // Stable node identity shared by disk processes.
+  ChunkServerEndpoint endpoint;  // Advertised disk service address.
   // Each process reports just its own disk, even on a multi-disk node.
-  std::array<std::string, 1> disk_ids;
-  uint64_t interval_seconds = LeasePolicy::kDefaultIntervalSeconds;
-  std::string attempt_id;
-  uint64_t heartbeat_sn = 1;
-  std::optional<ChunkServerEndpoint> observer;  // Local affinity for an address takeover.
-  bool accepts_new_groups = true;
+  std::array<std::string, 1> disk_ids;                               // Disk managed by this registration.
+  uint64_t interval_seconds = LeasePolicy::kDefaultIntervalSeconds;  // Advertised heartbeat period in seconds.
+  std::string attempt_id;                                            // Identity of this registration attempt.
+  uint64_t heartbeat_sn = 1;                                         // Monotonic sequence within the registration.
+  std::optional<ChunkServerEndpoint> observer;                       // Local affinity for an address takeover.
+  bool accepts_new_groups = true;                                    // Whether this disk accepts new placement.
 };
 // remaining_lease_us is the confirmed time left at the primary, including on a replay.
 struct RootHeartbeatReply {
-  Result status;
-  uint64_t session = 0, retry_after_us = 0, remaining_lease_us = 0;
-  std::optional<ChunkServerEndpoint> observer;
+  Result status;                                // Result of the membership update.
+  uint64_t session = 0;                         // Granted registration session.
+  uint64_t retry_after_us = 0;                  // Suggested retry delay in microseconds.
+  uint64_t remaining_lease_us = 0;              // Lease duration remaining in microseconds.
+  std::optional<ChunkServerEndpoint> observer;  // Observer endpoint returned for affinity.
 };
 struct LiveDisk {
-  std::string node_id, disk_id;
-  ChunkServerEndpoint endpoint;
-  uint64_t session = 0;
+  std::string node_id;           // Stable owner node.
+  std::string disk_id;           // Stable disk identifier.
+  ChunkServerEndpoint endpoint;  // Current address of the disk service.
+  uint64_t session = 0;          // Registration generation for this binding.
   // Placement eligibility and the remaining lease at the time of the directory query.
-  bool accepts_new_groups = true;
-  uint64_t remaining_lease_us = UINT64_MAX;
+  bool accepts_new_groups = true;            // Disk is eligible for new group placement.
+  uint64_t remaining_lease_us = UINT64_MAX;  // Remaining validity of this route in microseconds.
 };
 // Each page reads one snapshot. A full page can be continued after its last disk ID.
 struct DiskPage {
   static constexpr size_t kDefaultEntries = 64, kMaxEntries = 1024;
-  std::string after_disk_id;
-  uint64_t limit = kDefaultEntries;
+  std::string after_disk_id;         // Exclusive disk-ID cursor, empty for the first page.
+  uint64_t limit = kDefaultEntries;  // Maximum entries requested.
 };
 // A discovery result is published only after every page has been read.
 struct ServiceDirectory {
-  uint64_t namespace_id = 0;
-  std::vector<ChunkServerEndpoint> metaservers;
+  uint64_t namespace_id = 0;                     // RS-issued scope for MS requests.
+  std::vector<ChunkServerEndpoint> metaservers;  // Live MS addresses available for discovery.
 };
 struct MetaServerReport {
-  ChunkServerEndpoint endpoint;
-  std::string instance_id;
-  uint64_t heartbeat_sn = 0;
-  uint64_t interval_seconds = LeasePolicy::kDefaultIntervalSeconds;
+  ChunkServerEndpoint endpoint;                                      // Advertised MetaServer address.
+  std::string instance_id;                                           // Identity of this running MS instance.
+  uint64_t heartbeat_sn = 0;                                         // Monotonic sequence of its heartbeat.
+  uint64_t interval_seconds = LeasePolicy::kDefaultIntervalSeconds;  // Advertised renewal period in seconds.
 };
 class Membership {
  public:

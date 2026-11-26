@@ -8,7 +8,7 @@
 
 #include "kytestore/memory.h"
 struct Object {
-  std::uint64_t data[8];
+  std::uint64_t data[8];  // Payload used to exercise allocator reuse.
   explicit Object(std::uint64_t n) : data{n} {}
 };
 int main() {

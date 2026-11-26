@@ -8,13 +8,20 @@ namespace kyte::protocol {
 struct UawRedo {
   enum class Kind : uint8_t { Delta = 1, Snapshot = 2 };
   static constexpr size_t kBytes = 119;
-  Kind kind{};
-  kytestore::EcLayout layout{};
-  uint16_t ordinal = 0;
-  uint64_t group = 0, placement = 0, epoch = 0, version = 0, stripe_begin = 0;
-  uint32_t from = 0, visible = 0, payload_size = 0;
-  uint64_t previous_end = 0, window_start = 0;
-  meta::Digest digest{};
+  Kind kind{};                   // Redo record encoding variant.
+  kytestore::EcLayout layout{};  // EC counts and logical stripe geometry.
+  uint16_t ordinal = 0;          // Redo equation ordinal.
+  uint64_t group = 0;            // Owning logical group.
+  uint64_t placement = 0;        // Placement revision bound by the record.
+  uint64_t epoch = 0;            // Writer epoch that produced the record.
+  uint64_t version = 0;          // Version of the protected UAW tail.
+  uint64_t stripe_begin = 0;     // Group-relative stripe start in bytes.
+  uint32_t from = 0;             // First changed byte within the stripe.
+  uint32_t visible = 0;          // Visible logical byte count in the stripe.
+  uint32_t payload_size = 0;     // Encoded payload length in bytes.
+  uint64_t previous_end = 0;     // Previous record end in the physical redo stream.
+  uint64_t window_start = 0;     // Start of the live redo window in bytes.
+  meta::Digest digest{};         // Digest identifying the expected logical tail.
 
   template <class Archive, class Self>
   static void Fields(Archive& io, Self& r, uint8_t& tag) {

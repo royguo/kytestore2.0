@@ -10,10 +10,10 @@
 #include "kytestore/system_util.h"
 
 struct kytestore_blob_client {
-  std::shared_ptr<kytestore::blob::BlobRuntime> runtime;
+  std::shared_ptr<kytestore::blob::BlobRuntime> runtime;  // Shared SDK runtime held by the public C client.
 };
 struct kytestore_blob_handle {
-  std::shared_ptr<kytestore::blob::BlobHandleState> state;
+  std::shared_ptr<kytestore::blob::BlobHandleState> state;  // Live handle state, cleared after confirmed Close.
 };
 
 namespace kytestore::blob {

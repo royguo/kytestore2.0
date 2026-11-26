@@ -3,8 +3,7 @@
 #include <stdexcept>
 #include <unordered_set>
 namespace kyte::v2 {
-namespace {
-uint64_t Checksum(const std::vector<uint8_t>& data) {
+static uint64_t Checksum(const std::vector<uint8_t>& data) {
   uint64_t h = 14695981039346656037ULL;
   for (uint8_t byte : data) {
     h ^= byte;
@@ -12,7 +11,7 @@ uint64_t Checksum(const std::vector<uint8_t>& data) {
   }
   return h;
 }
-}  // namespace
+
 LocalProtectedIo::LocalProtectedIo(std::vector<Disk> disks) : disks_(std::move(disks)), store_(disks_) {}
 LocalWriteReceipt LocalProtectedIo::Write(const std::string& id, const std::vector<uint8_t>& bytes,
                                           const Protection& protection) {

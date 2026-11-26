@@ -7,7 +7,8 @@
 
 namespace kytestore {
 struct ChunkServerTarget {
-  std::string node_id, disk_id;
+  std::string node_id;  // Stable machine identity used in the bind handshake.
+  std::string disk_id;  // Stable physical disk identity used in the bind handshake.
   bool Empty() const { return node_id.empty() && disk_id.empty(); }
   bool Valid() const {
     return !node_id.empty() && node_id.size() <= KYTESTORE_NODE_ID_MAX && node_id.find('\0') == node_id.npos &&
@@ -17,8 +18,8 @@ struct ChunkServerTarget {
 };
 struct ChunkServerEndpoint {
   static constexpr size_t kMaxHostBytes = 253;
-  std::string ip;
-  uint16_t port = 0;
+  std::string ip;     // Network address of the service.
+  uint16_t port = 0;  // TCP listening port.
   bool operator==(const ChunkServerEndpoint& other) const { return ip == other.ip && port == other.port; }
 };
 // Direct connection and queue limits for one ChunkServer.
@@ -35,30 +36,31 @@ struct ChunkSdkOptions {
   static constexpr uint64_t kIdlePeerProbeUs = 1000000;
   static constexpr unsigned kDeleteReconcileRetries = 2;
 
-  std::string host = kDefaultHost;
-  uint16_t port = kDefaultPort;
-  uint64_t timeout_us = kDefaultTimeoutUs;
-  uint32_t max_inflight_requests = kDefaultInflightRequests;
-  uint64_t max_inflight_bytes = KYTESTORE_DEFAULT_INFLIGHT_BYTES;
-  uint32_t max_connections = kDefaultConnections;
-  uint32_t max_append_batch = kDefaultAppendBatch;
-  uint64_t metrics_sample_every = kDefaultMetricsSampleEvery;
-  ChunkServerTarget target;
-  uint32_t target_refresh_failures = kDefaultTargetRefreshFailures;
-  kytestore_resolve_target_fn resolve_target = nullptr;
-  void* resolve_context = nullptr;
+  std::string host = kDefaultHost;                                   // Initial ChunkServer address.
+  uint16_t port = kDefaultPort;                                      // Initial RPC port.
+  uint64_t timeout_us = kDefaultTimeoutUs;                           // Per-request deadline in microseconds.
+  uint32_t max_inflight_requests = kDefaultInflightRequests;         // Maximum active requests.
+  uint64_t max_inflight_bytes = KYTESTORE_DEFAULT_INFLIGHT_BYTES;    // Maximum bytes charged to active requests.
+  uint32_t max_connections = kDefaultConnections;                    // Maximum RPC transport lanes.
+  uint32_t max_append_batch = kDefaultAppendBatch;                   // Maximum logical appends in a single RPC.
+  uint64_t metrics_sample_every = kDefaultMetricsSampleEvery;        // Sampling divisor for client timing.
+  ChunkServerTarget target;                                          // Expected stable node and disk identity.
+  uint32_t target_refresh_failures = kDefaultTargetRefreshFailures;  // Failures before looking up the target again.
+  kytestore_resolve_target_fn resolve_target = nullptr;              // Route refresh function.
+  void* resolve_context = nullptr;                                   // Caller-owned context for the route refresh.
 };
 
 // Explicit creation requires a positive capacity in logical bytes.
 struct ChunkCreateOptions {
-  uint64_t capacity = 0;
-  bool preallocate = false;
+  uint64_t capacity = 0;     // Requested logical Chunk capacity in bytes.
+  bool preallocate = false;  // Reserve physical storage at creation when set.
 };
 
 // Identifies one controller recovery of the old writer. The first freeze binds
 // both values to the physical UID. Each retry and the final seal reuse this pair.
 struct ChunkFreezeToken {
-  uint64_t writer_epoch = 0, freeze_operation_id = 0;
+  uint64_t writer_epoch = 0;         // Writer generation being fenced.
+  uint64_t freeze_operation_id = 0;  // Stable identity of the MS freeze decision.
   constexpr bool Empty() const { return !writer_epoch && !freeze_operation_id; }
   constexpr bool Valid() const { return writer_epoch && freeze_operation_id; }
   constexpr bool operator==(const ChunkFreezeToken& other) const {

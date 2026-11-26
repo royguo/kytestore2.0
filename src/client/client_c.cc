@@ -12,7 +12,7 @@ using kytestore::client::ClientOptions;
 using kytestore::client::Code;
 using kytestore::client::Result;
 struct kytestore_client {
-  std::unique_ptr<ClientCore> core;
+  std::unique_ptr<ClientCore> core;  // Owned implementation of the opaque C Chunk Client.
 };
 
 class ClientCUtil {

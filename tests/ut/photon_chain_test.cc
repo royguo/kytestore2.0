@@ -26,8 +26,8 @@ static void Check(Result result) {
   }
 }
 struct ConcurrentAppend {
-  uint16_t port;
-  Result result;
+  uint16_t port;  // RPC port of the server under test.
+  Result result;  // Result of the concurrent append.
   void Run() {
     PhotonChunkClient client;
     Check(client.Connect("127.0.0.1", port));
@@ -35,8 +35,8 @@ struct ConcurrentAppend {
   }
 };
 struct SharedRead {
-  PhotonChunkClient* client;
-  Result result;
+  PhotonChunkClient* client;  // Client shared between the test's readers.
+  Result result;              // Result of the concurrent read.
   void Run() {
     std::string out;
     result = client->Read(1, 0, 8192, out);

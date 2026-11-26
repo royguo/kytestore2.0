@@ -8,7 +8,7 @@
 
 struct Completion final : kytestore::BlobCompletion {
   void Done(kytestore::Status) noexcept override { ++calls; }
-  unsigned calls = 0;
+  unsigned calls = 0;  // Number of callback invocations observed.
 };
 
 int main() {

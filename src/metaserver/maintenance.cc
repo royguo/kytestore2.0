@@ -310,6 +310,8 @@ Status Service::Maintain(const Call& c, uint32_t limit) {
   });
 }
 
+// Claim a persistent ticket, issue its physical RPC outside the transaction, then record evidence against
+// the claim generation. A late worker must not publish into a replacement binding.
 Status Service::ProcessReplicaWork(const Call& c, std::string_view worker, uint32_t limit, uint32_t& processed) {
   processed = 0;
   if (!limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid physical work budget"};

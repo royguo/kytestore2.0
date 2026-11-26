@@ -6,7 +6,12 @@
 
 namespace kytestore::metrics {
 struct QueueSnapshot {
-  uint64_t depth = 0, peak = 0, bytes = 0, peak_bytes = 0, entered = 0, oldest_us = 0;
+  uint64_t depth = 0;       // Current number of queued entries.
+  uint64_t peak = 0;        // Maximum observed queue depth.
+  uint64_t bytes = 0;       // Bytes currently queued.
+  uint64_t peak_bytes = 0;  // Peak queued bytes.
+  uint64_t entered = 0;     // Number of entries that entered the queue.
+  uint64_t oldest_us = 0;   // Age of the oldest queued entry in microseconds.
 };
 // Owner-confined intrusive accounting; no allocation or polling of waiters.
 // Ticket lifetime must be shorter than the tracker. Snapshot is owner-only.

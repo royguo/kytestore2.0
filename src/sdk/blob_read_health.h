@@ -18,8 +18,8 @@ class BlobReadHealth {
   using Unit = kyte::meta::ReadSlice::Unit;
   using Scope = kyte::protocol::ReadSources::FaultScope;
   struct Probe {
-    uint64_t id = 0;
-    kytestore_status_t skip = KYTESTORE_OK;
+    uint64_t id = 0;                         // Identity of the cooldown entry being probed.
+    kytestore_status_t skip = KYTESTORE_OK;  // Cached failure when skipping this source. OK admits the read.
   };
   explicit BlobReadHealth(uint64_t cooldown_us, memory::InstanceBudget::Lease charge = {})
       : cooldown_(cooldown_us), charge_(std::move(charge)) {}
@@ -100,12 +100,16 @@ class BlobReadHealth {
 
  private:
   struct Entry {
-    ChunkServerTarget target;
-    uint64_t chunk, uid, offset, length;
-    Scope scope;
-    kytestore_status_t code;
-    uint64_t id, until;
-    bool probing = false;
+    ChunkServerTarget target;  // Disk binding of the failed source.
+    uint64_t chunk;            // Physical Chunk affected.
+    uint64_t uid;              // Local incarnation affected.
+    uint64_t offset;           // Start of the affected byte range.
+    uint64_t length;           // Size of the affected byte range.
+    Scope scope;               // Granularity at which to avoid this source.
+    kytestore_status_t code;   // Failure that triggered cooldown.
+    uint64_t id;               // Identity guarding concurrent probes.
+    uint64_t until;            // Cooldown expiry time.
+    bool probing = false;      // One caller is currently testing recovery.
     bool Matches(const Unit& unit, uint64_t at, uint64_t bytes) const {
       return target == unit.target &&
              (scope == Scope::Disk || (chunk == unit.id && uid == unit.uid &&

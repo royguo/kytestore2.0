@@ -62,8 +62,8 @@ int ChaosServer::Flush(int fd) {
 }
 #ifdef KYTE_HAS_SPDK
 struct DelayedCompletion {
-  spdk_bdev_io* io;
-  spdk_poller* timer = nullptr;
+  spdk_bdev_io* io;              // SPDK request awaiting delayed completion.
+  spdk_poller* timer = nullptr;  // Poller used to deliver that completion.
   static int Deliver(void* arg) {
     auto* held = static_cast<DelayedCompletion*>(arg);
     spdk_poller_unregister(&held->timer);
@@ -153,8 +153,8 @@ int ChaosServer::Run(int argc, char** argv) try {
     fault::Enable(false);
   });
   struct ControllerGuard {
-    std::atomic<bool>& stop;
-    std::thread& thread;
+    std::atomic<bool>& stop;  // Flag requesting the controller to stop.
+    std::thread& thread;      // Controller thread joined on scope exit.
     ~ControllerGuard() {
       stop.store(true);
       thread.join();

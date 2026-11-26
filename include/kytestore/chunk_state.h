@@ -26,8 +26,8 @@ enum class ReplicaHealth : uint8_t {
 
 // The API summary is derived. Damage never reopens a sealed physical instance.
 struct ChunkDisposition {
-  ChunkPhase phase = ChunkPhase::Unsealed;
-  ReplicaHealth health = ReplicaHealth::Healthy;
+  ChunkPhase phase = ChunkPhase::Unsealed;        // Local lifecycle phase controlling mutations.
+  ReplicaHealth health = ReplicaHealth::Healthy;  // Local integrity and readability classification.
   constexpr ChunkDisposition() = default;
   constexpr ChunkDisposition(ChunkStatus next) { Set(next); }
   constexpr bool operator==(const ChunkDisposition&) const = default;

@@ -20,7 +20,13 @@ class DmaPool {
   using AllocateFn = void* (*)(std::size_t);
   using FreeFn = void (*)(void*);
   struct Stats {
-    std::size_t allocations = 0, acquisitions = 0, waits = 0, live = 0, peak = 0, acquiring = 0, rejected = 0;
+    std::size_t allocations = 0;   // New DMA backing allocations.
+    std::size_t acquisitions = 0;  // Successful checkout operations.
+    std::size_t waits = 0;         // Acquisitions that had to wait.
+    std::size_t live = 0;          // Currently live DMA buffers.
+    std::size_t peak = 0;          // Peak concurrent buffer occupancy.
+    std::size_t acquiring = 0;     // Acquisitions currently in progress.
+    std::size_t rejected = 0;      // Acquisitions rejected for lack of capacity.
   };
   DmaPool(std::size_t bytes, std::size_t limit, bool cache, AllocateFn allocate, FreeFn free,
           std::size_t warmup = SIZE_MAX)
@@ -67,7 +73,7 @@ class DmaPool {
     CheckOwner();
     ++stats_.acquiring;
     struct Guard {
-      std::size_t& count;
+      std::size_t& count;  // Counter decremented when this acquisition guard exits.
       ~Guard() { --count; }
     } guard{stats_.acquiring};
     kytestore::metrics::QueueTracker::Ticket waiting;

@@ -37,26 +37,26 @@ inline bool IsServiceError(Code code) {
          code == Code::kNoSpace || code == Code::kJournalUnavailable || code == Code::kOutOfMemory;
 }
 struct Result {
-  Code code = Code::kOk;
-  std::string message;
+  Code code = Code::kOk;  // Primary operation result.
+  std::string message;    // Diagnostic context for this failure.
   bool ok() const noexcept { return code == Code::kOk; }
   // Transport evidence for ClientCore's error mapping; never serialized.
-  bool transport_failure = false;
-  bool request_may_have_executed = false;
-  int transport_errno = 0;
+  bool transport_failure = false;          // The RPC exchange failed at the transport.
+  bool request_may_have_executed = false;  // Some request bytes may have reached the peer.
+  int transport_errno = 0;                 // Operating-system error observed by the transport.
   // Backend evidence: a possible discarded page is not an overload signal.
   // Owner-side admission only; never serialized or inferred by remote clients.
-  bool admission_neutral = false;
+  bool admission_neutral = false;  // This outcome is neutral for admission feedback.
   // Backend resource/setup failure before the requested data IO. Allows retry
   // without fencing healthy data; false makes no claim about IO execution.
   // Owner-side evidence only, never serialized.
-  bool data_io_not_started = false;
+  bool data_io_not_started = false;  // Failure occurred before the requested data I/O was submitted.
   // When opening a handle evicts another Chunk, a close error belongs to that victim.
-  std::optional<uint64_t> failed_eviction{};
-  uint64_t eviction_generation = 0;
-  Code cause = Code::kOk;
-  bool transport_before_send = false;  // The socket accepted no bytes of this business request.
-  kyte::control::ReplyHint control_hint{};
+  std::optional<uint64_t> failed_eviction{};  // Optional Chunk whose handle eviction failed.
+  uint64_t eviction_generation = 0;           // Physical generation of the eviction victim.
+  Code cause = Code::kOk;                     // Underlying failure for a wrapped status.
+  bool transport_before_send = false;         // The socket accepted no bytes of this business request.
+  kyte::control::ReplyHint control_hint{};    // Control-plane evidence used when deciding whether to replay.
 };
 inline Result UnknownMutation(Result cause) {
   if (cause.code == Code::kOutcomeUnknown) return cause;

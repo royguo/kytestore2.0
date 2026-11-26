@@ -28,8 +28,9 @@ enum class IoCounter : size_t {
 };
 struct IoHistogram {
   static constexpr std::array<uint64_t, 7> kBoundsUs = {1, 10, 100, 1000, 10000, 100000, UINT64_MAX};
-  std::array<uint64_t, kBoundsUs.size()> buckets{};
-  uint64_t count = 0, sum_us = 0;
+  std::array<uint64_t, kBoundsUs.size()> buckets{};  // Latency observations indexed by bucket.
+  uint64_t count = 0;                                // Number of observations.
+  uint64_t sum_us = 0;                               // Sum of observed microseconds.
   void Observe(uint64_t us) noexcept {
     size_t i = 0;
     while (us > kBoundsUs[i]) ++i;
@@ -47,26 +48,40 @@ struct IoOperationMetrics {
       "receive_bytes",        "send_bytes", "page_copy_bytes", "staging_copy_bytes", "tail_hits",
       "tail_misses",          "dma_waits",  "read_bytes",      "write_bytes",        "io_errors",
       "tail_cache_fill_bytes"};
-  std::array<IoHistogram, kStages.size()> stages{};
-  std::array<uint64_t, size_t(IoCounter::Count)> counters{};
-  uint64_t sampled_requests = 0;
+  std::array<IoHistogram, kStages.size()> stages{};           // Stage latency histograms indexed by I/O stage.
+  std::array<uint64_t, size_t(IoCounter::Count)> counters{};  // I/O counters indexed by event.
+  uint64_t sampled_requests = 0;                              // Requests sampled for stage timing.
 };
 struct BlobCreateMetrics {
-  uint64_t inflight = 0, peak = 0, limit = 0, rejected = 0;
+  uint64_t inflight = 0;  // Blob creations currently in flight.
+  uint64_t peak = 0;      // Peak simultaneous creations.
+  uint64_t limit = 0;     // Configured bound on simultaneous creations.
+  uint64_t rejected = 0;  // Creations denied admission.
 };
 struct IoResourceMetrics {
-  MetadataStats metadata;
-  std::optional<DiskAllocationSpace> disk_allocation;
-  unsigned stop_writing_capacity_rate = 0;
-  uint64_t watermark_rejections = 0;
-  HandleCacheMetrics handles;
-  BlobCreateMetrics blob_creates;
-  kytestore::metrics::QueueSnapshot dma_wait, io_wait, io_pending, io_resume, tail_wait;
-  uint64_t dma_live = 0, dma_capacity = 0, dma_waits = 0;
-  uint64_t request_dma_bytes = 0, request_dma_peak_bytes = 0, request_dma_capacity_bytes = 0;
-  uint64_t request_dma_resident_bytes = 0, request_dma_rejected = 0;
+  MetadataStats metadata;                              // Local metadata capacity snapshot.
+  std::optional<DiskAllocationSpace> disk_allocation;  // Backend allocation-unit snapshot.
+  unsigned stop_writing_capacity_rate = 0;             // Used-space percentage that closes growth admission.
+  uint64_t watermark_rejections = 0;                   // Rejections at the disk watermark.
+  HandleCacheMetrics handles;                          // Open handle-cache occupancy.
+  BlobCreateMetrics blob_creates;                      // Concurrent spdk blob creations.
+  kytestore::metrics::QueueSnapshot dma_wait;          // Queue waiting for DMA buffers.
+  kytestore::metrics::QueueSnapshot io_wait;           // Queue waiting for storage submission.
+  kytestore::metrics::QueueSnapshot io_pending;        // Requests awaiting backend completion.
+  kytestore::metrics::QueueSnapshot io_resume;         // Completed I/O awaiting coroutine resumption.
+  kytestore::metrics::QueueSnapshot tail_wait;         // Queue waiting for tail access.
+  uint64_t dma_live = 0;                               // DMA buffers currently live.
+  uint64_t dma_capacity = 0;                           // DMA pool capacity.
+  uint64_t dma_waits = 0;                              // DMA pool waits.
+  uint64_t request_dma_bytes = 0;                      // Bytes charged to live request DMA.
+  uint64_t request_dma_peak_bytes = 0;                 // Maximum live request DMA bytes.
+  uint64_t request_dma_capacity_bytes = 0;             // Request DMA budget in bytes.
+  uint64_t request_dma_resident_bytes = 0;             // Bytes resident in the request DMA pool.
+  uint64_t request_dma_rejected = 0;                   // Request DMA budget rejections.
   // Gaps between polls while sampled data IO is pending; excludes idle sleep.
-  uint64_t poll_gap_count = 0, poll_gap_sum_us = 0, poll_gap_max_us = 0;
+  uint64_t poll_gap_count = 0;   // Measured intervals between polls.
+  uint64_t poll_gap_sum_us = 0;  // Sum of those intervals in microseconds.
+  uint64_t poll_gap_max_us = 0;  // Largest poll gap in microseconds.
 };
 class IoTrace {
  public:

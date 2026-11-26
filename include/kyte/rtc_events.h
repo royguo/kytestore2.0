@@ -6,8 +6,8 @@
 
 namespace kyte::v2::local {
 struct RtcEvent {
-  std::string_view stage;
-  long tid;
+  std::string_view stage;  // RTC processing stage name.
+  long tid;                // Operating-system thread ID observed at that stage.
 };
 
 // Owner-thread diagnostics for tests that check submission and callback placement.

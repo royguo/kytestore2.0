@@ -7,9 +7,9 @@ namespace kyte::v2 {
 constexpr uint64_t kPageSize = 4096;
 enum class ProtectionKind { kReplication, kReedSolomon };
 struct Protection {
-  ProtectionKind kind;
-  uint16_t data;
-  uint16_t parity;
+  ProtectionKind kind;  // Protection scheme used for this extent.
+  uint16_t data;        // Number of independent data shards.
+  uint16_t parity;      // Number of parity shards or additional copies.
   static Protection Replicas(uint16_t n) {
     return {ProtectionKind::kReplication, 1, n > 0 ? static_cast<uint16_t>(n - 1) : uint16_t(0)};
   }
@@ -18,54 +18,54 @@ struct Protection {
   uint64_t PhysicalBytes(uint64_t logical_bytes) const;
 };
 struct Disk {
-  std::string id;
-  std::string path;
+  std::string id;    // Node-local disk identifier.
+  std::string path;  // Directory used to store fragments.
 };
 struct FragmentRef {
-  std::string disk_id;
-  std::string id;
-  uint64_t bytes;
+  std::string disk_id;  // Disk holding this fragment.
+  std::string id;       // Object name within that disk.
+  uint64_t bytes;       // Length of the stored fragment in bytes.
 };
 // Distributed descriptor is separate from the local file reference. Wire format
 // and receipt authentication remain to be designed; do not persist raw C++ structs.
 struct ShardDescriptor {
-  std::string node_id;
-  uint16_t shard_index;
-  uint64_t placement_epoch;
-  std::string checksum_algorithm;
-  std::vector<uint8_t> checksum;
-  FragmentRef local;
+  std::string node_id;             // Node serving the fragment.
+  uint16_t shard_index;            // Row in the replica or EC set.
+  uint64_t placement_epoch;        // Topology revision used for placement.
+  std::string checksum_algorithm;  // Algorithm used to verify the stored fragment.
+  std::vector<uint8_t> checksum;   // Expected checksum in the algorithm's binary representation.
+  FragmentRef local;               // Disk-local location and byte length.
 };
 struct WriteOptions {
-  Protection protection;
-  std::string request_id;
-  uint64_t expected_generation;
+  Protection protection;         // Redundancy requested for this write.
+  std::string request_id;        // Identity used to recognize a repeated publication.
+  uint64_t expected_generation;  // Chunk generation on which this update depends.
 };
 struct Extent {
-  uint64_t offset;
-  uint64_t bytes;
-  uint64_t generation;
-  Protection protection;
-  std::vector<ShardDescriptor> fragments;
-  std::string codec;
-  uint32_t codec_version;
-  uint64_t placement_epoch;
+  uint64_t offset;                         // Start in the logical Chunk in bytes.
+  uint64_t bytes;                          // Logical extent length in bytes.
+  uint64_t generation;                     // Chunk version that installed this extent.
+  Protection protection;                   // Shard arrangement for this extent.
+  std::vector<ShardDescriptor> fragments;  // Physical sources in the installed placement.
+  std::string codec;                       // Encoding needed to decode the shards.
+  uint32_t codec_version;                  // Revision of that encoding.
+  uint64_t placement_epoch;                // Topology snapshot used for the shards.
 };
 struct ChunkView {
-  std::string id;
-  uint64_t capacity;
-  uint64_t generation;
-  std::vector<Extent> extents;
+  std::string id;               // Logical Chunk identifier.
+  uint64_t capacity;            // Size of its byte address space.
+  uint64_t generation;          // Version used for conditional publication.
+  std::vector<Extent> extents;  // Logical ranges and their backing shards.
 };
 struct Node {
-  std::string id;
-  std::string endpoint;
-  std::string failure_domain;
-  std::vector<Disk> disks;
+  std::string id;              // Stable node identifier.
+  std::string endpoint;        // Address clients use to reach the node.
+  std::string failure_domain;  // Placement domain used to separate failures.
+  std::vector<Disk> disks;     // Storage devices belonging to this node.
 };
 struct Topology {
-  uint64_t epoch;
-  std::vector<Node> nodes;
+  uint64_t epoch;           // Topology revision shared by the listed nodes.
+  std::vector<Node> nodes;  // Nodes advertised by the snapshot.
 };
 // Contracts only. FDB implementations and distributed SDK are not implemented.
 class RootServer {

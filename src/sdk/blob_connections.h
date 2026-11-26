@@ -24,7 +24,10 @@ class BlobConnections {
         depth_(depth),
         pool_charge_(memory) {}
   struct NetworkStats {
-    uint32_t threads = 0, active = 0, peak = 0, limit = 0;
+    uint32_t threads = 0;  // Number of configured network threads.
+    uint32_t active = 0;   // Physical requests currently active.
+    uint32_t peak = 0;     // Peak physical request concurrency.
+    uint32_t limit = 0;    // SDK-wide in-flight RPC cap.
   };
   NetworkStats Stats() const {
 #ifdef KYTE_BLOB_DATA_CLIENT
@@ -48,13 +51,13 @@ class BlobConnections {
   struct Entry {
     Entry(std::string node, uint64_t score, memory::InstanceBudget::Lease credit)
         : charge(std::move(credit)), node_id(std::move(node)), rank(score) {}
-    memory::InstanceBudget::Lease charge;
-    std::string node_id;
-    uint64_t rank;
-    std::shared_ptr<ChunkSdk> client;
-    Status status;
-    BlobCondition ready;
-    bool connecting = true;
+    memory::InstanceBudget::Lease charge;  // Memory reservation for this cached connection.
+    std::string node_id;                   // Expected owner of the disk.
+    uint64_t rank;                         // SDK-local preference among equivalent sources.
+    std::shared_ptr<ChunkSdk> client;      // Shared bound Chunk Client.
+    Status status;                         // Outcome of the connection attempt.
+    BlobCondition ready;                   // Notifies concurrent callers waiting for the dial.
+    bool connecting = true;                // One caller is establishing the connection.
   };
   std::shared_ptr<Entry> RetireIdle();  // Caller holds mutex_; destroy the result outside the lock.
   Status Connect(const ChunkServerTarget&, ChunkServerEndpoint, BlobId, std::shared_ptr<ChunkSdk>&, bool*);

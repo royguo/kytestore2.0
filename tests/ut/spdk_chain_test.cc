@@ -35,9 +35,9 @@ class TestLifecycle : public ChunkLifecycle {
   }
 };
 struct ConcurrentAppend {
-  uint16_t port;
-  char value;
-  Result result;
+  uint16_t port;  // Port of the ChunkServer under test.
+  char value;     // Byte pattern identifying this caller.
+  Result result;  // Result of the competing append.
   void Run() {
     PhotonChunkClient client{RpcRequestSource::Internal};
     Check(client.Connect("127.0.0.1", port));
@@ -63,8 +63,9 @@ void Test() {
     Check(fs.AcquirePages(1, a));
     Check(fs.AcquirePages(1, b));
     struct Waiting {
-      PhotonSpdkChunkFS& fs;
-      bool entered = false, acquired = false;
+      PhotonSpdkChunkFS& fs;  // Storage backend with the limited pool.
+      bool entered = false;   // Coroutine entered the wait.
+      bool acquired = false;  // Coroutine acquired the requested resource.
       void Run() {
         entered = true;
         PageBuffer loan;

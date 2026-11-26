@@ -64,15 +64,18 @@ class ChunkClient final : public ChunkControlClient {
                               InventoryPage&) override;
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) override;
   struct Unit {
-    ChunkKey group;
-    ReplicaSlot slot;
-    uint64_t length = 0, epoch = 0, seal_revision = 0;
-    bool fenced = false;
-    Digest digest{};
-    std::string data;
-    std::map<uint64_t, FrozenRedo> redo_records;
-    ChunkFreezeToken freeze;
-    uint64_t creation_tag = 0, seal_time = 0;
+    ChunkKey group;                               // Owning logical group.
+    ReplicaSlot slot;                             // Simulated physical binding.
+    uint64_t length = 0;                          // Observed unit EOF in bytes.
+    uint64_t epoch = 0;                           // Writing epoch observed by the mock.
+    uint64_t seal_revision = 0;                   // Authoritative seal revision.
+    bool fenced = false;                          // Unit has accepted the writer fence.
+    Digest digest{};                              // Expected digest of its frozen bytes.
+    std::string data;                             // Bytes stored by the simulated ChunkServer.
+    std::map<uint64_t, FrozenRedo> redo_records;  // Frozen UAW records keyed by physical end.
+    ChunkFreezeToken freeze;                      // Last accepted freeze token.
+    uint64_t creation_tag = 0;                    // Tag adopted when creating the private unit.
+    uint64_t seal_time = 0;                       // Timestamp of the applied seal.
   };
   std::map<std::pair<uint64_t, uint16_t>, Unit> units;
   std::map<uint64_t, TailProgress> proofs;
@@ -88,19 +91,20 @@ struct Fixture {
   void ExpireClaims();
   Mutation Mut();
   Status Pump();
-  Faults faults;
-  MemoryStore store;
-  RootClient root;
-  ChunkClient chunks;
-  ServiceOptions options;
-  std::unique_ptr<Service> a, b;
-  Call call{7, 1000000};
-  uint64_t sequence = 0;
+  Faults faults;               // Injected errors shared by the service dependencies.
+  MemoryStore store;           // In-memory transactional metadata backend.
+  RootClient root;             // RootServer placement mock.
+  ChunkClient chunks;          // Physical Chunk control mock.
+  ServiceOptions options;      // Settings for both MS instances.
+  std::unique_ptr<Service> a;  // First independently constructed service instance.
+  std::unique_ptr<Service> b;  // Second service sharing the authoritative backend.
+  Call call{7, 1000000};       // Default namespace and call budget for tests.
+  uint64_t sequence = 0;       // Sequence for unique test mutations.
   void Restart();
 
  private:
-  MetadataStore* primary_ = nullptr;
-  MetadataStore* peer_ = nullptr;
+  MetadataStore* primary_ = nullptr;  // Optional primary metadata backend supplied by integration tests.
+  MetadataStore* peer_ = nullptr;     // Optional peer backend on the same persistent storage.
 };
 }  // namespace kytestore::tests::meta_fixture
 

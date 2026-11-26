@@ -56,15 +56,15 @@ Save the three C blocks below, in order, as `blob.c`. Both modes use a reader op
 static const char message[] = "hello from C";
 static const size_t length = sizeof(message) - 1;
 
-static kytestore_blob_status_t transfer_sync(kytestore_blob_handle_t *writer,
-        kytestore_blob_handle_t *reader, char *bytes, size_t *count) {
-    const kytestore_blob_completion_t blocking = {0};
-    kytestore_blob_append_result_t range;
-    uint64_t durable_end;
-    kytestore_blob_status_t s = kytestore_blob_append(writer, message, length, &range, blocking);
-    if (!s.code) s = kytestore_blob_sync(writer, &durable_end);
-    if (!s.code) s = kytestore_blob_pread(reader, range.offset, bytes, length, count, blocking);
-    return s;
+static kytestore_blob_status_t transfer_sync(kytestore_blob_handle_t *writer, kytestore_blob_handle_t *reader,
+                                             char *bytes, size_t *count) {
+  const kytestore_blob_completion_t blocking = {0};
+  kytestore_blob_append_result_t range;
+  uint64_t durable_end;
+  kytestore_blob_status_t s = kytestore_blob_append(writer, message, length, &range, blocking);
+  if (!s.code) s = kytestore_blob_sync(writer, &durable_end);
+  if (!s.code) s = kytestore_blob_pread(reader, range.offset, bytes, length, count, blocking);
+  return s;
 }
 ```
 
@@ -77,34 +77,37 @@ The callback only records the final status and wakes the application thread. The
 #include <semaphore.h>
 #include <stdlib.h>
 
-struct completion { sem_t ready; kytestore_blob_status_t final; };
+struct completion {
+  sem_t ready;                    // Signals that the callback has stored its result.
+  kytestore_blob_status_t final;  // Final I/O status, read after the signal.
+};
 
 static void done(void *context, kytestore_blob_status_t final) {
-    struct completion *op = context;
-    op->final = final;
-    sem_post(&op->ready);
+  struct completion *op = context;
+  op->final = final;
+  sem_post(&op->ready);
 }
 
 static kytestore_blob_status_t wait_for(struct completion *op, kytestore_blob_status_t submitted) {
-    if (submitted.code) return submitted;
-    while (sem_wait(&op->ready) != 0) {
-        if (errno != EINTR) abort();
-    }
-    return op->final;
+  if (submitted.code) return submitted;
+  while (sem_wait(&op->ready) != 0) {
+    if (errno != EINTR) abort();
+  }
+  return op->final;
 }
 
-static kytestore_blob_status_t transfer_async(kytestore_blob_handle_t *writer,
-        kytestore_blob_handle_t *reader, char *bytes, size_t *count) {
-    struct completion op;
-    if (sem_init(&op.ready, 0, 0) != 0) return (kytestore_blob_status_t){KYTESTORE_IO_ERROR, 0};
-    kytestore_blob_completion_t callback = {done, &op};
-    kytestore_blob_append_result_t range;
-    uint64_t durable_end;
-    kytestore_blob_status_t s = wait_for(&op, kytestore_blob_append(writer, message, length, &range, callback));
-    if (!s.code) s = kytestore_blob_sync(writer, &durable_end);
-    if (!s.code) s = wait_for(&op, kytestore_blob_pread(reader, range.offset, bytes, length, count, callback));
-    sem_destroy(&op.ready);
-    return s;
+static kytestore_blob_status_t transfer_async(kytestore_blob_handle_t *writer, kytestore_blob_handle_t *reader,
+                                              char *bytes, size_t *count) {
+  struct completion op;
+  if (sem_init(&op.ready, 0, 0) != 0) return (kytestore_blob_status_t){KYTESTORE_IO_ERROR, 0};
+  kytestore_blob_completion_t callback = {done, &op};
+  kytestore_blob_append_result_t range;
+  uint64_t durable_end;
+  kytestore_blob_status_t s = wait_for(&op, kytestore_blob_append(writer, message, length, &range, callback));
+  if (!s.code) s = kytestore_blob_sync(writer, &durable_end);
+  if (!s.code) s = wait_for(&op, kytestore_blob_pread(reader, range.offset, bytes, length, count, callback));
+  sem_destroy(&op.ready);
+  return s;
 }
 ```
 
@@ -116,41 +119,42 @@ static kytestore_blob_status_t transfer_async(kytestore_blob_handle_t *writer,
 #include <string.h>
 
 int main(int argc, char **argv) {
-    if (argc != 4 || (strcmp(argv[3], "sync") && strcmp(argv[3], "async"))) {
-        fprintf(stderr, "Usage: %s RS_HOST:PORT NEW_BLOB_NAME sync|async\n", argv[0]);
-        return 2;
-    }
-    kytestore_blob_client_t *sdk = NULL;
-    kytestore_blob_handle_t *writer = NULL, *reader = NULL;
-    kytestore_blob_sdk_options_t config = {.rootserver_endpoints = {argv[1], strlen(argv[1])}};
-    kytestore_blob_create_options_t spec = {
-        .capacity_bytes = 1U << 20, .replica_type = KYTESTORE_REPLICA,
-        .blob_name = {argv[2], strlen(argv[2])}, .replica_count = 1
-    };
-    kytestore_blob_id_t id;
-    char bytes[sizeof(message)];
-    size_t count = 0;
+  if (argc != 4 || (strcmp(argv[3], "sync") && strcmp(argv[3], "async"))) {
+    fprintf(stderr, "Usage: %s RS_HOST:PORT NEW_BLOB_NAME sync|async\n", argv[0]);
+    return 2;
+  }
+  kytestore_blob_client_t *sdk = NULL;
+  kytestore_blob_handle_t *writer = NULL, *reader = NULL;
+  kytestore_blob_sdk_options_t config = {.rootserver_endpoints = {argv[1], strlen(argv[1])}};
+  kytestore_blob_create_options_t spec = {.capacity_bytes = 1U << 20,
+                                          .replica_type = KYTESTORE_REPLICA,
+                                          .blob_name = {argv[2], strlen(argv[2])},
+                                          .replica_count = 1};
+  kytestore_blob_id_t id;
+  char bytes[sizeof(message)];
+  size_t count = 0;
 
-    kytestore_blob_status_t s = kytestore_blob_client_init(config, &sdk);
-    if (!s.code) s = kytestore_blob_create(sdk, spec, &id);
-    if (!s.code) s = kytestore_blob_open(sdk, id, KYTESTORE_BLOB_APPEND, &writer);
-    if (!s.code) s = kytestore_blob_open(sdk, id, KYTESTORE_BLOB_READ_ONLY, &reader);
-    if (!s.code) s = strcmp(argv[3], "async") == 0 ? transfer_async(writer, reader, bytes, &count)
-                                                    : transfer_sync(writer, reader, bytes, &count);
-    kytestore_blob_status_t w = kytestore_blob_close(writer);
-    kytestore_blob_status_t r = kytestore_blob_close(reader);
-    if (!s.code) s = w;
-    if (!s.code) s = r;
-    kytestore_blob_handle_release(reader);
-    kytestore_blob_handle_release(writer);
-    kytestore_blob_client_release(sdk);
-    if (s.code) {
-        fprintf(stderr, "SDK: %s (cause %s)\n", kytestore_status_label(s.code), kytestore_status_label(s.cause_code));
-        return 1;
-    }
-    if (count != length || memcmp(bytes, message, count)) return 1;
-    printf("%.*s\n", (int)count, bytes);
-    return 0;
+  kytestore_blob_status_t s = kytestore_blob_client_init(config, &sdk);
+  if (!s.code) s = kytestore_blob_create(sdk, spec, &id);
+  if (!s.code) s = kytestore_blob_open(sdk, id, KYTESTORE_BLOB_APPEND, &writer);
+  if (!s.code) s = kytestore_blob_open(sdk, id, KYTESTORE_BLOB_READ_ONLY, &reader);
+  if (!s.code)
+    s = strcmp(argv[3], "async") == 0 ? transfer_async(writer, reader, bytes, &count)
+                                      : transfer_sync(writer, reader, bytes, &count);
+  kytestore_blob_status_t w = kytestore_blob_close(writer);
+  kytestore_blob_status_t r = kytestore_blob_close(reader);
+  if (!s.code) s = w;
+  if (!s.code) s = r;
+  kytestore_blob_handle_release(reader);
+  kytestore_blob_handle_release(writer);
+  kytestore_blob_client_release(sdk);
+  if (s.code) {
+    fprintf(stderr, "SDK: %s (cause %s)\n", kytestore_status_label(s.code), kytestore_status_label(s.cause_code));
+    return 1;
+  }
+  if (count != length || memcmp(bytes, message, count)) return 1;
+  printf("%.*s\n", (int)count, bytes);
+  return 0;
 }
 ```
 
@@ -164,19 +168,20 @@ Save the three C++ blocks below, in order, as `blob.cc`. The C++ wrapper uses th
 
 ```cpp
 #include <kytestore/sdk.h>
+
 #include <string>
 #include <string_view>
 
 constexpr std::string_view message = "hello from C++";
 
-kytestore::Status transfer_sync(kytestore::BlobHandle& writer, kytestore::BlobHandle& reader,
-                                std::string& bytes, size_t& count) {
-    kytestore::BlobAppendResult range{};
-    uint64_t durable_end;
-    auto s = writer.Append(message, range);
-    if (s.ok()) s = writer.Sync(durable_end);
-    if (s.ok()) s = reader.PRead(range.offset, bytes.data(), bytes.size(), count);
-    return s;
+kytestore::Status transfer_sync(kytestore::BlobHandle& writer, kytestore::BlobHandle& reader, std::string& bytes,
+                                size_t& count) {
+  kytestore::BlobAppendResult range{};
+  uint64_t durable_end;
+  auto s = writer.Append(message, range);
+  if (s.ok()) s = writer.Sync(durable_end);
+  if (s.ok()) s = reader.PRead(range.offset, bytes.data(), bytes.size(), count);
+  return s;
 }
 ```
 
@@ -189,29 +194,30 @@ Each completion owns a promise. The application waits on the future only after t
 #include <utility>
 
 class Completion final : public kytestore::BlobCompletion {
-public:
-    void Done(kytestore::Status final) noexcept override {
-        auto signal = std::move(promise_);
-        signal.set_value(std::move(final));
-    }
-    kytestore::Status Wait(kytestore::Status submitted) {
-        if (!submitted.ok()) return submitted;
-        return result_.get();
-    }
-private:
-    std::promise<kytestore::Status> promise_;
-    std::future<kytestore::Status> result_ = promise_.get_future();
+ public:
+  void Done(kytestore::Status final) noexcept override {
+    auto signal = std::move(promise_);
+    signal.set_value(std::move(final));
+  }
+  kytestore::Status Wait(kytestore::Status submitted) {
+    if (!submitted.ok()) return submitted;
+    return result_.get();
+  }
+
+ private:
+  std::promise<kytestore::Status> promise_;
+  std::future<kytestore::Status> result_ = promise_.get_future();
 };
 
-kytestore::Status transfer_async(kytestore::BlobHandle& writer, kytestore::BlobHandle& reader,
-                                 std::string& bytes, size_t& count) {
-    Completion append, read;
-    kytestore::BlobAppendResult range{};
-    uint64_t durable_end;
-    auto s = append.Wait(writer.AppendAsync(message, range, append));
-    if (s.ok()) s = writer.Sync(durable_end);
-    if (s.ok()) s = read.Wait(reader.PReadAsync(range.offset, bytes.data(), bytes.size(), count, read));
-    return s;
+kytestore::Status transfer_async(kytestore::BlobHandle& writer, kytestore::BlobHandle& reader, std::string& bytes,
+                                 size_t& count) {
+  Completion append, read;
+  kytestore::BlobAppendResult range{};
+  uint64_t durable_end;
+  auto s = append.Wait(writer.AppendAsync(message, range, append));
+  if (s.ok()) s = writer.Sync(durable_end);
+  if (s.ok()) s = read.Wait(reader.PReadAsync(range.offset, bytes.data(), bytes.size(), count, read));
+  return s;
 }
 ```
 
@@ -222,34 +228,35 @@ kytestore::Status transfer_async(kytestore::BlobHandle& writer, kytestore::BlobH
 #include <iostream>
 
 int main(int argc, char **argv) {
-    if (argc != 4 || (std::string_view(argv[3]) != "sync" && std::string_view(argv[3]) != "async")) {
-        std::cerr << "Usage: blob_cpp RS_HOST:PORT NEW_BLOB_NAME sync|async\n";
-        return 2;
-    }
-    kytestore::Sdk sdk;
-    kytestore::BlobCreateOptions spec{1U << 20, kytestore::ReplicaType::Replica, argv[2]};
-    spec.replica_count = 1;
-    kytestore::BlobId id{};
-    kytestore::BlobHandle writer, reader;
-    std::string bytes(message.size(), '\0');
-    size_t count = 0;
+  if (argc != 4 || (std::string_view(argv[3]) != "sync" && std::string_view(argv[3]) != "async")) {
+    std::cerr << "Usage: blob_cpp RS_HOST:PORT NEW_BLOB_NAME sync|async\n";
+    return 2;
+  }
+  kytestore::Sdk sdk;
+  kytestore::BlobCreateOptions spec{1U << 20, kytestore::ReplicaType::Replica, argv[2]};
+  spec.replica_count = 1;
+  kytestore::BlobId id{};
+  kytestore::BlobHandle writer, reader;
+  std::string bytes(message.size(), '\0');
+  size_t count = 0;
 
-    auto s = sdk.Initialize({argv[1]});
-    if (s.ok()) s = sdk.CreateBlob(spec, id);
-    if (s.ok()) s = sdk.OpenBlob(id, kytestore::BlobOpenMode::Append, writer);
-    if (s.ok()) s = sdk.OpenBlob(id, kytestore::BlobOpenMode::ReadOnly, reader);
-    if (s.ok()) s = std::string_view(argv[3]) == "async" ? transfer_async(writer, reader, bytes, count)
-                                                         : transfer_sync(writer, reader, bytes, count);
-    auto w = writer.Close();
-    auto r = reader.Close();
-    if (s.ok()) s = std::move(w);
-    if (s.ok()) s = std::move(r);
-    if (!s.ok()) {
-        std::cerr << kytestore_status_label(s.code) << " (cause " << kytestore_status_label(s.cause_code) << ")\n";
-        return 1;
-    }
-    if (count != message.size() || bytes != message) return 1;
-    std::cout << bytes << '\n';
+  auto s = sdk.Initialize({argv[1]});
+  if (s.ok()) s = sdk.CreateBlob(spec, id);
+  if (s.ok()) s = sdk.OpenBlob(id, kytestore::BlobOpenMode::Append, writer);
+  if (s.ok()) s = sdk.OpenBlob(id, kytestore::BlobOpenMode::ReadOnly, reader);
+  if (s.ok())
+    s = std::string_view(argv[3]) == "async" ? transfer_async(writer, reader, bytes, count)
+                                             : transfer_sync(writer, reader, bytes, count);
+  auto w = writer.Close();
+  auto r = reader.Close();
+  if (s.ok()) s = std::move(w);
+  if (s.ok()) s = std::move(r);
+  if (!s.ok()) {
+    std::cerr << kytestore_status_label(s.code) << " (cause " << kytestore_status_label(s.cause_code) << ")\n";
+    return 1;
+  }
+  if (count != message.size() || bytes != message) return 1;
+  std::cout << bytes << '\n';
 }
 ```
 

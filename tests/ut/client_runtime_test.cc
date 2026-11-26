@@ -62,9 +62,9 @@ void Success(int fd, const Header& request) {
   assert(send(fd, response.data(), response.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(response.size()));
 }
 struct Peer {
-  int listener;
-  uint16_t port;
-  std::thread worker;
+  int listener;        // Test peer's listening socket.
+  uint16_t port;       // Loopback TCP port assigned to the peer.
+  std::thread worker;  // Thread serving responses from the fixture.
   explicit Peer(std::function<void(int)> handler) {
     listener = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     assert(listener >= 0);
@@ -306,15 +306,16 @@ void ShutdownDuringAllocation() {
   });
   auto* client = Open(peer.port, 1);
   struct Context {
-    std::promise<void> entered, release;
-    char buffer[8];
+    std::promise<void> entered;  // Signals that the callback has started.
+    std::promise<void> release;  // Controls when the callback may return.
+    char buffer[8];              // Borrowed read buffer kept alive through completion.
   } context;
   auto read = std::async(std::launch::async, [&] {
     const auto caller = std::this_thread::get_id();
     uint64_t n = 99;
     struct Capture {
-      Context& context;
-      std::thread::id caller;
+      Context& context;        // Callback state retained for this observation.
+      std::thread::id caller;  // Thread that originally submitted the operation.
     } capture{context, caller};
     auto allocate = [](void* ptr, uint64_t bytes) -> void* {
       auto& c = *static_cast<Capture*>(ptr);

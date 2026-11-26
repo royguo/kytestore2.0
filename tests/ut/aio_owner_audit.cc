@@ -12,9 +12,9 @@
 
 namespace kytestore::tests::aio_owner_audit {
 struct Submission {
-  long tid;
-  photon::thread* fiber;
-  void* data;
+  long tid;               // OS thread that submitted the request.
+  photon::thread* fiber;  // Photon coroutine that submitted the request.
+  void* data;             // Buffer passed through submission.
 };
 static std::map<iocb*, Submission> pending;
 static long owner = 0;

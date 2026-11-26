@@ -106,40 +106,52 @@ class SpdkBlobOperation {
 };
 
 struct PhotonSpdkChunkFS::Impl {
-  long owner = kytestore::SystemUtil::ThreadId();
-  bool claimed = false, env = false, threads = false, iobuf = false;
-  bool accel = false, bdev = false, running = false, ready = false, removed = false, closing = false;
+  long owner = kytestore::SystemUtil::ThreadId();  // RTC thread owning the storage backend.
+  bool claimed = false;                            // Process has claimed the SPDK runtime.
+  bool env = false;                                // SPDK environment initialization succeeded.
+  bool threads = false;                            // SPDK thread library has started.
+  bool iobuf = false;                              // I/O buffer library has started.
+  bool accel = false;                              // Acceleration subsystem has started.
+  bool bdev = false;                               // Block-device subsystem has started.
+  bool running = false;                            // Backend polling loop should continue.
+  bool ready = false;                              // Blobstore is initialized for I/O.
+  bool removed = false;                            // Underlying block device reported removal.
+  bool closing = false;                            // Backend shutdown has begun.
   uint64_t ClustersFor(uint64_t length) const {
     return 1 + (ChunkFormat::StorageBytes(length) - 1) / spdk_bs_get_cluster_size(bs);
   }
-  uint32_t io_unit = 0;
-  size_t pending = 0;
-  spdk_thread* thread = nullptr;
-  photon::join_handle* poller = nullptr;
-  photon::thread* poller_thread = nullptr;
-  bool sleeping = false;
-  int interrupt_fd = -1;
-  SpdkChunkOptions options;
-  SpdkIoStats io_stats;
-  IoResourceMetrics resources;
-  kytestore::metrics::QueueTracker data_pending, data_resume, io_waiters;
-  photon::semaphore io_slots;
-  uint64_t sampled_pending = 0, last_sampled_poll = 0;
-  spdk_blob_store* bs = nullptr;
-  spdk_io_channel* channel = nullptr;
-  spdk_bdev_desc* device_desc = nullptr;
-  spdk_io_channel* device_channel = nullptr;
-  kytestore::memory::UniquePtr<kytestore::memory::DmaPool> pool;
-  kytestore::memory::UniquePtr<kytestore::memory::DmaPool> request_pool;
-  kytestore::memory::Reservation runtime_memory;
-  HandleCache<spdk_blob*, nullptr, ChunkObjectKey> blobs{HandleCacheOptions{}.max_open_handles};
+  uint32_t io_unit = 0;                                                   // SPDK I/O unit size in bytes.
+  size_t pending = 0;                                                     // Backend operations awaiting callbacks.
+  spdk_thread* thread = nullptr;                                          // Owner SPDK thread.
+  photon::join_handle* poller = nullptr;                                  // Join handle for the poller coroutine.
+  photon::thread* poller_thread = nullptr;                                // Photon poller to wake on new work.
+  bool sleeping = false;                                                  // Poller is waiting for a wakeup.
+  int interrupt_fd = -1;                                                  // Descriptor for completion interrupts.
+  SpdkChunkOptions options;                                               // Backend configuration and resource limits.
+  SpdkIoStats io_stats;                                                   // Storage submission and polling counters.
+  IoResourceMetrics resources;                                            // Current queue and capacity measurements.
+  kytestore::metrics::QueueTracker data_pending;                          // Submitted operations awaiting callback.
+  kytestore::metrics::QueueTracker data_resume;                           // Completed operations waiting to resume.
+  kytestore::metrics::QueueTracker io_waiters;                            // Operations awaiting backend I/O slots.
+  photon::semaphore io_slots;                                             // Semaphore enforcing the I/O depth cap.
+  uint64_t sampled_pending = 0;                                           // Outstanding sampled requests.
+  uint64_t last_sampled_poll = 0;                                         // Timestamp of the latest sampled poll.
+  spdk_blob_store* bs = nullptr;                                          // Opened spdk blobstore.
+  spdk_io_channel* channel = nullptr;                                     // Owner's blobstore data I/O channel.
+  spdk_bdev_desc* device_desc = nullptr;                                  // Opened backing-device descriptor.
+  spdk_io_channel* device_channel = nullptr;                              // Raw block-device I/O channel.
+  kytestore::memory::UniquePtr<kytestore::memory::DmaPool> pool;          // DMA buffers for backend work.
+  kytestore::memory::UniquePtr<kytestore::memory::DmaPool> request_pool;  // DMA buffers reserved for RPC requests.
+  kytestore::memory::Reservation runtime_memory;                          // Process memory charged to this backend.
+  HandleCache<spdk_blob*, nullptr, ChunkObjectKey> blobs{
+      HandleCacheOptions{}.max_open_handles};  // Open blob cache indexed by physical object.
   using BlobPin = HandleCache<spdk_blob*, nullptr, ChunkObjectKey>::Pin;
-  MetadataBudget local_metadata;
-  MetadataBudget* metadata;
+  MetadataBudget local_metadata;  // Fallback metadata budget owned by the backend.
+  MetadataBudget* metadata;       // Shared budget used for locator allocations.
   std::map<ChunkObjectKey, SpdkBlobLocator, std::less<ChunkObjectKey>,
            MetadataAllocator<std::pair<const ChunkObjectKey, SpdkBlobLocator>>>
-      records;
-  size_t logical_locators = 0;
+      records;                  // Physical locators indexed by Chunk ID and generation.
+  size_t logical_locators = 0;  // Number of logical object locators.
   bool HasLogicalLocator(uint64_t id) const {
     const auto it = records.lower_bound(ChunkObjectKey{id});
     return it != records.end() && it->first.id == id;
@@ -154,13 +166,13 @@ struct PhotonSpdkChunkFS::Impl {
       : metadata(budget ? budget : &local_metadata),
         records(std::less<ChunkObjectKey>{},
                 MetadataAllocator<std::pair<const ChunkObjectKey, SpdkBlobLocator>>(metadata)) {}
-  spdk_blob_id identity_blob = SPDK_BLOBID_INVALID;
-  spdk_blob* iteration_blob = nullptr;
-  bool recovered = false;
-  uint64_t unindexed_blobs = 0;
-  int image_lock_fd = -1;
-  RtcEventRecorder events;
-  size_t metadata_operations = 0;
+  spdk_blob_id identity_blob = SPDK_BLOBID_INVALID;  // Blob holding persistent disk identity.
+  spdk_blob* iteration_blob = nullptr;               // Blob currently being visited during iteration.
+  bool recovered = false;                            // Initial physical inventory completed.
+  uint64_t unindexed_blobs = 0;                      // Objects not yet represented in the locator table.
+  int image_lock_fd = -1;                            // Descriptor holding the backing image lock.
+  RtcEventRecorder events;                           // RTC thread observations.
+  size_t metadata_operations = 0;                    // Number of active blob metadata operations.
 
   void Wake() {
     if (sleeping && poller_thread) {
@@ -170,18 +182,21 @@ struct PhotonSpdkChunkFS::Impl {
   }
 
   struct Completion {
-    Impl* self;
-    photon::semaphore signal;
-    bool done = false;
-    int rc = 0;
-    spdk_blob_store* store = nullptr;
-    spdk_blob* blob = nullptr;
-    spdk_blob_id id = SPDK_BLOBID_INVALID;
-    const char* stage;
-    IoTrace* trace = nullptr;
-    uint64_t submitted_ns = 0, completed_us = 0;
-    uint64_t blob_id = SPDK_BLOBID_INVALID, page_index = 0;
-    kytestore::metrics::QueueTracker::Ticket io_ticket, resume_ticket;
+    Impl* self;                                              // Owning SPDK backend.
+    photon::semaphore signal;                                // Wakes the submitting Photon coroutine.
+    bool done = false;                                       // Completion callback has run.
+    int rc = 0;                                              // SPDK completion return code.
+    spdk_blob_store* store = nullptr;                        // Blobstore returned by an open callback.
+    spdk_blob* blob = nullptr;                               // Blob handle returned by the operation.
+    spdk_blob_id id = SPDK_BLOBID_INVALID;                   // Blob identifier returned by a creation callback.
+    const char* stage;                                       // Diagnostic name of this I/O stage.
+    IoTrace* trace = nullptr;                                // Optional sampled request trace.
+    uint64_t submitted_ns = 0;                               // Time of submission in nanoseconds.
+    uint64_t completed_us = 0;                               // Time of callback in microseconds.
+    uint64_t blob_id = SPDK_BLOBID_INVALID;                  // Physical object used for diagnostics.
+    uint64_t page_index = 0;                                 // Physical page index used for diagnostics.
+    kytestore::metrics::QueueTracker::Ticket io_ticket;      // Queue ticket for the device operation.
+    kytestore::metrics::QueueTracker::Ticket resume_ticket;  // Queue ticket for post-callback resumption.
     explicit Completion(Impl* p, const char* s = "spdk_metadata_callback", IoTrace* context = nullptr)
         : self(p), stage(s), trace(context) {
       if (trace && trace->metrics_sampled()) ++self->sampled_pending;
@@ -254,7 +269,7 @@ struct PhotonSpdkChunkFS::Impl {
       Done(arg, status);
     }
   };
-  RecoveryInspections inspections;
+  RecoveryInspections inspections;  // Startup inspections still in flight.
   int CloseBlob(spdk_blob* blob) {
     Completion done(this);
     spdk_blob_close(blob, Completion::Done, &done);

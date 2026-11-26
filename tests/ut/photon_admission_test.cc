@@ -45,8 +45,8 @@ class AdmissionTest {
     }
   };
   struct Writer {
-    PhotonChunkClient& client;
-    Result result;
+    PhotonChunkClient& client;  // Client making the concurrent write.
+    Result result;              // Final write result.
     void Run() { result = client.Append(1, kytestore::tests::ObservedUid(client, 1), 0, "accepted"); }
   };
   static void WaitEntered(GateFS& fs) {

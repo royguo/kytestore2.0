@@ -78,6 +78,8 @@ RootHeartbeatReply MysqlRootStore::Renew(MysqlSession& db, const ChunkServerRepo
   if (!changed) return {{Code::kNotFound, "membership session expired"}};
   return {{}, session, 0, LeasePolicy::LeaseMicros(r.interval_seconds)};
 }
+// Serialize registration against the stable disk ID and competing routes of the node. Existing live leases
+// delay endpoint replacement. Install the new route and session under the same transaction.
 RootHeartbeatReply MysqlRootStore::Register(MysqlSession& db, const ChunkServerReport& r) {
   const auto& disk = r.disk_ids.front();
   // Serialize arrivals for this node, including insertion of a previously unseen sibling.

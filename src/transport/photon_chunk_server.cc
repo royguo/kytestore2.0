@@ -34,24 +34,26 @@ class RpcTransport {
 };
 struct PhotonChunkServer::Impl {
   struct AdmissionScope {
-    kyte::AdmissionController& controller;
-    kyte::AdmissionTicket ticket;
-    bool accepted = false;
-    kyte::AdmissionOutcome outcome = kyte::AdmissionOutcome::Failure;
+    kyte::AdmissionController& controller;  // Admission controller owning the request.
+    kyte::AdmissionTicket ticket;           // Capacity and list reservation for this call.
+    bool accepted = false;                  // This request obtained admission.
+    kyte::AdmissionOutcome outcome =
+        kyte::AdmissionOutcome::Failure;  // Completion classification returned to the controller.
     ~AdmissionScope() {
       if (accepted) controller.Complete(&ticket, kytestore::SystemUtil::MonotonicMicros(), outcome);
     }
   };
 
-  LocalChunkStore& store;
-  ChunkRepairer* repairer = nullptr;
-  const ChunkServerMembership* membership = nullptr;
-  PhotonChunkServerOptions options;
-  kyte::AdmissionController admission;
-  RpcAdmissionStats admission_stats;
-  RpcMetricsSnapshot metrics;
-  kytestore::metrics::QueueTracker writer_waiters, repair_requests;
-  uint64_t sample_state = 0x6a09e667f3bcc909ULL;
+  LocalChunkStore& store;                             // Storage service handling data requests.
+  ChunkRepairer* repairer = nullptr;                  // Optional internal repair executor.
+  const ChunkServerMembership* membership = nullptr;  // Optional source of verified node and disk identity.
+  PhotonChunkServerOptions options;                   // Frontend resource and admission settings.
+  kyte::AdmissionController admission;                // Frontend rate and concurrency controller.
+  RpcAdmissionStats admission_stats;                  // Counters classifying admission outcomes.
+  RpcMetricsSnapshot metrics;                         // Sampled RPC and I/O measurements.
+  kytestore::metrics::QueueTracker writer_waiters;    // Queue waiting for per-Chunk writer access.
+  kytestore::metrics::QueueTracker repair_requests;   // Internal repair request queue.
+  uint64_t sample_state = 0x6a09e667f3bcc909ULL;      // Pseudo-random state for request sampling.
   bool Sample() noexcept {
     if (!options.metrics_sample_every) return false;
     sample_state ^= sample_state << 13;
@@ -102,11 +104,11 @@ struct PhotonChunkServer::Impl {
     std::optional<kytestore::tracing::Timings> times_;
   };
   struct RequestMetrics {
-    RpcMetricsSnapshot& metrics;
-    size_t operation;
-    uint64_t started;
-    Code code = Code::kInternal;
-    IoTrace trace;
+    RpcMetricsSnapshot& metrics;  // Snapshot receiving the measurements.
+    size_t operation;             // Index of the RPC operation.
+    uint64_t started;             // Monotonic start timestamp.
+    Code code = Code::kInternal;  // Final status classified for counters.
+    IoTrace trace;                // Per-request sampled timing state.
     RequestMetrics(RpcMetricsSnapshot& value, Operation op, bool sampled, uint64_t first_byte_us, bool freezing)
         : metrics(value),
           operation(freezing                                              ? RpcMetricsSnapshot::kFreezeOperation
@@ -130,15 +132,15 @@ struct PhotonChunkServer::Impl {
       }
     }
   };
-  photon::mutex lifecycle_lock;
-  std::unique_ptr<photon::net::ISocketServer> listener;
+  photon::mutex lifecycle_lock;                          // Protects listener lifecycle transitions.
+  std::unique_ptr<photon::net::ISocketServer> listener;  // Server accepting Chunk RPC streams.
   // Only active/waiting operations keep an entry. Unknown IDs cannot grow
   // this table forever; a shared handle remains valid across IO yields.
   struct ChunkWriter {
-    photon::mutex mutex;
-    size_t waiting_freezes = 0;
+    photon::mutex mutex;         // Serializes mutations of this Chunk.
+    size_t waiting_freezes = 0;  // Outstanding freeze requests awaiting the writer.
   };
-  std::unordered_map<uint64_t, std::shared_ptr<ChunkWriter>> locks;
+  std::unordered_map<uint64_t, std::shared_ptr<ChunkWriter>> locks;  // Per-Chunk writer state shared by active calls.
   class WriterGuard {
    public:
     WriterGuard(Impl& server, uint64_t id) : server_(server), id_(id) {}
@@ -181,15 +183,15 @@ struct PhotonChunkServer::Impl {
     std::shared_ptr<ChunkWriter> lock_;
     bool owned_ = false;
   };
-  std::set<photon::net::ISocketStream*> active;
-  std::string target_identity;
-  RtcEventRecorder events;
-  long owner = kytestore::SystemUtil::ThreadId();
-  uint16_t bound_port = 0;
-  bool stopping = false;
-  photon::thread* accept_thread = nullptr;
-  photon::join_handle* accept_join = nullptr;
-  MaintenanceScheduler embedded_scheduler;
+  std::set<photon::net::ISocketStream*> active;    // Connected RPC streams.
+  std::string target_identity;                     // Encoded node and disk identity for replies.
+  RtcEventRecorder events;                         // RTC thread observations.
+  long owner = kytestore::SystemUtil::ThreadId();  // Operating-system thread owning this server.
+  uint16_t bound_port = 0;                         // Actual bound RPC port.
+  bool stopping = false;                           // Shutdown has been requested.
+  photon::thread* accept_thread = nullptr;         // Accept-loop coroutine.
+  photon::join_handle* accept_join = nullptr;      // Join handle for the accept loop.
+  MaintenanceScheduler embedded_scheduler;         // Scheduler owned by a standalone server instance.
   explicit Impl(LocalChunkStore& s, PhotonChunkServerOptions o)
       : store(s), options(o), admission(o.admission, kytestore::SystemUtil::MonotonicMicros()) {
     store.SetCooperativeYield(&RpcTransport::YieldOwner, [](uint64_t us) { photon::thread_usleep(us); });
@@ -343,8 +345,8 @@ struct PhotonChunkServer::Impl {
   }
   void Serve(photon::net::ISocketStream* stream) noexcept {
     struct ConnectionGuard {
-      Impl& self;
-      photon::net::ISocketStream* stream;
+      Impl& self;                          // Server owning the connection.
+      photon::net::ISocketStream* stream;  // Connected stream released by this guard.
       ~ConnectionGuard() {
         self.active.erase(stream);
         delete stream;
@@ -397,12 +399,16 @@ struct PhotonChunkServer::Impl {
     }
     return false;
   }
+  // The connection already passed the disk bind handshake. Validate the request header and admission budget
+  // before receiving a large payload. Verify its CRC before dispatching storage and retain buffers through reply.
   void ServeRequests(photon::net::ISocketStream* stream, kytestore::tracing::Context& context) {
     struct SourceView {
-      LocalChunkStore& store;
-      std::optional<uint64_t> id;
-      uint64_t uid = 0, next = 0, last_sn = 0;
-      IoDeadline expires;
+      LocalChunkStore& store;      // Store holding the repair source.
+      std::optional<uint64_t> id;  // Optional logical Chunk pinned by this view.
+      uint64_t uid = 0;            // Source incarnation fixed at open.
+      uint64_t next = 0;           // Next contiguous offset for the source stream.
+      uint64_t last_sn = 0;        // Last observed page write sequence.
+      IoDeadline expires;          // Deadline limiting source access.
       ~SourceView() {
         if (id) store.CloseReplicaView(*id);
       }

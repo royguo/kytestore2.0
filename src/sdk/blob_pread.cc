@@ -70,6 +70,8 @@ std::pair<uint64_t, uint64_t> BlobIo::ReadableRange() const noexcept {
   return {first, read_map_->map.info.eof};
 }
 
+// Try the cached route and its replica or EC alternatives within one admission deadline. EOF discovery and
+// exhaustion of stale sources share a single map refresh. Only a successful read publishes a byte count.
 Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bool speculative) {
   if (closed_) return {KYTESTORE_CLOSED, {}};
   read = 0;

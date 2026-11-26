@@ -14,11 +14,12 @@
 
 namespace kyte::v2 {
 struct MetaServerNetworkOptions {
-  std::vector<root::ChunkServerEndpoint> rootserver_endpoints;
-  std::string address = "127.0.0.1";
-  uint16_t port = 9800;
-  unsigned workers = 4;
-  uint64_t heartbeat_interval_seconds = root::LeasePolicy::kDefaultIntervalSeconds;
+  std::vector<root::ChunkServerEndpoint> rootserver_endpoints;  // RootServer discovery seeds.
+  std::string address = "127.0.0.1";                            // Listen address for the MS service.
+  uint16_t port = 9800;                                         // TCP port for the MS service.
+  unsigned workers = 4;                                         // Control request worker count.
+  uint64_t heartbeat_interval_seconds =
+      root::LeasePolicy::kDefaultIntervalSeconds;  // Service publication period in seconds.
 };
 
 // Injected dependencies outlive the host. Network hosts resolve their namespace before opening a store.

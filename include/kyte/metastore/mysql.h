@@ -11,7 +11,7 @@
 
 namespace kyte::metastore {
 struct MysqlBytes {
-  std::string_view value;
+  std::string_view value;  // Exact binary SQL parameter or result bytes.
 };
 using MysqlParam = std::variant<std::nullptr_t, uint64_t, std::string_view, MysqlBytes>;
 using MysqlParams = std::initializer_list<MysqlParam>;
@@ -67,18 +67,21 @@ class MysqlSession {
 };
 
 struct MysqlColumn {
-  std::string_view name, type;
-  bool nullable = false;
-  std::string_view extra{};
+  std::string_view name;     // SQL column name.
+  std::string_view type;     // Expected SQL type.
+  bool nullable = false;     // Whether SQL NULL is permitted.
+  std::string_view extra{};  // Additional information-schema attributes to verify.
 };
 struct MysqlIndex {
-  std::string_view name, columns;
-  bool unique;
+  std::string_view name;     // SQL index name.
+  std::string_view columns;  // Indexed column names in key order.
+  bool unique;               // Whether the index enforces uniqueness.
 };
 struct MysqlTable {
-  std::string_view name, create_sql;
-  std::span<const MysqlColumn> columns;
-  std::span<const MysqlIndex> indexes;
+  std::string_view name;                 // Table name.
+  std::string_view create_sql;           // DDL used to create the table.
+  std::span<const MysqlColumn> columns;  // Expected column definitions.
+  std::span<const MysqlIndex> indexes;   // Expected index definitions.
 };
 
 class MysqlSchemaBackend final : public SchemaBackend {

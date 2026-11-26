@@ -10,19 +10,22 @@ namespace kytestore::blob {
 class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
  public:
   struct Input {
-    size_t row, slot;
-    ChunkServerTarget target;
-    ChunkServerEndpoint endpoint;
-    uint64_t chunk, uid, offset;
-    size_t length;
-    bool redo;
-    memory::InstanceBudget::Lease charge;
+    size_t row;                            // Equation row used by the decoder.
+    size_t slot;                           // Physical slot supplying the row.
+    ChunkServerTarget target;              // Expected stable disk identity.
+    ChunkServerEndpoint endpoint;          // Source network address.
+    uint64_t chunk;                        // Physical Chunk ID.
+    uint64_t uid;                          // Expected source incarnation.
+    uint64_t offset;                       // Unit-relative source offset in bytes.
+    size_t length;                         // Requested physical bytes.
+    bool redo;                             // Read requires decoding a redo record.
+    memory::InstanceBudget::Lease charge;  // Memory reserved for this source attempt.
   };
   struct Reply {
-    size_t index = 0;
-    Status status;
-    std::string bytes;
-    bool cooling = false;
+    size_t index = 0;      // Index of the corresponding source task.
+    Status status;         // Final status of that source read.
+    std::string bytes;     // Returned source payload.
+    bool cooling = false;  // Source was under cooldown.
   };
   BlobReadBatch(std::shared_ptr<BlobRuntime> runtime, BlobId blob, const kyte::meta::ReadSlice& slice, EcLayout ec,
                 bool tail, bool probe, memory::InstanceBudget::Lease charge)
