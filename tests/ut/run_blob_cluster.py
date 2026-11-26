@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from aio_image import create_image, disk_args
-from run_rootserver import TEST_SCOPE, call, wait_ready
+from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 
 def main(ut, rs, ms, cs):
@@ -61,6 +61,12 @@ def main(ut, rs, ms, cs):
             time.sleep(0.05)
         driver = start("sdk", [ut, "--case", "blob_cluster_driver", addr], True)
         disks = {}
+
+        def check_live():
+            for proc in (root, meta, *disks.values()):
+                if proc.poll() is not None:
+                    raise RuntimeError(f"service {proc.args[0]} exited with {proc.returncode}")
+
         while True:
             assert select.select([driver.stdout], [], [], 60)[0], (path/"sdk.log").read_text()[-3000:]
             line = driver.stdout.readline().strip()
@@ -81,6 +87,7 @@ def main(ut, rs, ms, cs):
                 assert sample in metrics and metrics.endswith("# EOF\n")
                 break
             if line == "EMPTY":
+                expected = set()
                 for i in range(16):
                     node = path / f"node{i % 15}"
                     data = path / f"d{i}" / "data"
@@ -88,9 +95,12 @@ def main(ut, rs, ms, cs):
                     name = f"cs{i}"
                     proc = start(name, [cs, *disk_args(data), "--format-spdk", "--spdk-memory-mib=128", seeds,
                                         f"--node-config-dir={node/'identity'}", "--heartbeat-interval-seconds=10"])
-                    disk = watch(name, proc, r"registered node=[0-9a-f]{32} disk=([0-9a-f]{32})")
+                    registered = watch(name, proc, r"registered (node=[0-9a-f]{32} disk=[0-9a-f]{32})")
+                    node_id, disk = (field.split("=")[1] for field in registered.split())
+                    expected.add((node_id, disk))
                     disks[disk] = proc
                 assert len(disks) == 16
+                wait_placement_disks(port, expected, check_live)
             elif line in ("PAUSE_CONTROL", "RESUME_CONTROL"):
                 sig = signal.SIGSTOP if line == "PAUSE_CONTROL" else signal.SIGCONT
                 for proc in (meta, root):

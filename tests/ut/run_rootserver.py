@@ -102,6 +102,20 @@ def wait_ready(port, scope=TEST_SCOPE):
     expect(port, ["LIST", "", 1], scope=scope)
 
 
+def wait_placement_disks(port, expected, check_live):
+    # Identity registration can precede the first capacity report used for placement.
+    deadline = time.monotonic() + 30
+    while True:
+        check_live()
+        page = call(port, ["LIST", "", 64])
+        eligible = {(node, disk) for node, disk, _, _, _, accepts, lease in page[7] if accepts and lease > 0}
+        if page[0] == 0 and expected <= eligible:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"RS did not publish every eligible test disk: missing {expected - eligible}")
+        time.sleep(.1)
+
+
 def same_attempt_and_fencing(a, b):
     old = Report(identity(), identity(), 31001, identity())
     route = ["RESOLVE", old.node, old.disk]

@@ -20,7 +20,7 @@ from typing import NamedTuple
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
 from aio_image import create_image, disk_args
 from mysql_fixture import private_database
-from run_rootserver import TEST_SCOPE, call, wait_ready
+from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
@@ -97,19 +97,7 @@ class Cluster:
             self.ready(role)
         if len(set(self.ids.values())) != len(self.disks):
             raise RuntimeError("two disks advertised the same identity")
-        # Registration confirms identity. Placement also requires an unexpired
-        # lease and a positive capacity report from every disk in this fixture.
-        expected = set(self.ids.values())
-        end = time.monotonic() + 30
-        while time.monotonic() < end:
-            self.check_live()
-            page = call(self.ports["rs"], ["LIST", "", 64])
-            eligible = {(node, disk) for node, disk, _, _, _, accepts, lease in page[7] if accepts and lease > 0}
-            if page[0] == 0 and expected <= eligible:
-                break
-            time.sleep(.1)
-        else:
-            raise TimeoutError(f"RS did not publish every eligible test disk: missing {expected - eligible}")
+        wait_placement_disks(self.ports["rs"], set(self.ids.values()), self.check_live)
 
     def start(self, role):
         gen = self.generations.get(role, 0) + 1

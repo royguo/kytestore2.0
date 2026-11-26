@@ -88,6 +88,7 @@ class Cluster {
     BlobHandle follower;
     Ok(sdk_.OpenBlob(id, BlobOpenMode::ReadOnly, follower));
     Pause("EMPTY");
+    const auto mirror = VerifyReplicaCounts();
     VerifyRelocation(ReplicaType::Replica, "move-mirror", 7965);
     VerifyRelocation(ReplicaType::EcAw, "move-aw", 8192);
     VerifyRelocation(ReplicaType::EcUaw, "move-uaw-tail", 8192 + 2111);
@@ -199,26 +200,6 @@ class Cluster {
       Pause("RESUME_UNIT");
       Ok(reader.Close());
     };
-    BlobId mirror;
-    for (uint16_t count : {0, 1, 2, 5}) {
-      const auto name = "mirror-" + std::to_string(count);
-      const unsigned expected = count ? count : KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT;
-      Ok(sdk_.CreateBlob({16384, ReplicaType::Replica, name, {}, count}, mirror));
-      Ok(sdk_.StatBlob(mirror, stat));
-      assert(stat.replica_type == ReplicaType::Replica && stat.replica_count == expected && !stat.ec.data_units);
-      BlobHandle writer;
-      Ok(sdk_.OpenBlob(mirror, BlobOpenMode::Append, writer));
-      Write(writer, "mir", 0);
-      Write(writer, "ror", 3);
-      Read(writer, 1, "irro");
-      Ok(writer.Close());
-      FreshRead(mirror, "mirror");
-      const auto plan = Groups(mirror).front().plan;
-      assert(plan.replica_count == expected && plan.replicas.size() == expected);
-      std::set<std::string> nodes;
-      for (const auto& unit : plan.replicas)
-        assert(unit.unique_id && unit.unit_chunk_id == plan.key.chunk_id && nodes.insert(unit.target.node_id).second);
-    }
     // The two outages partition the eligible set, so at least one forces failover.
     degraded(mirror, 0, {0, 1, 2, 3}, 0, "mirror", true, 2);
     degraded(mirror, 0, {4}, 0, "mirror");
@@ -499,6 +480,31 @@ class Cluster {
   }
 
  private:
+  BlobId VerifyReplicaCounts() {
+    BlobId mirror;
+    BlobStat stat;
+    for (uint16_t count : {0, 1, 2, 5}) {
+      const auto name = "mirror-" + std::to_string(count);
+      const unsigned expected = count ? count : KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT;
+      Ok(sdk_.CreateBlob({16384, ReplicaType::Replica, name, {}, count}, mirror));
+      Ok(sdk_.StatBlob(mirror, stat));
+      assert(stat.replica_type == ReplicaType::Replica && stat.replica_count == expected && !stat.ec.data_units);
+      BlobHandle writer;
+      Ok(sdk_.OpenBlob(mirror, BlobOpenMode::Append, writer));
+      Write(writer, "mir", 0);
+      Write(writer, "ror", 3);
+      Read(writer, 1, "irro");
+      Ok(writer.Close());
+      FreshRead(mirror, "mirror");
+      const auto plan = Groups(mirror).front().plan;
+      assert(plan.replica_count == expected && plan.replicas.size() == expected);
+      std::set<std::string> nodes;
+      for (const auto& unit : plan.replicas)
+        assert(unit.unique_id && unit.unit_chunk_id == plan.key.chunk_id && nodes.insert(unit.target.node_id).second);
+    }
+    return mirror;
+  }
+
   static uint64_t Metric(Sdk& sdk, std::string_view name) {
     std::string text;
     Ok(sdk.GetMetricsText(text));
