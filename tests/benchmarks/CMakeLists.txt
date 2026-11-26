@@ -9,6 +9,7 @@ kyte_benchmark(uaw_encode_bench uaw_encode_bench.cc kytestore_util OpenSSL::Cryp
 target_sources(uaw_encode_bench PRIVATE ${PROJECT_SOURCE_DIR}/src/sdk/stripe_encoder.cc)
 target_include_directories(uaw_encode_bench PRIVATE ${PROJECT_SOURCE_DIR}/src/sdk)
 kyte_benchmark(blob_append_bench blob_append_bench.cc KyteStore::sdk)
+kyte_benchmark(blob_read_bench blob_read_bench.cc KyteStore::sdk)
 if(KYTE_ENABLE_PHOTON)
   kyte_benchmark(metadata_bench metadata_bench.cc kyte_photon)
   kyte_benchmark(kyte_photon_kv_bench photon_kv_bench.cc kyte_file_chunk)

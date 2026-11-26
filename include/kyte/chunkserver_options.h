@@ -144,7 +144,7 @@ struct SpdkChunkOptions {
   uint32_t max_inflight_io = 32;  // Maximum concurrent backend requests.
   // Network-held pages have a separate capacity, reserved in the process budget.
   uint32_t request_dma_mib = 128;  // Request DMA reservation in MiB.
-  bool cache_dma_buffers = true;   // Maximum DMA buffers retained for reuse.
+  bool cache_dma_buffers = true;   // Retain released DMA buffers for reuse within the configured pools.
   bool aio_interrupts = false;     // Opt in to completion events on CPU-constrained AIO hosts.
   uint32_t idle_poll_us = 50;      // Idle polling delay in microseconds.
   int numa_node = -1;              // -1: allocate on the owner CPU's NUMA node/default policy.
