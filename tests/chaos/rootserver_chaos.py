@@ -212,16 +212,18 @@ class Chaos:
     def locked_transaction(self, pool):
         victim, other = self.rng.sample(self.rs,2)
         claim = replace(self.hot,attempt=self.id())
-        # The holder is an independent connection. Exiting the CLI rolls back the uncommitted row lock.
+        # Use the full primary key. A scan under REPEATABLE READ would also lock gaps
+        # needed to register the unrelated disk. Closing the CLI rolls back this change.
         with subprocess.Popen([*mysql_command(self.env), "--unbuffered"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
                               text=True,env=dict(self.env,MYSQL_PWD=self.env.get("KYTE_MYSQL_PASSWORD",""))) as locker:
             try:
-                locker.stdin.write(f"START TRANSACTION; UPDATE rs_disks SET session=session+4294967296 WHERE disk_id=UNHEX('{claim.disk}'); "
-                                   "SELECT 'locked';\n")
+                locker.stdin.write("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; START TRANSACTION; "
+                                   f"UPDATE rs_disks SET session=session+4294967296 WHERE cluster_id={TEST_SCOPE} "
+                                   f"AND disk_id=UNHEX('{claim.disk}'); SELECT ROW_COUNT();\n")
                 locker.stdin.flush()
                 with selectors.DefaultSelector() as sel:
                     sel.register(locker.stdout,selectors.EVENT_READ)
-                    assert sel.select(5) and locker.stdout.readline().strip()=="locked"
+                    assert sel.select(5) and locker.stdout.readline().strip()=="1", "expected to lock one disk"
                 blocked = pool.submit(self.rpc,victim,claim.fields())
                 assert self.live_token(other,self.hot) == self.token
                 unrelated = Report(self.id(),self.id(),31205,self.id(),period=3600)

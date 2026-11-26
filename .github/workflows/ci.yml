@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   full-ut:
@@ -55,7 +55,7 @@ jobs:
 
       - name: Restore compiled dependencies
         id: deps
-        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ~/.cache/kytestore-full-ut
           key: full-ut-ubuntu24-x64-clang16-${{ hashFiles('scripts/ci/build-ut-deps.sh', 'cmake/photon-optional-file-cache.patch') }}
@@ -64,10 +64,18 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: bash scripts/ci/build-ut-deps.sh "$HOME/.cache/kytestore-full-ut"
 
+      - name: Save compiled dependencies for later runs
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/kytestore-full-ut
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
       - name: Build unit tests and independent chaos runners
         run: bash scripts/ci/build-linux.sh tests "$HOME/.cache/kytestore-full-ut" build-ci
 
       - name: Check free space below the production write watermark
+        id: storage_ready
         run: |
           python3 - <<'PYTHON'
           import os
@@ -89,7 +97,9 @@ jobs:
           KYTESTORE_TEST_PROMETHEUS: /usr/bin/prometheus
         run: ctest --test-dir build-ci --verbose --no-tests=error --output-junit ut.xml
 
+      # Each suite owns its fixtures. Keep collecting evidence if a sibling suite fails.
       - name: Exercise concurrent RootServer membership and dependency outages
+        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         env:
           KYTE_TEST_MYSQL_USER: root
           KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
@@ -97,17 +107,21 @@ jobs:
         run: build-ci/rootserver_chaos --output build-ci/root-chaos-results --seed 17001 --rounds 3
 
       - name: Exercise MetaServer transactions, replica recovery and UAW decisions
+        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         run: build-ci/metaserver_chaos --output build-ci/meta-chaos-results --seed 17001 --rounds 3 --trials 30 --require-fault-coverage
 
       - name: Exercise SDK retries, response integrity and memory admission
+        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         run: build-ci/sdk_chaos --output build-ci/sdk-chaos-results --seed 17001 --rounds 2 --trials 14 --require-fault-coverage
 
       - name: Exercise single-disk faults, restarts and page repair
+        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         run: |
           build-ci/chunkserver_chaos --data-dir "$TMPDIR" \
             --output build-ci/cs-chaos-results --rounds 1 --trials 3 --smoke-only
 
       - name: Exercise real service outages and writer takeover
+        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         env:
           KYTE_TEST_MYSQL_USER: root
           KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
@@ -131,9 +145,12 @@ jobs:
           if-no-files-found: ignore
 
       - name: Build the production release bundle
+        id: bundle
+        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         run: bash scripts/ci/build-linux.sh bundle "$HOME/.cache/kytestore-full-ut" "$RUNNER_TEMP/release-build" "$RUNNER_TEMP/bundles"
 
       - name: Verify the archive and exercise the installed C and C++ Blob SDKs
+        if: ${{ !cancelled() && steps.bundle.outcome == 'success' }}
         env:
           KYTE_TEST_MYSQL_USER: root
           KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
