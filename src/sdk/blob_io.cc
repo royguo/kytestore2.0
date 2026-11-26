@@ -247,7 +247,8 @@ Status BlobIo::WritePart(std::string_view bytes) {
   std::vector<size_t> touched;
   for (size_t i = 0; i < data.size(); ++i)
     if (!data[i].empty()) touched.push_back(i);
-  std::vector<SlotReceipt> receipts(touched.size());
+  // Replica and EC_AW publish full receipts. UAW keeps the verified per-unit ends in its tail proof.
+  std::vector<SlotReceipt> receipts(t.uaw ? 0 : touched.size());
   std::vector<uint8_t> may_have_written(touched.size());
   const auto sn = ++request_sn_;
   auto s = CheckLease();
@@ -274,7 +275,7 @@ Status BlobIo::WritePart(std::string_view bytes) {
         a.observed_eof != offset + data[i].size() || a.node_id != slot.target.node_id ||
         a.disk_id != slot.target.disk_id)
       return {KYTESTORE_PROTOCOL_ERROR, "ChunkServer append receipt does not match the issued unit write"};
-    receipts[j] = {a, plan_.writer_epoch, plan_.key.placement_revision, sn, slot.slot};
+    if (!receipts.empty()) receipts[j] = {a, plan_.writer_epoch, plan_.key.placement_revision, sn, slot.slot};
     return {};
   });
   if (s.ok()) s = CheckLease();
@@ -289,9 +290,10 @@ Status BlobIo::WritePart(std::string_view bytes) {
     encoder_.Acknowledge(step);
     auto& proof = *t.uaw;
     ++proof.version;
-    for (size_t j = 0; j < touched.size(); ++j) {
-      auto& u = proof.units[touched[j]];
-      u.valid_end = receipts[j].append.observed_eof;
+    for (const auto i : touched) {
+      auto& u = proof.units[i];
+      // Each reply above matched this exact start plus length. Advance only after every touched unit succeeds.
+      u.valid_end += data[i].size();
       u.version = proof.version;
       if (u.unit.role == UnitRole::Redo) u.tail_digest = step.digest;
     }
