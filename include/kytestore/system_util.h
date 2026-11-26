@@ -1,9 +1,12 @@
 #pragma once
 #include <charconv>
+#include <array>
+#include <string>
 #include <cstdint>
 #include <string_view>
 #include <chrono>
 #include <time.h>
+#include <pthread.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -12,6 +15,25 @@ class SystemUtil {
  public:
   static bool ValidStorageId(std::string_view id) noexcept {
     return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
+  }
+  static bool RandomStorageId(std::string& out) {
+    std::array<unsigned char, 16> bytes;
+    if (::getentropy(bytes.data(), bytes.size()) != 0) return false;
+    constexpr char digits[] = "0123456789abcdef";
+    out.resize(2 * bytes.size());
+    for (size_t i = 0; i < bytes.size(); ++i) {
+      out[2*i] = digits[bytes[i] >> 4];
+      out[2*i+1] = digits[bytes[i] & 15];
+    }
+    return true;
+  }
+  static size_t NativeThreadStackBytes() noexcept {
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0) return SIZE_MAX;
+    size_t bytes = 0;
+    const auto error = pthread_attr_getstacksize(&attr, &bytes);
+    pthread_attr_destroy(&attr);
+    return error ? SIZE_MAX : bytes;
   }
   static long ThreadId() noexcept { return ::syscall(SYS_gettid); }
   static uint64_t UnixNanos() noexcept {

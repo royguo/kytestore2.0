@@ -3,20 +3,20 @@ import struct
 import time
 
 from aio import PAYLOAD, PAGE, pattern, require
-from crash import HEADER, crc, exact, frame, response_with_offset
+from crash import LAYOUT_VERSION, seal_fields, HEADER, crc, exact, frame, response_with_offset
 
 INTERNAL = 1 << 56
 
 
 def info(node, chunk):
-    fields = struct.unpack("!30Q", node.ok(7, chunk))
+    fields = struct.unpack("!32Q", node.ok(7, chunk))
     return dict(eof=fields[0], axes=fields[2], sn=fields[4], flags=fields[5],
                 readable=fields[7], revision=fields[8], size=fields[9], reasons=fields[11],
                 uid=fields[13], pages=[(fields[i], fields[i+1]) for i in range(14, 14+2*fields[12], 2)])
 
 
 def seal(node, chunk, size, revision, uid, timestamp=53):
-    body = struct.pack("!3Q", revision, timestamp, uid)
+    body = seal_fields(revision, timestamp, uid)
     with node.connect() as stream:
         stream.sendall(frame(15, chunk, size, len(body), body))
         return response_with_offset(stream)[:2]
@@ -49,7 +49,7 @@ def run(suite):
         b.start(extra=common)
         def publish_topology():
             topology.write_text("".join(
-                f"{chunk} {size} {capacity} sealed 53 replica_1 - 127.0.0.1 {a.port} {chunk} - {rev} - {a.node_id} {a.disk_id}\n"
+                f"{chunk} {size} {capacity} sealed 53 replica - 127.0.0.1 {a.port} {chunk} - {rev} - {a.node_id} {a.disk_id}\n"
                 for chunk, size in sizes.items()))
         publish_topology()
         c.start([("spdk.write_complete", 1000000, 0, 1, 7, 0)], target_opts)
@@ -142,7 +142,7 @@ def run(suite):
                 pos = image.find(fragment, start)
                 require(pos >= 14, "could not locate replica page")
                 page = bytes(image[pos-14:pos-14+PAGE])
-                if crc(struct.pack("<4Q", 7, 96, uids[c, 96], 1)+page[4:]) == struct.unpack_from("<I", page)[0]:
+                if crc(struct.pack("<4Q", LAYOUT_VERSION, 96, uids[c, 96], 1)+page[4:]) == struct.unpack_from("<I", page)[0]:
                     image[pos+19] ^= 1
                     return
                 start = pos+len(fragment)

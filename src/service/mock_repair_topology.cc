@@ -1,4 +1,5 @@
 #include "mock_repair_topology.h"
+#include "kyte/meta/blob_validation.h"
 #include "kyte/protocol/chunk_format.h"
 #include "kytestore/system_util.h"
 #include <arpa/inet.h>
@@ -12,7 +13,7 @@ bool MockRepairTopologyClient::Add(const Row& f,Entries& entries) {
   auto shard=[&](std::string_view text,uint16_t& index) {
     if(text=="-") { index=KYTESTORE_NO_EC_SHARD; return true; }
     uint64_t n=0;
-    if(!number(text,n) || n>=9) return false;
+    if(!number(text,n) || n>=meta::ReadMapInfo::kMaxSlots) return false;
     index=uint16_t(n); return true;
   };
   uint64_t id=0,port=0;
@@ -25,9 +26,18 @@ bool MockRepairTopologyClient::Add(const Row& f,Entries& entries) {
   if(f[3]=="writable" && !topo.seal_time) topo.final_state=ChunkStatus::Writable;
   else if(f[3]=="sealed") topo.final_state=ChunkStatus::Sealed;
   else return false;
-  if(f[5]=="replica_1") topo.options.replica_type=kytestore::ReplicaType::Replica1;
-  else if(f[5]=="replica_3") topo.options.replica_type=kytestore::ReplicaType::Replica3;
-  else if(f[5]=="ec_6_3") topo.options.replica_type=kytestore::ReplicaType::Ec6_3;
+  if(f[5]=="replica") topo.options.replica_type=kytestore::ReplicaType::Replica;
+  else if (std::string_view(f[5]).starts_with("ec_")) {
+    auto geometry = std::string_view(f[5]).substr(3);
+    const auto split = geometry.find('_');
+    uint64_t d = 0, p = 0;
+    if (split == geometry.npos || !number(geometry.substr(0,split), d) || !number(geometry.substr(split+1), p) ||
+        d > meta::ReadMapInfo::kMaxSlots || p > meta::ReadMapInfo::kMaxSlots) return false;
+    topo.options.replica_type=kytestore::ReplicaType::EcAw;
+    topo.ec = meta::BlobValidation::Layout(topo.options.replica_type, {uint16_t(d),uint16_t(p),0});
+    if (!d || !p || !meta::BlobValidation::ValidEc(topo.ec, topo.options.replica_type) ||
+        topo.options.ec_shard_index >= d+p || peer.shard >= d+p) return false;
+  }
   else return false;
   if(!number(f[11],topo.revision) || !topo.revision) return false;
   if(f[12]!="-") {
@@ -47,16 +57,15 @@ bool MockRepairTopologyClient::Add(const Row& f,Entries& entries) {
   }
   in_addr ip{};
   if(::inet_pton(AF_INET,f[7].c_str(),&ip)!=1 || !topo.options.ValidProfile()) return false;
-  const bool ec=topo.options.replica_type==kytestore::ReplicaType::Ec6_3;
+  const bool ec=topo.options.replica_type==kytestore::ReplicaType::EcAw;
   if(ec==(peer.shard==KYTESTORE_NO_EC_SHARD) || (!ec && id!=peer.chunk_id)) return false;
   peer.target={f[13],f[14]};
   if(!peer.target.Valid()) return false;
   peer.host=f[7]; peer.port=uint16_t(port);
   auto [it,inserted]=entries.try_emplace(id,topo);
   auto& saved=it->second;
-  if(!inserted && (saved.options!=topo.options || saved.length!=topo.length ||
-     saved.revision!=topo.revision || saved.discarded!=topo.discarded || saved.final_state!=topo.final_state || saved.seal_time!=topo.seal_time)) return false;
-  if(saved.sources.size()>=9) return false;
+  if(!inserted && (!saved.SameTarget(topo))) return false;
+  if(saved.sources.size()>=meta::ReadMapInfo::kMaxSlots) return false;
   saved.sources.emplace_back(std::move(peer));
   return true;
 }

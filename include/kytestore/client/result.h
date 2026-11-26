@@ -8,6 +8,7 @@
 #include "kytestore/c/status.h"
 #include "kytestore/c/io_limits.h"
 #include "kytestore/client/types.h"
+#include "kytestore/client/control_hint.h"
 
 namespace kytestore::client {
 // Stable status values shared with the public C ABI.
@@ -19,7 +20,8 @@ enum class Code : std::int32_t {
 inline constexpr const char* CodeName(Code code) noexcept {
   return kytestore_status_label(static_cast<kytestore_status_t>(code));
 }
-inline constexpr bool IsValidCode(uint64_t value) noexcept { return value<=static_cast<uint64_t>(Code::kSealNeedsRepair); }
+inline constexpr size_t kStatusCodeCount=static_cast<size_t>(Code::kChunkFrozen)+1;
+inline constexpr bool IsValidCode(uint64_t value) noexcept { return value<kStatusCodeCount; }
 inline Code IoCode(int error) {
   if(error<0) error=-error;
   if(error==ETIMEDOUT) return Code::kIoTimeout;
@@ -53,6 +55,7 @@ struct Result {
   uint64_t eviction_generation=0;
   Code cause=Code::kOk;
   bool transport_before_send=false; // The socket accepted no bytes of this business request.
+  kyte::control::ReplyHint control_hint{};
 };
 inline Result UnknownMutation(Result cause) {
   if(cause.code==Code::kOutcomeUnknown) return cause;

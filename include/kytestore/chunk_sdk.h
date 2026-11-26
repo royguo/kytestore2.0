@@ -38,21 +38,7 @@ class ChunkSdk {
     return *this;
   }
   Status Open(const ChunkSdkOptions& options) {
-    if (client_) return {KYTESTORE_INVALID_ARGUMENT, "Chunk SDK already open"};
-    kytestore_client_options_v2_t options_v2;
-    kytestore_client_options_v2_init(&options_v2);
-    auto& config=options_v2.base;
-    options_v2.max_connections=options.max_connections; options_v2.max_append_batch=options.max_append_batch;
-    options_v2.metrics_sample_every=options.metrics_sample_every;
-    const kytestore_client_target_options_t target{options.target.node_id.c_str(),options.target.disk_id.c_str(),
-        options.target_refresh_failures,options.resolve_target,options.resolve_context};
-    config.host = options.host.c_str(); config.port = options.port;
-    config.timeout_us = options.timeout_us;
-    config.max_inflight_requests = options.max_inflight_requests;
-    config.max_inflight_bytes = options.max_inflight_bytes;
-    kytestore_error_t error{};
-    const auto code = kytestore_client_open_target(&options_v2, &target, &client_, &error);
-    return {code, error.message, static_cast<kytestore_status_t>(error.cause_code)};
+    return OpenWith(options, kytestore_client_open_target);
   }
   void Close() noexcept { kytestore_client_close(std::exchange(client_, nullptr)); }
   Status Shutdown() {
@@ -72,6 +58,9 @@ class ChunkSdk {
   Status CreateChunk(uint64_t id) { return Invoke([&](auto* e) { return kytestore_chunk_create(client_, id, e); }); }
   Status CreateChunk(uint64_t id, ChunkCreateOptions options) {
     return Invoke([&](auto* e) { return kytestore_chunk_create_with_options(client_,id,options.capacity,options.preallocate,e); });
+  }
+  Status CreateUnit(uint64_t id, uint64_t capacity, ReplicaType type, uint16_t shard, uint64_t& uid, uint64_t creation_tag=0) {
+    return Invoke([&](auto* e) { return kytestore_chunk_create_tagged(client_,id,capacity,0,static_cast<uint16_t>(type),shard,creation_tag,&uid,e); });
   }
   ChunkAppendResult AppendChunk(uint64_t id,uint64_t unique_id, uint64_t expect_offset,std::string_view data) {
     ChunkAppendResult result;
@@ -108,9 +97,23 @@ class ChunkSdk {
     bytes_read=0;
     return Invoke([&](auto* e) { return kytestore_chunk_read_into(client_,id,offset,buffer,length,&bytes_read,e); });
   }
+  Status ReadUnitInto(uint64_t id,uint64_t uid,uint64_t offset,void* buffer,size_t length,uint64_t& bytes_read) {
+    bytes_read=0;
+    return Invoke([&](auto* e) { return kytestore_chunk_read_unit(client_,id,uid,offset,buffer,length,&bytes_read,e); });
+  }
+  Status InspectCreation(uint64_t id,uint64_t tag,ChunkInfo& info) {
+    info={}; info.struct_size=sizeof(info); info.version=KYTESTORE_CHUNK_INFO_VERSION;
+    return Invoke([&](auto* e) { return kytestore_chunk_inspect_creation(client_,id,tag,&info,e); });
+  }
   Status GetChunkInfo(uint64_t id,ChunkInfo& info) {
     info={}; info.struct_size=sizeof(info); info.version=KYTESTORE_CHUNK_INFO_VERSION;
     return Invoke([&](auto* e) { return kytestore_chunk_get_info(client_,id,&info,e); });
+  }
+  // Recovery control for one bound disk. On success observation contains the
+  // durable local EOF, health, readable extent and lifecycle journal sequence.
+  Status FreezeChunk(uint64_t id,uint64_t uid,ChunkFreezeToken token,ChunkInfo& observation) {
+    observation={}; observation.struct_size=sizeof(observation); observation.version=KYTESTORE_CHUNK_INFO_VERSION;
+    return Invoke([&](auto* e){ return kytestore_chunk_freeze(client_,id,uid,token.writer_epoch,token.freeze_operation_id,&observation,e); });
   }
   Status TrimChunk(uint64_t id, uint64_t unique_id, uint64_t offset, uint64_t length) {
     return Invoke([&](auto* e) { return kytestore_chunk_trim(client_, id, unique_id, offset, length, e); });
@@ -118,8 +121,10 @@ class ChunkSdk {
   ChunkSealResult SealChunk(uint64_t id, const ChunkSealOptions& options) {
     ChunkSealResult result;
     kytestore_error_t error{};
-    result.code = kytestore_chunk_seal(client_, id, options.final_size, options.revision, options.seal_time,
-                                       options.unique_id, &result.info, &error);
+    result.code = options.freeze.Empty()
+        ? kytestore_chunk_seal(client_,id,options.final_size,options.revision,options.seal_time,options.unique_id,&result.info,&error)
+        : kytestore_chunk_seal_frozen(client_,id,options.final_size,options.revision,options.seal_time,options.unique_id,
+                                      options.freeze.writer_epoch,options.freeze.freeze_operation_id,&result.info,&error);
     result.cause_code=static_cast<kytestore_status_t>(error.cause_code);
     if (!client_) { result.code = KYTESTORE_CLOSED; result.message = "Chunk SDK is closed"; }
     else result.message = error.message;
@@ -128,6 +133,26 @@ class ChunkSdk {
   Status DeleteChunk(uint64_t id, uint64_t unique_id) {
     return Invoke([&](auto* e) { return kytestore_chunk_delete(client_, id, unique_id, e); });
   }
+ protected:
+  template<class OpenTarget>
+  Status OpenWith(const ChunkSdkOptions& options, OpenTarget open) {
+    if (client_) return {KYTESTORE_INVALID_ARGUMENT, "Chunk SDK already open"};
+    kytestore_client_options_v2_t options_v2;
+    kytestore_client_options_v2_init(&options_v2);
+    auto& config=options_v2.base;
+    options_v2.max_connections=options.max_connections; options_v2.max_append_batch=options.max_append_batch;
+    options_v2.metrics_sample_every=options.metrics_sample_every;
+    const kytestore_client_target_options_t target{options.target.node_id.c_str(),options.target.disk_id.c_str(),
+        options.target_refresh_failures,options.resolve_target,options.resolve_context};
+    config.host = options.host.c_str(); config.port = options.port;
+    config.timeout_us = options.timeout_us;
+    config.max_inflight_requests = options.max_inflight_requests;
+    config.max_inflight_bytes = options.max_inflight_bytes;
+    kytestore_error_t error{};
+    const auto code = open(&options_v2, &target, &client_, &error);
+    return {code, error.message, static_cast<kytestore_status_t>(error.cause_code)};
+  }
+
  private:
   template <class Function> Status Invoke(Function&& function) {
     if (!client_) return {KYTESTORE_CLOSED, "Chunk SDK is closed"};

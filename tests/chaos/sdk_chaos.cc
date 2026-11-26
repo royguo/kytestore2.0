@@ -1,0 +1,434 @@
+#include "blob_chaos.h"
+#include "kyte/protocol/control_listener.h"
+#include "kyte/protocol/meta_catalog.h"
+#include "kyte/protocol/meta_io.h"
+#include "kyte/protocol/root_rpc.h"
+#include "kytestore/protocol/chunk_rpc.h"
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <iostream>
+#include <numeric>
+
+namespace kytestore::chaos {
+using Catalog = kyte::protocol::MetaCatalogWire;
+using MapWire = kyte::protocol::MetaIoWire;
+using Root = kyte::root::RootWire;
+using Socket = kyte::protocol::ControlSocket;
+using Deadline = kyte::v2::local::IoDeadline;
+
+enum class Fault { Discovery, CreateReply, MapReply, ReadCrc, AllReadCrc, HandleBudget, AppendReply, CrcAndBusy, SlowDisk };
+constexpr std::array kFaultNames{"drop_discovery", "drop_create_ack", "drop_read_map", "bad_replica_crc",
+                                 "all_replica_crc", "handle_budget", "drop_append_ack", "crc_and_busy", "slow_disk_isolation"};
+
+// Script only the peer responses used by the SDK. No service or database runs in this suite.
+class Peers {
+ public:
+  Peers(Fault fault, uint64_t seed) : fault_(fault), data_(Payload(seed, 8192)) {
+    for (size_t i = 0; i < disks_.size(); ++i)
+      Require(disks_[i].Start("127.0.0.1", 0, 2, [this, i](int fd) { Disk(fd, i); }).ok(), "start mock disk");
+    Require(meta_.Start("127.0.0.1", 0, 1, [this](int fd) { Meta(fd); }).ok(), "start mock MS");
+    Require(root_.Start("127.0.0.1", 0, 1, [this](int fd) { Discover(fd); }).ok(), "start mock RS");
+  }
+
+  void Trial(uint64_t seed) {
+    Sdk sdk;
+    auto addr = "127.0.0.1:" + std::to_string(root_.port());
+    if (fault_ == Fault::SlowDisk) {
+      SlowDiskTrial(addr, 2);
+      SlowDiskTrial(addr, 1);
+      return;
+    }
+    SdkOptions options{addr, 700, 150, 100};
+    if (fault_ == Fault::HandleBudget) options.max_memory_bytes = 256U << 10;
+    Check(sdk.Initialize(options), "initialize");
+    BlobId id{};
+    auto status = sdk.CreateBlob({65536, ReplicaType::Replica, "seeded", {}, 2}, id);
+    if (fault_ == Fault::Discovery || fault_ == Fault::CreateReply) {
+      if (fault_ == Fault::CreateReply) {
+        Require(status.code == KYTESTORE_OUTCOME_UNKNOWN && !id.low && !id.high, "lost create ACK reported definite outcome");
+      } else {
+        Require((status.code == KYTESTORE_UNAVAILABLE || status.code == KYTESTORE_DEADLINE_EXCEEDED) &&
+                !id.high && !id.low, "discovery outage exposed a created ID");
+      }
+      enabled_ = false;
+      // A fresh caller can distinguish a discovery failure from a lost creation receipt.
+      Sdk fresh;
+      Check(fresh.Initialize({addr}), "fresh SDK");
+      if (fault_ == Fault::Discovery) Check(fresh.CreateBlob({65536, ReplicaType::Replica, "seeded", {}, 2}, id), "create after recovery");
+      Check(fresh.LookupBlobId("seeded", id), "lookup after acknowledgement loss");
+      Require(id.high == kId.high && id.low == kId.low && !operation_changed_, "create replay changed identity");
+    } else {
+      Check(status, "create");
+      Require(id.high == kId.high && id.low == kId.low, "wrong blob ID");
+      if (fault_ == Fault::AppendReply) WriteWithoutReceipt(sdk, id);
+      else ReaderTrial(sdk, id, addr, seed);
+    }
+    Require(hits_ > 0, "selected fault did not fire");
+  }
+  unsigned Hits() const { return hits_.load(); }
+
+ private:
+  static constexpr BlobId kId{7, 41};
+  ChunkServerTarget Target(size_t i) const { return {"node" + std::to_string(i), "disk" + std::to_string(i)}; }
+
+  void WriteWithoutReceipt(Sdk& sdk, BlobId id) {
+    BlobHandle writer;
+    Check(sdk.OpenBlob(id, BlobOpenMode::Append, writer), "open writer");
+    BlobAppendResult out{};
+    Completion done;
+    Check(writer.AppendAsync(data_, out, done), "queue Append with a lost receipt");
+    Require(done.Wait().code == KYTESTORE_OUTCOME_UNKNOWN && !out.length, "lost Append ACK reported a definite range");
+    Require(writer.Append("next", out).code == KYTESTORE_OUTCOME_UNKNOWN, "uncertain writer accepted another append");
+    for (const auto& count : append_calls_) Require(count.load() == 1, "missing or replayed unit Append");
+    Require(hits_ == disks_.size(), "a disk observed unexpected append bytes, offset or UID");
+  }
+
+  void SlowDiskTrial(const std::string& addr, uint32_t depth) {
+    Sdk sdk;
+    SdkOptions opts{addr, 5000, 3000, 100};
+    opts.io_threads = 1;
+    opts.max_inflight_rpcs = depth;
+    Check(sdk.Initialize(opts), "initialize a bounded network owner");
+    const std::string_view expected(data_.data(), 4096);
+    std::array<BlobHandle, 5> handles;
+    for (size_t i = 0; i < handles.size(); ++i) {
+      BlobId blob{kId.high, kId.low + (i == 4)};
+      Check(sdk.OpenBlob(blob, BlobOpenMode::ReadOnly, handles[i]), "open isolation reader");
+      ReadExactly(handles[i], 0, expected, false);
+    }
+    {
+      std::lock_guard lock(gate_mutex_);
+      hold_disk_ = true;
+      slow_arrived_ = healthy_arrived_ = false;
+    }
+    std::array<Completion, 5> done;
+    std::array<std::array<char, 4096>, 5> buffers{};
+    std::array<size_t, 5> sizes{};
+    auto submit = [&](size_t i) {
+      Check(handles[i].PReadAsync(0, buffers[i].data(), buffers[i].size(), sizes[i], done[i]), "submit isolation read");
+    };
+    for (size_t i = 0; i < 4; ++i) submit(i);
+    std::unique_lock lock(gate_mutex_);
+    const bool slow = gate_.wait_for(lock, std::chrono::seconds(1), [&] { return slow_arrived_; });
+    lock.unlock();
+    submit(4);
+    lock.lock();
+    const auto wait = std::chrono::milliseconds(depth == 1 ? 40 : 750);
+    const bool healthy = gate_.wait_for(lock, wait, [&] { return healthy_arrived_; });
+    lock.unlock();
+    if (healthy) Check(done[4].Wait(), "healthy callback while slow disk is held");
+    lock.lock();
+    hold_disk_ = false;
+    lock.unlock();
+    gate_.notify_all();
+    for (size_t i = 0; i < handles.size(); ++i) {
+      if (i != 4 || !healthy) Check(done[i].Wait(), "isolation read completion");
+      Require(sizes[i] == expected.size() && std::string_view(buffers[i].data(), sizes[i]) == expected,
+              "isolation read bytes changed");
+      Check(handles[i].Close(), "close isolation handle");
+    }
+    std::string metrics;
+    Check(sdk.GetMetricsText(metrics), "isolation limits");
+    Require(slow && healthy == (depth > 1) &&
+            metrics.find("kytestore_sdk_blob_io_threads 1\n") != std::string::npos &&
+            metrics.find("kytestore_sdk_blob_inflight_rpcs_peak " + std::to_string(depth) + "\n") != std::string::npos &&
+            metrics.find("kytestore_sdk_blob_inflight_rpcs 0\n") != std::string::npos, "network depth or disk isolation");
+    ++hits_;
+  }
+  void ReaderTrial(Sdk& sdk, BlobId id, const std::string& addr, uint64_t seed) {
+    BlobHandle h;
+    auto status = sdk.OpenBlob(id, BlobOpenMode::ReadOnly, h);
+    if (fault_ == Fault::MapReply) {
+      Require(!status.ok(), "incomplete map published a handle");
+      enabled_ = false;
+      Sdk fresh;
+      Check(fresh.Initialize({addr}), "reopen SDK");
+      Check(fresh.OpenBlob(id, BlobOpenMode::ReadOnly, h), "reopen after map loss");
+    } else {
+      Check(status, "open reader");
+    }
+    if (fault_ == Fault::HandleBudget) {
+      const auto before = map_reads_.load();
+      char byte{};
+      size_t got = 1;
+      Require(h.PRead(0, &byte, 1, got).code == KYTESTORE_OUT_OF_MEMORY && !got && map_reads_ == before,
+              "local connection admission refreshed metadata");
+      std::vector<BlobHandle> readers;
+      for (size_t i = 0; i < 256; ++i) {
+        BlobHandle next;
+        auto opened = sdk.OpenBlob(id, BlobOpenMode::ReadOnly, next);
+        if (!opened.ok()) {
+          Require(opened.code == KYTESTORE_OUT_OF_MEMORY && !readers.empty(), "unexpected handle admission failure");
+          ++hits_;
+          break;
+        }
+        readers.push_back(std::move(next));
+      }
+      Require(hits_ != 0, "handle budget did not reject a new handle");
+      readers.clear();
+      BlobHandle recovered;
+      Check(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, recovered), "released handle budget");
+    } else {
+      size_t at = seed % 2048, length = 1 + seed % 4096;
+      auto expected = std::string_view(data_).substr(at, length);
+      const auto before = map_reads_.load();
+      if (fault_ == Fault::AllReadCrc) {
+        Completion done;
+        std::string out(length, '?');
+        size_t got = 123;
+        Check(h.PReadAsync(at, out.data(), length, got, done), "submit failed-source read");
+        auto s = done.Wait();
+        Require(s.code == KYTESTORE_CRC_FAILED && got == 0 && map_reads_ == before + 1,
+                "exhausted sources lost the CRC error or the single refresh bound");
+        publish_last_byte_ = true;
+        s = h.PRead(data_.size() - 1, out.data(), 1, got);
+        Require(s.code == KYTESTORE_CRC_FAILED && !got && map_reads_ == before + 2,
+                "EOF discovery and exhausted sources each spent a refresh on the same PRead");
+        enabled_ = false;
+        // A fresh SDK has no negative source cache.
+        Sdk fresh;
+        Check(fresh.Initialize({addr}), "new read SDK");
+        BlobHandle clean;
+        Check(fresh.OpenBlob(id, BlobOpenMode::ReadOnly, clean), "reopen healthy source");
+        ReadExactly(clean, at, expected, false);
+      } else if (fault_ == Fault::CrcAndBusy) {
+        std::string out(length, '?');
+        size_t got = 123;
+        auto s = h.PRead(at, out.data(), length, got);
+        Require((s.code == KYTESTORE_CRC_FAILED || s.code == KYTESTORE_BUSY) && !got &&
+                hits_ >= 2 && map_reads_ == before, "admission on a remaining route triggered a map lookup");
+      } else {
+        ReadExactly(h, at, expected, true);
+        ReadExactly(h, at + 1, expected.substr(1), false);
+        Require(map_reads_ == before, "readable cached route triggered a map lookup");
+      }
+    }
+    Check(h.Close(), "close");
+  }
+
+  void Discover(int fd) {
+    Deadline deadline(1'000'000);
+    Root::Frame frame;
+    Root::Request request;
+    if (!Socket::Transfer(fd, frame, false, deadline) || !Root::Decode(frame, request).ok() ||
+        request.op != Root::Request::Discover) return;
+    if (enabled_ && fault_ == Fault::Discovery) { ++hits_; return; }
+    Root::Reply reply{};
+    reply.count = 1;
+    reply.namespace_id = kId.high;
+    Root::Encode(reply, frame);
+    if (!Socket::Transfer(fd, frame, true, deadline)) return;
+    Root::Encode(ChunkServerEndpoint{"127.0.0.1", meta_.port()}, frame);
+    Socket::Transfer(fd, frame, true, deadline);
+  }
+
+  void Meta(int fd) {
+    Deadline deadline(1'000'000);
+    Catalog::Frame frame;
+    if (!Socket::Transfer(fd, frame, false, deadline)) return;
+    if (Catalog::Matches(frame)) {
+      Catalog::Request req;
+      if (!Catalog::Decode(frame, req).ok()) return;
+      Catalog::Reply reply{kId.high, {}, kId};
+      if (req.op == Catalog::Op::Create) {
+        auto id = std::pair{req.operation_high, req.operation_low};
+        if (created_ && operation_ != id) operation_changed_ = true;
+        operation_ = id;
+        created_ = true;
+        if (enabled_ && fault_ == Fault::CreateReply) { ++hits_; return; }
+      } else if (!created_) reply.status.code = client::Code::kNotFound;
+      Catalog::Encode(reply, frame);
+      Socket::Transfer(fd, frame, true, deadline);
+      return;
+    }
+    MapWire::Header request;
+    std::string body;
+    if (!MapWire::Decode(frame, request) || !MapWire::Receive(fd, request, body, deadline)) return;
+    if (request.op != MapWire::Op::OpenRead) {
+      WriterReply(fd, request, deadline);
+      return;
+    }
+    ++map_reads_;
+    if (enabled_ && fault_ == Fault::MapReply) {
+      ++hits_;
+      kyte::meta::RowWriter reply;
+      reply(kyte::meta::Status{}, uint32_t{0});
+      MapWire::Encode(request, reply.data, frame);
+      if (Socket::Transfer(fd, frame, true, deadline))
+        Socket::Transfer(fd, std::span(reply.data).first(reply.data.size() / 2), true, deadline);
+      return;
+    }
+    kyte::meta::BlobReadMap map;
+    const auto eof = data_.size() - (fault_ == Fault::AllReadCrc && !publish_last_byte_);
+    map.info = {kId, 65536, 0, eof, 1, ReplicaType::Replica, {}, 2};
+    auto& block = map.blocks.emplace_back();
+    block.groups.push_back({0, 1});
+    for (size_t i = 0; i < disks_.size(); ++i) {
+      block.targets.push_back({Target(i), {"127.0.0.1", disks_[i].port()}});
+      block.chunk_ids.push_back(1);
+      block.unique_ids.push_back(i + 1);
+      block.target_indices.push_back(i);
+    }
+    if (fault_ == Fault::SlowDisk) {
+      BlobId id{};
+      kyte::meta::RowReader input(body);
+      input(id);
+      if (id.high != kId.high || id.low < kId.low || id.low > kId.low + 1) return;
+      const auto disk = id.low - kId.low;
+      map.info.blob = id;
+      map.info.replica_count = 1;
+      block.targets = {block.targets[disk]};
+      block.unique_ids = {disk + 1};
+      block.chunk_ids = {1};
+      block.target_indices = {0};
+    }
+    MapWire::SendReadMap(fd, request, map, deadline);
+  }
+
+  // A single, empty two-replica placement is enough to exercise the public writer.
+  void WriterReply(int fd, const MapWire::Header& h, const Deadline& deadline) {
+    using namespace kyte::meta;
+    using Op = MapWire::Op;
+    RowWriter body;
+    body(kyte::meta::Status{}, uint32_t{0});
+    if (h.op == Op::Session || h.op == Op::Renew) {
+      body(SessionLease{kId.high, 1, 1, 60'000'000});
+    } else if (h.op == Op::OpenWrite || h.op == Op::Commit) {
+      ChunkPlan plan;
+      plan.key = {1, 0, 1};
+      plan.writer_epoch = 1;
+      plan.capacity_bytes = plan.unit_capacity_bytes = 65536;
+      plan.replica_count = 2;
+      for (uint16_t i = 0; i < disks_.size(); ++i)
+        plan.replicas.push_back({i, Target(i), h.op == Op::Commit ? uint64_t(i + 1) : 0,
+                                 UnitRole::Replica, i, 1, {"127.0.0.1", disks_[i].port()}});
+      if (h.op == Op::OpenWrite) {
+        WriteView view;
+        view.owner = {kId, 1, 1};
+        auto& state = view.view.state;
+        state.blob = kId;
+        state.capacity_bytes = 65536;
+        state.map_version = 1;
+        state.replica_count = 2;
+        view.candidate = PreparedChunk{std::move(plan), {}, 5};
+        body(Decision<WriteView>{std::move(view)});
+      } else body(CommittedChunk{std::move(plan), 0, 0, 2});
+    } else if (h.op == Op::Close) body(Decision<AdoptedEnd>{Pending{1000}});
+    else if (h.op == Op::EndSession) body(std::monostate{});
+    else return;
+    Catalog::Frame frame;
+    MapWire::Encode(h, body.data, frame);
+    if (Socket::Transfer(fd, frame, true, deadline)) Socket::Transfer(fd, body.data, true, deadline);
+  }
+
+  void Disk(int fd, size_t i) {
+    using Codec = wire::FrameCodec;
+    using Slot = wire::HeaderSlot;
+    for (;;) {
+      Deadline deadline(2'000'000);
+      wire::Header h;
+      auto bytes = [](wire::Header& header) { return std::span(reinterpret_cast<char*>(header.data()), header.size()); };
+      if (!Socket::Transfer(fd, bytes(h), false, deadline)) return;
+      const auto op = Codec::GetOperation(Codec::Decode(h, Slot::OperationOrStatus));
+      const auto len = Codec::Decode(h, Slot::Length);
+      std::string body;
+      bool corrupt = false;
+      auto reply = Codec::ResponseHeader(h);
+      if (op == wire::Operation::BindTarget) {
+        if (len > Codec::kMaxTargetBytes) return;
+        body.resize(len);
+        if (!Socket::Transfer(fd, body, false, deadline)) return;
+        body = Codec::EncodeTarget(Target(i));
+      } else if (op == wire::Operation::Create) {
+        Codec::Encode(reply, Slot::CreatedUid, i + 1);
+      } else if (op == wire::Operation::Append) {
+        ++append_calls_[i];
+        if (len != data_.size() || Codec::Decode(h, Slot::Offset) != 0 ||
+            Codec::Decode(h, Slot::UniqueId) != i + 1) return;
+        body.resize(len);
+        if (!Socket::Transfer(fd, body, false, deadline) || body != data_) return;
+        ++hits_;
+        return;  // Each peer accepted exactly these bytes before disconnecting.
+      } else if (op == wire::Operation::Read) {
+        const auto at = Codec::Decode(h, Slot::Offset);
+        if (Codec::Decode(h, Slot::ChunkId) != 1 || Codec::Decode(h, Slot::UniqueId) != i + 1 ||
+            at > data_.size() || len > data_.size() - at) return;
+        if (fault_ == Fault::SlowDisk) {
+          std::unique_lock lock(gate_mutex_);
+          if (hold_disk_) {
+            (i ? healthy_arrived_ : slow_arrived_) = true;
+            gate_.notify_all();
+            if (!i && !gate_.wait_for(lock, std::chrono::seconds(2), [&] { return !hold_disk_; })) return;
+          }
+        }
+        body = data_.substr(at, len);
+        // Corrupt the first selected replica regardless of the SDK's affinity seed.
+        int unset = -1;
+        if (fault_ == Fault::ReadCrc) bad_disk_.compare_exchange_strong(unset, static_cast<int>(i));
+        if (fault_ == Fault::CrcAndBusy && i == 1) {
+          ++hits_;
+          Codec::Encode(reply, Slot::OperationOrStatus, static_cast<uint64_t>(client::Code::kBusy));
+          body.clear();
+        } else if (enabled_ && (fault_ == Fault::AllReadCrc || fault_ == Fault::CrcAndBusy ||
+                                bad_disk_ == static_cast<int>(i))) {
+          ++hits_;
+          corrupt = true;
+        }
+      } else return;
+      Codec::Encode(reply, Slot::Length, body.size());
+      Codec::Encode(reply, Slot::Crc, kyte::v2::local::ExtendCrc32c(Codec::HeaderCrc(reply), body));
+      if (corrupt && !body.empty()) body.front() ^= 1;
+      if (!Socket::Transfer(fd, bytes(reply), true, deadline) || !Socket::Transfer(fd, body, true, deadline)) return;
+    }
+  }
+
+  std::mutex gate_mutex_;
+  std::condition_variable gate_;
+  bool hold_disk_ = false, slow_arrived_ = false, healthy_arrived_ = false;
+  Fault fault_;
+  const std::string data_;
+  std::atomic<bool> enabled_{true}, operation_changed_{false};
+  std::atomic<unsigned> hits_{0};
+  std::atomic<unsigned> map_reads_{0};
+  std::atomic<bool> publish_last_byte_{false};
+  std::atomic<int> bad_disk_{-1};
+  std::array<std::atomic<unsigned>, 2> append_calls_{};
+  // Catalog requests are serialized by the single mock MS listener worker.
+  bool created_ = false;
+  std::pair<uint64_t, uint64_t> operation_{};
+  std::array<kyte::protocol::ControlListener, 2> disks_;
+  kyte::protocol::ControlListener meta_, root_;
+};
+
+int Run(uint64_t seed, unsigned trials) {
+  std::mt19937_64 random(seed);
+  std::array<unsigned, kFaultNames.size()> order{}, hits{};
+  std::iota(order.begin(), order.end(), 0);
+  for (unsigned i = 0; i < trials; ++i) {
+    if (i % order.size() == 0) std::shuffle(order.begin(), order.end(), random);
+    auto index = order[i % order.size()];
+    auto trial_seed = random();
+    std::cerr << "trial=" << i << " seed=" << trial_seed << " fault=" << kFaultNames[index] << '\n';
+    Peers peers(static_cast<Fault>(index), trial_seed);
+    peers.Trial(trial_seed);
+    hits[index] += peers.Hits();
+  }
+  std::cout << "{\"trials\":" << trials << ",\"sites\":{";
+  for (size_t i = 0; i < hits.size(); ++i)
+    std::cout << (i ? "," : "") << '"' << kFaultNames[i] << "\":{\"hits\":" << hits[i] << '}';
+  std::cout << "}}\n";
+  return 0;
+}
+}  // namespace kytestore::chaos
+
+int main(int argc, char** argv) {
+  if (argc != 3) return 2;
+  try {
+    return kytestore::chaos::Run(std::stoull(argv[1]), std::stoul(argv[2]));
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 1;
+  }
+}

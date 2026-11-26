@@ -1,6 +1,7 @@
 #pragma once
 #include "kyte/admission.h"
 #include "kyte/root/membership.h"
+#include "kytestore/client/chunk_profile.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -35,6 +36,7 @@ struct ServerPlacementOptions {
   std::vector<unsigned> helper_cpus;
 };
 struct MembershipOptions : root::LeasePolicy {
+  static constexpr uint64_t kDependencyRetryUs = 1000000;
   std::vector<kytestore::ChunkServerEndpoint> rootserver_endpoints;
   std::string node_config_dir="/var/lib/kytestore",advertise_address;
   uint64_t interval_seconds=kDefaultIntervalSeconds;
@@ -59,7 +61,7 @@ struct MetadataOptions {
 struct ChunkStoreOptions {
   static constexpr uint64_t kWriteSeqReservationSize=uint64_t{1}<<40;
   static constexpr size_t kMaxIoBatchPages=256;
-  uint64_t max_chunk_bytes=1ULL<<40;
+  uint64_t max_chunk_bytes=kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;
   uint64_t tail_cache_bytes=64ULL<<20;
   unsigned stop_writing_capacity_rate=90; // Percent of usable physical capacity.
   static constexpr bool ValidStopWritingCapacityRate(uint64_t rate) { return rate>=1 && rate<=100; }
@@ -118,7 +120,7 @@ struct SpdkChunkOptions {
   static constexpr uint32_t kMaxIoDepth=256;
   HandleCacheOptions handles;
   uint64_t device_bytes = 128ULL << 20;
-  uint64_t chunk_bytes = 8ULL << 20;  // Physical reservation per chunk, rounded to clusters.
+  uint64_t chunk_bytes = 0;  // Optional physical reservation override, rounded to allocation clusters.
   uint32_t memory_mib = 256;
   enum class Device { Malloc, Aio, Nvme } device = Device::Malloc;
   std::string address; // Existing AIO image path, or PCI BDF for NVMe.

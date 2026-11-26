@@ -115,7 +115,19 @@ void MetricsEncoder::Visit(const MetricsSnapshot& s,const Visitor& emit) {
   counter("kytestore_chunkserver_admission_rejected_total",s.admission.rejected);
   gauge("kytestore_chunkserver_inflight_requests",s.admission.inflight);
   gauge("kytestore_chunkserver_inflight_bytes",s.admission.inflight_bytes);
-  gauge("kytestore_chunkserver_max_qps",s.admission_config.max_qps);
+  for (size_t i=0; i<kyte::kAdmissionTrafficNames.size(); ++i) {
+    const auto traffic=static_cast<kyte::AdmissionTraffic>(i);
+    const auto name=kyte::kAdmissionTrafficNames[i];
+    const auto& rate=s.admission_config.Rate(traffic);
+    emit("kytestore_chunkserver_max_qps","gauge",rate.max_qps,{{"operation",name}});
+    emit("kytestore_chunkserver_foreground_throttled_total","counter",s.admission.throttled[i].qps,
+         {{"operation",name},{"limit","qps"}});
+    if (traffic!=kyte::AdmissionTraffic::Control) {
+      emit("kytestore_chunkserver_foreground_limit_bytes_per_second","gauge",rate.mib_per_second<<20,{{"operation",name}});
+      emit("kytestore_chunkserver_foreground_throttled_total","counter",s.admission.throttled[i].bandwidth,
+           {{"operation",name},{"limit","bandwidth"}});
+    }
+  }
   gauge("kytestore_chunkserver_max_inflight_requests",s.admission_config.max_inflight);
   gauge("kytestore_chunkserver_oldest_inflight_seconds",s.admission.oldest_age_us/1000000.0);
   counter("kytestore_chunkserver_transport_errors_total",s.transport.transport_errors);
@@ -377,9 +389,9 @@ void MetricsEncoder::LogSummary(const MetricsSnapshot& s,const MetricsSnapshot& 
   log_queue("io_resume",s.rpc.resources.io_resume,previous.rpc.resources.io_resume);
   const auto& h=s.rpc.resources.handles;
   const auto& m=s.rpc.resources.metadata;
-  LOG(INFO,"metrics_metadata seq=%llu records=%llu preparing=%llu locators=%llu bytes=%llu peak_bytes=%llu byte_limit=%llu record_limit=%llu rejected=%llu writable=%llu sealed=%llu broken_readonly=%llu broken_not_available=%llu logical_deleted=%llu",
+  LOG(INFO,"metrics_metadata seq=%llu records=%llu preparing=%llu locators=%llu bytes=%llu peak_bytes=%llu byte_limit=%llu record_limit=%llu rejected=%llu writable=%llu frozen=%llu sealed=%llu broken_readonly=%llu broken_not_available=%llu logical_deleted=%llu",
       u(s.sequence),u(m.records),u(m.preparing),u(m.locators),u(m.bytes),u(m.peak_bytes),u(m.byte_limit),u(m.record_limit),u(m.rejected),
-      u(m.states[KYTESTORE_CHUNK_WRITABLE]),u(m.states[KYTESTORE_CHUNK_SEALED_STATE]),
+      u(m.states[KYTESTORE_CHUNK_WRITABLE]),u(m.states[KYTESTORE_CHUNK_FROZEN_STATE]),u(m.states[KYTESTORE_CHUNK_SEALED_STATE]),
       u(m.states[KYTESTORE_CHUNK_BROKEN_READONLY]),u(m.states[KYTESTORE_CHUNK_BROKEN_NOT_AVAILABLE]),
       u(m.states[KYTESTORE_CHUNK_LOGICAL_DELETED]));
   LOG(INFO,"metrics_handles seq=%llu resident=%llu capacity=%llu pinned=%llu peak=%llu hits=%llu misses=%llu evictions=%llu busy=%llu close_errors=%llu",

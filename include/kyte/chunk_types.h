@@ -97,7 +97,8 @@ using kytestore::ChunkPhase;
 using kytestore::ReplicaHealth;
 using kytestore::ChunkDisposition;
 inline constexpr std::array<const char*,KYTESTORE_CHUNK_STATE_COUNT> kChunkStatusNames{
-    "writable","sealed","broken_readonly","logical_deleted","broken_not_available"};
+    "writable","sealed","broken_readonly","logical_deleted","broken_not_available","frozen"};
+using kytestore::ChunkFreezeToken;
 constexpr bool IsBroken(ChunkStatus status) {
   return status==ChunkStatus::BrokenReadOnly || status==ChunkStatus::BrokenNotAvailable;
 }
@@ -178,6 +179,7 @@ struct DamageInfo {
 // Copied with directory snapshots. Only damaged replicas allocate the range list.
 struct ReplicaControl {
   SealTarget target{};
+  ChunkFreezeToken freeze{};
   std::shared_ptr<const DamageInfo> damage;
   uint64_t old_tail_write_seq_sn=0;
   uint32_t old_tail_crc=0;
@@ -198,7 +200,7 @@ struct ReplicaControl {
     return true;
   }
   bool operator==(const ReplicaControl& r) const {
-    return target==r.target && pending_end==r.pending_end && pending_crc==r.pending_crc && pending_write==r.pending_write && verify_old_tail==r.verify_old_tail &&
+    return freeze==r.freeze && target==r.target && pending_end==r.pending_end && pending_crc==r.pending_crc && pending_write==r.pending_write && verify_old_tail==r.verify_old_tail &&
         old_tail_crc==r.old_tail_crc && old_tail_write_seq_sn==r.old_tail_write_seq_sn &&
         (damage==r.damage || (damage && r.damage && *damage==*r.damage));
   }
@@ -230,7 +232,7 @@ struct ChunkState : ReplicaControl {
   struct RecoverySource { ChunkDisposition status; bool recheck_pending; uint64_t read_limit; ReplicaControl control; };
   std::optional<RecoverySource> recovered_from{};
   ChunkCreateProfile options{};
-  bool NeedsSeal() const { return target.revision && !WasSealed() && status==ChunkStatus::Writable; }
+  bool NeedsSeal() const { return target.revision && (status==ChunkStatus::Writable || status==ChunkStatus::Frozen); }
   bool NeedsLocalRecheck() const { return recheck_pending || NeedsSeal(); }
   bool NeedsReclaim() const { return status==ChunkStatus::LogicalDeleted; }
   bool NeedsWriteRecovery() const { return pending_write || (recovery_flags & kytestore::client::kWriteRecoveryRequired); }
@@ -248,7 +250,7 @@ struct ChunkState : ReplicaControl {
     return ReadyForRepair() && version.revision && (!target.revision || target==version);
   }
   bool CanRestoreAs(ChunkStatus next) const noexcept {
-    return next==ChunkStatus::Sealed || (next==ChunkStatus::Writable && !WasSealed());
+    return next==status.HealthyStatus() || (next==ChunkStatus::Sealed && status.phase==ChunkPhase::Unsealed);
   }
   void SetStatus(ChunkStatus next) noexcept {
     status.Set(next);
@@ -273,6 +275,13 @@ struct ChunkState : ReplicaControl {
 // Live allocation geometry. Unallocated thin extents consume no units.
 struct DiskAllocationSpace {
   uint64_t total_units=0,free_units=0,unit_bytes=0;
+  bool AllowsGrowth(unsigned rate, uint64_t growth, uint64_t reserved=0) const {
+    if (!unit_bytes) return true;
+    if (free_units>total_units) return false;
+    using Wide = unsigned __int128;
+    const Wide used=total_units-free_units, limit=Wide(total_units)*rate;
+    return used*100<limit && (used+growth+reserved)*100<=limit;
+  }
   uint64_t UnitsFor(uint64_t bytes) const { return bytes/unit_bytes+(bytes%unit_bytes!=0); }
 };
 struct DiskSpaceUsage {
@@ -405,10 +414,10 @@ struct JournalRecord {
   bool install=false;
   ReplicaControl control{};
   bool ValidReplacement() const noexcept {
-    if(!status.ValidBound(length,read_limit)) return false;
+    if(!status.ValidBound(length,read_limit) || !status.ValidFreezeOperationIdentity(control.freeze,control.target.revision)) return false;
     if(!install && !replaces_unique_id) return true;
     return status==ChunkStatus::Sealed && control.target.revision && control.target.size==length && control.target.time==seal_time &&
-           unique_id && unique_id!=replaces_unique_id && !(install && replaces_unique_id) && !logical_delete_sn && !recheck_pending;
+           unique_id && unique_id!=replaces_unique_id && control.freeze.Empty() && !(install && replaces_unique_id) && !logical_delete_sn && !recheck_pending;
   }
 };
 }

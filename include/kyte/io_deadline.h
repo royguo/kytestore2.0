@@ -17,6 +17,12 @@ class IoDeadline {
     return now<expires_?expires_-now:0;
   }
   bool Expired() const { return Remaining()==0; }
+  uint64_t ExpiresUs() const noexcept { return expires_; }
+  static IoDeadline Until(uint64_t monotonic_us) noexcept {
+    IoDeadline d;
+    d.expires_ = monotonic_us;
+    return d;
+  }
   bool ExpiredAt(uint64_t now) const noexcept { return expires_!=UINT64_MAX && now>=expires_; }
   IoDeadline Capped(uint64_t timeout_us) const {
     IoDeadline limit(timeout_us);

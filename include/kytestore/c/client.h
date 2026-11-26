@@ -25,6 +25,9 @@ typedef struct kytestore_client kytestore_client_t;
 // With force_log cleared, a zero threshold only correlates ordinary log events.
 typedef struct kytestore_trace_options { uint64_t trace_id, max_timeout_ms, force_log; } kytestore_trace_options_t;
 KYTESTORE_CLIENT_API kytestore_trace_options_t kytestore_client_exchange_trace(kytestore_trace_options_t options);
+// Scope a native caller's disk operations to an outer CLOCK_MONOTONIC deadline
+// in microseconds. Zero restores the configured per-request timeout.
+KYTESTORE_CLIENT_API uint64_t kytestore_client_exchange_deadline(uint64_t monotonic_us);
 
 
 // Fixed v1 layout, caller-owned, optional on every call. Messages are truncated
@@ -38,6 +41,10 @@ typedef struct kytestore_target_endpoint { char ip[16]; uint16_t port; } kytesto
 // requested node/disk fixed. Its context must remain valid through Client shutdown.
 typedef kytestore_status_t (*kytestore_resolve_target_fn)(void* context, const char* node_id,
     const char* disk_id, uint64_t timeout_us, kytestore_target_endpoint_t* endpoint, kytestore_error_t* error);
+// Configuration borrowed by the standard RS resolver for the lifetime of a bound Chunk Client.
+typedef struct { const char* rootserver_seeds; uint64_t namespace_id; } kytestore_resolver_config_t;
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_resolve_disk(void*,const char*,const char*,uint64_t,
+    kytestore_target_endpoint_t*,kytestore_error_t*);
 typedef struct kytestore_client_options {
   uint32_t struct_size;
   uint32_t abi_version;
@@ -67,12 +74,12 @@ typedef struct kytestore_client_target_options {
 
 enum { KYTESTORE_CHUNK_WRITABLE=0, KYTESTORE_CHUNK_SEALED_STATE=1,
        KYTESTORE_CHUNK_BROKEN_READONLY=2, KYTESTORE_CHUNK_LOGICAL_DELETED=3,
-       KYTESTORE_CHUNK_BROKEN_NOT_AVAILABLE=4, KYTESTORE_CHUNK_STATE_COUNT=5 };
-enum { KYTESTORE_PHASE_UNSEALED, KYTESTORE_PHASE_SEALED, KYTESTORE_PHASE_LOGICAL_DELETED };
+       KYTESTORE_CHUNK_BROKEN_NOT_AVAILABLE=4, KYTESTORE_CHUNK_FROZEN_STATE=5, KYTESTORE_CHUNK_STATE_COUNT=6 };
+enum { KYTESTORE_PHASE_UNSEALED, KYTESTORE_PHASE_SEALED, KYTESTORE_PHASE_LOGICAL_DELETED, KYTESTORE_PHASE_FROZEN };
 enum { KYTESTORE_HEALTH_HEALTHY, KYTESTORE_HEALTH_BROKEN_READONLY, KYTESTORE_HEALTH_BROKEN_NOT_AVAILABLE };
 enum { KYTESTORE_RECOVERED=1, KYTESTORE_TAIL_ROLLED_BACK=2, KYTESTORE_WRITE_RECOVERY_REQUIRED=4,
-       KYTESTORE_RECOVERY_RETRY_PENDING=8 };
-enum { KYTESTORE_CHUNK_INFO_VERSION=5, KYTESTORE_NODE_ID_MAX=255, KYTESTORE_DISK_ID_MAX=32 };
+       KYTESTORE_RECOVERY_RETRY_PENDING=8, KYTESTORE_REPAIR_INSTALLED=16 };
+enum { KYTESTORE_CHUNK_INFO_VERSION=6, KYTESTORE_NODE_ID_MAX=255, KYTESTORE_DISK_ID_MAX=32 };
 // Offsets without an observation are UINT64_MAX. unique_id=0 means unknown.
 // server_replied is set only after validating the complete response and its CRC.
 typedef struct kytestore_append_info {
@@ -102,6 +109,7 @@ typedef struct kytestore_chunk_info {
   uint64_t seal_revision, final_size, target_seal_time, unique_id;
   uint32_t damage_reasons, damage_range_count;
   kytestore_page_range_t damaged_pages[KYTESTORE_MAX_DAMAGE_RANGES];
+  uint64_t writer_epoch, freeze_operation_id; // Nonzero for an instance frozen by writer recovery.
 } kytestore_chunk_info_t;
 
 // Local snapshots, safe alongside operations/Shutdown (not Close). Initialize
@@ -134,6 +142,17 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_create(kytestore_client_
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_create_with_profile(
     kytestore_client_t*, uint64_t id, uint64_t capacity, uint32_t preallocate,
     uint16_t replica_type, uint16_t ec_shard_index, kytestore_error_t*);
+// Returns the local instance UID in the same confirmed Create reply. An error,
+// including AlreadyExists, never grants ownership of an existing instance.
+// A tagged Create still assigns its UID on the disk. Conditional inspection returns
+// that local UID only while the same creation is installed.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_create_tagged(kytestore_client_t*, uint64_t id, uint64_t capacity,
+    uint32_t preallocate, uint16_t replica_type, uint16_t shard, uint64_t creation_tag, uint64_t* uid, kytestore_error_t*);
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_inspect_creation(kytestore_client_t*, uint64_t id,
+    uint64_t creation_tag, kytestore_chunk_info_t*, kytestore_error_t*);
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_create_unit(
+    kytestore_client_t*, uint64_t id, uint64_t capacity, uint32_t preallocate,
+    uint16_t replica_type, uint16_t ec_shard_index, uint64_t* created_uid, kytestore_error_t*);
 // Capacity is positive and measured in user bytes. Preallocate is 1 to reserve
 // storage at Create, or 0 to allocate data space on demand.
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_create_with_options(
@@ -162,6 +181,10 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read(
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read_into(
     kytestore_client_t*, uint64_t id, uint64_t offset, void* buffer, uint64_t length,
     uint64_t* bytes_read, kytestore_error_t*);
+// Internal reconstruction reads must use the physical instance adopted in the group decision.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_read_unit(
+    kytestore_client_t*, uint64_t id, uint64_t unique_id, uint64_t offset, void* buffer, uint64_t length,
+    uint64_t* bytes_read, kytestore_error_t*);
 // Allocate the final destination only after reserving Client resources. Called
 // at most once, on the calling thread, before sending; NULL means allocation
 // failure. The caller owns/frees the destination, and discards it on failure.
@@ -185,6 +208,14 @@ typedef struct kytestore_seal_info {
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_seal(
     kytestore_client_t*, uint64_t id, uint64_t final_size, uint64_t revision, uint64_t seal_time, uint64_t unique_id,
     kytestore_seal_info_t*, kytestore_error_t*);
+// Recovery operations require an explicitly bound node/disk and two nonzero identifiers.
+// Freeze returns the local observation only after the write barrier is durable.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_freeze(
+    kytestore_client_t*, uint64_t id, uint64_t unique_id, uint64_t writer_epoch, uint64_t freeze_operation_id,
+    kytestore_chunk_info_t*, kytestore_error_t*);
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_seal_frozen(
+    kytestore_client_t*, uint64_t id, uint64_t final_size, uint64_t revision, uint64_t seal_time, uint64_t unique_id,
+    uint64_t writer_epoch, uint64_t freeze_operation_id, kytestore_seal_info_t*, kytestore_error_t*);
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_delete(
     kytestore_client_t*, uint64_t id, uint64_t unique_id, kytestore_error_t*);
 

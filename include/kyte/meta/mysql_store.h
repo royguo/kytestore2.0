@@ -1,0 +1,25 @@
+#pragma once
+
+#include "kyte/meta/store.h"
+#include "kyte/metastore/mysql.h"
+#include "kytestore/log.h"
+
+namespace kyte::meta {
+// Each instance uses one authoritative MySQL primary and serves one namespace.
+// ApplySchema is an explicit deployment step. Serving a different or missing schema fails closed.
+class MysqlMetadataStore final : public MetadataStore {
+ public:
+  MysqlMetadataStore(metastore::MetaStoreOptions options, uint64_t namespace_id);
+  Status ApplySchema();
+  Status CheckSchema();
+  Status Run(const Call&, bool writable, const std::function<Status(Transaction&)>&) override;
+
+ private:
+  Status Schema(bool apply);
+  void LogFailure(const Call&, bool writable, const char* stage, const StoreFailure&);
+  std::string endpoint_;
+  metastore::MysqlPool pool_;
+  uint64_t namespace_id_;
+  std::array<kytestore::logging::RateLimit, 3> warnings_;
+};
+}  // namespace kyte::meta

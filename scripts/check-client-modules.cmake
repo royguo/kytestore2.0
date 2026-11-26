@@ -6,16 +6,16 @@ endif()
 string(REPLACE "\n" ";" blob_lines "${blob_symbols}")
 set(blob_exports "")
 foreach(line IN LISTS blob_lines)
-  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_BLOB_6(@@KYTESTORE_BLOB_6)?$")
+  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_BLOB_11(@@KYTESTORE_BLOB_11)?$")
     continue()
   endif()
-  if(NOT line MATCHES " T kytestore_blob_([a-z_]+)@@KYTESTORE_BLOB_6$")
+  if(NOT line MATCHES " T kytestore_blob_([a-z_]+)@@KYTESTORE_BLOB_11$")
     message(FATAL_ERROR "Unexpected Blob SDK export: ${line}")
   endif()
   list(APPEND blob_exports "${CMAKE_MATCH_1}")
 endforeach()
 list(SORT blob_exports)
-if(NOT blob_exports STREQUAL "append;client_init;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list_names;lookup_id;open;pread;rename;stat;sync;truncate;unlink")
+if(NOT blob_exports STREQUAL "append;client_init;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list_names;lookup_id;metrics_text;open;pread;rename;stat;sync;truncate;unlink")
   message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
 endif()
 execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"
@@ -35,11 +35,38 @@ foreach(line IN LISTS lines)
   endif()
   math(EXPR exports "${exports}+1")
 endforeach()
-if(NOT exports EQUAL 25 OR NOT symbols MATCHES "kytestore_client_exchange_trace@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_client_open_target@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_with_profile@@KYTESTORE_CLIENT_7" OR
+foreach(entry IN ITEMS io_pool_create io_pool_destroy io_pool_stats io_post io_current io_park io_wake client_open_pooled)
+  if(NOT symbols MATCHES "kytestore_${entry}@@KYTESTORE_CLIENT_7")
+    message(FATAL_ERROR "Missing private SDK runtime entry: ${entry}")
+  endif()
+endforeach()
+if(NOT exports EQUAL 41 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_client_exchange_deadline@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_client_exchange_trace@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_client_open_target@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_with_profile@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_append_with_result@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_mark_readonly@@KYTESTORE_CLIENT_7")
-  message(FATAL_ERROR "Missing Client C ABI exports")
+   NOT symbols MATCHES "kytestore_chunk_mark_readonly@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_freeze@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_seal_frozen@@KYTESTORE_CLIENT_7")
+  message(FATAL_ERROR "Unexpected Client C ABI (found ${exports} exports): ${symbols}")
 endif()
+
+# A version script restricts definitions. Check imports and loader dependencies
+# as well so an application cannot supply or interpose the SDK's Photon runtime.
+find_program(READELF NAMES readelf llvm-readelf REQUIRED)
+foreach(library IN ITEMS "${BLOB_SDK}" "${CLIENT}")
+  execute_process(COMMAND "${READELF}" --wide --dynamic --dyn-syms "${library}"
+    RESULT_VARIABLE code OUTPUT_VARIABLE elf ERROR_VARIABLE error)
+  if(NOT code EQUAL 0)
+    message(FATAL_ERROR "Cannot inspect dynamic dependencies of ${library}: ${error}")
+  endif()
+  string(TOLOWER "${elf}" elf)
+  if(elf MATCHES "(\\(needed\\)|[ \t]und[ \t]+)[^\n]*photon[^\n]*")
+    message(FATAL_ERROR "${library} references an external Photon runtime: ${CMAKE_MATCH_0}")
+  endif()
+endforeach()
+
 execute_process(COMMAND "${NM}" -C --defined-only "${CLIENT}"
   RESULT_VARIABLE code OUTPUT_VARIABLE symbols)
 if(NOT code EQUAL 0 OR symbols MATCHES "kyte::v2::local::(ChunkRepairer|LocalChunkStore|MemoryLocalKV|PhotonChunkServer|PhotonFileChunkFS|PhotonSpdkChunkFS|DiskMetadataDirectory|PhotonChunkJournal|PhotonChunkMetaCheckpoint|RecoverChunks|ChunkServerAdminEndpoint|ChunkServerMetricsReporter|MetricsEncoder)" OR symbols MATCHES "kyte::AdmissionController")

@@ -85,6 +85,5 @@ class SpdkOptionsValidator {
   static Result Validate(const SpdkChunkOptions&, bool require_disk_identity=true);
   static uint64_t ReservationBytes(const SpdkChunkOptions&);
   static uint64_t LogicalCapacity(const SpdkChunkOptions&);
-  static size_t WarmRequestBlocks(const SpdkChunkOptions&);
 };
 }

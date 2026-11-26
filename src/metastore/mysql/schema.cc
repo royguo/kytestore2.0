@@ -46,10 +46,11 @@ Result MysqlSchemaBackend::VerifyTable(const MysqlTable& table) {
   return {};
 }
 Result MysqlSchemaBackend::EnsureTable(const MysqlTable& table) {
-  auto result = session_.Write(table.create_sql);
+  auto result = session_.Admin(table.create_sql);
   return result.ok() ? VerifyTable(table) : result;
 }
 Result MysqlSchemaBackend::Lock(std::string_view component) {
+  if (session_.InTransaction()) return {Code::kConflict, "schema migration requires a separate MySQL lease"};
   if (!lock_.empty()) return {Code::kConflict, "schema connection already owns a lock"};
   MysqlRows rows;
   auto result = session_.Query("SELECT SHA2(CONCAT(DATABASE(),CHAR(0),?),256)", {component}, rows);
@@ -87,6 +88,7 @@ Result MysqlSchemaBackend::Version(std::string_view component, uint32_t& version
   return {Code::kCorruption, "invalid stored schema version"};
 }
 Result MysqlSchemaBackend::Publish(std::string_view component, uint32_t previous) {
+  if (session_.InTransaction()) return {Code::kConflict, "schema publication requires a separate MySQL lease"};
   if (lock_.empty()) return {Code::kConflict, "schema publication requires the migration lock"};
   uint64_t changed = 0;
   Result result;

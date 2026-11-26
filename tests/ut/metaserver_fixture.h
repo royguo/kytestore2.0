@@ -1,0 +1,108 @@
+#pragma once
+
+#include "kyte/meta/service.h"
+#include "kytestore/fault_injection.h"
+#include <atomic>
+#include <map>
+#include <mutex>
+#include <set>
+
+namespace kytestore::tests::meta_fixture {
+using namespace kyte::meta;
+
+class Faults {
+ public:
+  void Once(std::string site, kytestore_status_t code);
+  Status Check(const char* site);
+
+ private:
+  std::mutex mutex_;
+  std::map<std::string, kytestore_status_t> once_;
+};
+class MemoryStore final : public MetadataStore {
+ public:
+  explicit MemoryStore(Faults& faults) : faults_(faults) {}
+  Status Run(const Call&, bool, const std::function<Status(Transaction&)>&) override;
+  std::atomic<uint64_t> now{100};
+
+ private:
+  class Batch;
+  Faults& faults_;
+  std::mutex mutex_;
+  std::map<StoreKey, StoreRow> rows_;
+};
+class RootClient final : public kyte::root::RootService {
+ public:
+  explicit RootClient(Faults&);
+  uint64_t namespace_id = 7;
+  kyte::root::Result Discover(kyte::root::ServiceDirectory& out, uint64_t) const override {
+    out = {namespace_id, {}}; return {};
+  }
+  kyte::root::Result PublishMeta(const kyte::root::MetaServerReport&) override { return {}; }
+  kyte::root::RootHeartbeatReply Report(const kyte::root::ChunkServerReport&, uint64_t) override;
+  kyte::root::Result Resolve(std::string_view, std::string_view, ChunkServerEndpoint&, uint64_t, uint64_t* session = nullptr) const override;
+  kyte::root::Result ListDisks(const kyte::root::DiskPage&, std::vector<kyte::root::LiveDisk>&,
+                               uint64_t) const override;
+  DiskSession SessionFor(const ChunkServerTarget&) const;
+  mutable std::atomic<unsigned> list_calls{0};
+  std::vector<kyte::root::LiveDisk> disks;
+
+ private:
+  Faults& faults_;
+};
+class ChunkClient final : public ChunkControlClient {
+ public:
+  explicit ChunkClient(Faults& faults) : faults_(faults) {}
+  decltype(CommitChunkRequest::staged) CreateUnits(const PreparedChunk&);
+  TailProgress Write(const ChunkPlan&, std::string_view, uint64_t version = 1, bool durable = false);
+  Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override;
+  Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
+  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
+                              InventoryPage&) override;
+  Status InspectTail(const Call&, const ChunkPlan&, TailProgress&) override;
+  struct Unit {
+    ChunkKey group;
+    ReplicaSlot slot;
+    uint64_t length = 0, epoch = 0, seal_revision = 0;
+    bool fenced = false;
+    Digest digest{};
+    std::string data;
+    std::map<uint64_t, FrozenRedo> redo_records;
+    ChunkFreezeToken freeze;
+    uint64_t creation_tag = 0, seal_time = 0;
+  };
+  std::map<std::pair<uint64_t, uint16_t>, Unit> units;
+  std::map<uint64_t, TailProgress> proofs;
+  std::set<std::pair<uint64_t, uint16_t>> fenced_creates;
+
+ private:
+  Faults& faults_;
+};
+struct Fixture {
+  static ServiceOptions Options();
+  Fixture();
+  Fixture(MetadataStore& primary, MetadataStore& peer, uint64_t namespace_id);
+  void ExpireClaims();
+  Mutation Mut();
+  Status Pump();
+  Faults faults;
+  MemoryStore store;
+  RootClient root;
+  ChunkClient chunks;
+  ServiceOptions options;
+  std::unique_ptr<Service> a, b;
+  Call call{7, 1000000};
+  uint64_t sequence = 0;
+  void Restart();
+
+ private:
+  MetadataStore* primary_ = nullptr;
+  MetadataStore* peer_ = nullptr;
+};
+}  // namespace kytestore::tests::meta_fixture
+
+namespace kytestore::tests::metaserver_service {
+void ReplicaContract(meta_fixture::Fixture&);
+void UawContract(meta_fixture::Fixture&, const std::function<void()>& lose_reply);
+void ContentionContract(meta_fixture::Fixture&);
+}

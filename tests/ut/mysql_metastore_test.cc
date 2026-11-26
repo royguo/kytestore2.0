@@ -13,6 +13,34 @@ int Entry(int, char**) {
   Require(MetaStoreOptions::FromEnvironment(config));
   config.pool_size = 2;
   config.pool_wait = std::chrono::milliseconds(25);
+  {
+    MysqlPool committed(config);
+    std::unique_ptr<MysqlSession> reader;
+    Require(committed.Acquire(reader));
+    MysqlRows settings;
+    Require(reader->Query("SELECT @@session.transaction_isolation,@@session.autocommit",{},settings));
+    assert(settings.size()==1 && settings[0][0]=="READ-COMMITTED" && settings[0][1]=="1");
+    Require(reader->Query("SELECT @kyte_test_value:=7,GET_LOCK(CONCAT(DATABASE(),'/lease'),0)",{},settings));
+    assert(settings[0][1]=="1");
+    assert(reader->Write("SET SESSION autocommit=0").code==Code::kInvalidArgument);
+    reader.reset();
+    MysqlPool independent(config);
+    std::unique_ptr<MysqlSession> observer;
+    Require(independent.Acquire(observer));
+    Require(observer->Query("SELECT IS_FREE_LOCK(CONCAT(DATABASE(),'/lease'))",{},settings));
+    assert(settings[0][0]=="1");  // A different pool can proceed while the original connection sits idle.
+    Require(committed.Acquire(reader));
+    Require(reader->Query("SELECT @kyte_test_value,IS_FREE_LOCK(CONCAT(DATABASE(),'/lease')),@@session.autocommit",{},settings));
+    assert(!settings[0][0] && settings[0][1]=="1" && settings[0][2]=="1");
+  }
+  {
+    MysqlPool serial(config,MysqlPool::Isolation::Serializable);
+    std::unique_ptr<MysqlSession> db;
+    Require(serial.Acquire(db));
+    MysqlRows settings;
+    Require(db->Query("SELECT @@session.transaction_isolation",{},settings));
+    assert(settings[0][0]=="SERIALIZABLE");
+  }
   MysqlPool pool(config);
   std::unique_ptr<MysqlSession> first, other, waiting;
   Require(pool.Acquire(first));
@@ -58,6 +86,19 @@ int Entry(int, char**) {
   Require(other->Query("SELECT id FROM fixture",{},rows));
   assert(rows.empty());
   Require(first->Commit());
+  Require(first->Begin());
+  Require(first->Write("INSERT INTO fixture VALUES(99,NULL)"));
+  MysqlSchemaBackend migration(*first);
+  assert(migration.EnsureTable(table).code == Code::kConflict);
+  assert(migration.Lock("ut").code == Code::kConflict);
+  assert(first->Write("ALTER TABLE fixture ADD COLUMN leaked INT").code == Code::kInvalidArgument);
+  Require(first->Rollback());
+  Require(other->Query("SELECT id FROM fixture WHERE id=99",{},rows));
+  assert(rows.empty());
+  std::string too_large(4097, 'x');
+  assert(first->Write("INSERT INTO fixture VALUES(98,?)",{MysqlBytes{too_large}}).code == Code::kInvalidArgument);
+  Require(other->Query("SELECT id FROM fixture WHERE id=98",{},rows));
+  assert(rows.empty());
   Require(other->Query("SELECT id,value FROM fixture",{},rows));
   assert(rows.size() == 1 && rows[0][0] == std::to_string(UINT64_MAX) && rows[0][1] == binary);
   Require(first->Begin());
@@ -76,11 +117,11 @@ int Entry(int, char**) {
   assert(rows.size()==1 && !rows[0][0]);
   Require(first->Begin());
   Require(first->Query("SELECT CONNECTION_ID()",{},rows));
-  Require(other->Write("KILL CONNECTION " + rows.at(0).at(0).value()));
+  Require(other->Admin("KILL CONNECTION " + rows.at(0).at(0).value()));
   assert(first->Commit().code == Code::kOutcomeUnknown);
   first.reset();
   Require(pool.Acquire(first));
-  Require(first->Write("ALTER TABLE fixture ADD INDEX redundant(value(4))"));
+  Require(first->Admin("ALTER TABLE fixture ADD INDEX redundant(value(4))"));
   assert(contender.VerifyTable(table).code == Code::kConflict);
   return 0;
 }

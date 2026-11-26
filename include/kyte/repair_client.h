@@ -1,5 +1,8 @@
 #pragma once
+
+namespace kyte::root { class Membership; }
 #include "kyte/chunk_types.h"
+#include "kyte/meta/types.h"
 #include "kyte/io_deadline.h"
 #include <memory>
 #include <sys/uio.h>
@@ -13,8 +16,10 @@ struct ReplicaLocation {
   uint16_t port=0,shard=KYTESTORE_NO_EC_SHARD;
   uint64_t chunk_id=0;
   kytestore::ChunkServerTarget target;
+  uint64_t unique_id = 0;
+  std::optional<uint64_t> sealed_length;
   bool SameReplica(const ReplicaLocation& other) const {
-    if(chunk_id!=other.chunk_id || shard!=other.shard) return false;
+    if(chunk_id!=other.chunk_id || shard!=other.shard || unique_id!=other.unique_id) return false;
     if(!target.Empty() || !other.target.Empty()) return target==other.target;
     return host==other.host && port==other.port;
   }
@@ -27,9 +32,18 @@ struct RepairTopology {
   uint64_t revision=0;
   // Complete MS discard decision for this sealed target, in logical data pages.
   std::vector<DiscardedPages> discarded;
+  kytestore::EcLayout ec{};  // Authoritative MS geometry. Local header hints are advisory.
+  uint64_t placement_revision = 0, trim_revision = 0, target_uid = 0;
+  uint64_t group_id = 0;
+  std::optional<meta::ReadTail> tail;
+  uint64_t formal_prefix = UINT64_MAX;  // Bytes per formal unit protected by ordinary parity.
+  uint64_t source_revision = 0;  // Revalidate donors before authorizing a new installation.
   static constexpr size_t kMaxDiscardRanges=1024;
   bool SameTarget(const RepairTopology& next) const {
-    return revision==next.revision && options==next.options && final_state==next.final_state &&
+    return revision==next.revision && placement_revision==next.placement_revision && trim_revision==next.trim_revision &&
+           target_uid==next.target_uid && group_id==next.group_id && tail==next.tail && formal_prefix==next.formal_prefix && options==next.options &&
+           ec.data_units==next.ec.data_units && ec.parity_units==next.ec.parity_units &&
+           ec.stripe_size_bytes==next.ec.stripe_size_bytes && final_state==next.final_state &&
            length==next.length && seal_time==next.seal_time && discarded==next.discarded;
   }
   bool ValidDiscardRanges() const noexcept {
@@ -52,6 +66,15 @@ class RepairTopologyClient {
   // Success includes both topology and the full discard list from one snapshot.
   // An empty list authorizes retaining every page. Unknown authority returns an error.
   virtual Result Resolve(uint64_t id,RepairTopology& topology,IoDeadline deadline)=0;
+  virtual Result AuthorizeInstall(uint64_t id, const RepairTopology& expected, uint64_t, IoDeadline deadline) {
+    return CheckInstallation(id, expected, deadline);
+  }
+  virtual Result CheckInstallation(uint64_t id, const RepairTopology& expected, IoDeadline deadline) {
+    RepairTopology current;
+    auto s = Resolve(id, current, deadline);
+    if (s.ok() && !expected.SameTarget(current)) return {Code::kConflict, "repair authority changed during staging"};
+    return s;
+  }
 };
 // An open reader owns one immutable source view until destruction.
 class ReplicaReader {
@@ -67,10 +90,10 @@ class ReplicaClient {
 };
 class TcpReplicaClient final : public ReplicaClient {
  public:
-  explicit TcpReplicaClient(class RootServerClient* root=nullptr):root_(root) {}
+  explicit TcpReplicaClient(root::Membership* root=nullptr):root_(root) {}
   Result Open(const ReplicaLocation&,std::unique_ptr<ReplicaReader>&,IoDeadline) override;
  private:
-  RootServerClient* root_;
+  root::Membership* root_;
 };
 
 }

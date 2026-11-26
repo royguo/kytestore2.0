@@ -215,7 +215,7 @@ def trimmed_source_trial(source, target, library, ut, topology, start_target):
     target.ok(INTERNAL|9, chunk, length, uid)
     from append_decision import seal
     aio.require(seal(target, chunk, length, 1, uid, sealed_at) == (32, length), "target did not retain seal decision")
-    topology.write_text(f"{chunk} {length} {length} sealed {sealed_at} replica_1 - "
+    topology.write_text(f"{chunk} {length} {length} sealed {sealed_at} replica - "
                         f"127.0.0.1 {source.port} {chunk} - 1 - {source.node_id} {source.disk_id}\n")
     target.stop()
     start_target()
@@ -263,7 +263,7 @@ def run(build, root, mib, rounds, crash_points, window, rate, ec_mib, foreground
             old_uid=info(target,chunk)[0]
             target.finalize(chunk,length,1,0)
             source.finalize(chunk,length,1,0)
-            topology.write_text(f"{chunk} {length} {length} sealed 0 replica_1 - 127.0.0.1 {source.port} {chunk} - 1 - {source.node_id} {source.disk_id}\n")
+            topology.write_text(f"{chunk} {length} {length} sealed 0 replica - 127.0.0.1 {source.port} {chunk} - 1 - {source.node_id} {source.disk_id}\n")
             target.stop()
             last_page=(length-1)//PAGE
             target.corrupt_pages(chunk,old_uid,original,(1,last_page))

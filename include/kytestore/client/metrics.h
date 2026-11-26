@@ -7,7 +7,7 @@
 
 namespace kytestore::client {
 using ClientMetricsSnapshot=kytestore_client_metrics_t;
-enum class ClientOperation { Create, Append, Read, Info, Trim, Seal, Delete, MarkReadOnly };
+enum class ClientOperation { Create, Append, Read, Info, Trim, Seal, Delete, MarkReadOnly, Freeze };
 class ClientMetrics {
  public:
   static constexpr std::array<uint64_t,KYTESTORE_CLIENT_METRICS_BUCKETS> kBoundsUs={1,10,100,500,1000,5000,10000,50000,100000,UINT64_MAX};

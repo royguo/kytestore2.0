@@ -1,18 +1,24 @@
 #pragma once
 
 #include "kyte/config.h"
+#include "kyte/protocol/control_listener.h"
 #include "kyte/lifecycle.h"
 #include "kyte/root/store.h"
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <thread>
 #include <vector>
 
 namespace kyte::v2 {
 struct RootServerOptions {
   ControlPlaneOptions metastore;
+  uint64_t cluster_id = 0;
   std::string listen_address = "127.0.0.1";
   uint16_t port = 9700;
   unsigned workers = 4;
   static constexpr unsigned kMaxWorkers = 128;
+  static constexpr unsigned kDependencyRetryMaxMs = 3000;
   static constexpr uint64_t kFrameTimeoutUs = 3000000;
 };
 // The supervisor serializes lifecycle calls. Workers share only the durable store and listener.
@@ -27,16 +33,19 @@ class RootServer {
   void Stop() noexcept;
   void Close() noexcept;
   ModuleState state() const noexcept { return lifecycle_.state(); }
-  uint16_t port() const noexcept { return bound_port_; }
+  uint16_t port() const noexcept { return listener_.port(); }
  private:
-  void Serve();
+  void AwaitStore();
   void Handle(int fd);
   void StopListener() noexcept;
   Lifecycle lifecycle_;
   RootServerOptions options_;
   std::unique_ptr<root::RootStore> store_;
-  int listener_ = -1;
-  uint16_t bound_port_ = 0;
-  std::vector<std::thread> workers_;
+  std::thread readiness_;
+  std::atomic<bool> ready_{false};
+  std::mutex stop_mutex_;
+  std::condition_variable stop_cv_;
+  bool stopping_ = false;
+  protocol::ControlListener listener_;
 };
 }  // namespace kyte::v2

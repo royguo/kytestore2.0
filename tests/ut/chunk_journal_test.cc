@@ -83,6 +83,7 @@ static void Test(const std::string& dir) {
 
 void DispositionEncoding() {
   ChunkState state{8192,ChunkStatus::Sealed,0,7};
+  state.options.creation_tag=0xfedcba9876543210ULL;
   state.options.capacity=16384; state.unique_id=28;
   state.SetStatus(ChunkStatus::BrokenReadOnly); state.LimitReads(kPayloadBytes);
   ChunkMetaCheckpointFormat::Record checkpoint;
@@ -95,7 +96,7 @@ void DispositionEncoding() {
   JournalFormat::Block block;
   JournalFormat::Encode(block,disk,record);
   JournalRecord replay;
-  assert(JournalFormat::Decode(block.data(),disk,8,replay) && replay.status==state.status && replay.read_limit==state.read_limit);
+  assert(JournalFormat::Decode(block.data(),disk,8,replay) && replay.status==state.status && replay.options.creation_tag==state.options.creation_tag && replay.read_limit==state.read_limit);
   auto prior=std::optional{state};
   replay.read_limit=UINT64_MAX;
   assert(ChunkJournalReader::Apply(prior,replay).code==Code::kCorruption);
@@ -132,7 +133,48 @@ void DispositionEncoding() {
   Check(ChunkJournalReader::Apply(prior,physical)); assert(!prior);
   assert(ChunkJournalReader::Apply(prior,physical).code==Code::kCorruption);
 }
+void FreezeTransitions() {
+  const ChunkFreezeToken token{UINT64_MAX,7};
+  ChunkState state{0,ChunkStatus::Writable,0,2};
+  state.options.capacity=1<<20; state.unique_id=42;
+  std::optional<ChunkState> prior=state;
+  JournalRecord freeze{3,1,77,0,ChunkStatus::Frozen,state.options};
+  freeze.unique_id=42; freeze.control.freeze=token;
+  Check(ChunkJournalReader::Apply(prior,freeze));
+  assert(prior->status==ChunkStatus::Frozen && prior->freeze==token && !prior->ReadyForRepair());
+  auto invalid=freeze;
+  invalid.chunk_journal_sn++;
+  invalid.status=ChunkStatus::Writable; invalid.control={};
+  assert(ChunkJournalReader::Apply(prior,invalid).code==Code::kCorruption);
+  invalid=freeze; invalid.control.freeze.freeze_operation_id++;
+  assert(ChunkJournalReader::Apply(prior,invalid).code==Code::kCorruption);
+  invalid=freeze; ++invalid.length;
+  assert(ChunkJournalReader::Apply(prior,invalid).code==Code::kCorruption);
+  auto damaged=freeze;
+  damaged.status=ChunkStatus::BrokenReadOnly; damaged.read_limit=70;
+  damaged.control.RecordDamage(PageChecksum,5);
+  Check(ChunkJournalReader::Apply(prior,damaged));
+  assert(!prior->ReadyForRepair() && prior->ReadableEnd()==70);
+  // Verify all eight range slots, including high page-index bits, next to the
+  // writer epoch and freeze operation ID in the fixed-size checkpoint and journal.
+  for(unsigned i=1;i<DamageInfo::kMaxRanges;++i) prior->RecordDamage(PageChecksum,(uint64_t{1}<<48)+i*2);
+  ChunkMetaCheckpointFormat::Record bytes{};
+  ChunkMetaCheckpointFormat::EncodeRecord(bytes.data(),1,*prior);
+  KVRecord checkpoint;
+  assert(ChunkMetaCheckpointFormat::DecodeRecord(bytes,checkpoint));
+  assert(static_cast<ReplicaControl&>(checkpoint.state)==static_cast<ReplicaControl&>(*prior));
+  JournalFormat::Block page;
+  damaged.control=*prior;
+  JournalFormat::Encode(page,disk,damaged);
+  JournalRecord decoded;
+  assert(JournalFormat::Decode(page.data(),disk,damaged.chunk_journal_sn,decoded) && decoded.control==damaged.control);
+  invalid=damaged; invalid.status.phase=ChunkPhase::Unsealed; invalid.control.freeze={};
+  assert(ChunkJournalReader::Apply(prior,invalid).code==Code::kCorruption);
+  invalid=damaged; invalid.control.freeze.writer_epoch=0;
+  JournalFormat::Encode(page,disk,invalid);
+  assert(!JournalFormat::Decode(page.data(),disk,invalid.chunk_journal_sn,decoded));
+}
 
-int Entry(int argc,char**argv){assert(argc==2);assert(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_NONE)==0);Test(argv[1]);DispositionEncoding();photon::fini();std::cout<<"PASS lifecycle journal durable replay, CRC, suffix, owner, cooperative progress\n";  return 0;
+int Entry(int argc,char**argv){assert(argc==2);assert(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_NONE)==0);Test(argv[1]);DispositionEncoding();FreezeTransitions();photon::fini();std::cout<<"PASS lifecycle journal durable replay, CRC, suffix, owner, cooperative progress\n";  return 0;
 }
 }  // namespace kytestore::tests::chunk_journal

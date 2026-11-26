@@ -1,5 +1,6 @@
 #include "kyte/chunkserver_runner.h"
-#include "kyte/root_client.h"
+#include "kyte/root/client.h"
+#include "kyte/chunkserver_membership.h"
 #include "kyte/protocol/metadata_format.h"
 #include "kyte/store_identity.h"
 #include "kyte/process_resources.h"
@@ -11,6 +12,7 @@
 #include "kyte/chunk_recovery.h"
 #include "kyte/chunk_scrubber.h"
 #include "mock_repair_topology.h"
+#include "../client/meta_repair_topology.h"
 #include "kytestore/memory_budget.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
@@ -104,10 +106,12 @@ int ChunkServerHost::Main(int argc,char** argv,BackendFactory& factory,RepairTop
     if(!result.ok()) return Report(result);
     MockRootServerClient root;
     MockMetaServerClient meta;
-    NetworkRootServerClient network(config.membership.rootserver_endpoints);
+    root::RootServerClient network(config.membership.rootserver_endpoints, root::PhotonRootTransport);
     const bool standalone=config.membership.rootserver_endpoints.empty();
-    MembershipClients local_clients{standalone?static_cast<RootServerClient&>(root):network,meta};
-    if(!membership) LOG(INFO,"membership_root=%s membership_meta=in_process_mock",standalone?"standalone":"network");
+    NetworkMetaServerClient network_meta(network);
+    MembershipClients local_clients{standalone?static_cast<root::Membership&>(root):network,
+                                    standalone?static_cast<MetaServerClient&>(meta):network_meta};
+    if(!membership) LOG(INFO,"membership_root=%s membership_meta=%s",standalone?"standalone":"network",standalone?"in_process_mock":"discovered");
     return Report(Run(config,factory,topology,membership?*membership:local_clients));
   } catch(const MetadataBudget::Limit&) {
     return Report({Code::kMetadataLimitExceeded,{}});
@@ -187,6 +191,11 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config,ChunkFS& fs,Photon
   auto rpc=config.rpc;
   rpc.node_id=node_id;
   rpc.disk_id=disk_id;
+  std::optional<MetaRepairTopologyClient> ms_topology;
+  if (!topology && !config.membership.rootserver_endpoints.empty()) {
+    if (auto* roots = dynamic_cast<root::RootService*>(&clients.root))
+      topology = &ms_topology.emplace(*roots, kytestore::ChunkServerTarget{node_id,disk_id});
+  }
   TcpReplicaClient repair_peers(&clients.root);
   std::optional<ChunkRepairer> repairer;
   ChunkServerMembership membership(clients,{node_id,{config.membership.advertise_address,0},{disk_id},config.membership.interval_seconds});
@@ -235,6 +244,8 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config,ChunkFS& fs,Photon
     }
     if(old.spdk.idle_poll_us!=next.spdk.idle_poll_us) fs.SetIdlePollUs(next.spdk.idle_poll_us);
     store.SetStopWritingCapacityRate(next.store.stop_writing_capacity_rate);
+    if (old.store.stop_writing_capacity_rate != next.store.stop_writing_capacity_rate)
+      scheduler.Notify(Task::RootHeartbeat);
     store.ConfigureRepair(next.repair);
     return {};
   });
@@ -260,7 +271,7 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config,ChunkFS& fs,Photon
       {Task::RpcWatchdog,periods[Task::RpcWatchdog],[&](const auto&) { return server.InspectRequests(); }},
       {Task::RootHeartbeat,periods[Task::RootHeartbeat],[&](const auto&) {
         const bool registered=membership.MayServe(kytestore::SystemUtil::MonotonicMicros());
-        auto r=membership.RootHeartbeat();
+        auto r=membership.RootHeartbeat(store.AcceptsNewGroups());
         const auto delay=membership.NextRootDelayUs();
         if(delay!=scheduler.Stats().tasks[size_t(Task::RootHeartbeat)].interval_us) {
           auto reset=scheduler.SetInterval(Task::RootHeartbeat,delay);
@@ -269,15 +280,26 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config,ChunkFS& fs,Photon
         if(r.ok() && !registered) scheduler.Notify(Task::MetaHeartbeat);
         return r;
       }},
-      {Task::MetaHeartbeat,periods[Task::MetaHeartbeat],[&](const auto&) { return membership.MetaHeartbeat(); }},
+      {Task::MetaHeartbeat,periods[Task::MetaHeartbeat],[&](const auto&) {
+        auto r=membership.MetaHeartbeat();
+        const auto period=membership.IntervalUs();
+        const auto delay=r.ok()?period:std::min(period,MembershipOptions::kDependencyRetryUs);
+        if (delay!=scheduler.Stats().tasks[size_t(Task::MetaHeartbeat)].interval_us) {
+          auto reset=scheduler.SetInterval(Task::MetaHeartbeat,delay);
+          if (!reset.ok()) return reset;
+        }
+        return r;
+      }},
       {Task::Retention,periods[Task::Retention],[&](const auto& stopping) { return journal.PruneObsolete(stopping); }},
       {Task::BlobAudit,periods[Task::BlobAudit],[&](const auto& stopping) { return fs.AuditMappings(directory,stopping,audit); }},
       {Task::RepairScrub,periods[Task::RepairScrub],[&](const auto& stopping) {
         if(stopping.load(std::memory_order_relaxed) || !membership.MayServe(kytestore::SystemUtil::MonotonicMicros())) return Result{};
+        if (repairer && repairer->HasScheduledInstall()) return repairer->RunScheduledInstall();
         return scrubber.Tick();
       },true}});
   if(!result.ok()) return result;
   scheduler.Notify(Task::RootHeartbeat);
+  if (repairer) repairer->OnInstall([&] { scheduler.Notify(Task::RepairScrub); });
   store.OnRepairGarbage([&] { scheduler.Notify(Task::Recovery); });
   if(!fs.repair_garbage.empty()) scheduler.Notify(Task::Recovery);
   journal.OnMaintenance([&] { scheduler.Notify(Task::ChunkMetaCheckpoint); },[&] { scheduler.Notify(Task::Retention); });

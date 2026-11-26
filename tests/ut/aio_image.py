@@ -1,7 +1,8 @@
 """Prepare private disk directories for standalone process tests."""
 
 
-def create_image(data_dir, mib=128):
+def create_image(data_dir, mib=1024):
+    # Shared SDK tests create several default-size, preallocated 64 MiB Chunks.
     data_dir.mkdir(parents=True, exist_ok=True)
     image = data_dir / "device.img"
     with image.open("xb") as stream:

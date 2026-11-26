@@ -175,7 +175,7 @@ void DamagePage(PhotonFileChunkFS& fs,LocalChunkStore& store,uint64_t id,uint64_
 void Run(const std::string& path) {
   constexpr uint64_t id=27;
   constexpr size_t bytes=5*kPayloadBytes+19;
-  ChunkCreateProfile options{2*bytes,false,kytestore::ReplicaType::Replica3};
+  ChunkCreateProfile options{2*bytes,false,kytestore::ReplicaType::Replica};
   uint64_t new_uid=0;
   std::string original(bytes,'a'),correct(bytes,'b'),out;
   {
@@ -308,12 +308,13 @@ void Run(const std::string& path) {
       assert(receipt.published && !receipt.verified_bytes);
       Check(store.Read(empty,0,0,out)); assert(out.empty());
       constexpr uint64_t ec_id=28;
-      auto ec=options; ec.replica_type=kytestore::ReplicaType::Ec6_3; ec.ec_shard_index=2;
+      auto ec=options; ec.replica_type=kytestore::ReplicaType::EcAw; ec.ec_shard_index=2;
       Check(store.Create(ec_id,ec));
       Check(store.Append(ec_id,kytestore::tests::ObservedUid(store,ec_id),0,original));
       Check(store.Seal(ec_id,kytestore::tests::ObservedUid(store,ec_id),10));
       for(uint64_t page:{1,2,3,5}) DamagePage(fs,store,ec_id,page);
       Meta meta; meta.topology={bytes,10,ChunkStatus::Sealed,ec,{},1};
+    meta.topology.ec={6,3,6*65536};
       for(uint16_t shard:{0,1,3,5,7,8}) meta.topology.sources.push_back({"peer",1,shard,100+uint64_t(shard)});
       Peer peer; peer.descriptor={0,bytes,10,ChunkStatus::Sealed,ec,bytes,1};
       ec_repair::Encode(peer.data,bytes);
@@ -626,7 +627,7 @@ void SourceReselection(const std::string& path) {
   store.SetCooperativeYield([] { photon::thread_usleep(1); });
   constexpr size_t size=6*kPayloadBytes+13;
   constexpr auto attempts=ChunkRepairOptions{}.attempts_per_source_set;
-  const ChunkCreateProfile mirror{size,false,kytestore::ReplicaType::Replica3};
+  const ChunkCreateProfile mirror{size,false,kytestore::ReplicaType::Replica};
   Meta meta; Peer peer; ec_repair::Encode(peer.data,size);
   ChunkRepairer repair(store,meta,peer,{2});
   ChunkRepairResult receipt; std::string data;
@@ -677,8 +678,9 @@ void SourceReselection(const std::string& path) {
   // decoding set after some target pages have been written. A duplicate shard
   // cannot fill its place. The independent encoder supplies the expected bytes.
   meta.during_resolve={}; peer.fail=false;
-  auto ec=mirror; ec.replica_type=kytestore::ReplicaType::Ec6_3; ec.ec_shard_index=2;
+  auto ec=mirror; ec.replica_type=kytestore::ReplicaType::EcAw; ec.ec_shard_index=2;
   meta.topology={size,17,ChunkStatus::Sealed,ec,{},4,{{2,1}}};
+    meta.topology.ec={6,3,6*65536};
   for(uint16_t shard:{0,1,3,4,5,6,6,7,2})
     meta.topology.sources.push_back({"ec",uint16_t(20+shard),shard,500+uint64_t(shard)});
   peer.descriptor.options=ec;

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <atomic>
 #include "kytestore/log.h"
+#include "kytestore/splitmix64.h"
 namespace kytestore::fault {
 class FaultRegistry {
  public:
@@ -12,11 +13,6 @@ struct State { Rule rule; Stats stats; uint64_t random; };
 inline static std::mutex mutex;
 inline static std::atomic<bool> enabled{true};
 inline static std::map<std::string,State,std::less<>> states;
-static uint64_t Mix(uint64_t n) {
-  n=(n^(n>>30))*0xbf58476d1ce4e5b9ULL;
-  n=(n^(n>>27))*0x94d049bb133111ebULL;
-  return n^(n>>31);
-}
 static uint64_t Hash(const std::string& site) {
   uint64_t h=14695981039346656037ULL;
   for(unsigned char c:site) {h^=c; h*=1099511628211ULL;} return h;
@@ -26,7 +22,7 @@ static void Configure(uint64_t seed,const std::vector<Rule>& rules) {
   for(const auto& r:rules) {
     if(r.site.empty() || r.probability_ppm>1000000 || r.delay_us>1000000 || r.code==client::Code::kOk ||
        !client::IsValidCode(static_cast<uint64_t>(r.code)) ||
-       !next.emplace(r.site,State{r,{r.site,0,0},Mix(seed^Hash(r.site))}).second)
+       !next.emplace(r.site,State{r,{r.site,0,0},SplitMix64::Mix(seed^Hash(r.site))}).second)
       throw std::invalid_argument("invalid or duplicate fault rule");
   }
   std::lock_guard lock(mutex); states.swap(next);
@@ -37,8 +33,8 @@ static bool Inject(const char* site,client::Code& code,uint64_t& delay) {
   std::lock_guard lock(mutex);
   auto it=states.find(site); if(it==states.end()) return false;
   auto& s=it->second; const auto call=++s.stats.calls;
-  s.random+=0x9e3779b97f4a7c15ULL;
-  if(call<=s.rule.skip || s.stats.hits>=s.rule.max_hits || Mix(s.random)%1000000>=s.rule.probability_ppm) return false;
+  s.random+=SplitMix64::kIncrement;
+  if(call<=s.rule.skip || s.stats.hits>=s.rule.max_hits || SplitMix64::Mix(s.random)%1000000>=s.rule.probability_ppm) return false;
   ++s.stats.hits; code=s.rule.code;delay=s.rule.delay_us;
   LOG(WARNING,"fault_hit site=%s call=%llu hit=%llu code=%u delay_us=%llu",site,
       (unsigned long long)call,(unsigned long long)s.stats.hits,unsigned(code),(unsigned long long)delay);

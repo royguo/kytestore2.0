@@ -105,10 +105,34 @@ void Trial(const fs::path& path,uint64_t seed,const Scenario& scenario,std::ofst
 }
 #ifndef KYTESTORE_CHAOS_NO_MAIN
 #include "chunkserver_chaos_server.h"
+#include <cstdio>
+#include <unistd.h>
+#include <vector>
+#ifdef KYTE_HAS_SPDK
+namespace kytestore::tests::replica_target { int Entry(int, char**); }
+namespace kytestore::tests::replica_control { int Entry(int, char**); }
+#endif
 int main(int argc,char** argv) {
   using namespace kytestore::chaos::file;
+#ifdef KYTE_HAS_SPDK
+  if (argc >= 3 && std::string_view(argv[1]) == "--case") {
+    const std::string_view name = argv[2];
+    if (name == "replica_control") return kytestore::tests::replica_control::Entry(argc - 2, argv + 2);
+    if (name == "replica_target") return kytestore::tests::replica_target::Entry(argc - 2, argv + 2);
+    return 2;
+  }
+#endif
   if(argc>1 && std::string_view(argv[1])=="--serve") return kytestore::chaos::ChaosServer::Run(argc,argv);
-  if(argc!=4) {std::cerr<<"usage: chunkserver_chaos SEED TRIALS EMPTY_DIRECTORY\n"; return 2;}
+  if (argc == 1 || std::string_view(argv[1]).starts_with("--")) {
+    const auto build = fs::canonical("/proc/self/exe").parent_path().string();
+    std::vector<const char*> args{KYTE_CHAOS_PYTHON, KYTE_CHAOS_RUNNER, "chunkserver", "--build-dir", build.c_str()};
+    args.insert(args.end(), argv + 1, argv + argc);
+    args.push_back(nullptr);
+    ::execv(KYTE_CHAOS_PYTHON, const_cast<char* const*>(args.data()));
+    std::perror("start ChunkServer chaos runner");
+    return 1;
+  }
+  if(argc!=4) {std::cerr<<"usage: chunkserver_chaos --help or SEED TRIALS EMPTY_DIRECTORY\n"; return 2;}
   set_log_output_level(ALOG_ERROR);
   if(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_LIBAIO)) return 3;
   int code=0;

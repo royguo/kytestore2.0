@@ -13,7 +13,7 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
-truncate -s 128M "$dir/device.img"
+truncate -s 1G "$dir/device.img"
 KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US=10000 "$1" 0 --disk-data-dir="$dir" --disk-meta-dir="$dir/meta" --format-spdk >"$dir/server.log" 2>&1 &
 server=$!
 port=""
@@ -28,7 +28,7 @@ if [[ -z "$port" ]]; then cat "$dir/server.log"; echo 'server startup timeout' >
 admin_port="$(sed -n 's/^.*admin 127\.0\.0\.1:\([0-9]*\).*/\1/p' "$dir/server.log")"
 [[ -n "$admin_port" && "$admin_port" != "$port" ]] || exit 1
 exec 3<>"/dev/tcp/127.0.0.1/$admin_port"
-admin_body='max_qps=300000&sample_window_us=20000'
+admin_body='max_control_qps=300000&sample_window_us=20000'
 printf 'PUT /config HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %s\r\n\r\n%s' "${#admin_body}" "$admin_body" >&3
 IFS= read -r -t 3 admin_reply <&3
 [[ "$admin_reply" == $'HTTP/1.1 200 OK\r' ]] || exit 1
@@ -39,7 +39,7 @@ while IFS= read -r -t 3 admin_reply <&3; do
   [[ "$admin_reply" == $'\r' ]] && break
 done
 IFS= read -r -t 3 admin_reply <&3
-[[ "$admin_reply" == 'OK max_qps=300000 sample_window_us=20000 '* ]] || exit 1
+[[ "$admin_reply" == 'OK max_control_qps=300000 sample_window_us=20000 '* ]] || exit 1
 exec 3>&-
 timeout 20s "$2" smoke "$port"
 # Confirm the real periodic worker published a snapshot, not only a unit-test API.

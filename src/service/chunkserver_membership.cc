@@ -5,12 +5,12 @@
 #include <cstdio>
 
 namespace kyte::v2::local {
-kytestore_status_t RootServerClient::ResolveTarget(void* context,const char* node,const char* disk,uint64_t timeout_us,
+kytestore_status_t ChunkServerMembership::ResolveTarget(void* context,const char* node,const char* disk,uint64_t timeout_us,
                                                   kytestore_target_endpoint_t* endpoint,kytestore_error_t* error) {
   if(!context || !node || !disk || !endpoint) return KYTESTORE_INVALID_ARGUMENT;
   if(!timeout_us) return KYTESTORE_DEADLINE_EXCEEDED;
   ChunkServerEndpoint address;
-  auto result=static_cast<RootServerClient*>(context)->Resolve(node,disk,address,timeout_us);
+  auto result=static_cast<root::Membership*>(context)->Resolve(node,disk,address,timeout_us);
   if(!result.ok()) {
     if(error) std::snprintf(error->message,sizeof(error->message),"%s",result.message.c_str());
     return static_cast<kytestore_status_t>(result.code);
@@ -37,9 +37,11 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
   if (session) {
     if (found == disks_.end()) return {{Code::kNotFound, "no registration for this disk"}};
     auto check = root::MembershipPolicy::CheckSession(session, found->second.session, found->second.endpoint == report.endpoint);
-    if (check.ok()) check = root::MembershipPolicy::CheckHeartbeat(report, found->second.heartbeat_sn, found->second.period);
+    if (check.ok()) check = root::MembershipPolicy::CheckHeartbeat(report, found->second.heartbeat_sn, found->second.period,
+                                                                 found->second.accepts_new_groups);
     if (!check.ok()) return {check};
     if (now > found->second.expires_us) return {{Code::kNotFound, "membership session expired"}};
+    if (report.heartbeat_sn == found->second.heartbeat_sn) return {{}, session, 0, found->second.expires_us - now};
   }
   if(!session) {
     uint64_t wait_us=0;
@@ -66,15 +68,30 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
   }
   found->second.heartbeat_sn=report.heartbeat_sn;
   found->second.period=report.interval_seconds;
+  found->second.accepts_new_groups=report.accepts_new_groups;
   found->second.expires_us=now+MembershipOptions::LeaseMicros(report.interval_seconds);
-  return {{},session,0};
+  return {{},session,0,found->second.expires_us-now};
 }
-Result MockRootServerClient::Resolve(std::string_view node,std::string_view disk,ChunkServerEndpoint& endpoint,uint64_t timeout_us) const {
+Result MockRootServerClient::Resolve(std::string_view node,std::string_view disk,ChunkServerEndpoint& endpoint,uint64_t timeout_us, uint64_t* session) const {
   if(!timeout_us) return {Code::kDeadlineExceeded,{}};
   auto it=disks_.find(disk);
   if(it==disks_.end() || it->second.node!=node) return {Code::kNotFound,"unknown disk on node"};
   if(!it->second.session || clock_()>it->second.expires_us) return {Code::kUnavailable,"disk has no live endpoint"};
+  if (session) *session = it->second.session;
   endpoint=it->second.endpoint;
+  return {};
+}
+Result MockRootServerClient::ListDisks(const root::DiskPage& page,std::vector<root::LiveDisk>& out,uint64_t timeout_us) const {
+  if (!timeout_us) return {Code::kDeadlineExceeded,{}};
+  auto valid = root::MembershipPolicy::Validate(page);
+  if (!valid.ok()) return valid;
+  const auto now = clock_();
+  std::vector<root::LiveDisk> disks;
+  for (auto it=disks_.upper_bound(page.after_disk_id); it!=disks_.end() && disks.size()<page.limit; ++it) {
+    const auto& r = it->second;
+    if (r.session && now<=r.expires_us) disks.push_back({r.node,it->first,r.endpoint,r.session,r.accepts_new_groups,r.expires_us-now});
+  }
+  out = std::move(disks);
   return {};
 }
 bool MockRootServerClient::NodeAlive(std::string_view node) const {
@@ -93,7 +110,7 @@ Result MockMetaServerClient::Heartbeat(std::string_view node,std::string_view di
   last_node=node; last_disk=disk; last_session=session; ++reports;
   return {};
 }
-Result ChunkServerMembership::RootHeartbeat() {
+Result ChunkServerMembership::RootHeartbeat(bool accepts_new_groups) {
   const auto start=kytestore::SystemUtil::MonotonicMicros();
   // Keep the period sent in this call stable across a yielding client.
   if (report_.attempt_id.empty()) {
@@ -103,6 +120,7 @@ Result ChunkServerMembership::RootHeartbeat() {
   if (last_heartbeat_sn_ == UINT64_MAX) return {Code::kOutOfRange, "heartbeat sequence exhausted"};
   report_.heartbeat_sn = ++last_heartbeat_sn_;
   ChunkServerReport sent=report_;
+  sent.accepts_new_groups=accepts_new_groups;
   auto session=session_;
   const auto proposed_expiry=start+MembershipOptions::LeaseMicros(sent.interval_seconds);
   // Root may apply a shorter lease even when its reply is lost.
@@ -114,17 +132,24 @@ Result ChunkServerMembership::RootHeartbeat() {
     session=session_=expires_us_=0;
     auto result = StoreIdentity::RandomId(report_.attempt_id);
     if (!result.ok()) return result;
+    report_.observer.reset();
+    sent.observer.reset();
     sent.attempt_id = report_.attempt_id;
     reply=clients_.root.Report(sent,0);
   }
+  if (reply.observer) report_.observer = std::move(reply.observer);
+  else if (reply.status.ok()) report_.observer.reset();
   next_root_us_=report_.interval_seconds*1000000;
   if(!reply.status.ok() || !reply.session || (session && reply.session!=session)) {
     if(reply.status.ok()) reply.status={Code::kProtocolError,"invalid root membership session"};
-    if(reply.status.code==Code::kConflict || reply.status.code==Code::kBusy || reply.status.code==Code::kProtocolError)
+    if(reply.status.code==Code::kConflict || (reply.status.code==Code::kBusy && reply.retry_after_us) || reply.status.code==Code::kProtocolError)
       expires_us_=0;
     // A lost response to an interval increase must not delay retry past the old lease.
+    if(!reply.retry_after_us && reply.status.code!=Code::kConflict && !MayServe(kytestore::SystemUtil::MonotonicMicros()))
+      next_root_us_=std::min(next_root_us_,MembershipOptions::kDependencyRetryUs);
     if(confirmed_interval_us_) next_root_us_=std::min(next_root_us_,confirmed_interval_us_/2);
-    if(reply.retry_after_us) next_root_us_=std::min(next_root_us_,reply.retry_after_us);
+    // A takeover wait belongs to the incumbent lease and can exceed our own heartbeat period.
+    if(reply.status.code == Code::kBusy && reply.retry_after_us) next_root_us_ = reply.retry_after_us;
     LOG_EVERY_N_SECONDS(WARNING,5,"root_heartbeat node=%s disk=%s ip=%s port=%u code=%s retry_after_us=%llu detail=%s",
         sent.node_id.c_str(),sent.disk_ids.front().c_str(),sent.endpoint.ip.c_str(),unsigned(sent.endpoint.port),
         kytestore::client::CodeName(reply.status.code),(unsigned long long)reply.retry_after_us,reply.status.message.c_str());
@@ -137,7 +162,11 @@ Result ChunkServerMembership::RootHeartbeat() {
   session_=reply.session;
   confirmed_interval_us_=sent.interval_seconds*1000000;
   // The client's lease starts at send time. Only the RootServer compares arrival times.
-  expires_us_=proposed_expiry;
+  expires_us_=start+std::min(proposed_expiry-start,reply.remaining_lease_us);
+  // A replay near expiry may have far less than a full heartbeat interval left.
+  const auto now=kytestore::SystemUtil::MonotonicMicros();
+  const auto remaining=expires_us_>now?expires_us_-now:0;
+  if (remaining<next_root_us_) next_root_us_=std::max<uint64_t>(1,remaining/2);
   return {};
 }
 Result ChunkServerMembership::MetaHeartbeat() {

@@ -780,9 +780,10 @@ Result PhotonSpdkChunkFS::Initialize(const SpdkChunkOptions& options,ImageOpener
     p.pool=kytestore::memory::MakeUnique<kytestore::memory::DmaPool>(options.batch_pages*kPageBytes,options.max_inflight_io,
         options.cache_dma_buffers,&SpdkRuntime::AllocateDma,&spdk_free);
     const auto capacity=(uint64_t(options.request_dma_mib)<<20)/(options.batch_pages*kPageBytes);
-    const auto warmup=std::max<size_t>(options.max_inflight_io,SpdkOptionsValidator::WarmRequestBlocks(options));
+    // Warm one batch per device queue entry. Larger requests grow the bounded
+    // pool on demand; a logical Chunk reservation must not pin its size in DMA.
     p.request_pool=kytestore::memory::MakeUnique<kytestore::memory::DmaPool>(options.batch_pages*kPageBytes,capacity,
-        options.cache_dma_buffers,&SpdkRuntime::AllocateDma,&spdk_free,warmup);
+        options.cache_dma_buffers,&SpdkRuntime::AllocateDma,&spdk_free,options.max_inflight_io);
   } catch(const std::bad_alloc&) { Close(); return SpdkRuntime::Error("initialize DMA pool",ENOMEM); }
   p.io_slots.signal(options.max_inflight_io);
   p.ready = true; return {};
@@ -1215,7 +1216,7 @@ Result PhotonSpdkChunkFS::InspectChunk(uint64_t id,ChunkState& state,RecoverySta
   } else if(valid && state.status==ChunkStatus::Writable && mode==ChunkInspection::Recover) {
     result=p.RecoverWritable(id,pin.get(),pages,state,stats,valid,retryable_io);
     if(!result.ok()) return result;
-  } else valid=trusted_extent && (state.status==ChunkStatus::BrokenReadOnly ||
+  } else valid=trusted_extent && (state.status.phase==ChunkPhase::Frozen || state.status==ChunkStatus::BrokenReadOnly ||
       (mode==ChunkInspection::Scrub && state.status==ChunkStatus::Writable));
   ChunkRecovery::FinishInspection(id,state,stats,valid,trusted_extent);
   return {};

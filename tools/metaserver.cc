@@ -1,0 +1,104 @@
+#include "kyte/metaserver.h"
+#include "kyte/meta/mysql_store.h"
+#include "kytestore/log.h"
+#include "../src/metaserver/chunk_control.h"
+#include "../src/metaserver/blob_rpc.h"
+#include <csignal>
+#include <iostream>
+
+int main(int argc, char** argv) {
+  using namespace kyte;
+  const std::string_view command = argc > 1 ? argv[1] : "";
+  if (command != "serve" && command != "schema" && command != "metrics") {
+    std::cout << "Usage: kytestore_metaserver schema {apply|check} | serve --rootserver-endpoints=IPv4:port[,..] "
+                 "[--listen=IPv4] [--port=N] [--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
+                 "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N]\n       kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n";
+    return command == "--help" ? 0 : 2;
+  }
+  v2::MetaServerNetworkOptions network;
+  meta::ServiceOptions options;
+  std::vector<root::ChunkServerEndpoint> metric_targets;
+  for (int i = command == "schema" ? 3 : 2; i < argc; ++i) {
+    std::string_view arg = argv[i];
+    auto key = arg.substr(0, arg.find('='));
+    if (key.size() == arg.size()) return 2;
+    auto value = arg.substr(key.size() + 1);
+    uint64_t n = 0;
+    if (key == "--rootserver-endpoints" &&
+        root::MembershipPolicy::ParseEndpoints(value, network.rootserver_endpoints).ok())
+      continue;
+    if (command == "metrics" && key == "--endpoint" &&
+        root::MembershipPolicy::ParseEndpoints(value, metric_targets).ok() && metric_targets.size() == 1) continue;
+    if (command != "serve") return 2;
+    if (key == "--listen")
+      network.address = value;
+    else if (!kytestore::SystemUtil::ParseUnsigned(value, n))
+      return 2;
+    else if (key == "--port" && n <= UINT16_MAX)
+      network.port = n;
+    else if (key == "--unit-capacity-bytes")
+      options.unit_capacity = n;
+    else if (key == "--session-lease-ms" && n >= 3000 && n <= 86400000)
+      options.session_lease_us = n * 1000;
+    else if (key == "--placement-refresh-ms" && n && n <= meta::ServiceOptions::kMaxPlacementRefreshUs / 1000)
+      options.placement_refresh_us = n * 1000;
+    else if (key == "--missing-chunk-grace-ms" && n && n <= UINT64_MAX / 1000)
+      options.missing_chunk_grace_us = n * 1000;
+    else if (key == "--redo-capacity-bytes")
+      options.redo_capacity = n;
+    else
+      return 2;
+  }
+  if (network.rootserver_endpoints.empty()) return 2;
+  root::RootServerClient roots(network.rootserver_endpoints);
+  if (command == "metrics") {
+    root::ServiceDirectory view;
+    auto discovery = roots.Discover(view);
+    if (!discovery.ok()) { std::cerr << discovery.message << '\n'; return 1; }
+    if (metric_targets.empty()) metric_targets = view.metaservers;
+    if (metric_targets.size() != 1) { std::cerr << "Select one registered MS with --endpoint\n"; return 2; }
+    std::string text;
+    auto status = meta::BlobRpc::ReadWorkMetrics(view.namespace_id, metric_targets.front(), text);
+    if (!status.ok()) { std::cerr << status.message << '\n'; return 1; }
+    std::cout << text;
+    return 0;
+  }
+  v2::ControlPlaneOptions db;
+  auto config = metastore::MetaStoreOptions::FromEnvironment(db);
+  if (!config.ok()) {
+    std::cerr << config.message << '\n';
+    return 2;
+  }
+  if (command == "schema") {
+    const std::string_view action = argc >= 3 ? argv[2] : "";
+    if (action != "apply" && action != "check") return 2;
+    root::ServiceDirectory view;
+    auto r = roots.Discover(view);
+    if (!r.ok()) {
+      std::cerr << r.message << '\n';
+      return 1;
+    }
+    meta::MysqlMetadataStore store(db, view.namespace_id);
+    auto s = action == "apply" ? store.ApplySchema() : store.CheckSchema();
+    if (!s.ok()) std::cerr << s.message << '\n';
+    return s.ok() ? 0 : 1;
+  }
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  sigaddset(&signals, SIGTERM);
+  if (pthread_sigmask(SIG_BLOCK, &signals, nullptr)) return 1;
+  meta::ChunkControl chunks(roots);
+  v2::MetaServer server;
+  auto s = server.Initialize(db, network, chunks, options);
+  if (s.ok()) s = server.Start();
+  if (!s.ok()) {
+    std::cerr << s.message << '\n';
+    return 1;
+  }
+  std::cout << "listening " << network.address << ' ' << server.port() << std::endl;
+  int received = 0;
+  if (sigwait(&signals, &received)) return 1;
+  server.Close();
+  return 0;
+}

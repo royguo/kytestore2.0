@@ -23,10 +23,16 @@ import urllib.request
 import urllib.error
 
 # Reuse the current wire codec. Its CRC implementation is independent of C++.
-from crash import (DATA_HEADER, HEADER, LAYOUT_VERSION, PAGE, PAYLOAD, connect_target, crc, data_page_offset,
+from crash import (SEAL_FIELDS, seal_fields, DATA_HEADER, HEADER, LAYOUT_VERSION, PAGE, PAYLOAD, connect_target, crc, data_page_offset,
                    decode_info, disposition_summary, frame, response, response_with_offset, sealed_footer_offset)
 NODES = []
 IMAGE_ROOT = None
+
+
+def replica_probe(build):
+    # Scrub can also run against a release build with only the UT control probe.
+    standalone = build / "chunkserver_chaos"
+    return standalone if standalone.is_file() else build / "kytestore_ut"
 
 
 def require(condition, message):
@@ -70,6 +76,8 @@ class AioServer:
         if self.binary.name == "chunkserver_chaos":
             # Keep injected IO ordinals deterministic. Scrub-specific trials enable the task explicitly.
             defaults.append("--scrub-interval-us=0")
+        # Multiple fault targets share a small image. Keep their physical reservations explicit.
+        defaults.append("--spdk-chunk-mib=8")
         overridden = {option.split("=", 1)[0] for option in extra}
         runner = [*self.command_prefix, str(self.binary)]
         if self.binary.name == "kytestore_chunkserver":
@@ -221,13 +229,13 @@ class AioServer:
         return frame(operation, chunk, offset, length, body, unique_id=unique_id)
 
     def seal_frame(self, chunk, size, timestamp, uid, revision=1):
-        body = struct.pack("!3Q", revision, timestamp, uid)
+        body = seal_fields(revision, timestamp, uid)
         return frame(15, chunk, size, len(body), body)
 
     def seal_current(self, chunk, timestamp):
         from append_decision import info
         target = info(self, chunk)
-        return self.call(15, chunk, target["eof"], 24, struct.pack("!3Q", 1, timestamp, target["uid"]))
+        return self.call(15, chunk, target["eof"], SEAL_FIELDS.size, seal_fields(1, timestamp, target["uid"]))
 
     def seal_ok(self, chunk, timestamp):
         code, body = self.seal_current(chunk, timestamp)
@@ -399,8 +407,9 @@ class AioServer:
         length, _, state, _, chunk_journal_sn, flags, _, _, readable = self.full_info(chunk)
         require(length <= len(attempted), "recovery invented a logical extent")
         require(0 <= readable <= length, "invalid readable boundary")
-        require(not minimum or state in (0, 1), "healthy witness became unavailable")
-        if state in (0, 1):
+        if minimum:
+            require(state in (0, 1, 5), "healthy witness became unavailable")
+        if state in (0, 1, 5):
             require(readable == length and length >= minimum, "durable/clean data lost")
             actual = self.ok(3, chunk, 0, length)
             require(actual == attempted[:length], f"SILENT DATA ERROR chunk={chunk} size={length}")
@@ -726,7 +735,7 @@ class ReliabilitySuite:
         node = self.node("chunk-headers")
         capacity = 16 * PAYLOAD  # A single 1 MiB spdk blob cluster, including its reserved footer.
         profiles = {i: (1, 0xffff) for i in range(1, 8)}
-        profiles.update({4: (2, 0xffff), 5: (3, 8)})
+        profiles[5] = (3, 8)
         flags = {i: int(i != 5) | ((policy - 1) << 8) | ((0 if shard == 0xffff else shard + 1) << 16)
                  for i, (policy, shard) in profiles.items()}
         serials = {}
@@ -816,7 +825,7 @@ class ReliabilitySuite:
             require(node.ok(3, 5, 0, 1) == b"k", "healthy thin chunk returned incorrect data")
             node.stop(crash=attempt == 0)
         self.record("chunk_headers", broken=["stale header", "wrong ID", "header CRC", "stale data page", "stale footer"],
-                    healthy=["thick sealed and trimmed", "thin writable"], profiles=["replica_1", "replica_3", "ec_6_3"])
+                    healthy=["thick sealed and trimmed", "thin writable"], profiles=["replica", "ec_aw"])
 
     def checkpoint_eof_hint(self):
         node = self.node("checkpoint-eof-hint")
@@ -989,14 +998,14 @@ class ReliabilitySuite:
         target.stop()
         target.corrupt_pages(1, uid, original, (1, 2, 3))
         plan = target.root / "topology"
-        plan.write_text(f"1 {size} {size} sealed 73 replica_1 - 127.0.0.1 {source.port} 1 - 1 - {source.node_id} {source.disk_id}\n")
+        plan.write_text(f"1 {size} {size} sealed 73 replica - 127.0.0.1 {source.port} 1 - 1 - {source.node_id} {source.disk_id}\n")
         target.start(extra=["--io-depth=1", "--scrub-interval-us=0", f"--mock-repair-topology={plan}"])
         target.observe_corrupt_pages(1, (1, 2, 3))
-        ut = target.binary.parent / "kytestore_ut"
-        denied = control(ut, target, 1, 0, 0, 2)
+        probe = replica_probe(target.binary.parent)
+        denied = control(probe, target, 1, 0, 0, 2)
         require(denied["code"] == 4 and denied["verified"] == 0, f"healthy page admitted: {denied}")
         for page in (2, 1, 3):
-            receipt = control(ut, target, 1, 0, page, 1)
+            receipt = control(probe, target, 1, 0, page, 1)
             require(receipt["code"] == 0 and receipt["uid"] == uid and receipt["verified"] == PAYLOAD
                     and receipt["published"] == (page == 3), str(receipt))
         target.stop(crash=True)
@@ -1272,23 +1281,39 @@ class ReliabilitySuite:
 
     def qps_limit(self):
         node = self.node("qps-limit")
-        node.start(extra=["--max-qps=1"])
-        require(node.call(1, 1)[0] == 0, "initial rate credit unavailable")
-        time.sleep(1.05)
-        node.unique_id(1)  # Consume the next credit and cache the local instance before testing Append.
+        node.start(extra=["--max-write-qps=1"])
+        node.ok(1, 1)
+        uid = node.unique_id(1)
         payload = pattern(self.seed, 44, PAYLOAD)
-        code, body = node.call(2, 1, 0, len(payload), payload)
-        require(code == 8 and b"QPS" in body, "expected an explicit QPS rejection")
+        node.ok(2, 1, 0, len(payload), payload, unique_id=uid)
+        code, body = node.call(2, 1, len(payload), len(payload), payload, unique_id=uid)
+        require(code == 8 and b"QPS" in body, "expected an explicit write QPS rejection")
+        require(node.call(3, 1, 0, len(payload)) == (0, payload), "write QPS restricted a read")
         time.sleep(1.05)
-        require(node.call(2, 1, 0, len(payload), payload)[0] == 0, "rejected append mutated the Chunk or credit did not refill")
-        next_read = time.monotonic() + 1
+        node.ok(2, 1, len(payload), len(payload), payload, unique_id=uid)
+        require(node.call(3, 1, 0, 2*len(payload)) == (0, payload * 2), "rejected append mutated the Chunk")
         metrics = node.metrics(after=time.time())
         require(re.search(r'kytestore_chunkserver_admission_decisions_total\{[^\n]*reason="rate"[^\n]*\} 1\b', metrics),
                 "QPS rejection missing from metrics")
-        time.sleep(max(0, next_read - time.monotonic()))
-        require(node.call(3, 1, 0, len(payload)) == (0, payload), "rate-limited append readback mismatch")
+        require(any('operation="write"' in line and 'limit="qps"' in line and line.endswith(" 1")
+                    for line in metrics.splitlines() if line.startswith("kytestore_chunkserver_foreground_throttled_total")),
+                "missing directional write QPS rejection")
+        self.record("qps_limit", max_write_qps=1, rejected_code=code, retry_verified=True)
+        node.configure(max_write_qps=0, max_read_qps=-1, write_mib_per_second=1, read_mib_per_second=1)
+        node.ok(1, 2)
+        uid = node.unique_id(2)
+        data = pattern(self.seed, 45, 256 << 10)
+        node.ok(2, 2, 0, len(data), data, unique_id=uid)
+        code, body = node.call(2, 2, len(data), 1, b"y", unique_id=uid)
+        require(code == 8 and b"bandwidth" in body, "expected write bandwidth rejection")
+        require(node.call(3, 2, 0, len(data)) == (0, data), "write bandwidth restricted a read")
+        code, body = node.call(3, 2, 0, 4096)
+        require(code == 8 and b"bandwidth" in body, "expected read bandwidth rejection")
+        node.configure(write_mib_per_second=-1, read_mib_per_second=0)
+        node.ok(2, 2, len(data), 1, b"y", unique_id=uid)
+        require(node.call(3, 2, 0, len(data)+1) == (0, data+b"y"), "bandwidth-rejected append changed the offset")
         node.stop()
-        self.record("qps_limit", max_qps=1, rejected_code=code, retry_verified=True)
+        self.record("directional_bandwidth", bytes=len(data), limit_mib_s=1, retry_verified=True)
 
     def hang(self, operation):
         node = self.node("no-completion-" + operation)
@@ -2388,6 +2413,17 @@ class ReliabilitySuite:
         node.stop()
         self.record("sdk_delete_reconcile", dropped_reply="ok",fresh_absence="not_found",recreated="conflict")
 
+    def smoke(self, trials):
+        # Each cycle visits disk, journal and memory faults in a seeded order.
+        sites = [("spdk.write_complete", 2), ("journal.write", 15), ("memory.dma", 2)]
+        for i in range(trials):
+            if i % len(sites) == 0:
+                self.rng.shuffle(sites)
+            site, operation = sites[i % len(sites)]
+            self.fault_trial(i, site, operation, 1000000)
+            self.crash_trial(i)
+        self.repair_page_sequences()
+
     def run(self, trials):
         from replica_faults import run as replica_faults
         from rpc_trace import run as slow_rpc
@@ -2466,7 +2502,7 @@ class ReliabilitySuite:
         self.sdk_delete_reconcile()
 
 
-def run(binary, root, image_root, seed, trials, create_scale=None, replica_only=False, scrub_only=False):
+def run(binary, root, image_root, seed, trials, create_scale=None, replica_only=False, scrub_only=False, smoke_only=False):
     global IMAGE_ROOT
     IMAGE_ROOT = image_root
     NODES.clear()
@@ -2476,6 +2512,8 @@ def run(binary, root, image_root, seed, trials, create_scale=None, replica_only=
     try:
         if create_scale:
             suite.concurrent_creates(*create_scale)
+        elif smoke_only:
+            suite.smoke(trials)
         elif scrub_only:
             from replica_faults import maintenance, throttled_automatic_repair
             throttled_automatic_repair(suite)

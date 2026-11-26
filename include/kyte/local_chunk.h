@@ -217,6 +217,7 @@ class LocalChunkStore {
   // Must yield the owner coroutine without migrating it or blocking the OS thread.
   void SetCooperativeYield(void (*yield)(),void (*sleep)(uint64_t)=nullptr) noexcept { cooperative_yield_=yield; bandwidth_.SetWait(sleep,yield); }
   std::size_t CachedTailBytes() const noexcept { return *resident_tail_pages_ * kPageBytes; }
+  bool AcceptsNewGroups() const;
   bool IsFenced() const noexcept { return lifecycle_failed_; }
   void ConfigureRepair(const ChunkRepairOptions& options) {
     bandwidth_.Configure(options.io_mib_per_second);
@@ -227,9 +228,10 @@ class LocalChunkStore {
   void SetStopWritingCapacityRate(unsigned percent) { stop_writing_capacity_rate_=percent; }
   IoResourceMetrics GetIoResources() const;
   Code CheckAppendTarget(uint64_t id,uint64_t unique_id,uint64_t expect_offset,AppendObservation& observation);
-  Result Create(std::uint64_t id, ChunkCreateProfile options = {});
+  Result Create(std::uint64_t id, ChunkCreateProfile options = {}, uint64_t* created_uid = nullptr);
   Result Seal(std::uint64_t id,std::uint64_t uid,std::uint64_t seal_time);
-  Result FinalizeSeal(uint64_t id,uint64_t unique_id,SealTarget target,uint64_t& observed);
+  Result FreezeChunk(uint64_t id,uint64_t unique_id,ChunkFreezeToken token,ChunkInfo& observation);
+  Result FinalizeSeal(uint64_t id,uint64_t unique_id,SealTarget target,uint64_t& observed,ChunkFreezeToken token={});
   Result SealAt(uint64_t id,uint64_t uid,uint64_t expected_eof,uint64_t seal_time,uint64_t& actual_eof);
   Result Delete(std::uint64_t id, std::uint64_t unique_id);
   // Discard full payload pages, preserving length and the final data page.
@@ -242,10 +244,10 @@ class LocalChunkStore {
   // Exact read: past-EOF is an error; output is cleared on every error.
   Result Read(std::uint64_t id, std::uint64_t offset, std::size_t length,
               std::string& output, IoTrace* trace = nullptr, IoDeadline deadline = {});
-  Result Read(uint64_t id,uint64_t offset,size_t length,ChunkBuffer& output,IoTrace* trace = nullptr,IoDeadline deadline = {});
+  Result Read(uint64_t id,uint64_t offset,size_t length,ChunkBuffer& output,IoTrace* trace = nullptr,IoDeadline deadline = {},uint64_t uid=0);
   Result Stat(std::uint64_t id, ChunkState& state);
   Result MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t observed_eof);
-  Result GetInfo(std::uint64_t id, ChunkInfo& info);
+  Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag=0);
   Result RetryRecovery(uint64_t id);
   Result ReclaimRepairObjects();
   void OnRepairGarbage(std::function<void()> notify) { notify_repair_garbage_=std::move(notify); }
@@ -283,6 +285,12 @@ class LocalChunkStore {
     return false;
   }
   std::set<uint64_t> sealing_;
+  struct SealGuard {
+    std::set<uint64_t>& active;
+    uint64_t id;
+    SealGuard(LocalChunkStore& store,uint64_t chunk) : active(store.sealing_),id(chunk) { active.insert(id); }
+    ~SealGuard() { active.erase(id); }
+  };
   std::optional<uint64_t> repair_target_;
   std::map<uint64_t,size_t> source_views_;
   bool publishing_repair_=false,reclaiming_repair_=false;
@@ -298,7 +306,7 @@ class LocalChunkStore {
     std::list<std::uint64_t>::iterator lru;
   };
   Result ReadData(uint64_t id,uint64_t offset,size_t length,ChunkBuffer& output,IoTrace* trace,IoDeadline deadline,
-                  bool repair_source);
+                  bool repair_source,uint64_t uid=0);
   Result Load(std::uint64_t id, ChunkState& state,bool reading=false);
   bool ReadUnavailable(uint64_t id) const;
   Result ClassifyFailure(uint64_t id,const ChunkState& state,Result error,uint64_t page=UINT64_MAX);
@@ -306,7 +314,8 @@ class LocalChunkStore {
   Result GetState(std::uint64_t id, ChunkState& state);
   Result PutState(std::uint64_t id, const ChunkState& state);
   Result SealChecked(uint64_t id,uint64_t uid,std::optional<uint64_t> expected,uint64_t time,uint64_t& actual);
-  Result PersistState(std::uint64_t id, ChunkState& state,bool physical_delete=false,uint64_t replaces=0,bool install=false);
+  enum class LifecycleChange { Update, Freeze, PhysicalDelete, Install, Replace };
+  Result PersistState(uint64_t id,ChunkState& state,LifecycleChange change=LifecycleChange::Update,uint64_t retired_uid=0);
   Result Fence(std::uint64_t id, ChunkState state, Result reason,ChunkStatus target=ChunkStatus::BrokenNotAvailable,uint64_t read_end=UINT64_MAX,uint64_t page=UINT64_MAX,uint32_t evidence=0);
   Result ReadTail(std::uint64_t id, const ChunkState& state, TailSnapshot& tail, IoTrace* trace,IoDeadline deadline);
   Result VerifyPendingAppend(uint64_t id,ChunkState& state);

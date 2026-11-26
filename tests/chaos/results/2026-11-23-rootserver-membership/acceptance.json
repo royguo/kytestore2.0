@@ -1,0 +1,121 @@
+{
+  "date": "2026-11-23",
+  "base_commit": "61e674ca14ae59727eda04a52590becbc7064dd8",
+  "source": "RootServer V1 working tree on the indicated base commit",
+  "environment": "One Linux host, three independent loopback RootServer processes, Clang 16.0.6, libc++, Release",
+  "tests": {
+    "full": {
+      "passed": 59,
+      "failed": 0,
+      "elapsed_seconds": 164.17
+    },
+    "native_mysql_without_photon": {
+      "passed": 16,
+      "failed": 0,
+      "elapsed_seconds": 8.93
+    }
+  },
+  "chaos": [
+    {
+      "mode": "external_mysql",
+      "mysql": "8.4.13",
+      "mysql_default_isolation": "REPEATABLE-READ",
+      "seed": 71001,
+      "passed": true,
+      "rounds": 63,
+      "elapsed_seconds": 129.624,
+      "checks": {
+        "rpc": 4326,
+        "rs_before_database": 1,
+        "ms_before_root": 1,
+        "client_balance": 65,
+        "expired_replay": 1,
+        "committed_reply_lost": 1,
+        "database_partition": 22,
+        "locked_transaction_crash": 1,
+        "history": 63,
+        "out_of_order_renewals": 63,
+        "endpoint_race": 63,
+        "kill_in_flight": 63,
+        "restart_all": 21,
+        "sql_audit": 63
+      },
+      "operations_jsonl_sha256": "c17bd459138f7b035b95852eaf6ddea07ab85dfe1cde28c7eaae8018bafb2ff3"
+    },
+    {
+      "mode": "exclusive_mysqld",
+      "mysql": "8.4.13",
+      "mysql_default_isolation": "READ-UNCOMMITTED",
+      "seed": 71002,
+      "passed": true,
+      "rounds": 63,
+      "elapsed_seconds": 140.116,
+      "checks": {
+        "rpc": 4352,
+        "rs_before_database": 1,
+        "ms_before_root": 1,
+        "client_balance": 65,
+        "expired_replay": 1,
+        "committed_reply_lost": 1,
+        "read_only_primary": 1,
+        "sql_audit": 64,
+        "mysql_crash_recovery": 1,
+        "database_partition": 22,
+        "locked_transaction_crash": 1,
+        "history": 63,
+        "out_of_order_renewals": 63,
+        "endpoint_race": 63,
+        "kill_in_flight": 63,
+        "restart_all": 21
+      },
+      "operations_jsonl_sha256": "13ebe57210f2bf97f204492d7c3be973c0fdceb39842b3d23609a500a5c90bbc"
+    },
+    {
+      "mode": "ci_seed_external_mysql",
+      "mysql": "8.4.13",
+      "mysql_default_isolation": "REPEATABLE-READ",
+      "seed": 17001,
+      "passed": true,
+      "rounds": 3,
+      "elapsed_seconds": 10.779,
+      "checks": {
+        "rpc": 246,
+        "rs_before_database": 1,
+        "ms_before_root": 1,
+        "client_balance": 5,
+        "expired_replay": 1,
+        "committed_reply_lost": 1,
+        "database_partition": 2,
+        "locked_transaction_crash": 1,
+        "history": 3,
+        "out_of_order_renewals": 3,
+        "endpoint_race": 3,
+        "kill_in_flight": 3,
+        "restart_all": 1,
+        "sql_audit": 3
+      },
+      "operations_jsonl_sha256": "d36622985754c038f3144a7a6b7c7a435267f2060aeae2f9aff8538befcf3dd1"
+    }
+  ],
+  "binary_sha256": "74c2fe7493b9571664ebb522dfaa8edac6e0dd689ff11379fef0489479e858bd",
+  "probe_sha256": "c3418641044ec48700607a9ba3b4941f215da2627c1fa31eb8f24a9df108c87d",
+  "totals": {
+    "rpc": 8924,
+    "history": 129,
+    "kill_in_flight": 129,
+    "database_partition": 46,
+    "restart_all": 43,
+    "mysql_crash_recovery": 1,
+    "locked_transaction_crash": 3,
+    "ms_before_root": 3
+  },
+  "healthy_client_probe": {
+    "per_rootserver_per_probe": {
+      "concurrent_resolves": 12,
+      "sequential_renewals": 4
+    },
+    "instances": 3
+  },
+  "counting": "rpc counts explicit chaos RPC attempts, including interrupted attempts. Client probes and readiness polling are additional calls.",
+  "scope": "Single MySQL primary. The exclusive-daemon case includes abrupt mysqld termination, read-only role changes, and a rolled-back mutation under a READ UNCOMMITTED server default. Multi-host database promotion and physical power loss were outside these trials."
+}

@@ -7,6 +7,7 @@
 #include <photon/thread/thread.h>
 #include <photon/thread/thread11.h>
 #include <map>
+#include <new>
 #include <vector>
 #include <cassert>
 #include <iostream>
@@ -23,9 +24,11 @@ void Yield() { photon::thread_usleep(1); }
 class RaceFS final : public ChunkFS {
  public:
   std::map<uint64_t,Page> pages;
-  bool pause_read=false, read_started=false, release_read=false, fail_read=false;
+  bool pause_read=false, read_started=false, release_read=false;
+  Code read_error=Code::kOk;
   unsigned deletes=0;
   bool fail_delete=false;
+  bool fail_write=false,apply_failed_write=false;
   unsigned trims=0,seals=0;
   Result Create(ChunkObjectKey, ChunkCreateProfile, uint64_t) override { return {}; }
   Result SyncCreated(ChunkObjectKey) override { return {}; }
@@ -41,16 +44,19 @@ class RaceFS final : public ChunkFS {
   Result ReadPage(ChunkObjectKey, std::uint64_t index, Page& output, IoTrace* = nullptr) override {
     read_started=true;
     while(pause_read&&!release_read) Yield();
-    if(fail_read) return {Code::kCrcFailed,"injected page damage"};
+    if(read_error!=Code::kOk) return {read_error,"injected read failure"};
     output=pages.at(index); return {};
   }
-  Result WritePage(ChunkObjectKey, std::uint64_t index, const Page& input, IoTrace* = nullptr) override { pages[index]=input; return {}; }
+  Result WritePage(ChunkObjectKey, std::uint64_t index, const Page& input, IoTrace* = nullptr) override {
+    if(!fail_write || apply_failed_write) pages[index]=input;
+    return fail_write?Result{Code::kIoTimeout,"ambiguous device reply"}:Result{};
+  }
 };
 class RaceJournal final : public ChunkLifecycle {
  public:
   std::vector<ChunkStatus> persisted;
   ChunkStatus paused=ChunkStatus::Sealed;
-  bool entered=false, release=false, fail=false;
+  bool entered=false, release=false, fail=false,throw_after_persist=false;
   size_t physical_deletes=0;
   Result PhysicalDelete(uint64_t,uint64_t logical_sn) override {
     assert(logical_sn && logical_sn<=persisted.size()); ++physical_deletes; return {};
@@ -58,9 +64,96 @@ class RaceJournal final : public ChunkLifecycle {
   Result Persist(std::uint64_t, ChunkState& state) override {
     if(fail) return {Code::kIoError,"injected journal sync error"};
     if(state.status==paused) { entered=true; while(!release) Yield(); }
-    persisted.push_back(state.status); state.chunk_journal_sn=persisted.size(); return {};
+    persisted.push_back(state.status); state.chunk_journal_sn=persisted.size();
+    if(throw_after_persist) throw std::bad_alloc();
+    return {};
   }
 };
+void TestFreezeEvidence() {
+  constexpr uint64_t id=71;
+  constexpr ChunkFreezeToken token{5,92};
+  for(bool applied:{false,true}) {
+    RaceFS fs; RaceJournal journal; MemoryLocalKV kv; LocalChunkStore store(kv,fs);
+    store.SetLifecycle(&journal); journal.release=true;
+    Check(store.Create(id));
+    const auto uid=ObservedUid(store,id);
+    Check(store.Append(id,uid,0,"base"));
+    fs.fail_write=true; fs.apply_failed_write=applied;
+    assert(store.Append(id,uid,4,"tail").code==Code::kOutcomeUnknown);
+    fs.fail_write=false;
+    ChunkInfo proof;
+    fs.read_error=Code::kIoTimeout;
+    auto result=store.FreezeChunk(id,uid,token,proof);
+    assert(result.code==Code::kOutcomeUnknown && result.cause==Code::kIoTimeout && !proof.unique_id);
+    Check(store.GetInfo(id,proof));
+    assert(proof.freeze==token && proof.disposition==ChunkStatus::Frozen && proof.length==4 &&
+           (proof.recovery_flags&client::kWriteRecoveryRequired));
+    assert(store.Append(id,uid,4,"late").code==Code::kChunkFrozen);
+    fs.read_error=Code::kOk;
+    result=store.FreezeChunk(id,uid,token,proof);
+    uint64_t eof=0;
+    if(applied) {
+      Check(result); assert(proof.length==8 && proof.disposition==ChunkStatus::Frozen);
+      Check(store.FinalizeSeal(id,uid,{3,8,99},eof,token));
+      assert(eof==8 && fs.seals==1);
+    } else {
+      assert(result.code==Code::kOutcomeUnknown && !proof.unique_id);
+      Check(store.GetInfo(id,proof));
+      assert(proof.disposition==ChunkStatus::Frozen && proof.freeze==token &&
+             (proof.recovery_flags&client::kWriteRecoveryRequired) && proof.readable_end==4);
+      const auto sn=proof.chunk_journal_sn;
+      assert(store.FreezeChunk(id,uid,token,proof).code==Code::kOutcomeUnknown && !proof.unique_id);
+      Check(store.GetInfo(id,proof)); assert(proof.chunk_journal_sn==sn);
+      assert(store.FinalizeSeal(id,uid,{3,8,99},eof,token).code==Code::kSealNeedsRepair);
+      Check(store.GetInfo(id,proof));
+      assert(eof==4 && !fs.seals && proof.final_size==8 && proof.seal_revision==3 &&
+             (proof.damage_reasons&MissingSuffix) && proof.readable_end==4);
+    }
+    std::string out;
+    Check(store.Read(id,0,applied?8:4,out)); assert(out==(applied?"basetail":"base"));
+  }
+  for(bool threw_after_persist:{false,true}) {
+    RaceFS fs; RaceJournal journal; MemoryLocalKV kv; LocalChunkStore store(kv,fs);
+    store.SetLifecycle(&journal); Check(store.Create(id));
+    const auto uid=ObservedUid(store,id);
+    journal.fail=!threw_after_persist;
+    journal.throw_after_persist=threw_after_persist;
+    ChunkInfo proof;
+    const auto result=store.FreezeChunk(id,uid,token,proof);
+    const auto cause=threw_after_persist?Code::kOutOfMemory:Code::kIoError;
+    assert(result.code==Code::kOutcomeUnknown && result.cause==cause && !proof.unique_id);
+    assert(store.IsFenced() && store.Append(id,uid,0,"late").code==Code::kJournalUnavailable && !fs.seals);
+  }
+}
+void TestDamageDuringFreezePublication() {
+  constexpr ChunkFreezeToken token{5,93};
+  constexpr uint64_t id=72;
+  RaceFS fs; RaceJournal journal; MemoryLocalKV kv; LocalChunkStore store(kv,fs);
+  store.SetLifecycle(&journal); store.SetCooperativeYield(&Yield);
+  journal.paused=ChunkStatus::Frozen;
+  Check(store.Create(id)); const auto uid=ObservedUid(store,id);
+  Check(store.Append(id,uid,0,std::string(2*kPayloadBytes,'v')));
+  Result frozen,read;
+  ChunkInfo observation;
+  auto* barrier=photon::thread_enable_join(photon::thread_create11([&]{frozen=store.FreezeChunk(id,uid,token,observation);}));
+  while(!journal.entered) Yield();
+  ChunkState checkpoint; Check(kv.Get(id,checkpoint));
+  assert(checkpoint.status==ChunkStatus::Writable && checkpoint.freeze.Empty());
+  assert(store.Append(id,uid,checkpoint.length,"late").code==Code::kBusy);
+  fs.pages[0].back()^=std::byte{1};
+  auto* reader=photon::thread_enable_join(photon::thread_create11([&]{std::string out; read=store.Read(id,0,1,out);}));
+  ChunkInfo view;
+  do { Yield(); Check(store.GetInfo(id,view)); } while(view.disposition.health!=ReplicaHealth::BrokenReadOnly);
+  journal.release=true;
+  photon::thread_join(barrier); photon::thread_join(reader);
+  Check(frozen); assert(read.code==Code::kCrcFailed && observation.freeze==token);
+  Check(store.GetInfo(id,view));
+  assert(view.disposition.phase==ChunkPhase::Frozen && view.disposition.health==ReplicaHealth::BrokenReadOnly &&
+         view.freeze==token && view.damage_range_count==1 && view.damaged_pages[0].first==0);
+  Check(kv.Get(id,checkpoint)); assert(!checkpoint.ReadyForRepair());
+  std::string out;
+  Check(store.Read(id,kPayloadBytes,1,out)); assert(out=="v");
+}
 void TestSealAndDamagePublication(bool seal_waits_for_journal) {
   RaceFS fs; RaceJournal journal; MemoryLocalKV kv; LocalChunkStore store(kv,fs);
   store.SetCooperativeYield(&Yield); store.SetLifecycle(&journal);
@@ -76,7 +169,7 @@ void TestSealAndDamagePublication(bool seal_waits_for_journal) {
   Result seal,read;
   auto* sealing=photon::thread_enable_join(photon::thread_create11([&]{ seal=store.Seal(id,kytestore::tests::ObservedUid(store,id),0); }));
   while(!fs.seals || !journal.entered) Yield();
-  fs.fail_read=true;
+  fs.read_error=Code::kCrcFailed;
   auto* reading=photon::thread_enable_join(photon::thread_create11([&]{ std::string out; read=store.Read(id,0,1,out); }));
   ChunkInfo info;
   do { Yield(); Check(store.GetInfo(id,info)); } while(info.Status()!=uint32_t(ChunkStatus::BrokenReadOnly));
@@ -209,7 +302,7 @@ void TestDeleteFencesLateReadError() {
   RaceFS fs; RaceJournal journal; MemoryLocalKV kv; LocalChunkStore store(kv,fs);
   store.SetCooperativeYield(&Yield); store.SetLifecycle(&journal);
   Check(store.Create(1)); Check(store.Append(1,kytestore::tests::ObservedUid(store,1),0,std::string(kPayloadBytes,'x')));
-  fs.pause_read=true; fs.fail_read=true;
+  fs.pause_read=true; fs.read_error=Code::kCrcFailed;
   RaceOp reader{&store,false}; auto* r=StartRace(reader); WaitRace(fs.read_started);
   journal.paused=ChunkStatus::LogicalDeleted;
   RaceOp deleter{&store,true}; auto* d=StartRace(deleter); WaitRace(journal.entered);
@@ -263,7 +356,7 @@ void TestChunkMetaCheckpointCannotSeeUnjournaledBroken() {
   RaceFS fs; RaceJournal journal; MemoryLocalKV kv; LocalChunkStore store(kv,fs);
   store.SetCooperativeYield(&Yield); store.SetLifecycle(&journal);
   Check(store.Create(1)); Check(store.Append(1,kytestore::tests::ObservedUid(store,1),0,std::string(kPayloadBytes,'x')));
-  fs.fail_read=true; journal.paused=ChunkStatus::BrokenReadOnly;
+  fs.read_error=Code::kCrcFailed; journal.paused=ChunkStatus::BrokenReadOnly;
   RaceOp reader{&store,false}; auto* r=StartRace(reader); WaitRace(journal.entered);
   ChunkState state; Check(kv.Get(1,state));
   assert(state.status==ChunkStatus::Writable && state.chunk_journal_sn==1);
@@ -459,6 +552,8 @@ void Test(const std::string& path) {
 int Entry(int argc,char** argv) {
   assert(argc==2); assert(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_LIBAIO)==0);
   TestSealAndDamagePublication(false); TestSealAndDamagePublication(true);
+  TestFreezeEvidence();
+  TestDamageDuringFreezePublication();
   TestTrimDrainsReaders(); TestDeleteRetriesPhysicalReclamation(); TestDeleteFencesLateReadError(); TestChunkMetaCheckpointCannotSeeUnjournaledBroken(); TestJournalFailureFencesInflightRead();
   Test(argv[1]); TestAllocatedZerosAreCorrupt(argv[1]); TestChunkMetaCheckpointCannotHideInvalidHistory(argv[1]); TestRecoveryPublication();
 #ifdef KYTE_ENABLE_FAULT_INJECTION

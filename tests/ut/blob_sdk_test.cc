@@ -1,5 +1,6 @@
 #include "kytestore/sdk.h"
 #include "../../src/sdk/blob_completion.h"
+#include "../../src/sdk/blob_read_health.h"
 #include <cassert>
 #include <string>
 #include <thread>
@@ -11,6 +12,58 @@ class Recorder final : public BlobCompletion {
   void Done(Status) noexcept override { ++count; }
   size_t count = 0;
 };
+
+void InstanceAdmissionAndAffinity() {
+  memory::InstanceBudget memory(1000), other(1000);
+  memory::InstanceBudget::Lease a(memory), b(memory), independent(other);
+  assert(a.TryGrow(700) && independent.TryGrow(1000));
+  assert(!b.TryGrow(301) && memory.Rejections() == 1 && b.TryGrow(300));
+  auto moved = std::move(a);
+  moved.Reset();
+  assert(memory.Used() == 300 && b.TryGrow(700));
+  std::array<unsigned, 3> wins{};
+  constexpr std::array disks{"disk-a", "disk-b", "disk-c"};
+  for (uint64_t sdk = 1; sdk <= 600; ++sdk) {
+    const auto winner = std::max_element(disks.begin(), disks.end(), [sdk](auto a, auto b) {
+      return kyte::protocol::ReadSources::Rank(sdk, a) < kyte::protocol::ReadSources::Rank(sdk, b);
+    });
+    ++wins[winner - disks.begin()];
+  }
+  for (auto n : wins) assert(n > 120 && n < 280);
+}
+
+void ReadSourceHealth() {
+  static_assert(SdkOptions{}.read_source_timeout_ms == 500);
+  static_assert(SdkOptions{}.read_source_cooldown_ms == 5000);
+  blob::BlobReadHealth health(100);
+  ChunkServerTarget disk{"node", "disk"}, other{"node", "second-disk"};
+  ChunkServerEndpoint address{"127.0.0.1", 1};
+  kyte::meta::ReadSlice::Unit first{disk, address, 1, 10}, next{disk, address, 1, 11}, second{other, address, 1, 10};
+  health.Finish({}, first, 0, 4096, KYTESTORE_BUSY, 1);
+  health.Finish({}, first, 0, 4096, KYTESTORE_DEADLINE_EXCEEDED, 1);
+  assert(!health.Begin(first, 0, 1, false, 2).skip);
+  health.Finish({}, first, 0, 4096, KYTESTORE_CRC_FAILED, 3);
+  assert(health.Begin(first, 1, 1, false, 4).skip == KYTESTORE_CRC_FAILED);
+  assert(!health.Begin(next, 1, 1, false, 4).skip);
+  assert(!health.Begin(first, 4096, 1, false, 4).skip);
+  auto early = health.Begin(first, 0, 1, true, 5);
+  assert(early.id && !early.skip && health.Begin(first, 0, 1, true, 5).skip);
+  health.Finish(early, first, 0, 1, KYTESTORE_OK, 6);
+  assert(health.Begin(first, 128, 1, false, 7).skip == KYTESTORE_CRC_FAILED);
+  health.Finish({}, first, 0, 1, KYTESTORE_IO_TIMEOUT, 10);
+  assert(health.Begin(next, 9000, 2, false, 15).skip == KYTESTORE_IO_TIMEOUT);
+  assert(!health.Begin(second, 0, 1, false, 15).skip);
+  auto probe = health.Begin(next, 9000, 2, false, 110);
+  assert(probe.id && !probe.skip && health.Begin(first, 0, 2, false, 110).skip);
+  health.Finish(probe, next, 9000, 2, KYTESTORE_OK, 111);
+  assert(!health.Begin(first, 0, 1, false, 112).skip);
+  for (auto code : {KYTESTORE_INVALID_PAGE, KYTESTORE_CORRUPTION, KYTESTORE_IO_ERROR}) {
+    blob::BlobReadHealth ranges(100);
+    ranges.Finish({}, first, 4096, 4096, code, 1);
+    assert(ranges.Begin(first, 5000, 1, false, 2).skip == code);
+    assert(!ranges.Begin(first, 0, 4096, false, 2).skip && !ranges.Begin(next, 5000, 1, false, 2).skip);
+  }
+}
 
 void CompletionSemantics() {
   using blob::CompletionWait;
@@ -62,14 +115,14 @@ void BlobNames() {
   assert(sdk.LookupBlobId("log/current", found).code == KYTESTORE_CLOSED);
   assert(!found.high && !found.low);
   assert(sdk.RenameBlob(original, "log/current", "log/old").code == KYTESTORE_CLOSED);
-  assert(sdk.Initialize({"meta-1:1200,127.0.0.1:1"}).ok());
+  assert(sdk.Initialize({"127.0.0.1:1,127.0.0.1:2"}).ok());
 
   const std::string long_name(KYTESTORE_BLOB_NAME_MAX_BYTES + 1, 'x');
   const std::string_view longest(long_name.data(), KYTESTORE_BLOB_NAME_MAX_BYTES);
   const std::string_view with_nul("a\0b", 3);
-  BlobCreateOptions options{4096, ReplicaType::Replica3, longest};
-  assert(sdk.CreateBlob(options, found).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.LookupBlobId(longest, found).code == KYTESTORE_UNSUPPORTED);
+  BlobCreateOptions options{4096, ReplicaType::Replica, longest};
+  assert(sdk.CreateBlob(options, found).code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.LookupBlobId(longest, found).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.RenameBlob(original, "log/current", longest).code == KYTESTORE_UNSUPPORTED);
   assert(sdk.HardLinkBlob(original, longest).code == KYTESTORE_UNSUPPORTED);
   assert(sdk.UnlinkBlob(original, longest).code == KYTESTORE_UNSUPPORTED);
@@ -99,7 +152,7 @@ void BlobNames() {
   assert(sdk.RenameBlob(original, "log/current", "log/current").code == KYTESTORE_UNSUPPORTED);
   BlobStat stat{};
   stat.first_valid_offset = stat.used_size_bytes = stat.link_count = 4;
-  assert(sdk.StatBlob(original, stat).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.StatBlob(original, stat).code == KYTESTORE_UNAVAILABLE);
   assert(!stat.first_valid_offset && !stat.used_size_bytes && !stat.link_count);
 }
 
@@ -135,7 +188,7 @@ int Entry(int, char**) {
   BlobCreateOptions options;
   options.capacity_bytes = 128ull << 20;
   options.blob_name = "logs/test";
-  assert(options.replica_type == ReplicaType::Replica3);
+  assert(options.replica_type == ReplicaType::Replica);
   BlobId created{3, 4};
   BlobHandle handle;
   BlobStat stat{};
@@ -145,21 +198,34 @@ int Entry(int, char**) {
   assert(sdk.StatBlob(id, stat).code == KYTESTORE_CLOSED);
   assert(sdk.TruncateBlob(id, 0).code == KYTESTORE_CLOSED);
   assert(sdk.Initialize({}).code == KYTESTORE_INVALID_ARGUMENT);
+  SdkOptions bad_limit{"127.0.0.1:1"};
+  bad_limit.io_threads = KYTESTORE_BLOB_MAX_IO_THREADS + 1;
+  assert(sdk.Initialize(bad_limit).code == KYTESTORE_INVALID_ARGUMENT);
+  bad_limit.io_threads = 0;
+  bad_limit.max_inflight_rpcs = KYTESTORE_BLOB_MAX_INFLIGHT_RPCS + 1;
+  assert(sdk.Initialize(bad_limit).code == KYTESTORE_INVALID_ARGUMENT);
   for (auto bad : {"example", ":80", "bad:0", "bad:65536", "ok:80,", "a:80,,b:90", "bad host:42"})
     assert(sdk.Initialize({bad}).code == KYTESTORE_INVALID_ARGUMENT);
   assert(sdk.Initialize({std::string_view("a:123\0,b:456", 12)}).code == KYTESTORE_INVALID_ARGUMENT);
-  assert(sdk.Initialize({"meta-1:1200,127.0.0.1:1"}).ok());
+  assert(sdk.Initialize({"127.0.0.1:1,127.0.0.1:2"}).ok());
   assert(sdk.Initialize({"127.0.0.1:2"}).code == KYTESTORE_INVALID_ARGUMENT);
-  assert(sdk.CreateBlob(options, created).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.CreateBlob(options, created).code == KYTESTORE_UNAVAILABLE);
   assert(!created.high && !created.low);
-  assert(sdk.OpenBlob(id, BlobOpenMode::Append, handle).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.StatBlob(id, stat).code == KYTESTORE_UNSUPPORTED);
+#ifdef KYTE_HAS_PHOTON
+  constexpr auto open_failure = KYTESTORE_UNAVAILABLE;
+#else
+  constexpr auto open_failure = KYTESTORE_UNSUPPORTED;
+#endif
+  assert(sdk.OpenBlob(id, BlobOpenMode::Append, handle).code == open_failure);
+  assert(sdk.StatBlob(id, stat).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.TruncateBlob(id, 0).code == KYTESTORE_UNSUPPORTED);
   assert(sdk.TruncateBlob(id, 17).code == KYTESTORE_UNSUPPORTED);
   assert(sdk.TruncateBlob(id, UINT64_MAX).code == KYTESTORE_UNSUPPORTED);
   assert(sdk.DeleteBlob(id).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.CreateBlob({0, ReplicaType::Replica3, "logs/test"}, created).code == KYTESTORE_INVALID_ARGUMENT);
-  assert(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, handle).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.CreateBlob({BlobCreateOptions::kMaxCapacityBytes + 1, ReplicaType::Replica, "too-large", {}, 1}, created).code ==
+         KYTESTORE_OUT_OF_RANGE && !created.low);
+  assert(sdk.CreateBlob({0, ReplicaType::Replica, "logs/test"}, created).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, handle).code == open_failure);
   assert(sdk.StatBlob({}, stat).code == KYTESTORE_INVALID_ARGUMENT);
   assert(sdk.TruncateBlob({}, 17).code == KYTESTORE_INVALID_ARGUMENT);
   uint64_t first = 88;
@@ -183,6 +249,8 @@ int Entry(int, char**) {
   assert(done.count == 0);
   assert(handle.Close().ok());
   assert(handle.Close().ok());
+  InstanceAdmissionAndAffinity();
+  ReadSourceHealth();
   CompletionSemantics();
   BlobNames();
   BlobIds();

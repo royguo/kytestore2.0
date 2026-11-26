@@ -32,8 +32,9 @@ struct OperationMetrics {
   MetricsHistogram latency;
 };
 struct RpcMetricsSnapshot {
-  static constexpr std::array<std::string_view,16> kOperations={"invalid","create","append","read","","delete","trim","info","","mark_readonly","open_replica","repair","replica_info","","quarantine","seal"};
-  static constexpr size_t kCodeCount=static_cast<size_t>(Code::kSealNeedsRepair)+1;
+  static constexpr std::array<std::string_view,17> kOperations={"invalid","create","append","read","","delete","trim","info","","mark_readonly","open_replica","repair","replica_info","schedule_install","quarantine","seal","freeze"};
+  static constexpr size_t kFreezeOperation=kOperations.size()-1;
+  static constexpr size_t kCodeCount=kytestore::client::kStatusCodeCount;
   std::array<OperationMetrics,kOperations.size()> operations{};
   std::array<uint64_t,kCodeCount> errors{};
   std::array<IoOperationMetrics,IoOperationMetrics::kOperations.size()> io{};

@@ -19,6 +19,7 @@ class IoMetricsTest {
     recorder.Record("captured");
     assert(events.size()==1 && events[0].stage=="captured" && events[0].tid==kytestore::SystemUtil::ThreadId());
     PhotonSpdkChunkFS fs;SpdkChunkOptions options;options.max_inflight_io=1;
+    options.chunk_bytes=8ULL<<20;
     assert(fs.Initialize(options).ok());
     LocalChunkStore store(fs);assert(store.Create(1).ok());assert(store.Create(2).ok());
     const std::string data(8192,'x');

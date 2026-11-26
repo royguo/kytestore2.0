@@ -1,0 +1,496 @@
+#include "frozen_placement_chaos.h"
+#include "../ut/metaserver_fixture.h"
+#include "kyte/meta/tail_verification.h"
+#include "kyte/protocol/rs_codec.h"
+#include <algorithm>
+#include <charconv>
+#include <iostream>
+#include <random>
+#include <stdexcept>
+#include <thread>
+
+namespace kytestore::tests::meta_chaos {
+using namespace meta_fixture;
+
+class Scenario {
+ public:
+  explicit Scenario(uint64_t seed) : rng_(seed) {}
+  uint64_t restarts = 0, retries = 0, verified_bytes = 0;
+  void Trial(unsigned trial);
+
+ private:
+  static void Check(bool condition, std::string_view message) {
+    if (!condition)
+      throw std::runtime_error(std::string(message));
+  }
+  template <class Action>
+  void Run(std::string_view step, Action action) {
+    Status last;
+    for (unsigned attempt = 0; attempt < 500; ++attempt) {
+      if (rng_() % 6 == 0) {
+        f_.Restart();
+        ++restarts;
+      }
+      auto& service = rng_() % 2 ? *f_.a : *f_.b;
+      auto status = action(service);
+      if (status.ok())
+        return;
+      if (status.code != KYTESTORE_BUSY && status.code != KYTESTORE_UNAVAILABLE &&
+          status.code != KYTESTORE_DEADLINE_EXCEEDED && status.code != KYTESTORE_OUTCOME_UNKNOWN &&
+          status.code != KYTESTORE_IO_TIMEOUT && status.code != KYTESTORE_IO_ERROR)
+        throw std::runtime_error(std::string(step) + ": " + status.message + " (" + std::to_string(status.code) +
+                                 ")");
+      last = std::move(status);
+      ++retries;
+    }
+    throw std::runtime_error(std::string(step) + " exceeded retry budget: " + last.message);
+  }
+  template <class T, class Action>
+  T Wait(std::string_view step, Action action) {
+    Decision<T> d;
+    bool retry = false;
+    Run(step, [&](Service& server) {
+      // The maintainer keeps running while a caller loses transaction or RPC replies.
+      if (retry)
+        f_.Pump();
+      retry = true;
+      auto status = action(server, d);
+      if (!status.ok() || !std::holds_alternative<Pending>(d))
+        return status;
+      return Status{KYTESTORE_BUSY, "decision still pending"};
+    });
+    return std::get<T>(d);
+  }
+  void CheckRead(BlobId id, std::string_view expected);
+  std::string ReadExtent(const ChunkPlan&, const ReadSlice&, uint64_t local);
+  void RaceName(BlobId id, const std::string& name);
+  Fixture f_;
+  std::mt19937_64 rng_;
+};
+void Scenario::RaceName(BlobId id, const std::string& name) {
+  const auto alias = name + "-alias";
+  const auto left = f_.Mut(), right = f_.Mut();
+  Status answers[2];
+  std::thread other([&] { answers[1] = f_.b->HardLinkBlob(right, id, alias); });
+  answers[0] = f_.a->HardLinkBlob(left, id, alias);
+  other.join();
+  unsigned winners = 0;
+  for (size_t i = 0; i < 2; ++i) {
+    const auto& original = answers[i];
+    Run("replay competing link", [&](Service& ms) {
+      auto decided = ms.HardLinkBlob(i ? right : left, id, alias);
+      if (decided.ok() || decided.code == KYTESTORE_ALREADY_EXISTS) {
+        if (original.ok() || original.code == KYTESTORE_ALREADY_EXISTS)
+          Check(original.code == decided.code, "committed name decision changed");
+        winners += decided.ok();
+        return Status{};
+      }
+      return decided;
+    });
+  }
+  Check(winners == 1, "competing name operations had the wrong number of winners");
+  const auto rename = f_.Mut();
+  auto renamed = alias + "-moved";
+  Run("rename winning alias", [&](Service& ms) { return ms.RenameBlob(rename, id, alias, renamed); });
+  BlobNamePage names;
+  Run("enumerate live aliases", [&](Service& ms) { return ms.ListBlobNames(f_.call, id, "", 4, names); });
+  Check(names.names == std::vector<std::string>{name, renamed} && !names.has_more,
+        "inconsistent forward and reverse names");
+  const auto unlink = f_.Mut();
+  Wait<std::monostate>("remove alias",
+                       [&](Service& ms, auto& out) { return ms.UnlinkBlob(unlink, id, renamed, out); });
+}
+std::string Scenario::ReadExtent(const ChunkPlan& plan, const ReadSlice& route, uint64_t local) {
+  const auto source = [&](size_t i) -> const ChunkClient::Unit* {
+    if (!(route.eligible_slots & (UINT64_C(1) << i))) return nullptr;
+    const auto bound = route.Source(i);
+    const auto it = f_.chunks.units.find({bound.id, static_cast<uint16_t>(i)});
+    Check(it != f_.chunks.units.end() && bound.uid == it->second.slot.unique_id &&
+          bound.target == it->second.slot.target && it->second.group == plan.key, "published an absent or stale unit");
+    return &it->second;
+  };
+  const auto bytes = [&](const ChunkClient::Unit& unit) {
+    Check(route.offset + route.length <= unit.length && route.offset + route.length <= unit.data.size(),
+          "published a short data unit");
+    return unit.data.substr(route.offset, route.length);
+  };
+  if (const auto* direct = source(route.slot)) return bytes(*direct);
+  if (plan.replica_type == ReplicaType::Replica) {
+    for (size_t i = 0; i < plan.replicas.size(); ++i)
+      if (const auto* copy = source(i)) return bytes(*copy);
+    throw std::runtime_error("replicated extent has no eligible copy");
+  }
+  const auto [k, m, stripe] = plan.ec;
+  const auto packet = plan.packet_bytes;
+  const bool partial = route.tail && local >= route.tail->parity_prefix;
+  const size_t used = partial ? route.tail->protected_end - route.tail->parity_prefix : stripe;
+  std::vector<uint16_t> rows;
+  std::vector<std::string> pieces;
+  for (uint16_t row = 0; row < k + m && rows.size() < k; ++row) {
+    std::string piece(route.length, '\0');
+    const bool implied_zero = partial && row < k && size_t(row) * packet >= used;
+    if (!implied_zero) {
+      const bool redo = partial && row >= k;
+      const auto* unit = source(redo ? row + m : row);
+      if (!unit) continue;
+      if (redo) {
+        // The fake CS keeps the logical redo window plus its version record.
+        const auto& cut = *route.tail;
+        const auto rec = unit->redo_records.find(cut.redo_end);
+        Check(rec != unit->redo_records.end() && rec->second.version == cut.version &&
+              rec->second.digest == cut.digest && TailVerification::Hash(unit->data) == cut.digest,
+              "stale fixture redo window");
+        piece = TailVerification::Parity(unit->data, packet, k, row - k).substr(route.offset % packet, route.length);
+      } else if (partial) {
+        const auto from = size_t(row) * packet + route.offset % packet;
+        const auto n = std::min<size_t>(route.length, used - std::min(used, from));
+        Check(!n || route.offset + n <= unit->data.size(), "short partial data source");
+        if (n) piece.replace(0, n, unit->data, route.offset, n);
+      } else piece = bytes(*unit);
+    }
+    rows.push_back(row);
+    pieces.push_back(std::move(piece));
+  }
+  kyte::protocol::RsDecoder decoder;
+  Check(rows.size() == k && decoder.Prepare(k, m, rows, route.slot), "published EC extent is undecodable");
+  std::string result(route.length, '\0');
+  for (size_t i = 0; i < rows.size(); ++i)
+    decoder.Accumulate(i, reinterpret_cast<const uint8_t*>(pieces[i].data()),
+                       reinterpret_cast<uint8_t*>(result.data()), result.size());
+  return result;
+}
+
+void Scenario::CheckRead(BlobId id, std::string_view expected) {
+  BlobReadMap snapshot;
+  Run("open reader", [&](Service& ms) { return ms.OpenRead(f_.call, id, snapshot); });
+  Check(snapshot.Valid(id) && snapshot.info.eof == expected.size(), "incorrect complete read map");
+  ReadView v;
+  Run("first mapping page", [&](Service& ms) { return ms.GetChunks(f_.call, id, {0, UINT64_MAX}, v); });
+  std::string actual;
+  auto read = [&](const ChunkPlan& plan, uint64_t size) {
+    Check(plan.blob_start == actual.size(), "gap or overlap in published map");
+    for (uint64_t offset = 0; offset < size;) {
+      const bool ec = plan.replica_type == ReplicaType::EcUaw || plan.replica_type == ReplicaType::EcAw;
+      size_t index = ec ? (offset / plan.packet_bytes) % plan.ec.data_units : 0;
+      uint64_t unit_offset =
+          ec ? offset / (plan.ec.stripe_size_bytes) * plan.packet_bytes + offset % plan.packet_bytes : offset;
+      size_t n =
+          ec ? std::min<uint64_t>(size - offset, plan.packet_bytes - offset % plan.packet_bytes) : size - offset;
+      const auto& slot = plan.replicas.at(index);
+      const auto route = snapshot.Locate(plan.blob_start + offset, size - offset);
+      Check(route.target && *route.target == slot.target && route.chunk_id == slot.unit_chunk_id &&
+            route.offset == unit_offset && route.length == n, "compact read map selected a different extent");
+      actual += ReadExtent(plan, route, offset);
+      offset += n;
+    }
+  };
+  while (true) {
+    for (const auto& chunk : v.chunks) read(chunk.plan, chunk.mapped_length);
+    if (!v.next)
+      break;
+    auto cursor = v.next;
+    const uint64_t capacity = v.state.capacity_bytes;
+    Run("mapping page", [&](Service& ms) { return ms.GetChunks(f_.call, id, {0, capacity, 0, cursor}, v); });
+  }
+  if (v.state.open_tail)
+    read(v.state.open_tail->plan, v.state.open_tail->checkin_length);
+  Check(actual == expected, "published bytes disagree with independent append history");
+  verified_bytes += actual.size();
+}
+void Scenario::Trial(unsigned trial) {
+  constexpr std::array modes{ReplicaType::EcUaw, ReplicaType::Replica, ReplicaType::EcAw, ReplicaType::Replica};
+  constexpr std::array<uint16_t, 6> copies{1, 2, 3, 4, 5, 8};
+  const auto type = modes[trial % modes.size()];
+  const uint16_t count = type == ReplicaType::Replica ? copies[(trial / 2) % copies.size()] : 0;
+  const bool uaw = type == ReplicaType::EcUaw;
+  const bool aw = type == ReplicaType::EcAw;
+  const EcLayout geometry = !uaw && !aw ? EcLayout{} : (trial/4)%2 ? EcLayout{4,2,4096} : EcLayout{5,2,5120};
+  const auto name = "blob-" + std::to_string(trial);
+  const auto create = f_.Mut();
+  BlobCreateOptions options{200000, type, name, geometry, count};
+  BlobId id{};
+  Run("create", [&](Service& ms) { return ms.CreateBlob(create, options, id); });
+  OperationState result;
+  OperationQuery lookup{create.operation_id, MutationMethod::CreateBlob, std::nullopt,
+                        Arguments().Add(options).Hash()};
+  Run("recover create decision", [&](Service& ms) { return ms.QueryOperation(f_.call, lookup, result); });
+  Check(std::get<BlobId>(std::get<CompletedOperation>(result).value).low == id.low,
+        "create replay changed blob ID");
+  RaceName(id, name);
+  auto m = f_.Mut();
+  SessionLease lease;
+  Run("session", [&](Service& ms) { return ms.CreateSession(m, "chaos writer", lease); });
+  const auto session = lease.session_id;
+  Run("renew writer session", [&](Service& ms) { return ms.RenewSession(f_.call, session, 2, lease); });
+  auto open = f_.Mut();
+  auto w = Wait<WriteView>("open writer",
+                           [&](Service& ms, auto& d) { return ms.OpenWrite(open, id, lease.session_id, d); });
+  WriterPosition pos{w.owner, w.view.state.map_version, w.view.state.sealed_prefix_end};
+  ChunkPlan active;
+  auto install = [&](const PreparedChunk& candidate, const WriterProgress& writer) {
+    CommitChunkRequest req{writer,candidate.plan.key,candidate.predecessor,f_.chunks.CreateUnits(candidate),true};
+    CommittedChunk installed;
+    auto commit = f_.Mut();
+    Run("activate group", [&](Service& ms) { return ms.CommitChunk(commit,req,installed); });
+    return installed;
+  };
+  auto prepare_next = [&](const WriterProgress& writer, ChunkKey old) {
+    PreparedChunk candidate;
+    auto op = f_.Mut();
+    Run("prepare group", [&](Service& ms) { return ms.PrepareChunk(op,{writer.position,old,{}},candidate); });
+    return install(candidate,writer);
+  };
+  Check(w.candidate.has_value() && !w.view.state.open_tail, "first candidate leaked");
+  Check(w.view.state.replica_count == count && w.candidate->plan.replica_count == count &&
+        (!count || w.candidate->plan.replicas.size() == count), "placement lost the replication factor");
+  auto installed = install(*w.candidate,{pos,{}});
+  active = installed.active;
+  pos.map_version = installed.map_version;
+  const size_t length = aw ? 2*geometry.stripe_size_bytes : 8300 + rng_() % 5000;
+  std::string bytes(length, '\0');
+  for (auto& byte : bytes) byte = static_cast<char>(rng_());
+  auto tail = f_.chunks.Write(active, bytes, 1);
+  m = f_.Mut();
+  auto first = Wait<RetainedStart>("observe open tail",
+                                   [&](Service& ms, auto& d) { return ms.FTruncateBlob(m, id, bytes.size(), d); });
+  Check(first.first_valid_offset == 0, "first group incorrectly reclaimed");
+  uint64_t checked = 0;
+  Run("checkin", [&](Service& ms) { return ms.CheckinChunk(f_.call, pos, tail, checked); });
+  Check(checked == bytes.size(), "checkin lost confirmed tail");
+  CheckRead(id, bytes);
+  auto original = active;
+  std::string carried;
+  if (uaw) {
+    auto prepare = f_.Mut();
+    PreparedChunk p;
+    Run("prepare successor", [&](Service& ms) { return ms.PrepareChunk(prepare, {pos, active.key, {}}, p); });
+    CheckRead(id, bytes);
+    const auto cut = tail.uaw->parity_prefix;
+    carried = bytes.substr(cut);
+    auto staged = f_.chunks.Write(p.plan, carried, 1, true);
+    auto commit = f_.Mut();
+    CommitChunkRequest r{{pos, tail}, p.plan.key, active.key, *staged.uaw};
+    CommittedChunk added;
+    Run("publish moved tail", [&](Service& ms) { return ms.CommitChunk(commit, r, added); });
+    Check(added.append_offset == bytes.size() && added.old_adopted_end == cut, "UAW remap changed EOF");
+    active = added.active;
+    pos.map_version = added.map_version;
+    pos.sealed_prefix_end = cut;
+  } else {
+    auto added = prepare_next({pos,tail},active.key);
+    Check(added.old_adopted_end == bytes.size(), "rotation lost bytes");
+    active = added.active;
+    pos.map_version = added.map_version;
+    pos.sealed_prefix_end = bytes.size();
+  }
+  std::string suffix(aw ? geometry.stripe_size_bytes : 1 + rng_() % 500, char(rng_()));
+  auto next = f_.chunks.Write(active, carried + suffix, 2);
+  bytes += suffix;
+  auto sync = f_.Mut();
+  auto durable = Wait<DurableEnd>("sync", [&](Service& ms, auto& d) {
+    return ms.SyncWriter(sync, {pos, next}, bytes.size(), d);
+  });
+  Check(durable.synced_end == bytes.size(), "Sync advanced to wrong byte");
+  CheckRead(id, bytes);
+
+  const auto disk = f_.root.SessionFor(original.replicas.front().target);
+  Run("disk heartbeat", [&](Service& ms) { return ms.Heartbeat(f_.call, disk); });
+  InventoryPage inventory;
+  Run("physical inventory",
+      [&](Service& ms) { return ms.InspectInventory(f_.call, disk, trial + 1, {}, 64, inventory); });
+  RepairView view;
+  Run("sealed topology",
+      [&](Service& ms) { return ms.GetRepairTopology(f_.call, original.key.chunk_id, 0, {}, view); });
+  Check(view.chunk.plan.key == original.key && view.chunk.seal_length == length,
+        "repair returned wrong sealed version");
+
+  // Die before another Checkin. A new MS/worker must fence the old writer and recover the unpublished suffix.
+  pos = {w.owner, durable.map_version, durable.synced_end};
+  active = prepare_next({pos,{}}, active.key).active;
+  std::string last(aw ? geometry.stripe_size_bytes : 1 + rng_() % 255, char(rng_()));
+  f_.chunks.Write(active, last, 1);
+  bytes += last;
+  m = f_.Mut();
+  // No CloseSession and no competing OpenWrite. Only the expiry index can discover this writer.
+  f_.store.now += f_.options.session_lease_us + 1;
+  Run("automatically recover lost writer", [&](Service& ms) {
+    f_.Pump();
+    BlobState state;
+    auto status = ms.StatBlob(f_.call, id, state);
+    if (!status.ok()) return status;
+    if (state.open_tail) return Status{KYTESTORE_BUSY, "lease closer is collecting frozen units"};
+    Check(state.sealed_prefix_end == bytes.size(), "automatic lease closer lost the unpublished suffix");
+    return Status{};
+  });
+  f_.Restart();
+  ++restarts;
+  m = f_.Mut();
+  Run("replacement session", [&](Service& ms) { return ms.CreateSession(m, "new writer", lease); });
+  m = f_.Mut();
+  auto replacement =
+      Wait<WriteView>("takeover", [&](Service& ms, auto& d) { return ms.OpenWrite(m, id, lease.session_id, d); });
+  Check(replacement.append_offset == bytes.size(), "writer takeover adopted wrong EOF");
+  CheckRead(id, bytes);
+  if (count >= 3) {
+    Check(!inventory.replicas.empty(), "sealed replica absent from inventory");
+    auto damaged = inventory.replicas.front();
+    Check(damaged.info.id == original.key.chunk_id, "unexpected physical replica");
+    damaged.info.disposition.health = ReplicaHealth::BrokenReadOnly;
+    damaged.info.damage_range_count = 1;
+    damaged.info.damage_reasons = KYTESTORE_DAMAGE_PAGE_CRC;
+    damaged.info.damaged_pages[0] = {0, 1};
+    uint64_t accepted = 0;
+    Run("report damaged page", [&](Service& ms) {
+      return ms.ReportReplicaState(f_.call, disk, trial + 1, {&damaged, 1}, accepted);
+    });
+    Check(accepted == trial + 1, "incorrect report watermark");
+    Run("refresh repair sources",
+        [&](Service& ms) { return ms.GetRepairTopology(f_.call, original.key.chunk_id, 1, {}, view); });
+    Check(view.sources.size() == size_t(count - 2) &&
+          std::all_of(view.sources.begin(), view.sources.end(), [](const auto& s) { return s.replica.slot >= 2; }),
+          "damaged or target peer selected for repair");
+    const auto check_routes = [&](bool readable) {
+      BlobReadMap map;
+      Run("refresh reads after a health decision", [&](Service& ms) { return ms.OpenRead(f_.call, id, map); });
+      const auto route = map.Locate(original.blob_start, 1);
+      Check(route.group_id == original.key.chunk_id && route.eligible_slots == view.chunk.eligible_slots &&
+            bool(route.eligible_slots & (UINT64_C(1) << damaged.slot)) == readable,
+            "published read and repair routes disagree on the reported slot");
+    };
+    check_routes(false);
+    const auto seal_revision = view.chunk.seal_revision;
+    const DiscardedPages range{0, 1};
+    TrimDecision trim;
+    m = f_.Mut();
+    Run("record authoritative trim", [&](Service& ms) {
+      return ms.RecordChunkTrim(m, original.key.chunk_id, seal_revision, {&range, 1}, trim);
+    });
+    Run("repair with current trim decision", [&](Service& ms) {
+      auto status = ms.GetRepairTopology(f_.call, original.key.chunk_id, 1, {}, view);
+      if (!status.ok())
+        return status;
+      Check(view.chunk.trim.ranges == trim.ranges && view.chunk.trim.revision == trim.revision,
+            "repair lost trim decision");
+      if (view.sources.size() == size_t(count - 1))
+        return Status{};
+      f_.Pump();
+      return Status{KYTESTORE_BUSY, "waiting for repair installation"};
+    });
+    check_routes(true);
+  }
+  if (count == 1) {
+    WriterPosition next_pos{replacement.owner,replacement.view.state.map_version,replacement.append_offset};
+    auto installed = install(*replacement.candidate,{next_pos,{}});
+    next_pos.map_version = installed.map_version;
+    const auto& empty = installed.active;
+    f_.chunks.Write(empty, "ending");
+    const auto close = f_.Mut();
+    auto closed = Wait<AdoptedEnd>("close after lost append reply", [&](Service& ms, auto& d) {
+      return ms.CloseWriter(
+          close, {next_pos, {}, true},
+          d);
+    });
+    Check(closed.adopted_end == bytes.size() + 6, "close guessed the wrong uncertain tail");
+    const auto cut = f_.Mut();
+    auto previous = Wait<AdoptedEnd>(
+        "truncate sealed tail", [&](Service& ms, auto& d) { return ms.TruncateBlob(cut, id, bytes.size(), d); });
+    Check(previous.adopted_end == bytes.size(), "truncate changed an earlier byte");
+    CheckRead(id, bytes);
+  }
+  // The new replica may not have been physically created when Delete fences its creation.
+  m = f_.Mut();
+  Wait<std::monostate>("delete", [&](Service& ms, auto& d) { return ms.DeleteBlob(m, id, d); });
+  BlobId missing{};
+  Run("verify removed binding", [&](Service& ms) {
+    auto s = ms.LookupBlobId(f_.call, name, missing);
+    if (s.code == KYTESTORE_NOT_FOUND)
+      return Status{};
+    Check(!s.ok(), "deleted binding is still visible");
+    return s;
+  });
+  uint64_t next_cleanup = 0;
+  Run("drain retired physical instances", [&](Service&) {
+    // The virtual clock advances through durable retry timers after the last writer closes.
+    f_.store.now = std::max(f_.store.now.load(), next_cleanup);
+    f_.Pump();
+    return f_.store.Run(f_.call, false, [&](Transaction& tx) {
+      if (!tx.Range({Table::Reclaim}, {Table::Reclaim, UINT64_MAX}, 1).empty())
+        return Status{KYTESTORE_BUSY, "prefix reclamation is still queued"};
+      // A missing private Create might still arrive. Only a positively inspected
+      // UID can be deleted. Verify every remaining ticket against the physical oracle.
+      for (const auto& [key, row] : tx.Range({Table::Ready}, {Table::Ready, UINT64_MAX, UINT64_MAX}, SIZE_MAX)) {
+        const auto task = tx.Required<TaskRecord>({Table::Work, std::get<uint64_t>(row)});
+        const auto& w = task.work;
+        const auto& slot = w.target.replica;
+        if (w.Operation() != ReplicaWork::InspectCreation || !task.failures ||
+            slot.unique_id || f_.chunks.units.contains({slot.unit_chunk_id, slot.slot})) {
+          next_cleanup = key.owner + 1;
+          return Status{KYTESTORE_BUSY, "pending " + std::string(ReplicaWork::kNames[w.Operation()]) +
+                        " group=" + std::to_string(w.target.chunk.chunk_id) + " last=" +
+                        kytestore_status_label(task.last_error)};
+        }
+        const auto group = tx.Required<GroupRecord>({Table::Group, w.target.chunk.chunk_id});
+        Check(group.state == GroupState::Retired && group.creation_tag &&
+              group.creation_tag == std::get<DeleteWork>(w.action).creation_tag,
+              "pending absence lacks a retired private placement");
+      }
+      Check(f_.chunks.units.empty(), "cleanup completed with a leaked physical instance");
+      return Status{};
+    });
+  });
+}
+int Run(int argc, char** argv) {
+  if (argc != 4)
+    return 2;
+  uint64_t values[3]{};
+  for (int i = 0; i < 3; ++i) {
+    std::string_view v = argv[i + 1];
+    auto [end, ec] = std::from_chars(v.begin(), v.end(), values[i]);
+    if (ec != std::errc{} || end != v.end())
+      return 2;
+  }
+  if (!values[1] || values[1] > 100000 || values[2] > 300000)
+    return 2;
+  const auto ppm = static_cast<uint32_t>(values[2]);
+  const std::vector<fault::Rule> rules{
+      {"ms.store.read", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
+      {"ms.store.begin", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
+      {"ms.store.before_commit", ppm, 0, UINT64_MAX, client::Code::kIoError},
+      {"ms.store.after_commit", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown},
+      {"ms.rs.resolve", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
+      {"ms.rs.list", ppm, 0, UINT64_MAX, client::Code::kDeadlineExceeded},
+      {"ms.cs.inspect", ppm, 0, UINT64_MAX, client::Code::kIoTimeout},
+      {"ms.cs.inventory", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
+      {"ms.cs.apply", ppm, 0, UINT64_MAX, client::Code::kIoError},
+      {"ms.cs.after_apply", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown},
+      {"ms.cs.fence", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
+      {"ms.cs.after_fence", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown}};
+  const auto placement_cases = uint32_t(std::clamp<uint64_t>(values[1] * 64, 256, 65536));
+  ExerciseFrozenPlacement(values[0], placement_cases);
+  fault::Configure(values[0], rules);
+  Scenario scenario(values[0]);
+  unsigned trial = 0;
+  try {
+    for (; trial < values[1]; ++trial) scenario.Trial(trial);
+  } catch (const std::exception& e) {
+    std::cerr << "seed=" << values[0] << " trial=" << trial << " failure=" << e.what() << '\n';
+    return 1;
+  }
+  std::cout << "{\"seed\":" << values[0] << ",\"trials\":" << trial
+            << ",\"modeled_nodes\":8192,\"modeled_disks\":131072,\"frozen_placement_cases\":" << placement_cases
+            << ",\"service_restarts\":" << scenario.restarts << ",\"retries\":" << scenario.retries
+            << ",\"verified_bytes\":" << scenario.verified_bytes << ",\"sites\":{";
+  bool first = true;
+  for (const auto& s : fault::Snapshot()) {
+    if (!first)
+      std::cout << ',';
+    first = false;
+    std::cout << '"' << s.site << "\":{\"calls\":" << s.calls << ",\"hits\":" << s.hits << '}';
+  }
+  std::cout << "}}\n";
+  return 0;
+}
+}  // namespace kytestore::tests::meta_chaos
+int main(int argc, char** argv) {
+  return kytestore::tests::meta_chaos::Run(argc, argv);
+}

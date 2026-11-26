@@ -41,7 +41,7 @@ class ReplicaTrial:
         cpus = sorted(os.sched_getaffinity(0))
         self.target.cpu = cpus[min(1, len(cpus)-1)]
         self.build = self.target.binary.parent
-        self.ut, self.lib = self.build/"kytestore_ut", self.build/"libkytestore_client.so"
+        self.probe, self.lib = aio.replica_probe(self.build), self.build/"libkytestore_client.so"
         self.size = suite.rng.randrange(11, 18)*PAGE + suite.rng.randrange(1, PAGE)
         self.capacity = self.size + PAGE
         self.old = aio.pattern(suite.seed, 3*number, self.size)
@@ -69,7 +69,7 @@ class ReplicaTrial:
             src.ok(6, CHUNK, self.hole*PAGE, PAGE, unique_id=src.unique_id(CHUNK))
         plan = dst.root/"topology"
         discard = "-" if self.hole is None else f"{self.hole}+1"
-        plan.write_text(f"{CHUNK} {self.size} {self.capacity} sealed 0 replica_1 - "
+        plan.write_text(f"{CHUNK} {self.size} {self.capacity} sealed 0 replica - "
                         f"127.0.0.1 {src.port} {CHUNK} - {self.revision} {discard} {src.node_id} {src.disk_id}\n")
         self.options = [f"--mock-repair-topology={plan}", "--repair-window-pages=2",
                         "--chunk-meta-checkpoint-interval-us=70000", "--request-timeout-us=3000000"]
@@ -102,11 +102,11 @@ class ReplicaTrial:
     def invoke(self):
         if self.mode in KIND:
             first, count = (1, 8) if self.mode == "pages" else (0, 0)
-            return control(self.ut, self.target, CHUNK, KIND[self.mode], first, count)
+            return control(self.probe, self.target, CHUNK, KIND[self.mode], first, count)
         if self.mode == "seal":
-            code, actual = command(self.ut, self.target, CHUNK, self.mode, self.size, 0, self.revision, self.old_uid)
+            code, actual = command(self.probe, self.target, CHUNK, self.mode, self.size, 0, self.revision, self.old_uid)
             return {"code": code, "actual": actual}
-        code, _ = command(self.ut, self.target, CHUNK, self.mode, self.revision, self.observed_sn)
+        code, _ = command(self.probe, self.target, CHUNK, self.mode, self.revision, self.observed_sn)
         return {"code": code}
 
     def verify_state(self, committed, hit_call=None, mode=None):
@@ -237,7 +237,7 @@ class ReplicaTrial:
             retry_whole = hit and site == "spdk.write_complete"
             until = time.monotonic()+8
             while True:
-                retry = control(self.ut, dst, CHUNK, KIND["whole"]) if retry_whole else self.invoke()
+                retry = control(self.probe, dst, CHUNK, KIND["whole"]) if retry_whole else self.invoke()
                 if retry["code"] != 8:
                     break
                 aio.require(time.monotonic() < until, f"retry stuck waiting for repair garbage: {retry}")
@@ -288,7 +288,7 @@ def continuous_repair(suite, number, cycles):
                 before = observe(trial.lib, dst, CHUNK)
                 old_uid = trial.uid()
                 if cycle:
-                    code, _ = command(trial.ut, dst, CHUNK, "quarantine", trial.revision, before["sn"])
+                    code, _ = command(trial.probe, dst, CHUNK, "quarantine", trial.revision, before["sn"])
                     aio.require(code == 0 and dst.call(3, CHUNK, 0, 1)[0] == 20, "quarantine did not isolate the old replica")
                 deadline = time.monotonic() + 20
                 while True:
@@ -321,11 +321,8 @@ def continuous_repair(suite, number, cycles):
             break
         aio.require(time.monotonic() < until, f"reclamation or checkpoint failed to converge: {meta}")
     metrics = dst.metrics()
-    def counter(suffix):
-        match = re.search(rf'^kytestore_chunkserver_replica_repair_{suffix}_total\{{[^\n]*kind="whole"[^\n]*\}} (\S+)$', metrics, re.M)
-        aio.require(match, f"missing repair counter {suffix}")
-        return int(float(match[1]))
-    attempts, completed, verified = (counter(name) for name in ("attempts", "completed", "verified_bytes"))
+    attempts, completed, verified = (repair_counter(metrics, "whole", name)
+                                     for name in ("attempts", "completed", "verified_bytes"))
     aio.require(attempts == cycles + sum(errors.values()) and completed == cycles and verified == cycles*trial.size,
                 f"repair counters disagree with receipts: {attempts}/{completed}/{verified}")
     hits = {r[0]: len(re.findall(rf"fault_hit site={re.escape(r[0])} ", dst.logs[-1].read_text())) for r in rules}
@@ -362,7 +359,7 @@ def degraded_ec(suite):
     target = suite.node("ec-target")
     cpus = sorted(os.sched_getaffinity(0))
     target.cpu = cpus[min(1, len(cpus)-1)]
-    ut = target.binary.parent/"kytestore_ut"
+    probe = aio.replica_probe(target.binary.parent)
     size = suite.rng.randrange(10, 17)*PAGE + 79
     shards = ec_shards(size)
     wanted = suite.rng.choice((2, 7))
@@ -375,7 +372,7 @@ def degraded_ec(suite):
     target.put(WITNESS, witness)
     target.oracle(expected_shard=shards[wanted], witness=witness)
     source.arm()
-    result = control(ut, target, CHUNK, KIND["install"])
+    result = control(probe, target, CHUNK, KIND["install"])
     source.wait_hit("spdk.read")
     source.disarm()
     damaged = [s for s in candidates if source.info(100+s)[2] == 4]
@@ -399,6 +396,13 @@ def degraded_ec(suite):
                  source_shards_used=6, verified_bytes=size, verified_after_restart=True)
 
 
+def repair_counter(metrics, kind, suffix):
+    sample = rf'^kytestore_chunkserver_replica_repair_{suffix}_total\{{[^\n]*kind="{kind}"[^\n]*\}} (\S+)$'
+    match = re.search(sample, metrics, re.M)
+    aio.require(match, f"missing {kind} repair counter {suffix}")
+    return int(float(match[1]))
+
+
 def live_source_reselection(suite):
     busy, healthy, target = (suite.node("live-donor-"+role) for role in ("busy", "healthy", "target"))
     mirror, ec, insufficient = 400, 401, 402
@@ -417,7 +421,7 @@ def live_source_reselection(suite):
             node.ok(1, mirror, size)
             node.ok(2, mirror, 0, size, payload)
             node.finalize(mirror, size, 1, 53)
-            rows.append(location(mirror, "replica_1", "-", node, mirror, "-"))
+            rows.append(location(mirror, "replica", "-", node, mirror, "-"))
         for shard in (0, 1, 3, 4, 5, 6, 7, wanted):
             node = busy if shard in (4, wanted) else healthy
             donor_id = 100+shard
@@ -440,17 +444,20 @@ def live_source_reselection(suite):
         wait_for(lambda: target.info(mirror)[2]==1)
         target.verify(mirror, payload, size)
         aio.require(target.unique_id(mirror)==uid, "suffix repair changed the target instance")
-        ut = target.binary.parent/"kytestore_ut"
-        result = control(ut, target, ec, KIND["install"])
+        probe = aio.replica_probe(target.binary.parent)
+        result = control(probe, target, ec, KIND["install"])
         aio.require(result["code"]==0 and result["published"] and result["verified"]==size, str(result))
         target.verify(ec, shards[wanted], size)
-        failed = control(ut, target, insufficient, KIND["install"])
+        # Each completed repair has its own kind here. Snapshot before the next Install
+        # changes that counter. The warning log is rate-limited across all chunks.
+        snapshot = target.metrics(after=time.time())
+        mirror_switches = repair_counter(snapshot, "missing_tail", "source_reselections")
+        ec_switches = repair_counter(snapshot, "install", "source_reselections")
+        aio.require((mirror_switches, ec_switches) == (1, 2),
+                    f"unexpected mirror/EC reselections: {mirror_switches}/{ec_switches}")
+        failed = control(probe, target, insufficient, KIND["install"])
         aio.require(failed["code"]==8 and not failed["published"] and target.call(7,insufficient)[0]==2,
                     f"insufficient EC members published a shard: {failed}")
-        reselections = target.logs[-1].read_text().splitlines()
-        for chunk, expected in ((mirror,1), (ec,2)):
-            count = sum(f"repair_source_reselect chunk={chunk} " in line for line in reselections)
-            aio.require(count==expected, f"unexpected source reselections for {chunk}: {count}")
         aio.require(busy.info(mirror)[2]==1 and busy.info(100+wanted)[2]==1 and busy.info(104)[2]==1,
                     "fallback required the busy source to go offline or lose its healthy descriptor")
         target.stop(crash=True)
@@ -458,8 +465,8 @@ def live_source_reselection(suite):
         target.verify(mirror, payload, size)
         target.verify(ec, shards[wanted], size)
         aio.require(target.call(7,insufficient)[0]==2, "restart exposed an incomplete EC installation")
-        suite.record("live_source_reselection", mirror_bytes=size, ec_bytes=size, mirror_reselections=1,
-                     ec_reselections=2, insufficient_ec_code=failed["code"], verified_after_restart=True)
+        suite.record("live_source_reselection", mirror_bytes=size, ec_bytes=size, mirror_reselections=mirror_switches,
+                     ec_reselections=ec_switches, insufficient_ec_code=failed["code"], verified_after_restart=True)
     finally:
         for node in (target, healthy, busy):
             node.stop()
@@ -495,7 +502,7 @@ def throttled_automatic_repair(suite):
         append(session, chunk, source.unique_id(chunk), data)
     source.finalize(chunk, size, 1, 53)
     plan = target.root / "topology"
-    plan.write_text(f"{chunk} {size} {size} sealed 53 replica_1 - 127.0.0.1 {source.port} "
+    plan.write_text(f"{chunk} {size} {size} sealed 53 replica - 127.0.0.1 {source.port} "
                     f"{chunk} - 1 - {source.node_id} {source.disk_id}\n")
     target.start(extra=[*options, f"--mock-repair-topology={plan}", "--repair-io-mib-per-second=1"])
     target.ok(1, chunk, size)
@@ -543,7 +550,7 @@ def unsealed_crc_decision(suite):
     source.ok(1, WITNESS, capacity)
     held = source.append_frame(WITNESS, 0, 1, b"!")
     plan = target.root/"topology"
-    plan.write_text(f"{chunk} {final_size} {capacity} sealed 53 replica_1 - 127.0.0.1 {source.port} "
+    plan.write_text(f"{chunk} {final_size} {capacity} sealed 53 replica - 127.0.0.1 {source.port} "
                     f"{chunk} - {revision} - {source.node_id} {source.disk_id}\n")
     options = [*options, f"--mock-repair-topology={plan}"]
     target.start(extra=options)
@@ -566,7 +573,7 @@ def unsealed_crc_decision(suite):
                 target.call(2,chunk,len(data),1,b"!")[0]==20, "wrong read-only boundary after CRC failure")
     for kind in ("whole", "pages"):
         first, count = (3, 1) if kind=="pages" else (0, 0)
-        repair = control(target.binary.parent/"kytestore_ut",target,chunk,KIND[kind],first,count)
+        repair = control(aio.replica_probe(target.binary.parent),target,chunk,KIND[kind],first,count)
         aio.require(repair["code"]==4 and not repair["published"], f"expected seal decision conflict: {repair}")
     target.stop(crash=True)
     target.start(extra=options)
@@ -611,7 +618,7 @@ def scrub_repair(suite):
     target = suite.node("scrub-target")
     cpus = sorted(os.sched_getaffinity(0))
     target.cpu = cpus[min(1, len(cpus)-1)]
-    ut = target.binary.parent/"kytestore_ut"
+    probe = aio.replica_probe(target.binary.parent)
     chunk, missing = 701, 702
     size = 2*(1 << 20)+19
     data = aio.pattern(suite.seed, chunk, size)
@@ -675,7 +682,7 @@ def scrub_repair(suite):
         image[page+aio.DATA_HEADER+13] ^= 1
     target.mutate(corrupt)
     plan = target.root/"topology"
-    plan.write_text("".join(f"{i} {size} {size} sealed 55 replica_1 - 127.0.0.1 {source.port} {i} - 1 {hole} {source.node_id} {source.disk_id}\n"
+    plan.write_text("".join(f"{i} {size} {size} sealed 55 replica - 127.0.0.1 {source.port} {i} - 1 {hole} {source.node_id} {source.disk_id}\n"
                             for i,hole in ((chunk,"1+1"), (missing,"-"))))
     target.start(extra=options)
     aio.require("repair_io_mib_per_second=128" in target.text("config"), "missing default process budget")
@@ -685,7 +692,7 @@ def scrub_repair(suite):
     target.stop(crash=True)
     target.start(rules=[("repair.window_buffer", 1_000_000, 0, 1, 28, 0)] if fault_build else [],
                  extra=[*options, f"--mock-repair-topology={plan}"])
-    page = control(ut, target, chunk, KIND["pages"], 2, 1)
+    page = control(probe, target, chunk, KIND["pages"], 2, 1)
     aio.require(page["code"]==0 and page["published"] and page["uid"]==old_uid and page["verified"]==PAGE, str(page))
     aio.require(target.ok(3,chunk,2*PAGE,PAGE)==data[2*PAGE:3*PAGE] and target.info(chunk)[2]==1,
                 "range repair failed to publish the verified sealed instance")
@@ -718,7 +725,7 @@ def scrub_repair(suite):
         aio.require(retries and float(retries[1])>=1, "target buffer failure did not retry the copy")
     # An entirely absent directory entry requires an authoritative InstallReplica request.
     aio.require(target.call(7,missing)[0]==2, "scrub resurrected an absent chunk")
-    install = control(ut,target,missing,KIND["install"])
+    install = control(probe,target,missing,KIND["install"])
     aio.require(install["code"]==0 and install["published"] and install["verified"]==size, str(install))
     target.stop(crash=True)
     target.start(extra=[*options,f"--mock-repair-topology={plan}"])
@@ -768,7 +775,7 @@ def best_effort_trim(suite):
     # The source misses the entire decision. The target misses its last page.
     # This span also covers a full spdk blob cluster in the thin replacement.
     plan = target.root / "topology"
-    plan.write_text(f"{chunk} {size} {size} sealed 55 replica_1 - 127.0.0.1 {source.port} "
+    plan.write_text(f"{chunk} {size} {size} sealed 55 replica - 127.0.0.1 {source.port} "
                     f"{chunk} - 1 1+{discard_pages} {source.node_id} {source.disk_id}\n")
     with_plan = [*options, f"--mock-repair-topology={plan}"]
     old_uid = target.unique_id(chunk)
@@ -828,10 +835,10 @@ def missing_tail_boundary(suite):
     data = aio.pattern(suite.seed, 705, 11*PAGE+9)
     size = len(data)
     options = ["--scrub-interval-us=0", "--request-timeout-us=5000000"]
-    ut = target.binary.parent / "kytestore_ut"
+    probe = aio.replica_probe(target.binary.parent)
     source.start(extra=options)
     plan = target.root / "topology"
-    plan.write_text("".join(f"{chunk} {size} {size} sealed 55 replica_1 - 127.0.0.1 {source.port} "
+    plan.write_text("".join(f"{chunk} {size} {size} sealed 55 replica - 127.0.0.1 {source.port} "
                             f"{chunk} - 1 - {source.node_id} {source.disk_id}\n" for chunk in prefixes))
     with_plan = [*options, f"--mock-repair-topology={plan}"]
     target.start(extra=with_plan)
@@ -853,14 +860,14 @@ def missing_tail_boundary(suite):
     for chunk, prefix in prefixes.items():
         before = info(target, chunk)
         aio.require(before["reasons"] == 8 and not before["pages"], f"unexpected initial damage: {before}")
-        receipt = control(ut, target, chunk, KIND["missing_tail"])
+        receipt = control(probe, target, chunk, KIND["missing_tail"])
         after = info(target, chunk)
         aio.require(receipt["code"] == 22 and not receipt["published"] and not receipt["verified"], str(receipt))
         aio.require(after["uid"] == uids[chunk] and after["sn"] > before["sn"] and after["reasons"] == (8 | 1)
                     and after["pages"] == [(3, 1)] and after["readable"] == prefix - prefix % PAGE,
                     f"missing durable boundary damage: {after}")
         aio.require(target.ok(3, chunk, 0, 3*PAGE) == data[:3*PAGE], "healthy prefix changed")
-        aio.require(control(ut, target, chunk, KIND["missing_tail"])["code"] == 4, "stale suffix repair accepted")
+        aio.require(control(probe, target, chunk, KIND["missing_tail"])["code"] == 4, "stale suffix repair accepted")
         damage_sn[chunk] = after["sn"]
 
     target.stop(crash=True)

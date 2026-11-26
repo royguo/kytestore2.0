@@ -1,0 +1,565 @@
+"""Exercise the public Blob SDK and real loopback services using private SPDK AIO disks."""
+import argparse
+import errno
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+import random
+import re
+import select
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from typing import NamedTuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
+from aio_image import create_image, disk_args
+from mysql_fixture import private_database
+from run_rootserver import TEST_SCOPE, call, wait_ready
+
+FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
+          "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
+          "transient_disk")
+LAYOUTS = ("replica", "aw", "uaw")
+
+
+def shuffled_cycles(values, rng, count):
+    result = []
+    while len(result) < count:
+        result.extend(rng.sample(values, len(values)))
+    return result[:count]
+
+
+class Cluster:
+    def __init__(self, build, env, scratch, output, default_chunks=False):
+        self.build, self.env, self.scratch, self.output = build, env, scratch, output
+        self.disks = [f"cs{i}" for i in range(7)]
+        self.roles = ["rs", "ms", "ms2", *self.disks]
+        self.live, self.ids, self.generations = {}, {}, {}
+        self.reservations = {}
+        self.ports = {}
+        self.client_calls = 0
+        self.default_chunks = default_chunks
+
+    def close(self):
+        for role, proc in self.live.items():
+            if proc.poll() is None:
+                proc.send_signal(signal.SIGCONT)
+                proc.terminate()
+        for proc in self.live.values():
+            try:
+                proc.wait(6)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(5)
+        for sock in self.reservations.values():
+            sock.close()
+
+    def bootstrap(self):
+        # Real deployments use fixed listening ports. Keep them outside the kernel's
+        # outbound ephemeral range while a deliberately offline service has no listener.
+        ephemeral_start = int(Path("/proc/sys/net/ipv4/ip_local_port_range").read_text().split()[0])
+        ports = iter(random.SystemRandom().sample(range(1024, ephemeral_start), ephemeral_start - 1024))
+        for role in self.roles:
+            sock = socket.socket()
+            self.reservations[role] = sock
+            for port in ports:
+                try:
+                    sock.bind(("127.0.0.1", port))
+                    break
+                except OSError as err:
+                    if err.errno != errno.EADDRINUSE:
+                        raise
+            else:
+                raise RuntimeError("no free test listening ports below the ephemeral range")
+            self.ports[role] = sock.getsockname()[1]
+        self.address = f"127.0.0.1:{self.ports['rs']}"
+        self.seeds = "--rootserver-endpoints=" + self.address
+        for role in ("rs", "ms"):
+            program = "kytestore_" + ("rootserver" if role == "rs" else "metaserver")
+            option = f"--cluster-id={TEST_SCOPE}" if role == "rs" else self.seeds
+            with (self.output / f"{role}-schema.log").open("w") as log:
+                subprocess.run([self.build / program, "schema", "apply", option], env=self.env,
+                               stdout=log, stderr=log, check=True, timeout=20)
+            self.start(role)
+            self.ready(role)
+        self.start("ms2")
+        self.ready("ms2")
+        for role in self.disks:
+            create_image(self.scratch / role / "data", 256 if self.default_chunks else 64)
+            self.start(role)
+        for role in self.disks:
+            self.ready(role)
+        if len(set(self.ids.values())) != len(self.disks):
+            raise RuntimeError("two disks advertised the same identity")
+        # Registration confirms identity. Placement also requires an unexpired
+        # lease and a positive capacity report from every disk in this fixture.
+        expected = set(self.ids.values())
+        end = time.monotonic() + 30
+        while time.monotonic() < end:
+            self.check_live()
+            page = call(self.ports["rs"], ["LIST", "", 64])
+            eligible = {(node, disk) for node, disk, _, _, _, accepts, lease in page[7] if accepts and lease > 0}
+            if page[0] == 0 and expected <= eligible:
+                break
+            time.sleep(.1)
+        else:
+            raise TimeoutError(f"RS did not publish every eligible test disk: missing {expected - eligible}")
+
+    def start(self, role):
+        gen = self.generations.get(role, 0) + 1
+        self.generations[role] = gen
+        port = self.ports[role]
+        if role == "rs":
+            args = ["kytestore_rootserver", "serve", f"--port={port}", f"--cluster-id={TEST_SCOPE}"]
+        elif role in ("ms", "ms2"):
+            args = ["kytestore_metaserver", "serve", f"--port={port}", self.seeds, "--session-lease-ms=4000"]
+            if not self.default_chunks:
+                args.extend(["--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250"])
+        else:
+            disk = self.scratch / role
+            args = ["kytestore_chunkserver", *disk_args(disk / "data", port=port), self.seeds,
+                    f"--node-config-dir={disk / 'identity'}", "--heartbeat-interval-seconds=10",
+                    "--spdk-memory-mib=128"]
+            if gen == 1:
+                args.append("--format-spdk")
+        args[0] = self.build / args[0]
+        if role in self.reservations:
+            self.reservations.pop(role).close()
+        with self.log_path(role).open("w") as log:
+            self.live[role] = subprocess.Popen(args, env=self.env, stdin=subprocess.DEVNULL,
+                                               stdout=log, stderr=log)
+
+    def log_path(self, role):
+        return self.output / f"{role}-{self.generations[role]}.log"
+
+    def ready(self, role):
+        expression = (r"listening 127\.0\.0\.1" if role == "rs" else r"MetaServer bound namespace_id=\d+"
+                      if role in ("ms", "ms2") else r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})")
+        deadline = time.monotonic() + 40
+        while time.monotonic() < deadline:
+            self.check_live()
+            match = re.search(expression, self.log_path(role).read_text(errors="replace"))
+            if match:
+                if role == "rs":
+                    wait_ready(self.ports[role])
+                elif role in ("ms", "ms2"):
+                    if ("127.0.0.1", self.ports[role]) not in call(self.ports["rs"], ["DISCOVER", "", 0, 64])[7]:
+                        time.sleep(.05)
+                        continue
+                else:
+                    identity = match.groups()
+                    if self.ids.setdefault(role, identity) != identity:
+                        raise RuntimeError(f"{role} changed disk or node identity on reopen")
+                return
+            time.sleep(.05)
+        raise TimeoutError(f"{role} failed to register; see {self.log_path(role)}")
+
+    def check_live(self):
+        for role, proc in self.live.items():
+            if proc.poll() is not None:
+                raise RuntimeError(f"{role} exited unexpectedly ({proc.returncode}); see {self.log_path(role)}")
+
+    def crash(self, role):
+        self.check_live()
+        proc = self.live.pop(role)
+        proc.kill()
+        if proc.wait(6) != -signal.SIGKILL:
+            raise RuntimeError(f"unexpected exit while stopping {role}")
+
+    def connected_disks(self, pid):
+        # The child has just warmed one data extent. Limit the socket lookup to its own descriptors.
+        proc = Path("/proc") / str(pid)
+        inodes = set()
+        for fd in (proc / "fd").iterdir():
+            try:
+                match = re.fullmatch(r"socket:\[(\d+)\]", str(fd.readlink()))
+            except FileNotFoundError:
+                continue
+            if match:
+                inodes.add(match[1])
+        ports = {self.ports[d]: d for d in self.disks}
+        active = set()
+        for line in (proc / "net/tcp").read_text().splitlines()[1:]:
+            fields = line.split()
+            peer = int(fields[2].split(":")[1], 16)
+            if fields[3] == "01" and fields[9] in inodes and peer in ports:
+                active.add(ports[peer])
+        return sorted(active)
+
+    def reader_disk(self, pid):
+        active = self.connected_disks(pid)
+        if len(active) != 1:
+            raise RuntimeError(f"expected one connected data disk after a one-byte read, found {active}")
+        return active.pop()
+
+    def workload(self, row):
+        return Workload(self, row)
+
+
+class Binding(NamedTuple):
+    group: str
+    epoch: str
+    slot: str
+    node: str
+    disk: str
+    host: str
+    port: str
+    unit: str
+    uid: str
+    eligible: str
+
+
+class Workload:
+    def __init__(self, cluster, row):
+        self.cluster, self.row = cluster, row
+
+    def command(self, action):
+        row, c = self.row, self.cluster
+        return [c.build / "cluster_chaos_client", c.address, action, row["layout"], row["name"],
+                str(row["data_seed"]), row.get("id", "-"), str(row.get("adopted_suffix_bytes", 0))]
+
+    def log_path(self, action):
+        self.cluster.client_calls += 1
+        return self.cluster.output / f"sdk-{self.cluster.client_calls}-{action}.log"
+
+    def run(self, action):
+        path = self.log_path(action)
+        with path.open("wb") as log:
+            result = subprocess.run(self.command(action), env=self.cluster.env, stdout=subprocess.PIPE,
+                                    stderr=log, timeout=50)
+            log.write(result.stdout)
+        if result.returncode:
+            raise RuntimeError(f"{action} failed ({result.returncode}); see {path}")
+        return result.stdout.decode().splitlines()
+
+    def barrier(self, stack, action):
+        path = self.log_path(action)
+        log = stack.enter_context(path.open("wb"))
+        proc = subprocess.Popen(self.command(action), env=self.cluster.env, stdin=subprocess.PIPE,
+                                stdout=subprocess.PIPE, stderr=log, bufsize=0)
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(6)
+            proc.stdin.close()
+            proc.stdout.close()
+        stack.callback(cleanup)
+
+        def event(expected):
+            if not select.select([proc.stdout], [], [], 25)[0]:
+                raise TimeoutError(f"waiting for {expected}; see {path}")
+            line = proc.stdout.readline()
+            log.write(line)
+            log.flush()
+            if line.strip() != expected:
+                raise RuntimeError(f"{action} expected {expected!r}, received {line!r}; see {path}")
+
+        event(b"READY")
+        return proc, event, log
+
+    def probe(self, *args):
+        path = self.cluster.output / f"binding-{self.row['trial']}.log"
+        with path.open("a") as log:
+            return subprocess.check_output([self.cluster.build / "cluster_binding_probe", *args],
+                                           env=self.cluster.env, text=True, stderr=log, timeout=6).splitlines()
+
+    def group_probe(self, action, *args):
+        # The original creator closed the base group. The next append starts here.
+        return self.probe(action, self.cluster.address, self.row["id"], str(self.row["base_bytes"]), *args)
+
+    def default_capacity_boundary(self):
+        lines = self.run("capacity-boundary")
+        match = re.fullmatch(r"BOUNDARY ([0-9a-f]{32}) ([1-9]\d*)", lines[0]) if len(lines) == 1 else None
+        if not match:
+            raise RuntimeError(f"missing default-capacity receipt: {lines}")
+        identity, capacity = match[1], int(match[2])
+        groups = []
+        for at in (capacity - 1, capacity):
+            routes = self.probe("routes", self.cluster.address, identity, str(at))
+            group_ids = {Binding(*line.split()).group for line in routes}
+            if len(group_ids) != 1:
+                raise RuntimeError(f"inconsistent default-capacity routing at {at}")
+            groups.append(group_ids.pop())
+        if groups[0] == groups[1]:
+            raise RuntimeError("default-capacity Append did not rotate at the physical unit boundary")
+        return dict(chunk_capacity_bytes=capacity, distinct_groups=2, full_readback=True)
+
+    def routes(self):
+        return [Binding(*line.split()) for line in self.group_probe("routes")]
+
+    def stop_binding(self, rng):
+        original = rng.choice(self.routes())
+        victim = next(role for role, (_, disk) in self.cluster.ids.items() if disk == original.disk)
+        if original.eligible != "1" or int(original.uid) == 0:
+            raise RuntimeError(f"original unit was not eligible and bound: {original}")
+        self.row.update(victims=[victim], original=original._asdict())
+        self.cluster.crash(victim)
+        return original, victim
+
+    def await_binding(self, old, eligible, timeout=30):
+        until = time.monotonic() + timeout
+        while time.monotonic() < until:
+            binding = self.routes()[int(old.slot)]
+            if binding[:-1] != old[:-1]:
+                raise RuntimeError(f"binding changed during grace: {binding} vs {old}")
+            if binding.eligible == eligible:
+                return
+            time.sleep(.15)
+        raise TimeoutError(f"MS did not publish eligibility={eligible} for {old}")
+
+    def transient_disk(self, rng):
+        row, c = self.row, self.cluster
+        with ExitStack() as stack:
+            writer, event, log = self.barrier(stack, "returning-writer")
+            writer.stdin.write(b"continue\n")
+            event(b"SUBMITTED")
+            event(b"ACK")
+            start = time.monotonic()
+            old, victim = self.stop_binding(rng)
+            self.group_probe("hint", old.slot)
+            self.await_binding(old, "0")
+            self.run("verify-active")
+            time.sleep(max(0, row["return_delay_seconds"] - (time.monotonic() - start)))
+            c.start(victim)
+            c.ready(victim)
+            row["offline_ms"] = round(1000 * (time.monotonic() - start))
+            if row["offline_ms"] >= 60000:
+                raise RuntimeError("disk missed the default 60-second grace interval")
+            self.await_binding(old, "1", timeout=45)
+            if self.probe("physical", old.node, old.disk, old.host, old.port, old.unit) != ["present " + old.uid]:
+                raise RuntimeError("recovery replaced the original physical unit")
+            writer.stdin.write(b"continue\n")
+            output, _ = writer.communicate(timeout=15)
+            log.write(output)
+            if writer.returncode:
+                raise RuntimeError("original writer failed to append after readmission")
+            return output.decode().splitlines()
+
+    def verify_cleanup(self):
+        old = Binding(**self.row["original"])
+        until = time.monotonic() + 50
+        while time.monotonic() < until:
+            route = self.routes()[int(old.slot)]
+            if route.group != old.group or (route.eligible == "1" and route.uid == old.uid and route.disk == old.disk):
+                raise RuntimeError("MS republished the old binding after writer succession")
+            state = self.probe("physical", old.node, old.disk, old.host, old.port, old.unit)
+            if state == ["absent"]:
+                self.row["old_binding_after_takeover"] = "not_found"
+                return
+            if state not in (["present " + old.uid], ["deleted " + old.uid], ["deleted"]):
+                raise RuntimeError(f"unexpected physical state of old binding: {state}")
+            time.sleep(.2)
+        raise TimeoutError("retired physical unit survived writer succession")
+
+    def interrupt_writer(self, rng):
+        row, c = self.row, self.cluster
+        fault = row["fault"]
+        action = {"kill_acknowledged_writer": "crash-writer", "kill_submitted_writer": "racing-writer",
+                  "stall_append": "stalled-writer", "takeover_missing_disk": "crash-writer"}[fault]
+        with ExitStack() as stack:
+            writer, event, log = self.barrier(stack, action)
+            if fault == "stall_append":
+                # Open/placement has completed. Keep established sockets and let the SDK deadline expire.
+                for disk in c.disks:
+                    proc = c.live[disk]
+                    proc.send_signal(signal.SIGSTOP)
+                    stack.callback(proc.send_signal, signal.SIGCONT)
+            writer.stdin.write(b"continue\n")
+            event(b"SUBMITTED")
+            ack = fault in ("kill_acknowledged_writer", "takeover_missing_disk")
+            if ack:
+                event(b"ACK")
+                if fault == "takeover_missing_disk":
+                    self.stop_binding(rng)
+            elif fault == "stall_append":
+                event(b"UNKNOWN")
+                row["append_status"] = "outcome_unknown"
+            else:
+                row["inflight_delay_us"] = rng.randrange(0, 2200)
+                time.sleep(row["inflight_delay_us"] / 1_000_000)
+            writer.kill()
+            if writer.wait(5) != -signal.SIGKILL:
+                raise RuntimeError("writer exited before the planned crash")
+            tail = writer.stdout.read()
+            log.write(tail)
+            if tail not in (b"", b"ACK\n"):
+                raise RuntimeError(f"unexpected writer receipt: {tail!r}")
+            row["append_ack_seen"] = ack or tail == b"ACK\n"
+        return "takeover" if row["append_ack_seen"] else "uncertain-takeover"
+
+    def trial(self, rng):
+        row, c = self.row, self.cluster
+        fault = row["fault"]
+        created = self.run("create")
+        match = re.fullmatch(r"ID ([0-9a-f]{32}) ([1-9]\d*)", created[0]) if len(created) == 1 else None
+        if not match:
+            raise RuntimeError(f"missing create receipt: {created}")
+        row["id"], row["base_bytes"] = match[1], int(match[2])
+        finish = "extend"
+        result = None
+        if fault in ("kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "takeover_missing_disk"):
+            finish = self.interrupt_writer(rng)
+        elif fault == "transient_disk":
+            result = self.transient_disk(rng)
+        elif fault == "cold_restart":
+            order = rng.sample(c.roles, len(c.roles))
+            row["restart_order"] = order
+            for role in c.roles:
+                c.crash(role)
+            for role in order:
+                c.start(role)
+            for role in c.roles:
+                c.ready(role)
+        else:
+            role = {"restart_rs": "rs", "restart_ms": "ms"}.get(fault)
+            with ExitStack() as stack:
+                outage = fault == "pause_all_disks"
+                action = "routed-read" if fault == "restart_disk" else ("unreadable" if outage else "readable")
+                reader, _, log = self.barrier(stack, action)
+                if fault == "restart_disk":
+                    role = c.reader_disk(reader.pid)
+                if outage:
+                    row["victims"] = list(c.disks)
+                    for disk in c.disks:
+                        c.live[disk].send_signal(signal.SIGSTOP)
+                else:
+                    row["victims"] = [role]
+                    c.crash(role)
+                reader.stdin.write(b"continue\n")
+                if role == "rs":
+                    self.run("control-outage")
+                elif role == "ms":
+                    self.run("control-alive")
+                output, _ = reader.communicate(timeout=12)
+                log.write(output)
+                if reader.returncode or (outage and not output.startswith(b"READ_ERROR ")):
+                    raise RuntimeError(f"cached reader failed its fault oracle: {reader.returncode}, {output!r}")
+                if outage:
+                    row["read_status"] = output.decode().split()[1]
+                    for disk in c.disks:
+                        c.live[disk].send_signal(signal.SIGCONT)
+                else:
+                    if fault == "restart_disk":
+                        match = re.fullmatch(rb"ROUTE (alternate|ec_full)\n", output)
+                        if not match:
+                            raise RuntimeError(f"missing degraded read receipt: {output!r}")
+                        row["read_route"] = match[1].decode()
+                    c.start(role)
+                    c.ready(role)
+        if result is None:
+            result = self.run(finish)
+        if len(result) != 1 or not re.fullmatch(r"ADOPTED \d+", result[0]):
+            raise RuntimeError(f"missing successor receipt: {result}")
+        row["adopted_suffix_bytes"] = int(result[0].split()[1])
+        self.run("verify")
+        if fault == "takeover_missing_disk":
+            # Replay the metadata decision on a different MS process before returning the stale binding.
+            c.crash("ms")
+            self.run("verify")
+            c.start("ms")
+            c.ready("ms")
+            self.run("verify")
+            victim = row["victims"][0]
+            c.start(victim)
+            c.ready(victim)
+            self.verify_cleanup()
+            self.run("verify")
+        c.check_live()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, required=True)
+    parser.add_argument("--data-dir", type=Path, required=True, help="existing scratch directory for private AIO disks")
+    parser.add_argument("--output", type=Path, required=True, help="new evidence directory")
+    parser.add_argument("--seed", type=int, default=17001)
+    parser.add_argument("--rounds", type=int, default=1, help="number of independently bootstrapped clusters")
+    parser.add_argument("--trials", type=int, default=len(FAULTS), help="fault trials per cluster")
+    parser.add_argument("--scale-directory", action="store_true", help="also verify cold MS placement over 131072 real RS database rows")
+    parser.add_argument("--default-chunk-boundary", action="store_true", help="also append and read across a full default-size replicated group")
+    parser.add_argument("--require-fault-coverage", action="store_true")
+    parser.add_argument("--fault", choices=FAULTS, action="append", help="limit this campaign to the selected faults")
+    parser.add_argument("--return-delay-seconds", type=int, default=0, help="minimum offline time in transient_disk")
+    args = parser.parse_args()
+    if not args.data_dir.is_dir() or args.rounds < 1 or args.trials < 1 or not 0 <= args.seed < 2**64:
+        parser.error("an existing scratch directory, positive rounds/trials and a uint64 seed are required")
+    if not 0 <= args.return_delay_seconds < 60 or (args.fault and args.require_fault_coverage):
+        parser.error("return delay must be below 60 seconds; full coverage requires all faults")
+    faults = args.fault or FAULTS
+    build = args.build_dir.resolve(strict=True)
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    manifest = dict(suite="cluster", backend="external MySQL, one RS, two MS processes, public SDK and seven SPDK AIO disks",
+                    seed=args.seed, faults=list(faults), trials=[], passed=False,
+                    deferred_sdk_apis=["ListBlobNames", "HardLinkBlob", "RenameBlob", "UnlinkBlob", "DeleteBlob",
+                                       "Sync", "TruncateBlob", "FTruncateBlob"])
+    evidence = output / "manifest.json"
+    try:
+        binaries = ("kytestore_rootserver", "kytestore_metaserver", "kytestore_chunkserver",
+                    "cluster_chaos_client", "cluster_binding_probe", "libkytestore_sdk.so", "libkytestore_client.so")
+        manifest["binary_sha256"] = {name: hashlib.sha256((build / name).read_bytes()).hexdigest() for name in binaries}
+        # Rotate each fault across the three layouts over successive fault cycles.
+        if args.scale_directory:
+            from cluster_directory import check_directory
+            manifest["binary_sha256"]["root_client_probe"] = hashlib.sha256((build / "root_client_probe").read_bytes()).hexdigest()
+            manifest["directory_scale"] = check_directory(build, output)
+        initial = dict(zip(FAULTS, shuffled_cycles(LAYOUTS, random.Random(args.seed), len(FAULTS))))
+        occurrences = dict.fromkeys(FAULTS, 0)
+        for n in range(args.rounds):
+            seed = args.seed + n
+            rng = random.Random(seed)
+            cases = shuffled_cycles(faults, rng, args.trials)
+            logs = output / f"round-{n}"
+            logs.mkdir()
+            with ExitStack() as resources:
+                env = resources.enter_context(private_database())
+                scratch = resources.enter_context(tempfile.TemporaryDirectory(prefix="cluster-chaos.", dir=args.data_dir))
+                cluster = Cluster(build, env, Path(scratch), logs, default_chunks=args.default_chunk_boundary and n == 0)
+                resources.callback(cluster.close)
+                cluster.bootstrap()
+                if cluster.default_chunks:
+                    probe = cluster.workload(dict(trial="capacity", layout="replica", name="default-capacity", data_seed=seed))
+                    manifest["default_chunk_boundary"] = probe.default_capacity_boundary()
+                for i, fault in enumerate(cases):
+                    layout = LAYOUTS[(LAYOUTS.index(initial[fault]) + occurrences[fault]) % len(LAYOUTS)]
+                    occurrences[fault] += 1
+                    row = dict(round=n, trial=i, seed=seed, fault=fault, layout=layout, data_seed=rng.getrandbits(64),
+                               name=f"chaos-{i}", passed=False)
+                    if fault == "transient_disk": row["return_delay_seconds"] = args.return_delay_seconds
+                    manifest["trials"].append(row)
+                    evidence.write_text(json.dumps(manifest, indent=2) + "\n")
+                    cluster.workload(row).trial(rng)
+                    row["passed"] = True
+                    print(f"PASS round={n} trial={i} fault={fault} layout={layout}", flush=True)
+                # Reopen every earlier Blob after subsequent independent faults.
+                for row in manifest["trials"]:
+                    if row["round"] == n:
+                        cluster.workload(row).run("verify")
+                cluster.check_live()
+        passed = [row for row in manifest["trials"] if row["passed"]]
+        coverage = {layout: sorted({row["fault"] for row in passed if row["layout"] == layout}) for layout in LAYOUTS}
+        manifest["coverage_by_layout"] = coverage
+        if args.require_fault_coverage:
+            all_faults = set(FAULTS)
+            if {row["fault"] for row in passed} != all_faults or not all(coverage.values()):
+                raise RuntimeError("requested fault or layout coverage was not achieved")
+            cycles = args.rounds * (args.trials // len(FAULTS))
+            if cycles >= len(LAYOUTS) and any(set(faults) != all_faults for faults in coverage.values()):
+                raise RuntimeError("missing fault/layout combination in the full campaign")
+        manifest["passed"] = True
+        return 0
+    except BaseException:
+        manifest["error"] = traceback.format_exc()
+        raise
+    finally:
+        evidence.write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

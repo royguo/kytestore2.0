@@ -35,6 +35,13 @@ int Command(std::vector<std::string> args) {
   return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
 }
 #ifdef KYTE_TEST_MYSQL_INTEGRATION
+#ifdef KYTE_HAS_SPDK
+namespace blob_cluster { int Entry(int,char**) {
+  const auto path=std::string(KYTE_TEST_SOURCE_DIR)+"/tests/ut/";
+  return Command({KYTE_TEST_PYTHON,path+"mysql_fixture.py",KYTE_TEST_PYTHON,path+"run_blob_cluster.py",
+                  self,KYTE_TEST_ROOTSERVER,KYTE_TEST_METASERVER,KYTE_TEST_SERVER});
+} }
+#endif
 namespace rootserver_process { int Entry(int,char**) {
   const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";
   std::vector<std::string> args{KYTE_TEST_PYTHON, path + "mysql_fixture.py", KYTE_TEST_PYTHON,
@@ -47,6 +54,9 @@ namespace rootserver_process { int Entry(int,char**) {
 namespace mysql_metastore { int Entry(int,char**) {
   return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/mysql_fixture.py",
                   self, "--case", "mysql_metastore_driver"});
+} }
+namespace mysql_ms { int Entry(int,char**) {
+  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/run_mysql_ms.py", self});
 } }
 #endif
 #ifdef KYTE_HAS_PHOTON

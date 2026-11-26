@@ -1,0 +1,219 @@
+{
+  "date": "2026-11-26",
+  "scope": "Blob creation, append, published reads, writer takeover, and successor placement. Each scenario checks content and offsets. Ancillary handle operations drive these paths.",
+  "base_commit": "0dc0c5a3c6d1661d608319ef95335abc3501ca51",
+  "revision": "Working tree on this base. SHA-256 values identify tested executables and shared libraries.",
+  "environment": "Linux x86-64, Clang 16, libc++, Release with assertions enabled in test targets, Photon, SPDK AIO file images and MySQL 8.4.13. Real processes run on one host.",
+  "binary_sha256": {
+    "kytestore_rootserver": "e26b1d4c95f01377f90d8994360734baf382171217e94ca28c5a9e8224cc7331",
+    "kytestore_metaserver": "75b03834b11f0a3bd1671d01ff836509ef3b44f0bb87b7f3af2e6393f52b12a0",
+    "kytestore_chunkserver": "e783fa768ed5bf01012250b623208206db8d1409160baed71d444eaf0ef8da6b",
+    "cluster_chaos_client": "2f0f6b3ce9bc1a7b98d47e43d862c082871376e5cc7740ffebd5e882fc1981fe",
+    "libkytestore_sdk.so": "9db930d765a73a1c60b45b552e3c208b7562407e783b5cb93fa6e6353529e62d",
+    "libkytestore_client.so": "db3ebe79c6c390bdacd3846cb152c51360b617e9569ee56986c2ae9bba4cd9db",
+    "root_client_probe": "879c97c380759d0dc8cb9d74e80a5dd53b99f56fd99ab83779af2f096ea2bfc5",
+    "metaserver_chaos_driver": "d6f3662f58e304ce1b588ed19b8385159aa69f2aa032de5cfb1fb5363e268468",
+    "sdk_chaos_driver": "1b11ee33e9a5edd85a306925e962968ae2e1030a0fadeb6ea1465b07ccde2b48",
+    "kytestore_ut": "741819a748b9cf103a7ae9da61a306f1755ecdb60186bdbc241311c171f1bc31"
+  },
+  "unit_and_integration": {
+    "suite": "kytestore_ut",
+    "passed": 68,
+    "failed": 0,
+    "selected_real_cluster": "16 CS disks, 15 logical nodes, one RS, one MS at a time, actual MySQL. Allocators start at 2^33 after the first empty Blob. The UAW 8+3 writer dies after its SDK Append ACK and before Checkin. A redo CS stays offline across coordinator restart, readback and the successor append.",
+    "confirmed_separate_repeats": {
+      "blob_cluster": 1,
+      "metaserver_service": 1
+    }
+  },
+  "metaserver_chaos": {
+    "backend": "transactional memory store and mock RS/CS",
+    "seeds": [
+      97611,
+      97612,
+      97613,
+      97614,
+      97615,
+      97616,
+      97617,
+      97618,
+      97619,
+      97620,
+      97621,
+      97622
+    ],
+    "per_site_fault_ppm": 50000,
+    "service_trials": 1200,
+    "recreated_service_pairs": 25259,
+    "verified_bytes": 46568383,
+    "independent_placement_and_freeze_cases": 76800,
+    "oracle": "Random original replica counts up to 64, dynamic EC data/parity widths, missing or stale UIDs, divergent digests, partial writes, and correlated disk, node and 64-node group loss. Checks placement, quorum and readable slot masks.",
+    "fault_hits": {
+      "ms.cs.after_apply": 2518,
+      "ms.cs.after_fence": 331,
+      "ms.cs.apply": 23483,
+      "ms.cs.fence": 362,
+      "ms.cs.inspect": 70,
+      "ms.cs.inventory": 65,
+      "ms.rs.list": 266,
+      "ms.rs.resolve": 155,
+      "ms.store.after_commit": 53290,
+      "ms.store.before_commit": 56037,
+      "ms.store.begin": 58683,
+      "ms.store.read": 6076
+    }
+  },
+  "sdk_chaos": {
+    "backend": "SDK and scripted wire peers",
+    "seeds": [
+      97611,
+      97612,
+      97613,
+      97614,
+      97615
+    ],
+    "trials": 300,
+    "fault_hits": {
+      "drop_discovery": 72,
+      "drop_create_ack": 74,
+      "drop_read_map": 76,
+      "bad_replica_crc": 37,
+      "all_replica_crc": 156,
+      "handle_budget": 36,
+      "drop_append_ack": 76,
+      "crc_and_busy": 78
+    }
+  },
+  "cross_process_chaos": {
+    "backend": "external MySQL, one RS, two MS processes, public SDK and seven SPDK AIO disks",
+    "first_seeds": [
+      98341,
+      99421,
+      99711
+    ],
+    "rounds_per_campaign": 3,
+    "trials_per_round": 9,
+    "trials_passed": 81,
+    "faults": [
+      "restart_rs",
+      "restart_ms",
+      "restart_disk",
+      "pause_all_disks",
+      "kill_acknowledged_writer",
+      "kill_submitted_writer",
+      "stall_append",
+      "cold_restart",
+      "takeover_missing_disk"
+    ],
+    "trials_per_layout": {
+      "aw": 27,
+      "replica": 27,
+      "uaw": 27
+    },
+    "coverage": "Every layout exercised all nine faults in each campaign. Reads compare original bytes from independent SDK processes. Every acknowledged suffix must survive. An ambiguous append permits an exact prefix of that specific payload. The successor appends at the adopted EOF.",
+    "offline_takeovers": [
+      {
+        "seed": 98341,
+        "layout": "aw",
+        "disk": "cs2",
+        "acknowledged_suffix_bytes": 8192
+      },
+      {
+        "seed": 98342,
+        "layout": "uaw",
+        "disk": "cs5",
+        "acknowledged_suffix_bytes": 1155
+      },
+      {
+        "seed": 98343,
+        "layout": "replica",
+        "disk": "cs4",
+        "acknowledged_suffix_bytes": 1100
+      },
+      {
+        "seed": 99421,
+        "layout": "replica",
+        "disk": "cs1",
+        "acknowledged_suffix_bytes": 1423
+      },
+      {
+        "seed": 99422,
+        "layout": "aw",
+        "disk": "cs3",
+        "acknowledged_suffix_bytes": 8192
+      },
+      {
+        "seed": 99423,
+        "layout": "uaw",
+        "disk": "cs0",
+        "acknowledged_suffix_bytes": 1495
+      },
+      {
+        "seed": 99711,
+        "layout": "uaw",
+        "disk": "cs0",
+        "acknowledged_suffix_bytes": 1168
+      },
+      {
+        "seed": 99712,
+        "layout": "replica",
+        "disk": "cs5",
+        "acknowledged_suffix_bytes": 645
+      },
+      {
+        "seed": 99713,
+        "layout": "aw",
+        "disk": "cs1",
+        "acknowledged_suffix_bytes": 8192
+      }
+    ]
+  },
+  "directory_scale": {
+    "raw_capacity_bytes": 1152921504606846976,
+    "logical_hosts": 8192,
+    "disk_rows_in_real_mysql": 131072,
+    "disks_per_host": 16,
+    "raw_bytes_per_disk": 8796093022208,
+    "group_width_checked": 14,
+    "page_limit": 1024,
+    "rounds": [
+      {
+        "nodes": 8192,
+        "disk_rows": 131072,
+        "cold_refresh_us": 680746,
+        "cold_attempts": 1,
+        "page_loss_injected": false
+      },
+      {
+        "nodes": 8192,
+        "disk_rows": 131072,
+        "cold_refresh_us": 727484,
+        "cold_attempts": 1,
+        "page_loss_injected": false
+      },
+      {
+        "nodes": 8192,
+        "disk_rows": 131072,
+        "cold_refresh_us": 697079,
+        "cold_attempts": 1,
+        "page_loss_injected": true
+      }
+    ],
+    "cold_refresh_us_definition": "Wall time from restored access to complete publication, including any natural retries. The deliberately failed partial walk and recovery wait are excluded.",
+    "intermediate_observation": "An earlier cold scan timed out under overlapping test load. The interrupted-page regression requires an error with no partial placement, then checks all nodes and disks via the same production reader. Scan time is a local observation, not a deployment latency guarantee."
+  },
+  "regressions_reproduced": [
+    "A known isolated unit was counted only after a second physical Freeze even after the original, persisted receipt and a healthy direct inspection were available. The deterministic integration test RestoredFrozenVote failed before the fix and passes with the same unexpired freeze token after an MS restart.",
+    "An offline disk in a predecessor could be selected again while its RS lease was still live. Each offline-takeover run now creates the private successor and writes with that disk still absent."
+  ],
+  "limits": "Target-size directory entries and placement decisions were exercised. Physical EiB capacity, billions of materialized metadata rows, multi-rack networking and device power loss were outside this campaign.",
+  "reproduction": {
+    "setup": "Use the MySQL-enabled Clang/libc++ build with BUILD_TESTING=ON, KYTE_TEST_MYSQL_INTEGRATION=ON and KYTE_ENABLE_FAULT_INJECTION=ON. Supply a disposable MySQL service and an existing writable AIO scratch directory as described in tests/README.md. Use fresh output directories.",
+    "commands": [
+      "build/kytestore_ut",
+      "build/metaserver_chaos --seed 97611 --rounds 12 --trials 100 --fault-ppm 50000 --output \"$MS_EVIDENCE\"",
+      "build/sdk_chaos --seed 97611 --rounds 5 --trials 60 --require-fault-coverage --output \"$SDK_EVIDENCE\"",
+      "build/cluster_chaos --seed 99711 --rounds 3 --trials 9 --require-fault-coverage --scale-directory --data-dir \"$KYTE_TEST_DATA\" --output \"$CLUSTER_EVIDENCE\""
+    ]
+  }
+}

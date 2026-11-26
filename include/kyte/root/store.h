@@ -10,6 +10,11 @@ class RootStore : public Membership {
  public:
   enum class SchemaAction { Check, Apply };
   virtual Result Schema(SchemaAction) = 0;
-  static Result Open(const metastore::MetaStoreOptions&, std::unique_ptr<RootStore>&);
+  virtual Result PublishMeta(const MetaServerReport&) = 0;
+  virtual Result ListMeta(const ChunkServerEndpoint& after, uint64_t limit, std::vector<ChunkServerEndpoint>&) const = 0;
+  uint64_t namespace_id() const noexcept { return namespace_id_; }
+  static Result Open(const metastore::MetaStoreOptions&, uint64_t cluster_id, std::unique_ptr<RootStore>&);
+ protected:
+  uint64_t namespace_id_ = 0;
 };
 }  // namespace kyte::root

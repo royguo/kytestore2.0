@@ -16,24 +16,38 @@ class MetadataEncoding {
     return value;
   }
   static constexpr size_t kControlBytes=188;
-  static void PutControl(char* p,const ReplicaControl& c) {
+  // A data-page index or page count fits in 56 bits across the entire signed
+  // byte address space. Eight compact range pairs leave 16 bytes for the fence
+  // identity without increasing the 256-byte chunk meta checkpoint record.
+  static constexpr size_t kPageFieldBytes=7;
+  static_assert(uint64_t(INT64_MAX)/kPayloadBytes+1 < (uint64_t{1}<<56));
+  static void PutControl(char* p,const ReplicaControl& c,uint8_t policy=0) {
     Put(p,c.target.revision); Put(p+8,c.target.size); Put(p+16,c.target.time);
     Put(p+24,c.old_tail_write_seq_sn); Put(p+32,c.old_tail_crc,4);
-    Put(p+36,unsigned(c.pending_write) | (unsigned(c.verify_old_tail)<<1),4);
+    Put(p+36,unsigned(c.pending_write) | (unsigned(c.verify_old_tail)<<1) | (uint32_t(policy)<<8),4);
+    Put(p+160,c.freeze.writer_epoch); Put(p+168,c.freeze.freeze_operation_id);
     Put(p+176,c.pending_end); Put(p+184,c.pending_crc,4);
     if(!c.damage) return;
     Put(p+40,c.damage->reasons,4); Put(p+44,c.damage->count,4);
     for(size_t i=0;i<c.damage->count;++i) {
-      Put(p+48+16*i,c.damage->pages[i].first); Put(p+56+16*i,c.damage->pages[i].count);
+      auto* range=p+48+2*kPageFieldBytes*i;
+      Put(range,c.damage->pages[i].first,kPageFieldBytes);
+      Put(range+kPageFieldBytes,c.damage->pages[i].count,kPageFieldBytes);
     }
   }
-  static bool GetControl(const char* p,ReplicaControl& c) {
+  static bool GetControl(const char* p,ReplicaControl& c,uint8_t* policy=nullptr) {
     c={};
     c.target={Get(p),Get(p+8),Get(p+16)};
     if(!c.target.revision && (c.target.size || c.target.time)) return false;
-    const auto flags=Get(p+36,4);
+    auto flags=Get(p+36,4);
+    if(policy) {
+      if(flags>UINT16_MAX) return false;
+      *policy=static_cast<uint8_t>(flags>>8);
+      flags &= UINT8_MAX;
+    }
     if(flags>3 || (flags==2)) return false;
     c.pending_write=flags&1; c.verify_old_tail=flags&2;
+    c.freeze={Get(p+160),Get(p+168)};
     c.pending_end=Get(p+176); c.pending_crc=Get(p+184,4);
     if((!c.pending_write && c.pending_end) || (!c.pending_end && c.pending_crc)) return false;
     c.old_tail_write_seq_sn=Get(p+24); c.old_tail_crc=Get(p+32,4);
@@ -44,9 +58,10 @@ class MetadataEncoding {
        (damage.count && !(damage.reasons&PageChecksum))) return false;
     uint64_t end=0;
     for(size_t i=0;i<DamageInfo::kMaxRanges;++i) {
-      const uint64_t first=Get(p+48+i*16), count=Get(p+56+i*16);
+      const auto* range=p+48+i*2*kPageFieldBytes;
+      const uint64_t first=Get(range,kPageFieldBytes), count=Get(range+kPageFieldBytes,kPageFieldBytes);
       if(i>=damage.count) { if(first || count) return false; continue; }
-      if(!count || first>uint64_t(INT64_MAX)/kPayloadBytes || count>UINT64_MAX-first || (i && first<=end)) return false;
+      if(!count || first>uint64_t(INT64_MAX)/kPayloadBytes || count>uint64_t(INT64_MAX)/kPayloadBytes+1-first || (i && first<=end)) return false;
       damage.pages[i]={first,count};
       end=first+count;
     }
@@ -58,12 +73,13 @@ class MetadataEncoding {
   }
   static uint32_t UpdateCrc(uint32_t crc,const char* data,size_t size) { return ~ExtendCrc32c(~crc,{data,size}); }
   static uint32_t Policy(const ChunkCreateProfile& options,bool recheck_pending) {
-    return options.Flags() | (recheck_pending ? 2U : 0U);
+    return uint32_t(options.preallocate) | (recheck_pending ? 2U : 0U);
   }
   static bool ReadPolicy(uint32_t value,ChunkDisposition status,ChunkCreateProfile& options,bool& recheck_pending) {
     const auto target=(value>>1)&3;
     if(target>1 || (target && status!=ChunkStatus::BrokenReadOnly)) return false;
-    if (!options.SetFlags(value & ~6U)) return false;
+    if (value & ~7U) return false;
+    options.preallocate = value & 1;
     recheck_pending=target!=0;
     return true;
   }

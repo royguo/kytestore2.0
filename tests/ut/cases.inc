@@ -1,10 +1,22 @@
 UT_CASE(blob_sdk, Basic)
+UT_CASE(blob_read_map, Basic)
+UT_CASE(metaserver_api, Basic)
+UT_CASE(metaserver_service, Basic)
+UT_CASE(metaserver_placement, Basic)
+UT_CASE(metaserver_replica_health, Basic)
 UT_CASE(metastore, Basic)
 UT_CASE(root_wire, Basic)
+UT_CASE(control_endpoint_pool, Basic)
 #ifdef KYTE_TEST_MYSQL_INTEGRATION
 UT_CASE(rootserver_process, Basic)
 UT_CASE(mysql_metastore, Basic)
 UT_CASE(mysql_metastore_driver, Helper)
+UT_CASE(mysql_ms, Basic)
+UT_CASE(mysql_ms_driver, Helper)
+#ifdef KYTE_HAS_SPDK
+UT_CASE(blob_cluster, Basic)
+UT_CASE(blob_cluster_driver, Helper)
+#endif
 #endif
 UT_CASE(lifecycle, Basic)
 UT_CASE(memory, Basic)

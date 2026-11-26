@@ -9,7 +9,7 @@ target_link_libraries(installed_blob_consumer PRIVATE KyteStore::sdk_cpp)
 add_test(NAME installed_blob_sdk COMMAND installed_blob_consumer)
 add_executable(installed_blob_c blob.c)
 target_compile_options(installed_blob_c PRIVATE -UNDEBUG -Wall -Wextra -Werror)
-target_link_libraries(installed_blob_c PRIVATE KyteStore::sdk_cpp)
+target_link_libraries(installed_blob_c PRIVATE KyteStore::sdk)
 add_test(NAME installed_blob_c COMMAND installed_blob_c)
 
 if(NOT TARGET KyteStore::client)

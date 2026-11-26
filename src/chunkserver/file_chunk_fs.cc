@@ -521,7 +521,8 @@ Result PhotonFileChunkFS::InspectChunk(uint64_t id,ChunkState& state,RecoverySta
     valid=ChunkRecovery::VerifyHeader(header,id,state,stats);
   }
   const uint64_t count=bytes>=kPageBytes ? bytes/kPageBytes-1 : 0;
-  const bool trusted_extent=valid && (state.status!=ChunkStatus::Sealed || count>=ChunkFormat::DataPages(state.length));
+  const bool fixed_extent=state.WasSealed() || state.status.phase==ChunkPhase::Frozen;
+  const bool trusted_extent=valid && (!fixed_extent || count>=ChunkFormat::DataPages(state.length));
   if(valid && state.status==ChunkStatus::Sealed) {
     const uint64_t expected=ChunkFormat::DataPages(state.length)+1;
     valid=bytes%kPageBytes==0 && count==expected;
@@ -567,7 +568,7 @@ Result PhotonFileChunkFS::InspectChunk(uint64_t id,ChunkState& state,RecoverySta
       if(!result.ok()) return result;
       if(damaged_footer || (valid && bytes%kPageBytes && state.length==count*kPayloadBytes)) valid=false;
     }
-  } else valid=trusted_extent && (state.status==ChunkStatus::BrokenReadOnly ||
+  } else valid=trusted_extent && (state.status.phase==ChunkPhase::Frozen || state.status==ChunkStatus::BrokenReadOnly ||
       (mode==ChunkInspection::Scrub && state.status==ChunkStatus::Writable));
   ChunkRecovery::FinishInspection(id,state,stats,valid,trusted_extent);
   return {};

@@ -5,6 +5,7 @@ import struct
 import time
 
 from aio import PAGE, PAYLOAD, pattern, require
+from crash import frame, response_with_offset, seal_fields
 from append_decision import INTERNAL, info
 from replica_repair import client
 
@@ -130,7 +131,7 @@ def stale_seal(suite):
     try:
         node.put(1, data)
         old = node.uids[1]
-        decision = struct.pack("!3Q", 23, 723, old)
+        decision = seal_fields(23, 723, old)
         node.ok(INTERNAL | 15, 1, len(data), len(decision), decision)
         before = info(node, 1)
         node.ok(INTERNAL | 15, 1, len(data), len(decision), decision)
@@ -160,9 +161,54 @@ def stale_seal(suite):
         node.stop()
 
 
+def lost_freeze_reply(suite):
+    node = suite.node("lost-freeze-reply")
+    data = pattern(suite.seed, 424, 3*PAYLOAD+31)
+    epoch, recovery = 7, 101
+    node.start([("rpc.send_error", 1000000, 0, 1, 7, 0)])
+    try:
+        node.put(1, data)
+        uid = node.uids[1]
+        fields = seal_fields(0, 0, uid, epoch, recovery)
+        request = frame(INTERNAL | 15, 1, 0, len(fields), fields, seal_mode=1)
+        with node.connect() as stream:
+            node.arm()
+            stream.sendall(request)
+            node.wait_hit("rpc.send_error")
+            try:
+                require(stream.recv(1) == b"", "lost freeze reply leaked a success receipt")
+            except ConnectionResetError:
+                pass
+        node.disarm()
+        before = info(node, 1)
+        require(before["axes"] == 3 and before["eof"] == len(data), "freeze missing after lost reply")
+        node.stop(crash=True)
+        node.start()
+        with node.connect() as stream:
+            stream.sendall(request)
+            code, observed, reply = response_with_offset(stream)
+        require((code, observed) == (0, len(data)) and struct.unpack_from("!2Q", reply, len(reply)-16) == (epoch, recovery),
+                "replayed freeze returned different identity or EOF")
+        require(info(node, 1)["sn"] == before["sn"], "idempotent replay appended another lifecycle record")
+        require(node.call(2, 1, len(data), 1, b"!")[0] == 34 and node.ok(3, 1, 0, len(data)) == data,
+                "late Append or wrong bytes after replay")
+        cut = PAYLOAD+9
+        final = seal_fields(8, 825, uid, epoch, recovery)
+        node.ok(INTERNAL | 15, 1, cut, len(final), final)
+        node.stop(crash=True)
+        node.start()
+        node.ok(INTERNAL | 15, 1, cut, len(final), final)
+        require(node.ok(3, 1, 0, cut) == data[:cut] and node.call(3, 1, cut, 1)[0] == 17,
+                "authoritative prefix changed after second crash")
+        suite.record("lost_freeze_reply", frozen_eof=len(data), sealed_eof=cut, restarts=2)
+    finally:
+        node.stop()
+
+
 def receipts(suite):
     damaged_prefix(suite)
     stale_seal(suite)
+    lost_freeze_reply(suite)
     library = suite.binary.parent / "libkytestore_client.so"
     data = pattern(suite.seed, 423, 3*PAYLOAD)
     for site in ("spdk.trim", "spdk.flush", "rpc.send_error"):

@@ -32,10 +32,10 @@ class DiskIdentityFormat {
 class JournalFormat {
  public:
   static constexpr size_t kBlockBytes=4096;
-  static constexpr uint64_t kVersion=14;
+  static constexpr uint64_t kVersion=17;
   using Block=std::array<char,kBlockBytes>;
   static void Encode(Block& block,std::string_view disk,const JournalRecord& r) {
-    block.fill(0); std::memcpy(block.data(),"KYTEOP14",8); MetadataEncoding::Put(block.data()+8,kVersion);
+    block.fill(0); std::memcpy(block.data(),"KYTEOP17",8); MetadataEncoding::Put(block.data()+8,kVersion);
     std::memcpy(block.data()+16,disk.data(),32);
     MetadataEncoding::Put(block.data()+48,r.chunk_journal_sn); MetadataEncoding::Put(block.data()+56,r.id);
     MetadataEncoding::Put(block.data()+64,r.length); MetadataEncoding::Put(block.data()+72,r.seal_time);
@@ -48,21 +48,23 @@ class JournalFormat {
     MetadataEncoding::Put(block.data()+120,r.read_limit);
     MetadataEncoding::Put(block.data()+128,r.install,1);
     MetadataEncoding::PutControl(block.data()+136,r.control);
+    MetadataEncoding::Put(block.data()+136+MetadataEncoding::kControlBytes,r.options.creation_tag);
     MetadataEncoding::Put(block.data()+4092,Crc32c({block.data(),4092}),4);
   }
   static bool Decode(const char* block,std::string_view disk,uint64_t expected,JournalRecord& r) {
-    if(std::memcmp(block,"KYTEOP14",8) || MetadataEncoding::Get(block+8)!=kVersion ||
+    if(std::memcmp(block,"KYTEOP17",8) || MetadataEncoding::Get(block+8)!=kVersion ||
        std::memcmp(block+16,disk.data(),32) || MetadataEncoding::Get(block+48)!=expected ||
        MetadataEncoding::Get(block+4092,4)!=Crc32c({block,4092})) return false;
     if(static_cast<unsigned char>(block[128])>1) return false;
     for(size_t i=129;i<136;++i) if(block[i]) return false;
-    for(size_t i=136+MetadataEncoding::kControlBytes;i<4092;++i) if(block[i]) return false;
+    for(size_t i=144+MetadataEncoding::kControlBytes;i<4092;++i) if(block[i]) return false;
     r={MetadataEncoding::Get(block+48),MetadataEncoding::Get(block+56),MetadataEncoding::Get(block+64),
        MetadataEncoding::Get(block+72),ChunkStatus::Writable,
        {MetadataEncoding::Get(block+88),false}};
     if(!r.status.Decode(MetadataEncoding::Get(block+80,4))) return false;
     r.read_limit=MetadataEncoding::Get(block+120); r.install=block[128];
     if(!MetadataEncoding::ReadPolicy(MetadataEncoding::Get(block+84,4),r.status,r.options,r.recheck_pending)) return false;
+    r.options.creation_tag=MetadataEncoding::Get(block+136+MetadataEncoding::kControlBytes);
     r.logical_delete_sn=MetadataEncoding::Get(block+96);
     r.unique_id=MetadataEncoding::Get(block+104);
     r.replaces_unique_id=MetadataEncoding::Get(block+112);
@@ -105,10 +107,10 @@ class ChunkMetaCheckpointFormat {
     return name.starts_with(kFilePrefix) &&
            kytestore::SystemUtil::ParseCanonicalUnsigned(name.substr(kFilePrefix.size()),generation);
   }
-  static constexpr uint32_t kReplacement=1U<<31;
+  static constexpr uint8_t kReplacement=1U<<7;
   static constexpr size_t kHeaderSize=256,kRecordSize=256;
   static_assert(64+MetadataEncoding::kControlBytes==kRecordSize-4);
-  static constexpr uint64_t kVersion=14;
+  static constexpr uint64_t kVersion=JournalFormat::kVersion;
   using Header=std::array<char,kHeaderSize>;
   using Record=std::array<char,kRecordSize>;
   static Header MakeHeader(std::string_view disk,uint64_t generation) {
@@ -128,22 +130,26 @@ class ChunkMetaCheckpointFormat {
     MetadataEncoding::Put(p+32,state.seal_time); MetadataEncoding::Put(p+40,state.chunk_journal_sn);
     MetadataEncoding::Put(p+48,state.options.capacity);
     const auto policy=(MetadataEncoding::Policy(state.options,state.recheck_pending)<<4) | state.status.Encode();
-    MetadataEncoding::Put(p+56,policy | (state.replacement?kReplacement:0),4);
-    MetadataEncoding::PutControl(p+64,state);
+    MetadataEncoding::Put(p+56,state.options.creation_tag);
+    MetadataEncoding::PutControl(p+64,state,policy | (state.replacement?kReplacement:0));
     MetadataEncoding::Put(p+kRecordSize-4,Crc32c({p,kRecordSize-4}),4);
   }
   static bool DecodeRecord(const Record& r,KVRecord& record) {
     const auto* p=r.data();
     if(MetadataEncoding::Get(p+kRecordSize-4,4)!=Crc32c({p,kRecordSize-4})) return false;
-    const auto policy=static_cast<uint32_t>(MetadataEncoding::Get(p+56,4));
+    uint8_t policy=0;
     record={MetadataEncoding::Get(p),{MetadataEncoding::Get(p+8),ChunkStatus::Writable,
             MetadataEncoding::Get(p+32),MetadataEncoding::Get(p+40)},1};
     auto& state=record.state;
     state.options.capacity=MetadataEncoding::Get(p+48);
+    state.options.creation_tag=MetadataEncoding::Get(p+56);
+    if(!MetadataEncoding::GetControl(p+64,state,&policy)) return false;
     state.replacement=policy&kReplacement;
     state.read_limit=MetadataEncoding::Get(p+16);
     state.unique_id=MetadataEncoding::Get(p+24);
-    return MetadataEncoding::GetControl(p+64,state) && state.unique_id && state.status.Decode(policy&15) && state.status.ValidBound(state.length,state.read_limit) && MetadataEncoding::ReadPolicy((policy&~kReplacement)>>4,state.status,state.options,state.recheck_pending) &&
+    return state.unique_id && state.status.Decode(policy&15) &&
+           state.status.ValidFreezeOperationIdentity(state.freeze,state.target.revision) && state.status.ValidBound(state.length,state.read_limit) &&
+           MetadataEncoding::ReadPolicy((policy&~kReplacement)>>4,state.status,state.options,state.recheck_pending) &&
            ChunkFormat::ValidExtent(state.options.capacity,state.length);
   }
   static Record MakeFooter(uint64_t count,uint64_t generation,uint32_t crc,uint64_t cutoff,const DiskSpaceUsage& space) {

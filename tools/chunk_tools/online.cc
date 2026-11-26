@@ -12,7 +12,7 @@ using namespace kyte::v2::local;
 class LiveChunk {
  public:
   static void Describe(const ChunkInfo& info, Report& out) {
-    static constexpr const char* phases[] = {"unsealed", "sealed", "logical_deleted"};
+    static constexpr const char* phases[] = {"unsealed", "sealed", "logical_deleted", "frozen"};
     out.fields.insert(
         out.fields.end(),
         {{"unique_id", info.unique_id},
@@ -24,6 +24,7 @@ class LiveChunk {
          {"readable_eof", info.readable_end},
          {"capacity", info.capacity},
          {"chunk_journal_sn", info.chunk_journal_sn},
+         {"writer_epoch",info.freeze.writer_epoch}, {"freeze_operation_id",info.freeze.freeze_operation_id},
          {"seal_revision", info.seal_revision},
          {"seal_time", info.seal_time},
          {"decided_seal_size", info.seal_revision ? Value(info.final_size) : Value(nullptr)},

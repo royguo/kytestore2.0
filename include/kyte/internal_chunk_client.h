@@ -30,6 +30,7 @@ class InternalChunkClient final {
   Result Quarantine(uint64_t id,uint64_t revision,uint64_t observed_journal_sn) {
     return rpc_.Quarantine(id,revision,observed_journal_sn);
   }
+  Result ScheduleInstall(uint64_t id) { return rpc_.ScheduleInstall(id); }
   Result InstallReplica(uint64_t id,kytestore::client::ChunkRepairResult& result) {
     return rpc_.Repair({id,kytestore::client::RepairKind::InstallReplica},result);
   }
@@ -47,7 +48,10 @@ class InternalChunkClient final {
   Result Trim(uint64_t id, uint64_t unique_id, uint64_t offset, uint64_t length) {
     return rpc_.Trim(id, unique_id, offset, length);
   }
-  Result Seal(uint64_t id,kytestore_seal_info_t& decision) { return rpc_.Seal(id,decision); }
+  Result FreezeChunk(uint64_t id,uint64_t uid,kytestore::ChunkFreezeToken token,ChunkInfo& observation) {
+    return rpc_.FreezeChunk(id,uid,token,observation);
+  }
+  Result Seal(uint64_t id,kytestore_seal_info_t& decision,kytestore::ChunkFreezeToken token={}) { return rpc_.Seal(id,decision,token); }
   Result Delete(uint64_t id, uint64_t unique_id) { return rpc_.Delete(id, unique_id); }
   void Close() { rpc_.Close(); }
 

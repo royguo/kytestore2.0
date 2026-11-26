@@ -67,7 +67,7 @@ try:
             fields = struct.unpack_from("<IIQQQQHH", data, header+8)
             if header % 4096 == 0 and fields[2] == 701:
                 version, flags, _, uid, created, capacity, policy, shard = fields
-                assert (version, flags, capacity, policy, shard) == (7, 0, 1 << 20, 3, 8)
+                assert (version, flags, capacity, policy, shard) == (8, 0, 1 << 20, 3, 8)
                 assert uid and created and data[header+52:header+4092] == bytes(4092-52)
                 break
             header = data.find(b"KYTECHNK", header+1)

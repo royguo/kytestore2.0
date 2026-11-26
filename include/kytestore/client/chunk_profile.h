@@ -5,19 +5,21 @@
 
 namespace kytestore::client {
 struct ChunkCreateProfile {
+  static constexpr uint64_t kDefaultCapacityBytes = UINT64_C(64) << 20;
   std::uint64_t capacity = 0;
   bool preallocate = false;
-  ReplicaType replica_type = ReplicaType::Replica1;
+  // Optional header diagnostics. Local identity and storage policy exclude these hints.
+  ReplicaType replica_type = ReplicaType::Replica;
   uint16_t ec_shard_index = KYTESTORE_NO_EC_SHARD;
-  constexpr bool operator==(const ChunkCreateProfile& other) const noexcept {
-    return capacity == other.capacity && preallocate == other.preallocate &&
-           replica_type == other.replica_type && ec_shard_index == other.ec_shard_index;
+  // Opaque ownership proof for conditional discovery of an interrupted Create. Zero means untagged.
+  uint64_t creation_tag = 0;
+  constexpr bool operator==(const ChunkCreateProfile&) const noexcept = default;
+  constexpr bool SameStorage(const ChunkCreateProfile& other) const noexcept {
+    return capacity == other.capacity && preallocate == other.preallocate;
   }
-
   constexpr bool ValidProfile() const noexcept {
-    if (replica_type == ReplicaType::Ec6_3) return ec_shard_index < 9;
-    return (replica_type == ReplicaType::Replica1 || replica_type == ReplicaType::Replica3) &&
-           ec_shard_index == KYTESTORE_NO_EC_SHARD;
+    // The diagnostic tag occupies one byte in Create. Its meaning belongs to the caller.
+    return uint32_t(replica_type) >= 1 && uint32_t(replica_type) <= 256;
   }
   // Bits 1..7 stay clear for lifecycle metadata. The default profile encodes as zero.
   constexpr uint32_t Flags() const noexcept {
@@ -25,12 +27,12 @@ struct ChunkCreateProfile {
     return uint32_t(preallocate) | ((uint32_t(replica_type) - 1) << 8) | (shard << 16);
   }
   constexpr bool SetFlags(uint64_t flags) noexcept {
-    if (flags & ~UINT64_C(0x000f0301)) return false;
+    if (flags & ~UINT64_C(0xffffff01)) return false;
     preallocate = flags & 1;
-    replica_type = ReplicaType(1 + ((flags >> 8) & 3));
+    replica_type = ReplicaType(1 + ((flags >> 8) & 255));
     const auto shard = flags >> 16;
     ec_shard_index = shard ? uint16_t(shard - 1) : KYTESTORE_NO_EC_SHARD;
-    return ValidProfile();
+    return true;
   }
 };
 }

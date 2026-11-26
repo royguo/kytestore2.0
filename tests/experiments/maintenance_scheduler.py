@@ -16,6 +16,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chaos"))
 import aio
+from crash import seal_fields
 
 
 class ClientOptions(c.Structure):
@@ -104,7 +105,7 @@ def measure(node, library, seconds, client_cpus, periodic_chunk_meta_checkpoint,
                     if name == "create":
                         node.ok(1, chunk, aio.PAYLOAD)
                     elif name == "seal":
-                        decision = struct.pack("!3Q", 1, 1, node.uids[chunk])
+                        decision = seal_fields(1, 1, node.uids[chunk])
                         node.ok(15, chunk, 0, len(decision), decision)
                     else:
                         node.ok(5, chunk, unique_id=node.uids[chunk])

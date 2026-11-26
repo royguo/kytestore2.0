@@ -62,9 +62,13 @@ int kytestore_test_client_c(int argc, char** argv) {
   check(kytestore_client_open(&options, &client, &error));
   assert(client != NULL);
   // The placement client supplies the physical shard role selected for the Blob.
-  check(kytestore_chunk_create_with_profile(client, 701, 1u<<20, 0, KYTESTORE_EC_6_3, 8, &error));
-  assert(kytestore_chunk_create_with_profile(client, 702, 1u<<20, 0, KYTESTORE_EC_6_3, 9, &error)==KYTESTORE_INVALID_ARGUMENT);
-  assert(kytestore_chunk_create_with_profile(client, 702, 1u<<20, 1, KYTESTORE_REPLICA_3, 0, &error)==KYTESTORE_INVALID_ARGUMENT);
+  uint64_t created_uid = 0;
+  check(kytestore_chunk_create_unit(client, 701, 1u<<20, 0, KYTESTORE_EC_AW, 8, &created_uid, &error));
+  assert(created_uid && created_uid == observed_uid(client, 701));
+  assert(kytestore_chunk_create_unit(client, 701, 1u<<20, 0, KYTESTORE_EC_AW, 8, &created_uid, &error)==KYTESTORE_ALREADY_EXISTS);
+  assert(!created_uid);
+  check(kytestore_chunk_create_with_profile(client, 702, 1u<<20, 0, KYTESTORE_EC_AW, 10, &error));
+  check(kytestore_chunk_create_with_profile(client, 703, 1u<<20, 0, 97, 42, &error));
   enum { page_payload = 4082 };
   unsigned char data[2 * page_payload + 123], output[sizeof(data)];
   for (size_t i = 0; i < sizeof(data); ++i) data[i] = (unsigned char)(i * 17 % 251);
@@ -74,6 +78,7 @@ int kytestore_test_client_c(int argc, char** argv) {
   uint64_t bytes = 0;
   check(kytestore_chunk_read(client, 101, 0, output, sizeof(output), &bytes, &error));
   assert(bytes == sizeof(data) && memcmp(data, output, sizeof(data)) == 0);
+  assert(kytestore_chunk_read_unit(client,101,observed_uid(client,101)^1,0,output,1,&bytes,&error)==KYTESTORE_CONFLICT && !bytes);
   check(kytestore_chunk_create(client, 104, &error));
   assert(kytestore_chunk_append(client, 104, observed_uid(client,104), 1, data, 1, &error) == KYTESTORE_OFFSET_MISMATCH);
   assert(kytestore_chunk_read(client, 104, 0, output, 1, &bytes, &error) == KYTESTORE_READ_PAST_END);

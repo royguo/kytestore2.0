@@ -13,7 +13,7 @@ import tempfile
 
 from aio_image import create_image
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chaos"))
-from crash import PAYLOAD, Server, call, data_page_offset
+from crash import SEAL_FIELDS, seal_fields, PAYLOAD, Server, call, data_page_offset
 
 server_bin, _, build = sys.argv[1:]
 tool = Path(build) / "chunk_tools"
@@ -47,7 +47,7 @@ def run_case(root):
             uid = struct.unpack_from("!Q", call(stream, 7, chunk), 104)[0]
             call(stream, 2, chunk, 0, len(payload), payload, unique_id=uid)
             assert run("chunk", "verify", *rpc, "--offset", 13, "--length", 4096)["view"] == "point_in_time"
-            call(stream, 15, chunk, len(payload), 24, struct.pack("!3Q", 1, seal_time, uid))
+            call(stream, 15, chunk, len(payload), SEAL_FIELDS.size, seal_fields(1, seal_time, uid))
         info = run("chunk", "info", *rpc, "--trace-id", 77)
         assert (info["unique_id"], info["state"], info["phase"], info["health"], info["trace_id"],
                 info["decided_seal_size"]) == (uid, "sealed", "sealed", "healthy", 77, len(payload))
@@ -62,7 +62,7 @@ def run_case(root):
         status = run("status", "--admin", admin)
         assert status["completed"] > 0 and any(r["name"].endswith("_queue_depth") for r in status["metrics"])
         topology = root / "topology"
-        topology.write_text(f"{chunk} {len(payload)} {len(payload)} sealed {seal_time} replica_1 - "
+        topology.write_text(f"{chunk} {len(payload)} {len(payload)} sealed {seal_time} replica - "
                             f"127.0.0.1 {source.port} {chunk} - 1 - {info['node_id']} {info['disk_id']}\n")
         target = Server(server_bin, other_image, root / "target.log", fresh=True, extra=[f"--mock-repair-topology={topology}"])
         try:

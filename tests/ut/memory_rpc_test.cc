@@ -17,7 +17,10 @@ int Entry(int argc,char** argv) {
   {
     PhotonFileChunkFS fs(argv[1]); Check(fs.Ready()); LocalChunkStore store(fs);
     Check(store.Create(1)); const std::string data(1ULL<<20,'x'); Check(store.Append(1,kytestore::tests::ObservedUid(store,1),0,data));
-    PhotonChunkServer server(store);
+    PhotonChunkServerOptions options;
+    // The immediate retry below isolates memory recovery after an admitted Read failed.
+    options.admission.read.mib_per_second = 0;
+    PhotonChunkServer server(store, options);
     // Both the first and the second startup fiber may exhaust the stack budget.
     // Every failed attempt must release its listener and any earlier fiber.
     const uint64_t allowances[]={0,128ULL<<10,photon::DEFAULT_STACK_SIZE+(128ULL<<10)};

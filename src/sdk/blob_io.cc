@@ -1,0 +1,374 @@
+#include "blob_io.h"
+#include "stripe_encoder.h"
+#include "kyte/protocol/uaw_redo.h"
+#include "kytestore/log.h"
+#include "kyte/meta/blob_validation.h"
+#include <algorithm>
+#include <cstring>
+
+namespace kytestore::blob {
+using namespace kyte::meta;
+
+#ifdef KYTE_BLOB_DATA_CLIENT
+Status BlobIo::CheckLease() const {
+  if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "blob request deadline expired"};
+  return SystemUtil::MonotonicMicros() < lease_->expires.load()
+             ? Status{}
+             : Status{KYTESTORE_CONFLICT, "writer lease expired"};
+}
+Status BlobIo::Open() {
+  if (!writer_) return runtime_->read_maps.Open(id_, read_map_);
+  auto s = sessions_.Start(id_, lease_);
+  if (!s.ok()) return s;
+  BlobWriterLease::Updating update(*lease_);
+  Decision<WriteView> decision;
+  if (s.ok()) s = dir_.RequestRetained(view_charge_, Op::OpenWrite, id_, decision, id_, lease_->lease.session_id);
+  if (s.ok() && std::holds_alternative<Pending>(decision)) s = {KYTESTORE_BUSY, "writer takeover pending"};
+  if (s.ok()) {
+    auto& w = std::get<WriteView>(decision);
+    view_ = std::move(w.view);
+    acknowledged_ = end_ = w.append_offset;
+    progress_.position = {w.owner, view_.state.map_version, view_.state.sealed_prefix_end};
+    if (w.candidate) {
+      const auto prior = w.candidate->predecessor;
+      s = Install(std::move(*w.candidate), true);
+      if (!s.ok() && !activation_ && failed_create_slots_ && CheckLease().ok()) {
+        PreparedChunk replacement;
+        s = dir_.Request(Op::Prepare, id_, replacement, PrepareChunkRequest{
+            progress_.position, prior, replace_candidate_, failed_create_slots_});
+        if (s.ok()) s = Install(std::move(replacement));
+      }
+    }
+    else if (view_.state.open_tail)
+      s = {KYTESTORE_PROTOCOL_ERROR, "writer received an active group without a prepared candidate"};
+    if (s.ok()) s = CheckLease();
+  }
+  if (s.ok())
+    lease_->ready = true;
+  else {
+    std::monostate unused;
+    dir_.Request(Op::EndSession, id_, unused, lease_->lease.session_id);
+  }
+  return s;
+}
+
+Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
+  auto& p = candidate.plan;
+  auto s = BlobValidation::ValidatePlan(p, view_.state);
+  if (!s.ok()) return s;
+  if (!writer_charge_.Size()) {
+    // Active/staged plans, receipts, lease snapshots and one retained UAW stripe.
+    const uint64_t retained = (p.replica_type == ReplicaType::EcUaw ? p.ec.stripe_size_bytes : 0)
+                              + p.replicas.size() * 4096 + 4096;
+    if (!writer_charge_.TryGrow(retained)) return {KYTESTORE_OUT_OF_MEMORY, "writer reservation exhausted"};
+  }
+  if (!candidate.creation_tag) return {KYTESTORE_PROTOCOL_ERROR, "placement lacks a creation tag"};
+  for (const auto& r : p.replicas)
+    if (r.unique_id) return {KYTESTORE_CONFLICT, "new placement already bound"};
+  // A failed physical fanout can be replaced using this exact candidate on the next attempt.
+  replace_candidate_ = p.key;
+  std::vector<std::shared_ptr<ChunkSdk>> disks(p.replicas.size());
+  std::atomic<uint64_t> failed{};
+  s = BlobExecutor::Parallel(runtime_, disks.size(), [&](size_t i) -> Status {
+    const auto remaining = BlobDeadline::Current().Capped(dir_.TimeoutUs()).Remaining();
+    BlobDeadline attempt(BlobDeadline::Current().Capped(reserve_retry ? std::max<uint64_t>(1, remaining / 2) : remaining));
+    auto& slot = p.replicas[i];
+    auto result = disks_.Get(slot.target, slot.endpoint, id_, disks[i]);
+    if (result.ok()) {
+      const auto capacity = slot.role == UnitRole::Redo ? p.redo_capacity_bytes : p.unit_capacity_bytes;
+      const uint16_t shard = BlobValidation::IsEc(p.replica_type) ? slot.slot : KYTESTORE_NO_EC_SHARD;
+      result = disks[i]->CreateUnit(slot.unit_chunk_id, capacity, p.replica_type, shard, slot.unique_id,
+                                    candidate.creation_tag);
+    }
+    if (result.code == KYTESTORE_OUTCOME_UNKNOWN || result.code == KYTESTORE_UNAVAILABLE ||
+        result.code == KYTESTORE_IO_TIMEOUT || result.code == KYTESTORE_DEADLINE_EXCEEDED || result.code == KYTESTORE_NO_SPACE)
+      failed.fetch_or(UINT64_C(1) << i, std::memory_order_relaxed);
+    return result;
+  });
+  failed_create_slots_ = failed.load(std::memory_order_relaxed);
+  // MS owns cleanup after retirement, including when this caller loses a Create reply.
+  if (!s.ok()) return s;
+  TailProgress next{p.key, 0};
+  CommitChunkRequest request{progress_, p.key, candidate.predecessor, {}, true};
+  if (p.replica_type == ReplicaType::EcUaw) {
+    auto& proof = next.uaw.emplace();
+    for (const auto& slot : p.replicas) proof.units.push_back({p.key, slot, p.writer_epoch});
+    request.staged = proof;
+  } else {
+    auto& uids = std::get<std::vector<uint64_t>>(request.staged);
+    for (const auto& slot : p.replicas) uids.push_back(slot.unique_id);
+  }
+  activation_.emplace(Activation{std::move(p), std::move(request), std::move(next), std::move(disks)});
+  return Activate();
+}
+
+Status BlobIo::Activate() {
+  auto& pending = *activation_;
+  CommittedChunk committed;
+  auto s = dir_.RequestWithId(pending.id, Op::Commit, id_, committed, pending.request);
+  if (!s.ok()) return s;
+  s = BlobValidation::ValidatePlan(committed.active, view_.state);
+  if (!s.ok()) return s;
+  if (committed.active.key != pending.request.candidate || committed.append_offset != end_ ||
+      committed.old_adopted_end != end_ || committed.active.blob_start != end_ ||
+      committed.active.replicas.size() != pending.disks.size())
+    return {KYTESTORE_PROTOCOL_ERROR, "unexpected installed group boundary"};
+  for (size_t i = 0; i < pending.disks.size(); ++i) {
+    const auto& unit = committed.active.replicas[i];
+    const auto& expected = pending.placement.replicas[i];
+    if (unit.unique_id != expected.unique_id || unit.target != expected.target ||
+        unit.unit_chunk_id != expected.unit_chunk_id)
+      return {KYTESTORE_PROTOCOL_ERROR, "activated placement differs from Create receipts"};
+  }
+  if (pending.tail.uaw) tail_.reserve(committed.active.ec.stripe_size_bytes);
+  RememberGroup();
+  view_.state.map_version = progress_.position.map_version = committed.map_version;
+  progress_.position.sealed_prefix_end = end_;
+  plan_ = std::move(committed.active);
+  active_ = std::move(pending.disks);
+  progress_.tail = std::move(pending.tail);
+  activation_.reset();
+  replace_candidate_.reset();
+  tail_.clear();
+  window_ = 0;
+  return s;
+}
+void BlobIo::RememberGroup() {
+  if (!progress_.tail || !progress_.tail->confirmed_length) return;
+  if (view_.chunks.size() >= 64 ||
+      (!view_.chunks.empty() && view_.chunks.back().plan.blob_start >= plan_.blob_start)) {
+    std::vector<SealedChunk>().swap(view_.chunks);
+    history_charge_.Reset();
+  }
+  // Historical writer mappings can be fetched again from MS.
+  if (!history_charge_.TryGrow(1024 + plan_.replicas.size() * 1024)) return;
+  SealedChunk chunk;
+  chunk.plan = plan_;
+  chunk.mapped_length = chunk.seal_length = progress_.tail->confirmed_length;
+  chunk.uaw = progress_.tail->uaw;
+  view_.chunks.push_back(std::move(chunk));
+}
+Status BlobIo::Rotate() {
+  Status s;
+  if (activation_) {
+    s = Activate();
+  } else {
+    PreparedChunk candidate;
+    s = dir_.RequestWithId(prepare_id_, Op::Prepare, id_, candidate,
+                           PrepareChunkRequest{progress_.position, plan_.key, replace_candidate_, failed_create_slots_});
+    if (s.ok()) {
+      prepare_id_ = {};
+      s = Install(std::move(candidate));
+    }
+  }
+  if (!s.ok())
+    LOG_EVERY_N_SECONDS(WARNING, 5, "blob group rotation namespace=%llu blob=%llu predecessor=%llu epoch=%llu code=%s detail=%s",
+        (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)plan_.key.chunk_id,
+        (unsigned long long)progress_.position.owner.epoch, kytestore_status_label(s.code), s.message.c_str());
+  // A lost control reply does not imply that this Append submitted user data.
+  if (s.code == KYTESTORE_OUTCOME_UNKNOWN)
+    return {KYTESTORE_UNAVAILABLE, "group activation pending", s.cause_code ? s.cause_code : s.code};
+  return s;
+}
+Status BlobIo::Fail(Status s) {
+  LOG_EVERY_N_SECONDS(
+      WARNING, 2, "blob append unresolved blob=%llu group=%llu epoch=%llu confirmed=%llu cause=%s detail=%s",
+      static_cast<unsigned long long>(id_.low), static_cast<unsigned long long>(plan_.key.chunk_id),
+      static_cast<unsigned long long>(plan_.writer_epoch), static_cast<unsigned long long>(acknowledged_),
+      kytestore_status_label(s.cause_code ? s.cause_code : s.code), s.message.c_str());
+  progress_.outcome_unknown = true;
+  failure_ = {KYTESTORE_OUTCOME_UNKNOWN, std::move(s.message), s.cause_code ? s.cause_code : s.code};
+  return failure_;
+}
+Status BlobIo::WritePart(std::string_view bytes) {
+  const bool ec = BlobValidation::IsEc(plan_.replica_type);
+  auto& t = *progress_.tail;
+  BlobDirectory::Lease scratch(runtime_->memory);
+  const uint64_t protection = ec ? plan_.ec.parity_units *
+      (2ULL * std::min<uint64_t>(plan_.packet_bytes, tail_.size() + bytes.size()) + 512) : 0;
+  if (!scratch.TryGrow(protection + active_.size() * (sizeof(SlotReceipt) + 256)))
+    return {KYTESTORE_OUT_OF_MEMORY, "write workspace reservation exhausted"};
+  StripeStep step;
+  std::vector<std::string_view> data(active_.size());
+  if (ec) {
+    step = StripeEncoder::Encode(plan_, t.uaw ? &*t.uaw : nullptr, tail_, bytes, window_);
+    std::copy(step.data.begin(), step.data.end(), data.begin());
+    const size_t base = plan_.ec.data_units + (step.full ? 0 : plan_.ec.parity_units);
+    for (size_t i = 0; i < step.protection.size(); ++i) {
+      data[base + i] = step.protection[i];
+      if (!step.full && data[base + i].size() > plan_.redo_capacity_bytes - t.uaw->units[base + i].valid_end)
+        return {KYTESTORE_NO_SPACE, "redo group is full"};
+    }
+  } else
+    std::fill(data.begin(), data.end(), bytes);
+  std::vector<size_t> touched;
+  for (size_t i = 0; i < data.size(); ++i)
+    if (!data[i].empty()) touched.push_back(i);
+  std::vector<SlotReceipt> receipts(touched.size());
+  std::vector<uint8_t> may_have_written(touched.size());
+  const auto sn = ++request_sn_;
+  auto s = CheckLease();
+  if (!s.ok()) return s;
+  // From this point an exception or lost reply cannot prove that no bytes were written.
+  progress_.outcome_unknown = true;
+  s = BlobExecutor::Parallel(runtime_, touched.size(), [&](size_t j) -> Status {
+    const auto i = touched[j];
+    const auto& slot = plan_.replicas[i];
+    const uint64_t offset = t.uaw ? t.uaw->units[i].valid_end : BlobValidation::FormalEnd(plan_, t.confirmed_length);
+    may_have_written[j] = 1;
+    auto r = active_[i]->AppendChunk(slot.unit_chunk_id, slot.unique_id, offset, data[i]);
+    if (!r.ok()) {
+      // ClientCore reports ambiguous transport completions as OutcomeUnknown.
+      // A local admission rejection or a queue deadline issued no mutation.
+      if (!r.info.server_replied && (r.code == KYTESTORE_DEADLINE_EXCEEDED ||
+          r.code == KYTESTORE_BUSY || r.code == KYTESTORE_OUT_OF_MEMORY))
+        may_have_written[j] = 0;
+      return r;
+    }
+    auto& a = r.info;
+    if (!a.server_replied || a.cause_code || a.chunk_id != slot.unit_chunk_id || a.unique_id != slot.unique_id ||
+        a.expect_offset != offset || a.assigned_offset != offset || a.request_length != data[i].size() ||
+        a.observed_eof != offset + data[i].size() || a.node_id != slot.target.node_id ||
+        a.disk_id != slot.target.disk_id)
+      return {KYTESTORE_PROTOCOL_ERROR, "ChunkServer append receipt does not match the issued unit write"};
+    receipts[j] = {a, plan_.writer_epoch, plan_.key.placement_revision, sn, slot.slot};
+    return {};
+  });
+  if (s.ok()) s = CheckLease();
+  if (!s.ok()) {
+    if (std::none_of(may_have_written.begin(), may_have_written.end(), [](uint8_t value) { return value != 0; })) {
+      progress_.outcome_unknown = false;
+      return s;
+    }
+    return Fail(std::move(s));
+  }
+  if (t.uaw) {
+    auto& proof = *t.uaw;
+    ++proof.version;
+    for (size_t j = 0; j < touched.size(); ++j) {
+      auto& u = proof.units[touched[j]];
+      u.valid_end = receipts[j].append.observed_eof;
+      u.version = proof.version;
+      if (u.unit.role == UnitRole::Redo) u.tail_digest = step.digest;
+    }
+    if (step.full)
+      tail_.clear();
+    else
+      tail_.append(bytes);
+    proof.protected_length += bytes.size();
+    proof.parity_prefix = proof.protected_length - tail_.size();
+    proof.tail_digest = step.digest;
+    proof.redo_window_start = step.window_start;
+    window_ = step.window_start;
+  } else
+    t.receipts = std::move(receipts);
+  t.confirmed_length += bytes.size();
+  end_ += bytes.size();
+  progress_.outcome_unknown = false;
+  return {};
+}
+bool BlobIo::CanBatch(bool append, uint64_t offset, size_t prefix, size_t total) const {
+  if (!append) {
+    const auto [first, eof] = ReadableRange();
+    return offset >= first && offset <= eof && total <= eof - offset;
+  }
+  if (!writer_ || !progress_.tail || activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low ||
+      progress_.outcome_unknown || end_ > view_.state.capacity_bytes || total > view_.state.capacity_bytes - end_ ||
+      total > plan_.capacity_bytes - progress_.tail->confirmed_length) return false;
+  if (plan_.replica_type == ReplicaType::Replica) return true;
+  const auto stripe = plan_.ec.stripe_size_bytes;
+  if (plan_.replica_type == ReplicaType::EcAw && (prefix % stripe || (total - prefix) % stripe)) return false;
+  if (total > stripe - tail_.size()) return false;
+  if (total + tail_.size() == stripe) return true;
+  const auto& proof = progress_.tail->uaw;
+  return proof && plan_.redo_capacity_bytes - proof->units.back().valid_end >=
+      std::min<size_t>(plan_.packet_bytes, total + tail_.size()) + kyte::protocol::UawRedo::kBytes;
+}
+
+Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& result) {
+  if (closed_) return {KYTESTORE_CLOSED, {}};
+  if (!writer_) return {KYTESTORE_CONFLICT, "append requires a write handle"};
+  BlobWriterLease::Updating update(*lease_);
+  if (progress_.outcome_unknown) return failure_.ok() ? Status{KYTESTORE_OUTCOME_UNKNOWN, {}} : failure_;
+  if (auto s = CheckLease(); !s.ok()) return s;
+  const auto capacity = std::min(view_.state.capacity_bytes, BlobCreateOptions::kMaxCapacityBytes);
+  if (end_ > capacity || bytes.size() > capacity - end_) return {KYTESTORE_OUT_OF_RANGE, "blob capacity exceeded"};
+  if (!bytes.empty() && view_.state.replica_type == ReplicaType::EcAw &&
+      (end_ % view_.state.ec.stripe_size_bytes || bytes.size() % view_.state.ec.stripe_size_bytes))
+    return {KYTESTORE_INVALID_ARGUMENT, "aligned EC append requires a full-stripe offset and length"};
+  const auto start = end_;
+  const auto length = bytes.size();
+  try {
+    while (!bytes.empty()) {
+      auto s = CheckLease();
+      if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
+      if (activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low ||
+          !plan_.capacity_bytes || progress_.tail->confirmed_length == plan_.capacity_bytes) {
+        s = Rotate();
+        if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
+      }
+      auto n = std::min<uint64_t>(bytes.size(), plan_.capacity_bytes - progress_.tail->confirmed_length);
+      if (BlobValidation::IsEc(plan_.replica_type))
+        n = std::min<uint64_t>(n, plan_.ec.stripe_size_bytes - tail_.size());
+      s = WritePart(bytes.substr(0, n));
+      if (s.code == KYTESTORE_NO_SPACE && !progress_.outcome_unknown) {
+        s = Rotate();
+        if (s.ok()) continue;
+      }
+      if (!s.ok()) return end_ != start && !progress_.outcome_unknown ? Fail(std::move(s)) : s;
+      bytes.remove_prefix(n);
+    }
+  } catch (const std::bad_alloc&) {
+    Status oom{KYTESTORE_OUT_OF_MEMORY, {}};
+    return progress_.outcome_unknown || end_ != start ? Fail(std::move(oom)) : oom;
+  } catch (...) {
+    Status error{KYTESTORE_INTERNAL, {}};
+    return progress_.outcome_unknown || end_ != start ? Fail(std::move(error)) : error;
+  }
+  acknowledged_ = end_;
+  result = {start, length};
+  return {};
+}
+Status BlobIo::Close() {
+  if (closed_) return {};
+  if (writer_) {
+    BlobWriterLease::Updating update(*lease_);
+    if (activation_) {
+      auto s = Activate();
+      if (!s.ok()) return s;
+    }
+    lease_->closed = true;
+    Decision<AdoptedEnd> decision;
+    auto s = dir_.RequestWithId(close_id_, Op::Close, id_, decision, progress_);
+    if (!s.ok()) return s;
+    if (std::holds_alternative<Pending>(decision))
+      return {KYTESTORE_OUTCOME_UNKNOWN, "writer close awaits fencing", failure_.cause_code};
+    if (std::get<AdoptedEnd>(decision).adopted_end != end_)
+      return {KYTESTORE_OUTCOME_UNKNOWN, "adopted end changed"};
+  }
+  closed_ = true;
+  read_map_ = {};
+  active_.clear();
+  tail_.clear();
+  if (writer_) {
+    std::monostate ignored;
+    dir_.Request(Op::EndSession, id_, ignored, lease_->lease.session_id);
+  }
+  return {};
+}
+#else
+bool BlobIo::CanBatch(bool, uint64_t, size_t, size_t) const { return false; }
+Status BlobIo::Open() {
+  return {KYTESTORE_UNSUPPORTED, "ChunkServer transport is disabled in this build"};
+}
+Status BlobIo::Append(std::string_view, kytestore_blob_append_result_t&) {
+  return {KYTESTORE_UNSUPPORTED, {}};
+}
+Status BlobIo::Read(uint64_t, char*, size_t, size_t&, bool) {
+  return {KYTESTORE_UNSUPPORTED, {}};
+}
+Status BlobIo::Close() {
+  return {};
+}
+#endif
+}  // namespace kytestore::blob

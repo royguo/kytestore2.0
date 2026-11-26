@@ -15,7 +15,7 @@ def main(server, client, scratch):
     with tempfile.TemporaryDirectory(dir=scratch, prefix="engine-contract-") as tmp:
         root = Path(tmp)
         for engine in ENGINES:
-            target = make_target(root, engine, 128)
+            target = make_target(root, engine, 1024)
             for mode, mounted in (("exercise", engine), ("verify", mounts[engine])):
                 initial = mode == "exercise"
                 with service(server, mounted, target, initial, root / f"{engine}-{mode}.log",

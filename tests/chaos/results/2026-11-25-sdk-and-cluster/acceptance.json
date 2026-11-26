@@ -1,0 +1,190 @@
+{
+  "date": "2026-11-25",
+  "base_commit": "0dc0c5a3c6d1661d608319ef95335abc3501ca51",
+  "revision": "Working tree on the indicated base. Binary hashes identify the chaos build.",
+  "toolchain": "Linux x86-64, Clang 16 and libc++, SPDK AIO file images, MySQL 8.4.13",
+  "build": "Five targets built with BUILD_TESTING=OFF. The full UT ran in a separate BUILD_TESTING=ON build.",
+  "chaos_source_fingerprint": "ecec004e634e1dba8194657ce462d9ddaf9cb658d7d2d7140a20c535fa7fec82",
+  "source_fingerprint_method": "For sorted top-level tests/chaos .cc, .h, .py and .txt paths, hash each UTF-8 relative path, NUL and its raw SHA256 digest in order.",
+  "binary_sha256": {
+    "kytestore_rootserver": "b185df28b8de4c353f751868444a4ce6eac03ff4320297bca18a2253cdff4d55",
+    "kytestore_metaserver": "44b49d4ba8740e9f2e7a7cc868e5c4593c492717162b90b1090ac652f80d1c36",
+    "kytestore_chunkserver": "8915f63286060a947950686a330ac56064cd2d4546f38e05ae04cba9c34c0cfa",
+    "cluster_chaos_client": "44a45000500c33d03b1748065a575b2fe7d96593c4fefb4680bff2de2f5ad5b1",
+    "libkytestore_sdk.so": "64ee2b1bf28737cc76f5e1321e65dc3b3cb03a777c5505ffa33d6d0d9d9ad6eb",
+    "libkytestore_client.so": "50c787f97f2c5ebfe0781d0c2f67228e73361a4d50b33721eb4d4c1cefc08310",
+    "sdk_chaos_driver": "ebc3d575ee1b4420eefb9f7feaa3abb16b02015ca4ad366d2dbcd91a43bf1822",
+    "metaserver_chaos_driver": "8b2807f6e05533a15e8e3bc87e5fcb4df57dbb05aaa9bb5f787cff861c83f472",
+    "root_client_probe": "e550a2ff9c7a60fb3d6deabe6defdee28bc24b826ddff2c28f6d2851af889e80",
+    "chunkserver_chaos": "a2266ec068cce9590fc3fb03d99a3d2169958bf2cd9f4e71952883b01d8cbaa2"
+  },
+  "ut": {
+    "passed": 66,
+    "failed": 0
+  },
+  "sdk": {
+    "seeds": [
+      17001,
+      17002,
+      17003
+    ],
+    "trials": 63,
+    "fault_hits": {
+      "drop_discovery": 18,
+      "drop_create_ack": 18,
+      "drop_read_map": 18,
+      "bad_replica_crc": 9,
+      "all_replica_crc": 18,
+      "handle_budget": 9,
+      "drop_append_ack": 18
+    }
+  },
+  "metaserver": {
+    "seeds": [
+      17001,
+      17002,
+      17003
+    ],
+    "trials": 90,
+    "fault_hits": {
+      "ms.cs.after_apply": 194,
+      "ms.cs.after_fence": 31,
+      "ms.cs.apply": 750,
+      "ms.cs.fence": 31,
+      "ms.cs.inspect": 14,
+      "ms.cs.inventory": 3,
+      "ms.rs.list": 22,
+      "ms.rs.resolve": 8,
+      "ms.store.after_commit": 1862,
+      "ms.store.before_commit": 1923,
+      "ms.store.begin": 2070,
+      "ms.store.read": 282
+    }
+  },
+  "rootserver": {
+    "seed": 17001,
+    "rounds": 3,
+    "servers": 3,
+    "checks": {
+      "rpc": 272,
+      "rs_before_database": 1,
+      "ms_before_root": 1,
+      "client_balance": 5,
+      "expired_replay": 1,
+      "committed_reply_lost": 1,
+      "read_only_primary": 1,
+      "sql_audit": 4,
+      "mysql_crash_recovery": 1,
+      "database_partition": 2,
+      "locked_transaction_crash": 1,
+      "history": 3,
+      "out_of_order_renewals": 3,
+      "endpoint_race": 3,
+      "kill_in_flight": 3,
+      "restart_all": 1
+    }
+  },
+  "chunkserver": {
+    "full_seed": 17001,
+    "full_observations": 125,
+    "additional_repair_seed": 17003,
+    "additional_repair_observations": 24
+  },
+  "cluster": {
+    "seeds": [
+      17001,
+      17002,
+      17003,
+      17004,
+      17005,
+      17006
+    ],
+    "passed_trials": 48,
+    "instances_per_cluster": {
+      "rootserver": 1,
+      "metaserver": 1,
+      "chunkserver": 4
+    },
+    "layouts": {
+      "replica": "4 replicas",
+      "aw": "2 data + 2 parity",
+      "uaw": "2 data + 1 parity + 1 redo"
+    },
+    "count_by_layout_and_fault": {
+      "replica": {
+        "restart_rs": 2,
+        "restart_ms": 2,
+        "restart_disk": 2,
+        "pause_all_disks": 2,
+        "kill_acknowledged_writer": 2,
+        "kill_submitted_writer": 2,
+        "stall_append": 2,
+        "cold_restart": 2
+      },
+      "aw": {
+        "restart_rs": 2,
+        "restart_ms": 2,
+        "restart_disk": 2,
+        "pause_all_disks": 2,
+        "kill_acknowledged_writer": 2,
+        "kill_submitted_writer": 2,
+        "stall_append": 2,
+        "cold_restart": 2
+      },
+      "uaw": {
+        "restart_rs": 2,
+        "restart_ms": 2,
+        "restart_disk": 2,
+        "pause_all_disks": 2,
+        "kill_acknowledged_writer": 2,
+        "kill_submitted_writer": 2,
+        "stall_append": 2,
+        "cold_restart": 2
+      }
+    }
+  },
+  "audit_probes": {
+    "ms_placement": {
+      "eligible_independent_disks": 15,
+      "three_replica_groups": 32,
+      "distinct_selected_disks": 3,
+      "distinct_ordered_placements": 1,
+      "fixture": "Production MS Service with in-memory store and ordered RS fixture."
+    },
+    "sdk_callbacks": {
+      "sdk_instances": 2,
+      "held_successful_callbacks": 4,
+      "fifth_read_deadline_ms": 350,
+      "still_waiting_after_ms": 650,
+      "eventual_status": "DeadlineExceeded",
+      "bytes": 0,
+      "independent_synchronous_read_bytes": 1,
+      "fixture": "Public SDK with healthy scripted loopback services."
+    },
+    "writer_and_disk_loss": {
+      "layout": "EC UAW 2+1",
+      "lease_ms": 4000,
+      "observed_pending_seconds": 11,
+      "previously_published_prefix_readable": true,
+      "verified_ack_suffix_bytes_after_disk_return": 75,
+      "fixture": "Public SDK, real RS/MS/four CS, external MySQL. The test restored the same disk after the observation interval."
+    },
+    "read_map_row_lock": {
+      "reader_isolation": "SERIALIZABLE",
+      "shared_read": "real MS Blob row",
+      "conflicting_for_update_mysql_errno": 1205,
+      "exclusive_read_after_release": "OK",
+      "fixture": "Two independent SQL sessions on the cluster database, executing the same Blob-row locking reads as MS."
+    },
+    "uaw_digest_input": {
+      "layout": "8+3",
+      "appends": 128,
+      "bytes_per_append": 4096,
+      "stripe_bytes": 524288,
+      "digest_update_calls": 254,
+      "sha256_input_bytes": 33292288,
+      "ratio_to_logical_bytes": 63.5,
+      "fixture": "Production StripeEncoder object with a counter at EVP_DigestUpdate. No timing or device I/O."
+    }
+  }
+}

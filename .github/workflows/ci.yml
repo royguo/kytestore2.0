@@ -54,15 +54,15 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: bash scripts/ci/build-ut-deps.sh "$HOME/.cache/kytestore-full-ut"
 
-      - name: Build all unit tests
+      - name: Build unit tests and independent chaos runners
         run: |
           deps="$HOME/.cache/kytestore-full-ut"
           prefix="$deps/prefix"
           multiarch=$(gcc -print-multiarch)
           export PKG_CONFIG_PATH="$deps/spdk/dpdk/build/lib/pkgconfig"
-          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON \
+          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/ClangLibcxx.cmake" -DKYTE_CLANGXX=/usr/bin/clang++-16 \
-            -DKYTE_ENABLE_MYSQL=ON -DKYTE_TEST_MYSQL_INTEGRATION=ON \
+            -DKYTE_ENABLE_MYSQL=ON \
             -DKYTE_ENABLE_PHOTON=ON -DPHOTON_ROOT="$deps/photon" -DKYTE_ENABLE_SPDK=ON -DSPDK_ROOT="$deps/spdk" \
             -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON -DKYTE_BUILD_BENCHMARKS=OFF \
             -DKYTE_URING_INCLUDE="$prefix/include" -DKYTE_URING_LIBRARY="$prefix/lib/liburing.so" \
@@ -70,6 +70,8 @@ jobs:
             -DProtobuf_INCLUDE_DIR="$prefix/include" -DProtobuf_LIBRARY="$prefix/lib/libprotobuf.a" \
             -DProtobuf_LITE_LIBRARY="$prefix/lib/libprotobuf-lite.a" -DProtobuf_PROTOC_EXECUTABLE=/usr/bin/protoc \
             -DSNAPPY_INCLUDE_DIR="$prefix/include" -DSNAPPY_LIBRARY="$prefix/lib/libsnappy.a"
+          cmake --build build-ci --parallel "$(nproc)" --target sdk_chaos metaserver_chaos rootserver_chaos chunkserver_chaos cluster_chaos
+          cmake -S . -B build-ci -DBUILD_TESTING=ON -DKYTE_TEST_MYSQL_INTEGRATION=ON
           cmake --build build-ci --parallel "$(nproc)" --target kytestore_ut
 
       - name: Run the complete unit-test suite
@@ -80,12 +82,40 @@ jobs:
           KYTESTORE_TEST_PROMETHEUS: /usr/bin/prometheus
         run: ctest --test-dir build-ci --verbose --no-tests=error --output-junit ut.xml
 
-      - name: Upload unit-test results and failure logs
+      - name: Exercise concurrent RootServer membership and dependency outages
+        env:
+          KYTE_TEST_MYSQL_USER: root
+          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
+          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports[3306] }}
+        run: build-ci/rootserver_chaos --output build-ci/root-chaos-results --seed 17001 --rounds 3
+
+      - name: Exercise MetaServer transactions, replica recovery and UAW decisions
+        run: build-ci/metaserver_chaos --output build-ci/meta-chaos-results --seed 17001 --rounds 3 --trials 30 --require-fault-coverage
+
+      - name: Exercise SDK retries, response integrity and memory admission
+        run: build-ci/sdk_chaos --output build-ci/sdk-chaos-results --seed 17001 --rounds 2 --trials 14 --require-fault-coverage
+
+      - name: Exercise single-disk faults, restarts and page repair
+        run: |
+          build-ci/chunkserver_chaos --data-dir "$RUNNER_TEMP" \
+            --output build-ci/cs-chaos-results --rounds 1 --trials 3 --smoke-only
+
+      - name: Exercise real service outages and writer takeover
+        env:
+          KYTE_TEST_MYSQL_USER: root
+          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
+          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports[3306] }}
+        run: |
+          build-ci/cluster_chaos --data-dir "$RUNNER_TEMP" --output build-ci/cluster-chaos-results \
+            --seed 17001 --rounds 1 --require-fault-coverage --scale-directory --default-chunk-boundary
+
+      - name: Upload unit-test and chaos evidence
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: full-ut-results
           path: |
+            build-ci/*-chaos-results/
             build-ci/ut.xml
             build-ci/Testing/Temporary/LastTest.log
             build-ci/ut-results-*/results.csv

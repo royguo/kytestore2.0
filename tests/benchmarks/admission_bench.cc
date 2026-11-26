@@ -20,7 +20,7 @@ enum class Mode { Unlimited, Fixed64, FixedQps };
 void RunSimulation(Mode mode) {
   bool controlled = mode == Mode::FixedQps;
   kyte::AdmissionConfig config;
-  config.max_qps = 12000;
+  config.control.max_qps = 12000;
   kyte::AdmissionController admission(config);
   std::priority_queue<Pending*, std::vector<Pending*>, Earlier> pending;
   std::array<uint64_t, 16> worker_free{};
@@ -67,7 +67,7 @@ void RunSimulation(Mode mode) {
             << ",peak_inflight=" << peak << '\n';
 }
 void HotPath() {
-  kyte::AdmissionConfig config; config.max_qps = 1000000000;
+  kyte::AdmissionConfig config; config.control.max_qps = 1000000000;
   kyte::AdmissionController a(config);
   constexpr uint64_t count = 5000000;
   auto start = std::chrono::steady_clock::now();

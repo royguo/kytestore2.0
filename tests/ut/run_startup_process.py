@@ -149,7 +149,7 @@ class StartupTest:
         processes = []
         try:
             for disk in disks:
-                create_image(disk)
+                create_image(disk, 32)  # This first-boot race only needs disk identity.
                 log = (self.root / (disk.name + ".log")).open("w")
                 with log:
                     processes.append(subprocess.Popen([self.server_binary, *disk_args(disk), "--format-spdk"], env=self.env,
@@ -200,14 +200,14 @@ class StartupTest:
         if available_helpers:
             args.append(f"--helper-cpus={available_helpers[0]}")
         admin = self.port()
-        env = {"KYTE_ADMIN_PORT": str(admin), "KYTE_MAX_QPS": "1000000"}
+        env = {"KYTE_ADMIN_PORT": str(admin), "KYTE_MAX_CONTROL_QPS": "1000000"}
         port = self.start(args + ["--format-spdk"], env)
         identity = re.search(r"node_id=([0-9a-f]{32}) disk_id=([0-9a-f]{32})",self.log.read_text()).groups()
         assert self.admin == admin, self.log.read_text()
         assert "admin-port=" + str(admin) + " source=environment" in self.log.read_text()
         self.check_affinity(owner, helpers)
         config = self.admin_request()
-        assert "max_inflight=16 " in config and "max_qps=1000000 " in config, config
+        assert "max_inflight=16 " in config and "max_control_qps=1000000 " in config, config
         assert "repair_io_mib_per_second=128" in config and "repair_source_attempts=3" in config
         assert "heartbeat_interval_seconds=60" in config
         for invalid in ("device_mib=256", "admin_port=18", "repair_io_mib_per_second=0", "heartbeat_interval_seconds=0",
@@ -226,7 +226,7 @@ class StartupTest:
         self.admin_request("max_inflight=17", status=400)
         ceiling = int(re.search(r"max_inflight_bytes=(\d+)", config)[1])
         self.admin_request(f"max_inflight_bytes={ceiling + 1}", status=400)
-        self.admin_request("max_qps=999999")
+        self.admin_request("max_control_qps=999999")
         time.sleep(1.05)  # Lowering QPS intentionally drains the old one-second rate window.
         subprocess.run([self.binary, "--case", "client_c", port], check=True, timeout=30, env=self.env)
         subprocess.run([self.binary, "--case", "sdk", "exercise", port], check=True, timeout=40,
@@ -249,7 +249,7 @@ class StartupTest:
         port = self.start(args + ["--admin-port=0"], env)
         assert "admin-port=0 source=command-line" in self.log.read_text()
         defaults = self.admin_request()
-        assert {"max_qps=1000000","repair_io_mib_per_second=128","heartbeat_interval_seconds=60"} <= set(defaults.split())
+        assert {"max_control_qps=1000000","repair_io_mib_per_second=128","heartbeat_interval_seconds=60"} <= set(defaults.split())
         assert "node_id=%s disk_id=%s" % identity in self.log.read_text()
         subprocess.run([self.binary, "--case", "sdk", "verify", port], check=True, timeout=30, env=self.env)
         self.stop()

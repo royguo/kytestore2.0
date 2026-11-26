@@ -19,7 +19,7 @@ class ChunkFormat {
     return capacity && capacity<=kMaxCapacity && length<=capacity+KYTESTORE_IO_HARD_LIMIT;
   }
   inline static constexpr char kFooterMagic[] = "KYTE-SEALED-1";
-  inline static constexpr uint64_t kChunkFormat = 7;
+  inline static constexpr uint64_t kChunkFormat = 8;
   // Bind a full page, including its write sequence, to its logical address.
   // The caller supplies the expected identity, so a CRC-valid misplaced page
   // cannot be accepted at another Chunk or page index.

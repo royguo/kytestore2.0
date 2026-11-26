@@ -1,5 +1,5 @@
 #include "kyte/chunk_repair.h"
-#include "kyte/ec_repair.h"
+#include "kyte/repair_sources.h"
 #include "kyte/protocol/chunk_header.h"
 #include "kytestore/fault_injection.h"
 #include "kytestore/log.h"
@@ -7,171 +7,6 @@
 
 namespace kyte::v2::local {
 
-class ChunkRepairer::Sources {
- public:
-  explicit Sources(RepairBandwidth& budget) : budget_(budget) {}
-  bool SourceFailed() const { return failed_source_!=nullptr; }
-  bool SelectAlternates(RepairTopology& fresh,bool opened,std::vector<ReplicaLocation>& failed_donors,
-                        std::vector<ReplicaLocation>& rotated_members) const {
-    // Read errors identify a donor. A local transfer or readback error only
-    // identifies a set. Rotate one member and keep its healthy EC partners eligible.
-    const ReplicaLocation* alternate=nullptr;
-    if(failed_source_) {
-      // An open can fail against an obsolete address hint. A newly resolved
-      // endpoint for that same disk can establish a fresh, identity-checked view.
-      const bool changed_endpoint=!opened && std::any_of(fresh.sources.begin(),fresh.sources.end(),[&](const auto& location) {
-        return location.SameReplica(*failed_source_) &&
-               (location.host!=failed_source_->host || location.port!=failed_source_->port);
-      });
-      if(!changed_endpoint) failed_donors.push_back(*failed_source_);
-    }
-    else if(opened) {
-      alternate=NextMember(rotated_members);
-      if(!alternate) return false;
-      rotated_members.push_back(*alternate);
-      if(count_==1) failed_donors.push_back(*alternate);
-    }
-    std::erase_if(fresh.sources,[&](const auto& location) {
-      return Contains(failed_donors,location) || (alternate && location.SameReplica(*alternate));
-    });
-    return CanSupply(fresh);
-  }
-  Result Open(ReplicaClient& client,const RepairTopology& topology,uint64_t logical_id,IoDeadline deadline) {
-    kytestore::tracing::StageTimer source(IoStage::RepairSource);
-    const bool ec=topology.options.replica_type==kytestore::ReplicaType::Ec6_3;
-    EcRepair::Shards shards{};
-    std::array<bool,EcRepair::kTotal> used{};
-    Result failure{Code::kUnavailable,"insufficient matching repair sources"};
-    // A mirror of the required shard needs one transport stream. Try it before
-    // opening the six independent views needed for matrix reconstruction.
-    if(ec) {
-      for(const auto& location:topology.sources) {
-        if(location.shard!=topology.options.ec_shard_index) continue;
-        auto result=OpenOne(client,topology,location,0,deadline);
-        if(result.ok()) { count_=1; failed_source_=nullptr; return {}; }
-        failure=std::move(result);
-      }
-    }
-    for(const auto& location:topology.sources) {
-      if(!ec && (location.chunk_id!=logical_id || location.shard!=KYTESTORE_NO_EC_SHARD))
-        return {Code::kInvalidArgument,"invalid mirror source identity or shard"};
-      if(ec) {
-        if(location.shard>=EcRepair::kTotal) return {Code::kInvalidArgument,"invalid EC source shard"};
-        if(location.shard==topology.options.ec_shard_index || used[location.shard]) continue;
-      }
-      auto result=OpenOne(client,topology,location,count_,deadline);
-      if(!result.ok()) { failure=std::move(result); continue; }
-      if(!ec) { count_=1; failed_source_=nullptr; return {}; }
-      used[location.shard]=true;
-      shards[count_++]=location.shard;
-      if(count_==EcRepair::kData) {
-        if(!codec_.Prepare(shards,topology.options.ec_shard_index))
-          return {Code::kInvalidArgument,"singular EC repair matrix"};
-        failed_source_=nullptr;
-        return {};
-      }
-    }
-    return failure;
-  }
-  void Close() noexcept { for(auto& reader:readers_) reader.reset(); }
-  Result Read(uint64_t offset,ChunkBuffer& buffer,void (*yield)(),IoDeadline deadline) {
-    kytestore::tracing::StageTimer source(IoStage::RepairSource);
-    constexpr size_t pages_per_rpc=RepairBandwidth::kQuantum/kPageBytes;
-    for(size_t first=0;first<buffer.page_count;first+=pages_per_rpc) {
-      const auto pages=std::min(pages_per_rpc,buffer.page_count-first);
-      size_t bytes=0;
-      for(size_t i=0;i<pages;++i) {
-        const auto payload=buffer.Payload(first+i);
-        iov_[i]={const_cast<char*>(payload.data()),payload.size()};
-        bytes+=payload.size();
-      }
-      if(count_==1) {
-        auto result=ReadOne(0,offset,{iov_.data(),pages},deadline);
-        if(!result.ok()) return result;
-      } else {
-        scratch_.resize(bytes);
-        const iovec input{scratch_.data(),bytes};
-        for(size_t source=0;source<count_;++source) {
-          auto result=ReadOne(source,offset,{&input,1},deadline);
-          if(!result.ok()) return result;
-          size_t pos=0;
-          for(size_t i=0;i<pages;++i) {
-            auto* out=static_cast<uint8_t*>(iov_[i].iov_base);
-            if(!source) std::memset(out,0,iov_[i].iov_len);
-            codec_.Accumulate(source,scratch_.data()+pos,out,iov_[i].iov_len);
-            pos+=iov_[i].iov_len;
-          }
-          if(yield) yield();
-        }
-      }
-      offset+=bytes;
-    }
-    return {};
-  }
- private:
-  static bool Contains(std::span<const ReplicaLocation> locations,const ReplicaLocation& candidate) {
-    return std::any_of(locations.begin(),locations.end(),[&](const auto& entry){ return entry.SameReplica(candidate); });
-  }
-  const ReplicaLocation* NextMember(std::span<const ReplicaLocation> tried) const {
-    for(size_t i=0;i<count_;++i)
-      if(!Contains(tried,*locations_[i])) return locations_[i];
-    return nullptr;
-  }
-  static bool CanSupply(const RepairTopology& plan) {
-    if(plan.options.replica_type!=kytestore::ReplicaType::Ec6_3) return !plan.sources.empty();
-    std::array<bool,EcRepair::kTotal> distinct{};
-    for(const auto& location:plan.sources) {
-      if(location.shard==plan.options.ec_shard_index) return true;
-      if(location.shard<distinct.size()) distinct[location.shard]=true;
-    }
-    return std::count(distinct.begin(),distinct.end(),true)>=EcRepair::kData;
-  }
-  static Result SourceError(Result result,const ReplicaLocation& source,uint64_t opened_uid=0) {
-    result.message+="; source="+source.host+" port="+std::to_string(source.port)+" chunk="+std::to_string(source.chunk_id);
-    if(opened_uid) result.message+=" uid="+std::to_string(opened_uid);
-    if(source.shard!=KYTESTORE_NO_EC_SHARD) result.message+=" shard="+std::to_string(source.shard);
-    return result;
-  }
-  Result OpenOne(ReplicaClient& client,const RepairTopology& topology,const ReplicaLocation& location,size_t slot,IoDeadline deadline) {
-    if(deadline.Expired()) return IoDeadline::Rejected();
-    auto failed=[&](Result error,uint64_t uid=0) {
-      failed_source_=&location;
-      return SourceError(std::move(error),location,uid);
-    };
-    std::unique_ptr<ReplicaReader> reader;
-    auto result=client.Open(location,reader,deadline);
-    if(!result.ok()) return failed(std::move(result));
-    if(!reader) return failed({Code::kInternal,"missing source view"});
-    const auto& d=reader->descriptor;
-    if((d.seal_revision!=topology.revision) || !d.unique_id || d.length!=topology.length || d.disposition!=topology.final_state || d.readable_end!=d.length ||
-       d.seal_time!=topology.seal_time || d.options.replica_type!=topology.options.replica_type ||
-       d.options.ec_shard_index!=location.shard || d.options.capacity!=topology.options.capacity)
-      return failed({Code::kConflict,"source differs from authoritative descriptor"},d.unique_id);
-    readers_[slot]=std::move(reader);
-    locations_[slot]=&location;
-    return {};
-  }
-  Result ReadOne(size_t slot,uint64_t offset,std::span<const iovec> buffers,IoDeadline deadline) {
-    size_t bytes=0;
-    for(const auto& b:buffers) bytes+=b.iov_len;
-    auto result=budget_.Acquire(RepairTraffic::Receive,bytes,deadline);
-    if(!result.ok()) return result;
-    result=readers_[slot]->Read(offset,buffers,deadline);
-    if(!result.ok()) {
-      failed_source_=locations_[slot];
-      return SourceError(std::move(result),*failed_source_,readers_[slot]->descriptor.unique_id);
-    }
-    return result;
-  }
-  const ReplicaLocation* failed_source_=nullptr;
-  std::array<const ReplicaLocation*,EcRepair::kData> locations_{};
-  std::array<std::unique_ptr<ReplicaReader>,EcRepair::kData> readers_;
-  RepairBandwidth& budget_;
-  size_t count_=0;
-  EcRepair codec_;
-  std::vector<uint8_t> scratch_;
-  std::array<iovec,RepairBandwidth::kQuantum/kPageBytes> iov_;
-};
 
 Result ChunkRepairer::PageSequence(uint64_t id,const ChunkState& state,uint64_t first,uint64_t end,uint64_t& sequence,
                                    std::optional<uint64_t>& invalid_page,std::span<const DiscardedPages> discarded,IoDeadline deadline) {
@@ -234,7 +69,7 @@ Result ChunkRepairer::PageSequence(uint64_t id,const ChunkState& state,uint64_t 
   return sequence?Result{}:store_.fs_.NextWriteSeqSn(sequence);
 }
 
-Result ChunkRepairer::Transfer(const ChunkRepairRequest& request,const ChunkState& dest,Sources& sources,
+Result ChunkRepairer::Transfer(const ChunkRepairRequest& request,const ChunkState& dest,RepairSources& sources,
                               uint64_t begin,uint64_t end,uint64_t sequence,ChunkRepairResult& output,IoDeadline deadline,std::span<const DiscardedPages> discarded,const ChunkState* prefix) {
   const auto key=dest.Object(request.chunk_id);
   auto& fs=store_.fs_;
@@ -402,8 +237,7 @@ Result ChunkRepairer::Run(const ChunkRepairRequest& req,const ChunkState& old,Ch
   if(topology.final_state!=ChunkStatus::Sealed) return {Code::kConflict,"repair awaits an authoritative seal"};
   if(old.target.revision && (old.target.revision!=topology.revision || old.target.size!=topology.length ||
      old.target.time!=topology.seal_time)) return {Code::kConflict,"seal decision differs from repair topology"};
-  if(!install && (old.options.replica_type!=topology.options.replica_type ||
-     old.options.ec_shard_index!=topology.options.ec_shard_index || old.options.capacity!=topology.options.capacity))
+  if(!install && ((topology.target_uid && old.unique_id != topology.target_uid) || old.options.capacity!=topology.options.capacity))
     return {Code::kConflict,"repair geometry differs from the selected instance"};
   if(!whole) {
     if(topology.length!=old.length) return {Code::kOutOfRange,"page repair requires matching EOF"};
@@ -430,7 +264,7 @@ Result ChunkRepairer::RepairWithSources(const ChunkRepairRequest& req,const Chun
       if(store_.bandwidth_.Stopping()) return {Code::kUnavailable,"repair is stopping"};
       if(round || attempt>1) ++stats.retries;
       out={};
-      Sources sources(store_.bandwidth_);
+      RepairSources sources(store_.bandwidth_);
       result=sources.Open(peers_,topology,req.chunk_id,deadline);
       const bool opened=result.ok();
       if(opened) {
@@ -461,18 +295,19 @@ Result ChunkRepairer::RepairWithSources(const ChunkRepairRequest& req,const Chun
 
       if(!sources.SelectAlternates(fresh,opened,failed_donors,rotated_members)) return result;
       ++stats.source_reselections;
-      LOG(WARNING,kytestore::logging::Fields{old.unique_id},
+      LOG_EVERY_N_SECONDS(WARNING,10,kytestore::logging::Fields{old.unique_id},
           "repair_source_reselect chunk=%llu revision=%llu round=%zu candidates=%zu code=%s detail=%s",
           (unsigned long long)req.chunk_id,(unsigned long long)topology.revision,round+1,fresh.sources.size(),
           kytestore::client::CodeName(result.code),result.message.c_str());
       topology.sources=std::move(fresh.sources);
+      topology.source_revision=fresh.source_revision;
     }
   }
   return result;
 }
 
 Result ChunkRepairer::CompleteTail(const ChunkRepairRequest& req,const ChunkState& old,const RepairTopology& topology,
-                                   Sources& sources,uint64_t& staging_uid,ChunkRepairResult& out,IoDeadline deadline) {
+                                   RepairSources& sources,uint64_t& staging_uid,ChunkRepairResult& out,IoDeadline deadline) {
   auto& fs=store_.fs_;
   ChunkState dest=old;
   dest.length=topology.length; dest.seal_time=topology.seal_time;
@@ -550,7 +385,7 @@ Result ChunkRepairer::CheckRepairTarget(uint64_t id,const ChunkState& selected) 
     return {Code::kConflict,"target or recorded damage changed during repair"};
   return {};
 }
-Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req,const ChunkState& old,const DamageInfo& remaining,const RepairTopology& topology,Sources& sources,
+Result ChunkRepairer::RepairPages(const ChunkRepairRequest& req,const ChunkState& old,const DamageInfo& remaining,const RepairTopology& topology,RepairSources& sources,
                                   ChunkRepairResult& out,IoDeadline deadline) {
   auto result=VerifyInPlaceStructure(req.chunk_id,old,deadline);
   if(!result.ok()) return result;
@@ -639,8 +474,29 @@ Result ChunkRepairer::VerifySealed(uint64_t id,const ChunkState& state,const Rep
   }
   return {};
 }
+Result ChunkRepairer::ScheduleInstall(uint64_t id) {
+  if (!id || !notify_install_) return {Code::kUnavailable,"background installation unavailable"};
+  if (pending_install_ && *pending_install_ != id) return {Code::kBusy,"another installation is pending"};
+  if (last_install_error_ && last_install_error_->first == id) {
+    auto result = std::move(last_install_error_->second);
+    last_install_error_.reset();
+    return result;
+  }
+  pending_install_ = id;
+  notify_install_();
+  return {};
+}
+Result ChunkRepairer::RunScheduledInstall() {
+  if (!pending_install_) return {};
+  ChunkRepairResult receipt;
+  const auto id = *pending_install_;
+  auto result = Execute({id, RepairKind::InstallReplica}, receipt, {}, nullptr);
+  pending_install_.reset();
+  if (!result.ok()) last_install_error_.emplace(id, result);
+  return result;
+}
 Result ChunkRepairer::ReplaceChunk(const ChunkRepairRequest& req,const ChunkState& old,const RepairTopology& topology,
-                                   Sources& sources,uint64_t& staging_uid,ChunkRepairResult& out,IoDeadline deadline) {
+                                   RepairSources& sources,uint64_t& staging_uid,ChunkRepairResult& out,IoDeadline deadline) {
   auto& fs=store_.fs_;
   if(!store_.lifecycle_) return {Code::kJournalUnavailable,"whole replacement requires a lifecycle journal"};
   auto result=store_.lifecycle_->AdmitChange();
@@ -683,10 +539,10 @@ Result ChunkRepairer::ReplaceChunk(const ChunkRepairRequest& req,const ChunkStat
   if(inspected.status!=dest.status || inspected.length!=dest.length)
     return {Code::kCorruption,"replacement header, footer or EOF failed verification"};
   // Copy and readback can span many owner yields. Recheck the authority before publishing.
-  RepairTopology current_plan;
-  result=ResolveTopology(req.chunk_id,current_plan,deadline);
+  const auto check_limit=deadline.Capped(kytestore::client::ClientOptions::kDefaultTimeoutUs);
+  result=install ? topology_.AuthorizeInstall(req.chunk_id,topology,dest.unique_id,check_limit)
+                 : topology_.CheckInstallation(req.chunk_id,topology,check_limit);
   if(!result.ok()) return result;
-  if(!topology.SameTarget(current_plan)) return {Code::kConflict,"repair authority changed during staging"};
   ChunkState current;
   result=store_.GetState(req.chunk_id,current);
   if(install) {
@@ -707,7 +563,8 @@ Result ChunkRepairer::ReplaceChunk(const ChunkRepairRequest& req,const ChunkStat
   KYTE_FAULT_DELAY("repair.before_replace_pause",pause);
 #endif
   KYTE_FAULT_RETURN("repair.before_replace");
-  result=store_.PersistState(req.chunk_id,dest,false,old.unique_id,install);
+  using Change=LocalChunkStore::LifecycleChange;
+  result=store_.PersistState(req.chunk_id,dest,install?Change::Install:Change::Replace,old.unique_id);
   if(!result.ok()) return store_.IsFenced()?Result{Code::kOutcomeUnknown,"replacement journal outcome requires replay"}:result;
 #ifdef KYTE_ENABLE_FAULT_INJECTION
   KYTE_FAULT_DELAY("repair.after_replace_pause",pause);
@@ -734,7 +591,7 @@ Result ChunkRepairer::Quarantine(uint64_t id,uint64_t revision,uint64_t observed
   if(!result.ok()) return result;
   if(deadline.Expired()) return IoDeadline::Rejected();
   if(plan.revision!=revision || plan.final_state!=ChunkStatus::Sealed || !plan.options.ValidProfile() ||
-     plan.options.replica_type!=before.options.replica_type || plan.options.ec_shard_index!=before.options.ec_shard_index)
+     (plan.target_uid && plan.target_uid!=before.unique_id) || plan.options.capacity!=before.options.capacity)
     return {Code::kConflict,"stale or mismatched quarantine authority"};
   ChunkState current;
   result=store_.GetState(id,current);

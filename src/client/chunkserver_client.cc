@@ -5,6 +5,8 @@
 #include "kytestore/system_util.h"
 #include <photon/thread/thread.h>
 #include <cstring>
+#include <optional>
+#include <poll.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 namespace kytestore::client {
@@ -25,12 +27,13 @@ class ClientTransport {
 struct ChunkServerClient::Impl {
   RequestOrigin source;
   ChunkServerTarget bound_target;
+  bool explicitly_bound=false;
   explicit Impl(RequestOrigin s):source(s) {}
   std::unique_ptr<photon::net::ISocketClient> dialer;
   std::unique_ptr<photon::net::ISocketStream> stream;
   photon::mutex lock;
   long owner=kytestore::SystemUtil::ThreadId();
-  uint64_t timeout=ClientOptions::kDefaultTimeoutUs,sequence=0;
+  uint64_t timeout=ClientOptions::kDefaultTimeoutUs,sequence=0,last_request_us=0;
   Result MutateInstance(Operation op,uint64_t id,uint64_t uid,uint64_t offset,uint64_t length) {
     if(!uid) return {Code::kInvalidArgument,"local unique_id is required"};
     InstanceFields fields;
@@ -39,19 +42,36 @@ struct ChunkServerClient::Impl {
     std::string output;
     return Call(op,id,offset,length,{&input,1},output);
   }
-  Result Call(Operation op,uint64_t id,uint64_t offset,uint64_t length,std::span<const std::string_view> input,std::string& output,void* direct=nullptr,ClientGroupTrace* trace=nullptr,bool grouped=false,uint64_t* actual_offset=nullptr,kytestore_append_info_t* receipt=nullptr,std::span<const iovec> destination={},uint64_t operation_timeout=0,uint64_t expect_uid=0,kytestore_seal_info_t* seal=nullptr) {
+  Result Call(Operation op,uint64_t id,uint64_t offset,uint64_t length,std::span<const std::string_view> input,std::string& output,void* direct=nullptr,ClientGroupTrace* trace=nullptr,bool grouped=false,uint64_t* actual_offset=nullptr,kytestore_append_info_t* receipt=nullptr,std::span<const iovec> destination={},uint64_t operation_timeout=0,uint64_t expect_uid=0,kytestore_seal_info_t* seal=nullptr,std::optional<SealMode> recovery_mode=std::nullopt) {
     if(kytestore::SystemUtil::ThreadId()!=owner) return {Code::kInvalidArgument,"wrong client owner thread"};
     if(source!=RequestOrigin::Sdk && source!=RequestOrigin::Internal) return {Code::kInvalidArgument,"RPC source"};
     if(op==Operation::Append || op==Operation::Read || op==Operation::Trim) { auto range=ValidateRange(offset,length); if(!range.ok()) return range; }
     if(op==Operation::Append || op==Operation::Read) { auto valid=ValidatePayload(length); if(!valid.ok()) return valid; }
     if(input.size()>ClientOptions::kMaxAppendBatch) return {Code::kInvalidArgument,"too many append segments"};
     photon::scoped_lock guard(lock);
+    if(recovery_mode && !explicitly_bound) return {Code::kInvalidArgument,"writer recovery requires an expected node and disk"};
     if(!stream) return {Code::kUnavailable,"client disconnected",true,false};
+    const auto now=SystemUtil::MonotonicMicros();
+    if (last_request_us && now-last_request_us>=ClientOptions::kIdlePeerProbeUs) {
+      // This serialized stream has no outstanding response. Readability on an idle
+      // connection indicates FIN, a socket error, or an unsolicited frame. All
+      // three permit a fresh handshake before the first byte of this request.
+      pollfd peer{stream->get_underlay_fd(),POLLIN,0};
+      if (::poll(&peer,1,0)>0) {
+        stream.reset();
+        Result lost{Code::kUnavailable,"idle ChunkServer connection closed before send",true,false};
+        lost.transport_before_send=true;
+        return lost;
+      }
+    }
+    last_request_us=now;
     Header request{}; const auto tag=++sequence;
     const auto tracing=kytestore::tracing::Context::Options();
     FrameCodec::SetTraceOptions(request,tracing);
     FrameCodec::Encode(request,HeaderSlot::UniqueId,expect_uid);
-    FrameCodec::Encode(request,HeaderSlot::Magic,kMagic); FrameCodec::Encode(request,HeaderSlot::OperationOrStatus,FrameCodec::OperationWord(op,source,grouped)); FrameCodec::Encode(request,HeaderSlot::ChunkId,id);
+    const bool freezing=recovery_mode==SealMode::FreezeAtLocalEnd;
+    if(recovery_mode) FrameCodec::Encode(request,HeaderSlot::SealMode,uint64_t(*recovery_mode));
+    FrameCodec::Encode(request,HeaderSlot::Magic,kMagic); FrameCodec::Encode(request,HeaderSlot::OperationOrStatus,FrameCodec::OperationWord(op,recovery_mode?RequestOrigin::Internal:source,grouped)); FrameCodec::Encode(request,HeaderSlot::ChunkId,id);
     FrameCodec::Encode(request,HeaderSlot::Offset,offset); FrameCodec::Encode(request,HeaderSlot::Length,length); FrameCodec::Encode(request,HeaderSlot::Tag,tag);
     PhotonWireIO::Deadline deadline(operation_timeout?operation_timeout:timeout);
     if((op==Operation::Append || op==Operation::Read) && length>KYTESTORE_IO_SOFT_LIMIT)
@@ -95,7 +115,7 @@ struct ChunkServerClient::Impl {
        (code && bytes-prefix>kMaxErrorBytes) || !IsValidCode(code)) {
       stream.reset(); return NormalizeTransport({Code::kProtocolError,"invalid RPC response",true,mutation});
     }
-    const auto expected=op==Operation::Read?length:op==Operation::Info?InfoFields{}.size():(op==Operation::OpenReplica || op==Operation::ReplicaInfo)?ReplicaFields{}.size():op==Operation::Repair?RepairReply{}.size():0;
+    const auto expected=op==Operation::Read?length:(op==Operation::Info || freezing)?InfoFields{}.size():(op==Operation::OpenReplica || op==Operation::ReplicaInfo)?ReplicaFields{}.size():op==Operation::Repair?RepairReply{}.size():0;
     if(!code && bytes-prefix!=expected) {
       stream.reset(); return NormalizeTransport({Code::kProtocolError,"unexpected RPC result length",true,mutation});
     }
@@ -156,7 +176,7 @@ struct ChunkServerClient::Impl {
         std::memcpy(receipt->disk_id,node+node_size,names-node_size); receipt->disk_id[names-node_size]=0;
       }
     }
-    if(op==Operation::Seal) {
+    if(seal) {
       const auto actual=FrameCodec::Decode(response,HeaderSlot::Offset);
       if((actual!=UINT64_MAX && actual>uint64_t(INT64_MAX)) || (!code && actual!=offset) ||
          (code==uint64_t(Code::kSealNeedsRepair) && actual==UINT64_MAX)) {
@@ -165,12 +185,21 @@ struct ChunkServerClient::Impl {
       seal->observed_eof=actual;
       seal->server_replied=1;
     }
+    if(freezing && !code && actual_offset) *actual_offset=FrameCodec::Decode(response,HeaderSlot::Offset);
     if(code) {
       const bool rejected_crc=code==static_cast<uint64_t>(Code::kCrcFailed) && body.starts_with("RPC request CRC32C mismatch");
       if(rejected_crc) stream.reset();
       Result failure{static_cast<Code>(code),std::move(body),rejected_crc,false};
       failure.cause=static_cast<Code>(cause);
       return failure;
+    }
+    if(op==Operation::Create && actual_offset) {
+      const auto uid=FrameCodec::Decode(response,HeaderSlot::CreatedUid);
+      if(!uid) {
+        stream.reset();
+        return NormalizeTransport({Code::kProtocolError,"missing created chunk UID",true,true});
+      }
+      *actual_offset=uid;
     }
     output=std::move(body); return {};
   }
@@ -191,7 +220,7 @@ Result ChunkServerClient::Connect(const std::string& host,uint16_t port,uint64_t
   if(!stream) return ClientTransport::Error();
   ChunkServerTarget actual;
   auto result=PhotonWireIO::BindTarget(stream.get(),impl_->source,expected.Empty()?impl_->bound_target:expected,actual,deadline);
-  if(result.ok()) { impl_->bound_target=actual; impl_->stream=std::move(stream); }
+  if(result.ok()) { impl_->bound_target=actual; impl_->explicitly_bound=expected.Valid(); impl_->stream=std::move(stream); }
   if(observed) *observed=std::move(actual);
   return result;
 }
@@ -202,9 +231,11 @@ Result ChunkServerClient::SetTimeout(uint64_t timeout) {
   impl_->timeout=timeout;
   return {};
 }
-Result ChunkServerClient::Create(uint64_t id,ChunkCreateProfile options) {
+Result ChunkServerClient::Create(uint64_t id,ChunkCreateProfile options,uint64_t* created_uid) {
+  if(created_uid) *created_uid=0;
   if (!options.ValidProfile()) return {Code::kInvalidArgument,"invalid replica type or shard"};
-  std::string out; return impl_->Call(Operation::Create,id,options.capacity,options.Flags(),{},out);
+  std::string out;
+  return impl_->Call(Operation::Create,id,options.capacity,options.Flags(),{},out,nullptr,nullptr,false,created_uid,nullptr,{},0,options.creation_tag);
 }
 Result ChunkServerClient::MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t observed_eof) {
   std::string out;
@@ -231,24 +262,47 @@ Result ChunkServerClient::AppendV(uint64_t id,uint64_t unique_id, uint64_t expec
   std::string out; return impl_->Call(Operation::Append,id,expect_offset,length,parts,out,nullptr,trace,grouped,
                         assigned_offset,info,{},0,unique_id);
 }
-Result ChunkServerClient::ReadInto(uint64_t id,uint64_t offset,size_t length,void* output,ClientGroupTrace* trace) {
+Result ChunkServerClient::ReadInto(uint64_t id,uint64_t offset,size_t length,void* output,ClientGroupTrace* trace,uint64_t uid) {
   if(length && !output) return {Code::kInvalidArgument,"null read buffer"};
-  std::string unused; return impl_->Call(Operation::Read,id,offset,length,{},unused,output,trace);
+  std::string unused; return impl_->Call(Operation::Read,id,offset,length,{},unused,output,trace,false,nullptr,nullptr,{},0,uid);
 }
 Result ChunkServerClient::Read(uint64_t id,uint64_t offset,size_t length,std::string& output) {
   output.clear(); return impl_->Call(Operation::Read,id,offset,length,{},output);
 }
-Result ChunkServerClient::Seal(uint64_t id,kytestore_seal_info_t& decision) {
-  SealFields fields{};
-  FrameCodec::Encode(fields,SealSlot::Revision,decision.revision);
-  FrameCodec::Encode(fields,SealSlot::Time,decision.seal_time);
-  FrameCodec::Encode(fields,SealSlot::UniqueId,decision.unique_id);
+Result ChunkServerClient::FreezeChunk(uint64_t id,uint64_t uid,ChunkFreezeToken token,ChunkInfo& observation) {
+  observation={};
+  if(!uid || !token.Valid()) return {Code::kInvalidArgument,"freeze requires UID, writer epoch and freeze operation ID"};
+  const auto fields=FrameCodec::EncodeSeal(uid,0,0,token);
+  const std::string_view input(reinterpret_cast<const char*>(fields.data()),fields.size());
+  std::string output;
+  uint64_t eof=UINT64_MAX;
+  auto result=impl_->Call(Operation::Seal,id,0,input.size(),{&input,1},output,nullptr,nullptr,false,&eof,nullptr,{},0,0,nullptr,SealMode::FreezeAtLocalEnd);
+  if(!result.ok()) return result;
+  InfoFields reply;
+  std::memcpy(reply.data(),output.data(),reply.size());
+  ChunkInfo info;
+  if(!FrameCodec::DecodeInfo(reply,id,info) || info.unique_id!=uid || info.freeze!=token ||
+     info.disposition.phase!=ChunkPhase::Frozen || info.seal_revision || !info.chunk_journal_sn ||
+     (info.recovery_flags&kWriteRecoveryRequired) || eof!=info.length) {
+    impl_->stream.reset();
+    return UnknownMutation({Code::kProtocolError,"invalid freeze receipt"});
+  }
+  observation=info;
+  return {};
+}
+Result ChunkServerClient::Seal(uint64_t id,kytestore_seal_info_t& decision,ChunkFreezeToken token) {
+  if(!token.Empty() && !token.Valid()) return {Code::kInvalidArgument,"incomplete writer freeze identity"};
+  const auto fields=FrameCodec::EncodeSeal(decision.unique_id,decision.revision,decision.seal_time,token);
   const std::string_view input(reinterpret_cast<const char*>(fields.data()),fields.size());
   std::string output;
   decision.observed_eof=UINT64_MAX;
   decision.server_replied=0;
   return impl_->Call(Operation::Seal,id,decision.final_size,input.size(),{&input,1},output,
-                     nullptr,nullptr,false,nullptr,nullptr,{},0,0,&decision);
+                     nullptr,nullptr,false,nullptr,nullptr,{},0,0,&decision,token.Empty()?std::nullopt:std::optional{SealMode::FinalizeAtSize});
+}
+Result ChunkServerClient::ScheduleInstall(uint64_t id) {
+  std::string body;
+  return impl_->Call(Operation::ScheduleInstall,id,0,0,{},body);
 }
 Result ChunkServerClient::Quarantine(uint64_t id,uint64_t revision,uint64_t sn) {
   std::string body;
@@ -310,8 +364,8 @@ Result ChunkServerClient::ReadIntoV(uint64_t id,uint64_t offset,std::span<const 
   std::string unused;
   return impl_->Call(Operation::Read,id,offset,bytes,{},unused,nullptr,nullptr,false,nullptr,nullptr,buffers);
 }
-Result ChunkServerClient::GetInfo(uint64_t id,ChunkInfo& info) {
-  info={}; std::string output; auto result=impl_->Call(Operation::Info,id,0,0,{},output); if(!result.ok()) return result;
+Result ChunkServerClient::GetInfo(uint64_t id,ChunkInfo& info,uint64_t creation_tag) {
+  info={}; std::string output; auto result=impl_->Call(Operation::Info,id,0,0,{},output,nullptr,nullptr,false,nullptr,nullptr,{},0,creation_tag); if(!result.ok()) return result;
   InfoFields fields{}; std::memcpy(fields.data(),output.data(),fields.size());
   if(!FrameCodec::DecodeInfo(fields,id,info)) { Close(); return {Code::kProtocolError,"invalid chunk info",true,false}; }
   return {};

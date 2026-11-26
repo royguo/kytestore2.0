@@ -141,25 +141,33 @@ void TestRecoveryScan(const std::string& directory, const std::string& original)
   assert(fs.Recover(kv, stats).code==Code::kConflict);
 }
 void Test(const std::string& directory) {
-  const ChunkHeader example{701,5,1234567,{1U<<20,false,kytestore::ReplicaType::Ec6_3,8}};
+  const ChunkHeader example{701,5,1234567,{1U<<20,false,kytestore::ReplicaType::EcAw,8,0x0123456789abcdefULL}};
   Page page;
   example.Encode(page);
   const auto* encoded=reinterpret_cast<const char*>(page.data());
-  assert(MetadataEncoding::Get(encoded+4092,4)==0x3f584b57U);
+  assert(MetadataEncoding::Get(encoded+4092,4)==0x8d97a079U);
   ChunkHeader decoded;
   assert(ChunkHeader::Decode(page,decoded) && decoded.options==example.options);
-  for(const auto offset:{8,12,24,32,48,50,52}) {
+  for(const auto offset:{8,12,24,32,60}) {
     example.Encode(page);
     page[offset]=std::byte{0xff};
     if(offset==24 || offset==32) ChunkFormat::Put64(page,offset,0);
     MetadataEncoding::Put(reinterpret_cast<char*>(page.data())+4092,Crc32c({encoded,4092}),4);
     assert(!ChunkHeader::Decode(page,decoded)); // Invalid fields even with a valid CRC.
   }
+  // Unrecognized header hints remain inspectable without altering the physical identity.
+  example.Encode(page);
+  MetadataEncoding::Put(reinterpret_cast<char*>(page.data())+48, 65535, 2);
+  MetadataEncoding::Put(reinterpret_cast<char*>(page.data())+50, 1234, 2);
+  assert(!ChunkHeader::Decode(page,decoded));
+  MetadataEncoding::Put(reinterpret_cast<char*>(page.data())+4092,Crc32c({encoded,4092}),4);
+  assert(ChunkHeader::Decode(page,decoded) && uint16_t(decoded.options.replica_type)==65535 &&
+         decoded.options.ec_shard_index==1234 && decoded.options.SameStorage(example.options));
   page.fill(std::byte{});
   constexpr uint64_t write_seq_sn=0x0102030405060708ULL;
   ChunkFormat::EncodePage(701,5,1,kPayloadBytes,write_seq_sn,page);
   assert(MetadataEncoding::Get(encoded+6)==write_seq_sn);
-  assert(MetadataEncoding::Get(encoded,4)==0xe02e8f3bU);
+  assert(MetadataEncoding::Get(encoded,4)==0xb0f03deaU);
   const std::string first(2048, 'a'), second(2048, 'b');
   std::string disk_id;
   uint64_t first_upper=0;

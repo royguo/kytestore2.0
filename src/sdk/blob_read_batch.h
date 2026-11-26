@@ -1,0 +1,56 @@
+#pragma once
+#include "blob_condition.h"
+#include "blob_runtime.h"
+#include "blob_executor.h"
+#include <array>
+
+namespace kytestore::blob {
+// All data reachable by a late donor reply belongs to this batch or its runtime.
+class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
+ public:
+  struct Input {
+    size_t row, slot;
+    ChunkServerTarget target;
+    ChunkServerEndpoint endpoint;
+    uint64_t chunk, uid, offset;
+    size_t length;
+    bool redo;
+    memory::InstanceBudget::Lease charge;
+  };
+  struct Reply {
+    size_t index = 0;
+    Status status;
+    std::string bytes;
+    bool cooling = false;
+  };
+  BlobReadBatch(std::shared_ptr<BlobRuntime> runtime, BlobId blob, const kyte::meta::ReadSlice& slice,
+                EcLayout ec, bool tail, bool probe, memory::InstanceBudget::Lease charge)
+      : runtime_(std::move(runtime)), charge_(std::move(charge)), blob_(blob), group_(slice.group_id), ec_(ec),
+        tail_(tail ? slice.tail : std::nullopt), deadline_(BlobDeadline::Current()), probe_(probe) {}
+  void Add(const kyte::meta::ReadSlice&, size_t row, size_t slot, uint64_t offset, size_t length, bool redo);
+  const Input& Source(size_t i) const { return inputs_[i]; }
+  size_t Size() const { return inputs_.size(); }
+  void Submit(size_t i);
+  bool Next(Reply&, bool allow_spare);
+  void Finish();
+
+ private:
+  void Run(size_t i);
+  void Complete(Reply);
+  Status Fetch(const Input&, std::string&, bool& cooling);
+  std::shared_ptr<BlobRuntime> runtime_;
+  memory::InstanceBudget::Lease charge_;
+  BlobId blob_;
+  uint64_t group_;
+  EcLayout ec_;
+  std::optional<kyte::meta::ReadTail> tail_;
+  BlobDeadline::Deadline deadline_;
+  bool probe_;
+  std::vector<Input> inputs_;
+  std::mutex mutex_;
+  BlobCondition ready_;
+  std::array<Reply, kyte::meta::ReadMapInfo::kMaxSlots> replies_;
+  size_t written_ = 0, read_ = 0;
+  bool finished_ = false;
+};
+}  // namespace kytestore::blob

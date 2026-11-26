@@ -126,7 +126,7 @@ Result ChunkRecovery::Inspect(ChunkFS& fs,MemoryLocalKV& directory,const KVRecor
       // Restart from the authoritative state before each independent probe.
       auto candidate=state;
       candidate.damage=damage;
-      const bool held=state.pending_write || (state.target.revision && !state.WasSealed());
+      const bool held=state.status.phase==ChunkPhase::Frozen || state.pending_write || (state.target.revision && !state.WasSealed());
       RecoveryProgress progress;
       RecoveryStats probe;
       probe.progress=&progress;

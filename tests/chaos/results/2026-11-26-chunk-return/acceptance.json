@@ -1,0 +1,460 @@
+{
+  "date": "2026-11-26",
+  "base_commit": "0dc0c5a3c6d1661d608319ef95335abc3501ca51",
+  "revision": "Uncommitted working tree. All campaigns below used the same service and library binaries.",
+  "environment": "Linux x86-64, Clang 16 with libc++, Release, Photon, SPDK AIO disk images, fault injection enabled, MySQL 8.4.13.",
+  "production_sha256": {
+    "kytestore_chunkserver": "c8e8244b62a4f3c62a54a09f4bad21057e73e6a5902df6b2f6922bba52798d9b",
+    "kytestore_rootserver": "e26b1d4c95f01377f90d8994360734baf382171217e94ca28c5a9e8224cc7331",
+    "kytestore_metaserver": "5b645b4aa700c8019256ce0ae97b430f3125763cba7b4e9d928b22b872af77d1",
+    "libkytestore_sdk.so": "9db930d765a73a1c60b45b552e3c208b7562407e783b5cb93fa6e6353529e62d",
+    "libkytestore_client.so": "db3ebe79c6c390bdacd3846cb152c51360b617e9569ee56986c2ae9bba4cd9db"
+  },
+  "unit_and_integration": {
+    "passed": 68,
+    "failed": 0,
+    "binary_sha256": "0b19752aa1cdb5bf9eaf86c2b7cb110efcfae6eb4e4ef90fba8d54d77193c9d0"
+  },
+  "cluster": {
+    "topology": "One RS, two MS sharing actual MySQL, seven CS processes, public SDK processes over loopback. The binding probe uses the MS wire client and the CS GetInfo RPC.",
+    "total_passed": 79,
+    "campaigns": [
+      {
+        "seed": 70219,
+        "rounds": 3,
+        "passed": 30,
+        "coverage": {
+          "replica": [
+            "cold_restart",
+            "kill_acknowledged_writer",
+            "kill_submitted_writer",
+            "pause_all_disks",
+            "restart_disk",
+            "restart_ms",
+            "restart_rs",
+            "stall_append",
+            "takeover_missing_disk",
+            "transient_disk"
+          ],
+          "aw": [
+            "cold_restart",
+            "kill_acknowledged_writer",
+            "kill_submitted_writer",
+            "pause_all_disks",
+            "restart_disk",
+            "restart_ms",
+            "restart_rs",
+            "stall_append",
+            "takeover_missing_disk",
+            "transient_disk"
+          ],
+          "uaw": [
+            "cold_restart",
+            "kill_acknowledged_writer",
+            "kill_submitted_writer",
+            "pause_all_disks",
+            "restart_disk",
+            "restart_ms",
+            "restart_rs",
+            "stall_append",
+            "takeover_missing_disk",
+            "transient_disk"
+          ]
+        },
+        "binding_checks": [
+          {
+            "layout": "aw",
+            "case": "same_writer_return",
+            "slot": 0,
+            "offline_ms": 1421,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          },
+          {
+            "layout": "aw",
+            "case": "takeover_cleanup",
+            "slot": 2,
+            "original_cs_result": "deleted"
+          },
+          {
+            "layout": "uaw",
+            "case": "same_writer_return",
+            "slot": 0,
+            "offline_ms": 1892,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          },
+          {
+            "layout": "uaw",
+            "case": "takeover_cleanup",
+            "slot": 0,
+            "original_cs_result": "deleted"
+          },
+          {
+            "layout": "replica",
+            "case": "takeover_cleanup",
+            "slot": 0,
+            "original_cs_result": "deleted"
+          },
+          {
+            "layout": "replica",
+            "case": "same_writer_return",
+            "slot": 2,
+            "offline_ms": 2058,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          }
+        ],
+        "sdk_driver_sha256": "31a6c5a2c1a6ae7ad29ccb87baba1ff1c402b839274527c858258d06f2767dd1",
+        "binding_probe_sha256": "e0d11fb74ab194d313cc71329fe4f85d8b5172f891cb2792cd858254dcc471ca"
+      },
+      {
+        "seed": 77244,
+        "rounds": 3,
+        "passed": 30,
+        "coverage": {
+          "replica": [
+            "cold_restart",
+            "kill_acknowledged_writer",
+            "kill_submitted_writer",
+            "pause_all_disks",
+            "restart_disk",
+            "restart_ms",
+            "restart_rs",
+            "stall_append",
+            "takeover_missing_disk",
+            "transient_disk"
+          ],
+          "aw": [
+            "cold_restart",
+            "kill_acknowledged_writer",
+            "kill_submitted_writer",
+            "pause_all_disks",
+            "restart_disk",
+            "restart_ms",
+            "restart_rs",
+            "stall_append",
+            "takeover_missing_disk",
+            "transient_disk"
+          ],
+          "uaw": [
+            "cold_restart",
+            "kill_acknowledged_writer",
+            "kill_submitted_writer",
+            "pause_all_disks",
+            "restart_disk",
+            "restart_ms",
+            "restart_rs",
+            "stall_append",
+            "takeover_missing_disk",
+            "transient_disk"
+          ]
+        },
+        "binding_checks": [
+          {
+            "layout": "aw",
+            "case": "same_writer_return",
+            "slot": 0,
+            "offline_ms": 2030,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          },
+          {
+            "layout": "replica",
+            "case": "takeover_cleanup",
+            "slot": 2,
+            "original_cs_result": "not_found"
+          },
+          {
+            "layout": "uaw",
+            "case": "same_writer_return",
+            "slot": 0,
+            "offline_ms": 1778,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          },
+          {
+            "layout": "aw",
+            "case": "takeover_cleanup",
+            "slot": 3,
+            "original_cs_result": "not_found"
+          },
+          {
+            "layout": "uaw",
+            "case": "takeover_cleanup",
+            "slot": 5,
+            "original_cs_result": "not_found"
+          },
+          {
+            "layout": "replica",
+            "case": "same_writer_return",
+            "slot": 1,
+            "offline_ms": 1894,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          }
+        ],
+        "sdk_driver_sha256": "d4de29342501b76d47b34e6a6d446f9155c248873409cf3b811f597f34c39be5",
+        "binding_probe_sha256": "3e2262aef561ded5b49547db9711096e90075b242ea4b4525c35ee2c7dc13612"
+      },
+      {
+        "seed": 71803,
+        "rounds": 3,
+        "passed": 6,
+        "coverage": {
+          "replica": [
+            "takeover_missing_disk",
+            "transient_disk"
+          ],
+          "aw": [
+            "takeover_missing_disk",
+            "transient_disk"
+          ],
+          "uaw": [
+            "takeover_missing_disk",
+            "transient_disk"
+          ]
+        },
+        "binding_checks": [
+          {
+            "layout": "replica",
+            "case": "takeover_cleanup",
+            "slot": 2,
+            "original_cs_result": "not_found"
+          },
+          {
+            "layout": "replica",
+            "case": "same_writer_return",
+            "slot": 2,
+            "offline_ms": 2047,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          },
+          {
+            "layout": "aw",
+            "case": "takeover_cleanup",
+            "slot": 3,
+            "original_cs_result": "not_found"
+          },
+          {
+            "layout": "aw",
+            "case": "same_writer_return",
+            "slot": 0,
+            "offline_ms": 1491,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          },
+          {
+            "layout": "uaw",
+            "case": "takeover_cleanup",
+            "slot": 1,
+            "original_cs_result": "not_found"
+          },
+          {
+            "layout": "uaw",
+            "case": "same_writer_return",
+            "slot": 0,
+            "offline_ms": 2291,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          }
+        ],
+        "sdk_driver_sha256": "31a6c5a2c1a6ae7ad29ccb87baba1ff1c402b839274527c858258d06f2767dd1",
+        "binding_probe_sha256": "3e2262aef561ded5b49547db9711096e90075b242ea4b4525c35ee2c7dc13612"
+      },
+      {
+        "seed": 11723,
+        "rounds": 1,
+        "passed": 1,
+        "coverage": {
+          "replica": [],
+          "aw": [
+            "transient_disk"
+          ],
+          "uaw": []
+        },
+        "binding_checks": [
+          {
+            "layout": "aw",
+            "case": "same_writer_return",
+            "slot": 1,
+            "offline_ms": 55202,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          }
+        ],
+        "sdk_driver_sha256": "31a6c5a2c1a6ae7ad29ccb87baba1ff1c402b839274527c858258d06f2767dd1",
+        "binding_probe_sha256": "e0d11fb74ab194d313cc71329fe4f85d8b5172f891cb2792cd858254dcc471ca"
+      },
+      {
+        "seed": 10681,
+        "rounds": 1,
+        "passed": 1,
+        "coverage": {
+          "replica": [
+            "transient_disk"
+          ],
+          "aw": [],
+          "uaw": []
+        },
+        "binding_checks": [
+          {
+            "layout": "replica",
+            "case": "same_writer_return",
+            "slot": 3,
+            "offline_ms": 55202,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          }
+        ],
+        "sdk_driver_sha256": "31a6c5a2c1a6ae7ad29ccb87baba1ff1c402b839274527c858258d06f2767dd1",
+        "binding_probe_sha256": "3e2262aef561ded5b49547db9711096e90075b242ea4b4525c35ee2c7dc13612"
+      },
+      {
+        "seed": 7011,
+        "rounds": 1,
+        "passed": 1,
+        "coverage": {
+          "replica": [],
+          "aw": [],
+          "uaw": [
+            "transient_disk"
+          ]
+        },
+        "binding_checks": [
+          {
+            "layout": "uaw",
+            "case": "same_writer_return",
+            "slot": 1,
+            "offline_ms": 55202,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          }
+        ],
+        "sdk_driver_sha256": "31a6c5a2c1a6ae7ad29ccb87baba1ff1c402b839274527c858258d06f2767dd1",
+        "binding_probe_sha256": "3e2262aef561ded5b49547db9711096e90075b242ea4b4525c35ee2c7dc13612"
+      },
+      {
+        "seed": 17001,
+        "rounds": 1,
+        "passed": 10,
+        "coverage": {
+          "replica": [
+            "pause_all_disks",
+            "restart_rs",
+            "stall_append",
+            "transient_disk"
+          ],
+          "aw": [
+            "kill_submitted_writer",
+            "restart_ms",
+            "takeover_missing_disk"
+          ],
+          "uaw": [
+            "cold_restart",
+            "kill_acknowledged_writer",
+            "restart_disk"
+          ]
+        },
+        "binding_checks": [
+          {
+            "layout": "aw",
+            "case": "takeover_cleanup",
+            "slot": 2,
+            "original_cs_result": "not_found"
+          },
+          {
+            "layout": "replica",
+            "case": "same_writer_return",
+            "slot": 2,
+            "offline_ms": 2362,
+            "same_epoch_group_uid": true,
+            "same_writer_append": true
+          }
+        ],
+        "sdk_driver_sha256": "a4ad686b334b29bec2c53267cf04b8929840fef460a195a805ad1a6c2071a4c9",
+        "binding_probe_sha256": "3e2262aef561ded5b49547db9711096e90075b242ea4b4525c35ee2c7dc13612"
+      }
+    ],
+    "default_chunk_boundary": {
+      "chunk_capacity_bytes": 67108864,
+      "distinct_groups": 2,
+      "full_readback": true
+    },
+    "directory_scale": [
+      {
+        "nodes": 8192,
+        "disk_rows": 131072,
+        "cold_refresh_us": 798481,
+        "cold_attempts": 1,
+        "page_loss_injected": false
+      },
+      {
+        "nodes": 8192,
+        "disk_rows": 131072,
+        "cold_refresh_us": 811877,
+        "cold_attempts": 1,
+        "page_loss_injected": false
+      },
+      {
+        "nodes": 8192,
+        "disk_rows": 131072,
+        "cold_refresh_us": 809562,
+        "cold_attempts": 1,
+        "page_loss_injected": true
+      }
+    ]
+  },
+  "metaserver_chaos": {
+    "trials_per_seed": 100,
+    "seeds": [
+      2231,
+      2232,
+      2233
+    ],
+    "passed": 300,
+    "binary_sha256": "5aa0c0e4df88494061d5d48585e120e3164855f96221cf190dd533e2bbc87f16",
+    "faults_hit": [
+      "ms.cs.after_apply",
+      "ms.cs.after_fence",
+      "ms.cs.apply",
+      "ms.cs.fence",
+      "ms.cs.inspect",
+      "ms.cs.inventory",
+      "ms.rs.list",
+      "ms.rs.resolve",
+      "ms.store.after_commit",
+      "ms.store.before_commit",
+      "ms.store.begin",
+      "ms.store.read"
+    ]
+  },
+  "sdk_chaos": {
+    "trials_per_seed": 21,
+    "seeds": [
+      11260,
+      11261,
+      11262
+    ],
+    "passed": 63,
+    "binary_sha256": "1b11ee33e9a5edd85a306925e962968ae2e1030a0fadeb6ea1465b07ccde2b48",
+    "faults_hit": [
+      "drop_discovery",
+      "drop_create_ack",
+      "drop_read_map",
+      "bad_replica_crc",
+      "all_replica_crc",
+      "handle_budget",
+      "drop_append_ack",
+      "crc_and_busy"
+    ]
+  },
+  "chunkserver_chaos": {
+    "seed": 11260,
+    "status": "passed",
+    "observations": 9,
+    "injected_trials": 4,
+    "crash_trials": 4
+  },
+  "limits": "The 8192-node and 131072-disk directory uses real RS and database rows. The physical fault campaigns use local processes and images. Regional failures, device power loss and a physical EiB deployment are outside these measurements."
+}

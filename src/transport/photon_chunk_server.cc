@@ -96,8 +96,8 @@ struct PhotonChunkServer::Impl {
     uint64_t started;
     Code code=Code::kInternal;
     IoTrace trace;
-    RequestMetrics(RpcMetricsSnapshot& value,Operation op,bool sampled,uint64_t first_byte_us):metrics(value),
-        operation(static_cast<uint64_t>(op)<value.operations.size()?static_cast<size_t>(op):0),
+    RequestMetrics(RpcMetricsSnapshot& value,Operation op,bool sampled,uint64_t first_byte_us,bool freezing):metrics(value),
+        operation(freezing?RpcMetricsSnapshot::kFreezeOperation:static_cast<uint64_t>(op)<value.operations.size()?static_cast<size_t>(op):0),
         started(first_byte_us),trace(op==Operation::Append?&value.io[0]:op==Operation::Read?&value.io[1]:nullptr,sampled) {
       ++metrics.operations[operation].requests;
     }
@@ -115,36 +115,46 @@ struct PhotonChunkServer::Impl {
   std::unique_ptr<photon::net::ISocketServer> listener;
   // Only active/waiting operations keep an entry. Unknown IDs cannot grow
   // this table forever; a shared handle remains valid across IO yields.
-  std::unordered_map<uint64_t,std::shared_ptr<photon::mutex>> locks;
+  struct ChunkWriter {
+    photon::mutex mutex;
+    size_t waiting_freezes=0;
+  };
+  std::unordered_map<uint64_t,std::shared_ptr<ChunkWriter>> locks;
   class WriterGuard {
    public:
     WriterGuard(Impl& server,uint64_t id):server_(server),id_(id) {}
     ~WriterGuard() { Release(); }
-    Result Acquire(const PhotonWireIO::Deadline& deadline,IoTrace* trace,uint64_t length) {
+    Result Acquire(const PhotonWireIO::Deadline& deadline,IoTrace* trace,uint64_t length,bool freeze=false) {
       if(owned_) return {};
       auto found=server_.locks.find(id_);
       if(found!=server_.locks.end()) lock_=found->second;
       else {
-        lock_=std::make_shared<photon::mutex>();
+        lock_=std::make_shared<ChunkWriter>();
         server_.locks.emplace(id_,lock_);
       }
       IoStageScope stage(trace,IoStage::WriterWait);
       kytestore::metrics::QueueTracker::Ticket waiting;
-      if(lock_->locked()) waiting.Enter(server_.writer_waiters,length);
+      if(!freeze && lock_->waiting_freezes) return {Code::kBusy,"writer freeze pending"};
+      if(lock_->mutex.locked()) waiting.Enter(server_.writer_waiters,length);
+      if(freeze) ++lock_->waiting_freezes;
       const auto left=deadline.Remaining();
-      owned_=left && lock_->lock(left)==0;
+      owned_=left && lock_->mutex.lock(left)==0;
+      if(freeze) --lock_->waiting_freezes;
       if(!owned_) return IoDeadline::Rejected();
+      // A freeze can arrive after an Append queued. Only the writer already
+      // executing may publish a new EOF before the freeze takes its snapshot.
+      if(!freeze && lock_->waiting_freezes) return {Code::kBusy,"writer freeze pending"};
       return {};
     }
     void Release() {
-      if(owned_) {owned_=false;lock_->unlock();}
+      if(owned_) {owned_=false;lock_->mutex.unlock();}
       if(lock_ && lock_.use_count()==2) server_.locks.erase(id_);
       lock_.reset();
     }
    private:
     Impl& server_;
     uint64_t id_;
-    std::shared_ptr<photon::mutex> lock_;
+    std::shared_ptr<ChunkWriter> lock_;
     bool owned_=false;
   };
   std::set<photon::net::ISocketStream*> active;
@@ -353,8 +363,10 @@ struct PhotonChunkServer::Impl {
       const uint64_t wire_op=FrameCodec::Decode(request,HeaderSlot::OperationOrStatus),source=FrameCodec::GetSource(wire_op);
       const auto op=FrameCodec::GetOperation(wire_op);
       const bool valid_operation=FrameCodec::ValidOperation(wire_op);
+      const auto seal_mode=SealMode(FrameCodec::Decode(request,HeaderSlot::SealMode));
+      const bool freezing=op==Operation::Seal && seal_mode==SealMode::FreezeAtLocalEnd;
       const bool sample_io=valid_operation && (op==Operation::Append || op==Operation::Read) && Sample();
-      RequestMetrics observed(metrics,valid_operation?op:Operation{},sample_io,first_byte_us);
+      RequestMetrics observed(metrics,valid_operation?op:Operation{},sample_io,first_byte_us,valid_operation && freezing);
       auto* trace=&observed.trace;
       RequestTrace request_trace(context,*trace,request,RpcMetricsSnapshot::kOperations[observed.operation],first_byte_us);
       AppendObservation observation{context.chunk_id};
@@ -365,6 +377,7 @@ struct PhotonChunkServer::Impl {
       const uint64_t length=FrameCodec::Decode(request,HeaderSlot::Length);
       const auto magic=FrameCodec::Decode(request,HeaderSlot::Magic);
       ChunkCreateProfile create_options{offset};
+      create_options.creation_tag=FrameCodec::Decode(request,HeaderSlot::UniqueId);
       Code invalid=Code::kOk;
       if(magic!=kMagic || !valid_operation)
         invalid=Code::kProtocolError;
@@ -374,10 +387,11 @@ struct PhotonChunkServer::Impl {
       else if(((op==Operation::Delete || op==Operation::Info) && (length || offset)) ||
               (op==Operation::Create && (!create_options.SetFlags(length) || (!offset && length)))) invalid=Code::kInvalidArgument;
       else if(FrameCodec::IsRepairControl(op) && source!=uint64_t(RpcRequestSource::Internal)) invalid=Code::kInvalidArgument;
-      else if((op==Operation::ReplicaInfo || op==Operation::OpenReplica || op==Operation::Repair) &&
+      else if((op==Operation::ReplicaInfo || op==Operation::OpenReplica || op==Operation::Repair || op==Operation::ScheduleInstall) &&
               (offset || length!=(op==Operation::Repair?RepairFields{}.size():0)))
         invalid=Code::kInvalidArgument;
-      else if(op==Operation::Seal && length!=SealFields{}.size()) invalid=Code::kInvalidArgument;
+      else if(op==Operation::Seal && (length!=SealFields{}.size() || seal_mode>SealMode::FreezeAtLocalEnd ||
+              (freezing && (source!=uint64_t(RpcRequestSource::Internal) || offset)))) invalid=Code::kInvalidArgument;
       else if(view.id && (op!=Operation::Read || source!=uint64_t(RpcRequestSource::Internal) || id!=*view.id ||
               !length || (view.last_sn && view.next>offset))) invalid=Code::kConflict;
       if(invalid!=Code::kOk) {
@@ -400,7 +414,8 @@ struct PhotonChunkServer::Impl {
       else ++admission_stats.sdk_requests;
       AdmissionScope scope{admission};
       std::optional<kytestore::metrics::QueueTracker::Ticket> repair_ticket;
-      const bool repair_rpc=FrameCodec::IsRepairControl(op) || view.id.has_value();
+      const bool repair_rpc=FrameCodec::IsRepairControl(op) || view.id.has_value() ||
+          (op==Operation::Seal && source==uint64_t(RpcRequestSource::Internal));
       if(repair_rpc) {
         // A validated source view can read while SDK permits are exhausted.
         const auto bytes=op==Operation::Read ? length : 0;
@@ -414,13 +429,16 @@ struct PhotonChunkServer::Impl {
         repair_ticket.emplace().Enter(repair_requests,bytes);
       } else {
         const auto reserved=kytestore::client::PayloadReservation(op==Operation::Append || op==Operation::Read ? length : 0);
-        const auto decision=admission.TryAcquire(kytestore::SystemUtil::MonotonicMicros(),reserved,&scope.ticket);
+        const auto traffic = op==Operation::Read ? kyte::AdmissionTraffic::Read :
+                             op==Operation::Append ? kyte::AdmissionTraffic::Write : kyte::AdmissionTraffic::Control;
+        const auto decision=admission.TryAcquire(kytestore::SystemUtil::MonotonicMicros(),reserved,&scope.ticket,traffic,length);
         ++metrics.admission_decisions[static_cast<size_t>(decision)];
         if(decision!=kyte::AdmissionDecision::Accepted) {
           admit.Stop();
           const auto code=reserved>admission.config().max_inflight_bytes?Code::kRequestTooLarge:Code::kBusy;
           observed.code=code;
-          const auto message=decision==kyte::AdmissionDecision::RateLimited ? "server QPS limit reached" : "";
+          const auto message = decision==kyte::AdmissionDecision::RateLimited ? "foreground QPS limit reached" :
+                               decision==kyte::AdmissionDecision::BandwidthLimited ? "foreground bandwidth limit reached" : "";
           if(!Reject(stream,op,length,request,code,trace,message,append)) break;
           continue;
         }
@@ -434,7 +452,7 @@ struct PhotonChunkServer::Impl {
       }
       ChunkBuffer input,read_output;std::string output;
       WriterGuard writer(*this,id);
-      uint64_t assigned_offset=UINT64_MAX;
+      uint64_t assigned_offset=UINT64_MAX,created_uid=0;
 
       uint32_t crc;
       {IoStageScope checksum(trace,IoStage::RequestCrc);crc=FrameCodec::HeaderCrc(request);}
@@ -459,6 +477,7 @@ struct PhotonChunkServer::Impl {
           const char* reason="append requires a nonzero local unique_id";
           if(target==Code::kConflict) reason="append target unique_id changed";
           if(target==Code::kOffsetMismatch) reason="expected offset differs from local EOF";
+          if(target==Code::kChunkFrozen) reason="chunk is frozen for writer recovery";
           if(!Respond(stream,observed.code,request,reason,deadline,trace,UINT64_MAX,append) ||
              !Drain(stream,length,deadline,trace)) break;
           continue;
@@ -517,6 +536,8 @@ struct PhotonChunkServer::Impl {
           const auto fields=FrameCodec::EncodeReplica(state.Descriptor());
           output.assign(reinterpret_cast<const char*>(fields.data()),fields.size());
         }
+      } else if(op==Operation::ScheduleInstall) {
+        result=repairer?repairer->ScheduleInstall(id):Result{Code::kUnavailable,"repair topology client is not configured"};
       } else if(op==Operation::Repair) {
         ChunkRepairResult receipt;
         const ChunkRepairRequest repair{id,RepairKind(FrameCodec::Decode(repair_fields,RepairSlot::Kind)),
@@ -532,7 +553,7 @@ struct PhotonChunkServer::Impl {
           output.assign(reinterpret_cast<const char*>(reply.data()),reply.size());
         }
       } else if(op==Operation::Info) {
-        ChunkInfo info; result=store.GetInfo(id,info);
+        ChunkInfo info; result=store.GetInfo(id,info,FrameCodec::Decode(request,HeaderSlot::UniqueId));
         if(result.ok()) {
           const auto fields=FrameCodec::EncodeInfo(info);
           output.assign(reinterpret_cast<const char*>(fields.data()),fields.size());
@@ -547,21 +568,46 @@ struct PhotonChunkServer::Impl {
             view.next=offset+length;
             view.expires=IoDeadline(ChunkRepairOptions::kViewLifetimeUs);
           }
-        } else result=store.Read(id,offset,length,read_output,trace,deadline);
+        } else result=store.Read(id,offset,length,read_output,trace,deadline,FrameCodec::Decode(request,HeaderSlot::UniqueId));
         events.Record("chunk_complete");
       } else {
-        result=writer.Acquire(deadline,trace,op==Operation::Append?length:0);
+        ChunkFreezeToken token{};
+        uint64_t seal_uid=0;
+        if(op==Operation::Seal) {
+          seal_uid=FrameCodec::Decode(seal_fields,SealSlot::UniqueId);
+          token={FrameCodec::Decode(seal_fields,SealSlot::WriterEpoch),FrameCodec::Decode(seal_fields,SealSlot::FreezeOperationId)};
+          if(!seal_uid || (!token.Empty() && (!token.Valid() || source!=uint64_t(RpcRequestSource::Internal))) ||
+             (freezing && (!token.Valid() || FrameCodec::Decode(seal_fields,SealSlot::Revision) || FrameCodec::Decode(seal_fields,SealSlot::Time))))
+            result={Code::kInvalidArgument,"invalid writer recovery request"};
+          if(result.ok() && freezing) {
+            // A stale UID must not cancel writes queued against its replacement.
+            ChunkState current;
+            result=store.ReplicaInfo(id,current);
+            if(result.ok() && current.unique_id!=seal_uid) result={Code::kConflict,"freeze target unique_id changed"};
+          }
+        }
+        if(result.ok()) result=writer.Acquire(deadline,trace,op==Operation::Append?length:0,freezing);
         if(result.ok()) {
           const auto now=kytestore::SystemUtil::MonotonicMicros();
           if(stopping) result={Code::kUnavailable,"server draining before execution"};
           else if(membership && !membership->MayServe(now))
             result={Code::kUnavailable,"RootServer registration expired while waiting for writer"};
           else if(deadline.ExpiredAt(now)) result=IoDeadline::Rejected();
-          else if(op==Operation::Create) result=store.Create(id,create_options);
+          else if(op==Operation::Create) result=store.Create(id,create_options,&created_uid);
           else if(op==Operation::Append) {
             result=store.Append(id,append_uid,input,trace,deadline,wire_op&FrameCodec::kGroupedAppend,&assigned_offset,append);
-          } else if(op==Operation::Seal) result=store.FinalizeSeal(id,FrameCodec::Decode(seal_fields,SealSlot::UniqueId),
-              {FrameCodec::Decode(seal_fields,SealSlot::Revision),offset,FrameCodec::Decode(seal_fields,SealSlot::Time)},assigned_offset);
+          } else if(freezing) {
+            ChunkInfo info;
+            // Reserve the receipt before the irreversible journal update.
+            output.resize(InfoFields{}.size());
+            result=store.FreezeChunk(id,seal_uid,token,info);
+            if(result.ok()) {
+              const auto fields=FrameCodec::EncodeInfo(info);
+              std::memcpy(output.data(),fields.data(),fields.size());
+              assigned_offset=info.length;
+            }
+          } else if(op==Operation::Seal) result=store.FinalizeSeal(id,seal_uid,
+              {FrameCodec::Decode(seal_fields,SealSlot::Revision),offset,FrameCodec::Decode(seal_fields,SealSlot::Time)},assigned_offset,token);
           else if(op==Operation::Quarantine) result=repairer?repairer->Quarantine(id,offset,length,deadline):Result{Code::kUnavailable,"repair topology client is not configured"};
           else if(op==Operation::Delete) result=store.Delete(id,FrameCodec::Decode(instance_fields,InstanceSlot::UniqueId));
           else if(op==Operation::MarkReadOnly) result=store.MarkReadOnly(id,length,offset);
@@ -590,7 +636,8 @@ struct PhotonChunkServer::Impl {
       const auto reply_deadline=result.code==Code::kDeadlineExceeded && (op==Operation::Read || result.data_io_not_started)
           ? PhotonWireIO::Deadline(options.rejected_drain_timeout_us) : deadline;
       const bool sent=result.ok() && op==Operation::Read
-        ? RespondPages(stream,request,read_output,reply_deadline,trace,view.id.has_value()) : Respond(stream,result.code,request,body,reply_deadline,trace,assigned_offset,append,result.cause);
+        ? RespondPages(stream,request,read_output,reply_deadline,trace,view.id.has_value())
+        : Respond(stream,result.code,request,body,reply_deadline,trace,op==Operation::Create?created_uid:assigned_offset,append,result.cause);
       if(!sent) {
         observed.code=kytestore::client::IoCode(errno);
         ++admission_stats.transport_errors;
@@ -646,7 +693,9 @@ Result PhotonChunkServer::StartImpl(uint16_t port,bool embedded_watchdog) try {
     return {Code::kInvalidArgument,"invalid fixed server options"};
   impl_->listener.reset(photon::net::new_tcp_socket_server());
   if(!impl_->listener) return RpcTransport::Error();
-  if(impl_->listener->bind(port,photon::net::IPAddr(impl_->options.listen_address.c_str()))<0 || impl_->listener->listen()<0) { auto r=RpcTransport::Error(); impl_->listener.reset(); return r; }
+  const int reuse_address = 1;
+  if(impl_->listener->setsockopt(SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address)) < 0 ||
+     impl_->listener->bind(port,photon::net::IPAddr(impl_->options.listen_address.c_str()))<0 || impl_->listener->listen()<0) { auto r=RpcTransport::Error(); impl_->listener.reset(); return r; }
   photon::net::EndPoint endpoint;
   if(impl_->listener->getsockname(endpoint)<0) { auto r=RpcTransport::Error(); impl_->listener.reset(); return r; }
   impl_->bound_port=endpoint.port;

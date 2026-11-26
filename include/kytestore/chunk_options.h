@@ -15,6 +15,7 @@ struct ChunkServerTarget {
   bool operator==(const ChunkServerTarget& other) const { return node_id==other.node_id && disk_id==other.disk_id; }
 };
 struct ChunkServerEndpoint {
+  static constexpr size_t kMaxHostBytes = 253;
   std::string ip;
   uint16_t port=0;
   bool operator==(const ChunkServerEndpoint& other) const { return ip==other.ip && port==other.port; }
@@ -30,6 +31,7 @@ struct ChunkSdkOptions {
   static constexpr uint64_t kDefaultMetricsSampleEvery=64, kMaxMetricsSampleEvery=1000000;
   static constexpr uint32_t kDefaultTargetRefreshFailures=3, kMaxTargetRefreshFailures=16;
   static constexpr uint64_t kTargetRetryBackoffUs=10000;
+  static constexpr uint64_t kIdlePeerProbeUs=1000000;
   static constexpr unsigned kDeleteReconcileRetries=2;
 
   std::string host=kDefaultHost;
@@ -52,11 +54,23 @@ struct ChunkCreateOptions {
   bool preallocate = false;
 };
 
+// Identifies one controller recovery of the old writer. The first freeze binds
+// both values to the physical UID. Each retry and the final seal reuse this pair.
+struct ChunkFreezeToken {
+  uint64_t writer_epoch=0, freeze_operation_id=0;
+  constexpr bool Empty() const { return !writer_epoch && !freeze_operation_id; }
+  constexpr bool Valid() const { return writer_epoch && freeze_operation_id; }
+  constexpr bool operator==(const ChunkFreezeToken& other) const {
+    return writer_epoch==other.writer_epoch && freeze_operation_id==other.freeze_operation_id;
+  }
+};
+
 // Reuse the same decision and local instance identity on a retry.
 struct ChunkSealOptions {
   uint64_t final_size = 0;  // Final logical EOF in bytes.
   uint64_t revision = 0;    // Positive revision supplied by the caller.
   uint64_t seal_time = 0;   // Same value for every replica of this decision.
   uint64_t unique_id = 0;   // Local instance from GetChunkInfo or an Append receipt.
+  ChunkFreezeToken freeze{}; // Required when finalizing a frozen instance.
 };
 }  // namespace kytestore

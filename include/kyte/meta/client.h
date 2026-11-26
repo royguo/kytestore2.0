@@ -1,0 +1,49 @@
+#pragma once
+
+#include "kyte/meta/types.h"
+#include <string_view>
+
+namespace kyte::meta {
+// The catalog can be used and tested without a writer, a placement provider or a CS.
+// Input views are borrowed for the call. Successful output objects own their data.
+class BlobCatalog {
+ public:
+  virtual ~BlobCatalog() = default;
+  virtual Status CreateBlob(const Mutation&, const kytestore::BlobCreateOptions&, BlobId& id) = 0;
+  virtual Status LookupBlobId(const Call&, std::string_view name, BlobId& id) = 0;
+  virtual Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) = 0;
+  virtual Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name) = 0;
+  virtual Status UnlinkBlob(const Mutation&, BlobId, std::string_view name, Decision<std::monostate>&) = 0;
+  virtual Status ListBlobNames(const Call&, BlobId, std::string_view after_name, uint32_t limit,
+                               kytestore::BlobNamePage&) = 0;
+  virtual Status DeleteBlob(const Mutation&, BlobId, Decision<std::monostate>&) = 0;
+};
+
+// SDK-facing MS contract. Physical CS creation starts only after a placement decision.
+// Ordinary data reads and appends do not have a method on this interface.
+class BlobMetadataClient : public BlobCatalog {
+ public:
+  virtual Status CreateSession(const Mutation&, std::string_view client_instance, SessionLease&) = 0;
+  virtual Status RenewSession(const Call&, uint64_t session_id, uint64_t renew_sn, SessionLease&) = 0;
+  virtual Status CloseSession(const Mutation&, uint64_t session_id) = 0;
+
+  // Returns one complete, committed snapshot of all readable groups.
+  virtual Status OpenRead(const Call&, BlobId, BlobReadMap&) = 0;
+  // A matching hint coalesces into one durable inspection. Only MS observations can change routes.
+  virtual Status RequestChunkCheck(const Call&, const ChunkCheckHint&) = 0;
+  virtual Status StatBlob(const Call&, BlobId, BlobState&) = 0;
+  // OutOfRange also returns the current first_valid_offset and map_version in view.state.
+  virtual Status GetChunks(const Call&, BlobId, const ChunkRange&, ReadView& view) = 0;
+
+  virtual Status OpenWrite(const Mutation&, BlobId, uint64_t session_id, Decision<WriteView>&) = 0;
+  virtual Status CheckinChunk(const Call&, const WriterPosition&, const TailProgress&, uint64_t& checkin_end) = 0;
+  virtual Status PrepareChunk(const Mutation&, const PrepareChunkRequest&, PreparedChunk&) = 0;
+  virtual Status CommitChunk(const Mutation&, const CommitChunkRequest&, CommittedChunk&) = 0;
+  virtual Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, Decision<DurableEnd>&) = 0;
+  virtual Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) = 0;
+
+  virtual Status TruncateBlob(const Mutation&, BlobId, uint64_t new_length, Decision<AdoptedEnd>&) = 0;
+  virtual Status FTruncateBlob(const Mutation&, BlobId, uint64_t before_offset, Decision<RetainedStart>&) = 0;
+  virtual Status QueryOperation(const Call&, const OperationQuery&, OperationState&) = 0;
+};
+}  // namespace kyte::meta

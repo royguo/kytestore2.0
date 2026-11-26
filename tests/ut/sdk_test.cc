@@ -115,6 +115,47 @@ void AppendCapacity(kytestore::ChunkSdk& sdk,bool reopen) {
     if(reopen) { Check(sdk.SealChunk(id,{115,1,123,info.unique_id})); Check(sdk.DeleteChunk(id,info.unique_id)); }
   }
 }
+void FrozenLifecycle(ChunkSdk& sdk,ChunkSdkOptions options,bool reopened) {
+  constexpr uint64_t id=596;
+  constexpr ChunkFreezeToken token{11,73};
+  const std::string bytes="a committed prefix and a tail";
+  if(!reopened) Check(sdk.CreateChunk(id,{4096,false}));
+  const auto uid=ObservedUid(sdk,id);
+  const auto append=sdk.AppendChunk(id,uid,reopened?bytes.size():0,reopened?std::string_view{}:std::string_view(bytes));
+  if(reopened) assert(append.code==KYTESTORE_CHUNK_FROZEN);
+  else Check(append);
+  assert(append.info.server_replied);
+  ChunkInfo info;
+  assert(sdk.FreezeChunk(id,uid,token,info).code==KYTESTORE_INVALID_ARGUMENT);
+  options.target={append.info.node_id,append.info.disk_id};
+  ChunkSdk recovery;
+  Check(recovery.Open(options));
+  assert(recovery.FreezeChunk(id,uid,{11,0},info).code==KYTESTORE_INVALID_ARGUMENT);
+  Check(recovery.FreezeChunk(id,uid,token,info));
+  assert(info.phase==KYTESTORE_PHASE_FROZEN && info.state==KYTESTORE_CHUNK_FROZEN_STATE &&
+         info.health==KYTESTORE_HEALTH_HEALTHY && info.unique_id==uid && !info.seal_revision &&
+         info.observed_size==bytes.size() && info.readable_end==bytes.size() &&
+         info.writer_epoch==token.writer_epoch && info.freeze_operation_id==token.freeze_operation_id);
+  const auto sn=info.lifecycle_chunk_journal_sn;
+  Check(recovery.FreezeChunk(id,uid,token,info));
+  assert(sn && info.lifecycle_chunk_journal_sn==sn);
+  assert(recovery.FreezeChunk(id,uid,{12,73},info).code==KYTESTORE_CONFLICT);
+  assert(recovery.FreezeChunk(id,uid+1,token,info).code==KYTESTORE_CONFLICT);
+  assert(sdk.AppendChunk(id,uid,bytes.size(),"late").code==KYTESTORE_CHUNK_FROZEN);
+  std::string data;
+  Check(sdk.ReadChunk(id,0,bytes.size(),data)); assert(data==bytes);
+  if(!reopened) return;
+  const ChunkSealOptions final{7,4,931,uid,token};
+  assert(recovery.SealChunk(id,{7,4,931,uid}).code==KYTESTORE_CONFLICT);
+  assert(recovery.SealChunk(id,{7,4,931,uid,{11,74}}).code==KYTESTORE_CONFLICT);
+  Check(recovery.SealChunk(id,final)); Check(recovery.SealChunk(id,final));
+  assert(recovery.SealChunk(id,{6,5,932,uid,token}).code==KYTESTORE_CONFLICT);
+  assert(recovery.FreezeChunk(id,uid,token,info).code==KYTESTORE_CHUNK_SEALED);
+  Check(recovery.GetChunkInfo(id,info));
+  assert(info.phase==KYTESTORE_PHASE_SEALED && info.observed_size==7 && info.writer_epoch==11 && info.freeze_operation_id==73);
+  Check(sdk.ReadChunk(id,0,7,data)); assert(data==bytes.substr(0,7));
+  assert(sdk.ReadChunk(id,7,1,data).code==KYTESTORE_READ_PAST_END);
+}
 void PayloadLimit(kytestore::ChunkSdk& sdk,const std::string& data) {
   constexpr size_t limit=4u*1024u*1024u,hard=KYTESTORE_IO_HARD_LIMIT;
   static_assert(limit==4*1024*1024);
@@ -159,8 +200,17 @@ int Entry(int argc, char** argv) {
          options.metrics_sample_every==c_options.metrics_sample_every);
   options.port = static_cast<uint16_t>(std::stoul(argv[2]));
   kytestore::ChunkSdk sdk;
+  if (std::string_view(argv[1]) == "awaiting-membership") {
+    auto opened = sdk.Open(options);
+    if (opened.ok()) {
+      kytestore::ChunkInfo info;
+      assert(sdk.GetChunkInfo(1,info).code == KYTESTORE_UNAVAILABLE);
+    } else assert(opened.code == KYTESTORE_UNAVAILABLE);
+    return 0;
+  }
   Check(sdk.Open(options));
   assert(sdk.Open(options).code == KYTESTORE_INVALID_ARGUMENT);
+  FrozenLifecycle(sdk,options,std::string_view(argv[1])=="verify");
   std::string output;
   auto trimmed=sdk.ReadChunk(101,0,CData().size(),output);
   assert(trimmed.ok() || trimmed.code==KYTESTORE_CRC_FAILED);

@@ -193,6 +193,7 @@ class DmaRequestTest {
     assert(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_NONE)==0);
     {
       PhotonSpdkChunkFS fs;SpdkChunkOptions options;
+      options.chunk_bytes=8ULL<<20;  // Several preallocated units share the small memory test device.
       options.device_bytes=64ULL<<20;options.request_dma_mib=65;options.max_inflight_io=1;options.cache_dma_buffers=cached;
       Check(fs.Initialize(options));Allocation(fs,cached);
       MemoryLocalKV kv;LocalChunkStore store(kv,fs,fs.LogicalCapacity());Lifecycle lifecycle;store.SetLifecycle(&lifecycle);

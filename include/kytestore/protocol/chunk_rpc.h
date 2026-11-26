@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <cstddef>
 namespace kytestore::wire {
-inline constexpr uint64_t kMagic=0x4b5954450000000fULL;
+inline constexpr uint64_t kMagic=0x4b59544500000013ULL;
 inline constexpr size_t kHardLimit=KYTESTORE_IO_HARD_LIMIT;
 inline constexpr size_t kMaxErrorBytes=4096;
 inline constexpr size_t kWorkQuantum=1U<<20;
@@ -18,18 +18,20 @@ enum class AppendSlot : size_t { Chunk=0, ObservedEof=1, UniqueId=2, NodeBytes=3
 inline constexpr size_t kMaxAppendPrefix=AppendFields{}.size()+KYTESTORE_NODE_ID_MAX+KYTESTORE_DISK_ID_MAX;
 using InstanceFields=std::array<unsigned char,8>;
 enum class InstanceSlot : size_t { UniqueId };
-using SealFields=std::array<unsigned char,24>;
-enum class SealSlot : size_t { Revision, Time, UniqueId };
+enum class SealMode : uint64_t { FinalizeAtSize, FreezeAtLocalEnd };
+using SealFields=std::array<unsigned char,40>;
+enum class SealSlot : size_t { Revision, Time, UniqueId, WriterEpoch, FreezeOperationId };
 using RepairFields=std::array<unsigned char,32>;
 using RepairReply=std::array<unsigned char,24>;
 enum class RepairSlot : size_t { Kind, FirstPage, PageCount, TimeoutUs };
 enum class RepairReplySlot : size_t { UniqueId, VerifiedBytes, Published };
 using ReplicaFields=std::array<unsigned char,64>;
 enum class ReplicaSlot : size_t { UniqueId, Eof, SealTime, Disposition, Capacity, Profile, ReadableEnd, SealRevision };
-using InfoFields=std::array<unsigned char,112+KYTESTORE_MAX_DAMAGE_RANGES*16>;
-enum class Operation : uint64_t { Create=1, Append=2, Read=3, Delete=5, Trim=6, Info=7, MarkReadOnly=9, OpenReplica=10, Repair=11, ReplicaInfo=12, Quarantine=14, Seal=15, BindTarget=16 };
-enum class HeaderSlot : size_t { Magic=0, OperationOrStatus=1, ChunkId=2, Offset=3, Length=4, Tag=5, Crc=6, UniqueId=7, ResponseCause=7, TraceId=8, MaxTimeoutMs=9 };
-enum class InfoSlot : size_t { Length=0, Capacity=1, Disposition=2, SealTime=3, ChunkJournalSn=4, RecoveryFlags=5, Preallocate=6, ReadableEnd=7, SealRevision, FinalSize, TargetTime, DamageReasons, RangeCount, UniqueId, FirstRange };
+using InfoFields=std::array<unsigned char,128+KYTESTORE_MAX_DAMAGE_RANGES*16>;
+enum class Operation : uint64_t { Create=1, Append=2, Read=3, Delete=5, Trim=6, Info=7, MarkReadOnly=9, OpenReplica=10, Repair=11, ReplicaInfo=12, ScheduleInstall=13, Quarantine=14, Seal=15, BindTarget=16 };
+enum class HeaderSlot : size_t { Magic=0, OperationOrStatus=1, ChunkId=2, Offset=3, CreatedUid=3, Length=4, Tag=5, Crc=6, UniqueId=7, SealMode=7, ResponseCause=7, TraceId=8, MaxTimeoutMs=9 };
+enum class InfoSlot : size_t { Length=0, Capacity=1, Disposition=2, SealTime=3, ChunkJournalSn=4, RecoveryFlags=5, Preallocate=6, ReadableEnd=7, SealRevision, FinalSize, TargetTime, DamageReasons, RangeCount, UniqueId, FirstRange,
+  WriterEpoch=FirstRange+2*KYTESTORE_MAX_DAMAGE_RANGES, FreezeOperationId };
 // Protocol layouts and canonical CRC rules; independent of Photon or sockets.
 class FrameCodec {
  public:
@@ -98,12 +100,12 @@ class FrameCodec {
   static Operation GetOperation(uint64_t word) { return static_cast<Operation>(word&0xff); }
   static uint64_t GetSource(uint64_t word) { return word>>56; }
   static constexpr bool IsRepairControl(Operation op) {
-    return op==Operation::OpenReplica || op==Operation::ReplicaInfo || op==Operation::Repair || op==Operation::Quarantine;
+    return op==Operation::OpenReplica || op==Operation::ReplicaInfo || op==Operation::Repair || op==Operation::Quarantine || op==Operation::ScheduleInstall;
   }
   static bool ValidOperation(uint64_t word) {
     const auto op=GetOperation(word);
     if(GetSource(word)>1 || (word&0x00ffffffffffff00ULL & ~kGroupedAppend) ||
-       (word&0xff)==4 || (word&0xff)==13 || op<Operation::Create || (op>Operation::Info && op<Operation::MarkReadOnly) || op>Operation::Seal) return false;
+       (word&0xff)==4 || op<Operation::Create || (op>Operation::Info && op<Operation::MarkReadOnly) || op>Operation::Seal) return false;
     return op==Operation::Append || !(word&kGroupedAppend);
   }
   static ReplicaFields EncodeReplica(const client::ReplicaDescriptor& descriptor) {
@@ -117,6 +119,15 @@ class FrameCodec {
     Encode(f,ReplicaSlot::ReadableEnd,descriptor.readable_end);
     Encode(f,ReplicaSlot::SealRevision,descriptor.seal_revision);
     return f;
+  }
+  static SealFields EncodeSeal(uint64_t uid,uint64_t revision,uint64_t time,ChunkFreezeToken token) {
+    SealFields fields{};
+    Encode(fields,SealSlot::UniqueId,uid);
+    Encode(fields,SealSlot::Revision,revision);
+    Encode(fields,SealSlot::Time,time);
+    Encode(fields,SealSlot::WriterEpoch,token.writer_epoch);
+    Encode(fields,SealSlot::FreezeOperationId,token.freeze_operation_id);
+    return fields;
   }
   static bool DecodeReplica(const ReplicaFields& f,client::ReplicaDescriptor& d) {
     client::ReplicaDescriptor decoded={Decode(f,ReplicaSlot::UniqueId),Decode(f,ReplicaSlot::Eof),Decode(f,ReplicaSlot::SealTime),
@@ -138,6 +149,8 @@ class FrameCodec {
     Encode(fields,InfoSlot::FinalSize,info.final_size);
     Encode(fields,InfoSlot::TargetTime,info.target_seal_time);
     Encode(fields,InfoSlot::UniqueId,info.unique_id);
+    Encode(fields,InfoSlot::WriterEpoch,info.freeze.writer_epoch);
+    Encode(fields,InfoSlot::FreezeOperationId,info.freeze.freeze_operation_id);
     Encode(fields,InfoSlot::DamageReasons,info.damage_reasons);
     Encode(fields,InfoSlot::RangeCount,info.damage_range_count);
     for(size_t i=0;i<info.damage_range_count;++i) {
@@ -148,7 +161,7 @@ class FrameCodec {
   }
   static bool DecodeInfo(const InfoFields& fields,uint64_t id,client::ChunkInfo& info) {
     const auto flags=Decode(fields,InfoSlot::RecoveryFlags);
-    constexpr uint64_t known_flags=client::kRecovered | client::kTailRolledBack | client::kWriteRecoveryRequired | client::kRecoveryRetryPending;
+    constexpr uint64_t known_flags=client::kRecovered | client::kTailRolledBack | client::kWriteRecoveryRequired | client::kRecoveryRetryPending | KYTESTORE_REPAIR_INSTALLED;
     const auto preallocate=Decode(fields,InfoSlot::Preallocate);
     if((flags & ~known_flags) || preallocate>1) return false;
     client::ChunkInfo decoded={id,Decode(fields,InfoSlot::Length),Decode(fields,InfoSlot::Capacity),Decode(fields,InfoSlot::SealTime),
@@ -158,6 +171,8 @@ class FrameCodec {
     decoded.unique_id=Decode(fields,InfoSlot::UniqueId);
     if(!decoded.unique_id) return false;
     decoded.seal_revision=Decode(fields,InfoSlot::SealRevision);
+    decoded.freeze={Decode(fields,InfoSlot::WriterEpoch),Decode(fields,InfoSlot::FreezeOperationId)};
+    if(!decoded.disposition.ValidFreezeOperationIdentity(decoded.freeze,decoded.seal_revision)) return false;
     decoded.final_size=Decode(fields,InfoSlot::FinalSize);
     decoded.target_seal_time=Decode(fields,InfoSlot::TargetTime);
     const auto reasons=Decode(fields,InfoSlot::DamageReasons), ranges=Decode(fields,InfoSlot::RangeCount);

@@ -7,4 +7,7 @@
 // Includes space for at least one 64 MiB request with conservative accounting.
 #define KYTESTORE_DEFAULT_INFLIGHT_BYTES (256ULL * 1024ULL * 1024ULL)
 
+#define KYTESTORE_CLIENT_DISPATCH_STACK_BYTES (256u * 1024u)
+#define KYTESTORE_CHUNK_CLIENT_LANE_STACK_BYTES (8u * 1024u * 1024u)
+
 #endif

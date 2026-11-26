@@ -87,6 +87,7 @@ void Run(const std::string& image,const std::string& path,int phase) {
   PhotonFileChunkFS meta(path); Check(meta.Ready());
   PhotonChunkJournal journal(path,meta.disk_id()); Check(journal.Ready());
   SpdkChunkOptions options; options.device=SpdkChunkOptions::Device::Aio;
+  options.chunk_bytes=8ULL<<20;  // The fixture overwrites the final page of this physical reservation.
   options.aio_interrupts=phase==1; // Reopen and append using completion events between polling runs.
   options.handles.max_open_handles=2;
   options.address=image; options.disk_id=meta.disk_id(); options.node_id=meta.node_id(); options.format=phase==0;
@@ -109,6 +110,8 @@ void Run(const std::string& image,const std::string& path,int phase) {
   LocalChunkStore store(kv,fs,fs.LogicalCapacity()); store.SetLifecycle(&journal);
   store.SetCooperativeYield([]{photon::thread_usleep(1);});
   Page page{}; ChunkState state; std::string out;
+  constexpr ChunkFreezeToken freeze{9,117};
+  ChunkInfo observation;
   if(phase==0) {
     // A zero first page is insufficient proof. Exercise both allocation modes on SPDK AIO.
     for(bool thick:{false,true}) {
@@ -122,7 +125,14 @@ void Run(const std::string& image,const std::string& path,int phase) {
       Check(fs.Delete(candidate));
     }
     Check(store.Create(1)); Check(store.Append(1,kytestore::tests::ObservedUid(store,1),0,std::string(2*kPayloadBytes+91,'a')));
+    Check(store.Create(14));
+    Check(store.FreezeChunk(14,ObservedUid(store,14),freeze,observation));
+    assert(!observation.length && !observation.seal_revision);
     PhotonChunkMetaCheckpoint cp(path,meta.disk_id()); Check(cp.Dump(kv,1));
+    Check(store.Create(15));
+    const auto frozen_uid=ObservedUid(store,15);
+    Check(store.Append(15,frozen_uid,0,"journal-only"));
+    Check(store.FreezeChunk(15,frozen_uid,freeze,observation));
     Check(fs.ReadPage(1,2,page)); page[10]^=std::byte{1}; Check(fs.WritePage(1,2,page));
     Check(store.Create(2)); Check(store.Append(2,kytestore::tests::ObservedUid(store,2),0,"bad footer")); Check(store.Seal(2,kytestore::tests::ObservedUid(store,2),10));
     const auto footer_index=options.chunk_bytes/kPageBytes-1;
@@ -164,6 +174,32 @@ void Run(const std::string& image,const std::string& path,int phase) {
     ::_exit(0); // Abrupt process exit: no Blobstore unload, chunk_meta_checkpoint or journal destructor.
 
   } else {
+    Check(kv.Get(14,state));
+    Check(store.FreezeChunk(14,state.unique_id,freeze,observation));
+    assert(observation.disposition==ChunkStatus::Frozen && observation.freeze==freeze && !observation.length);
+    assert(store.Append(14,state.unique_id,0,"late").code==Code::kChunkFrozen);
+    Check(kv.Get(15,state));
+    uint64_t actual=UINT64_MAX;
+    if(phase==1) {
+      Check(store.FreezeChunk(15,state.unique_id,freeze,observation));
+      assert(observation.length==12);
+      Check(store.Read(15,0,12,out)); assert(out=="journal-only");
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+      kytestore::fault::Configure(15,{{"seal.after_decision",1000000,0,1,Code::kIoError}});
+      assert(store.FinalizeSeal(15,state.unique_id,{19,7,222},actual,freeze).code==Code::kOutcomeUnknown);
+      kytestore::fault::Reset();
+#else
+      Check(store.FinalizeSeal(15,state.unique_id,{19,7,222},actual,freeze));
+#endif
+    } else {
+      Check(store.RetryRecovery(15));
+      Check(store.FinalizeSeal(15,state.unique_id,{19,7,222},actual,freeze));
+      assert(actual==7);
+      Check(store.GetInfo(15,observation));
+      assert(observation.freeze==freeze && observation.disposition==ChunkStatus::Sealed);
+      Check(store.Read(15,0,7,out)); assert(out=="journal");
+      assert(store.Read(15,7,1,out).code==Code::kReadPastEnd);
+    }
     Check(kv.Get(13,state));assert(state.status==ChunkStatus::Writable && !state.length);
     assert(generation==1);
 #ifdef KYTE_ENABLE_FAULT_INJECTION

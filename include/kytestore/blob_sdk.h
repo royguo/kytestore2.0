@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kytestore/c/blob.h"
+#include "kytestore/blob_types.h"
 #include "kytestore/sdk_status.h"
 #include <cstddef>
 #include <cstdint>
@@ -9,34 +9,28 @@
 #include <string>
 #include <string_view>
 #include <utility>
-#include <vector>
 
 namespace kytestore {
-using BlobId = kytestore_blob_id_t;
 using BlobAppendResult = kytestore_blob_append_result_t;
 
 enum class BlobOpenMode : uint32_t { ReadOnly = KYTESTORE_BLOB_READ_ONLY, Append = KYTESTORE_BLOB_APPEND };
 
 struct SdkOptions {
-  std::string_view metaserver_endpoints{};
+  std::string_view rootserver_endpoints{};
   uint32_t request_timeout_ms = KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS;
-};
-
-struct BlobCreateOptions {
-  uint64_t capacity_bytes = 0;
-  ReplicaType replica_type = ReplicaType::Replica3;
-  std::string_view blob_name{};  // Required and borrowed for the duration of CreateBlob.
+  uint32_t read_source_timeout_ms = KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS;
+  uint32_t read_source_cooldown_ms = KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS;
+  uint64_t max_memory_bytes = KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES;
+  uint32_t io_threads = KYTESTORE_BLOB_DEFAULT_IO_THREADS;
+  uint32_t max_inflight_rpcs = KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS;
 };
 
 struct BlobStat {
   uint64_t capacity_bytes = 0, used_size_bytes = 0, first_valid_offset = 0;
   ReplicaType replica_type{};
   uint32_t link_count = 0;
-};
-
-struct BlobNamePage {
-  std::vector<std::string> names;
-  bool has_more = false;
+  EcLayout ec{};
+  uint16_t replica_count = 0;
 };
 
 namespace detail {
@@ -138,11 +132,24 @@ class Sdk {
   // Initializes local configuration without waiting for a reachable server.
   Status Initialize(const SdkOptions& options) {
     return detail::BlobStatus(kytestore_blob_client_init(
-        {detail::BlobView(options.metaserver_endpoints), options.request_timeout_ms}, &client_));
+        {detail::BlobView(options.rootserver_endpoints), options.request_timeout_ms,
+         options.read_source_timeout_ms, options.read_source_cooldown_ms, options.max_memory_bytes, options.io_threads, options.max_inflight_rpcs}, &client_));
+  }
+  Status GetMetricsText(std::string& text) const {
+    char buffer[KYTESTORE_BLOB_METRICS_TEXT_CAPACITY];
+    size_t size = 0;
+    auto status = detail::BlobStatus(kytestore_blob_metrics_text(client_, buffer, sizeof(buffer), &size));
+    text.clear();
+    if (status.ok()) {
+      try { text.assign(buffer, size - 1); }
+      catch (const std::bad_alloc&) { return {KYTESTORE_OUT_OF_MEMORY, {}}; }
+    }
+    return status;
   }
   Status CreateBlob(const BlobCreateOptions& options, BlobId& id) const {
     return detail::BlobStatus(kytestore_blob_create(client_,
-        {options.capacity_bytes, static_cast<uint16_t>(options.replica_type), detail::BlobView(options.blob_name)}, &id));
+        {options.capacity_bytes, static_cast<uint16_t>(options.replica_type), detail::BlobView(options.blob_name),
+         options.ec, options.replica_count}, &id));
   }
   Status LookupBlobId(std::string_view blob_name, BlobId& id) const {
     return detail::BlobStatus(kytestore_blob_lookup_id(client_, detail::BlobView(blob_name), &id));
@@ -187,7 +194,7 @@ class Sdk {
     kytestore_blob_stat_t stat{};
     auto status = kytestore_blob_stat(client_, id, &stat);
     out = {stat.capacity_bytes, stat.used_size_bytes, stat.first_valid_offset,
-           static_cast<ReplicaType>(stat.replica_type), stat.link_count};
+           static_cast<ReplicaType>(stat.replica_type), stat.link_count, stat.ec, stat.replica_count};
     return detail::BlobStatus(status);
   }
   // Shorten the tail to an absolute offset at or above first_valid_offset.

@@ -1,0 +1,171 @@
+#include "blob_rpc.h"
+#include <tuple>
+#include "kyte/protocol/native_control.h"
+
+namespace kyte::meta {
+using Wire = protocol::MetaIoWire;
+
+Status BlobRpc::ReadWorkMetrics(uint64_t scope, const root::ChunkServerEndpoint& endpoint, std::string& text) {
+  text.clear();
+  v2::local::IoDeadline deadline(root::LeasePolicy::kRpcTimeoutUs);
+  Wire::Header request{Wire::Op::MaintenanceMetrics, scope, deadline.Remaining()};
+  protocol::ControlFrame::Frame frame;
+  Wire::Encode(request, {}, frame);
+  bool sent = false;
+  auto r = protocol::NativeControl::Send(endpoint, frame, deadline, sent, [&](int fd) -> root::Result {
+    Wire::Header reply;
+    std::string data;
+    if (!protocol::ControlSocket::Transfer(fd, frame, false, deadline) || !Wire::Decode(frame, reply) ||
+        reply.op != request.op || reply.scope != scope || reply.id != request.id || reply.size > 8192 ||
+        !Wire::Receive(fd, reply, data, deadline))
+      return {root::Code::kUnavailable, "incomplete MS metrics response"};
+    try {
+      RowReader in(data);
+      Status status;
+      uint32_t hint;
+      in(status, hint);
+      if (!status.ok()) return {static_cast<root::Code>(status.code), std::move(status.message)};
+      in(text);
+      if (!in.bytes.empty()) RecordFormat::Invalid();
+      return {};
+    } catch (const StoreFailure&) {
+      text.clear();
+      return {root::Code::kProtocolError, "invalid MS metrics response"};
+    }
+  });
+  return {static_cast<kytestore_status_t>(r.code), std::move(r.message)};
+}
+
+// Only fully decoded requests may enter a metadata transaction.
+template <class Output, class... Input, class Fn>
+Status InvokeBlobMethod(RowReader& r, RowWriter& w, Fn&& fn) {
+  std::tuple<Input...> args;
+  std::apply([&](auto&... fields) { r(fields...); }, args);
+  if (!r.bytes.empty()) RecordFormat::Invalid();
+  Output out{};
+  auto status = std::apply([&](auto&... fields) { return fn(fields..., out); }, args);
+  if (status.ok()) w(out);
+  return status;
+}
+void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Service* service,
+                    uint64_t scope, const v2::local::IoDeadline& header_deadline) {
+  Wire::Header h;
+  if (!Wire::Decode(request, h)) return;
+  std::string input;
+  if ((h.op == Wire::Op::OpenRead && h.size != 2 * sizeof(uint64_t)) ||
+      !Wire::Receive(fd, h, input, header_deadline)) return;
+  // Large committed maps can span many blocks. The caller's foreground budget
+  // covers this snapshot, while the initial header and request body stay bounded.
+  const auto deadline = h.op == Wire::Op::OpenRead ? v2::local::IoDeadline(h.timeout_us)
+                                                   : header_deadline.Capped(h.timeout_us);
+  RowReader r(input);
+  RowWriter output;
+  Status s;
+  control::ReplyHint hint;
+  Call call{scope, std::min(h.timeout_us, deadline.Remaining()), 0, &hint};
+  Mutation m{call, h.id};
+  try {
+    if (!service) {
+      s.code = KYTESTORE_UNAVAILABLE;
+      hint.scope = control::FailureScope::Endpoint;
+    } else if (scope != h.scope)
+      s.code = KYTESTORE_NAMESPACE_MISMATCH;
+    else
+      switch (h.op) {
+        case Wire::Op::Session:
+          s = InvokeBlobMethod<SessionLease, std::string>(
+              r, output, [&](auto& name, auto& out) { return service->CreateSession(m, name, out); });
+          break;
+        case Wire::Op::Renew:
+          s = InvokeBlobMethod<SessionLease, uint64_t, uint64_t>(
+              r, output, [&](auto id, auto sn, auto& out) { return service->RenewSession(call, id, sn, out); });
+          break;
+        case Wire::Op::EndSession:
+          s = InvokeBlobMethod<std::monostate, uint64_t>(
+              r, output, [&](auto id, auto&) { return service->CloseSession(m, id); });
+          break;
+        case Wire::Op::OpenRead: {
+          BlobId id{};
+          r(id);
+          if (!r.bytes.empty()) RecordFormat::Invalid();
+          BlobReadMap map;
+          s = service->OpenRead(call, id, map);
+          if (s.ok()) {
+            Wire::SendReadMap(fd, h, map, deadline);
+            return;
+          }
+          break;
+        }
+        case Wire::Op::MaintenanceMetrics:
+          if (!r.bytes.empty()) RecordFormat::Invalid();
+          output(service->WorkMetricsText());
+          break;
+        case Wire::Op::Stat:
+          s = InvokeBlobMethod<BlobState, BlobId>(
+              r, output, [&](auto id, auto& out) { return service->StatBlob(call, id, out); });
+          break;
+        case Wire::Op::GetChunks:
+          s = InvokeBlobMethod<ReadView, BlobId, ChunkRange>(r, output, [&](auto id, auto& range, auto& out) {
+            return service->GetChunks(call, id, range, out);
+          });
+          break;
+        case Wire::Op::OpenWrite:
+          s = InvokeBlobMethod<Decision<WriteView>, BlobId, uint64_t>(
+              r, output,
+              [&](auto id, auto session, auto& out) { return service->OpenWrite(m, id, session, out); });
+          break;
+        case Wire::Op::Prepare:
+          s = InvokeBlobMethod<PreparedChunk, PrepareChunkRequest>(
+              r, output, [&](auto& req, auto& out) { return service->PrepareChunk(m, req, out); });
+          break;
+        case Wire::Op::Commit:
+          s = InvokeBlobMethod<CommittedChunk, CommitChunkRequest>(
+              r, output, [&](auto& req, auto& out) { return service->CommitChunk(m, req, out); });
+          break;
+        case Wire::Op::RepairTopology:
+          s = InvokeBlobMethod<RepairView, uint64_t, kytestore::ChunkServerTarget>(
+              r, output, [&](auto id, const auto& target, auto& out) {
+                return service->GetDiskRepairTopology(call, id, target, out);
+              });
+          break;
+        case Wire::Op::RequestChunkCheck:
+          s = InvokeBlobMethod<std::monostate, ChunkCheckHint>(r, output, [&](const auto& target, auto&) {
+            return service->RequestChunkCheck(call, target);
+          });
+          break;
+        case Wire::Op::AuthorizeInstall:
+          s = InvokeBlobMethod<std::monostate, uint64_t, kytestore::ChunkServerTarget, uint64_t, ReplicaRevisions>(
+              r, output, [&](auto id, const auto& target, auto uid, const auto& revisions, auto&) {
+                return service->AuthorizeInstall(call, id, target, uid, revisions);
+              });
+          break;
+        case Wire::Op::WatchInstallation:
+          s = InvokeBlobMethod<std::monostate, uint64_t, kytestore::ChunkServerTarget, uint64_t, ReplicaRevisions>(
+              r, output, [&](auto id, const auto& target, auto uid, const auto& revisions, auto&) {
+                return service->WatchInstallation(call, id, target, uid, revisions);
+              });
+          break;
+        case Wire::Op::Checkin:
+          s = InvokeBlobMethod<uint64_t, WriterPosition, TailProgress>(
+              r, output,
+              [&](auto& pos, auto& tail, auto& out) { return service->CheckinChunk(call, pos, tail, out); });
+          break;
+        case Wire::Op::Close:
+          s = InvokeBlobMethod<Decision<AdoptedEnd>, WriterProgress>(
+              r, output, [&](auto& req, auto& out) { return service->CloseWriter(m, req, out); });
+          break;
+      }
+  } catch (const StoreFailure& e) {
+    s = e.status;
+  } catch (const std::bad_alloc&) {
+    s.code = KYTESTORE_OUT_OF_MEMORY;
+  }
+  RowWriter reply;
+  reply(s, uint32_t(hint.Encode()));
+  if (s.ok()) reply.data.append(output.data);
+  protocol::ControlFrame::Frame frame;
+  Wire::Encode(h, reply.data, frame);
+  if (protocol::ControlSocket::Transfer(fd, frame, true, deadline))
+    protocol::ControlSocket::Transfer(fd, reply.data, true, deadline);
+}
+}  // namespace kyte::meta

@@ -76,7 +76,10 @@ void Test() {
   TestLifecycle lifecycle;
   LocalChunkStore store(kv, fs, fs.LogicalCapacity());
   store.SetLifecycle(&lifecycle);
-  PhotonChunkServer server(store);
+  PhotonChunkServerOptions rpc;
+  // Exercise consecutive device operations and their storage statuses without a rate gate.
+  rpc.admission.read.mib_per_second = rpc.admission.write.mib_per_second = 0;
+  PhotonChunkServer server(store, rpc);
   const auto& rpc_events=server.CaptureRtcEvents();
   Check(server.Start());
   PhotonChunkClient client{RpcRequestSource::Internal};

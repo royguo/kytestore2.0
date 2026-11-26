@@ -1,0 +1,28 @@
+#pragma once
+
+#include "kyte/meta/maintenance.h"
+#include <string_view>
+
+namespace kyte::meta {
+// Canonical length-prefixed business arguments. Transport budgets and tracing are excluded.
+class Arguments {
+ public:
+  Arguments& Add(uint64_t);
+  Arguments& Add(std::string_view);
+  Arguments& Add(BlobId);
+  Arguments& Add(const kytestore::BlobCreateOptions&);
+  Arguments& Add(const CommitChunkRequest&);
+  Arguments& Add(const ChunkKey&);
+  Arguments& Add(const std::optional<ChunkKey>&);
+  Arguments& Add(const WriterPosition&);
+  Arguments& Add(const WriterProgress&);
+  Arguments& Add(const UawProgress&);
+  Arguments& Add(const ReplicaObservation&);
+  Arguments& Add(std::span<const DiscardedPages>);
+  Digest Hash() const;
+
+ private:
+  Arguments& Add(const Digest&);
+  std::string bytes_;
+};
+}  // namespace kyte::meta

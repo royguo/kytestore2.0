@@ -1,25 +1,31 @@
 #include "kyte/protocol/root_rpc.h"
 #include "kytestore/system_util.h"
-#include <algorithm>
 
 namespace kyte::root {
-size_t RootWire::Split(const Frame& frame, Fields& fields) {
-  auto zero = std::find(frame.begin(), frame.end(), '\0');
-  if (zero == frame.end() || std::any_of(zero, frame.end(), [](char c){ return c != 0; })) return 0;
-  std::string_view text(frame.data(), static_cast<size_t>(zero-frame.begin()));
-  for (size_t i=0; i<fields.size(); ++i) {
-    auto sep = text.find('\t');
-    fields[i] = text.substr(0,sep);
-    if (sep == text.npos) return i+1;
-    text.remove_prefix(sep+1);
-  }
-  return 0;
-}
-void RootWire::Finish(const std::string& text, Frame& frame) {
-  frame.fill(0);
-  text.copy(frame.data(), frame.size()-1);
-}
 Result RootWire::Encode(const Request& req, Frame& frame) {
+  const auto scope = '\t' + std::to_string(req.namespace_id);
+  if (req.op == Request::Discover) {
+    if (req.page.limit > DiskPage::kDefaultEntries ||
+        ((!req.after.ip.empty() || req.after.port) && !MembershipPolicy::ValidEndpoint(req.after)))
+      return {Code::kInvalidArgument, "invalid discovery cursor"};
+    Finish(std::string(kPrefix) + "\tDISCOVER\t" + req.after.ip + '\t' + std::to_string(req.after.port) +
+           '\t' + std::to_string(req.page.limit) + scope, frame);
+    return {};
+  }
+  if (!req.namespace_id) return {Code::kNamespaceMismatch, "missing namespace for scoped RootServer operation"};
+  if (req.op == Request::PublishMeta) {
+    const auto& m = req.meta;
+    auto valid = MembershipPolicy::Validate(m);
+    if (valid.ok()) Finish(std::string(kPrefix) + "\tMETA\t" + m.endpoint.ip + '\t' + std::to_string(m.endpoint.port) +
+                          '\t' + m.instance_id + '\t' + std::to_string(m.heartbeat_sn) + '\t' +
+                          std::to_string(m.interval_seconds) + scope, frame);
+    return valid;
+  }
+  if (req.op == Request::List) {
+    auto result = MembershipPolicy::Validate(req.page);
+    if (result.ok()) Finish(std::string(kPrefix) + "\tLIST\t" + req.page.after_disk_id + '\t' + std::to_string(req.page.limit) + scope, frame);
+    return result;
+  }
   const auto& r = req.report;
   if (!kytestore::SystemUtil::ValidStorageId(r.node_id) || !kytestore::SystemUtil::ValidStorageId(r.disk_ids.front()))
     return {Code::kInvalidArgument,"invalid membership identities"};
@@ -31,29 +37,70 @@ Result RootWire::Encode(const Request& req, Frame& frame) {
     if (!check.ok()) return check;
     if (!req.session && r.attempt_id.empty()) return {Code::kInvalidArgument,"missing registration attempt"};
     text += '\t' + r.endpoint.ip + '\t' + std::to_string(r.endpoint.port) + '\t' + std::to_string(r.interval_seconds) +
-            '\t' + std::to_string(req.session) + '\t' + r.attempt_id + '\t' + std::to_string(r.heartbeat_sn);
+            '\t' + std::to_string(req.session) + '\t' + r.attempt_id + '\t' + std::to_string(r.heartbeat_sn) +
+            '\t' + (r.accepts_new_groups ? "1" : "0");
   }
-  Finish(text, frame);
+  Finish(text + scope, frame);
   return {};
 }
 Result RootWire::Decode(const Frame& frame, Request& out) {
   Fields f{};
-  const auto n = Split(frame,f);
-  if (f[0] != kPrefix || !kytestore::SystemUtil::ValidStorageId(f[2]) || !kytestore::SystemUtil::ValidStorageId(f[3]))
-    return {Code::kProtocolError,"invalid membership frame or identities"};
+  auto n = Split(frame, f);
   Request req{};
+  if (n < 3 || f[0] != kPrefix || !kytestore::SystemUtil::ParseUnsigned(f[n - 1], req.namespace_id))
+    return {Code::kProtocolError, "invalid RootServer protocol or namespace"};
+  --n;  // Remaining fields exclude the common namespace suffix.
+  if (f[1] == "DISCOVER" && n == 5) {
+    req.op = Request::Discover;
+    uint64_t port = 0;
+    if (!kytestore::SystemUtil::ParseUnsigned(f[3], port) || port > UINT16_MAX ||
+        !kytestore::SystemUtil::ParseUnsigned(f[4], req.page.limit) || req.page.limit > DiskPage::kDefaultEntries)
+      return {Code::kInvalidArgument, "invalid discovery page"};
+    req.after = {std::string(f[2]), static_cast<uint16_t>(port)};
+    if ((!f[2].empty() || port) && !MembershipPolicy::ValidEndpoint(req.after))
+      return {Code::kInvalidArgument, "invalid discovery cursor"};
+    out = std::move(req);
+    return {};
+  }
+  if (!req.namespace_id) return {Code::kNamespaceMismatch, "missing namespace for scoped RootServer operation"};
+  if (f[1] == "META" && n == 7) {
+    req.op = Request::PublishMeta;
+    auto& m = req.meta;
+    uint64_t port = 0;
+    if (!kytestore::SystemUtil::ParseUnsigned(f[3], port) || port > UINT16_MAX ||
+        !kytestore::SystemUtil::ParseUnsigned(f[5], m.heartbeat_sn) ||
+        !kytestore::SystemUtil::ParseUnsigned(f[6], m.interval_seconds))
+      return {Code::kInvalidArgument, "invalid MetaServer report fields"};
+    m.endpoint = {std::string(f[2]), static_cast<uint16_t>(port)};
+    m.instance_id = f[4];
+    auto status = MembershipPolicy::Validate(m);
+    if (status.ok()) out = std::move(req);
+    return status;
+  }
+  if (n == 4 && f[1] == "LIST") {
+    req.op = Request::List;
+    req.page.after_disk_id = f[2];
+    if (!kytestore::SystemUtil::ParseUnsigned(f[3], req.page.limit)) return {Code::kInvalidArgument, "invalid disk page size"};
+    auto valid = MembershipPolicy::Validate(req.page);
+    if (valid.ok()) out = std::move(req);
+    return valid;
+  }
+  if (!kytestore::SystemUtil::ValidStorageId(f[2]) || !kytestore::SystemUtil::ValidStorageId(f[3]))
+    return {Code::kProtocolError,"invalid membership frame or identities"};
   auto& r = req.report;
   r.node_id = f[2]; r.disk_ids[0] = f[3];
   if (n == 4 && f[1] == "RESOLVE") req.op = Request::Resolve;
-  else if (n == 10 && f[1] == "REPORT") {
+  else if (n == 11 && f[1] == "REPORT") {
     req.op = Request::Report;
     uint64_t port;
     if (!kytestore::SystemUtil::ParseUnsigned(f[5],port) || port > UINT16_MAX ||
         !kytestore::SystemUtil::ParseUnsigned(f[6],r.interval_seconds) ||
-        !kytestore::SystemUtil::ParseUnsigned(f[7],req.session) || !kytestore::SystemUtil::ParseUnsigned(f[9],r.heartbeat_sn))
+        !kytestore::SystemUtil::ParseUnsigned(f[7],req.session) || !kytestore::SystemUtil::ParseUnsigned(f[9],r.heartbeat_sn) ||
+        (f[10] != "0" && f[10] != "1"))
       return {Code::kInvalidArgument,"invalid numeric membership field"};
     r.endpoint = {std::string(f[4]),static_cast<uint16_t>(port)};
     r.attempt_id = f[8];
+    r.accepts_new_groups = f[10] == "1";
     if (!req.session && r.attempt_id.empty()) return {Code::kInvalidArgument,"missing registration attempt"};
     auto result = MembershipPolicy::Validate(r);
     if (!result.ok()) return result;
@@ -61,11 +108,45 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
   out = std::move(req);
   return {};
 }
+void RootWire::Encode(const LiveDisk& d, Frame& frame) {
+  Finish(std::string(kPrefix) + "\tDISK\t" + d.node_id + '\t' + d.disk_id + '\t' + d.endpoint.ip + '\t' +
+         std::to_string(d.endpoint.port) + '\t' + std::to_string(d.session) + '\t' +
+         (d.accepts_new_groups ? "1" : "0") + '\t' + std::to_string(d.remaining_lease_us), frame);
+}
+Result RootWire::Decode(const Frame& frame, LiveDisk& out) {
+  Fields f{};
+  uint64_t port, session, remaining;
+  if (Split(frame, f) != 9 || f[0] != kPrefix || f[1] != "DISK" || !kytestore::SystemUtil::ValidStorageId(f[2]) ||
+      !kytestore::SystemUtil::ValidStorageId(f[3]) || !kytestore::SystemUtil::ParseUnsigned(f[5], port) || port > UINT16_MAX ||
+      !kytestore::SystemUtil::ParseUnsigned(f[6], session) || !session || (f[7] != "0" && f[7] != "1") ||
+      !kytestore::SystemUtil::ParseUnsigned(f[8], remaining)) return {Code::kProtocolError, "invalid disk record"};
+  LiveDisk d{std::string(f[2]), std::string(f[3]), {std::string(f[4]), static_cast<uint16_t>(port)}, session,
+             f[7] == "1", remaining};
+  if (!MembershipPolicy::ValidEndpoint(d.endpoint)) return {Code::kProtocolError, "invalid disk endpoint"};
+  out = std::move(d);
+  return {};
+}
+void RootWire::Encode(const ChunkServerEndpoint& endpoint, Frame& frame) {
+  Finish(std::string(kPrefix) + "\tMS\t" + endpoint.ip + '\t' + std::to_string(endpoint.port), frame);
+}
+Result RootWire::Decode(const Frame& frame, ChunkServerEndpoint& out) {
+  Fields f{};
+  uint64_t port;
+  if (Split(frame, f) != 4 || f[0] != kPrefix || f[1] != "MS" ||
+      !kytestore::SystemUtil::ParseUnsigned(f[3], port) || port > UINT16_MAX)
+    return {Code::kProtocolError, "invalid MetaServer directory record"};
+  ChunkServerEndpoint endpoint{std::string(f[2]), static_cast<uint16_t>(port)};
+  if (!MembershipPolicy::ValidEndpoint(endpoint)) return {Code::kProtocolError, "invalid MetaServer directory address"};
+  out = std::move(endpoint);
+  return {};
+}
 void RootWire::Encode(const Reply& reply, Frame& frame) {
   const auto& h = reply.heartbeat;
   std::string text = std::string(kPrefix) + "\tREPLY\t" + std::to_string(static_cast<unsigned>(h.status.code)) + '\t' +
                      std::to_string(h.session) + '\t' + std::to_string(h.retry_after_us) + '\t' + reply.endpoint.ip +
-                     '\t' + std::to_string(reply.endpoint.port) + '\t';
+                     '\t' + std::to_string(reply.endpoint.port) + '\t' + std::to_string(h.remaining_lease_us) + '\t' +
+                     std::to_string(reply.count) + '\t' + std::to_string(reply.namespace_id) + '\t' + std::to_string(EncodeHint(h.status)) + '\t' +
+                     std::to_string(static_cast<unsigned>(h.status.cause)) + '\t';
   for (char c : h.status.message) {
     if (text.size() >= frame.size()-1) break;
     text += static_cast<unsigned char>(c)<32 ? ' ' : c;
@@ -75,14 +156,20 @@ void RootWire::Encode(const Reply& reply, Frame& frame) {
 Result RootWire::Decode(const Frame& frame, Reply& out) {
   Fields f{};
   Reply r{};
-  uint64_t code, port;
-  if (Split(frame,f)!=8 || f[0]!=kPrefix || f[1]!="REPLY" ||
+  uint64_t code, port, cause;
+  if (Split(frame,f)!=13 || f[0]!=kPrefix || f[1]!="REPLY" ||
       !kytestore::SystemUtil::ParseUnsigned(f[2],code) || !kytestore::client::IsValidCode(code) ||
       !kytestore::SystemUtil::ParseUnsigned(f[3],r.heartbeat.session) ||
       !kytestore::SystemUtil::ParseUnsigned(f[4],r.heartbeat.retry_after_us) ||
-      !kytestore::SystemUtil::ParseUnsigned(f[6],port) || port>UINT16_MAX)
+      !kytestore::SystemUtil::ParseUnsigned(f[6],port) || port>UINT16_MAX ||
+      !kytestore::SystemUtil::ParseUnsigned(f[7],r.heartbeat.remaining_lease_us) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[8],r.count) || r.count>DiskPage::kMaxEntries || (code && r.count) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[9],r.namespace_id) || (!code && !r.namespace_id) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[11], cause) || !kytestore::client::IsValidCode(cause))
     return {Code::kProtocolError,"invalid membership reply"};
-  r.heartbeat.status = {static_cast<Code>(code),std::string(f[7])};
+  r.heartbeat.status = {static_cast<Code>(code),std::string(f[12])};
+  r.heartbeat.status.cause = static_cast<Code>(cause);
+  if (!DecodeHint(f[10], r.heartbeat.status)) return {Code::kProtocolError, "invalid membership reply evidence"};
   r.endpoint = {std::string(f[5]),static_cast<uint16_t>(port)};
   out = std::move(r);
   return {};

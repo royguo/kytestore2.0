@@ -8,9 +8,9 @@ using namespace kyte;
 
 void DefaultsAndValidation() {
   AdmissionConfig c;
-  assert(c.max_qps == 200000);
+  assert(c.control.max_qps == 200000);
   assert(AdmissionController::ValidateConfig(c));
-  c = {}; c.max_qps = 0; assert(!AdmissionController::ValidateConfig(c));
+  c = {}; c.control.max_qps = 0; assert(AdmissionController::ValidateConfig(c));
   c = {}; c.sample_window_us = 9999; assert(!AdmissionController::ValidateConfig(c));
 }
 void InstantSafetyAndTickets() {
@@ -34,7 +34,7 @@ void InstantSafetyAndTickets() {
 }
 void SlowRequestAndRateLimit() {
   AdmissionConfig config;
-  config.max_qps = 1000;
+  config.control.max_qps = 1000;
   AdmissionController controller(config);
   AdmissionTicket slow, other, excess;
   assert(controller.TryAcquire(0, 1, &slow) == AdmissionDecision::Accepted);
@@ -91,7 +91,7 @@ void ObservationsDoNotReduceCapacity() {
 }
 void RollingRateCeiling() {
   for (uint64_t rate : {1ULL, 3ULL, 1000ULL, 1001ULL, 200000ULL}) {
-    AdmissionConfig c; c.max_qps = rate;
+    AdmissionConfig c; c.control.max_qps = rate;
     AdmissionController a(c);
     std::deque<uint64_t> accepted;
     for (uint64_t now = 0; now < 2200000; now += 1) {
@@ -104,19 +104,75 @@ void RollingRateCeiling() {
       }
     }
   }
-  AdmissionConfig c; c.max_qps = 200000;
+  AdmissionConfig c; c.control.max_qps = 200000;
   AdmissionController a(c);
   AdmissionTicket t;
   assert(a.TryAcquire(0, 0, &t) == AdmissionDecision::Accepted);
   assert(a.Complete(&t, 0));
-  c.max_qps = 1; assert(a.UpdateConfig(c, 10));
+  c.control.max_qps = 1; assert(a.UpdateConfig(c, 10));
   assert(a.TryAcquire(999999, 0, &t) == AdmissionDecision::RateLimited);
   assert(a.TryAcquire(1000010, 0, &t) == AdmissionDecision::Accepted);
   assert(a.Complete(&t, 1000010));
 }
+void DirectionalLimits() {
+  constexpr uint64_t mib = 1U << 20;
+  AdmissionConfig config;
+  assert(config.read.mib_per_second == 1536 && config.write.mib_per_second == 500);
+  assert(config.read.max_qps == 500000 && config.write.max_qps == 200000);
+  config.control.max_qps = 1;
+  config.write = {2, 1};
+  config.read = {1, 0};
+  AdmissionController admission(config);
+  auto issue = [&](uint64_t now, AdmissionTraffic traffic, uint64_t payload) {
+    AdmissionTicket ticket;
+    auto decision = admission.TryAcquire(now, 4096, &ticket, traffic, payload);
+    if (decision == AdmissionDecision::Accepted) assert(admission.Complete(&ticket, now));
+    return decision;
+  };
+  using enum AdmissionTraffic;
+  using enum AdmissionDecision;
+  assert(issue(0, Write, mib) == Accepted);
+  assert(issue(100, Write, 1) == RateLimited);
+  assert(issue(100, Read, 1024) == Accepted);
+  assert(issue(101, Read, 1024) == RateLimited);
+  assert(issue(101, Control, 0) == Accepted);
+  assert(issue(500000, Write, 4096) == BandwidthLimited);
+  // A bandwidth rejection does not consume QPS, a QPS rejection consumes no bytes.
+  assert(issue(1000000, Write, 64*mib) == Accepted);
+  assert(issue(1500000, Write, 4096) == BandwidthLimited);
+  assert(issue(1500000, Read, 64*mib) == Accepted);
+  assert(issue(65000000, Write, 64*mib) == Accepted);
+  config.write = {0, 0};
+  assert(admission.UpdateConfig(config, 65000000));
+  for (int i = 0; i < 100; ++i) assert(issue(65000000, Write, 64*mib) == Accepted);
+  auto stats = admission.snapshot();
+  assert(stats.throttled[size_t(Write)].qps == 1 && stats.throttled[size_t(Write)].bandwidth == 2);
+  assert(stats.throttled[size_t(Read)].qps == 1 && !stats.throttled[size_t(Read)].bandwidth);
+}
+void DefaultRatesAt4KiB() {
+  AdmissionController admission;
+  uint64_t read = 0, written = 0;
+  for (uint64_t now = 0; now < 1000000; now += 2) {
+    for (const auto traffic : {AdmissionTraffic::Read, AdmissionTraffic::Write}) {
+      AdmissionTicket ticket;
+      const auto decision = admission.TryAcquire(now, 4096, &ticket, traffic, 4096);
+      if (decision == AdmissionDecision::Accepted) {
+        (traffic == AdmissionTraffic::Read ? read : written) += 4096;
+        assert(admission.Complete(&ticket, now));
+      } else {
+        assert(decision == AdmissionDecision::BandwidthLimited);
+      }
+    }
+  }
+  const auto at_rate = [](uint64_t bytes, uint64_t mib_per_second) {
+    const uint64_t rate = mib_per_second << 20;
+    return bytes >= rate - 4096 && bytes <= rate + rate / 1000;
+  };
+  assert(at_rate(read, 1536) && at_rate(written, 500));
+}
 int Entry(int, char**) {
   DefaultsAndValidation(); InstantSafetyAndTickets(); SlowRequestAndRateLimit();
-  ObservationsDoNotReduceCapacity(); RollingRateCeiling();
+  ObservationsDoNotReduceCapacity(); RollingRateCeiling(); DirectionalLimits(); DefaultRatesAt4KiB();
   std::cout << "admission tests passed\n";
   return 0;
 }

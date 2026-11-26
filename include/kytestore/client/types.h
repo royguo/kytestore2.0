@@ -49,6 +49,7 @@ struct ChunkInfo {
   uint64_t seal_revision=0,final_size=0,target_seal_time=0,unique_id=0;
   uint32_t damage_reasons=0,damage_range_count=0;
   std::array<kytestore_page_range_t,KYTESTORE_MAX_DAMAGE_RANGES> damaged_pages{};
+  ChunkFreezeToken freeze{};
   uint32_t Status() const noexcept { return uint32_t(disposition.Summary()); }
 };
 inline constexpr uint32_t kRecovered=KYTESTORE_RECOVERED;

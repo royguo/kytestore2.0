@@ -23,7 +23,7 @@ Result TcpReplicaClient::Open(const ReplicaLocation& source,std::unique_ptr<Repl
   if(!source.target.Valid()) return {Code::kInvalidArgument,"repair source requires a target node and disk"};
   kytestore::client::ClientOptions options;
   options.host=source.host; options.port=source.port; options.target=source.target;
-  if(root_) { options.resolve_target=RootServerClient::ResolveTarget; options.resolve_context=root_; }
+  if(root_) { options.resolve_target=ChunkServerMembership::ResolveTarget; options.resolve_context=root_; }
   kytestore::client::ChunkServerRoute route(options);
   uint64_t bound=0;
   auto result=route.Connect(session->client,bound,IoDeadline(timeout));

@@ -59,7 +59,8 @@ void MemoryLocalKV::CancelCreate(std::uint64_t id) noexcept {
 Result MemoryLocalKV::Put(std::uint64_t id, const ChunkState& state) {
   KYTE_FAULT_RETURN("meta.put");
   if(!IsOwner()) return {Code::kInvalidArgument,"LocalKV wrong owner thread"};
-  if(!state.status.ValidBound(state.length,state.read_limit) || !ChunkState::ValidRecheck(state.status,state.recheck_pending))
+  if(!state.status.ValidBound(state.length,state.read_limit) || !state.status.ValidFreezeOperationIdentity(state.freeze,state.target.revision) ||
+     !ChunkState::ValidRecheck(state.status,state.recheck_pending))
     return {Code::kInvalidArgument,"invalid chunk state or recovery target"};
   auto found=index_.find(id);
   if(found==index_.end()) {

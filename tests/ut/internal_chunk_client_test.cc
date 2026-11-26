@@ -8,6 +8,7 @@
 #include <photon/thread/thread.h>
 #include <photon/thread/thread11.h>
 #include <cassert>
+#include <filesystem>
 #include <iostream>
 #include <map>
 #include <vector>
@@ -20,11 +21,13 @@ void Check(const Result& result) {
 class GateFS final : public ChunkFS {
  public:
   bool blocked = false;
+  uint64_t blocked_id = 0;
   bool entered = false;
   bool hold_read = false;
   bool reading = false;
   uint64_t writes = 0;
   Result Create(ChunkObjectKey, ChunkCreateProfile, uint64_t) override { return {}; }
+  Result SyncCreated(ChunkObjectKey) override { return {}; }
   Result ReadPage(ChunkObjectKey object, uint64_t page, Page& out, IoTrace* = nullptr) override {
     reading = true;
     while (hold_read) photon::thread_usleep(100);
@@ -35,7 +38,7 @@ class GateFS final : public ChunkFS {
     const auto id=object.id;
     ++writes;
     entered = true;
-    while (blocked) photon::thread_usleep(100);
+    while (blocked && (!blocked_id || blocked_id==id)) photon::thread_usleep(100);
     pages[{id, page}] = data;
     return {};
   }
@@ -175,6 +178,65 @@ void RepairReadBudget() {
   assert(metrics.repair_read_budget_rejections==1 && !metrics.repair_rpc.depth && !metrics.repair_rpc.bytes);
   first.Close(); second.Close(); server.Stop();
 }
+
+void FreezeDrainsOnlyTheExecutingWriter(const std::string& directory) {
+  GateFS fs;
+  MemoryLocalKV kv;
+  PhotonChunkJournal journal(directory,std::string(32,'d'));
+  Check(journal.Ready());
+  LocalChunkStore store(kv,fs);
+  store.SetLifecycle(&journal);
+  PhotonChunkServerOptions options;
+  options.node_id="freeze-node"; options.disk_id="freeze-disk";
+  PhotonChunkServer server(store,options);
+  Check(server.Start());
+  const ChunkServerTarget target{options.node_id,options.disk_id};
+  PhotonChunkClient writer,queued,independent;
+  InternalChunkClient controller;
+  for(auto* c:{&writer,&queued,&independent}) Check(c->Connect("127.0.0.1",server.port()));
+  Check(controller.Connect("127.0.0.1",server.port(),2000000,target));
+  Check(writer.Create(31)); Check(writer.Create(32));
+  const auto uid=ObservedUid(store,31),other=ObservedUid(store,32);
+  Check(writer.Append(31,uid,0,"base"));
+  Check(independent.Append(32,other,0,"other"));
+  fs.entered=false; fs.blocked_id=31; fs.blocked=true;
+  Result first,second,frozen;
+  ChunkInfo observation;
+  const ChunkFreezeToken token{3,77};
+  auto* active=photon::thread_enable_join(photon::thread_create11([&]{ first=writer.Append(31,uid,4,"A"); }));
+  WaitEntered(fs);
+  auto* pending=photon::thread_enable_join(photon::thread_create11([&]{ second=queued.Append(31,uid,5,"B"); }));
+  const auto wait_depth=[&](size_t count){
+    for(unsigned i=0; i<10000 && server.GetMetricsSnapshot().writer_wait.depth<count; ++i) photon::thread_usleep(100);
+    assert(server.GetMetricsSnapshot().writer_wait.depth==count);
+  };
+  wait_depth(1);
+  assert(controller.FreezeChunk(31,uid+1,token,observation).code==Code::kConflict);
+  auto* barrier=photon::thread_enable_join(photon::thread_create11([&]{ frozen=controller.FreezeChunk(31,uid,token,observation); }));
+  wait_depth(2);
+  std::string data;
+  Check(independent.Read(31,0,4,data)); assert(data=="base");
+  Check(independent.Read(32,0,5,data)); assert(data=="other");
+  Check(independent.Append(32,other,5,"!"));
+  assert(independent.Append(31,uid,5,"C").code==Code::kBusy);
+  fs.blocked=false;
+  photon::thread_join(active); photon::thread_join(pending); photon::thread_join(barrier);
+  Check(first); assert(second.code==Code::kBusy); Check(frozen);
+  assert(observation.freeze==token && observation.length==5 && observation.readable_end==5 &&
+         observation.disposition==ChunkStatus::Frozen && !observation.seal_revision && observation.chunk_journal_sn);
+  assert(queued.Append(31,uid,5,"B").code==Code::kChunkFrozen);
+  Check(writer.Read(31,0,5,data)); assert(data=="baseA");
+  const auto frozen_sn=observation.chunk_journal_sn;
+  Check(controller.FreezeChunk(31,uid,token,observation));
+  assert(observation.chunk_journal_sn==frozen_sn && frozen_sn==journal.LastChunkJournalSn());
+  assert(controller.FreezeChunk(31,uid,{4,77},observation).code==Code::kConflict);
+  assert(controller.FreezeChunk(31,uid,{3,78},observation).code==Code::kConflict);
+  kytestore::client::ReplicaDescriptor source;
+  assert(controller.OpenReplica(31,source).code==Code::kConflict);
+  assert(writer.Trim(31,uid,0,kPayloadBytes).code==Code::kConflict);
+  assert(writer.Delete(31,uid).code==Code::kChunkFrozen);
+  controller.Close(); independent.Close(); queued.Close(); writer.Close(); server.Stop();
+}
 void FileChain(const std::string& directory) {
   PhotonFileChunkFS fs(directory);
   Check(fs.Ready());
@@ -244,6 +306,9 @@ int Entry(int argc, char** argv) {
   SharedGate();
   RepairReadBudget();
   FileChain(argv[1]);
+  const auto journal_dir=std::string(argv[1])+"/freeze";
+  std::filesystem::create_directory(journal_dir);
+  FreezeDrainsOnlyTheExecutingWriter(journal_dir);
   photon::fini();
   return 0;
 }

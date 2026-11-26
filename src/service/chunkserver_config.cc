@@ -15,7 +15,7 @@ enum class ChunkServerConfigLoader::Key {
   NodeConfigDir, AdvertiseAddress, RootEndpoints, Heartbeat, RepairWindow, RepairRate, ScrubInterval, ScrubPages, RepairRetry, RepairSourceAttempts, RepairTopology, ListenAddress, AdminPort, ChunkMetaCheckpointInterval, ChunkMetaCheckpointBatch, JournalRecords,
   MetadataRecords, MetadataMemory, Memory, RuntimeReserve, WorkingHeadroom, RssHeadroom, DeploymentMemory,
   TailCache, StopWritingCapacityRate, Connections, RequestTimeout, DrainTimeout,
-  AdminConnections, Inflight, InflightBytes, Qps, Window,
+  AdminConnections, Inflight, InflightBytes, ControlQps, ReadQps, WriteQps, ReadRate, WriteRate, Window,
   FiberStack, OpenHandles, FdReserve, Cpu, Helpers, Numa, DiskDataDir, DiskMetaDir, Format,
   BatchPages, IoDepth, RequestDmaMemory, NoDmaCache, Hugepages, SpdkMemory,
   SpdkChunkSize, IoEngine, AioInterrupts, IdlePoll, RecoveryIoTimeout, CheckOnly, MetricsInterval, MetricsUrl, MetricsCluster,
@@ -28,7 +28,9 @@ struct ChunkServerConfigLoader::Option {
 };
 std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Options() {
   static constexpr Option options[]={
-    {Key::Qps,"max-qps"},{Key::Window,"sample-window-us"},{Key::Inflight,"max-inflight"},{Key::InflightBytes,"max-inflight-bytes"},
+    {Key::ControlQps,"max-control-qps"},{Key::Window,"sample-window-us"},{Key::Inflight,"max-inflight"},{Key::InflightBytes,"max-inflight-bytes"},
+    {Key::ReadQps,"max-read-qps"},{Key::WriteQps,"max-write-qps"},
+    {Key::ReadRate,"read-mib-per-second"},{Key::WriteRate,"write-mib-per-second"},
     {Key::RepairWindow,"repair-window-pages"},
     {Key::RepairRate,"repair-io-mib-per-second"},{Key::ScrubInterval,"scrub-interval-us"},
     {Key::ScrubPages,"scrub-pages"},{Key::RepairRetry,"repair-retry-interval-us"},
@@ -123,6 +125,9 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c,Key key,std::string_
     if(key==Key::CheckOnly) c.check_only=value;
     return {};
   }
+  const bool foreground_rate = key==Key::ControlQps || key==Key::ReadQps || key==Key::WriteQps ||
+                               key==Key::ReadRate || key==Key::WriteRate;
+  if (foreground_rate && text=="-1") text="0";
   uint64_t n=0;
   if(!SystemUtil::ParseUnsigned(text,n)) return {Code::kInvalidArgument,"invalid unsigned integer"};
   if(key==Key::AdminPort && n>65535) return {Code::kInvalidArgument,"admin port exceeds 65535"};
@@ -159,7 +164,11 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c,Key key,std::string_
     case Key::AdminConnections: c.admin.max_connections=n; break;
     case Key::Inflight: c.rpc.admission.max_inflight=n; break;
     case Key::InflightBytes: c.rpc.admission.max_inflight_bytes=n; break;
-    case Key::Qps: c.rpc.admission.max_qps=n; break;
+    case Key::ControlQps: c.rpc.admission.control.max_qps=n; break;
+    case Key::ReadQps: c.rpc.admission.read.max_qps=n; break;
+    case Key::WriteQps: c.rpc.admission.write.max_qps=n; break;
+    case Key::ReadRate: c.rpc.admission.read.mib_per_second=n; break;
+    case Key::WriteRate: c.rpc.admission.write.mib_per_second=n; break;
     case Key::Window: c.rpc.admission.sample_window_us=n; break;
     case Key::FiberStack: return scaled(c.fiber_stack_bytes,10);
     case Key::OpenHandles: if(n>HandleCacheOptions::kMaxOpenHandles) return {Code::kInvalidArgument,"open handle limit too large"}; c.handles.max_open_handles=n; break;
@@ -238,7 +247,7 @@ Result SpdkOptionsValidator::Validate(const SpdkChunkOptions& o,bool require_ide
      (o.device!=SpdkChunkOptions::Device::Malloc && o.device!=SpdkChunkOptions::Device::Aio) ||
      (o.device==SpdkChunkOptions::Device::Malloc && (o.device_bytes<16*RuntimeDefaults::kSpdkClusterBytes ||
       o.device_bytes%kPageBytes || o.chunk_bytes>o.device_bytes)) ||
-     !o.chunk_bytes || o.chunk_bytes>(1ULL<<30) || !o.batch_pages || o.batch_pages>ChunkStoreOptions::kMaxIoBatchPages ||
+     o.chunk_bytes>(1ULL<<30) || !o.batch_pages || o.batch_pages>ChunkStoreOptions::kMaxIoBatchPages ||
      !o.handles.max_open_handles || o.handles.max_open_handles>HandleCacheOptions::kMaxOpenHandles ||
      !o.max_inflight_io || o.max_inflight_io>SpdkChunkOptions::kMaxIoDepth || o.idle_poll_us>100000 ||
      !o.request_dma_mib || o.request_dma_mib>o.memory_mib ||
@@ -264,18 +273,14 @@ uint64_t SpdkOptionsValidator::ReservationBytes(const SpdkChunkOptions& o) {
          (o.device==SpdkChunkOptions::Device::Malloc?o.device_bytes:0);
 }
 uint64_t SpdkOptionsValidator::LogicalCapacity(const SpdkChunkOptions& o) {
+  if (!o.chunk_bytes) return kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;
   const auto cluster=RuntimeDefaults::kSpdkClusterBytes;
   return (((o.chunk_bytes+cluster-1)/cluster*cluster)/kPageBytes-2)*kPayloadBytes;
 }
-size_t SpdkOptionsValidator::WarmRequestBlocks(const SpdkChunkOptions& o) {
-  const auto logical=LogicalCapacity(o);
-  const auto pages=std::min<size_t>(logical/kPayloadBytes,
-      ChunkBuffer::Pages(kPayloadBytes-1,std::min<uint64_t>(logical,KYTESTORE_IO_HARD_LIMIT)));
-  return ChunkBuffer::Blocks(pages,o.batch_pages);
-}
 bool ChunkServerConfigLoader::IsOnline(Key key,bool host,bool metrics) {
   switch(key) {
-    case Key::Qps: case Key::Window: case Key::Inflight: case Key::InflightBytes:
+    case Key::ControlQps: case Key::ReadQps: case Key::WriteQps: case Key::ReadRate: case Key::WriteRate:
+    case Key::Window: case Key::Inflight: case Key::InflightBytes:
     case Key::MetricsSample: case Key::RequestTimeout: case Key::DrainTimeout: return true;
     case Key::MetricsInterval: case Key::MetricsTimeout: return metrics;
     case Key::Heartbeat: return host;
@@ -454,7 +459,11 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c,Key k) {
     case Key::Connections:return number(c.rpc.max_connections); case Key::RequestTimeout:return number(c.rpc.request_timeout_us);
     case Key::DrainTimeout:return number(c.rpc.rejected_drain_timeout_us); case Key::AdminConnections:return number(c.admin.max_connections);
     case Key::Inflight:return number(c.rpc.admission.max_inflight); case Key::InflightBytes:return number(c.rpc.admission.max_inflight_bytes);
-    case Key::Qps:return number(c.rpc.admission.max_qps);
+    case Key::ControlQps:return number(c.rpc.admission.control.max_qps);
+    case Key::ReadQps:return number(c.rpc.admission.read.max_qps);
+    case Key::WriteQps:return number(c.rpc.admission.write.max_qps);
+    case Key::ReadRate:return number(c.rpc.admission.read.mib_per_second);
+    case Key::WriteRate:return number(c.rpc.admission.write.mib_per_second);
     case Key::Window:return number(c.rpc.admission.sample_window_us);
     case Key::FiberStack:return number(c.fiber_stack_bytes>>10); case Key::OpenHandles:return number(c.handles.max_open_handles); case Key::FdReserve:return number(c.fd_reserve);
     case Key::Cpu:return c.placement.owner_cpu<0?"auto":number(c.placement.owner_cpu);

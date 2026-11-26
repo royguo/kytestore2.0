@@ -68,11 +68,14 @@ void WriteWatermark() {
   // With 85 of 100 pages used, exactly one five-page thick Create fits at 90%.
   fs.space={100,15,kPageBytes};
   const ChunkCreateProfile thick{3*kPayloadBytes,true};
+  Check(store.AcceptsNewGroups(),"report admission below the disk watermark");
   fs.on_create=[&] {
+    Check(!store.AcceptsNewGroups(),"reserved capacity is excluded from placement");
     Check(store.Create(2,thick).code==Code::kBusy,"overlapping thick Create reserves distinct space");
   };
   Check(store.Create(1,thick).ok(),"exactly filling the watermark is permitted");
   fs.space.free_units=10;
+  Check(!store.AcceptsNewGroups(),"full disks remain routed but decline new groups");
   const auto uid=ObservedUid(store,1);
   Check(store.Create(1,thick).code==Code::kAlreadyExists,"watermark preserves duplicate Create semantics");
   Check(store.Create(2,{kPayloadBytes,false}).code==Code::kNoSpace,"thin header needs capacity");
@@ -84,6 +87,7 @@ void WriteWatermark() {
   Check(store.GetIoResources().watermark_rejections==3,"physical and in-flight watermark rejection counters");
   // Lower usage or an online threshold increase admits traffic again without reopening the chunk.
   store.SetStopWritingCapacityRate(100);
+  Check(store.AcceptsNewGroups(),"higher watermark restores placement");
   Check(store.Append(1,uid,0,"x").ok(),"online watermark increase");
   fs.space.free_units=0;
   Check(store.Append(1,uid,1,"y").code==Code::kNoSpace,"100 percent still stops writes on a full disk");
@@ -112,7 +116,7 @@ void BasicAndRandom() {
   MemoryFS fs;
   LocalChunkStore store(kv, fs);
   Check(Crc32c("123456789") == 0xe3069283U, "standard CRC32C vector");
-  Check(store.Create(1,{0,false,kytestore::ReplicaType::Ec6_3,8}).code==Code::kInvalidArgument,
+  Check(store.Create(1,{0,false,kytestore::ReplicaType::EcAw,8}).code==Code::kInvalidArgument,
         "explicit replica profile requires a capacity");
   Check(store.Create(1).ok(), "create");
   Check(store.Create(1).code == Code::kAlreadyExists, "duplicate create");
@@ -432,10 +436,11 @@ void DamageEvidence() {
   auto snapshot=state;
   state.RecordDamage(PageChecksum,9);
   Check(snapshot.damage->pages[1].count==1 && state.damage->pages[1].count==2,"snapshot retains previous ranges");
+  state.options.creation_tag=0xfedcba9876543210ULL;
   ChunkMetaCheckpointFormat::Record wire{};
   KVRecord decoded;
   ChunkMetaCheckpointFormat::EncodeRecord(wire.data(),3,state.JournaledState());
-  Check(ChunkMetaCheckpointFormat::DecodeRecord(wire,decoded) && decoded.state.target==state.target &&
+  Check(ChunkMetaCheckpointFormat::DecodeRecord(wire,decoded) && decoded.state.target==state.target && decoded.state.options.creation_tag==state.options.creation_tag &&
         *decoded.state.damage==*state.damage,"checkpoint carries immutable seal and damage evidence");
   for(uint64_t i=11;i<32;i+=2) state.RecordDamage(PageChecksum,i);
   Check((state.damage->reasons&UnknownRange) && !state.damage->count,"fragmentation falls back to whole repair");

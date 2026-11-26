@@ -1,0 +1,43 @@
+#pragma once
+#include "blob_condition.h"
+#include "blob_directory.h"
+#include "blob_metrics.h"
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <tuple>
+
+namespace kytestore::blob {
+// Handles keep independent views. Only concurrent fault-driven lookups from the
+// same published view share the new immutable map and its memory reservation.
+class BlobReadMaps {
+ public:
+  struct Snapshot {
+    BlobDirectory::Lease charge;
+    kyte::meta::BlobReadMap map;
+  };
+  using View = std::shared_ptr<const Snapshot>;
+
+  BlobReadMaps(BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory)
+      : directory_(directory), metrics_(metrics), memory_(memory) {}
+  Status Open(BlobId, View&);
+  Status Refresh(BlobId, BlobMetrics::Refresh, View&);
+
+ private:
+  struct Pending {
+    explicit Pending(BlobDirectory::Lease reservation) : charge(std::move(reservation)) {}
+    BlobDirectory::Lease charge;
+    BlobCondition ready;
+    View snapshot;
+    Status status;
+    bool done = false;
+  };
+  using Key = std::tuple<uint64_t, uint64_t, uint64_t, uint64_t>;  // Blob ID, map version, published EOF.
+  BlobDirectory& directory_;
+  BlobMetrics& metrics_;
+  memory::InstanceBudget& memory_;
+  std::mutex mutex_;
+  std::map<Key, std::shared_ptr<Pending>> pending_;
+};
+}  // namespace kytestore::blob

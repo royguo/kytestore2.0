@@ -6,16 +6,61 @@
 #include <stdexcept>
 
 namespace kyte {
-double AdmissionController::Burst(const AdmissionConfig& config) {
-  // At most 1 ms of rate credit. Refill subtracts this credit from the
-  // one-second budget, so burst + refill <= max_qps in any rolling second.
-  return std::max(1.0, static_cast<double>(config.max_qps) / 1000.0);
+void AdmissionController::RateBucket::Refill(const AdmissionRate& limit, uint64_t now) {
+  const double elapsed = double(now - updated) / 1000000.0;
+  updated = now;
+  if (limit.max_qps) {
+    const double burst = std::max(1.0, double(limit.max_qps) / 1000);
+    const double refill = limit.max_qps > 1000 ? limit.max_qps - burst : limit.max_qps;
+    requests = std::min(burst, requests + elapsed * refill);
+  }
+  if (limit.mib_per_second) {
+    const double rate = double(limit.mib_per_second << 20);
+    bytes = std::min(ByteBurst(limit), bytes + elapsed * rate);
+  }
+}
+
+void AdmissionController::RateBucket::Configure(const AdmissionRate& old, const AdmissionRate& next, uint64_t now) {
+  Refill(old, now);
+  if (next.max_qps != old.max_qps) {
+    const double burst = std::max(1.0, double(next.max_qps) / 1000);
+    requests = old.max_qps ? std::min(requests, burst) : burst;
+    next_request = now;
+    if (next.max_qps && old.max_qps > next.max_qps) {
+      requests = 0;
+      next_request += 1000000;  // Allow the old rolling QPS window to drain.
+    }
+  }
+  if (next.mib_per_second != old.mib_per_second) {
+    const double burst = ByteBurst(next);
+    bytes = old.mib_per_second && next.mib_per_second ? std::min(bytes, burst) : burst;
+  }
+}
+
+AdmissionDecision AdmissionController::RateBucket::Admit(const AdmissionRate& limit, uint64_t now, uint64_t payload) {
+  Refill(limit, now);
+  if (limit.max_qps && (now < next_request || requests < 1)) return AdmissionDecision::RateLimited;
+  if (limit.mib_per_second && payload) {
+    const double burst = ByteBurst(limit);
+    // An indivisible IO can exceed the burst or even one second of credit.
+    // Admit it from a full bucket and repay its entire cost before the next burst.
+    if (bytes < std::min(double(payload), burst)) return AdmissionDecision::BandwidthLimited;
+    bytes -= double(payload);
+  }
+  if (limit.max_qps) {
+    --requests;
+    if (limit.max_qps <= 1000) next_request = now + (1000000 + limit.max_qps - 1) / limit.max_qps;
+  }
+  return AdmissionDecision::Accepted;
 }
 
 bool AdmissionController::ValidateConfig(const AdmissionConfig& c, std::string* reason) {
   const char* error = nullptr;
   if (c.sample_window_us < 10000 || c.sample_window_us > 3600000000ULL) error = "sample_window_us must be 10000..3600000000";
-  else if (c.max_qps == 0 || c.max_qps > 1000000000) error = "max_qps must be 1..1000000000";
+  else if (c.read.max_qps > 1000000000 || c.write.max_qps > 1000000000 || c.control.max_qps > 1000000000)
+    error = "QPS limit exceeds 1000000000";
+  else if (c.read.mib_per_second > UINT32_MAX || c.write.mib_per_second > UINT32_MAX || c.control.mib_per_second)
+    error = "invalid foreground bandwidth limit";
   else if (c.max_inflight == 0 || c.max_inflight > 10000000) error = "max_inflight must be 1..10000000";
   else if (c.max_inflight_bytes == 0) error = "max_inflight_bytes must be positive";
   if (reason) *reason = error ? error : "";
@@ -27,24 +72,20 @@ AdmissionController::AdmissionController(const AdmissionConfig& config, uint64_t
   config_ = config;
   slice_us_ = config.sample_window_us / windows_.size();
   next_tick_us_ = now_us + slice_us_;
-  last_now_us_ = last_refill_us_ = now_us;
-  tokens_ = Burst(config);
+  last_now_us_ = now_us;
+  for (size_t i = 0; i < rates_.size(); ++i)
+    rates_[i].Configure({0, 0}, config.Rate(static_cast<AdmissionTraffic>(i)), now_us);
 }
 
 bool AdmissionController::UpdateConfig(const AdmissionConfig& config, uint64_t now_us) {
   if (!ValidateConfig(config) || now_us < last_now_us_) return false;
   Tick(now_us);
-  Refill(now_us);
-  bool reset_window = config.sample_window_us != config_.sample_window_us;
-  bool lower_rate = config.max_qps < config_.max_qps;
-  config_ = config;
-  tokens_ = std::min(tokens_, Burst(config_));
-  if (lower_rate) {
-    // Cannot retract already admitted requests. Drain the historical rate
-    // budget before allowing requests under a lower online limit.
-    tokens_ = 0;
-    rate_blocked_until_us_ = now_us + 1000000;
+  const bool reset_window = config.sample_window_us != config_.sample_window_us;
+  for (size_t i = 0; i < rates_.size(); ++i) {
+    const auto traffic = static_cast<AdmissionTraffic>(i);
+    rates_[i].Configure(config_.Rate(traffic), config.Rate(traffic), now_us);
   }
+  config_ = config;
   if (reset_window) {
     windows_ = {};
     current_ = 0;
@@ -103,11 +144,6 @@ void AdmissionController::RefreshStats() {
   snapshot_.p99_us = Percentile99(all);
   snapshot_.jitter_ratio = snapshot_.avg_us > 0 ? snapshot_.p99_us / snapshot_.avg_us : 0;
 }
-void AdmissionController::Refill(uint64_t now_us) {
-  tokens_ = std::min(Burst(config_), tokens_ + static_cast<double>(now_us - last_refill_us_) *
-      (config_.max_qps > 1000 ? config_.max_qps - Burst(config_) : config_.max_qps) / 1000000.0);
-  last_refill_us_ = now_us;
-}
 void AdmissionController::Tick(uint64_t now_us) {
   if (now_us < last_now_us_) return;
   last_now_us_ = now_us;
@@ -131,20 +167,20 @@ AdmissionDecision AdmissionController::Reject(AdmissionDecision decision) {
   ++snapshot_.rejected;
   return decision;
 }
-AdmissionDecision AdmissionController::TryAcquire(uint64_t now_us, uint64_t bytes, AdmissionTicket* ticket) {
-  if (!ticket || ticket->owner || now_us < last_now_us_) return Reject(AdmissionDecision::Invalid);
+AdmissionDecision AdmissionController::TryAcquire(uint64_t now_us, uint64_t bytes, AdmissionTicket* ticket,
+                                                   AdmissionTraffic traffic, uint64_t payload) {
+  if (!ticket || ticket->owner || now_us < last_now_us_ || size_t(traffic) >= rates_.size()) return Reject(AdmissionDecision::Invalid);
   Tick(now_us);
   if (snapshot_.inflight >= config_.max_inflight) return Reject(AdmissionDecision::InflightLimited);
   if (bytes > config_.max_inflight_bytes || snapshot_.inflight_bytes > config_.max_inflight_bytes - bytes)
     return Reject(AdmissionDecision::MemoryLimited);
-  if (now_us < rate_blocked_until_us_ ||
-      (config_.max_qps <= 1000 && now_us < next_admit_us_))
-    return Reject(AdmissionDecision::RateLimited);
-  Refill(now_us);
-  if (tokens_ < 1) return Reject(AdmissionDecision::RateLimited);
-  tokens_ -= 1;
-  if (config_.max_qps <= 1000)
-    next_admit_us_ = now_us + (1000000 + config_.max_qps - 1) / config_.max_qps;
+  const auto decision = rates_[size_t(traffic)].Admit(config_.Rate(traffic), now_us, payload);
+  if (decision != AdmissionDecision::Accepted) {
+    auto& rejected = snapshot_.throttled[size_t(traffic)];
+    if (decision == AdmissionDecision::RateLimited) ++rejected.qps;
+    else ++rejected.bandwidth;
+    return Reject(decision);
+  }
   ticket->owner = this;
   ticket->started_us = now_us;
   ticket->bytes = bytes;

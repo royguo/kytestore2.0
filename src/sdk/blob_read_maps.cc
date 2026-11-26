@@ -1,0 +1,58 @@
+#include "blob_read_maps.h"
+#include <chrono>
+
+namespace kytestore::blob {
+Status BlobReadMaps::Open(BlobId id, View& out) try {
+  BlobDirectory::Lease retained(memory_);
+  kyte::meta::BlobReadMap fresh;
+  auto status = directory_.OpenRead(id, fresh, retained);
+  if (status.ok()) {
+    retained.Grow(sizeof(Snapshot) + 64);
+    out = std::make_shared<Snapshot>(Snapshot{std::move(retained), std::move(fresh)});
+  }
+  return status;
+} catch (const std::bad_alloc&) {
+  return {KYTESTORE_OUT_OF_MEMORY, {}};
+} catch (...) {
+  return {KYTESTORE_INTERNAL, {}};
+}
+
+Status BlobReadMaps::Refresh(BlobId id, BlobMetrics::Refresh reason, View& view) {
+  if (reason == BlobMetrics::EndOfFile) {
+    // An EOF miss must observe an Append that completed before this read started.
+    metrics_.Refreshed(reason);
+    return Open(id, view);
+  }
+  const Key key{id.high, id.low, view ? view->map.info.map_version : 0, view ? view->map.info.eof : 0};
+  std::shared_ptr<Pending> request;
+  {
+    std::unique_lock lock(mutex_);
+    const auto active = pending_.find(key);
+    if (active != pending_.end()) {
+      request = active->second;
+      metrics_.JoinedRefresh();
+      const auto remaining = std::chrono::microseconds(BlobDeadline::Current().Capped(directory_.TimeoutUs()).Remaining());
+      if (!request->ready.wait_for(lock, remaining, [&] { return request->done; }))
+        return {KYTESTORE_DEADLINE_EXCEEDED, "waiting for a shared Blob map refresh"};
+      lock.unlock();  // Releasing a handle's old map can destroy many groups.
+      if (request->status.ok()) view = request->snapshot;
+      return request->status;
+    }
+    BlobDirectory::Lease reservation(memory_);
+    if (!reservation.TryGrow(sizeof(Pending) + sizeof(Key) + 192)) return {KYTESTORE_OUT_OF_MEMORY, {}};
+    request = std::make_shared<Pending>(std::move(reservation));
+    pending_.emplace(key, request);
+  }
+  metrics_.Refreshed(reason);
+  auto status = Open(id, request->snapshot);
+  {
+    std::lock_guard lock(mutex_);
+    request->status = std::move(status);
+    request->done = true;
+    pending_.erase(key);
+  }
+  request->ready.notify_all();
+  if (request->status.ok()) view = request->snapshot;
+  return request->status;
+}
+}  // namespace kytestore::blob

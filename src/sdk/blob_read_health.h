@@ -1,0 +1,128 @@
+#pragma once
+
+#include "kyte/meta/types.h"
+#include "kytestore/memory/instance_budget.h"
+#include "kyte/protocol/read_sources.h"
+#include <algorithm>
+#include <atomic>
+#include <functional>
+#include <mutex>
+#include <string_view>
+#include <vector>
+
+namespace kytestore::blob {
+// Advisory only. A newer physical UID never inherits another instance's data errors.
+class BlobReadHealth {
+ public:
+  using Unit = kyte::meta::ReadSlice::Unit;
+  using Scope = kyte::protocol::ReadSources::FaultScope;
+  struct Probe { uint64_t id = 0; kytestore_status_t skip = KYTESTORE_OK; };
+  explicit BlobReadHealth(uint64_t cooldown_us, memory::InstanceBudget::Lease charge = {})
+      : cooldown_(cooldown_us), charge_(std::move(charge)) {}
+
+  Probe Begin(const Unit& unit, uint64_t at, uint64_t length, bool last_resort, uint64_t now = 0) {
+    const auto disks = affected_disks_.load(std::memory_order_acquire);
+    if (!disks || !(disks & DiskBit(unit.target))) return {};
+    std::lock_guard lock(mutex_);
+    if (!now) now = SystemUtil::MonotonicMicros();
+    Entry* candidate = nullptr;
+    for (auto& e : entries_) {
+      if (!e.Matches(unit, at, length)) continue;
+      if (e.probing || (now < e.until && !last_resort)) return {0, e.code};
+      candidate = &e;
+    }
+    if (!candidate) return {};
+    candidate->probing = true;
+    return {candidate->id, KYTESTORE_OK};
+  }
+
+  void Finish(Probe probe, const Unit& unit, uint64_t at, uint64_t length,
+              kytestore_status_t code, uint64_t now = 0) {
+    const bool remember = code != KYTESTORE_DEADLINE_EXCEEDED && kyte::protocol::ReadSources::SourceFailure(code);
+    if (!probe.id && !remember) return;
+    std::lock_guard lock(mutex_);
+    if (probe.id) {
+      auto it = std::find_if(entries_.begin(), entries_.end(), [&](const auto& e) { return e.id == probe.id; });
+      if (it != entries_.end()) {
+        it->probing = false;
+        // A successful probe into one byte cannot clear a larger suspect range.
+        if (code == KYTESTORE_OK && (it->scope != Scope::Range ||
+            (at <= it->offset && at + length >= it->offset + it->length) ||
+            (now ? now : SystemUtil::MonotonicMicros()) >= it->until)) {
+          entries_.erase(it);
+          RefreshDisks();
+        }
+      }
+    }
+    if (!remember) return;
+    if (!now) now = SystemUtil::MonotonicMicros();
+    const auto scope = kyte::protocol::ReadSources::Scope(code);
+    for (auto& e : entries_) {
+      if (e.scope == scope && e.Matches(unit, at, length)) {
+        if (scope == Scope::Range) {
+          const auto end = std::max(e.offset + e.length, at + length);
+          e.offset = std::min(e.offset, at);
+          e.length = end - e.offset;
+        }
+        e.until = now + cooldown_;
+        e.code = code;
+        return;
+      }
+    }
+    // Evict the earliest non-probing entry when the optional cache is full.
+    try {
+      constexpr size_t capacity = 256;
+      Entry fresh{unit.target, unit.id, unit.uid, at, length, scope, code, ++serial_, now + cooldown_};
+      if (entries_.size() < capacity) {
+        if (entries_.size() == entries_.capacity()) {
+          const auto next = entries_.empty() ? 1 : 2 * entries_.size();
+          if (!charge_.TryGrow((next - entries_.size()) * (2 * sizeof(Entry) + 320))) return;
+          entries_.reserve(next);
+        }
+        entries_.push_back(std::move(fresh));
+        affected_disks_.fetch_or(DiskBit(unit.target), std::memory_order_release);
+      } else {
+        auto oldest = std::min_element(entries_.begin(), entries_.end(), [](const auto& a, const auto& b) {
+          return a.probing != b.probing ? !a.probing : a.until < b.until;
+        });
+        if (!oldest->probing) {
+          *oldest = std::move(fresh);
+          RefreshDisks();
+        }
+      }
+    } catch (const std::bad_alloc&) {
+      // Failure to remember a route must preserve the underlying read result.
+    }
+  }
+
+ private:
+  struct Entry {
+    ChunkServerTarget target;
+    uint64_t chunk, uid, offset, length;
+    Scope scope;
+    kytestore_status_t code;
+    uint64_t id, until;
+    bool probing = false;
+    bool Matches(const Unit& unit, uint64_t at, uint64_t bytes) const {
+      return target == unit.target && (scope == Scope::Disk ||
+          (chunk == unit.id && uid == unit.uid && (scope == Scope::Instance ||
+           (at < offset + length && offset < at + bytes))));
+    }
+  };
+  // False positives only take the slow path. Full identities are checked under the mutex.
+  static uint64_t DiskBit(const ChunkServerTarget& disk) noexcept {
+    return uint64_t{1} << (std::hash<std::string_view>{}(disk.disk_id) % 64);
+  }
+  void RefreshDisks() {
+    uint64_t bits = 0;
+    for (const auto& e : entries_) bits |= DiskBit(e.target);
+    affected_disks_.store(bits, std::memory_order_release);
+  }
+  const uint64_t cooldown_;
+  memory::InstanceBudget::Lease charge_;
+  std::atomic<uint64_t> affected_disks_{0};
+  std::mutex mutex_;
+  std::vector<Entry> entries_;
+  uint64_t serial_ = 0;
+};
+}  // namespace kytestore::blob

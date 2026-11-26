@@ -77,7 +77,7 @@ class ConfigTest {
     assert(!Parse({"10"},c,{{"KYTE_ADMIN_PORT","bad"}}).ok());
     assert(!Parse({"10"},c,{{"KYTE_ADMIN_PORT",""}}).ok());
     const std::vector<std::vector<std::string_view>> bad={
-      {"0","--node-config-dir="},{"0","--heartbeat-interval-seconds=0"},
+      {"0","--metaserver-endpoints=bad"},{"0","--metaserver-endpoints=ms:9910"},{"0","--node-config-dir="},{"0","--heartbeat-interval-seconds=0"},
       {"0","--heartbeat-interval-seconds=86401"},{"0","--listen-address=0.0.0.0"},
       {"0","--advertise-address=0.0.0.0"},{"0","--advertise-address=bad"},
       {"0","--scrub-interval-us=999"},{"0","--scrub-pages=65"},
@@ -101,11 +101,11 @@ class ConfigTest {
       {"0","--metrics-cluster="},{"0","--metrics-node=bad\nnode"},
       {"0","garbage"},{"0","--unknown=1"},{"0","--admin-port"},
       {"0","--admin-port=1","--admin-port=2"},{"1","--admin-port=1"},
-      {"0","--backend=bad"},{"0","--max-qps=18446744073709551616"},
+      {"0","--backend=bad"},{"0","--max-control-qps=18446744073709551616"},
       {"0","--memory-limit-mib=18446744073709551615"},{"0","--check-config=maybe"},
       {"0","--helper-cpus="},{"0","--helper-cpus=1,1"},{"0","--helper-cpus=1,"},
       {"0","--cpu=1024"},{"0","--numa-node=1024"},{"0","--avg-target-us=10000"},
-      {"0","--jitter-ratio=5"},{"0","--max-qps=0"},{"0","--max-inflight=0"},
+      {"0","--jitter-ratio=5"},{"0","--max-control-qps=-2"},{"0","--max-inflight=0"},
       {"0","--max-inflight-bytes=0"},{"0","--request-timeout-us=0"},
       {"0","--chunk-meta-checkpoint-batch-records=0"},{"0","--chunk-meta-checkpoint-interval-us=86400000001"},
       {"0","--journal-segment-records=0"},{"0","--memory-limit-mib=127"},
@@ -147,6 +147,8 @@ class ConfigTest {
     assert(Parse({"0"},c,{{"KYTE_REQUEST_DMA_MIB","65"}}).ok());
     assert(c.spdk.request_dma_mib==65);
     assert(!c.spdk.aio_interrupts);
+    static_assert(kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes == 64ULL << 20);
+    assert(SpdkOptionsValidator::LogicalCapacity(c.spdk) == kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes);
     assert(Parse({"0","--spdk-aio-interrupts"},c).ok() && c.spdk.aio_interrupts);
     assert(!ChunkServerConfigLoader::AssignOnline(c,"spdk_aio_interrupts","false",true,true).ok());
     assert(Parse({"0","--spdk-aio-interrupts"},c).ok());
@@ -167,7 +169,7 @@ class ConfigTest {
       "--idle-poll-us=1","--spdk-memory-mib=128","--spdk-chunk-mib=16","--memory-limit-mib=2048",
       "--max-open-handles=3","--runtime-reserve-mib=32","--working-headroom-mib=32","--rss-headroom-mib=128","--deployment-memory-mib=4096",
       "--tail-cache-mib=8","--max-connections=16","--max-inflight=8","--max-inflight-bytes=134225920",
-      "--max-qps=1000","--sample-window-us=100000",
+      "--max-control-qps=1000","--sample-window-us=100000",
       "--request-timeout-us=123456","--rejected-drain-timeout-us=23456","--admin-max-connections=2",
       "--chunk-meta-checkpoint-batch-records=8","--journal-segment-records=4","--fiber-stack-kib=512","--fd-reserve=32",
       "--cpu=0","--helper-cpus=1,2","--numa-node=0","--check-config=false"},c).ok());

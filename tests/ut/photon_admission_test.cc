@@ -94,9 +94,9 @@ static void BusyAndFraming() {
   assert(server.GetRpcAdmissionStats().business_errors==1);
   assert(server.GetAdmissionSnapshot().neutral==1);
   assert(server.GetAdmissionSnapshot().failed==0);
-  auto invalid=config; invalid.max_qps=0;
+  auto invalid=config; invalid.control.max_qps=1000000001;
   assert(server.UpdateAdmissionConfig(invalid).code==Code::kInvalidArgument);
-  assert(server.GetAdmissionConfig().max_qps==config.max_qps);
+  assert(server.GetAdmissionConfig().control.max_qps==config.control.max_qps);
   first.Close(); second.Close(); server.Stop();
   std::cout<<"PASS RPC BUSY no mutation, full-body drain/framing, online decrease, ticket lifetime\n";
 }
@@ -144,6 +144,41 @@ static void DisconnectDuringIO() {
   server.Stop();
   std::cout<<"PASS disconnect during IO retains ticket until completion\n";
 }
+static void DirectionalBandwidth() {
+  GateFS fs;
+  LocalChunkStore store(fs);
+  PhotonChunkServerOptions options;
+  options.admission.read = {0, 1};
+  options.admission.write = {0, 1};
+  PhotonChunkServer server(store, options);
+  Check(server.Start());
+  PhotonChunkClient client;
+  Check(client.Connect("127.0.0.1", server.port()));
+  Check(client.Create(1));
+  const auto uid = kytestore::tests::ObservedUid(client, 1);
+  const std::string data(256U << 10, 'x');
+  Check(client.Append(1, uid, 0, data));
+  auto status = client.Append(1, uid, data.size(), "y");
+  assert(status.code == Code::kBusy && status.message.find("bandwidth") != std::string::npos);
+  std::string out;
+  Check(client.Read(1, 0, data.size(), out));
+  assert(out == data);
+  status = client.Read(1, 0, 4096, out);
+  assert(status.code == Code::kBusy && status.message.find("bandwidth") != std::string::npos);
+  auto config = server.GetAdmissionConfig();
+  config.write = {0, 0};
+  Check(server.UpdateAdmissionConfig(config));
+  Check(client.Append(1, uid, data.size(), "y"));
+  config.read = {0, 0};
+  Check(server.UpdateAdmissionConfig(config));
+  Check(client.Read(1, data.size(), 1, out));
+  assert(out == "y");
+  const auto stats = server.GetAdmissionSnapshot();
+  assert(stats.throttled[size_t(kyte::AdmissionTraffic::Read)].bandwidth == 1);
+  assert(stats.throttled[size_t(kyte::AdmissionTraffic::Write)].bandwidth == 1);
+  client.Close();
+  server.Stop();
+}
 static void ConnectionCap() {
   GateFS fs; LocalChunkStore store(fs); PhotonChunkServerOptions options; options.max_connections=1;
   PhotonChunkServer server(store,options); Check(server.Start());
@@ -157,6 +192,7 @@ static void ConnectionCap() {
 int Entry(int, char**) {
   assert(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_NONE)==0);
   AdmissionTest::BusyAndFraming(); AdmissionTest::DisconnectAndDrainTimeout(); AdmissionTest::DisconnectDuringIO(); AdmissionTest::ConnectionCap();
+  AdmissionTest::DirectionalBandwidth();
   photon::fini();
   return 0;
 }

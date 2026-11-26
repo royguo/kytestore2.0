@@ -25,6 +25,7 @@ class MembershipTest {
     assert(fresh.status.ok() && fresh.session!=reg.session);
     assert(root.Report(first,reg.session).status.code==Code::kConflict);
     now=50000000;
+    ++first.heartbeat_sn;
     assert(root.Report(first,fresh.session).status.ok());
     auto waiting=root.Report(second,0);
     assert(waiting.status.code==Code::kBusy && waiting.retry_after_us==120000001);
@@ -65,27 +66,39 @@ class MembershipTest {
     ++now;
     assert(root.Report(second,0).status.ok());
   }
-  class RootLink final : public RootServerClient {
+  class RootLink final : public kyte::root::Membership {
    public:
     MockRootServerClient root;
     bool online=true,lose_reply=false;
+    uint64_t lease_cap=UINT64_MAX;
     RootHeartbeatReply Report(const ChunkServerReport& r,uint64_t s) override {
       if(!online) return {{Code::kUnavailable,"root unavailable"}};
       auto reply=root.Report(r,s);
+      reply.remaining_lease_us=std::min(lease_cap,reply.remaining_lease_us);
       if(lose_reply) return {{Code::kIoTimeout,"reply lost"}};
       return reply;
     }
-    Result Resolve(std::string_view node,std::string_view disk,ChunkServerEndpoint& ep,uint64_t timeout_us) const override {
-      return root.Resolve(node,disk,ep,timeout_us);
+    Result ListDisks(const kyte::root::DiskPage& page,std::vector<kyte::root::LiveDisk>& out,uint64_t timeout) const override {
+      return root.ListDisks(page,out,timeout);
+    }
+    Result Resolve(std::string_view node,std::string_view disk,ChunkServerEndpoint& ep,uint64_t timeout_us, uint64_t* session) const override {
+      return root.Resolve(node,disk,ep,timeout_us,session);
     }
   };
   static void TwoReporters() {
     now=100;
     MockRootServerClient root(Clock);
     MockMetaServerClient meta;
+    RootLink brief;
+    brief.lease_cap=100000;
+    ChunkServerMembership replay({brief,meta},Report());
+    assert(replay.RootHeartbeat().ok() && replay.NextRootDelayUs()>0 && replay.NextRootDelayUs()<=50000);
+    assert(!replay.MayServe(kytestore::SystemUtil::MonotonicMicros()+100001));
     auto old=Report(),next=old; ++next.endpoint.port; next.interval_seconds=1;
     ChunkServerMembership incumbent({root,meta},old),contender({root,meta},next);
     assert(incumbent.RootHeartbeat().ok() && incumbent.MetaHeartbeat().ok());
+    assert(contender.RootHeartbeat().code == Code::kBusy);
+    assert(contender.NextRootDelayUs() == MembershipOptions::LeaseMicros(old.interval_seconds) + 1);
     now+=MembershipOptions::LeaseMicros(old.interval_seconds);
     assert(contender.RootHeartbeat().code==Code::kBusy && contender.NextRootDelayUs()==1);
     assert(contender.MetaHeartbeat().code==Code::kUnavailable && meta.reports==1);
@@ -130,7 +143,11 @@ class MembershipTest {
     assert(client.Create(42).code==Code::kUnavailable);
     assert(client.Read(42,0,1,bytes).code==Code::kUnavailable);
     assert(membership.MetaHeartbeat().code==Code::kUnavailable && !meta.target.reports);
-    assert(membership.RootHeartbeat().ok() && membership.MetaHeartbeat().ok());
+    meta.online=false;
+    assert(membership.RootHeartbeat().ok() && membership.MetaHeartbeat().code==Code::kUnavailable);
+    assert(!meta.target.reports);
+    meta.online=true;
+    assert(membership.MetaHeartbeat().ok());
     assert(meta.target.last_node==report.node_id && meta.target.last_disk==report.disk_ids[0] && meta.target.last_session);
     assert(client.Create(42).ok());
     meta.online=false;

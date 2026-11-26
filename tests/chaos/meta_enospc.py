@@ -10,7 +10,7 @@ import subprocess
 import sys
 import time
 
-from crash import Server, call, frame, response
+from crash import SEAL_FIELDS, seal_fields, Server, call, frame, response
 
 
 def exercise(root, binaries):
@@ -35,7 +35,7 @@ def exercise(root, binaries):
             call(c, 1, 1)
             uid = struct.unpack_from("!Q", call(c, 7, 1), 104)[0]
             call(c, 2, 1, 0, len(payload), payload, unique_id=uid)
-            call(c, 15, 1, len(payload), 24, struct.pack("!3Q", 1, 100, uid))
+            call(c, 15, 1, len(payload), SEAL_FIELDS.size, seal_fields(1, 100, uid))
         until = time.monotonic() + 5
         while not (meta / "chunk_meta_checkpoint.head").exists():
             if time.monotonic() >= until:

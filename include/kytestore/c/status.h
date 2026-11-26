@@ -38,7 +38,9 @@ typedef int32_t kytestore_status_t;
   X(kUnsupported, UNSUPPORTED, 29, "unsupported") \
   X(kRequestTooLarge, REQUEST_TOO_LARGE, 30, "request_too_large") \
   X(kMetadataLimitExceeded, METADATA_LIMIT_EXCEEDED, 31, "metadata_limit_exceeded") \
-  X(kSealNeedsRepair, SEAL_NEEDS_REPAIR, 32, "seal_needs_repair")
+  X(kSealNeedsRepair, SEAL_NEEDS_REPAIR, 32, "seal_needs_repair") \
+  X(kNamespaceMismatch, NAMESPACE_MISMATCH, 33, "namespace_mismatch") \
+  X(kChunkFrozen, CHUNK_FROZEN, 34, "chunk_frozen")
 
 enum {
 #define KYTESTORE_C_STATUS(cpp, c, number, label) KYTESTORE_##c = number,

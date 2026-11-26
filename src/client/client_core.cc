@@ -4,6 +4,7 @@
 #include "kytestore/client/chunkserver_client.h"
 #include "kytestore/protocol/chunk_pages.h"
 #include "chunkserver_route.h"
+#include "cooperative_condition.h"
 #include "kyte/photon_request_context.h"
 #include "kyte/photon_log.h"
 #include <photon/photon.h>
@@ -29,6 +30,15 @@ using Clock=std::chrono::steady_clock;
 using Operation=ClientOperation;
 class ClientCoreUtil {
  public:
+static uint64_t& CallerDeadline() {
+  if (auto* task = kytestore_io_current()) return task->client_deadline_us;
+  static thread_local uint64_t deadline = 0;
+  return deadline;
+}
+static ChunkServerRoute::Deadline Deadline(uint64_t configured) {
+  const auto end = CallerDeadline();
+  return ChunkServerRoute::Deadline::Until(end ? end : UINT64_MAX).Capped(configured);
+}
 static constexpr uint64_t kBatchTarget=KYTESTORE_APPEND_BATCH_TARGET;
 static bool Mutates(Operation op) { return op!=Operation::Read && op!=Operation::Info; }
 static Result Validate(const ClientOptions& options) {
@@ -57,11 +67,12 @@ struct ClientCore::Impl : ClientCoreUtil {
     ChunkInfo* info_output=nullptr;
     uint64_t unique_id=0;
     kytestore_seal_info_t* seal_info=nullptr;
+    const ChunkFreezeToken* freeze_token=nullptr;
     uint64_t* assigned_offset=nullptr;
     kytestore_append_info_t* append_info=nullptr;
     kytestore_trace_options_t trace_options{};
     Result result;
-    std::condition_variable completion;
+    CooperativeCondition completion;
     bool started=false,done=false,sampled=false;
     uint64_t submitted_us=0,queued_us=0,selected_us=0,completed_us=0,queue_end_us=0;
     uint64_t bridge_us=0,prepare_us=0;
@@ -99,14 +110,17 @@ struct ClientCore::Impl : ClientCoreUtil {
           *group.trace.Time(KYTESTORE_CLIENT_DISPATCH)=SystemUtil::MonotonicMicros()-group.selected_us;
         }
         Result result; bool mutation_issued=false;
-        try { result=parent->Execute(*this,mutation_issued); }
+        try {
+          IoSlot slot(parent->pool, Remaining(group));
+          result = slot ? parent->Execute(*this,mutation_issued) : ChunkServerRoute::Deadline::Rejected();
+        }
         catch(const std::bad_alloc&) { result.code=mutation_issued?Code::kOutcomeUnknown:Code::kOutOfMemory; rpc.Close(); SetRetired(true); }
         catch(...) { result.code=mutation_issued?Code::kOutcomeUnknown:Code::kInternal; rpc.Close(); SetRetired(true); }
         // Capture the deadline before completion releases the caller's buffers.
         const auto left=rebind?Remaining(group):0;
         const bool running=parent->Complete(*this,result);
         if(!rebind) continue;
-        if(running && left && (retired || bound_generation!=parent->route.Generation())) {
+        if(!parent->pool && running && left && (retired || bound_generation!=parent->route.Generation())) {
           SetRetired(true);
           try {
             SetRetired(!parent->route.Connect(rpc,bound_generation,ChunkServerRoute::Deadline(left)).ok());
@@ -120,7 +134,7 @@ struct ClientCore::Impl : ClientCoreUtil {
   const ClientOptions options;
   ChunkServerRoute route;
   std::mutex mutex,shutdown_mutex;
-  std::condition_variable ready,drained;
+  CooperativeCondition ready,drained;
   std::deque<Request*> queue;
   uint64_t inflight=0,inflight_bytes=0;
   ClientStats counters;
@@ -159,6 +173,10 @@ struct ClientCore::Impl : ClientCoreUtil {
   bool owner_failed=false;
   Result initialization;
   std::thread worker;
+  kytestore_io_pool* pool = nullptr;
+  bool owner_pending = false;
+  kytestore_trace_options_t opening_trace{};
+  ChunkServerRoute::Deadline opening_deadline;
   int wake_fd=-1;
   photon::thread* dispatcher=nullptr;
   std::vector<std::unique_ptr<Lane>> lanes; // Owner-only below this boundary.
@@ -180,7 +198,20 @@ struct ClientCore::Impl : ClientCoreUtil {
   Result Start() {
     wake_fd=::eventfd(0,EFD_CLOEXEC|EFD_NONBLOCK);
     if(wake_fd<0) return {IoCode(errno),"client eventfd creation failed"};
-    worker=std::thread(&Impl::Run,this,tracing::Context::Options());
+    opening_trace = tracing::Context::Options();
+    opening_deadline = Deadline(options.timeout_us);
+    if (pool) {
+      owner_pending = true;
+      const auto code = kytestore_io_post(pool, KYTESTORE_CLIENT_DISPATCH_STACK_BYTES, [](void* arg, bool started) {
+        auto& self = *static_cast<Impl*>(arg);
+        if (started) self.Run();
+        else self.PublishInitialization({Code::kOutOfMemory, "disk dispatcher stack"});
+        std::lock_guard guard(self.mutex);
+        self.owner_pending = false;
+        self.drained.notify_all();
+      }, this);
+      if (code) { owner_pending = false; return {static_cast<Code>(code), "cannot schedule disk dispatcher"}; }
+    } else worker = std::thread(&Impl::Run, this);
     std::unique_lock lock(mutex); ready.wait(lock,[&]{return initialized;});
     return initialization;
   }
@@ -320,12 +351,14 @@ struct ClientCore::Impl : ClientCoreUtil {
       case Operation::Create: {
         ChunkCreateProfile options{first.offset};
         if (!options.SetFlags(first.length)) return {Code::kInvalidArgument,"invalid chunk creation flags"};
-        result=Normalize(rpc.Create(first.id,options));
+        options.creation_tag=first.unique_id;
+        result=Normalize(rpc.Create(first.id,options,first.assigned_offset));
         break;
       }
-      case Operation::Read: result=Normalize(rpc.ReadInto(first.id,first.offset,first.length,first.read_output,&group.trace)); break;
-      case Operation::Info: result=Normalize(rpc.GetInfo(first.id,*first.info_output)); break;
-      case Operation::Seal: result=Normalize(rpc.Seal(first.id,*first.seal_info)); break;
+      case Operation::Read: result=Normalize(rpc.ReadInto(first.id,first.offset,first.length,first.read_output,&group.trace,first.unique_id)); break;
+      case Operation::Info: result=Normalize(rpc.GetInfo(first.id,*first.info_output,first.unique_id)); break;
+      case Operation::Freeze: result=Normalize(rpc.FreezeChunk(first.id,first.unique_id,*first.freeze_token,*first.info_output)); break;
+      case Operation::Seal: result=Normalize(rpc.Seal(first.id,*first.seal_info,first.freeze_token?*first.freeze_token:ChunkFreezeToken{})); break;
       case Operation::Delete: result=Normalize(rpc.Delete(first.id,first.unique_id)); break;
       default: return {Code::kInternal,"invalid scheduled operation"};
     }
@@ -455,9 +488,9 @@ struct ClientCore::Impl : ClientCoreUtil {
     }
     queue.clear(); drained.notify_all();
   }
-  void Run(kytestore_trace_options_t opening_trace) {
+  void Run() {
     logging::PhotonLog::Install();
-    if(photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_NONE)!=0) {
+    if(!pool && photon::init(photon::INIT_EVENT_EPOLL,photon::INIT_IO_NONE)!=0) {
       PublishInitialization({Code::kInternal,"Photon client initialization failed"}); return;
     }
     try {
@@ -468,12 +501,14 @@ struct ClientCore::Impl : ClientCoreUtil {
       {
         tracing::Context opening{options.target.node_id,options.target.disk_id,0,0,opening_trace};
         tracing::PhotonContextScope scope(opening);
-        result=route.Connect(lanes[0]->rpc,lanes[0]->bound_generation,ChunkServerRoute::Deadline(options.timeout_us));
+        IoSlot slot(pool, opening_deadline.Remaining());
+        result = slot ? route.Connect(lanes[0]->rpc,lanes[0]->bound_generation,opening_deadline)
+                      : ChunkServerRoute::Deadline::Rejected();
       }
-      if(!result.ok()) { PublishInitialization(std::move(result)); lanes.clear(); photon::fini(); return; }
+      if(!result.ok()) { PublishInitialization(std::move(result)); lanes.clear(); if (!pool) photon::fini(); return; }
       dispatcher=photon::CURRENT;
       for(auto& lane:lanes) {
-        auto* thread=photon::thread_create([](void* p)->void* { static_cast<Lane*>(p)->Run(); return nullptr; },lane.get());
+        auto* thread=photon::thread_create([](void* p)->void* { static_cast<Lane*>(p)->Run(); return nullptr; },lane.get(),KYTESTORE_CHUNK_CLIENT_LANE_STACK_BYTES);
         if(!thread) throw std::bad_alloc();
         lane->join=photon::thread_enable_join(thread);
       }
@@ -483,19 +518,21 @@ struct ClientCore::Impl : ClientCoreUtil {
       { std::lock_guard lock(mutex); stopping=true; }
       StopLanes(); FailQueued();
     }
-    photon::fini();
+    if (!pool) photon::fini();
   }
   void Shutdown() {
     std::lock_guard guard(shutdown_mutex);
     { std::lock_guard lock(mutex); stopping=true; }
     Notify(); if(worker.joinable()) worker.join();
-    std::unique_lock lock(mutex); drained.wait(lock,[&]{return inflight==0;});
+    std::unique_lock lock(mutex); drained.wait(lock,[&]{return !owner_pending && inflight==0;});
   }
   Result Submit(Operation op,uint64_t id,uint64_t offset,uint64_t length,std::string_view input,uint64_t unique_id=0,
                 void* output=nullptr,ChunkInfo* info=nullptr,uint64_t* assigned=nullptr,
-                ReadAllocator allocate=nullptr,void* context=nullptr,kytestore_append_info_t* append_info=nullptr,kytestore_seal_info_t* seal_info=nullptr) {
-    if((op==Operation::Append || op==Operation::Trim || op==Operation::Delete) && !unique_id) return {Code::kInvalidArgument,"local unique_id is required"};
-    if(info) *info={}; if(assigned) *assigned=UINT64_MAX;
+                ReadAllocator allocate=nullptr,void* context=nullptr,kytestore_append_info_t* append_info=nullptr,kytestore_seal_info_t* seal_info=nullptr,
+                const ChunkFreezeToken* freeze=nullptr) {
+    if(info) *info={}; if(assigned) *assigned=op==Operation::Create?0:UINT64_MAX;
+    if(freeze && (!freeze->Valid() || !options.target.Valid())) return {Code::kInvalidArgument,"writer recovery requires epoch, freeze operation ID and an explicit node/disk"};
+    if((op==Operation::Append || op==Operation::Trim || op==Operation::Delete || op==Operation::Freeze) && !unique_id) return {Code::kInvalidArgument,"local unique_id is required"};
     const bool payload=op==Operation::Append||op==Operation::Read;
     if(payload || op==Operation::Trim) {
       auto range=ValidateRange(offset,length); if(!range.ok()) return range;
@@ -503,10 +540,19 @@ struct ClientCore::Impl : ClientCoreUtil {
     if(payload) { auto valid=ValidatePayload(length); if(!valid.ok()) return valid; }
     if(op==Operation::Read && length && !output && !allocate) return {Code::kInvalidArgument,"null read buffer"};
     const auto begin=Clock::now();
-    Request request{op,id,offset,length,PayloadReservation(payload?length:0),input,begin+std::chrono::microseconds(options.timeout_us)};
+    auto expires=begin+std::chrono::microseconds(options.timeout_us);
+    const auto caller_deadline_us = CallerDeadline();
+    if (caller_deadline_us) {
+      const auto began_us=std::chrono::duration_cast<std::chrono::microseconds>(begin.time_since_epoch()).count();
+      if (caller_deadline_us<=static_cast<uint64_t>(began_us))
+        return {Code::kDeadlineExceeded,"outer request expired before submission"};
+      expires=begin+std::chrono::microseconds(std::min<uint64_t>(options.timeout_us,caller_deadline_us-began_us));
+    }
+    Request request{op,id,offset,length,PayloadReservation(payload?length:0),input,expires};
     request.submitted_us=std::chrono::duration_cast<std::chrono::microseconds>(begin.time_since_epoch()).count();
     request.trace_options=tracing::Context::Options();
     request.unique_id=unique_id; request.append_info=append_info; request.seal_info=seal_info;
+    request.freeze_token=freeze;
     request.read_output=output; request.info_output=info; request.assigned_offset=assigned;
     std::unique_lock lock(mutex);
     const auto operation=ClientMetrics::Index(op);
@@ -562,7 +608,10 @@ struct ClientCore::Impl : ClientCoreUtil {
     }
 #ifdef KYTE_ENABLE_FAULT_INJECTION
     if(const auto delay=kytestore::fault::Delay("client.caller_resume")) {
-      lock.unlock();std::this_thread::sleep_for(std::chrono::microseconds(delay));lock.lock();
+      lock.unlock();
+      if (kytestore_io_current()) photon::thread_usleep(delay);
+      else std::this_thread::sleep_for(std::chrono::microseconds(delay));
+      lock.lock();
     }
 #endif
     --metrics.completing;release();
@@ -571,15 +620,18 @@ struct ClientCore::Impl : ClientCoreUtil {
 };
 ClientCore::ClientCore(const ClientOptions& options):impl_(std::make_unique<Impl>(options)) {}
 ClientCore::~ClientCore() { Shutdown(); }
-Result ClientCore::Open(const ClientOptions& options,std::unique_ptr<ClientCore>& output) {
+Result ClientCore::Open(const ClientOptions& options,std::unique_ptr<ClientCore>& output, kytestore_io_pool* pool) {
   if(output) return {Code::kInvalidArgument,"client already open"};
   auto result=ClientCoreUtil::Validate(options); if(!result.ok()) return result;
-  auto client=std::unique_ptr<ClientCore>(new ClientCore(options)); result=client->impl_->Start();
+  auto client=std::unique_ptr<ClientCore>(new ClientCore(options)); client->impl_->pool = pool; result=client->impl_->Start();
   if(result.ok()) output=std::move(client); return result;
 }
 ClientStats ClientCore::GetStats() const {
   std::lock_guard lock(impl_->mutex); auto stats=impl_->counters;
   stats.queued=impl_->queue.size(); stats.inflight=impl_->inflight; stats.inflight_bytes=impl_->inflight_bytes; return stats;
+}
+uint64_t ClientCore::ExchangeCallerDeadline(uint64_t monotonic_us) noexcept {
+  return std::exchange(ClientCoreUtil::CallerDeadline(),monotonic_us);
 }
 ClientMetricsSnapshot ClientCore::GetMetrics() const {
   std::lock_guard lock(impl_->mutex);auto result=impl_->metrics;
@@ -594,9 +646,10 @@ ClientMetricsSnapshot ClientCore::GetMetrics() const {
   return result;
 }
 void ClientCore::Shutdown() { impl_->Shutdown(); }
-Result ClientCore::Create(uint64_t id,ChunkCreateProfile options) {
+Result ClientCore::Create(uint64_t id,ChunkCreateProfile options,uint64_t* created_uid) {
+  if(created_uid) *created_uid=0;
   if (!options.ValidProfile()) return {Code::kInvalidArgument,"invalid replica type or shard"};
-  return impl_->Submit(Operation::Create,id,options.capacity,options.Flags(),{});
+  return impl_->Submit(Operation::Create,id,options.capacity,options.Flags(),{},options.creation_tag,nullptr,nullptr,created_uid);
 }
 Result ClientCore::Append(uint64_t id,uint64_t unique_id, uint64_t expect_offset,std::string_view data) { return impl_->Submit(Operation::Append,id,expect_offset,data.size(),data,unique_id); }
 Result ClientCore::AppendWithResult(uint64_t id,uint64_t unique_id, uint64_t expect_offset,std::string_view data,kytestore_append_info_t& info) {
@@ -607,7 +660,7 @@ Result ClientCore::AppendWithResult(uint64_t id,uint64_t unique_id, uint64_t exp
 Result ClientCore::MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t observed_eof) {
   return impl_->Submit(Operation::MarkReadOnly,id,observed_eof,unique_id,{});
 }
-Result ClientCore::ReadInto(uint64_t id,uint64_t offset,size_t length,void* output) { return impl_->Submit(Operation::Read,id,offset,length,{},0,output); }
+Result ClientCore::ReadInto(uint64_t id,uint64_t offset,size_t length,void* output,uint64_t uid) { return impl_->Submit(Operation::Read,id,offset,length,{},uid,output); }
 Result ClientCore::ReadAllocated(uint64_t id,uint64_t offset,size_t length,ReadAllocator allocate,void* context) {
   if(!allocate) return {Code::kInvalidArgument,"null read allocator"};
   return impl_->Submit(Operation::Read,id,offset,length,{},0,nullptr,nullptr,nullptr,allocate,context);
@@ -618,10 +671,13 @@ Result ClientCore::Read(uint64_t id,uint64_t offset,size_t length,std::string& o
   },&output);
   if(result.ok()) output.resize(length); else output.clear(); return result;
 }
-Result ClientCore::GetInfo(uint64_t id,ChunkInfo& info) { return impl_->Submit(Operation::Info,id,0,0,{},0,nullptr,&info); }
+Result ClientCore::GetInfo(uint64_t id,ChunkInfo& info,uint64_t creation_tag) { return impl_->Submit(Operation::Info,id,0,0,{},creation_tag,nullptr,&info); }
 Result ClientCore::Trim(uint64_t id,uint64_t uid,uint64_t offset,uint64_t length) { return impl_->Submit(Operation::Trim,id,offset,length,{},uid); }
-Result ClientCore::Seal(uint64_t id,kytestore_seal_info_t& decision) {
-  return impl_->Submit(Operation::Seal,id,0,0,{},0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&decision);
+Result ClientCore::FreezeChunk(uint64_t id,uint64_t uid,ChunkFreezeToken token,ChunkInfo& info) {
+  return impl_->Submit(Operation::Freeze,id,0,0,{},uid,nullptr,&info,nullptr,nullptr,nullptr,nullptr,nullptr,&token);
+}
+Result ClientCore::Seal(uint64_t id,kytestore_seal_info_t& decision,ChunkFreezeToken token) {
+  return impl_->Submit(Operation::Seal,id,0,0,{},0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,&decision,token.Empty()?nullptr:&token);
 }
 Result ClientCore::Delete(uint64_t id,uint64_t uid) { return impl_->Submit(Operation::Delete,id,0,0,{},uid); }
 } // namespace kytestore::client

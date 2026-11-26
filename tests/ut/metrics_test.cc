@@ -118,10 +118,10 @@ class MetricsTest {
     assert(!reporter.OpenMetrics());assert(reporter.Start(&scheduler).ok());assert(!reporter.Start().ok());
     ChunkServerAdminEndpoint endpoint(server,{},&reporter);
     assert(endpoint.Execute("GET").find("metrics_interval_seconds=1")!=std::string::npos);
-    assert(endpoint.Execute("SET metrics_interval_seconds=3 max_qps=0").starts_with("ERR"));
+    assert(endpoint.Execute("SET metrics_interval_seconds=3 max_control_qps=-2").starts_with("ERR"));
     assert(reporter.IntervalSeconds()==1);
-    assert(endpoint.Execute("SET max_qps=123 metrics_interval_seconds=0").starts_with("ERR"));
-    assert(server.GetAdmissionConfig().max_qps!=123);
+    assert(endpoint.Execute("SET max_control_qps=123 metrics_interval_seconds=0").starts_with("ERR"));
+    assert(server.GetAdmissionConfig().control.max_qps!=123);
     assert(endpoint.Execute("SET metrics_interval_seconds=2").starts_with("OK"));
     assert(reporter.IntervalSeconds()==2);
     assert(endpoint.Execute("SET metrics_interval_seconds=1").starts_with("OK"));

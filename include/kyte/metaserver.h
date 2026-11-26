@@ -1,21 +1,71 @@
 #pragma once
 #include "kyte/config.h"
 #include "kyte/lifecycle.h"
+#include "kyte/meta/service.h"
+#include "kyte/protocol/control_listener.h"
+#include "kyte/root/client.h"
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <optional>
+#include <mutex>
+#include <thread>
+
 namespace kyte::v2 {
-// Phase 1 module skeleton; Start does not launch a service.
+struct MetaServerNetworkOptions {
+  std::vector<root::ChunkServerEndpoint> rootserver_endpoints;
+  std::string address = "127.0.0.1";
+  uint16_t port = 9800;
+  unsigned workers = 4;
+  uint64_t heartbeat_interval_seconds = root::LeasePolicy::kDefaultIntervalSeconds;
+};
+
+// Injected dependencies outlive the host. Network hosts resolve their namespace before opening a store.
 class MetaServer {
  public:
   MetaServer() = default;
   ~MetaServer();
   MetaServer(const MetaServer&) = delete;
   MetaServer& operator=(const MetaServer&) = delete;
-  Status Initialize(const ControlPlaneOptions& options);
+  Status Initialize(const ControlPlaneOptions&, std::vector<root::ChunkServerEndpoint> roots = {});
+  Status Initialize(const ControlPlaneOptions&, meta::MetadataStore&, root::RootService&,
+                    meta::ChunkControlClient&, meta::ServiceOptions);
+#ifdef KYTE_META_MYSQL
+  Status Initialize(const ControlPlaneOptions&, root::RootService&, meta::ChunkControlClient&, meta::ServiceOptions);
+#endif
+  // An injected store is useful to an embedded host. Otherwise the verified MySQL schema is used.
+  Status Initialize(const ControlPlaneOptions&, const MetaServerNetworkOptions&, meta::ChunkControlClient&,
+                    meta::ServiceOptions = {}, meta::MetadataStore* store = nullptr);
+  meta::Service* Api() noexcept;
+  uint16_t port() const noexcept { return listener_.port(); }
+  root::Result ListLiveDisks(const root::DiskPage&, std::vector<root::LiveDisk>&, uint64_t timeout_us = UINT64_MAX) const;
   Status Start();
   void Stop() noexcept;
   void Close() noexcept;
   ModuleState state() const noexcept;
  private:
+  Status Configure(const ControlPlaneOptions&, root::RootService&, meta::ChunkControlClient&, meta::ServiceOptions, meta::MetadataStore*);
+  root::Result Bind();
+  void RunMembershipLoop();
+  void RunMaintenanceLoop(bool physical);
+  void Handle(int fd);
   Lifecycle lifecycle_;
-  ControlPlaneOptions options_;
+  ControlPlaneOptions config_;
+  std::optional<MetaServerNetworkOptions> network_;
+  meta::ServiceOptions settings_;
+  uint64_t namespace_id_ = 0;
+  std::unique_ptr<root::RootServerClient> root_;
+  root::RootService* membership_ = nullptr;
+  meta::ChunkControlClient* chunks_ = nullptr;
+  meta::MetadataStore* storage_ = nullptr;
+  std::unique_ptr<meta::MetadataStore> store_;
+  std::unique_ptr<meta::Service> api_;
+  std::atomic<meta::Service*> ready_{nullptr};
+  protocol::ControlListener listener_;
+  root::MetaServerReport report_;
+  std::thread membership_thread_, scheduler_, physical_worker_;
+  std::mutex stop_mutex_;
+  std::condition_variable stop_cv_;
+  bool stopping_ = false;
 };
 }

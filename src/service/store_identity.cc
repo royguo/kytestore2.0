@@ -5,22 +5,12 @@
 #include <filesystem>
 #include <fcntl.h>
 #include <sys/file.h>
-#include <sys/random.h>
+#include "kytestore/system_util.h"
 #include <sys/stat.h>
 
 namespace kyte::v2::local {
 Result StoreIdentity::RandomId(std::string& out) {
-  std::array<unsigned char,16> bytes;
-  for(size_t offset=0;offset<bytes.size();) {
-    const auto n=::getrandom(bytes.data()+offset,bytes.size()-offset,0);
-    if(n<0 && errno==EINTR) continue;
-    if(n<=0) return IoUtil::Error("generate storage identity");
-    offset+=size_t(n);
-  }
-  constexpr char digits[]="0123456789abcdef";
-  out.clear(); out.reserve(2*bytes.size());
-  for(auto b:bytes) { out.push_back(digits[b>>4]); out.push_back(digits[b&15]); }
-  return {};
+  return kytestore::SystemUtil::RandomStorageId(out) ? Result{} : IoUtil::Error("generate storage identity");
 }
 
 Result StoreIdentity::LoadNode(const std::string& path,bool allow_create,std::string& id) {

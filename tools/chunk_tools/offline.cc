@@ -92,6 +92,8 @@ class OfflineDisk {
       records.push_back({{"chunk_journal_sn", r.chunk_journal_sn},
                          {"chunk_id", r.id},
                          {"unique_id", r.unique_id},
+                         {"writer_epoch", r.control.freeze.writer_epoch},
+                         {"freeze_operation_id", r.control.freeze.freeze_operation_id},
                          {"operation", operation},
                          {"state", kChunkStatusNames[size_t(r.status.Summary())]},
                          {"logical_bytes", r.length},

@@ -1,0 +1,212 @@
+{
+  "date": "2026-11-24",
+  "base_commit": "0dc0c5a3c6d1661d608319ef95335abc3501ca51",
+  "revision": "Working tree on the indicated base. Source fingerprint includes the files listed in sorted order.",
+  "selected_sources_sha256": "4da2873d7f4848632dfe652ea59013ac22c7083a8884bcc1b0875460b977226e",
+  "fingerprint_method": "SHA256 of each UTF-8 relative path, NUL, and raw SHA256 of file contents, concatenated in path order.",
+  "fingerprinted_files": [
+    "include/kyte/meta/arguments.h",
+    "include/kyte/meta/blob_validation.h",
+    "include/kyte/meta/client.h",
+    "include/kyte/meta/maintenance.h",
+    "include/kyte/meta/service.h",
+    "include/kyte/meta/store.h",
+    "include/kyte/meta/types.h",
+    "include/kyte/metaserver.h",
+    "src/metaserver/arguments.cc",
+    "src/metaserver/catalog.cc",
+    "src/metaserver/groups.cc",
+    "src/metaserver/lifecycle.cc",
+    "src/metaserver/maintenance.cc",
+    "src/metaserver/metaserver.cc",
+    "src/metaserver/service.cc",
+    "tests/chaos/metaserver_chaos.cc",
+    "tests/chaos/run.py",
+    "tests/ut/metaserver_api_test.cc",
+    "tests/ut/metaserver_fixture.cc",
+    "tests/ut/metaserver_fixture.h",
+    "tests/ut/metaserver_service_test.cc"
+  ],
+  "environment": "One Linux x86-64 host, Clang 16.0.6 and libc++. Main chaos campaigns used the Release driver.",
+  "standalone_dependencies": "Two in-process MetaServer objects share a serializable in-memory store, a mock RS disk directory and mock CS units. A service restart recreates both MS objects and preserves those dependencies.",
+  "assertions": [
+    "Exactly one winner under concurrent name mutation. Replaying a control mutation reproduces the same decision after a lost response.",
+    "UAW preparation remains invisible. Atomic publication preserves the logical suffix and EOF.",
+    "Independent expected bytes match reads reconstructed from the published mappings and physical mock units on healthy reads.",
+    "Takeover fences the old writer and recovers an acknowledged tail before Checkin. Sync observes durable mock evidence.",
+    "Repair excludes damaged sources, obtains the current trim decision and re-admits a repaired source. The final delete drains physical inventory and outstanding work."
+  ],
+  "unit_tests": [
+    {
+      "configuration": "Release, Photon, SPDK AIO, fault hooks, engine experiments, Prometheus and MySQL 8.4.13 with the stock REPEATABLE-READ default",
+      "passed": 62,
+      "failed": 0,
+      "elapsed_seconds": 164.37
+    },
+    {
+      "configuration": "Debug, standalone, fault hooks enabled",
+      "passed": 18,
+      "failed": 0,
+      "elapsed_seconds": 3.54
+    },
+    {
+      "configuration": "Release, standalone, fault hooks disabled",
+      "passed": 17,
+      "failed": 0,
+      "elapsed_seconds": 1.23
+    }
+  ],
+  "release_campaigns": [
+    {
+      "first_seed": 62001,
+      "last_seed": 62036,
+      "rounds": 36,
+      "trials_per_round": 126,
+      "fault_ppm_per_site": 50000,
+      "trials": 4536,
+      "service_restarts": 38101,
+      "retries": 56768,
+      "verified_bytes": 183108530,
+      "injected_faults": 91239,
+      "site_hits": {
+        "ms.cs.after_apply": 9359,
+        "ms.cs.after_fence": 1605,
+        "ms.cs.apply": 10089,
+        "ms.cs.fence": 1746,
+        "ms.cs.inspect": 283,
+        "ms.cs.inventory": 237,
+        "ms.rs.list": 1671,
+        "ms.store.after_commit": 18669,
+        "ms.store.before_commit": 19642,
+        "ms.store.begin": 20991,
+        "ms.store.read": 6947
+      },
+      "driver_sha256": "6f0ae3f3963d3bc1d3329b67ef2afbffb57398ce1300c4c6428ef0ac2a06813e",
+      "run_manifest_sha256": "e481c0b4711d9b77ea3944f08e453b66c3eac569970aa96709ad27a3a30cca44"
+    },
+    {
+      "first_seed": 82001,
+      "last_seed": 82012,
+      "rounds": 12,
+      "trials_per_round": 90,
+      "fault_ppm_per_site": 150000,
+      "trials": 1080,
+      "service_restarts": 14016,
+      "retries": 43753,
+      "verified_bytes": 43496484,
+      "injected_faults": 99512,
+      "site_hits": {
+        "ms.cs.after_apply": 9636,
+        "ms.cs.after_fence": 1546,
+        "ms.cs.apply": 11585,
+        "ms.cs.fence": 1874,
+        "ms.cs.inspect": 242,
+        "ms.cs.inventory": 178,
+        "ms.rs.list": 1714,
+        "ms.store.after_commit": 18094,
+        "ms.store.before_commit": 21333,
+        "ms.store.begin": 24985,
+        "ms.store.read": 8325
+      },
+      "driver_sha256": "6f0ae3f3963d3bc1d3329b67ef2afbffb57398ce1300c4c6428ef0ac2a06813e",
+      "run_manifest_sha256": "0e04f6275681ecefb183f854f5ed565158032058de9cbbbb4ae96ea0174aedd7"
+    },
+    {
+      "first_seed": 92001,
+      "last_seed": 92008,
+      "rounds": 8,
+      "trials_per_round": 60,
+      "fault_ppm_per_site": 300000,
+      "trials": 480,
+      "service_restarts": 15636,
+      "retries": 75652,
+      "verified_bytes": 19443735,
+      "injected_faults": 190665,
+      "site_hits": {
+        "ms.cs.after_apply": 15242,
+        "ms.cs.after_fence": 2348,
+        "ms.cs.apply": 21669,
+        "ms.cs.fence": 3429,
+        "ms.cs.inspect": 448,
+        "ms.cs.inventory": 216,
+        "ms.rs.list": 2764,
+        "ms.store.after_commit": 27613,
+        "ms.store.before_commit": 39922,
+        "ms.store.begin": 56677,
+        "ms.store.read": 20337
+      },
+      "driver_sha256": "6f0ae3f3963d3bc1d3329b67ef2afbffb57398ce1300c4c6428ef0ac2a06813e",
+      "run_manifest_sha256": "ca0ff30a1e1eb0627d8ef1ab7c97f4bcaef23ee26a97033d17abf5420c472396"
+    }
+  ],
+  "release_totals": {
+    "rounds": 56,
+    "trials": 6096,
+    "service_restarts": 67753,
+    "retries": 176173,
+    "verified_bytes": 246048749,
+    "injected_faults": 381416
+  },
+  "separate_ci_smoke": {
+    "first_seed": 17001,
+    "last_seed": 17003,
+    "rounds": 3,
+    "trials_per_round": 30,
+    "fault_ppm_per_site": 50000,
+    "trials": 90,
+    "service_restarts": 779,
+    "retries": 1150,
+    "verified_bytes": 3510059,
+    "injected_faults": 1796,
+    "site_hits": {
+      "ms.cs.after_apply": 197,
+      "ms.cs.after_fence": 31,
+      "ms.cs.apply": 199,
+      "ms.cs.fence": 31,
+      "ms.cs.inspect": 14,
+      "ms.cs.inventory": 3,
+      "ms.rs.list": 34,
+      "ms.store.after_commit": 389,
+      "ms.store.before_commit": 367,
+      "ms.store.begin": 392,
+      "ms.store.read": 139
+    },
+    "driver_sha256": "6f0ae3f3963d3bc1d3329b67ef2afbffb57398ce1300c4c6428ef0ac2a06813e",
+    "run_manifest_sha256": "fa0cd60b4cca9a3af208620c3e6c5e7480f93089f1d64b2607b4948711c5052e"
+  },
+  "separate_sanitizer": {
+    "configuration": "Debug, address, leak and undefined behavior sanitizers",
+    "campaign": {
+      "first_seed": 47201,
+      "last_seed": 47203,
+      "rounds": 3,
+      "trials_per_round": 18,
+      "fault_ppm_per_site": 80000,
+      "trials": 54,
+      "service_restarts": 511,
+      "retries": 1027,
+      "verified_bytes": 2191594,
+      "injected_faults": 1943,
+      "site_hits": {
+        "ms.cs.after_apply": 179,
+        "ms.cs.after_fence": 33,
+        "ms.cs.apply": 218,
+        "ms.cs.fence": 36,
+        "ms.cs.inspect": 6,
+        "ms.cs.inventory": 2,
+        "ms.rs.list": 31,
+        "ms.store.after_commit": 378,
+        "ms.store.before_commit": 428,
+        "ms.store.begin": 457,
+        "ms.store.read": 175
+      },
+      "driver_sha256": "68c27832ad6b2323cd884289b5f757278141f5363c592bfa8e95ab003140304c",
+      "run_manifest_sha256": "7933e0e2d872c52d0a3e6b44d625a0cf87fd2734046f6aa08e31b84a8b659673"
+    }
+  },
+  "observations": [
+    "An earlier runner gated maintenance on receiving a successful Pending reply. With 30 percent independent per-site failures, seed 92004 could exhaust its poll budget. Subsequent attempts drive maintenance independently of the foreground reply. The final 30 percent campaign includes that seed.",
+    "An additional full-suite run used the RS chaos MySQL setting READ-UNCOMMITTED. The generic default-policy SQL pool inherited this and its committed-read test failed. The full regression above uses stock MySQL isolation. An MS production store must enforce the serializable transaction contract."
+  ],
+  "scope": "These runs exercise MS decisions and retries. Process-level database recovery, production MS RPC and EC data-plane durability require separate integration tests."
+}

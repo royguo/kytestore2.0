@@ -121,6 +121,12 @@ LocalChunkStore::LocalChunkStore(ChunkFS& fs, std::size_t tail_cache_bytes,
 
 // On the owner, reserve prospective allocations before the first yielding operation.
 // A partially allocated request may be counted twice until it completes; a peer can retry Busy.
+bool LocalChunkStore::AcceptsNewGroups() const {
+  DiskAllocationSpace space;
+  if (IsFenced() || !fs_.GetDiskAllocation(space).ok()) return false;
+  return !space.unit_bytes || space.AllowsGrowth(stop_writing_capacity_rate_,space.UnitsFor(kPageBytes),reserved_write_units_);
+}
+
 struct LocalChunkStore::WriteReservation {
   LocalChunkStore& store;
   uint64_t units=0;
@@ -134,14 +140,12 @@ struct LocalChunkStore::WriteReservation {
     const uint64_t used=space.total_units-space.free_units;
     const uint64_t growth=requested_extent==allocated_extent ? 0 :
                           space.UnitsFor(requested_extent)-space.UnitsFor(allocated_extent);
-    using Wide=unsigned __int128;
-    const auto threshold=Wide(space.total_units)*store.stop_writing_capacity_rate_;
-    if(Wide(used)*100>=threshold || (Wide(used)+growth)*100>threshold) {
+    if(!space.AllowsGrowth(store.stop_writing_capacity_rate_,growth)) {
       result={Code::kNoSpace,"disk write watermark "+std::to_string(store.stop_writing_capacity_rate_)+
           "%: used_bytes="+std::to_string(used*space.unit_bytes)+
           ", usable_bytes="+std::to_string(space.total_units*space.unit_bytes)+
           ", growth_bytes="+std::to_string(growth*space.unit_bytes)};
-    } else if((Wide(used)+growth+store.reserved_write_units_)*100>threshold) {
+    } else if(!space.AllowsGrowth(store.stop_writing_capacity_rate_,growth,store.reserved_write_units_)) {
       result={Code::kBusy,"disk write watermark reserved by in-flight writes"};
     } else {
       units=growth;
@@ -274,7 +278,7 @@ Result LocalChunkStore::PutState(std::uint64_t id, const ChunkState& state) try 
   if(!result.ok() && lifecycle_) { kv_->InvalidateSnapshot(); lifecycle_failed_=true; }
   return result;
 } catch(...) { if(lifecycle_) { kv_->InvalidateSnapshot(); lifecycle_failed_=true; } throw; }
-Result LocalChunkStore::PersistState(std::uint64_t id, ChunkState& state,bool physical_delete,uint64_t replaces,bool install) {
+Result LocalChunkStore::PersistState(uint64_t id,ChunkState& state,LifecycleChange change,uint64_t retired_uid) {
   kytestore::tracing::StageTimer wait(IoStage::JournalWait);
   while (lifecycle_busy_) {
     if (!cooperative_yield_) return {Code::kConflict, "lifecycle requires cooperative scheduler"};
@@ -283,11 +287,14 @@ Result LocalChunkStore::PersistState(std::uint64_t id, ChunkState& state,bool ph
   wait.Stop();
   if (lifecycle_failed_) return {Code::kJournalUnavailable, "lifecycle journal unavailable; server fenced"};
   ChunkState current;
-  if(install && (repair_target_!=id || GetState(id,current).code!=Code::kBusy))
+  if(change==LifecycleChange::Install && (repair_target_!=id || GetState(id,current).code!=Code::kBusy))
     return {Code::kConflict,"installation reservation changed"};
-  if(replaces && (!GetState(id,current).ok() || current.unique_id!=replaces || !current.CanReplaceWith(state.target)))
+  if(change==LifecycleChange::Replace && (!GetState(id,current).ok() || current.unique_id!=retired_uid || !current.CanReplaceWith(state.target)))
     return {Code::kConflict,"old repair instance has changed"};
-  if (IsBroken(state.status)) {
+  if(change==LifecycleChange::Freeze && (marking_.contains(id) || !GetState(id,current).ok() || current.unique_id!=state.unique_id ||
+                  current.chunk_journal_sn!=state.chunk_journal_sn))
+    return {Code::kBusy,"local evidence changed while freezing"};
+  if (change!=LifecycleChange::Freeze && IsBroken(state.status)) {
     if(GetState(id,current).ok() && current.unique_id!=state.unique_id) return {Code::kConflict,"retired chunk instance"};
     if (deleting_.contains(id) || (GetState(id,current).ok() && current.status==ChunkStatus::LogicalDeleted))
       return {Code::kConflict,"delete superseded broken transition"};
@@ -313,12 +320,18 @@ Result LocalChunkStore::PersistState(std::uint64_t id, ChunkState& state,bool ph
   }
   if(recovering_id_==id && !IsBroken(state.status) && fenced_.contains(id))
     return {Code::kConflict,"recovery superseded by foreground isolation"};
-  if(!replaces && state.status==ChunkStatus::Sealed && fenced_.contains(id) && !(publishing_repair_ && repair_target_==id))
+  if(change!=LifecycleChange::Replace && state.status==ChunkStatus::Sealed && fenced_.contains(id) && !(publishing_repair_ && repair_target_==id))
     return {Code::kChunkBroken,"chunk isolated before seal journal"};
   lifecycle_busy_=true;
   struct Guard { bool& busy; ~Guard() { busy=false; } } guard{lifecycle_busy_};
-  auto result=physical_delete?lifecycle_->PhysicalDelete(id,state.chunk_journal_sn):
-      install?lifecycle_->Install(id,state):replaces?lifecycle_->Replace(id,replaces,state):lifecycle_->Persist(id,state);
+  Result result;
+  switch(change) {
+    case LifecycleChange::Update:
+    case LifecycleChange::Freeze: result=lifecycle_->Persist(id,state); break;
+    case LifecycleChange::PhysicalDelete: result=lifecycle_->PhysicalDelete(id,state.chunk_journal_sn); break;
+    case LifecycleChange::Install: result=lifecycle_->Install(id,state); break;
+    case LifecycleChange::Replace: result=lifecycle_->Replace(id,retired_uid,state); break;
+  }
   if (!result.ok()) lifecycle_failed_ = true;
   return result;
 }
@@ -468,6 +481,11 @@ Code LocalChunkStore::CheckAppendTarget(uint64_t id,uint64_t unique_id,uint64_t 
   if(IsFenced() || HasMutation(id) || RepairMutationBlocked(id) || fenced_.contains(id)) return Code::kOk;
   ChunkState state;
   if(!GetState(id,state).ok()) return Code::kOk;
+  if(state.unique_id==unique_id && state.status==ChunkStatus::Frozen) {
+    observation.observed_eof=state.length;
+    observation.unique_id=state.unique_id;
+    return Code::kChunkFrozen;
+  }
   if(state.unique_id==unique_id && (state.status!=ChunkStatus::Writable || state.target.revision ||
       state.NeedsWriteRecovery() || state.length==expect_offset)) return Code::kOk;
   observation.observed_eof=state.length;
@@ -486,6 +504,7 @@ Result LocalChunkStore::MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t obs
   if(state.status==ChunkStatus::LogicalDeleted) return {Code::kChunkDeleted,"deleted chunk"};
   if(state.status==ChunkStatus::BrokenNotAvailable || ReadUnavailable(id)) return {Code::kChunkBroken,"chunk unavailable"};
   if(state.status==ChunkStatus::Sealed) return {Code::kChunkSealed,"chunk already sealed"};
+  if(state.status.phase==ChunkPhase::Frozen) return {Code::kChunkFrozen,"chunk is frozen for writer recovery"};
   if(fenced_.contains(id) && state.status!=ChunkStatus::BrokenReadOnly) return {Code::kBusy,"isolation journal pending"};
   return Fence(id,state,{},ChunkStatus::BrokenReadOnly);
 }
@@ -594,7 +613,8 @@ Result LocalChunkStore::ReadTail(std::uint64_t id,const ChunkState& state,TailSn
   }
   return {};
 }
-Result LocalChunkStore::Create(std::uint64_t id,ChunkCreateProfile options) try {
+Result LocalChunkStore::Create(std::uint64_t id,ChunkCreateProfile options,uint64_t* created_uid) try {
+  if (created_uid) *created_uid=0;
   ExceptionFence effects{lifecycle_failed_};
   if(options==ChunkCreateProfile{}) options=fs_.DefaultCreateOptions(default_capacity_);
   if(!options.ValidProfile() || !ChunkFormat::ValidExtent(options.capacity,0))
@@ -634,15 +654,18 @@ Result LocalChunkStore::Create(std::uint64_t id,ChunkCreateProfile options) try 
   result = PutState(id, state);
   if(!result.ok() && lifecycle_)
     return {Code::kJournalUnavailable,"create committed; local directory fenced until replay"};
+  if(result.ok() && created_uid) *created_uid=state.unique_id;
   return result;
 } catch(const std::bad_alloc&) { return {Code::kOutOfMemory,{}}; } catch(...) { return {Code::kInternal,{}}; }
 Result LocalChunkStore::Stat(std::uint64_t id, ChunkState& state) try { return Load(id, state); } catch(const std::bad_alloc&) { return {Code::kOutOfMemory,{}}; } catch(...) { return {Code::kInternal,{}}; }
-Result LocalChunkStore::GetInfo(std::uint64_t id,ChunkInfo& info) try {
+Result LocalChunkStore::GetInfo(std::uint64_t id,ChunkInfo& info,uint64_t creation_tag) try {
   info={};
   if (IsFenced()) return {Code::kJournalUnavailable,"lifecycle journal unavailable; server fenced"};
   ChunkState state;
   auto result=GetState(id,state);
   if(!result.ok()) return result;
+  if(creation_tag && (state.options.creation_tag!=creation_tag || state.replacement))
+    return {Code::kConflict,"local instance does not match the Create tag"};
   const auto fence=fenced_.find(id);
   if(state.status!=ChunkStatus::LogicalDeleted && fence!=fenced_.end()) {
     state.SetStatus(fence->second.status);
@@ -650,9 +673,10 @@ Result LocalChunkStore::GetInfo(std::uint64_t id,ChunkInfo& info) try {
     if(fence->second.damage) state.damage=fence->second.damage;
     state.recheck_pending=false;
   }
-  const auto flags=state.recovery_flags | (state.pending_write?kytestore::client::kWriteRecoveryRequired:0U) | (state.recheck_pending ? kytestore::client::kRecoveryRetryPending : 0U);
+  const auto flags=state.recovery_flags | (state.replacement ? uint32_t(KYTESTORE_REPAIR_INSTALLED) : 0U) | (state.pending_write?kytestore::client::kWriteRecoveryRequired:0U) | (state.recheck_pending ? kytestore::client::kRecoveryRetryPending : 0U);
   info={id,state.length,state.options.capacity,state.seal_time,state.chunk_journal_sn,
         state.status,flags,state.options.preallocate,state.ReadableEnd(),state.target.revision,state.target.size,state.target.time,state.unique_id};
+  info.freeze=state.freeze;
   if(state.damage) {
     info.damage_reasons=state.damage->reasons; info.damage_range_count=state.damage->count;
     for(size_t i=0;i<info.damage_range_count;++i) info.damaged_pages[i]={state.damage->pages[i].first,state.damage->pages[i].count};
@@ -673,7 +697,7 @@ Result LocalChunkStore::ReclaimDeleted(uint64_t id) try {
   // Both backends confirm durable absence, including retries after a crash.
   result=fs_.Delete(state.Object(id));
   if(!result.ok()) return result;
-  result=PersistState(id,state,true);
+  result=PersistState(id,state,LifecycleChange::PhysicalDelete);
   if(!result.ok()) return result;
   result=kv_->EraseDeleted(id,state.chunk_journal_sn);
   if(!result.ok()) { lifecycle_failed_=true; kv_->InvalidateSnapshot(); return result; }
@@ -688,9 +712,9 @@ Result LocalChunkStore::RetryRecovery(uint64_t id) try {
   auto result=GetState(id,state);
   if(!result.ok()) return result;
   if(state.NeedsReclaim()) return ReclaimDeleted(id);
-  if(state.NeedsSeal()) { uint64_t observed; return FinalizeSeal(id,state.unique_id,state.target,observed); }
+  if(state.NeedsSeal()) { uint64_t observed; return FinalizeSeal(id,state.unique_id,state.target,observed,state.freeze); }
   if(!state.recheck_pending) return {};
-  if(deleting_.contains(id) || recovering_id_) return {Code::kBusy,{}};
+  if(deleting_.contains(id) || recovering_id_ || HasMutation(id)) return {Code::kBusy,{}};
   recovering_id_=id;
   struct Guard { std::optional<uint64_t>& id; ~Guard() { id.reset(); } } guard{recovering_id_};
   // Keep the published Broken state throughout physical inspection and journal sync.
@@ -773,6 +797,7 @@ Result LocalChunkStore::Append(uint64_t id,uint64_t unique_id,ChunkBuffer& input
   if (!unique_id) return {Code::kInvalidArgument,"append requires the local unique_id"};
   if (state.unique_id && !IsFenced() && state.unique_id!=unique_id) return {Code::kConflict,"append target unique_id changed"};
   if (!result.ok()) return result;
+  if (state.status == ChunkStatus::Frozen) return {Code::kChunkFrozen,"chunk is frozen for writer recovery"};
   if (state.status != ChunkStatus::Writable) return {Code::kChunkSealed, "chunk is sealed"};
   if (state.NeedsWriteRecovery() || state.target.revision) return {Code::kConflict,"chunk writes require tail recovery"};
   result=kytestore::client::ValidatePayload(input.length); if(!result.ok()) return result;
@@ -958,9 +983,63 @@ Result LocalChunkStore::VerifyPendingAppend(uint64_t id,ChunkState& state) {
   }
   return {};
 }
-Result LocalChunkStore::FinalizeSeal(uint64_t id,uint64_t uid,SealTarget target,uint64_t& observed) try {
+Result LocalChunkStore::FreezeChunk(uint64_t id,uint64_t uid,ChunkFreezeToken token,ChunkInfo& observation) try {
+  observation={};
+  if(!uid || !token.Valid()) return {Code::kInvalidArgument,"freeze requires UID, writer epoch and freeze operation ID"};
+  if(lifecycle_failed_ || !lifecycle_) return {Code::kJournalUnavailable,"cannot persist writer freeze"};
+  if(HasMutation(id) || RepairMutationBlocked(id) || deleting_.contains(id) || recovering_id_==id || marking_.contains(id))
+    return {Code::kBusy,"target has an active mutation"};
+  Mutation mutation(*this,id);
+  ChunkState state;
+  auto result=GetState(id,state);
+  if(!result.ok()) return result;
+  if(state.unique_id!=uid) return {Code::kConflict,"freeze belongs to a retired replica"};
+  if(state.NeedsReclaim()) return {Code::kChunkDeleted,"deleted chunk"};
+  if(!state.freeze.Empty() && state.freeze!=token) return {Code::kConflict,"different writer recovery owns this instance"};
+  if(state.WasSealed()) return {Code::kChunkSealed,"replica already finalized"};
+  if(state.target.revision) return {Code::kConflict,"replica already has a final seal decision"};
+  if(state.recheck_pending) return {Code::kBusy,"local IO inspection pending"};
+  if(state.freeze==token && !state.NeedsWriteRecovery()) return GetInfo(id,observation);
+  if(state.NeedsWriteRecovery() && !state.pending_write)
+    return kytestore::client::UnknownMutation({Code::kConflict,"local tail needs storage recovery"});
+  SealGuard guard(*this,id);
+  result=lifecycle_->AdmitChange();
+  if(!result.ok()) return result;
+  const bool first=state.freeze.Empty();
+  const auto previous_health=state.status.health;
+  Result verification;
+  if(state.pending_write && state.status.health==ReplicaHealth::Healthy) {
+    verification=VerifyPendingAppend(id,state);
+  }
+  // A failed Append can have a partial device completion. Keep its fingerprint
+  // and the durable barrier, but withhold a stable-EOF receipt until resolved.
+  const bool uncertain=state.NeedsWriteRecovery();
+  if(first || !uncertain || state.status.health!=previous_health) {
+    state.status.phase=ChunkPhase::Frozen;
+    state.freeze=token;
+    ExceptionFence effects{lifecycle_failed_,true};
+    result=PersistState(id,state,LifecycleChange::Freeze);
+    if(!result.ok()) return lifecycle_failed_?UnknownMutation(std::move(result)):result;
+    result=PutState(id,state);
+    if(!result.ok()) return UnknownMutation(std::move(result));
+    LOG_EVERY_N_SECONDS(INFO,1,kytestore::logging::Fields{uid},"chunk_frozen chunk=%llu writer_epoch=%llu freeze_operation_id=%llu local_eof=%llu chunk_journal_sn=%llu pending_write=%u",
+        (unsigned long long)id,(unsigned long long)token.writer_epoch,(unsigned long long)token.freeze_operation_id,
+        (unsigned long long)state.length,(unsigned long long)state.chunk_journal_sn,unsigned(uncertain));
+  }
+  if(!verification.ok()) return UnknownMutation(std::move(verification));
+  if(uncertain) return kytestore::client::UnknownMutation({Code::kConflict,"frozen replica has an unverified append suffix"});
+  return GetInfo(id,observation);
+} catch(const std::bad_alloc&) {
+  Result error{Code::kOutOfMemory,{}};
+  return lifecycle_failed_?UnknownMutation(std::move(error)):error;
+} catch(...) {
+  Result error{Code::kInternal,{}};
+  return lifecycle_failed_?UnknownMutation(std::move(error)):error;
+}
+Result LocalChunkStore::FinalizeSeal(uint64_t id,uint64_t uid,SealTarget target,uint64_t& observed,ChunkFreezeToken token) try {
   observed=UINT64_MAX;
-  if(!uid || !target.revision || target.size>uint64_t(INT64_MAX)) return {Code::kInvalidArgument,"invalid seal decision"};
+  if(!uid || !target.revision || target.size>uint64_t(INT64_MAX) || (!token.Empty() && !token.Valid()))
+    return {Code::kInvalidArgument,"invalid seal decision"};
   if(lifecycle_failed_ || !lifecycle_) return {Code::kJournalUnavailable,"cannot persist seal decision"};
   if(HasMutation(id) || RepairMutationBlocked(id) || deleting_.contains(id) || recovering_id_==id ||
      marking_.contains(id)) return {Code::kBusy,"target has an active operation"};
@@ -972,6 +1051,7 @@ Result LocalChunkStore::FinalizeSeal(uint64_t id,uint64_t uid,SealTarget target,
   if(state.unique_id!=uid) return {Code::kConflict,"seal decision belongs to a retired replica"};
   if(!ChunkFormat::ValidExtent(state.options.capacity,target.size)) return {Code::kOutOfRange,"seal size exceeds chunk extent"};
   observed=state.length;
+  if(token!=state.freeze) return {Code::kConflict,"seal does not match the replica's writer recovery"};
   if(state.target.revision && state.target!=target) return {Code::kConflict,"conflicting seal decision"};
   if(state.WasSealed() && (state.length!=target.size || state.seal_time!=target.time))
     return {Code::kConflict,"sealed replica already finalized"};
@@ -980,7 +1060,7 @@ Result LocalChunkStore::FinalizeSeal(uint64_t id,uint64_t uid,SealTarget target,
   if(!state.target.revision) {
     result=lifecycle_->AdmitChange();
     if(!result.ok()) return result;
-    if(state.status==ChunkStatus::Writable && state.pending_write && state.pending_end && target.size>=state.pending_end) {
+    if(state.status.health==ReplicaHealth::Healthy && state.pending_write && state.pending_end && target.size>=state.pending_end) {
       result=VerifyPendingAppend(id,state);
       if(!result.ok()) return result;
     }
@@ -1056,16 +1136,13 @@ Result LocalChunkStore::SealChecked(uint64_t id,uint64_t uid,std::optional<uint6
   auto result = Load(id, state);
   if (!result.ok()) return result;
   if(state.unique_id!=uid) return {Code::kConflict,"seal belongs to a retired replica"};
+  if(!state.freeze.Empty()) return {Code::kConflict,"writer recovery must finalize this instance"};
   actual=state.length;
   if(expected && actual!=*expected) return {Code::kOffsetMismatch,"local EOF differs from seal target"};
   if (state.status == ChunkStatus::Sealed) return {};
   if (state.NeedsWriteRecovery() || state.target.revision) return {Code::kConflict,"chunk writes require tail recovery"};
   if (!lifecycle_) return {Code::kInvalidArgument, "seal requires lifecycle journal"};
-  sealing_.insert(id);
-  struct SealGuard {
-    std::set<uint64_t>& active; uint64_t id;
-    ~SealGuard() { active.erase(id); }
-  } seal_guard{sealing_,id};
+  SealGuard seal_guard(*this,id);
   result=lifecycle_->AdmitChange(); if(!result.ok()) return result;
   effects.armed=true;
   result = fs_.Seal(state.Object(id), state.length, seal_time,state.unique_id);
@@ -1103,6 +1180,7 @@ Result LocalChunkStore::Delete(std::uint64_t id,std::uint64_t unique_id) try {
   if(state.unique_id!=unique_id) return {Code::kConflict,"delete target unique_id changed"};
   if (!lifecycle_) return {Code::kInvalidArgument, "delete requires lifecycle journal"};
   if(state.NeedsReclaim()) return {};
+  if(state.status.phase==ChunkPhase::Frozen) return {Code::kChunkFrozen,"writer recovery must finalize this instance"};
   if(HasMutation(id) || RepairMutationBlocked(id) || recovering_id_==id)
     return {Code::kBusy,"chunk mutation or repair in progress"};
   result=lifecycle_->AdmitChange();
@@ -1170,8 +1248,8 @@ Result LocalChunkStore::Read(uint64_t id,uint64_t offset,size_t length,
 } catch(const std::bad_alloc&) { output.clear();return {Code::kOutOfMemory,{}}; }
   catch(...) { output.clear();return {Code::kInternal,{}}; }
 Result LocalChunkStore::Read(uint64_t id,uint64_t offset,size_t length,
-                             ChunkBuffer& output,IoTrace* trace,IoDeadline deadline) {
-  return ReadData(id,offset,length,output,trace,deadline,false);
+                             ChunkBuffer& output,IoTrace* trace,IoDeadline deadline,uint64_t uid) {
+  return ReadData(id,offset,length,output,trace,deadline,false,uid);
 }
 LocalChunkStore::ReadPin::ReadPin(LocalChunkStore& owner,ChunkObjectKey object)
     : store(owner),key(object),readers(store.active_reads_[key]) {
@@ -1185,7 +1263,7 @@ LocalChunkStore::ReadPin::~ReadPin() {
   }
 }
 Result LocalChunkStore::ReadData(uint64_t id,uint64_t offset,size_t length,ChunkBuffer& output,IoTrace* trace,
-                                 IoDeadline deadline,bool repair_source) try {
+                                 IoDeadline deadline,bool repair_source,uint64_t uid) try {
   IoStageScope chunk_timing(trace,IoStage::Chunk);
   output.Reset();
   if(deadline.Expired()) return IoDeadline::Rejected();
@@ -1193,6 +1271,7 @@ Result LocalChunkStore::ReadData(uint64_t id,uint64_t offset,size_t length,Chunk
   auto size=kytestore::client::ValidatePayload(length);if(!size.ok()) return size;
   ChunkState state;
   auto result=Load(id,state,true);if(!result.ok()) return result;
+  if (uid && uid!=state.unique_id) return {Code::kConflict,"read source instance changed"};
   const auto read_past_end=[](const ChunkState& current) -> Result {
     return {Code::kReadPastEnd,"read exceeds readable_end="+std::to_string(current.ReadableEnd())+
                                ", observed_eof="+std::to_string(current.length)};

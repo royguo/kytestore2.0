@@ -287,7 +287,9 @@ Result ChunkServerAdminEndpoint::Start(uint16_t port) try {
      impl_->options.timeout_us>RuntimeDefaults::kMaxTimeoutUs || !impl_->options.min_accept_interval_us) return {Code::kInvalidArgument,"invalid admin options"};
   impl_->listener.reset(photon::net::new_tcp_socket_server());
   if (!impl_->listener) return AdminTransport::Error();
-  if (impl_->listener->bind_v4localhost(port) < 0 || impl_->listener->listen(16) < 0) {
+  const int reuse_address = 1;
+  if (impl_->listener->setsockopt(SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address)) < 0 ||
+      impl_->listener->bind_v4localhost(port) < 0 || impl_->listener->listen(16) < 0) {
     const auto result = AdminTransport::Error(); impl_->listener.reset(); return result;
   }
   photon::net::EndPoint endpoint;

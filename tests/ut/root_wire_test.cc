@@ -1,4 +1,6 @@
 #include "kyte/protocol/root_rpc.h"
+#include "kyte/protocol/meta_heartbeat.h"
+#include "kyte/protocol/meta_catalog.h"
 #include <cassert>
 #include <cstring>
 
@@ -7,12 +9,20 @@ using namespace kyte::root;
 int Entry(int, char**) {
   RootWire::Request request{RootWire::Request::Report,
       {std::string(32,'a'), {"127.0.0.1", 12}, {std::string(32,'b')}, 1, std::string(32,'c')}, 0};
+  request.namespace_id = 7;
+  request.report.accepts_new_groups = false;
   RootWire::Request decoded{};
   RootWire::Frame frame;
   assert(RootWire::Encode(request, frame).ok());
   assert(RootWire::Decode(frame, decoded).ok());
   assert(decoded.op == request.op && decoded.report.attempt_id == request.report.attempt_id &&
          decoded.report.endpoint == request.report.endpoint);
+  assert(!decoded.report.accepts_new_groups);
+  LiveDisk writable{request.report.node_id, request.report.disk_ids.front(), request.report.endpoint, 7, false, 123};
+  LiveDisk listed;
+  RootWire::Encode(writable, frame);
+  assert(RootWire::Decode(frame, listed).ok() && !listed.accepts_new_groups && listed.remaining_lease_us == 123);
+  assert(RootWire::Encode(request, frame).ok());
   frame.back() = 'x';
   assert(RootWire::Decode(frame, decoded).code == Code::kProtocolError);
   frame.fill('x');
@@ -29,14 +39,59 @@ int Entry(int, char**) {
   assert(RootWire::Decode(frame, parsed).ok() && parsed.heartbeat.status.code == Code::kBusy);
   assert(parsed.heartbeat.retry_after_us == 123 && !parsed.heartbeat.status.message.empty());
   frame.fill(0);
-  constexpr char invalid[] = "KRS1\tREPLY\t999\t0\t0\t\t0\tinvalid";
+  constexpr char invalid[] = "KRS5\tREPLY\t999\t0\t0\t\t0\tinvalid";
   std::memcpy(frame.data(), invalid, sizeof(invalid));
   assert(RootWire::Decode(frame, parsed).code == Code::kProtocolError);
+  request.op = RootWire::Request::List;
+  request.page = {std::string(32,'f'), DiskPage::kMaxEntries};
+  assert(RootWire::Encode(request, frame).ok() && RootWire::Decode(frame, decoded).ok());
+  assert(decoded.page.after_disk_id == request.page.after_disk_id && decoded.page.limit == DiskPage::kMaxEntries);
+  request.page.limit++;
+  assert(!RootWire::Encode(request, frame).ok());
+  LiveDisk disk{std::string(32,'a'),std::string(32,'b'),{"127.0.0.1",65535},UINT64_MAX}, unpacked;
+  RootWire::Encode(disk,frame);
+  assert(RootWire::Decode(frame,unpacked).ok() && unpacked.disk_id == disk.disk_id && unpacked.session == disk.session);
   std::vector<ChunkServerEndpoint> endpoints;
   assert(MembershipPolicy::ParseEndpoints("rs-a:10,127.0.0.1:65535", endpoints).ok() && endpoints.size() == 2);
   for (auto value : {"x", "x:0", ":1", "x:65536", "x:5,", "x:2,,y:3", "x!:1"})
     assert(MembershipPolicy::ParseEndpoints(value, endpoints).code == Code::kInvalidArgument && endpoints.size() == 2);
   assert(MembershipPolicy::ParseEndpoints("", endpoints).ok() && endpoints.empty());
+  using kyte::protocol::MetaHeartbeatWire;
+  kyte::protocol::MetaHeartbeat beat{disk.node_id,disk.disk_id,23,7}, received;
+  assert(MetaHeartbeatWire::Encode(beat,frame).ok() && MetaHeartbeatWire::Decode(frame,received).ok());
+  assert(received.session==beat.session && received.disk_id==beat.disk_id);
+  MetaHeartbeatWire::Reply(7,23,{},frame);
+  assert(MetaHeartbeatWire::CheckReply(7,23,frame).ok() && !MetaHeartbeatWire::CheckReply(7,42,frame).ok());
+  MetaHeartbeatWire::Reply(7,23,{Code::kUnavailable},frame);
+  assert(MetaHeartbeatWire::CheckReply(7,23,frame).code==Code::kUnavailable);
+  using kyte::control::Execution;
+  using kyte::control::FailureScope;
+  Result db_error{Code::kOutcomeUnknown, "commit reply lost"};
+  db_error.cause = Code::kUnavailable;
+  reply = {};
+  reply.heartbeat.status = db_error;
+  RootWire::Encode(reply, frame);
+  assert(RootWire::Decode(frame, parsed).ok() && parsed.heartbeat.status.cause == Code::kUnavailable &&
+         parsed.heartbeat.status.control_hint.execution == Execution::MayHaveApplied);
+  MetaHeartbeatWire::Reply(7, 23, db_error, frame);
+  bool verified = false;
+  auto ack = MetaHeartbeatWire::CheckReply(7, 23, frame, &verified);
+  assert(verified && ack.cause == Code::kUnavailable && ack.control_hint.scope == FailureScope::Dependency);
+  using Catalog = kyte::protocol::MetaCatalogWire;
+  Catalog::Request create{Catalog::Op::Create, 7, 1000, 1, 2, {1024, ReplicaType::Replica, "mirrors", {}, 5}};
+  Catalog::Request catalog_request;
+  assert(Catalog::Encode(create, frame).ok() && Catalog::Decode(frame, catalog_request).ok());
+  assert(catalog_request.blob.replica_type == ReplicaType::Replica && catalog_request.blob.replica_count == 5 &&
+         catalog_request.blob.blob_name == "mirrors");
+  frame[3] = '3';
+  assert(Catalog::Decode(frame, catalog_request).code == Code::kProtocolError);
+  Catalog::Reply receipt{7, {Code::kAlreadyExists}};
+  receipt.status.control_hint.execution = Execution::OperationDecided;
+  Catalog::Encode(receipt, frame);
+  assert(Catalog::Decode(frame, receipt).ok() && receipt.status.control_hint.execution == Execution::OperationDecided);
+  receipt.status.code = Code::kBusy;  // A transient error cannot decide an earlier mutation.
+  Catalog::Encode(receipt, frame);
+  assert(Catalog::Decode(frame, receipt).code == Code::kProtocolError);
   return 0;
 }
 }  // namespace kytestore::tests::root_wire

@@ -131,6 +131,11 @@ Result ChunkJournalReader::Apply(std::optional<ChunkState>& old,const JournalRec
     valid=r.status==ChunkStatus::Writable && !r.length && !r.seal_time;
   else switch(old->status) {
     case ChunkStatus::Writable: valid=r.status!=ChunkStatus::Writable || r.control.pending_write || r.control.target.revision; break;
+    case ChunkStatus::Frozen:
+      valid=r.status.phase==ChunkPhase::Frozen ||
+          (r.status==ChunkStatus::Sealed && old->target.revision && old->target==r.control.target &&
+           r.length==old->target.size && r.seal_time==old->target.time);
+      break;
     case ChunkStatus::Sealed: valid=IsBroken(r.status) || r.status==ChunkStatus::LogicalDeleted ||
         (r.status==ChunkStatus::Sealed && r.control.target.revision && r.seal_time==old->seal_time && r.length==old->length); break;
     case ChunkStatus::BrokenNotAvailable: valid=r.status==ChunkStatus::LogicalDeleted || (r.status==old->status && r.control.target.revision); break;
@@ -145,7 +150,19 @@ Result ChunkJournalReader::Apply(std::optional<ChunkState>& old,const JournalRec
   }
   if(r.recheck_pending && (!old || r.status.HealthyStatus()!=old->status ||
      (old->status==ChunkStatus::Sealed && (old->length!=r.length || old->seal_time!=r.seal_time)))) valid=false;
-  if(old && IsBroken(r.status) && (r.status.phase!=old->status.phase || (old->WasSealed() && (old->length!=r.length || old->seal_time!=r.seal_time)))) valid=false;
+  const bool new_freeze=old && old->status.phase==ChunkPhase::Unsealed && r.status.phase==ChunkPhase::Frozen;
+  if(new_freeze)
+    valid=!old->target.revision && !r.control.target.revision && !r.seal_time && !r.recheck_pending &&
+          (old->status.health==r.status.health || (old->pending_write && r.status.health==ReplicaHealth::BrokenReadOnly));
+  if(old && IsBroken(r.status) && ((!new_freeze && r.status.phase!=old->status.phase) || (old->WasSealed() && (old->length!=r.length || old->seal_time!=r.seal_time)))) valid=false;
+  if(old && !old->freeze.Empty() && r.status!=ChunkStatus::LogicalDeleted && old->freeze!=r.control.freeze) valid=false;
+  if(old && old->freeze.Empty() && !r.control.freeze.Empty() && !new_freeze) valid=false;
+  if(old && old->status.phase==ChunkPhase::Frozen) {
+    if(r.status.phase!=ChunkPhase::Frozen && r.status.phase!=ChunkPhase::Sealed) valid=false;
+    if(r.status.phase==ChunkPhase::Frozen &&
+       ((r.length>old->length && !(old->pending_write && r.length==old->pending_end)) ||
+        (r.length<old->length && (!r.control.target.revision || r.length!=r.control.target.size)))) valid=false;
+  }
   if(old && old->status==ChunkStatus::BrokenReadOnly && r.status==ChunkStatus::BrokenReadOnly && r.read_limit>old->read_limit)
     valid=false;
   if(old && old->status!=ChunkStatus::LogicalDeleted && old->target.revision &&

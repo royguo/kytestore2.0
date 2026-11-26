@@ -146,7 +146,7 @@ def run(suite):
     node.finalize(replica, len(prefix), 1, 0)
     target=suite.node("slow-trace-install")
     plan=target.root/"topology"
-    plan.write_text(f"{replica} {len(prefix)} {len(prefix)} sealed 0 replica_1 - "
+    plan.write_text(f"{replica} {len(prefix)} {len(prefix)} sealed 0 replica - "
                     f"127.0.0.1 {node.port} {replica} - 1 - {node.node_id} {node.disk_id}\n")
     target.start([("journal.sync", 1000000, 0, 1, 7, 0)], extra=[*options,f"--mock-repair-topology={plan}"])
     node.arm()

@@ -25,23 +25,42 @@ enum {
   KYTESTORE_BLOB_NAME_MAX_BYTES = 255,
   KYTESTORE_BLOB_NAME_PAGE_MAX = 256,
   KYTESTORE_BLOB_ID_TEXT_SIZE = 32,
-  KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS = 30000
+  KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS = 30000,
+  KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS = 500,
+  KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS = 5000,
+  KYTESTORE_BLOB_DEFAULT_IO_THREADS = 2,
+  KYTESTORE_BLOB_MAX_IO_THREADS = 64,
+  KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS = 64,
+  KYTESTORE_BLOB_MAX_INFLIGHT_RPCS = 65536,
+  KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT = 3,
+  KYTESTORE_BLOB_MAX_GROUP_UNITS = 64
 };
 enum { KYTESTORE_BLOB_READ_ONLY = 0, KYTESTORE_BLOB_APPEND = 1 };
+#define KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES (UINT64_C(512) << 20)
+#define KYTESTORE_BLOB_MAX_CAPACITY_BYTES (UINT64_C(128) << 30)
 
 typedef struct {
-  kytestore_blob_string_view_t metaserver_endpoints;
+  kytestore_blob_string_view_t rootserver_endpoints;  // Comma-separated RootServer seeds for discovery.
   uint32_t request_timeout_ms;  // Zero selects the default for a complete foreground call.
+  uint32_t read_source_timeout_ms;  // Maximum time for one physical read attempt, including connection setup.
+  uint32_t read_source_cooldown_ms;  // Temporary avoidance shared by this SDK's handles. Zero selects the default.
+  uint64_t max_memory_bytes;  // Per-instance managed reservations in bytes. Zero selects the default.
+  uint32_t io_threads;         // Per-instance CS network threads. Zero selects the default.
+  uint32_t max_inflight_rpcs;  // Physical CS RPCs across every disk. Zero selects the default.
 } kytestore_blob_sdk_options_t;
 typedef struct {
-  uint64_t capacity_bytes;
+  uint64_t capacity_bytes;  // Inclusive range: 1 through KYTESTORE_BLOB_MAX_CAPACITY_BYTES.
   uint16_t replica_type;
   kytestore_blob_string_view_t blob_name;  // Required, byte-exact, with no embedded NUL.
+  kytestore_ec_layout_t ec;
+  uint16_t replica_count;  // Replica: 1..64, or zero for the default of three. EC requires zero.
 } kytestore_blob_create_options_t;
 typedef struct {
   uint64_t capacity_bytes, used_size_bytes, first_valid_offset;  // used_size_bytes is the absolute EOF.
   uint32_t link_count;
   uint16_t replica_type;
+  kytestore_ec_layout_t ec;
+  uint16_t replica_count;  // Configured copies for replication, zero for EC.
 } kytestore_blob_stat_t;
 typedef struct {
   uint16_t size;
@@ -60,10 +79,14 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_format(kytestore_bl
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blob_string_view_t text,
     kytestore_blob_id_t* id);
 
-// Initialize an empty client slot. The client owns its copy of the endpoints
+// Initialize an empty client slot. The client owns its copy of the RootServer seeds
 // and must outlive its handles. Initialize each output handle slot to NULL.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t options,
     kytestore_blob_client_t** client);
+// OpenMetrics text for this client. Required size includes the terminating NUL.
+#define KYTESTORE_BLOB_METRICS_TEXT_CAPACITY 4096U
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_metrics_text(kytestore_blob_client_t*, char* buffer,
+    size_t capacity, size_t* required);
 KYTESTORE_BLOB_API void kytestore_blob_client_release(kytestore_blob_client_t* client);
 KYTESTORE_BLOB_API void kytestore_blob_handle_release(kytestore_blob_handle_t* handle);
 
@@ -100,10 +123,14 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_
 
 // A null callback waits for the final status. Otherwise OK admits the request
 // and calls done exactly once, possibly inline. Rejection never calls done.
+// Callbacks run in FIFO order on the thread draining this handle. Hand off
+// long-running callback work so the next request can proceed.
 // Keep buffers, outputs and context alive through completion. On failure Append
 // sets {UINT64_MAX, 0} and PRead reports zero valid bytes.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t*, const void* data, size_t length,
     kytestore_blob_append_result_t* result, kytestore_blob_completion_t);
+// A reader refreshes its complete map once beyond EOF or on a nonempty read at EOF.
+// At the refreshed EOF it returns zero bytes. A later start returns OutOfRange.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_pread(kytestore_blob_handle_t*, uint64_t offset,
     void* buffer, size_t length, size_t* bytes_read, kytestore_blob_completion_t);
 // Return the writer's absolute durable prefix end, or zero on failure.

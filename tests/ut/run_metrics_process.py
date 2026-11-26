@@ -250,8 +250,8 @@ class MetricsProcess:
             assert "test-token" not in text
             assert self.metric("kytestore_metrics_send_successes_total") >= 1
             # A period-only update must not reset admission. Mixed updates are atomic.
-            self.request("/config", "max_qps=123&metrics_interval_seconds=0", 400)
-            assert "max_qps=123 " not in self.request("/config")
+            self.request("/config", "max_control_qps=123&metrics_interval_seconds=0", 400)
+            assert "max_control_qps=123 " not in self.request("/config")
             self.request("/config", "metrics_interval_seconds=3")
             before = self.log.read_text().count("metrics_summary")
             time.sleep(1.2)

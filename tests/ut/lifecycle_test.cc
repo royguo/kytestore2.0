@@ -26,7 +26,7 @@ int Entry(int, char**) {
   try {
     ControlPlaneOptions meta;
     meta.database="control"; meta.user="tester";
-    RootServerOptions root; root.metastore=meta; root.port=0;
+    RootServerOptions root; root.metastore=meta; root.port=0; root.cluster_id=7;
     ChunkServerOptions chunk{"node1", {{"disk1", "/unused/disk1"}}, 4096};
     CheckLifecycle<MetaServer>(meta);
     CheckLifecycle<ChunkServer>(chunk);

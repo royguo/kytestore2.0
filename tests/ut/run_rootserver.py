@@ -14,6 +14,10 @@ import time
 import uuid
 
 from aio_image import create_image, disk_args
+from mysql_fixture import sql
+
+
+TEST_SCOPE = 7401
 
 
 def identity():
@@ -29,45 +33,73 @@ class Report:
     period: int = 15
     ip: str = "127.0.0.1"
     sn: int = 1
+    accepts_new_groups: bool = True
 
     def fields(self, session=0):
-        return ["REPORT", self.node, self.disk, self.ip, self.port, self.period, session, self.attempt, self.sn]
+        return ["REPORT", self.node, self.disk, self.ip, self.port, self.period, session, self.attempt, self.sn, int(self.accepts_new_groups)]
 
 
-def call(port, fields, *, drop=False):
-    frame = "\t".join(map(str, ["KRS1", *fields])).encode()
+def call(port, fields, *, drop=False, scope=TEST_SCOPE):
+    frame = "\t".join(map(str, ["KRS5", *fields, scope])).encode()
     assert len(frame) < 384
     with socket.create_connection(("127.0.0.1", port), timeout=4) as conn:
         conn.sendall(frame.ljust(384, b"\0"))
         if drop:
             return
-        response = conn.makefile("rb").read(384)
-        assert len(response) == 384, response
-    version, kind, code, session, wait, ip, port, reason = response.rstrip(b"\0").decode().split("\t")
-    assert (version, kind) == ("KRS1", "REPLY")
-    return int(code), int(session), int(wait), ip, int(port), reason
+        stream = conn.makefile("rb")
+        response = stream.read(384)
+        if len(response) != 384:
+            raise EOFError(f"incomplete RS reply ({len(response)} bytes)")
+        version, kind, code, session, wait, ip, port, remaining, count, namespace, hint, cause, reason = response.rstrip(b"\0").decode().split("\t")
+        assert (version, kind) == ("KRS5", "REPLY") and 0 <= int(count) <= 64
+        rows = []
+        for _ in range(int(count)):
+            frame = stream.read(384)
+            if len(frame) != 384:
+                raise EOFError(f"incomplete RS disk record ({len(frame)} bytes)")
+            record = frame.rstrip(b"\0").decode().split("\t")
+            if fields[0] == "DISCOVER":
+                tag, kind, addr, portno = record
+                assert (tag, kind) == ("KRS5", "MS")
+                rows.append((addr, int(portno)))
+                continue
+            tag, kind, node, disk, addr, portno, token, accepts, lease = record
+            assert (tag, kind) == ("KRS5", "DISK")
+            rows.append((node, disk, addr, int(portno), int(token), bool(int(accepts)), int(lease)))
+    return int(code), int(session), int(wait), ip, int(port), reason, int(remaining), rows, int(namespace)
 
 
-def expect(port, fields, code=0):
-    result = call(port, fields)
+def expect(port, fields, code=0, scope=TEST_SCOPE):
+    result = call(port, fields, scope=scope)
     assert result[0] == code, (fields, result)
     return result
 
 
 @contextmanager
-def running(binary):
-    process = subprocess.Popen([binary, "serve", "--port=0"], stdout=subprocess.PIPE, text=True)
+def running(binary, port=0, ready=True, cluster_id=TEST_SCOPE, scope=TEST_SCOPE):
+    process = subprocess.Popen([binary, "serve", f"--port={port}", f"--cluster-id={cluster_id}"], stdout=subprocess.PIPE, text=True)
     try:
-        with selectors.DefaultSelector() as ready:
-            ready.register(process.stdout, selectors.EVENT_READ)
-            assert ready.select(10), "RootServer startup timed out"
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            assert selector.select(10), "RootServer startup timed out"
         line = process.stdout.readline().split()
         assert line[:2] == ["listening", "127.0.0.1"], (line, process.poll())
-        yield int(line[2])
+        port = int(line[2])
+        if ready:
+            wait_ready(port, scope)
+        yield port
     finally:
         process.terminate()
         assert process.wait(timeout=10) == 0
         process.stdout.close()
+
+
+def wait_ready(port, scope=TEST_SCOPE):
+    deadline = time.monotonic() + 10
+    while call(port, ["LIST", "", 1], scope=scope)[0] == 11:
+        assert time.monotonic() < deadline, "RootServer schema readiness timed out"
+        time.sleep(0.03)
+    expect(port, ["LIST", "", 1], scope=scope)
 
 
 def same_attempt_and_fencing(a, b):
@@ -97,6 +129,16 @@ def same_attempt_and_fencing(a, b):
     expect(a, replace(fresh, node=identity(), attempt=identity()).fields(), 4)
     expect(b, ["RESOLVE", identity(), old.disk], 2)
     assert expect(a, route)[3:5] == (old.ip, old.port)
+    # Full disks remain routable. Both RS instances must agree on the exact accepted heartbeat.
+    cursor = f"{int(old.disk,16)-1:032x}"
+    full = replace(fresh, sn=fresh.sn + 1, accepts_new_groups=False)
+    expect(a, full.fields(current))
+    record = expect(b, ["LIST", cursor, 1])[7][0]
+    assert record[:6] == (old.node, old.disk, old.ip, old.port, current, False) and record[6] > 0
+    expect(b, replace(full, accepts_new_groups=True).fields(current), 4)
+    assert expect(a, route)[3:5] == (old.ip, old.port)
+    expect(b, replace(full, sn=full.sn + 1, accepts_new_groups=True).fields(current))
+    assert expect(a, ["LIST", cursor, 1])[7][0][5]
     # The same listener can acquire a new disk. Its old disk stays bound to its node.
     replacement = replace(fresh, node=identity(), disk=identity(), attempt=identity())
     expect(a, replacement.fields())
@@ -130,6 +172,7 @@ def competing(a, b):
     session = next(x[1] for x in replies if x[0] == 0)
     assert expect(b, loser.fields(), 8)[2] > 0
     time.sleep(1.1)
+    winner = replace(winner, sn=winner.sn + 1)
     expect(a, winner.fields(session))
     assert expect(b, loser.fields(), 8)[2] > 1_000_000
     time.sleep(1.1)
@@ -149,6 +192,7 @@ def siblings(a, b):
     token = expect(b, sibling.fields())[1]
     expect(a, new.fields(), 8)
     time.sleep(1.1)
+    sibling = replace(sibling, sn=sibling.sn + 1)
     expect(b, sibling.fields(token))
     expect(a, new.fields(), 8)
     time.sleep(1.1)
@@ -195,6 +239,66 @@ def live_cs(binary, client, a, b, stop_first):
                 assert proc.wait(timeout=20) == 0
 
 
+def cs_before_root(binary, client, rs):
+    with socket.socket() as reserve:
+        reserve.bind(("127.0.0.1", 0))
+        root_port = reserve.getsockname()[1]
+    with tempfile.TemporaryDirectory(prefix="cs-before-rs.", dir=Path.cwd()) as tmp, socket.socket() as meta, socket.socket() as losing_ms:
+        meta.bind(("127.0.0.1", 0))
+        meta_port = meta.getsockname()[1]
+        # This loopback address sorts before the healthy MS in the RS directory.
+        losing_ms.bind(("127.0.0.0", 0))
+        losing_ms.listen(4)
+        losing_ms.settimeout(8)
+        path = Path(tmp)
+        data = path / "data"
+        create_image(data)
+        with (path / "cs.log").open("w+") as log:
+            args = [binary, *disk_args(data, path / "meta"), "--format-spdk", f"--node-config-dir={path/'node'}",
+                    f"--rootserver-endpoints=127.0.0.1:{root_port}", "--heartbeat-interval-seconds=1"]
+            cs = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                def wait(pattern):
+                    deadline = time.monotonic() + 15
+                    while time.monotonic() < deadline:
+                        content = (path / "cs.log").read_text()
+                        match = re.search(pattern, content)
+                        if match:
+                            return match.groups()
+                        assert cs.poll() is None, content
+                        time.sleep(0.05)
+                    raise AssertionError(content)
+                port, = wait(r"listening 127\.0\.0\.1:(\d+)")
+                wait(r"root_heartbeat .*code=unavailable")
+                subprocess.run([client,"--case","sdk","awaiting-membership",port],check=True,timeout=8)
+                with running(rs,root_port):
+                    node_id,disk_id = wait(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})")
+                    assert expect(root_port,["RESOLVE",node_id,disk_id])[4] == int(port)
+                    wait(r"meta_heartbeat .*code=unavailable")
+                    meta.listen(4)
+                    expect(root_port, ["META", "127.0.0.0", losing_ms.getsockname()[1], identity(), 1, 60])
+                    expect(root_port, ["META", "127.0.0.1", meta_port, identity(), 1, 60])
+                    meta.settimeout(8)
+                    for listener in (losing_ms, losing_ms, meta):
+                        conn, _ = listener.accept()
+                        with conn:
+                            conn.settimeout(4)
+                            with conn.makefile("rb") as stream:
+                                frame = stream.read(384)
+                            assert len(frame) == 384
+                            version, op, node, disk, session, scope = frame.rstrip(b"\0").decode().split("\t")
+                            assert (version, op, node, disk) == ("KMS3", "HEARTBEAT", node_id, disk_id)
+                            assert int(scope) == TEST_SCOPE
+                            cursor = f"{int(disk, 16)-1:032x}"
+                            assert expect(root_port, ["LIST", cursor, 1])[7][0][4] == int(session)
+                            if listener is meta:
+                                conn.sendall(f"KMS3\tACK\t{session}\t0\t{scope}\t2\t0".encode().ljust(384, b"\0"))
+                    subprocess.run([client,"--case","client_c",port],check=True,timeout=20)
+            finally:
+                cs.terminate()
+                assert cs.wait(timeout=15) == 0
+
+
 def missing_storage(a, b):
     holder = Report(identity(), identity(), 31007, identity())
     token = expect(a, holder.fields())[1]
@@ -215,16 +319,63 @@ def missing_storage(a, b):
     assert expect(b, holder.fields(token))[1] == token
 
 
+def directory_leases(rs, scope):
+    with running(rs, cluster_id=scope, scope=scope) as port:
+        discover = ["DISCOVER", "", 0, 64]
+        assert expect(port, discover, scope=0)[8] == scope
+        lease = ["META", "127.0.0.1", 23000, identity(), 1, 1]
+        expect(port, lease, 33, scope=TEST_SCOPE)
+        assert not expect(port, discover, scope=scope)[7]
+        expect(port, lease, scope=scope)
+        contender = [*lease[:3], identity(), 1, 1]
+        expect(port, contender, 8, scope=scope)
+        time.sleep(1.1)
+        expect(port, lease, scope=scope)
+        time.sleep(1.1)
+        assert not expect(port, discover, scope=scope)[7], "replaying a heartbeat extended its lease"
+        expect(port, contender, scope=scope)
+        expect(port, [*contender[:4], 2, 60], scope=scope)
+        expect(port, contender, 4, scope=scope)
+        for n in range(1, 66):
+            expect(port, ["META", "127.0.0.1", 23000 + n, identity(), 1, 60], scope=scope)
+        page = expect(port, discover, scope=scope)[7]
+        more = expect(port, ["DISCOVER", *page[-1], 64], scope=scope)[7]
+        assert len(page) == 64 and page + more == [("127.0.0.1", 23000 + n) for n in range(66)]
+
+
 def main(rs, *cs):
     def command(*args, ok):
         p = subprocess.run([rs, *args], capture_output=True, text=True, timeout=8)
         assert (p.returncode == 0) == ok, (args, p.stdout, p.stderr)
 
+    os.environ.pop("KYTE_RS_CLUSTER_ID", None)
+    command("schema", "apply", ok=False)  # Provisioning requires an explicit identity.
+    os.environ["KYTE_RS_CLUSTER_ID"] = str(TEST_SCOPE)
     command("schema", "check", ok=False)
-    command("serve", "--port=0", ok=False)
+    with running(rs, ready=False) as early:
+        expect(early, ["LIST", "", 1], 11)
+        command("schema", "apply", ok=True)
+        wait_ready(early)
+    # Recreate the v1 table boundary around a real session in this private database.
+    old = Report(identity(), identity(), 30999, identity(), period=60)
+    with running(rs) as before:
+        token = expect(before, old.fields())[1]
+    sql(os.environ, "ALTER TABLE rs_disks DROP COLUMN accepts_new_groups")
+    sql(os.environ, "UPDATE kyte_schema_versions SET version=1 WHERE component='rootserver'")
+    command("schema", "check", ok=False)
     command("schema", "apply", ok=True)
+    with running(rs) as migrated:
+        cursor = f"{int(old.disk,16)-1:032x}"
+        assert not expect(migrated, ["LIST", cursor, 1])[7][0][5]
+        assert expect(migrated, ["RESOLVE", old.node, old.disk])[4] == old.port
+        expect(migrated, replace(old, sn=2).fields(token))
+        assert expect(migrated, ["LIST", cursor, 1])[7][0][5]
     command("schema", "apply", ok=True)
     command("schema", "check", ok=True)
+    other = TEST_SCOPE + 1
+    command("schema", "check", f"--cluster-id={other}", ok=False)
+    command("schema", "apply", f"--cluster-id={other}", ok=True)
+    directory_leases(rs, other)
     with ExitStack() as all_instances:
         first = ExitStack()
         all_instances.callback(first.close)
@@ -235,13 +386,16 @@ def main(rs, *cs):
         delayed_heartbeat(a, b)
         siblings(a, b)
         missing_storage(a, b)
-        persistent = Report(identity(), identity(), 31006, identity(), period=60)
+        persistent = Report(identity(), identity(), 31006, identity(), period=60, accepts_new_groups=False)
         session = expect(a, persistent.fields())[1]
         if cs:
+            cs_before_root(*cs, rs)
             live_cs(*cs, a, b, first.close)
         first.close()
         with running(rs) as restarted:
             assert expect(restarted, persistent.fields())[1] == session
+            cursor = f"{int(persistent.disk,16)-1:032x}"
+            assert not expect(restarted, ["LIST", cursor, 1])[7][0][5]
             assert expect(restarted, ["RESOLVE", persistent.node, persistent.disk])[4] == persistent.port
     print("PASS two-RootServer membership, durable retries, fencing, takeover and restart", flush=True)
 

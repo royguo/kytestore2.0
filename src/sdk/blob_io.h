@@ -1,0 +1,94 @@
+#pragma once
+#include "blob_runtime.h"
+#include "blob_executor.h"
+#include "kyte/protocol/read_sources.h"
+
+namespace kytestore::blob {
+class BlobIo {
+ public:
+  BlobIo(std::shared_ptr<BlobRuntime> runtime, BlobId id, bool writer)
+      : runtime_(std::move(runtime)),
+        dir_(runtime_->directory),
+        disks_(runtime_->disks),
+        sessions_(runtime_->sessions),
+        view_charge_(runtime_->memory), writer_charge_(runtime_->memory),
+        history_charge_(runtime_->memory),
+        id_(id),
+        writer_(writer),
+        progress_(lease_->progress) {}
+  Status Open();
+  bool CanBatch(bool append, uint64_t offset, size_t prefix, size_t total) const;
+  Status Append(std::string_view, kytestore_blob_append_result_t&);
+  Status Read(uint64_t, char*, size_t, size_t&, bool speculative = false);
+  Status Close();
+
+ private:
+  using Op = BlobDirectory::Wire::Op;
+  struct ReadAttempt {
+    struct Fault {
+      ChunkServerTarget disk;
+      uint64_t chunk, uid, offset, length;
+      kyte::protocol::ReadSources::FaultScope scope;
+    };
+    ReadAttempt() = default;
+    explicit ReadAttempt(memory::InstanceBudget& memory) : charge(memory) {}
+    memory::InstanceBudget::Lease charge;
+    std::vector<Fault> faults;
+    size_t inherited = 0;
+    bool ReserveFaults();
+    void Fork(const ReadAttempt&);
+    void Merge(ReadAttempt&);
+    // Set by a failed source search. An admission or mapping error clears the reason.
+    std::optional<BlobMetrics::Refresh> refresh_reason;
+    bool refreshed = false, skipped = false, probe = false;
+    Status InvalidMapping(const char* message) {
+      refresh_reason.reset();
+      return {KYTESTORE_CORRUPTION, message};
+    }
+    uint64_t Eligible(const kyte::meta::ReadSlice&, unsigned count, EcLayout) const;
+    void Observe(const kyte::meta::ReadSlice::Unit&, uint64_t offset, uint64_t length, const Status&, bool cooling);
+  };
+  Status Install(kyte::meta::PreparedChunk, bool reserve_retry = false);
+  struct Activation {
+    kyte::meta::ChunkPlan placement;
+    kyte::meta::CommitChunkRequest request;
+    kyte::meta::TailProgress tail;
+    std::vector<std::shared_ptr<ChunkSdk>> disks;
+    kyte::meta::OperationId id{};
+  };
+  Status Activate();
+  Status Rotate();
+  Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
+  std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
+  Status WritePart(std::string_view);
+  Status ReadMapped(ReadAttempt&, uint64_t, char*, size_t, size_t&);
+  Status LocateSlice(uint64_t, size_t, kyte::meta::ReadSlice&, bool fetch);
+  Status ReadRange(ReadAttempt&, uint64_t, char*, size_t, kyte::meta::ReadSlice);
+  Status ReadSliceData(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, size_t slots, uint64_t local, char*);
+  Status Recover(ReadAttempt&, const kyte::meta::ReadSlice&, EcLayout, uint64_t local, uint64_t eligible, char*);
+
+  Status CheckLease() const;
+  void RememberGroup();
+  Status Fail(Status);
+  std::shared_ptr<BlobRuntime> runtime_;
+  BlobDirectory& dir_;
+  BlobConnections& disks_;
+  BlobSessions& sessions_;
+  BlobDirectory::Lease view_charge_, writer_charge_, history_charge_;
+  BlobId id_;
+  bool writer_, closed_ = false;
+  Status failure_;
+  BlobReadMaps::View read_map_;
+  kyte::meta::ReadView view_;  // Writer progress and the first page supplied by OpenWrite.
+  std::shared_ptr<BlobWriterLease> lease_ = std::make_shared<BlobWriterLease>();
+  uint64_t end_ = 0, acknowledged_ = 0, window_ = 0, request_sn_ = 0;
+  kyte::meta::WriterProgress& progress_;
+  kyte::meta::ChunkPlan plan_;
+  std::vector<std::shared_ptr<ChunkSdk>> active_;
+  std::string tail_;
+  kyte::meta::OperationId close_id_{}, prepare_id_{};
+  std::optional<kyte::meta::ChunkKey> replace_candidate_;
+  uint64_t failed_create_slots_ = 0;
+  std::optional<Activation> activation_;
+};
+}  // namespace kytestore::blob

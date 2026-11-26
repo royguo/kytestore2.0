@@ -1,0 +1,1136 @@
+#include "metaserver_fixture.h"
+#include "kyte/metaserver.h"
+#include <cassert>
+#include <barrier>
+#include <iostream>
+#include <thread>
+
+namespace kytestore::tests::metaserver_service {
+using namespace meta_fixture;
+
+struct Cases {
+  static void Host() {
+    Fixture f;
+    kyte::v2::ControlPlaneOptions config;
+    config.database = "metadata";
+    config.user = "test";
+    kyte::v2::MetaServer server;
+    assert(!server.Api());
+    assert(server.Initialize(config, f.store, f.root, f.chunks, f.options).ok());
+    assert(server.Start().ok() && server.Api());
+    BlobId created{}, read{};
+    Ok(server.Api()->CreateBlob(f.Mut(), {10, ReplicaType::Replica, "host", {}, 1}, created));
+    Ok(f.b->LookupBlobId(f.call, "host", read));
+    assert(read.low == created.low && read.high == created.high);
+    server.Stop();
+    assert(!server.Api());
+  }
+  static void Ok(const Status& s) {
+    if (!s.ok())
+      std::cerr << "unexpected MS status " << s.code << " " << s.message << '\n';
+    assert(s.ok());
+  }
+  static WriterPosition Position(const WriteView& w) {
+    return {w.owner, w.view.state.map_version, w.view.state.sealed_prefix_end};
+  }
+  static SessionLease Session(Fixture& f) {
+    SessionLease s;
+    Ok(f.a->CreateSession(f.Mut(), "client", s));
+    return s;
+  }
+  static BlobId Create(Fixture& f, std::string_view name, ReplicaType type = ReplicaType::Replica) {
+    BlobId id;
+    Ok(f.a->CreateBlob(f.Mut(), {200000, type, name, type == ReplicaType::EcUaw ? EcLayout{6,3,6144} : EcLayout{}}, id));
+    return id;
+  }
+  static WriteView BindFirst(Fixture& f, WriteView view) {
+    if (!view.candidate || view.candidate->plan.replica_type == ReplicaType::EcUaw) return view;
+    const auto& c = *view.candidate;
+    CommittedChunk committed;
+    Ok(f.a->CommitChunk(f.Mut(), {{Position(view),{}}, c.plan.key, c.predecessor, f.chunks.CreateUnits(c)}, committed));
+    view.view.state.map_version = committed.map_version;
+    view.view.state.open_tail = OpenTail{committed.active};
+    view.candidate.reset();
+    return view;
+  }
+  static CommittedChunk Rotate(Fixture& f, const WriterProgress& writer, ChunkKey predecessor) {
+    PreparedChunk candidate;
+    Ok(f.a->PrepareChunk(f.Mut(),{writer.position,predecessor,{}},candidate));
+    CommittedChunk out;
+    Ok(f.a->CommitChunk(f.Mut(),{writer,candidate.plan.key,predecessor,f.chunks.CreateUnits(candidate)},out));
+    return out;
+  }
+  static WriteView Open(Fixture& f, BlobId id, uint64_t session) {
+    Decision<WriteView> w;
+    Ok(f.a->OpenWrite(f.Mut(), id, session, w));
+    return BindFirst(f,std::get<WriteView>(w));
+  }
+  static void PrivateCreation() {
+    Fixture f;
+    auto id = Create(f, "interrupted");
+    Decision<WriteView> decision;
+    const auto lease = Session(f);
+    const auto open = f.Mut();
+    Ok(f.a->OpenWrite(open, id, lease.session_id, decision));
+    const auto writer = std::get<WriteView>(decision);
+    const auto& private_group = *writer.candidate;
+    assert(private_group.creation_tag);
+    // A fresh MS can replay the receipt and return the candidate under a new
+    // operation ID while the entire placement directory is unavailable.
+    const auto calls = f.root.list_calls.load();
+    auto directory = std::move(f.root.disks);
+    f.root.disks.clear();
+    Decision<WriteView> replay;
+    Ok(f.b->OpenWrite(open, id, lease.session_id, replay));
+    assert(std::get<WriteView>(replay).candidate->creation_tag == private_group.creation_tag);
+    PreparedChunk stored;
+    Ok(f.b->PrepareChunk(f.Mut(), {Position(writer), {}, {}}, stored));
+    assert(stored.plan.key == private_group.plan.key && stored.creation_tag == private_group.creation_tag);
+    assert(stored.plan.replicas.size() == private_group.plan.replicas.size());
+    for (size_t i = 0; i < stored.plan.replicas.size(); ++i)
+      assert(stored.plan.replicas[i].target == private_group.plan.replicas[i].target);
+    assert(f.root.list_calls == calls);
+    f.root.disks = std::move(directory);
+    f.chunks.CreateUnits(private_group);
+    PreparedChunk next;
+    Ok(f.b->PrepareChunk(f.Mut(), {Position(writer), {}, private_group.plan.key}, next));
+    assert(next.creation_tag && next.creation_tag != private_group.creation_tag);
+    std::vector<ReplicaWork> work;
+    Ok(f.a->ClaimWork(f.call, "probe", 16, work));
+    assert(work.size() == private_group.plan.replicas.size());
+    for (const auto& w : work) {
+      WorkEvidence e;
+      assert(!w.target.replica.unique_id && w.Operation() == ReplicaWork::InspectCreation);
+      Ok(f.chunks.ApplyWork(f.call, w, e));
+      auto wrong = std::get<UnitWorkReceipt>(e);
+      wrong.creation_tag = next.creation_tag;
+      assert(f.b->ReportWork(f.call, w.ticket, w.target, {}, wrong).code == KYTESTORE_CONFLICT);
+      Ok(f.b->ReportWork(f.call, w.ticket, w.target, {}, e));
+    }
+    f.Restart();
+    Ok(f.b->ClaimWork(f.call, "remove", 16, work));
+    assert(work.size() == private_group.plan.replicas.size());
+    for (const auto& w : work) {
+      assert(w.Operation() == ReplicaWork::Delete && w.target.replica.unique_id);
+      WorkEvidence e;
+      Ok(f.chunks.ApplyWork(f.call, w, e));
+      Ok(f.b->ReportWork(f.call, w.ticket, w.target, {}, e));
+    }
+    assert(f.chunks.units.empty());
+  }
+
+  static void Catalog() {
+    Fixture f;
+    auto m = f.Mut();
+    f.root.disks.clear();
+    auto options = BlobCreateOptions{200000, ReplicaType::Replica, "alpha"};
+    BlobId id{};
+    f.faults.Once("ms.store.before_commit", KYTESTORE_UNAVAILABLE);
+    assert(f.a->CreateBlob(m, options, id).code == KYTESTORE_UNAVAILABLE && !id.low);
+    assert(f.b->LookupBlobId(f.call, "alpha", id).code == KYTESTORE_NOT_FOUND);
+    f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
+    assert(f.a->CreateBlob(m, options, id).code == KYTESTORE_OUTCOME_UNKNOWN && !id.low);
+    f.Restart();
+    Ok(f.b->CreateBlob(m, options, id));
+    auto replay_options = options;
+    BlobId replayed{};
+    replay_options.replica_count = KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT;
+    Ok(f.b->CreateBlob(m, replay_options, replayed));
+    assert(replayed.low == id.low);
+    replay_options.replica_count = 4;
+    assert(f.b->CreateBlob(m, replay_options, replayed).code == KYTESTORE_CONFLICT && !replayed.low);
+    OperationQuery query{
+        m.operation_id, MutationMethod::CreateBlob, std::nullopt,
+        Arguments().Add(options).Hash()};
+    OperationState original;
+    Ok(f.a->QueryOperation(f.call, query, original));
+    assert(std::get<BlobId>(std::get<CompletedOperation>(original).value).low == id.low);
+    query.arguments_digest[0] ^= 1;
+    assert(f.a->QueryOperation(f.call, query, original).code == KYTESTORE_CONFLICT);
+    auto first = f.Mut(), second = f.Mut();
+    Status x, y;
+    std::thread left([&] { x = f.a->HardLinkBlob(first, id, "same"); });
+    std::thread right([&] { y = f.b->HardLinkBlob(second, id, "same"); });
+    left.join();
+    right.join();
+    assert((x.ok() && y.code == KYTESTORE_ALREADY_EXISTS) || (y.ok() && x.code == KYTESTORE_ALREADY_EXISTS));
+    Ok(f.a->RenameBlob(f.Mut(), id, "alpha", "beta"));
+    BlobNamePage page;
+    Ok(f.a->ListBlobNames(f.call, id, "", 1, page));
+    assert(page.has_more && page.names == std::vector<std::string>{"beta"});
+    Ok(f.b->ListBlobNames(f.call, id, "beta", 1, page));
+    assert(!page.has_more && page.names.front() == "same");
+    Decision<std::monostate> removed;
+    assert(f.a->DeleteBlob(f.Mut(), id, removed).code == KYTESTORE_CONFLICT);
+    Ok(f.a->UnlinkBlob(f.Mut(), id, "same", removed));
+    Ok(f.a->DeleteBlob(f.Mut(), id, removed));
+    BlobState state;
+    assert(f.a->StatBlob(f.call, id, state).code == KYTESTORE_NOT_FOUND);
+    auto next = Create(f, "beta");
+    assert(next.low != id.low);
+    Ok(f.a->CreateBlob(m, options, id));
+    assert(id.low != next.low);
+    auto session = Session(f);
+    SessionLease lease;
+    Ok(f.a->RenewSession(f.call, session.session_id, 3, lease));
+    f.store.now += 20;
+    Ok(f.b->RenewSession(f.call, session.session_id, 3, lease));
+    assert(lease.remaining_lease_us == f.options.session_lease_us - 20);
+    assert(f.a->RenewSession(f.call, session.session_id, 2, lease).code == KYTESTORE_CONFLICT);
+    Decision<WriteView> w;
+    assert(f.a->OpenWrite(f.Mut(), next, session.session_id, w).code == KYTESTORE_UNAVAILABLE);
+    Ok(f.a->CloseSession(f.Mut(), session.session_id));
+    assert(f.b->RenewSession(f.call, session.session_id, 4, lease).code == KYTESTORE_NOT_FOUND);
+  }
+  static void Replicas(Fixture& f) {
+    auto s = Session(f);
+    auto id = Create(f, "replicated");
+    auto w = Open(f, id, s.session_id);
+    WriterProgress p{Position(w)};
+    auto first = w.view.state.open_tail->plan;
+    p.tail = f.chunks.Write(first, std::string(12300, 'a'));
+    uint64_t confirmed = 0;
+    auto bad = *p.tail;
+    bad.receipts[1].append.unique_id = 0;
+    assert(f.a->CheckinChunk(f.call, p.position, bad, confirmed).code == KYTESTORE_CONFLICT);
+    Ok(f.a->CheckinChunk(f.call, p.position, *p.tail, confirmed));
+    assert(confirmed == 12300);
+    auto rotation = Rotate(f,p,first.key);
+    assert(rotation.old_adopted_end == 12300);
+    p.position = {w.owner, rotation.map_version, 12300};
+    p.tail = f.chunks.Write(rotation.active, "bb");
+    auto sync = f.Mut();
+    Decision<DurableEnd> barrier;
+    Ok(f.a->SyncWriter(sync, p, 12302, barrier));
+    assert(std::holds_alternative<Pending>(barrier));
+    std::vector<ReplicaWork> tasks, claimed;
+    Ok(f.b->ClaimWork(f.call, "lost", 1, tasks));
+    assert(tasks.size() == 1);
+    f.ExpireClaims();
+    Ok(f.a->ClaimWork(f.call, "new", 64, claimed));
+    assert(claimed.size() == 6);
+    assert(f.a->ReportWork(f.call, tasks[0].ticket, tasks[0].target, {}, {}).code == KYTESTORE_CONFLICT);
+    for (const auto& task : claimed) {
+      WorkEvidence e;
+      Ok(f.chunks.ApplyWork(f.call, task, e));
+      auto wrong = std::get<UnitWorkReceipt>(e);
+      ++wrong.physical_end;
+      assert(f.b->ReportWork(f.call, task.ticket, task.target, {}, wrong).code == KYTESTORE_CONFLICT);
+      Ok(f.b->ReportWork(f.call, task.ticket, task.target, {}, e));
+      Ok(f.a->ReportWork(f.call, task.ticket, task.target, {}, e));
+    }
+    f.Restart();
+    Ok(f.b->SyncWriter(sync, p, 12302, barrier));
+    assert(std::get<DurableEnd>(barrier).synced_end == 12302);
+    BlobReadMap map;
+    Ok(f.a->OpenRead(f.call, id, map));
+    assert(map.Valid(id) && map.blocks.front().groups.size() == 2 && map.info.eof == 12302);
+    ReadView view;
+    Ok(f.a->GetChunks(f.call, id, {0, UINT64_MAX}, view));
+    assert(view.chunks.size() == 2 && view.state.synced_end == 12302 && !view.state.open_tail);
+    const auto& disk = first.replicas[0].target;
+    auto d = f.root.SessionFor(disk);
+    Ok(f.a->Heartbeat(f.call, d));
+    InventoryPage inventory;
+    Ok(f.a->InspectInventory(f.call, d, 1, {}, 1, inventory));
+    const bool also_on_disk = std::any_of(rotation.active.replicas.begin(), rotation.active.replicas.end(),
+                                          [&](const auto& slot) { return slot.target == disk; });
+    assert(inventory.replicas.size() == 1 && bool(inventory.next_after_chunk_id) == also_on_disk);
+    auto o = inventory.replicas[0];
+    o.info.disposition.health = ReplicaHealth::BrokenReadOnly;
+    o.info.damage_range_count = 1;
+    o.info.damage_reasons = KYTESTORE_DAMAGE_PAGE_CRC;
+    o.info.damaged_pages[0] = {0, 1};
+    const auto check_routes = [&](bool readable) {
+      BlobReadMap full;
+      ReadView page;
+      RepairView donors;
+      Ok(f.b->OpenRead(f.call, id, full));
+      Ok(f.a->GetChunks(f.call, id, {0, 1}, page));
+      Ok(f.b->GetRepairTopology(f.call, first.key.chunk_id, 1, {}, donors));
+      const auto mask = full.Locate(0, 1).eligible_slots;
+      assert(page.chunks.size() == 1 && mask == page.chunks[0].eligible_slots && mask == donors.chunk.eligible_slots);
+      assert(bool(mask & (UINT64_C(1) << o.slot)) == readable && full.info.map_version == page.state.map_version);
+      assert(std::any_of(donors.sources.begin(), donors.sources.end(),
+                         [&](const auto& source) { return source.replica.slot == o.slot; }) == readable);
+      return std::pair{full.info.map_version, donors.revisions.sources};
+    };
+    const auto before_damage = check_routes(true);
+    uint64_t sn = 0;
+    auto other_instance = o;
+    ++other_instance.info.unique_id;
+    const std::array mixed{o, other_instance};
+    assert(f.a->ReportReplicaState(f.call, d, 10, mixed, sn).code == KYTESTORE_CONFLICT && sn == 0);
+    assert(check_routes(true) == before_damage);
+    Ok(f.a->ReportReplicaState(f.call, d, 10, {&o, 1}, sn));
+    const auto damaged = check_routes(false);
+    assert(damaged.first == before_damage.first + 1 && damaged.second > before_damage.second);
+    f.Restart();
+    Ok(f.b->ReportReplicaState(f.call, d, 10, {&o, 1}, sn));
+    assert(sn == 10 && check_routes(false) == damaged);
+    std::vector<ReplicaWork> repairs;
+    Ok(f.a->ClaimWork(f.call, "repairer", 1, repairs));
+    assert(repairs.size() == 1 &&
+           std::get<RepairWork>(repairs[0].action).request.kind == client::RepairKind::Pages);
+    WorkEvidence install;
+    Ok(f.chunks.ApplyWork(f.call, repairs[0], install));
+    auto partial = std::get<ReplicaObservation>(install);
+    --partial.info.readable_end;
+    assert(f.b->ReportWork(f.call, repairs[0].ticket, repairs[0].target, {}, partial).code == KYTESTORE_CONFLICT);
+    auto wrong_instance = std::get<ReplicaObservation>(install);
+    ++wrong_instance.info.unique_id;
+    assert(f.b->ReportWork(f.call, repairs[0].ticket, repairs[0].target, {}, wrong_instance).code ==
+           KYTESTORE_CONFLICT);
+    o.info.damage_reasons = 3;
+    assert(f.b->ReportReplicaState(f.call, d, 10, {&o, 1}, sn).code == KYTESTORE_CONFLICT);
+    Ok(f.b->ReportReplicaState(f.call, d, 11, {&o, 1}, sn));
+    assert(check_routes(false) == damaged);
+    assert(f.b->ReportWork(f.call, repairs[0].ticket, repairs[0].target, {}, install).code == KYTESTORE_CONFLICT);
+    auto stale = d;
+    ++stale.session_id;
+    assert(f.a->Heartbeat(f.call, stale).code == KYTESTORE_CONFLICT);
+    TrimDecision trim;
+    DiscardedPages range{0, 1};
+    Ok(f.a->RecordChunkTrim(f.Mut(), first.key.chunk_id, view.chunks[0].seal_revision, {&range, 1}, trim));
+    assert(trim.revision && trim.ranges.size() == 1);
+    RepairView repair;
+    Ok(f.a->GetRepairTopology(f.call, first.key.chunk_id, 0, {}, repair));
+    assert(repair.sources.size() == 2 && repair.chunk.trim.ranges == trim.ranges);
+    auto revisions = repair.revisions;
+    Ok(f.b->GetRepairTopology(f.call, first.key.chunk_id, 0, revisions, repair));
+    assert(repair.unchanged);
+    Ok(f.Pump());
+    Ok(f.b->GetRepairTopology(f.call, first.key.chunk_id, 0, revisions, repair));
+    assert(!repair.unchanged && repair.revisions.sources > revisions.sources);
+    const auto restored = check_routes(true);
+    assert(restored.first > damaged.first && restored.second > damaged.second);
+    BlobState info;
+    Ok(f.a->StatBlob(f.call, id, info));
+    p = {{w.owner, info.map_version, 12302}, {}};
+    rotation = Rotate(f,p,rotation.active.key);
+    p = {{w.owner, rotation.map_version, 12302}, f.chunks.Write(rotation.active, "third")};
+    Decision<AdoptedEnd> end;
+    Ok(f.a->CloseWriter(f.Mut(), p, end));
+    assert(std::get<AdoptedEnd>(end).adopted_end == 12307);
+    Ok(f.b->GetChunks(f.call, id, {0, 12307}, view));
+    assert(view.chunks.size() == 2 && view.next);
+    auto cursor = view.next;
+    Ok(f.a->GetChunks(f.call, id, {0, 12307, 0, cursor}, view));
+    assert(view.chunks.size() == 1 && !view.next);
+    Decision<RetainedStart> retained;
+    Ok(f.a->FTruncateBlob(f.Mut(), id, 12306, retained));
+    assert(std::get<RetainedStart>(retained).first_valid_offset == 12300);
+    assert(f.a->GetRepairTopology(f.call, first.key.chunk_id, 0, {}, repair).code == KYTESTORE_NOT_FOUND);
+    assert(f.b->GetChunks(f.call, id, {0, 5}, view).code == KYTESTORE_OUT_OF_RANGE &&
+           view.state.first_valid_offset == 12300);
+    assert(f.a->GetChunks(f.call, id, {0, 12307, 0, cursor}, view).code == KYTESTORE_CONFLICT);
+    Ok(f.b->TruncateBlob(f.Mut(), id, 12301, end));
+    assert(std::get<AdoptedEnd>(end).adopted_end == 12301);
+    Ok(f.b->OpenRead(f.call, id, map));
+    assert(map.info.first == 12300 && map.info.eof == 12301 && !map.Locate(12299, 1).target);
+    Ok(f.b->GetChunks(f.call, id, {12300, 1}, view));
+    assert(view.chunks.size() == 1 && view.chunks[0].mapped_length == 1 && view.chunks[0].seal_length == 2);
+  }
+  static void Recovery() {
+    Fixture f;
+    auto s = Session(f);
+    auto id = Create(f, "late");
+    auto w = Open(f, id, s.session_id);
+    auto plan = w.view.state.open_tail->plan;
+    auto t = f.chunks.Write(plan, "written before checkin");
+    Decision<AdoptedEnd> no_change;
+    Ok(f.a->TruncateBlob(f.Mut(), id, t.confirmed_length, no_change));
+    assert(std::get<AdoptedEnd>(no_change).map_version == w.view.state.map_version);
+    assert(f.b->TruncateBlob(f.Mut(), id, t.confirmed_length + 1, no_change).code == KYTESTORE_OUT_OF_RANGE);
+    Decision<RetainedStart> retained;
+    Ok(f.a->FTruncateBlob(f.Mut(), id, 3, retained));
+    Ok(f.a->CloseSession(f.Mut(), s.session_id));
+    auto s2 = Session(f);
+    Decision<WriteView> reopened;
+    auto open = f.Mut();
+    Ok(f.b->OpenWrite(open, id, s2.session_id, reopened));
+    assert(std::holds_alternative<Pending>(reopened));
+    f.faults.Once("ms.cs.after_fence", KYTESTORE_OUTCOME_UNKNOWN);
+    f.Pump();
+    f.Restart();
+    f.Pump();
+    Ok(f.b->OpenWrite(open, id, s2.session_id, reopened));
+    auto next = BindFirst(f,std::get<WriteView>(reopened));
+    assert(next.append_offset == t.confirmed_length && next.owner.epoch > w.owner.epoch);
+    uint64_t end = 0;
+    assert(f.a->CheckinChunk(f.call, Position(w), t, end).code == KYTESTORE_CONFLICT);
+    f.chunks.Write(next.view.state.open_tail->plan, "more");
+    auto cut = f.Mut();
+    Decision<AdoptedEnd> shortened;
+    Ok(f.a->TruncateBlob(cut, id, 4, shortened));
+    assert(std::holds_alternative<Pending>(shortened));
+    f.Pump();
+    Ok(f.b->TruncateBlob(cut, id, 4, shortened));
+    assert(std::get<AdoptedEnd>(shortened).adopted_end == 4);
+    next = Open(f, id, s2.session_id);
+    f.chunks.Write(next.view.state.open_tail->plan, "!");
+    auto erase = f.Mut();
+    Decision<std::monostate> removed;
+    Ok(f.a->DeleteBlob(erase, id, removed));
+    assert(std::holds_alternative<Pending>(removed));
+    f.Pump();
+    Ok(f.b->DeleteBlob(erase, id, removed));
+    assert(std::holds_alternative<std::monostate>(removed));
+  }
+  static void UnknownWriterAndMissingEvidence() {
+    Fixture f;
+    auto lease = Session(f);
+    auto id = Create(f, "unknown-outcome");
+    auto w = Open(f, id, lease.session_id);
+    auto p = w.view.state.open_tail->plan;
+    f.chunks.Write(p, "previously acknowledged");
+    auto close = f.Mut();
+    Decision<AdoptedEnd> end;
+    Ok(f.a->CloseWriter(close, {Position(w), {}, true}, end));
+    assert(std::holds_alternative<Pending>(end));
+    f.Pump();
+    f.Restart();
+    Ok(f.b->CloseWriter(close, {Position(w), {}, true}, end));
+    assert(std::get<AdoptedEnd>(end).adopted_end == 23);
+    w = Open(f, id, lease.session_id);
+    p = w.view.state.open_tail->plan;
+    f.chunks.Write(p, "new");
+    for (auto slot : p.replicas) f.chunks.units.at({slot.unit_chunk_id, slot.slot}).digest[0] = slot.slot;
+    close = f.Mut();
+    Ok(f.a->CloseWriter(close, {Position(w), {}, true}, end));
+    f.Pump();
+    f.Restart();
+    Ok(f.b->CloseWriter(close, {Position(w), {}, true}, end));
+    assert(std::holds_alternative<Pending>(end));
+    BlobReadMap view;
+    Ok(f.a->OpenRead(f.call, id, view));
+    assert(view.Valid(id) && view.info.eof == 23);
+    BlobState state;
+    Ok(f.a->StatBlob(f.call, id, state));
+    assert(state.sealed_prefix_end == 23 && state.open_tail->checkin_length == 0);
+  }
+  enum class IsolationOutcome { Installed, Trimmed, LostStaging };
+
+  static void Isolation(IsolationOutcome outcome) {
+    Fixture f;
+    if (outcome != IsolationOutcome::Installed) f.options.missing_chunk_grace_us = 2000;
+    f.Restart();
+    const auto id = Create(f, "isolated");
+    auto w = Open(f, id, Session(f).session_id);
+    const auto plan = w.view.state.open_tail->plan;
+    auto data = f.chunks.Write(plan, std::string(16000, 'k'));
+    Decision<AdoptedEnd> closed;
+    Ok(f.a->CloseWriter(f.Mut(), {Position(w),data}, closed));
+    Ok(f.Pump());
+    const auto& old = plan.replicas.front();
+    const ChunkCheckHint hint{id, plan.key.chunk_id, old.slot, old.target, old.unit_chunk_id, old.unique_id};
+    const auto read = [&] {
+      BlobReadMap m;
+      Ok(f.a->OpenRead(f.call, id, m));
+      ReadView page;
+      Ok(f.b->GetChunks(f.call, id, {0,8}, page));
+      assert(page.chunks.front().eligible_slots == m.blocks.front().groups.front().eligible_slots);
+      RepairView donors;
+      Ok(f.b->GetRepairTopology(f.call, plan.key.chunk_id, 1, {}, donors));
+      assert(donors.chunk.eligible_slots == page.chunks.front().eligible_slots);
+      const bool has = std::any_of(donors.sources.begin(), donors.sources.end(), [](const auto& s){ return s.replica.slot == 0; });
+      assert(has == bool(page.chunks.front().eligible_slots & 1));
+      return m;
+    };
+    const auto before = read();
+    auto claim = [&] {
+      std::vector<ReplicaWork> ready;
+      Ok(f.b->ClaimWork(f.call, "inspector", 8, ready));
+      assert(ready.size() == 1);
+      return ready.front();
+    };
+    auto check = [&](bool present) {
+      const auto work = claim();
+      assert(work.Operation() == ReplicaWork::CheckChunk);
+      WorkEvidence result = ChunkProbe{};
+      if (present) Ok(f.chunks.ApplyWork(f.call, work, result));
+      std::get<ChunkProbe>(result).consider_spare = std::get<CheckChunkWork>(work.action).consider_spare;
+      Ok(f.a->ReportWork(f.call, work.ticket, work.target, {}, result));
+      return work.ticket.task_id;
+    };
+    for (int i = 0; i < 3; ++i) Ok(f.a->RequestChunkCheck(f.call, hint));
+    check(true);
+    assert(before.info.map_version == read().info.map_version);
+    Ok(f.a->RequestChunkCheck(f.call, hint));
+    const uint64_t first_failure = f.store.now;
+    auto first = check(false);
+    assert(before.info.map_version == read().info.map_version);
+    f.store.now += 110;
+    f.Restart();
+    Ok(f.a->RequestChunkCheck(f.call, hint));
+    assert(check(false) == first);
+    const auto isolated = read();
+    assert(isolated.info.map_version == before.info.map_version + 1 && !(isolated.blocks.front().groups.front().eligible_slots & 1));
+    f.store.now = first_failure + f.options.missing_chunk_grace_us - 1;
+    const auto again = claim();
+    assert(!std::get<CheckChunkWork>(again.action).consider_spare);
+    WorkEvidence observation;
+    Ok(f.chunks.ApplyWork(f.call, again, observation));
+    uint64_t sn = 0;
+    const auto healthy = *std::get<ChunkProbe>(observation).observation;
+    Ok(f.a->ReportReplicaState(f.call, f.root.SessionFor(old.target), 1, {&healthy,1}, sn));
+    assert(read().info.map_version == isolated.info.map_version);
+    Ok(f.a->ReportWork(f.call, again.ticket, again.target, {}, observation));
+    assert(read().info.map_version == isolated.info.map_version + 1);
+
+    Ok(f.a->RequestChunkCheck(f.call, hint));
+    check(false);
+    f.store.now += f.options.missing_chunk_grace_us;
+    check(false);
+    auto staging = claim();
+    assert(staging.Operation() == ReplicaWork::Install && staging.target.replica.target != old.target);
+    if (outcome == IsolationOutcome::Trimmed) {
+      const auto full = staging.target.replica;
+      Ok(f.a->ReportWork(f.call, staging.ticket, staging.target, {KYTESTORE_NO_SPACE, "spare is full"}, InstallTargetUnavailable{}));
+      check(false);
+      staging = claim();
+      assert(staging.Operation() == ReplicaWork::Install && staging.target.replica.target.node_id != full.target.node_id &&
+             staging.target.replica.unit_chunk_id != full.unit_chunk_id);
+    }
+    const auto& spare = staging.target.replica;
+    const auto rev = std::get<InstallWork>(staging.action).authority;
+    RepairView plan_copy;
+    Ok(f.b->GetDiskRepairTopology(f.call, spare.unit_chunk_id, spare.target, plan_copy));
+    assert(plan_copy.install_missing && plan_copy.sources.size() == plan.replicas.size()-1 &&
+           plan_copy.chunk.plan.replicas.front().unit_chunk_id == spare.unit_chunk_id);
+    auto installed = healthy;
+    installed.info.id = spare.unit_chunk_id;
+    installed.info.unique_id = 8741;
+    installed.info.recovery_flags = KYTESTORE_REPAIR_INSTALLED;
+    assert(f.a->ReportWork(f.call, staging.ticket, staging.target, {}, installed).code == KYTESTORE_CONFLICT);
+    auto stale = rev;
+    ++stale.sources;
+    assert(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, stale).code == KYTESTORE_CONFLICT);
+    Ok(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, rev));
+    Ok(f.a->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, rev));
+    assert(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id + 1, rev).code == KYTESTORE_CONFLICT);
+    if (outcome == IsolationOutcome::LostStaging) {
+      f.Restart();
+      f.store.now += f.options.claim_lease_us + 1;
+      const auto recheck = claim();
+      assert(recheck.Operation() == ReplicaWork::Install && recheck.target.replica.unique_id == installed.info.unique_id);
+      Ok(f.b->ReportWork(f.call, recheck.ticket, recheck.target, {KYTESTORE_NOT_FOUND, "staged UID is absent"}, InstallTargetUnavailable{}));
+      assert(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, rev).code == KYTESTORE_NOT_FOUND);
+      std::vector<ReplicaWork> jobs;
+      Ok(f.a->ClaimWork(f.call, "after-loss", 8, jobs));
+      assert(std::ranges::any_of(jobs, [&](const auto& job) { return job.Operation() == ReplicaWork::Cleanup &&
+             job.target.replica.unit_chunk_id == spare.unit_chunk_id && job.target.replica.unique_id == installed.info.unique_id; }));
+      assert(std::ranges::any_of(jobs, [](const auto& job) { return job.Operation() == ReplicaWork::CheckChunk; }));
+      return;
+    }
+    if (outcome == IsolationOutcome::Trimmed) {
+      const DiscardedPages discard{1, 1};
+      TrimDecision trim;
+      Ok(f.a->RecordChunkTrim(f.Mut(), plan.key.chunk_id, rev.seal, {&discard, 1}, trim));
+      assert(f.b->ReportWork(f.call, staging.ticket, staging.target, {}, installed).code == KYTESTORE_CONFLICT);
+      assert(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, rev).code == KYTESTORE_NOT_FOUND);
+      auto live = read();
+      assert(live.blocks.front().chunk_ids.front() == old.unit_chunk_id && !(live.blocks.front().groups.front().eligible_slots & 1));
+      std::vector<ReplicaWork> jobs;
+      Ok(f.b->ClaimWork(f.call, "new-decision", 16, jobs));
+      auto cleanup = std::find_if(jobs.begin(), jobs.end(), [](const auto& job) { return job.Operation() == ReplicaWork::Cleanup; });
+      assert(cleanup != jobs.end() && cleanup->target.replica.unit_chunk_id == spare.unit_chunk_id &&
+             cleanup->target.replica.unique_id == installed.info.unique_id);
+      return;
+    }
+    auto short_copy = installed;
+    --short_copy.info.readable_end;
+    assert(f.a->ReportWork(f.call, staging.ticket, staging.target, {}, short_copy).code == KYTESTORE_CONFLICT);
+    f.Restart();
+    Ok(f.a->ReportWork(f.call, staging.ticket, staging.target, {}, installed));
+    Ok(f.a->ReportWork(f.call, staging.ticket, staging.target, {}, installed));
+    auto published = read();
+    assert(published.blocks.front().chunk_ids.front() == spare.unit_chunk_id &&
+           published.blocks.front().unique_ids.front() == installed.info.unique_id);
+    assert(f.b->RequestChunkCheck(f.call, hint).code == KYTESTORE_CONFLICT);
+    assert(f.a->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, 8742, rev).code == KYTESTORE_CONFLICT);
+    const auto cleanup = claim();
+    assert(cleanup.Operation() == ReplicaWork::Cleanup && cleanup.target.replica.unique_id == old.unique_id);
+    auto& reused = f.chunks.units.at({old.unit_chunk_id, old.slot});
+    ++reused.slot.unique_id;
+    WorkEvidence receipt;
+    Ok(f.chunks.ApplyWork(f.call, cleanup, receipt));
+    assert(std::get<UnitWorkReceipt>(receipt).absent);
+    Ok(f.a->ReportWork(f.call, cleanup.ticket, cleanup.target, {}, receipt));
+    assert(f.chunks.units.contains({old.unit_chunk_id, old.slot}));
+  }
+
+  static void ReplicaWidths(uint16_t count, bool tie) {
+    Fixture f;
+    f.root.disks.clear();
+    for (unsigned i = 0; i < count; ++i) {
+      const auto suffix = std::to_string(100 + i);
+      f.root.disks.push_back({"node" + suffix, "disk" + suffix, {"127.0.0.1", uint16_t(2000 + i)}, i + 1});
+    }
+    BlobId id{};
+    Ok(f.a->CreateBlob(f.Mut(), {1024, ReplicaType::Replica, "copies", {}, count}, id));
+    auto session = Session(f);
+    auto last_node = f.root.disks.back().node_id;
+    f.root.disks.back().node_id = f.root.disks.front().node_id;
+    Decision<WriteView> blocked;
+    assert(f.a->OpenWrite(f.Mut(), id, session.session_id, blocked).code == KYTESTORE_UNAVAILABLE);
+    assert(f.chunks.units.empty());
+    f.root.disks.back().node_id = last_node;
+    // A different MS has a cold view of the restored node.
+    f.a.swap(f.b);
+    auto w = Open(f, id, session.session_id);
+    const auto& plan = w.view.state.open_tail->plan;
+    assert(plan.replica_count == count && plan.replicas.size() == count);
+    auto progress = f.chunks.Write(plan, "suffix");
+    progress.receipts.pop_back();
+    uint64_t end = 0;
+    assert(f.b->CheckinChunk(f.call, Position(w), progress, end).code == KYTESTORE_CONFLICT);
+
+    // An unfinished Append may have reached different EOFs. Include the highest slot in the majority.
+    const unsigned short_units = tie ? count / 2 : (count - 1) / 2;
+    for (unsigned i = 1; i <= short_units; ++i)
+      f.chunks.units.at({plan.key.chunk_id, uint16_t(i)}).length = 0;
+    auto close = f.Mut();
+    Decision<AdoptedEnd> closed;
+    Ok(f.a->CloseWriter(close, {Position(w), {}, true}, closed));
+    assert(std::holds_alternative<Pending>(closed));
+    const auto maintained = f.Pump();
+    // Processing may reach physical seals after adoption. Short replicas then request repair.
+    assert(maintained.ok() || (!tie && maintained.code == KYTESTORE_SEAL_NEEDS_REPAIR));
+    f.Restart();
+    Ok(f.b->CloseWriter(close, {Position(w), {}, true}, closed));
+    BlobReadMap map;
+    Ok(f.a->OpenRead(f.call, id, map));
+    assert(map.Valid(id) && map.info.Slots() == count);
+    if (tie) {
+      assert(std::holds_alternative<Pending>(closed) && map.info.eof == 0);
+    } else {
+      assert(std::get<AdoptedEnd>(closed).adopted_end == 6 && map.info.eof == 6);
+      const auto range = map.Locate(0, 6);
+      for (unsigned i = 0; i < count; ++i)
+        assert(bool(range.eligible_slots & (UINT64_C(1) << i)) == (i == 0 || i > short_units));
+      assert(range.Source(count - 1).target == plan.replicas.back().target);
+      const auto& short_unit = plan.replicas[1];
+      const auto disk = f.root.SessionFor(short_unit.target);
+      InventoryPage inventory;
+      Ok(f.b->InspectInventory(f.call, disk, 1, {}, 1, inventory));
+      assert(inventory.replicas.size() == 1 && inventory.replicas[0].slot == short_unit.slot &&
+             inventory.replicas[0].info.disposition.health == ReplicaHealth::Healthy);
+      uint64_t accepted = 0;
+      Ok(f.a->ReportReplicaState(f.call, disk, 1, inventory.replicas, accepted));
+      BlobReadMap refreshed;
+      Ok(f.b->OpenRead(f.call, id, refreshed));
+      assert(refreshed.info.map_version == map.info.map_version && refreshed.Locate(0, 6).eligible_slots == range.eligible_slots);
+      RepairView repair;
+      Ok(f.a->GetRepairTopology(f.call, plan.key.chunk_id, 0, {}, repair));
+      assert(std::none_of(repair.sources.begin(), repair.sources.end(),
+                          [&](const auto& source) { return source.replica.slot == short_unit.slot; }));
+    }
+  }
+  static void RestoredFrozenVote() {
+    Fixture f;
+    BlobId id;
+    Ok(f.a->CreateBlob(f.Mut(), {1024, ReplicaType::Replica, "returning-voter", {}, 1}, id));
+    const auto writer = Open(f, id, Session(f).session_id);
+    const auto& plan = writer.view.state.open_tail->plan;
+    const auto& slot = plan.replicas.front();
+    f.chunks.Write(plan, "acknowledged");
+    Ok(f.a->RequestChunkCheck(f.call, {id, plan.key.chunk_id, slot.slot, slot.target, slot.unit_chunk_id, slot.unique_id}));
+    std::vector<ReplicaWork> work;
+    for (int misses = 0; misses < 2; ++misses) {
+      Ok(f.a->ClaimWork(f.call, "inspector", 8, work));
+      assert(work.size() == 1 && work.front().Operation() == ReplicaWork::CheckChunk);
+      Ok(f.a->ReportWork(f.call, work.front().ticket, work.front().target, {}, ChunkProbe{}));
+      f.ExpireClaims();
+    }
+    f.store.now += f.options.session_lease_us + 1;
+    Ok(f.a->Maintain(f.call, 16));
+    Ok(f.b->ClaimWork(f.call, "closer", 8, work));
+    assert(work.size() == 2);
+    const auto fence = std::ranges::find(work, ReplicaWork::Fence, &ReplicaWork::Operation);
+    const auto check = std::ranges::find(work, ReplicaWork::CheckChunk, &ReplicaWork::Operation);
+    assert(fence != work.end() && check != work.end());
+    FenceReceipt receipt;
+    Ok(f.chunks.FenceTail(f.call, {fence->target, std::get<FenceWork>(fence->action)}, receipt));
+    Ok(f.a->ReportWork(f.call, fence->ticket, fence->target, {}, receipt));
+    BlobState state;
+    Ok(f.b->StatBlob(f.call, id, state));
+    assert(state.open_tail && !state.sealed_prefix_end);
+    // A peer clears isolation after the vote was persisted and before its retry is due.
+    f.Restart();
+    WorkEvidence observation;
+    Ok(f.chunks.ApplyWork(f.call, *check, observation));
+    Ok(f.b->ReportWork(f.call, check->ticket, check->target, {}, observation));
+    Ok(f.a->StatBlob(f.call, id, state));
+    assert(!state.open_tail && state.sealed_prefix_end == receipt.stable.length);
+  }
+  static void DamageBeforeSeal() {
+    Fixture f;
+    const auto session = Session(f);
+    const auto id = Create(f, "active-damage");
+    const auto writer = Open(f, id, session.session_id);
+    const auto& plan = writer.view.state.open_tail->plan;
+    const auto progress = f.chunks.Write(plan, "checked in");
+    uint64_t end = 0;
+    Ok(f.a->CheckinChunk(f.call, Position(writer), progress, end));
+    const auto disk = f.root.SessionFor(plan.replicas[0].target);
+    InventoryPage inventory;
+    Ok(f.a->InspectInventory(f.call, disk, 1, {}, 1, inventory));
+    auto observation = inventory.replicas.at(0);
+    observation.info.disposition.health = ReplicaHealth::BrokenReadOnly;
+    observation.info.damage_reasons = KYTESTORE_DAMAGE_MISSING_SUFFIX;
+    uint64_t accepted = 0;
+    Ok(f.b->ReportReplicaState(f.call, disk, 1, {&observation, 1}, accepted));
+    BlobReadMap map;
+    Ok(f.a->OpenRead(f.call, id, map));
+    assert(!(map.Locate(0, 1).eligible_slots & 1));
+    std::vector<ReplicaWork> work;
+    Ok(f.a->ClaimWork(f.call, "worker", 16, work));
+    assert(work.empty());
+
+    Decision<AdoptedEnd> closed;
+    Ok(f.a->CloseWriter(f.Mut(), {Position(writer), progress}, closed));
+    f.Restart();
+    Ok(f.b->ClaimWork(f.call, "worker", 16, work));
+    assert(work.size() == plan.replicas.size() + 1);
+    const auto repair = std::find_if(work.begin(), work.end(), [](const auto& w) { return w.Operation() == ReplicaWork::Repair; });
+    assert(repair != work.end() && repair->target.replica.slot == observation.slot &&
+           std::get<RepairWork>(repair->action).request.kind == client::RepairKind::MissingTail);
+  }
+  static ChunkPlan ActiveUaw(Fixture& f, BlobId id, const SessionLease& session) {
+    auto w = Open(f, id, session.session_id);
+    const auto& p = w.candidate->plan;
+    auto empty = f.chunks.Write(p, "", 0);
+    CommittedChunk committed;
+    Ok(f.a->CommitChunk(f.Mut(), {{Position(w), {}}, p.key, {}, *empty.uaw}, committed));
+    return committed.active;
+  }
+  static void LeaseCloser() {
+    Fixture f;
+    const auto old = Session(f), live = Session(f);
+    auto id = Create(f, "lost-uaw", ReplicaType::EcUaw);
+    auto empty_id = Create(f, "empty-uaw", ReplicaType::EcUaw);
+    auto kept = Create(f, "renewed", ReplicaType::EcUaw);
+    auto p = ActiveUaw(f, id, old);
+    auto empty = ActiveUaw(f, empty_id, old);
+    auto live_plan = ActiveUaw(f, kept, live);
+    const std::string ack(p.ec.stripe_size_bytes + 29, 'a');
+    f.chunks.Write(p, ack);
+    const auto& lagging = p.replicas.back();
+    auto& redo = f.chunks.units.at({lagging.unit_chunk_id, lagging.slot});
+    const auto previous = redo.length;
+    f.chunks.Write(p, ack + "unconfirmed", 2);
+    redo.length = previous;
+
+    f.store.now += f.options.session_lease_us - 1;
+    SessionLease renewed;
+    Ok(f.b->RenewSession(f.call, live.session_id, 1, renewed));
+    f.store.now += 2;
+    // One owner per transaction, with the cursor surviving a coordinator restart.
+    Ok(f.a->Maintain(f.call, 1));
+    f.Restart();
+    Ok(f.b->Maintain(f.call, 1));
+    std::vector<ReplicaWork> tasks;
+    Ok(f.a->ClaimWork(f.call, "lost coordinator", 1, tasks));
+    assert(tasks.size() == 1);
+    const auto stale = tasks.front();
+    FenceReceipt physical;
+    Ok(f.chunks.FenceTail(f.call, {stale.target, std::get<FenceWork>(stale.action)}, physical));
+    f.Restart();  // The frozen CS survived. Its MS never recorded the response.
+    f.faults.Once("ms.cs.fence", KYTESTORE_UNAVAILABLE);
+    for (int n = 0; n < 5; ++n) f.Pump();
+    assert(f.a->ReportWork(f.call, stale.ticket, stale.target, {}, physical).code == KYTESTORE_CONFLICT);
+    BlobState state;
+    Ok(f.a->StatBlob(f.call, id, state));
+    assert(!state.open_tail && state.sealed_prefix_end == ack.size());
+    for (const auto& slot : empty.replicas) assert(!f.chunks.units.contains({slot.unit_chunk_id, slot.slot}));
+    for (const auto& slot : live_plan.replicas) assert(!f.chunks.units.at({slot.unit_chunk_id, slot.slot}).fenced);
+    auto next = Open(f, id, live.session_id);
+    assert(next.append_offset == ack.size() && next.candidate->plan.key != p.key);
+  }
+  static void AlignedRecovery() {
+    Fixture f;
+    BlobId id;
+    const EcLayout ec{3,2,3072};
+    Ok(f.a->CreateBlob(f.Mut(), {100000, ReplicaType::EcAw, "aligned-recovery", ec}, id));
+    auto session = Session(f);
+    auto writer = Open(f, id, session.session_id);
+    const auto& plan = writer.view.state.open_tail->plan;
+    auto receipts = f.chunks.Write(plan, std::string(ec.stripe_size_bytes,'a'));
+    uint64_t end = 0;
+    Ok(f.a->CheckinChunk(f.call, Position(writer), receipts, end));
+    assert(end == ec.stripe_size_bytes);
+    // A second stripe completed only on the first two disks when the writer disappeared.
+    for (size_t i=0; i<2; ++i) {
+      const auto& unit = plan.replicas[i];
+      f.chunks.units.at({unit.unit_chunk_id,unit.slot}).length += plan.packet_bytes;
+    }
+    f.store.now += f.options.session_lease_us+1;
+    for (int i=0; i<5; ++i) Ok(f.Pump());
+    ReadView view;
+    Ok(f.b->GetChunks(f.call,id,{0,ec.stripe_size_bytes},view));
+    assert(view.chunks.size()==1 && view.chunks.front().seal_length==ec.stripe_size_bytes &&
+           !view.state.open_tail && view.state.sealed_prefix_end==end);
+    for (const auto& slot : plan.replicas) {
+      const auto& unit = f.chunks.units.at({slot.unit_chunk_id,slot.slot});
+      assert(unit.length==plan.packet_bytes && unit.seal_revision==view.chunks.front().seal_revision);
+    }
+    const auto& unit = plan.replicas.front();
+    RepairView repair;
+    assert(f.a->GetDiskRepairTopology(f.call, unit.unit_chunk_id, plan.replicas[1].target, repair).code ==
+           KYTESTORE_CONFLICT);
+    Ok(f.a->GetDiskRepairTopology(f.call, unit.unit_chunk_id, unit.target, repair));
+    auto stale = repair.revisions;
+    ++stale.trim;
+    assert(f.a->WatchInstallation(f.call, unit.unit_chunk_id, unit.target, unit.unique_id, stale).code ==
+           KYTESTORE_CONFLICT);
+    assert(f.a->WatchInstallation(f.call, unit.unit_chunk_id, unit.target, unit.unique_id+1, repair.revisions).code ==
+           KYTESTORE_CONFLICT);
+    Ok(f.a->WatchInstallation(f.call, unit.unit_chunk_id, unit.target, unit.unique_id, repair.revisions));
+    Ok(f.b->WatchInstallation(f.call, unit.unit_chunk_id, unit.target, unit.unique_id, repair.revisions));
+    std::vector<ReplicaWork> tasks;
+    Ok(f.b->ClaimWork(f.call,"observer",16,tasks));
+    assert(tasks.size()==1 && std::get<RepairWork>(tasks.front().action).observe_installation);
+    const auto& work = tasks.front();
+    ReplicaObservation receipt{plan.writer_epoch, plan.key.placement_revision, unit.slot};
+    receipt.info.id = unit.unit_chunk_id;
+    receipt.info.seal_revision = repair.chunk.seal_revision;
+    receipt.info.seal_time = repair.chunk.seal_time;
+    receipt.info.length = receipt.info.readable_end = plan.packet_bytes;
+    receipt.info.disposition = ChunkStatus::Sealed;
+    receipt.info.unique_id = unit.unique_id;
+    assert(f.a->ReportWork(f.call,work.ticket,work.target,{},receipt).code == KYTESTORE_CONFLICT);
+    ++receipt.info.unique_id;
+    assert(f.a->ReportWork(f.call,work.ticket,work.target,{},receipt).code == KYTESTORE_CONFLICT);
+    receipt.info.recovery_flags = KYTESTORE_REPAIR_INSTALLED;
+    Ok(f.a->ReportWork(f.call,work.ticket,work.target,{},receipt));
+    Ok(f.b->GetDiskRepairTopology(f.call,unit.unit_chunk_id,unit.target,repair));
+    assert(repair.chunk.plan.replicas[unit.slot].unique_id==receipt.info.unique_id);
+  }
+  static void FrozenTailIntegrity(bool any_valid_equation) {
+    Fixture f;
+    const auto id = Create(f, "tail-integrity", ReplicaType::EcUaw);
+    const auto p = ActiveUaw(f, id, Session(f));
+    const std::string ack(p.ec.stripe_size_bytes + 29, 'a');
+    f.chunks.Write(p, ack);
+    for (const auto& slot : p.replicas) {
+      auto& unit = f.chunks.units.at({slot.unit_chunk_id, slot.slot});
+      if (slot.slot == 0 || (!any_valid_equation && slot.role == UnitRole::Redo)) unit.data.back() ^= 1;
+    }
+    f.store.now += f.options.session_lease_us + 1;
+    f.Pump();
+    f.Restart();
+    f.Pump();
+    BlobReadMap read;
+    Ok(f.b->OpenRead(f.call, id, read));
+    if (any_valid_equation) {
+      assert(read.info.eof == ack.size() && !(read.Locate(0, ack.size()).eligible_slots & 1));
+    } else {
+      assert(read.info.eof == 0);
+      BlobState state;
+      Ok(f.b->StatBlob(f.call, id, state));
+      assert(state.open_tail);
+    }
+  }
+  static void MissingWriterUnits(ReplicaType type, uint64_t missing, bool takeover, bool empty = false,
+                                 bool return_before_grant = false) {
+    Fixture f;
+    BlobId id{};
+    const EcLayout ec = type == ReplicaType::Replica ? EcLayout{} : EcLayout{4, 2, 4096};
+    Ok(f.a->CreateBlob(f.Mut(), {100000, type, "partition", ec, uint16_t(type == ReplicaType::Replica ? 3 : 0)}, id));
+    auto lease = Session(f);
+    auto w = Open(f, id, lease.session_id);
+    ChunkPlan plan;
+    if (w.candidate) {
+      const auto& c = *w.candidate;
+      CommittedChunk active;
+      Ok(f.a->CommitChunk(f.Mut(), {{Position(w), {}}, c.plan.key, {}, f.chunks.CreateUnits(c)}, active));
+      plan = active.active;
+    } else plan = w.view.state.open_tail->plan;
+    std::string ack(empty ? 0 : type == ReplicaType::EcUaw ? 4096 + 1131 : 4096, 'v');
+    f.chunks.Write(plan, ack);
+    decltype(f.chunks.units) offline;
+    for (const auto& slot : plan.replicas)
+      if (missing & (UINT64_C(1) << slot.slot)) offline.insert(f.chunks.units.extract({slot.unit_chunk_id, slot.slot}));
+    f.store.now += f.options.session_lease_us + 1;
+    for (unsigned turn = 0; turn < 5; ++turn) { f.Pump(); f.Restart(); }
+    BlobState state;
+    Ok(f.a->StatBlob(f.call, id, state));
+    if (takeover) {
+      assert(!state.open_tail && state.sealed_prefix_end == ack.size());
+      if (!empty) {
+        BlobReadMap read;
+        Ok(f.a->OpenRead(f.call, id, read));
+        assert(!(read.Locate(0, ack.size()).eligible_slots & missing));
+      }
+      if (return_before_grant) {
+        f.chunks.units.merge(offline);
+        for (unsigned turn = 0; turn < 8; ++turn) {
+          f.store.now += 400'000;
+          f.Pump();
+        }
+        BlobReadMap restored;
+        Ok(f.b->OpenRead(f.call, id, restored));
+        assert((restored.Locate(0, ack.size()).eligible_slots & missing) == missing);
+      }
+      std::optional<ReplicaWork> late;
+      WorkEvidence receipt;
+      if (type == ReplicaType::Replica && !empty && !return_before_grant) {
+        // The old CS has applied Seal, but the worker's receipt is still in flight at the grant.
+        f.store.now += 4'000'000;
+        std::vector<ReplicaWork> ready;
+        Ok(f.a->ClaimWork(f.call, "delayed-seal", 64, ready));
+        for (const auto& work : ready) {
+          const auto* seal = std::get_if<SealWork>(&work.action);
+          if (seal && seal->admit && (missing & (UINT64_C(1) << work.target.replica.slot))) {
+            late = work;
+            const auto& unit = work.target.replica;
+            const auto key = std::pair{unit.unit_chunk_id, unit.slot};
+            f.chunks.units.insert(offline.extract(key));
+            Ok(f.chunks.ApplyWork(f.call, work, receipt));
+            offline.insert(f.chunks.units.extract(key));
+            break;
+          }
+        }
+        assert(late);
+      }
+      auto next = Open(f, id, Session(f).session_id);
+      if (late) assert(f.b->ReportWork(f.call, late->ticket, late->target, {}, receipt).code == KYTESTORE_CONFLICT);
+      assert(next.append_offset == ack.size() && next.owner.epoch > plan.writer_epoch);
+      const auto& fresh = next.candidate ? next.candidate->plan : next.view.state.open_tail->plan;
+      assert(fresh.key != plan.key);
+      for (const auto& s : fresh.replicas)
+        for (const auto& [key, failed] : offline) assert(s.target != failed.slot.target);
+    } else {
+      assert(state.open_tail && !state.sealed_prefix_end);
+      Decision<WriteView> pending;
+      Ok(f.a->OpenWrite(f.Mut(), id, Session(f).session_id, pending));
+      assert(std::holds_alternative<Pending>(pending));
+    }
+    f.chunks.units.merge(offline);
+    f.Restart();  // A second MS must honor the same grant and physical cleanup decision.
+    for (unsigned turn = 0; turn < 8; ++turn) {
+      f.store.now += 4'000'000;
+      f.Pump();
+    }
+    if (!empty) {
+      BlobReadMap read;
+      Ok(f.a->OpenRead(f.call, id, read));
+      if (read.info.eof != ack.size())
+        std::cerr << "rejoined layout=" << int(type) << " missing=" << missing << " EOF=" << read.info.eof << " ack=" << ack.size() << '\n';
+      assert(read.info.eof == ack.size());
+      const auto range = read.Locate(0, ack.size());
+      for (const auto& old : plan.replicas) {
+        if (!(missing & (UINT64_C(1) << old.slot))) continue;
+        const auto bit = UINT64_C(1) << old.slot;
+        const bool present = f.chunks.units.contains({old.unit_chunk_id, old.slot});
+        if (takeover && !return_before_grant) {
+          assert(!present && (!(range.eligible_slots & bit) || range.Source(old.slot).target != old.target));
+        } else {
+          assert(present && (range.eligible_slots & bit) && range.Source(old.slot).target == old.target);
+        }
+      }
+    }
+  }
+  static void CheckinFloor() {
+    Fixture f;
+    auto id = Create(f, "short-frozen-data", ReplicaType::EcUaw);
+    auto lease = Session(f);
+    auto w = Open(f, id, lease.session_id);
+    auto candidate = w.candidate->plan;
+    auto initial = f.chunks.Write(candidate, "", 0);
+    CommittedChunk committed;
+    Ok(f.a->CommitChunk(f.Mut(), {{Position(w), {}}, candidate.key, {}, *initial.uaw}, committed));
+    auto pos = Position(w);
+    pos.map_version = committed.map_version;
+    auto p = committed.active;
+    auto tail = f.chunks.Write(p, "published");
+    uint64_t checked = 0;
+    Ok(f.a->CheckinChunk(f.call, pos, tail, checked));
+    auto& data = f.chunks.units.at({p.replicas[0].unit_chunk_id, 0});
+    data.length = 0;
+    f.store.now += f.options.session_lease_us + 1;
+    const auto maintenance = f.Pump();
+    assert(maintenance.ok() || maintenance.code == KYTESTORE_SEAL_NEEDS_REPAIR);
+    BlobState state;
+    Ok(f.b->StatBlob(f.call, id, state));
+    assert(!state.open_tail && state.sealed_prefix_end == checked);
+    BlobReadMap read;
+    Ok(f.b->OpenRead(f.call, id, read));
+    assert(!(read.Locate(0, checked).eligible_slots & 1));
+  }
+  static void Uaw(Fixture& f, const std::function<void()>& lose_reply) {
+    auto s = Session(f);
+    auto id = Create(f, "ec", ReplicaType::EcUaw);
+    auto w = Open(f, id, s.session_id);
+    auto pos = Position(w);
+    assert(w.candidate && !w.view.state.open_tail);
+    auto candidate = w.candidate->plan;
+    assert(candidate.replicas.size() == 12 && candidate.replicas[9].role == UnitRole::Redo);
+    auto empty = f.chunks.Write(candidate, "", 0);
+    CommitChunkRequest initial{{pos, {}}, candidate.key, {}, *empty.uaw};
+    CommittedChunk committed;
+    Ok(f.a->CommitChunk(f.Mut(), initial, committed));
+    const auto old = committed.active;
+    pos.map_version = committed.map_version;
+    std::string data(6144, 'a');
+    data += "hello";
+    auto tail = f.chunks.Write(old, data);
+    uint64_t checked;
+    Ok(f.a->CheckinChunk(f.call, pos, tail, checked));
+    assert(checked == 6149);
+    PrepareChunkRequest req{pos, old.key, {}};
+    PreparedChunk p;
+    auto prepare = f.Mut();
+    Ok(f.a->PrepareChunk(prepare, req, p));
+    auto abandoned = p.plan;
+    req.replace_candidate = p.plan.key;
+    Ok(f.a->PrepareChunk(f.Mut(), req, p));
+    assert(p.plan.key != abandoned.key);
+    BlobReadMap before;
+    Ok(f.b->OpenRead(f.call, id, before));
+    assert(before.Valid(id) && before.info.eof == 6149 && before.blocks.back().groups.back().group_id == old.key.chunk_id &&
+           before.info.map_version == pos.map_version);
+    auto stage = f.chunks.Write(p.plan, "hello", 1, true);
+    CommitChunkRequest move{{pos, tail}, p.plan.key, old.key, *stage.uaw};
+    auto forged = move;
+    std::get<UawProgress>(forged.staged).units[0].unit.unit_chunk_id = old.replicas[0].unit_chunk_id;
+    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    forged = move;
+    std::get<UawProgress>(forged.staged).units.back().durable = false;
+    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    forged = move;
+    std::get<UawProgress>(forged.staged).tail_digest[0] ^= 1;
+    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    forged = move;
+    forged.candidate = abandoned.key;
+    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    auto commit = f.Mut();
+    lose_reply();
+    assert(f.a->CommitChunk(commit, move, committed).code == KYTESTORE_OUTCOME_UNKNOWN);
+    f.Restart();
+    OperationQuery query{commit.operation_id, MutationMethod::CommitChunk, id,
+        Arguments().Add(move).Hash()};
+    OperationState original;
+    Ok(f.b->QueryOperation(f.call,query,original));
+    const auto& recorded = std::get<CommittedChunk>(std::get<CompletedOperation>(original).value);
+    assert(recorded.active.key == p.plan.key && recorded.append_offset == 6149 && recorded.old_adopted_end == 6144);
+    Ok(f.b->CommitChunk(commit, move, committed));
+    assert(committed.old_adopted_end == 6144 && committed.active.blob_start == 6144 &&
+           committed.append_offset == 6149);
+    BlobReadMap after;
+    Ok(f.a->OpenRead(f.call, id, after));
+    assert(after.Valid(id) && after.info.eof == 6149 && after.blocks.front().groups.size() == 2 &&
+           after.Locate(6144, 5).chunk_id == committed.active.replicas.front().unit_chunk_id);
+    ReadView view;
+    Ok(f.a->GetChunks(f.call, id, {0, 6149}, view));
+    assert(view.chunks.size() == 1 && view.chunks[0].mapped_length == 6144 && view.chunks[0].seal_length == 6149);
+    assert(view.state.open_tail->checkin_length == 5 && view.state.open_tail->plan.key == committed.active.key);
+    // The writer dies after another small ACK and before sending Checkin.
+    f.chunks.Write(committed.active, "hello world", 2);
+    Ok(f.a->CloseSession(f.Mut(), s.session_id));
+    for (unsigned i = 0; i < 4; ++i) f.Pump();
+    w = Open(f, id, Session(f).session_id);
+    assert(w.append_offset == 6155 && w.candidate && !w.view.state.open_tail);
+    RepairView repair;
+    Ok(f.a->GetRepairTopology(f.call, old.replicas[9].unit_chunk_id, 9, {}, repair));
+    assert(repair.chunk.uaw && repair.chunk.uaw->units.size() == 12 && repair.sources.size() == 11);
+  }
+};
+void ReplicaContract(Fixture& fixture) { Cases::Replicas(fixture); }
+void UawContract(Fixture& fixture, const std::function<void()>& lose_reply) { Cases::Uaw(fixture, lose_reply); }
+void ContentionContract(Fixture& f) {
+  // Independent MS instances may retry an InnoDB deadlock using the original operation ID.
+  const auto race = [&](auto op) {
+    std::array<Status,2> results;
+    std::barrier start(2);
+    auto run = [&](size_t i, Service& svc) {
+      start.arrive_and_wait();
+      for (unsigned attempt=0; attempt<10; ++attempt) {
+        results[i] = op(i, svc);
+        if (results[i].code != KYTESTORE_BUSY || !results[i].message.starts_with("MySQL")) break;
+      }
+    };
+    std::thread first(run,0,std::ref(*f.a)), second(run,1,std::ref(*f.b));
+    first.join();
+    second.join();
+    return results;
+  };
+  auto mutations = std::array{f.Mut(), f.Mut()};
+  std::array<BlobId,2> ids{};
+  const BlobCreateOptions options{200000, ReplicaType::EcUaw, "contended", {6,3,6144}};
+  auto statuses = race([&](size_t i, Service& svc) { return svc.CreateBlob(mutations[i], options, ids[i]); });
+  size_t won = statuses[0].ok() ? 0 : 1;
+  Cases::Ok(statuses[won]);
+  assert(statuses[1-won].code == KYTESTORE_ALREADY_EXISTS && !ids[1-won].low);
+  auto id = ids[won];
+  Cases::Ok(f.b->RenameBlob(f.Mut(), id, "contended", "moved"));
+  assert(f.a->CreateBlob(mutations[1-won], options, ids[1-won]).code == KYTESTORE_ALREADY_EXISTS);
+  Cases::Ok(f.b->CreateBlob(mutations[won], options, ids[won]));
+  assert(ids[won].low == id.low);
+
+  auto sessions = std::array{Cases::Session(f), Cases::Session(f)};
+  mutations = {f.Mut(), f.Mut()};
+  std::array<Decision<WriteView>,2> writers;
+  statuses = race([&](size_t i, Service& svc) {
+    return svc.OpenWrite(mutations[i], id, sessions[i].session_id, writers[i]);
+  });
+  won = statuses[0].ok() ? 0 : 1;
+  Cases::Ok(statuses[won]);
+  assert(statuses[1-won].code == KYTESTORE_BUSY);
+  auto writer = std::get<WriteView>(writers[won]);
+  assert(writer.owner.session_id == sessions[won].session_id && writer.candidate);
+
+  // Simultaneous replacements of the same staged successor can publish only one new plan.
+  mutations = {f.Mut(), f.Mut()};
+  PrepareChunkRequest request{Cases::Position(writer), {}, writer.candidate->plan.key};
+  std::array<PreparedChunk,2> candidates;
+  statuses = race([&](size_t i, Service& svc) { return svc.PrepareChunk(mutations[i], request, candidates[i]); });
+  won = statuses[0].ok() ? 0 : 1;
+  Cases::Ok(statuses[won]);
+  assert(statuses[1-won].code == KYTESTORE_CONFLICT);
+  request.replace_candidate.reset();
+  PreparedChunk active;
+  Cases::Ok(f.b->PrepareChunk(f.Mut(), request, active));
+  assert(active.plan.key == candidates[won].plan.key && active.plan.key != writer.candidate->plan.key);
+}
+int Entry(int, char**) {
+  Cases::Host();
+  Cases::Catalog();
+  Cases::PrivateCreation();
+  Fixture replicated;
+  ReplicaContract(replicated);
+  Cases::Recovery();
+  Cases::RestoredFrozenVote();
+  Cases::DamageBeforeSeal();
+  Cases::Isolation(Cases::IsolationOutcome::Installed);
+  Cases::Isolation(Cases::IsolationOutcome::Trimmed);
+  Cases::Isolation(Cases::IsolationOutcome::LostStaging);
+  Cases::LeaseCloser();
+  Cases::CheckinFloor();
+  Cases::FrozenTailIntegrity(true);
+  Cases::FrozenTailIntegrity(false);
+  Cases::MissingWriterUnits(ReplicaType::Replica, 1, true);
+  Cases::MissingWriterUnits(ReplicaType::Replica, 1, true, false, true);
+  Cases::MissingWriterUnits(ReplicaType::Replica, 1, true, true);
+  Cases::MissingWriterUnits(ReplicaType::Replica, 3, false);
+  Cases::MissingWriterUnits(ReplicaType::EcAw, 3, true);
+  Cases::MissingWriterUnits(ReplicaType::EcAw, 3, true, false, true);
+  Cases::MissingWriterUnits(ReplicaType::EcAw, 7, false);
+  Cases::MissingWriterUnits(ReplicaType::EcUaw, 1 | (1 << 6), true);
+  Cases::MissingWriterUnits(ReplicaType::EcUaw, 1 | (1 << 6), true, false, true);
+  Cases::MissingWriterUnits(ReplicaType::EcUaw, 3 << 6, false);
+  Cases::MissingWriterUnits(ReplicaType::EcUaw, 3 << 6, true, true);
+  Cases::AlignedRecovery();
+  Cases::UnknownWriterAndMissingEvidence();
+  Cases::ReplicaWidths(2, true);
+  Cases::ReplicaWidths(4, true);
+  Cases::ReplicaWidths(5, false);
+  Cases::ReplicaWidths(ReadMapInfo::kMaxSlots, false);
+  Fixture uaw;
+  UawContract(uaw, [&]{ uaw.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN); });
+  Fixture contention;
+  ContentionContract(contention);
+  return 0;
+}
+}  // namespace kytestore::tests::metaserver_service

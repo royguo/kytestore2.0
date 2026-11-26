@@ -1,4 +1,5 @@
 #pragma once
+#include "blob_condition.h"
 
 #include "kytestore/c/blob.h"
 #include <condition_variable>
@@ -29,7 +30,7 @@ class CompletionWait {
     waiter.ready_.notify_one();
   }
   std::mutex mutex_;
-  std::condition_variable ready_;
+  BlobCondition ready_;
   kytestore_blob_status_t status_{};
   bool completed_ = false;
 };

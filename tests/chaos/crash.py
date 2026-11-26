@@ -12,12 +12,12 @@ import struct
 import subprocess
 import time
 
-MAGIC = 0x4B5954450000000F
+MAGIC = 0x4B59544500000013
 HEADER = struct.Struct("!10Q")
 PAGE = 4096
 DATA_HEADER = 14
 PAYLOAD = PAGE - DATA_HEADER
-LAYOUT_VERSION = 7
+LAYOUT_VERSION = 8
 TABLE = []
 for i in range(256):
     for _ in range(8):
@@ -53,9 +53,10 @@ def sealed_footer_offset(image, chunk):
         raise AssertionError("expected one sealed footer in fixture")
     return matches[0]
 
-def frame(op, chunk, offset=0, length=0, body=b"", tag=1, *, unique_id=0, trace_id=0, max_timeout_ms=0, force_log=False):
+def frame(op, chunk, offset=0, length=0, body=b"", tag=1, *, unique_id=0, seal_mode=0, trace_id=0, max_timeout_ms=0, force_log=False):
     policy = min(max_timeout_ms, (1 << 63)-1) | (int(force_log) << 63)
-    head = HEADER.pack(MAGIC, op, chunk, offset, length, tag, 0, unique_id, trace_id, policy)
+    instance_or_mode = seal_mode if (op & 255) == 15 else unique_id
+    head = HEADER.pack(MAGIC, op, chunk, offset, length, tag, 0, instance_or_mode, trace_id, policy)
     return head[:48] + struct.pack("!Q", ((crc(head) << 32) if op & 255 == 2 else 0) | crc(head + body)) + head[56:] + body
 
 def exact(stream, size):
@@ -102,11 +103,18 @@ def connect_target(port, timeout, target=None):
         raise
 
 
+SEAL_FIELDS = struct.Struct("!5Q")
+
+
+def seal_fields(revision, timestamp, uid, writer_epoch=0, freeze_operation_id=0):
+    return SEAL_FIELDS.pack(revision, timestamp, uid, writer_epoch, freeze_operation_id)
+
+
 def disposition_summary(axes):
     phase, health = axes & 3, axes >> 2
-    if phase > 2 or health > 2 or (phase == 2 and health):
+    if health > 2 or (phase == 2 and health):
         raise ValueError(f"invalid chunk disposition {axes}")
-    return (0, 1, 3)[phase] if not health else (2, 4)[health-1]
+    return (0, 1, 3, 5)[phase] if not health else (2, 4)[health-1]
 
 
 def decode_info(body):
@@ -190,7 +198,7 @@ def main():
                 attempted = base
                 acked = len(base)
                 if mode == "bad_footer":
-                    call(stream, 15, 1, len(base), 24, struct.pack("!3Q", 1, 100, uid))
+                    call(stream, 15, 1, len(base), SEAL_FIELDS.size, seal_fields(1, 100, uid))
                 elif mode != "bad_tail":
                     request = frame(2, 1, len(base), len(suffix), suffix, unique_id=uid)
                     if mode == "header":

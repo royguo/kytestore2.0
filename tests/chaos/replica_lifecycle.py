@@ -23,12 +23,12 @@ class ChunkInfo(c.Structure):
         (k, c.c_uint32) for k in ("summary", "flags", "preallocate", "phase", "health")] + [
         ("readable_end", c.c_uint64), ("seal_revision", c.c_uint64), ("final_size", c.c_uint64),
         ("target_seal_time", c.c_uint64), ("uid", c.c_uint64), ("reasons", c.c_uint32), ("range_count", c.c_uint32),
-        ("ranges", c.c_uint64 * 16)]
+        ("ranges", c.c_uint64 * 16), ("writer_epoch", c.c_uint64), ("freeze_operation_id", c.c_uint64)]
 
 
 def observe(library, node, chunk):
     with client(library, node.port) as (lib, handle):
-        info = ChunkInfo(size=c.sizeof(ChunkInfo), version=5)
+        info = ChunkInfo(size=c.sizeof(ChunkInfo), version=6)
         lib.kytestore_chunk_get_info.argtypes = [c.c_void_p, c.c_uint64, c.POINTER(ChunkInfo), c.c_void_p]
         error = c.create_string_buffer(256)
         code = lib.kytestore_chunk_get_info(handle, chunk, c.byref(info), error)
@@ -36,8 +36,8 @@ def observe(library, node, chunk):
         return dict(eof=info.eof, phase=info.phase, health=info.health, readable_end=info.readable_end, sn=info.sn)
 
 
-def command(ut, node, chunk, name, first, second, *decision):
-    args = [ut, "--case", "replica_control", node.port, chunk, name, first, second, *decision]
+def command(probe, node, chunk, name, first, second, *decision):
+    args = [probe, "--case", "replica_control", node.port, chunk, name, first, second, *decision]
     run = subprocess.run(list(map(str, args)), capture_output=True, text=True, check=True, timeout=15)
     match = re.search(r"CONTROL (\d+) (\d+)", run.stdout)
     aio.require(match, f"missing {name} receipt: {run.stdout}")
@@ -45,7 +45,8 @@ def command(ut, node, chunk, name, first, second, *decision):
 
 
 def run(build, root):
-    ut, binary, library = (build / name for name in ("kytestore_ut", "kytestore_chunkserver", "libkytestore_client.so"))
+    probe = aio.replica_probe(build)
+    binary, library = build / "kytestore_chunkserver", build / "libkytestore_client.so"
     source = aio.AioServer(root/"source", binary, 71)
     target = aio.AioServer(root/"target", binary, 72)
     target.cpu = sorted(os.sched_getaffinity(0))[1]
@@ -57,7 +58,7 @@ def run(build, root):
     observations = {}
 
     def start(site=None):
-        target.command_prefix = [str(ut), "--case", "replica_target", site] if site else []
+        target.command_prefix = [str(probe), "--case", "replica_target", site] if site else []
         target.start(extra=[*options, f"--mock-repair-topology={plan}"])
 
     def contents(node, chunk):
@@ -77,23 +78,23 @@ def run(build, root):
                 append(session, chunk, source.unique_id(chunk), data)
             uid = source.unique_id(chunk)
             before = observe(library, source, chunk)
-            aio.require(command(ut, source, chunk, "seal", length, 0, revision, uid ^ 1) == (4, (1 << 64)-1),
+            aio.require(command(probe, source, chunk, "seal", length, 0, revision, uid ^ 1) == (4, (1 << 64)-1),
                         "seal accepted an incorrect instance")
             aio.require(observe(library, source, chunk) == before, "stale decision changed metadata")
-            aio.require(command(ut, source, chunk, "seal", length, 0, revision, uid) == (0, length), "seal failed")
+            aio.require(command(probe, source, chunk, "seal", length, 0, revision, uid) == (0, length), "seal failed")
             source.ok(6, chunk, PAGE, PAGE, unique_id=uid)
             sealed = observe(library, source, chunk)
-            aio.require(command(ut, source, chunk, "seal", length, 0, revision, uid) == (0, length) and
+            aio.require(command(probe, source, chunk, "seal", length, 0, revision, uid) == (0, length) and
                         sealed == observe(library, source, chunk), "idempotent seal changed the directory")
-            aio.require(command(ut, source, chunk, "seal", length+1, 0, revision, uid) == (4, length),
+            aio.require(command(probe, source, chunk, "seal", length+1, 0, revision, uid) == (4, length),
                         "conflicting seal decision lost the observed EOF")
-        plan.write_text("".join(f"{i} {length} {length} sealed 0 replica_1 - 127.0.0.1 {source.port} {i} - {revision} 1+1 {source.node_id} {source.disk_id}\n"
+        plan.write_text("".join(f"{i} {length} {length} sealed 0 replica - 127.0.0.1 {source.port} {i} - {revision} 1+1 {source.node_id} {source.disk_id}\n"
                                 for i in (31, 32, 33)))
         for chunk, site in [(31, None), (32, "repair.before_replace_pause"), (33, "repair.after_replace_pause")]:
             start(site)
             if site:
                 with concurrent.futures.ThreadPoolExecutor(1) as pool:
-                    job = pool.submit(control, ut, target, chunk, 2)
+                    job = pool.submit(control, probe, target, chunk, 2)
                     target.wait_hit(site, timeout=15)
                     aio.require(target.call(7, chunk)[0] == 8 and target.call(3, chunk, 0, 1)[0] == 8,
                                 "partial install visible")
@@ -105,7 +106,7 @@ def run(build, root):
                 aio.require(target.call(7, chunk)[0] == 2, "uncommitted install visible after restart")
                 until = time.monotonic()+8
                 while True:
-                    result = control(ut, target, chunk, 2)
+                    result = control(probe, target, chunk, 2)
                     if result["code"] == 0:
                         break
                     aio.require(result["code"] == 8 and time.monotonic()<until, str(result))
@@ -116,7 +117,7 @@ def run(build, root):
             aio.require((state["phase"], state["health"], state["eof"], state["readable_end"]) == (1, 0, length, length)
                         and uid != selected(source, chunk), "incorrect installed descriptor")
             contents(target, chunk)
-            aio.require(control(ut, target, chunk, 2)["code"] == 3, "duplicate install replaced a live replica")
+            aio.require(control(probe, target, chunk, 2)["code"] == 3, "duplicate install replaced a live replica")
             until = time.monotonic()+5
             while target.checkpoint_head()[0] < state["sn"]:
                 aio.require(time.monotonic()<until, "published instance missing from checkpoint")
@@ -126,17 +127,17 @@ def run(build, root):
             aio.require(selected(target, chunk)==uid and observe(library, target, chunk)==state, "checkpoint selected a different instance")
             contents(target, chunk)
             if not site:
-                aio.require(command(ut, target, chunk, "quarantine", revision+1, state["sn"])[0]==4, "stale quarantine accepted")
-                aio.require(command(ut, target, chunk, "quarantine", revision, state["sn"])[0]==0, "quarantine failed")
+                aio.require(command(probe, target, chunk, "quarantine", revision+1, state["sn"])[0]==4, "stale quarantine accepted")
+                aio.require(command(probe, target, chunk, "quarantine", revision, state["sn"])[0]==0, "quarantine failed")
                 target.stop(crash=True)
                 start()
                 isolated = observe(library, target, chunk)
                 aio.require((isolated["phase"], isolated["health"], isolated["eof"], isolated["readable_end"])==(1, 2, length, 0)
                             and target.call(3, chunk, 0, 1)[0]==20, "quarantine failed to survive restart")
-                fixed = control(ut, target, chunk, 1)
+                fixed = control(probe, target, chunk, 1)
                 aio.require(fixed["published"] and fixed["uid"]!=uid, str(fixed))
                 contents(target, chunk)
-                aio.require(command(ut, target, chunk, "quarantine", revision, state["sn"])[0]==4, "stale observation isolated replacement")
+                aio.require(command(probe, target, chunk, "quarantine", revision, state["sn"])[0]==4, "stale observation isolated replacement")
                 for op, offset, size in ((5, 0, 0), (6, 0, PAGE)):
                     aio.require(target.call(op, chunk, offset, size, unique_id=uid)[0]==4, "old instance mutated replacement")
                     aio.require(target.call(op, chunk, offset, size, unique_id=0)[0]==1, "zero UID accepted")

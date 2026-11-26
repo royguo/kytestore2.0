@@ -17,8 +17,8 @@ int main() {
   assert(kytestore::FormatBlobId({1, 42}, text).ok());
   assert(kytestore::ParseBlobId(text, id).ok() && id.low == 42);
   assert(sdk.Initialize({"127.0.0.1:1"}).ok());
-  assert(sdk.CreateBlob({4096, kytestore::ReplicaType::Replica3, "logs/current"}, id).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.LookupBlobId("logs/current", id).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.CreateBlob({4096, kytestore::ReplicaType::Replica, "logs/current"}, id).code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.LookupBlobId("logs/current", id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.RenameBlob({1, 2}, "logs/current", "logs/old").code == KYTESTORE_UNSUPPORTED);
   assert(sdk.TruncateBlob({1, 2}, 17).code == KYTESTORE_UNSUPPORTED);
   uint64_t offset = 150;
