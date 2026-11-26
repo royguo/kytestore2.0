@@ -1,5 +1,7 @@
 # Tests
 
+GitHub Actions runs storage tests on a private 6 GiB ext4 filesystem. This gives the file engine a reproducible capacity reading while exercising the production 90% write watermark. A process test that reopens a disk keeps its image through the final readback. Independent scenarios release their images between runs. On a failure, check the reported used and usable byte counts and the job's disk usage summary. [CI workflow](../.github/workflows/ci.yml)
+
 Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support.
 
 | Directory | Purpose | Entry point |

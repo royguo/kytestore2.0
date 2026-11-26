@@ -12,9 +12,10 @@ from chunk_io_engines import ENGINES, make_target, service
 def main(server, client, scratch):
     cpus = sorted(os.sched_getaffinity(0))
     mounts = {"spdk-aio": "spdk-uring", "spdk-uring": "spdk-aio", "photon-uring": "photon-uring"}
-    with tempfile.TemporaryDirectory(dir=scratch, prefix="engine-contract-") as tmp:
-        root = Path(tmp)
-        for engine in ENGINES:
+    for engine in ENGINES:
+        # The exercise and recovery share an image only within this engine pair.
+        with tempfile.TemporaryDirectory(dir=scratch, prefix="engine-contract-") as tmp:
+            root = Path(tmp)
             target = make_target(root, engine, 1024)
             for mode, mounted in (("exercise", engine), ("verify", mounts[engine])):
                 initial = mode == "exercise"

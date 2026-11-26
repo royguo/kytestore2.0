@@ -16,4 +16,5 @@ for phase in [0, 4, 3, 1, 2]:
     if result.returncode:
         print((path / f"phase-{phase}.log").read_text())
         raise RuntimeError(f"phase {phase} failed: {result.returncode}; evidence={path}")
+image.unlink()
 print(f"PASS authoritative list, rollback/resume/restart, footer damage, pending seal/delete, orphan, prefix CRC; evidence={path}")

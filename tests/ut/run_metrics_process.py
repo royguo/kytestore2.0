@@ -136,6 +136,7 @@ class MetricsProcess:
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("KYTE_")}
         self.env["KYTE_NODE_CONFIG_DIR"] = str(self.root / "node-config")
         self.process = None
+        self.image = None
         self.counter = 0
 
     @staticmethod
@@ -151,7 +152,7 @@ class MetricsProcess:
     def start(self, url="", extra=()):
         self.counter += 1
         disk = self.root / f"disk-{self.counter}"
-        create_image(disk)
+        self.image = create_image(disk)
         self.log = self.root / f"server-{self.counter}.log"
         args = [self.server_binary, *disk_args(disk), "--format-spdk", "--metrics-interval-seconds=1", "--metrics-node=test-node",
                 "--metrics-cluster=test-cluster", "--metrics-timeout-ms=200", "--chunk-meta-checkpoint-interval-us=0", *extra]
@@ -190,6 +191,11 @@ class MetricsProcess:
                     self.process.kill()
                     self.process.wait()
                 self.process = None
+        # Each telemetry scenario formats its own disk. Keep its logs and
+        # release the backing blocks as soon as the last server using it exits.
+        if self.image is not None:
+            self.image.unlink()
+            self.image = None
 
     def request(self, path="/metrics", body=None, status=200):
         c = http.client.HTTPConnection("127.0.0.1", self.admin, timeout=3)

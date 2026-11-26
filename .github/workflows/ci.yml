@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
   pull_request:
   workflow_dispatch:
 
@@ -54,6 +54,20 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: bash scripts/ci/build-ut-deps.sh "$HOME/.cache/kytestore-full-ut"
 
+      - name: Mount a private ext4 volume for the storage tests
+        id: test_disk
+        run: |
+          disk="$RUNNER_TEMP/kytestore-ci.ext4"
+          df -h "$RUNNER_TEMP"
+          fallocate -l 6G "$disk"
+          mkfs.ext4 -q -F -m 0 -E nodiscard "$disk"
+          mkdir build-ci
+          sudo mount -o loop "$disk" build-ci
+          sudo chown "$(id -u):$(id -g)" build-ci
+          mkdir build-ci/scratch
+          echo "TMPDIR=$GITHUB_WORKSPACE/build-ci/scratch" >> "$GITHUB_ENV"
+          df -h build-ci
+
       - name: Build unit tests and independent chaos runners
         run: |
           deps="$HOME/.cache/kytestore-full-ut"
@@ -97,7 +111,7 @@ jobs:
 
       - name: Exercise single-disk faults, restarts and page repair
         run: |
-          build-ci/chunkserver_chaos --data-dir "$RUNNER_TEMP" \
+          build-ci/chunkserver_chaos --data-dir "$TMPDIR" \
             --output build-ci/cs-chaos-results --rounds 1 --trials 3 --smoke-only
 
       - name: Exercise real service outages and writer takeover
@@ -106,7 +120,7 @@ jobs:
           KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
           KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports[3306] }}
         run: |
-          build-ci/cluster_chaos --data-dir "$RUNNER_TEMP" --output build-ci/cluster-chaos-results \
+          build-ci/cluster_chaos --data-dir "$TMPDIR" --output build-ci/cluster-chaos-results \
             --seed 17001 --rounds 1 --require-fault-coverage --scale-directory --default-chunk-boundary
 
       - name: Upload unit-test and chaos evidence
@@ -122,3 +136,11 @@ jobs:
             build-ci/ut-results-*/**/*.log
           retention-days: 7
           if-no-files-found: ignore
+
+      - name: Report test disk usage and release the volume
+        if: ${{ always() && steps.test_disk.outcome == 'success' }}
+        run: |
+          df -h build-ci "$RUNNER_TEMP"
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          sudo umount build-ci
+          rm "$RUNNER_TEMP/kytestore-ci.ext4"

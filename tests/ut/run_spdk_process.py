@@ -12,7 +12,7 @@ import time
 server_binary, binary, test_root = sys.argv[1:]
 directory = Path(tempfile.mkdtemp(prefix="spdk-process.", dir=test_root))
 data = directory / "data"
-create_image(data)
+image = create_image(data)
 server = None
 logs = []
 
@@ -74,6 +74,7 @@ try:
     port = start()
     subprocess.run([binary, "--case", "sdk", "verify", port], check=True, timeout=30)
     stop()
+    image.unlink()
     print(f"PASS SPDK persistent image, six operations, C/SDK, normal/SIGKILL recovery; evidence={directory}")
 finally:
     if server is not None and server.poll() is None:
