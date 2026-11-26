@@ -35,6 +35,15 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Prepare native disk space on the hosted runner
+        run: |
+          df -h "$GITHUB_WORKSPACE"
+          # The Android and .NET SDKs are preinstalled on this disposable Ubuntu image.
+          sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet
+          mkdir "$RUNNER_TEMP/kytestore-scratch"
+          echo "TMPDIR=$RUNNER_TEMP/kytestore-scratch" >> "$GITHUB_ENV"
+          df -h "$GITHUB_WORKSPACE"
+
       - name: Install system dependencies
         run: |
           sudo apt-get update -q
@@ -55,22 +64,22 @@ jobs:
         if: steps.deps.outputs.cache-hit != 'true'
         run: bash scripts/ci/build-ut-deps.sh "$HOME/.cache/kytestore-full-ut"
 
-      - name: Mount a private ext4 volume for the storage tests
-        id: test_disk
-        run: |
-          disk="$RUNNER_TEMP/kytestore-ci.ext4"
-          df -h "$RUNNER_TEMP"
-          fallocate -l 6G "$disk"
-          mkfs.ext4 -q -F -m 0 -E nodiscard "$disk"
-          mkdir build-ci
-          sudo mount -o loop "$disk" build-ci
-          sudo chown "$(id -u):$(id -g)" build-ci
-          mkdir build-ci/scratch
-          echo "TMPDIR=$GITHUB_WORKSPACE/build-ci/scratch" >> "$GITHUB_ENV"
-          df -h build-ci
-
       - name: Build unit tests and independent chaos runners
         run: bash scripts/ci/build-linux.sh tests "$HOME/.cache/kytestore-full-ut" build-ci
+
+      - name: Check free space below the production write watermark
+        run: |
+          python3 - <<'PYTHON'
+          import os
+          for path in ("build-ci", os.environ["TMPDIR"]):
+              fs = os.statvfs(path)
+              used = (fs.f_blocks - fs.f_bfree) * fs.f_frsize
+              usable = used + fs.f_bavail * fs.f_frsize
+              headroom = usable * 90 // 100 - used
+              print(f"{path}: {headroom / 2**30:.1f} GiB available before the 90% watermark")
+              if headroom < 6 * 2**30:
+                  raise SystemExit("Storage fixtures require 6 GiB below the write watermark")
+          PYTHON
 
       - name: Run the complete unit-test suite
         env:
@@ -160,13 +169,9 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
-      - name: Report test disk usage and release the volume
-        if: ${{ always() && steps.test_disk.outcome == 'success' }}
-        run: |
-          df -h build-ci "$RUNNER_TEMP"
-          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
-          sudo umount build-ci
-          rm "$RUNNER_TEMP/kytestore-ci.ext4"
+      - name: Report hosted runner disk usage
+        if: always()
+        run: df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
 
   publish-release:
     name: Publish the tagged GitHub Release
