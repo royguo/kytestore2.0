@@ -1,5 +1,4 @@
 #include "blob_io.h"
-#include "stripe_encoder.h"
 #include "kyte/protocol/uaw_redo.h"
 #include "kytestore/log.h"
 #include "kyte/meta/blob_validation.h"
@@ -16,13 +15,23 @@ Status BlobIo::CheckLease() const {
              ? Status{}
              : Status{KYTESTORE_CONFLICT, "writer lease expired"};
 }
+void BlobIo::LogControlFailure(const char* operation, const Status& s, uint64_t group) const {
+  LOG_EVERY_N_SECONDS(WARNING, 5,
+      "blob writer control failed operation=%s namespace=%llu blob=%llu group=%llu code=%s cause=%s detail=%s",
+      operation, (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)group,
+      kytestore_status_label(s.code), kytestore_status_label(s.cause_code), s.message.c_str());
+}
 Status BlobIo::Open() {
   if (!writer_) return runtime_->read_maps.Open(id_, read_map_);
   auto s = sessions_.Start(id_, lease_);
-  if (!s.ok()) return s;
+  if (!s.ok()) {
+    LogControlFailure("session", s);
+    return s;
+  }
   BlobWriterLease::Updating update(*lease_);
   Decision<WriteView> decision;
-  if (s.ok()) s = dir_.RequestRetained(view_charge_, Op::OpenWrite, id_, decision, id_, lease_->lease.session_id);
+  s = dir_.RequestRetained(view_charge_, Op::OpenWrite, id_, decision, id_, lease_->lease.session_id);
+  if (!s.ok()) LogControlFailure("open_write", s);
   if (s.ok() && std::holds_alternative<Pending>(decision)) s = {KYTESTORE_BUSY, "writer takeover pending"};
   if (s.ok()) {
     auto& w = std::get<WriteView>(decision);
@@ -37,6 +46,7 @@ Status BlobIo::Open() {
         s = dir_.Request(Op::Prepare, id_, replacement, PrepareChunkRequest{
             progress_.position, prior, replace_candidate_, failed_create_slots_});
         if (s.ok()) s = Install(std::move(replacement));
+        else LogControlFailure("prepare_replacement", s);
       }
     }
     else if (view_.state.open_tail)
@@ -80,6 +90,13 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
       result = disks[i]->CreateUnit(slot.unit_chunk_id, capacity, p.replica_type, shard, slot.unique_id,
                                     candidate.creation_tag);
     }
+    if (!result.ok()) {
+      LOG_EVERY_N_SECONDS(WARNING, 5, (logging::Fields{slot.unique_id, slot.target.node_id, slot.target.disk_id}),
+          "blob unit creation failed namespace=%llu blob=%llu group=%llu chunk=%llu slot=%zu code=%s cause=%s",
+          (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)p.key.chunk_id,
+          (unsigned long long)slot.unit_chunk_id, i, kytestore_status_label(result.code),
+          kytestore_status_label(result.cause_code));
+    }
     if (result.code == KYTESTORE_OUTCOME_UNKNOWN || result.code == KYTESTORE_UNAVAILABLE ||
         result.code == KYTESTORE_IO_TIMEOUT || result.code == KYTESTORE_DEADLINE_EXCEEDED || result.code == KYTESTORE_NO_SPACE)
       failed.fetch_or(UINT64_C(1) << i, std::memory_order_relaxed);
@@ -106,7 +123,10 @@ Status BlobIo::Activate() {
   auto& pending = *activation_;
   CommittedChunk committed;
   auto s = dir_.RequestWithId(pending.id, Op::Commit, id_, committed, pending.request);
-  if (!s.ok()) return s;
+  if (!s.ok()) {
+    LogControlFailure("commit", s, pending.request.candidate.chunk_id);
+    return s;
+  }
   s = BlobValidation::ValidatePlan(committed.active, view_.state);
   if (!s.ok()) return s;
   if (committed.active.key != pending.request.candidate || committed.append_offset != end_ ||
@@ -189,18 +209,17 @@ Status BlobIo::WritePart(std::string_view bytes) {
   if (!scratch.TryGrow(protection + active_.size() * (sizeof(SlotReceipt) + 256)))
     return {KYTESTORE_OUT_OF_MEMORY, "write workspace reservation exhausted"};
   StripeStep step;
-  std::vector<std::string_view> data(active_.size());
   if (ec) {
-    step = StripeEncoder::Encode(plan_, t.uaw ? &*t.uaw : nullptr, tail_, bytes, window_);
-    std::copy(step.data.begin(), step.data.end(), data.begin());
-    const size_t base = plan_.ec.data_units + (step.full ? 0 : plan_.ec.parity_units);
-    for (size_t i = 0; i < step.protection.size(); ++i) {
-      data[base + i] = step.protection[i];
-      if (!step.full && data[base + i].size() > plan_.redo_capacity_bytes - t.uaw->units[base + i].valid_end)
-        return {KYTESTORE_NO_SPACE, "redo group is full"};
+    step = encoder_.Encode(plan_, t.uaw ? &*t.uaw : nullptr, tail_, bytes, window_);
+    if (!step.full) {
+      const size_t first_redo = plan_.ec.data_units + plan_.ec.parity_units;
+      for (size_t i = first_redo; i < step.payloads.size(); ++i)
+        if (step.payloads[i].size() > plan_.redo_capacity_bytes - t.uaw->units[i].valid_end)
+          return {KYTESTORE_NO_SPACE, "redo group is full"};
     }
   } else
-    std::fill(data.begin(), data.end(), bytes);
+    step.payloads.assign(active_.size(), bytes);
+  const auto& data = step.payloads;
   std::vector<size_t> touched;
   for (size_t i = 0; i < data.size(); ++i)
     if (!data[i].empty()) touched.push_back(i);
@@ -243,6 +262,7 @@ Status BlobIo::WritePart(std::string_view bytes) {
     return Fail(std::move(s));
   }
   if (t.uaw) {
+    encoder_.Acknowledge(step);
     auto& proof = *t.uaw;
     ++proof.version;
     for (size_t j = 0; j < touched.size(); ++j) {

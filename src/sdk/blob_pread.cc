@@ -43,8 +43,12 @@ Status BlobIo::WriterSlice(uint64_t at, uint64_t length, ReadSlice& slice, bool 
       if (!plan) return {KYTESTORE_CORRUPTION, "missing readable extent"};
     }
   }
-  auto s = BlobValidation::ValidatePlan(*plan, view_.state);
-  if (!s.ok()) return s;
+  // Activate validates the entire bound plan before publishing it to this handle.
+  // Historical plans can arrive in a separate GetChunks reply.
+  if (plan != &plan_) {
+    auto s = BlobValidation::ValidatePlan(*plan, view_.state);
+    if (!s.ok()) return s;
+  }
   const auto local = at - plan->blob_start;
   slice.plan = plan;
   slice.group_start = plan->blob_start;

@@ -1,5 +1,6 @@
 UT_CASE(blob_sdk, Basic)
 UT_CASE(blob_read_map, Basic)
+UT_CASE(stripe_encoder, Basic)
 UT_CASE(metaserver_api, Basic)
 UT_CASE(metaserver_service, Basic)
 UT_CASE(metaserver_placement, Basic)

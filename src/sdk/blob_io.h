@@ -1,6 +1,7 @@
 #pragma once
 #include "blob_runtime.h"
 #include "blob_executor.h"
+#include "stripe_encoder.h"
 #include "kyte/protocol/read_sources.h"
 
 namespace kytestore::blob {
@@ -68,6 +69,7 @@ class BlobIo {
   Status Recover(ReadAttempt&, const kyte::meta::ReadSlice&, EcLayout, uint64_t local, uint64_t eligible, char*);
 
   Status CheckLease() const;
+  void LogControlFailure(const char* operation, const Status&, uint64_t group = 0) const;
   void RememberGroup();
   Status Fail(Status);
   std::shared_ptr<BlobRuntime> runtime_;
@@ -86,6 +88,7 @@ class BlobIo {
   kyte::meta::ChunkPlan plan_;
   std::vector<std::shared_ptr<ChunkSdk>> active_;
   std::string tail_;
+  StripeEncoder encoder_;
   kyte::meta::OperationId close_id_{}, prepare_id_{};
   std::optional<kyte::meta::ChunkKey> replace_candidate_;
   uint64_t failed_create_slots_ = 0;
