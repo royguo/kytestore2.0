@@ -4,42 +4,122 @@
 
 KyteStore is a general-purpose distributed BLOB storage system that can power your database, object store, and more.
 
-The first release of the KyteStore 2.0 architecture provides a basic Blob read/write demo. The Linux x86-64 bundle includes the three servers, the C and C++ SDKs and operator tools. Supply a MySQL instance for metadata. [Download v2.0.1](https://github.com/royguo/kytestore2.0/releases/tag/v2.0.1) · [Installation](docs/publish/build.md#relocatable-linux-bundle)
+New KyteStore releases are distributed as source. Download a tag's source archive from GitHub Releases or check out the tag with Git. The steps below build all three servers, the C and C++ SDKs and the operator tools, then run a single-replica Blob against a local cluster. [Releases](https://github.com/royguo/kytestore2.0/releases) · [Build from source](#build-from-source) · [Deploy a single-node cluster](#deploy-a-single-node-cluster)
 
 ## Blob API
 
-A Blob is a named, append-only byte address space with a stable ID and capacity of up to **128 GiB**. Initialize one SDK with RootServer seed addresses and share it across handles. C applications include `<kytestore/c/blob.h>`. The header-only C++17 wrapper in `<kytestore/sdk.h>` uses the same C ABI. Both link `KyteStore::sdk`. Name management and deletion are available in builds from `main` after v2.0.1.
+A Blob is a named, append-only byte address space with a stable ID and up to **128 GiB** of retained data. Open it by ID after creation or name lookup. Multiple readers can share it with one exclusive writer. Configure the SDK with RootServer seed addresses. C11 and C++17 applications link the same `KyteStore::sdk` library. The tables describe `main`. Name management, deletion, Sync and truncation were added after v2.0.1.
 
-| Operation | C API | C++17 API |
+### Handles and data
+
+| C++17 API | C11 API | Guarantee |
 |---|---|---|
-| Initialize and release an SDK | `kytestore_blob_client_init`, `kytestore_blob_client_release` | `Sdk::Initialize`, RAII |
-| Create a named Blob or resolve a name to its ID | `kytestore_blob_create`, `kytestore_blob_lookup_id` | `CreateBlob`, `LookupBlobId` |
-| List the names of one Blob, one page at a time | `kytestore_blob_list_names` | `ListBlobNames` |
-| Add or rename a binding to the same ID | `kytestore_blob_hard_link`, `kytestore_blob_rename` | `HardLinkBlob`, `RenameBlob` |
-| Remove one binding or delete a singly named Blob | `kytestore_blob_unlink`, `kytestore_blob_delete` | `UnlinkBlob`, `DeleteBlob` |
-| Convert a Blob ID to or from its 32-digit text form | `kytestore_blob_id_format`, `kytestore_blob_id_parse` | `FormatBlobId`, `ParseBlobId` |
-| Open a read handle or the exclusive append handle | `kytestore_blob_open` | `OpenBlob` |
-| Append and obtain the assigned offset and length | `kytestore_blob_append` | `Append`, `AppendAsync` |
-| Read at an absolute offset and obtain the actual byte count | `kytestore_blob_pread` | `PRead`, `PReadAsync` |
-| Inspect capacity, visible EOF, redundancy and link count | `kytestore_blob_stat` | `StatBlob` |
-| Close a handle and release it | `kytestore_blob_close`, `kytestore_blob_handle_release` | `BlobHandle::Close`, RAII |
-| Read the SDK's OpenMetrics snapshot | `kytestore_blob_metrics_text` | `GetMetricsText` |
+| `Sdk::Initialize` | `kytestore_blob_client_init` | Initializes an empty SDK locally. The first catalog request discovers MetaServer. Share the SDK across handles and keep it alive until they are released. |
+| `OpenBlob` | `kytestore_blob_open` | Opens an ID into an empty handle. A reader loads the published group map. Append mode acquires exclusive ownership. A competing writer can receive `Busy`. |
+| `Append`, `AppendAsync` | `kytestore_blob_append` | Final success acknowledges the full payload and returns its absolute starting offset and length. EC_AW accepts whole stripes. Replica and EC_UAW accept unaligned writes. An `OutcomeUnknown` append may already be present. Replaying the payload can duplicate it. |
+| `PRead`, `PReadAsync` | `kytestore_blob_pread` | Reads at an absolute offset. A reader refreshes its view once when a request extends past cached EOF. A read crossing published EOF returns the available prefix. Starting at EOF succeeds with zero bytes. Starting below the retained range or above published EOF returns `OutOfRange`. On failure the valid byte count is zero. |
+| `BlobHandle::Sync` | `kytestore_blob_sync` | Waits for earlier admitted I/O on the writer, flushes the retained prefix and publishes its absolute durable end. The writer stays open. If the preceding Append has an unknown outcome, Sync cannot certify that boundary. |
+| `BlobHandle::Close` | `kytestore_blob_close` | Drains accepted I/O and callbacks. On writer success, the final EOF is published and write ownership is released. Repeated Close after success returns OK. Use Sync before Close when a device-flush guarantee is required. |
+| `BlobHandle` destructor | `kytestore_blob_handle_release` | Releases the local handle reference. Explicitly Close a writer to obtain a publication result. Open the same ID again into a fresh, empty handle. |
+| `Sdk` destructor | `kytestore_blob_client_release` | Releases the local SDK reference. Finish outstanding callbacks and release handles first. |
+| `GetMetricsText` | `kytestore_blob_metrics_text` | Returns this SDK instance's OpenMetrics snapshot. The C size includes the terminating NUL. |
 
-A successful writer Close publishes its final EOF. Another writer can reopen the same ID. Pass a zero-initialized C completion for synchronous I/O. With a callback, a successful submission delivers one final status. Keep the buffer, result and callback context alive until completion. An Append returning `OutcomeUnknown` may already have written data. Replaying it can duplicate bytes. [SDK contract and resource options](docs/publish/sdk.md)
+After a successful writer Sync or Close, an already-open reader can read the newly published bytes on its next PRead across its old EOF. Append alone can become visible later, when the writer reports progress.
 
-The examples each create a single-replica Blob, append a message, close the writer and read the message back. Run them against a cluster with RS, MS and at least one registered CS. Supply a fresh Blob name on each run. Creation of an existing name returns `AlreadyExists`.
+Append and PRead accept up to 64 MiB per call. In C, pass a zero-initialized completion to wait or supply a callback to submit asynchronously. In both languages a successful submission promises one final callback, which can run before submission returns. A rejected submission has no callback. Keep the SDK, handle, buffers, outputs and callback context alive through completion. Same-handle callbacks run in submission order. Do blocking application work outside the callback. [SDK contract and resource options](docs/publish/sdk.md)
 
-### C11
+### Names, metadata and space
 
-Save as `blob.c`.
+| C++17 API | C11 API | Guarantee |
+|---|---|---|
+| `CreateBlob` | `kytestore_blob_create` | Exclusively creates an empty Blob and returns its ID. Names are byte-exact, 1–1024 bytes, with no embedded NUL. An occupied name returns `AlreadyExists`. |
+| `LookupBlobId` | `kytestore_blob_lookup_id` | Resolves the name's current binding. Use the returned ID for subsequent operations. |
+| `HardLinkBlob`, `RenameBlob` | `kytestore_blob_hard_link`, `kytestore_blob_rename` | A hard link adds a name for the same contents and writer. An occupied name returns `AlreadyExists`. Rename atomically moves the expected binding, rejects overwrite and succeeds when renaming a binding to itself. |
+| `ListBlobNames` | `kytestore_blob_list_names` | Lists one Blob's current names in byte order, 1–256 per page. The last returned name is the exclusive cursor for the next page. Concurrent changes can affect later pages. |
+| `UnlinkBlob`, `DeleteBlob` | `kytestore_blob_unlink`, `kytestore_blob_delete` | Unlink removes one binding. The last unlink retires the Blob. Delete requires exactly one remaining name and returns `Conflict` if others exist. Final removal confirms writer fencing. Physical reclamation runs in the background. |
+| `StatBlob` | `kytestore_blob_stat` | Returns capacity, absolute published EOF (`used_size_bytes`), first valid offset, redundancy and link count. Retained bytes equal EOF minus the first valid offset. |
+| `TruncateBlob` | `kytestore_blob_truncate` | Sets a shorter or equal EOF within the retained range. Shortening fences the writer. EC_AW requires a stripe boundary. |
+| `FTruncateBlob` | `kytestore_blob_ftruncate` | Releases whole groups before the target group and its predecessor. Returns the actual retained start. Released bytes replenish logical capacity. EOF and future append offsets stay absolute. |
+| `FormatBlobId`, `ParseBlobId` | `kytestore_blob_id_format`, `kytestore_blob_id_parse` | Convert between the ID and its canonical 32-digit lowercase hexadecimal form without contacting the cluster. |
+
+After truncation or final removal, existing readers can retain an older view. Physical cleanup proceeds independently of the metadata change.
+
+### C11 examples
+
+Save the three C blocks below, in order, as `blob.c`. Both modes use a reader opened before the append. Each writes a message, calls Sync and reads the published bytes back through that reader.
+
+**Synchronous Append, Sync and PRead**
 
 ```c
 #include <kytestore/c/blob.h>
+
+static const char message[] = "hello from C";
+static const size_t length = sizeof(message) - 1;
+
+static kytestore_blob_status_t transfer_sync(kytestore_blob_handle_t *writer,
+        kytestore_blob_handle_t *reader, char *bytes, size_t *count) {
+    const kytestore_blob_completion_t blocking = {0};
+    kytestore_blob_append_result_t range;
+    uint64_t durable_end;
+    kytestore_blob_status_t s = kytestore_blob_append(writer, message, length, &range, blocking);
+    if (!s.code) s = kytestore_blob_sync(writer, &durable_end);
+    if (!s.code) s = kytestore_blob_pread(reader, range.offset, bytes, length, count, blocking);
+    return s;
+}
+```
+
+**Asynchronous Append and PRead**
+
+The callback only records the final status and wakes the application thread. The example waits there because the read needs the offset assigned by the append. Each independently outstanding request needs its own completion and results.
+
+```c
+#include <errno.h>
+#include <semaphore.h>
+#include <stdlib.h>
+
+struct completion { sem_t ready; kytestore_blob_status_t final; };
+
+static void done(void *context, kytestore_blob_status_t final) {
+    struct completion *op = context;
+    op->final = final;
+    sem_post(&op->ready);
+}
+
+static kytestore_blob_status_t wait_for(struct completion *op, kytestore_blob_status_t submitted) {
+    if (submitted.code) return submitted;
+    while (sem_wait(&op->ready) != 0) {
+        if (errno != EINTR) abort();
+    }
+    return op->final;
+}
+
+static kytestore_blob_status_t transfer_async(kytestore_blob_handle_t *writer,
+        kytestore_blob_handle_t *reader, char *bytes, size_t *count) {
+    struct completion op;
+    if (sem_init(&op.ready, 0, 0) != 0) return (kytestore_blob_status_t){KYTESTORE_IO_ERROR, 0};
+    kytestore_blob_completion_t callback = {done, &op};
+    kytestore_blob_append_result_t range;
+    uint64_t durable_end;
+    kytestore_blob_status_t s = wait_for(&op, kytestore_blob_append(writer, message, length, &range, callback));
+    if (!s.code) s = kytestore_blob_sync(writer, &durable_end);
+    if (!s.code) s = wait_for(&op, kytestore_blob_pread(reader, range.offset, bytes, length, count, callback));
+    sem_destroy(&op.ready);
+    return s;
+}
+```
+
+<details>
+<summary>C program setup, Create, Open and Close</summary>
+
+```c
 #include <stdio.h>
 #include <string.h>
 
 int main(int argc, char **argv) {
-    if (argc != 3) { fprintf(stderr, "Usage: %s RS_HOST:PORT NEW_BLOB_NAME\n", argv[0]); return 2; }
+    if (argc != 4 || (strcmp(argv[3], "sync") && strcmp(argv[3], "async"))) {
+        fprintf(stderr, "Usage: %s RS_HOST:PORT NEW_BLOB_NAME sync|async\n", argv[0]);
+        return 2;
+    }
     kytestore_blob_client_t *sdk = NULL;
     kytestore_blob_handle_t *writer = NULL, *reader = NULL;
     kytestore_blob_sdk_options_t config = {.rootserver_endpoints = {argv[1], strlen(argv[1])}};
@@ -47,75 +127,123 @@ int main(int argc, char **argv) {
         .capacity_bytes = 1U << 20, .replica_type = KYTESTORE_REPLICA,
         .blob_name = {argv[2], strlen(argv[2])}, .replica_count = 1
     };
-    kytestore_blob_id_t id = {0};
-    kytestore_blob_append_result_t appended = {0};
-    const kytestore_blob_completion_t sync = {0};
-    const char message[] = "hello from C";
-    char bytes[sizeof(message) - 1];
+    kytestore_blob_id_t id;
+    char bytes[sizeof(message)];
     size_t count = 0;
 
     kytestore_blob_status_t s = kytestore_blob_client_init(config, &sdk);
     if (!s.code) s = kytestore_blob_create(sdk, spec, &id);
     if (!s.code) s = kytestore_blob_open(sdk, id, KYTESTORE_BLOB_APPEND, &writer);
-    if (!s.code) s = kytestore_blob_append(writer, message, sizeof(bytes), &appended, sync);
-    if (!s.code) s = kytestore_blob_close(writer);
     if (!s.code) s = kytestore_blob_open(sdk, id, KYTESTORE_BLOB_READ_ONLY, &reader);
-    if (!s.code) s = kytestore_blob_pread(reader, appended.offset, bytes, sizeof(bytes), &count, sync);
-    if (!s.code) s = kytestore_blob_close(reader);
-    int matched = !s.code && count == sizeof(bytes) && !memcmp(bytes, message, count);
-    if (s.code) fprintf(stderr, "SDK: %s (cause %s)\n", kytestore_status_label(s.code),
-                        kytestore_status_label(s.cause_code));
-    if (matched) printf("%.*s\n", (int)count, bytes);
+    if (!s.code) s = strcmp(argv[3], "async") == 0 ? transfer_async(writer, reader, bytes, &count)
+                                                    : transfer_sync(writer, reader, bytes, &count);
+    kytestore_blob_status_t w = kytestore_blob_close(writer);
+    kytestore_blob_status_t r = kytestore_blob_close(reader);
+    if (!s.code) s = w;
+    if (!s.code) s = r;
     kytestore_blob_handle_release(reader);
     kytestore_blob_handle_release(writer);
     kytestore_blob_client_release(sdk);
-    return matched ? 0 : 1;
+    if (s.code) {
+        fprintf(stderr, "SDK: %s (cause %s)\n", kytestore_status_label(s.code), kytestore_status_label(s.cause_code));
+        return 1;
+    }
+    if (count != length || memcmp(bytes, message, count)) return 1;
+    printf("%.*s\n", (int)count, bytes);
+    return 0;
 }
 ```
 
-### C++17
+</details>
 
-Save as `blob.cc`. The read uses asynchronous completion.
+### C++17 examples
+
+Save the three C++ blocks below, in order, as `blob.cc`. The C++ wrapper uses the same SDK and completion guarantees.
+
+**Synchronous Append, Sync and PRead**
 
 ```cpp
 #include <kytestore/sdk.h>
-#include <future>
-#include <iostream>
 #include <string>
+#include <string_view>
+
+constexpr std::string_view message = "hello from C++";
+
+kytestore::Status transfer_sync(kytestore::BlobHandle& writer, kytestore::BlobHandle& reader,
+                                std::string& bytes, size_t& count) {
+    kytestore::BlobAppendResult range{};
+    uint64_t durable_end;
+    auto s = writer.Append(message, range);
+    if (s.ok()) s = writer.Sync(durable_end);
+    if (s.ok()) s = reader.PRead(range.offset, bytes.data(), bytes.size(), count);
+    return s;
+}
+```
+
+**Asynchronous Append and PRead**
+
+Each completion owns a promise. The application waits on the future only after the SDK accepts the request. The callback can also hand the result to the application's executor.
+
+```cpp
+#include <future>
 #include <utility>
 
-class ReadDone final : public kytestore::BlobCompletion {
+class Completion final : public kytestore::BlobCompletion {
 public:
-    std::promise<kytestore::Status> result;
-    void Done(kytestore::Status status) noexcept override { result.set_value(std::move(status)); }
+    void Done(kytestore::Status final) noexcept override {
+        auto signal = std::move(promise_);
+        signal.set_value(std::move(final));
+    }
+    kytestore::Status Wait(kytestore::Status submitted) {
+        if (!submitted.ok()) return submitted;
+        return result_.get();
+    }
+private:
+    std::promise<kytestore::Status> promise_;
+    std::future<kytestore::Status> result_ = promise_.get_future();
 };
 
+kytestore::Status transfer_async(kytestore::BlobHandle& writer, kytestore::BlobHandle& reader,
+                                 std::string& bytes, size_t& count) {
+    Completion append, read;
+    kytestore::BlobAppendResult range{};
+    uint64_t durable_end;
+    auto s = append.Wait(writer.AppendAsync(message, range, append));
+    if (s.ok()) s = writer.Sync(durable_end);
+    if (s.ok()) s = read.Wait(reader.PReadAsync(range.offset, bytes.data(), bytes.size(), count, read));
+    return s;
+}
+```
+
+<details>
+<summary>C++ program setup, Create, Open and Close</summary>
+
+```cpp
+#include <iostream>
+
 int main(int argc, char **argv) {
-    if (argc != 3) { std::cerr << "Usage: blob_cpp RS_HOST:PORT NEW_BLOB_NAME\n"; return 2; }
+    if (argc != 4 || (std::string_view(argv[3]) != "sync" && std::string_view(argv[3]) != "async")) {
+        std::cerr << "Usage: blob_cpp RS_HOST:PORT NEW_BLOB_NAME sync|async\n";
+        return 2;
+    }
     kytestore::Sdk sdk;
-    kytestore::SdkOptions config{argv[1]};
-    config.io_threads = 2;
-    config.max_inflight_rpcs = 64;
-    config.max_memory_bytes = 512ULL << 20;
-    kytestore::BlobCreateOptions spec{1U << 20, kytestore::ReplicaType::Replica, argv[2], {}, 1};
+    kytestore::BlobCreateOptions spec{1U << 20, kytestore::ReplicaType::Replica, argv[2]};
+    spec.replica_count = 1;
     kytestore::BlobId id{};
     kytestore::BlobHandle writer, reader;
-    kytestore::BlobAppendResult appended{};
-    const std::string message = "hello from C++";
     std::string bytes(message.size(), '\0');
     size_t count = 0;
-    ReadDone done;
-    auto final = done.result.get_future();
 
-    auto s = sdk.Initialize(config);
+    auto s = sdk.Initialize({argv[1]});
     if (s.ok()) s = sdk.CreateBlob(spec, id);
     if (s.ok()) s = sdk.OpenBlob(id, kytestore::BlobOpenMode::Append, writer);
-    if (s.ok()) s = writer.Append(message, appended);
-    if (s.ok()) s = writer.Close();
     if (s.ok()) s = sdk.OpenBlob(id, kytestore::BlobOpenMode::ReadOnly, reader);
-    if (s.ok()) s = reader.PReadAsync(appended.offset, bytes.data(), bytes.size(), count, done);
-    if (s.ok()) s = final.get();
-    if (s.ok()) s = reader.Close();
+    if (s.ok()) s = std::string_view(argv[3]) == "async" ? transfer_async(writer, reader, bytes, count)
+                                                         : transfer_sync(writer, reader, bytes, count);
+    auto w = writer.Close();
+    auto r = reader.Close();
+    if (s.ok()) s = std::move(w);
+    if (s.ok()) s = std::move(r);
     if (!s.ok()) {
         std::cerr << kytestore_status_label(s.code) << " (cause " << kytestore_status_label(s.cause_code) << ")\n";
         return 1;
@@ -125,26 +253,39 @@ int main(int argc, char **argv) {
 }
 ```
 
-Build both programs with the installed SDK package. Save this as `CMakeLists.txt` beside the two source files.
+</details>
+
+### Build and run the examples
+
+Save this `CMakeLists.txt` beside the two source files. Run against a cluster with RS, MS and at least one registered CS. Each command creates a single-replica Blob and needs a fresh name.
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(blob_examples LANGUAGES C CXX)
-find_package(KyteStoreClient 11 CONFIG REQUIRED)
+find_package(KyteStoreClient 12 CONFIG REQUIRED)
+find_package(Threads REQUIRED)
 add_executable(blob_c blob.c)
 target_compile_features(blob_c PRIVATE c_std_11)
-target_link_libraries(blob_c PRIVATE KyteStore::sdk)
+target_link_libraries(blob_c PRIVATE KyteStore::sdk Threads::Threads)
 add_executable(blob_cpp blob.cc)
 target_compile_features(blob_cpp PRIVATE cxx_std_17)
-target_link_libraries(blob_cpp PRIVATE KyteStore::sdk)
+target_link_libraries(blob_cpp PRIVATE KyteStore::sdk Threads::Threads)
 ```
 
 ```sh
 cmake -S . -B build -DCMAKE_PREFIX_PATH="$KYTESTORE_PREFIX"
 cmake --build build
-./build/blob_c "$KYTE_RS_ENDPOINT" examples/c-001
-./build/blob_cpp "$KYTE_RS_ENDPOINT" examples/cpp-001
+./build/blob_c "$KYTE_RS_ENDPOINT" examples/c-sync-001 sync
+./build/blob_c "$KYTE_RS_ENDPOINT" examples/c-async-001 async
+./build/blob_cpp "$KYTE_RS_ENDPOINT" examples/cpp-sync-001 sync
+./build/blob_cpp "$KYTE_RS_ENDPOINT" examples/cpp-async-001 async
 ```
+
+### If a client exits without closing
+
+On an orderly shutdown, stop submitting requests and check the writer's Close result before releasing local handles. If the application needs a durable boundary, call Sync first and record its returned end. An unknown Close outcome can be retried on the same handle. If it remains uncertain, reconcile the published data before resending an append.
+
+A killed process loses its buffers, sockets and pending callbacks. Readers hold no write lease. When a writer disappears, its lease stops renewing (default 60 seconds from the last renewal, set by MetaServer's `--session-lease-ms`). After expiry MetaServer freezes the old active group and adopts the prefix supported by the available ChunkServers. An in-flight append can contribute bytes even if the application never saw a callback. Readers can continue to read the previously published prefix while MetaServer collects evidence. A successor can append at the adopted EOF once ownership is resolved. Insufficient evidence delays takeover. The Blob and its names survive the client's exit. [Writer recovery and quorum rules](docs/publish/metaserver.md#closing-an-expired-writer)
 
 ## Architecture
 
@@ -186,19 +327,56 @@ See the [Chunk layout](docs/publish/chunk-layout.md), [replica repair](docs/publ
 
 ## Benchmarks
 
-## Build and test
+## Build from source
 
-The default native build uses C++20, Clang and libc++. From the repository root, run the following commands for the default modules and their tests. The build guide covers the dependencies and additional options for a standalone SPDK-enabled ChunkServer. [Build instructions](docs/publish/build.md)
+Run these commands from the top of an extracted source archive or a Git checkout on **Ubuntu 24.04 x86-64**. This is the production configuration used by CI, with Clang 16, libc++, MySQL support and SPDK AIO.
 
 ```sh
-cmake -S . -B build -DBUILD_TESTING=ON
-cmake --build build
-ctest --test-dir build --output-on-failure
+sudo bash scripts/ci/install-ubuntu-deps.sh
+export CMAKE_BUILD_PARALLEL_LEVEL=8
+deps="$HOME/.local/kytestore-deps"
+export KYTESTORE_PREFIX="$HOME/.local/kytestore"
+bash scripts/ci/build-ut-deps.sh "$deps"
+bash scripts/ci/build-linux.sh install "$deps" "$PWD/build-release" "$KYTESTORE_PREFIX"
+"$KYTESTORE_PREFIX/bin/chunk_tools" --version
 ```
 
-Find module contracts and design discussions in the [documentation index](docs/README.md). For test runners, benchmarks and contribution conventions, see the [test guide](tests/README.md) and [contribution guide](CONTRIBUTING.md).
+Build the pinned dependencies once into an empty directory. Reuse it for builds with the same pins and keep it in place while using this installation. The prefix contains `bin/`, `lib/` and `include/`. To build a self-contained directory for other compatible Linux hosts, use the optional local bundle procedure from a Git checkout. [Local bundle and other build options](docs/publish/build.md#relocatable-linux-bundle) · [Test guide](tests/README.md)
 
-Run `./build.sh` to package RootServer, MetaServer, ChunkServer, the SDK and operator tools in `output/`. Use `chunk_tools` for live replica diagnostics, manual repair and offline metadata inspection. [Release bundle](docs/publish/build.md#relocatable-linux-bundle) · [Operator guide](docs/publish/chunk-tools.md)
+## Deploy a single-node cluster
+
+Provide a writable MySQL 8.4/InnoDB database and a user that can apply the RS and MS schemas. Set `KYTE_MYSQL_PASSWORD` in the environment of the control-plane processes. The commands below share one shell and use loopback addresses. [MySQL settings](docs/publish/metastore.md)
+
+```sh
+export PATH="$KYTESTORE_PREFIX/bin:$PATH"
+export KYTE_MYSQL_HOST=127.0.0.1 KYTE_MYSQL_PORT=3306
+export KYTE_MYSQL_DATABASE=kytestore KYTE_MYSQL_USER=kyte
+export KYTE_RS_CLUSTER_ID=7401 KYTE_RS_ENDPOINT=127.0.0.1:9700
+kytestore_rootserver schema apply
+kytestore_rootserver serve --listen=127.0.0.1 --port=9700 &
+```
+
+Once RS logs `RootServer membership ready`, apply the MS schema and start MS. It discovers the cluster namespace through RS.
+
+```sh
+kytestore_metaserver schema apply --rootserver-endpoints="$KYTE_RS_ENDPOINT"
+kytestore_metaserver serve --rootserver-endpoints="$KYTE_RS_ENDPOINT" --port=9800 &
+```
+
+Initialize one **new** disk image on a persistent filesystem that supports direct I/O. Set `KYTE_DISK_PARENT` to choose its parent directory. Keep the printed path for restarts.
+
+```sh
+disk=$(mktemp -d "${KYTE_DISK_PARENT:-$HOME}/kytestore-demo.XXXXXX")
+echo "$disk"
+export KYTE_DISK_DATA_DIR="$disk/data" KYTE_DISK_META_DIR="$disk/meta" KYTE_NODE_CONFIG_DIR="$disk/node"
+mkdir -p "$KYTE_DISK_DATA_DIR" "$KYTE_DISK_META_DIR" "$KYTE_NODE_CONFIG_DIR"
+fallocate -l 256M "$KYTE_DISK_DATA_DIR/device.img"
+kytestore_chunkserver 19000 --rootserver-endpoints="$KYTE_RS_ENDPOINT" --admin-port=19001 --format-spdk &
+```
+
+When CS logs `registered node=` and MS logs `MetaServer bound namespace_id=`, check the disk with `chunk_tools status --admin 127.0.0.1:19001`. Run the C or C++ Blob example above with the exported `KYTESTORE_PREFIX` and `KYTE_RS_ENDPOINT`. Each writes a message, syncs the writer and prints the bytes read by an already-open reader. [Blob API and examples](#blob-api)
+
+On subsequent starts, use the same three disk and node paths and run `kytestore_chunkserver 19000 --rootserver-endpoints="$KYTE_RS_ENDPOINT" --admin-port=19001`. Reserve `--format-spdk` for first initialization. On multiple hosts, use reachable service addresses, one CS per disk and one shared node configuration directory per host. [RootServer deployment](docs/publish/rootserver.md) · [MetaServer deployment](docs/publish/metaserver.md) · [ChunkServer disk settings](docs/publish/build.md#chunkserver-storage-target)
 
 ## Contributing
 

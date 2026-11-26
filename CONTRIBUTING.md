@@ -20,7 +20,7 @@ Review the repository README when a public Blob API, service dependency or suppo
 
 ## Commits and pull requests
 
-`main` is the development branch. Run the affected tests before pushing and check the complete CI result for the pushed commit. The workflow runs all unit tests and five chaos suites, then builds a production bundle and exercises the public C and C++ Blob examples against the packaged servers. [CI runs](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml)
+`main` is the development branch. Run the affected tests before pushing and check the complete CI result for the pushed commit. The workflow runs all unit tests and five chaos suites, builds and installs the production targets from source, and exercises the public C and C++ Blob examples against the installed services. [CI runs](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml)
 
 Use a short English subject that describes the change in the imperative mood, for example `Reject stale replica IDs before appending`. Follow the existing subject style. For changes to persistence, public interfaces or performance, use the body to explain the previous behavior, the reason for the change and the relevant test results. A public issue or discussion link can supply additional context.
 
@@ -28,7 +28,7 @@ Keep each commit focused enough to review and revert independently. Preserve con
 
 ## Preparing a public release
 
-Set the product version in the top-level `project()` declaration and write the release notes in `docs/publish/releases/vX.Y.Z.md`. Once CI passes on that commit on `main`, push an annotated `vX.Y.Z` tag pointing to it. Tag CI checks that the manifest, executable and tag versions agree and publishes the tested Linux archive and its SHA-256 checksum to GitHub Releases. SDK ABI and wire protocol versions have their own compatibility rules.
+Set the product version in the top-level `project()` declaration and write the release notes in `docs/publish/releases/vX.Y.Z.md`. Once CI passes on that commit on `main`, push an annotated `vX.Y.Z` tag pointing to it. Tag CI verifies the CMake version, installed executable, release notes and ancestry on `main` before publishing the notes. GitHub supplies the tagged source as ZIP and tar.gz archives. Users build the SDK, tools and servers from that source. SDK ABI and wire protocol versions have their own compatibility rules. [Build and deployment](README.md#build-from-source)
 
 Check the branches and tags intended for release, including earlier versions of tracked files. Review commit authors and committers, messages, and the contents and member metadata of compressed test evidence. Identify published benchmark bundles by their digest. If a public copy requires redaction, give it its own digest and keep its relationship to the original clear.
 

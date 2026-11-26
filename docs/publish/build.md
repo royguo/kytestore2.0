@@ -1,4 +1,6 @@
-# Build and install the Client and ChunkServer
+# Build and install KyteStore
+
+For an Ubuntu 24.04 x86-64 installation from a release source archive or Git checkout, follow the production build and single-node deployment in the README. CI uses the same install mode. It builds all three servers, the C and C++ SDKs and the operator tools. The installed binaries can resolve shared libraries at their dependency build paths. Keep those directories available on the host. [Build from source](../../README.md#build-from-source) · [Deploy a single-node cluster](../../README.md#deploy-a-single-node-cluster)
 
 The project builds with CMake 3.20 or newer and a C++20 compiler. Applications using the installed C++ SDK need C++17. A Linux build with `KYTE_ENABLE_PHOTON=ON` produces the TCP Client. The standalone ChunkServer also requires `KYTE_ENABLE_SPDK=ON`. [CMake targets](../../CMakeLists.txt)
 
@@ -23,7 +25,7 @@ Install the MariaDB Connector/C development package and enable `-DKYTE_ENABLE_MY
 
 ## Relocatable Linux bundle
 
-After configuring the dependency prefixes described on this page, run the root build script. It uses a separate Release build directory, Clang/libc++ by default, the SPDK AIO backend and the production targets. Packaging requires Python 3.9+, Git, patchelf, GNU binutils, flock, ldd and sha256sum. The build host provides the development headers and static archives.
+To deploy the same build to several compatible hosts, create a relocatable bundle locally from a Git checkout. With the pinned dependencies from the README, run `bash scripts/ci/build-linux.sh bundle "$deps" "$PWD/build-release" "$PWD/output"`. For custom dependency prefixes, run the root build script as shown below. It uses a separate Release build directory, Clang/libc++ by default, the SPDK AIO backend and the production targets. Packaging requires Python 3.9+, Git, patchelf, GNU binutils, flock, ldd and sha256sum. The build host provides the development headers and static archives.
 
 ```sh
 ./build.sh
@@ -82,7 +84,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client --prefix "$PWD/sdk-install"
 ```
 
-The version 11 `KyteStoreClient` CMake package exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.11`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
+The version 12 `KyteStoreClient` CMake package exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.12`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## Build the ChunkServer
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Use the same compiler and dependency prefixes for the test and release builds.
 set -euo pipefail
-mode=${1:?Usage: build-linux.sh tests|bundle DEPENDENCY_DIR BUILD_DIR [OUTPUT_DIR]}
+mode=${1:?Usage: build-linux.sh tests|install|bundle DEPENDENCY_DIR BUILD_DIR [OUTPUT_DIR]}
 deps=${2:?Specify the compiled dependency directory}
 build=${3:?Specify the build directory}
 prefix="$deps/prefix"
@@ -25,9 +25,15 @@ case "$mode" in
         cmake -S . -B "$build" -DBUILD_TESTING=ON -DKYTE_TEST_MYSQL_INTEGRATION=ON
         cmake --build "$build" --parallel "$jobs" --target kytestore_ut
         ;;
-    bundle)
-        export KYTE_LICENSE_DIR="$deps/licenses"
-        exec ./build.sh --build-dir "$build" --output "${4:?Specify the bundle output directory}" --jobs "$jobs" -- "${options[@]}"
+    install|bundle)
+        output=${4:?Specify the output directory}
+        args=(--build-dir "$build" --output "$output" --jobs "$jobs")
+        if [[ $mode == install ]]; then
+            args+=(--install-only)
+        else
+            export KYTE_LICENSE_DIR="$deps/licenses"
+        fi
+        exec ./build.sh "${args[@]}" -- "${options[@]}"
         ;;
     *) echo "Unknown build mode: $mode" >&2; exit 2 ;;
 esac
