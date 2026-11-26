@@ -4,6 +4,7 @@ Browse results by the date of the run. Each entry identifies the workload and th
 
 | Date | Workload | Measured path |
 |---|---|---|
+| [2026-11-26](2026-11-26/README.md) | [4 KiB EC_UAW Append](2026-11-26/uaw-append.md) | Serial public SDK writes to 14 SPDK AIO ChunkServers and an isolated 8+3 stripe encoder |
 | [2026-11-26](2026-11-26/README.md) | [SDK read scheduling with a stalled disk](2026-11-26/sdk-rpc-scheduling.md) | Healthy 4 KiB PRead with up to four other handles waiting on one loopback disk |
 | [2026-11-25](2026-11-25/README.md) | [MetaServer group-body fetch](2026-11-25/metaserver-group-fetch.md) | 64 InnoDB group reads per page under concurrent isolation updates, point versus batch |
 | [2026-11-25](2026-11-25/README.md) | [Implemented Blob routing and repair under load](2026-11-25/blob-read-routing.md) | Per-disk read counts, cold and warm SDK latency, verified EC reconstruction and concurrent sealed repair |
