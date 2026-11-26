@@ -1,39 +1,39 @@
-# Chunk 容量、Append 和内部修复写
+# Chunk capacity, Append and internal repair writes
 
-`CreateChunk(id, {capacity, preallocate})` 指定用户容量与物理预留策略。SDK Append 必填 expect_offset；不符时返回本地 EOF、实例、节点和磁盘。内部 Client 的页修复由封存版本和本地坏页记录共同限定。
+`CreateChunk(id, {capacity, preallocate})` specifies the user capacity and physical reservation policy. The SDK Append field is required, with expect_offset being specified. If this parameter is not provided, the system will return local EOF, instance, node, and disk status. The internal Client's page repair is limited by the sealed version and local bad page records.
 
-| 操作 | 容量与 EOF |
+| Operation | Capacity and EOF |
 |---|---|
-| Append | 从 EOF 开始。一笔可以从阈值内或阈值处跨过 capacity。超过后拒绝新的非空 Append。 |
-| 内部 Repair(Pages) | 只修复 Sealed、BrokenReadOnly 副本中已记录 CRC 损坏的逻辑页，保留 EOF。 |
-| Trim | 只允许处理 Sealed Chunk 的非末尾完整数据页。 |
+| Append | Starting from EOF. A transaction can cross the capacity within or at the threshold. New non-empty Append operations will be rejected after exceeding the threshold. |
+| Internal Repair(Pages) | Only repair logical pages with recorded CRC errors in Sealed and BrokenReadOnly replicas, while retaining EOF. |
+| Trim | Only allow processing of complete data pages at the end of Sealed Chunk. |
 
-例如 capacity 为 100 时，先追加 95 字节，再追加 20 字节，两次实写起点为 0 和 95，EOF 为 115。此时继续追加非空数据会失败。封存或标坏后，普通 Append 也会被拒绝。[存储层实现](../../src/chunkserver/local_chunk.cc)
+For example, when the capacity is 100, 95 bytes are appended first, followed by 20 bytes. The two actual write points are 0 and 95, with the EOF being 115. Continuing to append non-empty data will fail. After being sealed or marked as corrupted, normal Append operations will also be rejected.[Storage Layer Implementation](../../src/chunkserver/local_chunk.cc)
 
-## 当前 spdk blob 的容量与生命周期
+## spdk blob capacity and lifecycle
 
-| 创建方式 | 物理分配与失败时机 |
+| Creation method | Physical allocation and timing of failures |
 |---|---|
-| SPDK，`preallocate=true` | Create 使用原生厚 spdk blob，一次预留永久头页、覆盖 capacity 的数据页和一个 footer 页，按簇向上取整。预留失败返回 `NoSpace`。 |
-| SPDK，`preallocate=false` | Create 使用原生薄 spdk blob，头页先占用一个数据簇，其余数据簇在写入时分配。虚拟簇数受设备几何约束，超出可用物理空间的写入或写 footer 的 Seal 可能返回 `NoSpace`。 |
-| 两种 SPDK 策略 | 若跨阈值的一笔写需要占用原 footer 页，先对同一 spdk blob 调用 `spdk_blob_resize`，持久化新的簇映射，再从原 footer 位置继续写数据。新 footer 留在扩容后 spdk blob 的最后一页。额外需用的空间可能在此时耗尽。Delete 归还数据簇。 |
-| 文件后端 | 预分配使用 `fallocate(FALLOC_FL_KEEP_SIZE)`，创建后首槽保存永久头页，逻辑 EOF 为 0。按需分配随实际写入增长。 |
+| SPDK, `preallocate=true` | Create uses the native thick spdk blob to reserve data pages with permanent header pages, overwriting capacity, and a footer page. The process is rounded up by cluster. If the reservation fails, `NoSpace` will be returned. |
+| SPDK, `preallocate=false` | Create uses native thin spdk blobs, where one data cluster is reserved at the beginning, and the remaining data clusters are allocated during writing. The number of virtual clusters is limited by the device's geometry. Writing more data or writing the Seal of the footer may result in `NoSpace`. |
+| Two SPDK strategies | If a write across the threshold requires occupying the original footer page, first call the `spdk_blob_resize` function for the same spdk blob to persist the new cluster mapping. Then continue writing data from the original footer position. The new footer will remain on the last page of the expanded spdk blob. The additional space used may be exhausted at this point. Finally, delete the data cluster. |
+| File backend | Pre-allocation uses `fallocate(FALLOC_FL_KEEP_SIZE)`. After creation, the first slot stores a permanent header page, and the logical EOF is 0. Allocation is adjusted as needed based on actual writes. |
 
-默认 SPDK Create 预留 8 MiB 物理空间，1 MiB 为一簇，扣除永久头页、各数据页的 14 字节页头和 footer 后默认逻辑容量为 8,351,772 字节。显式 `capacity=C` 使用一张永久头页、`ceil(C / 4082)` 张数据页和一张 footer 页。默认文件 Create 使用配置的逻辑容量并按需分配。显式格式化新的 Blobstore 使用 `BS_CLEAR_WITH_WRITE_ZEROES`，使尾部扫描依赖的未写区读回零。已有设备重启走 load。[SPDK 后端](../../src/chunkserver/spdk_chunk.cc) [SPDK Blobstore](https://spdk.io/doc/blob.html)
+By default, SPDK Create reserves 8 MiB of physical space, with 1 MiB per cluster. After deducting the 14-byte headers and footers for the permanent header page and each data page, the default logical capacity is 8,351,772 bytes. When explicitly setting `capacity=C`, one permanent header page, `ceil(C / 4082)` data pages, and one footer page are used. By default, file creation uses the configured logical capacity and allocates space as needed. Explicit formatting of a new Blobstore uses `BS_CLEAR_WITH_WRITE_ZEROES`, ensuring that the unwritten areas used for tail scanning are read back with zeros. Existing devices will resume from the load state upon restart. [SPDK backend](../../src/chunkserver/spdk_chunk.cc) [SPDK Blobstore](https://spdk.io/doc/blob.html)
 
-## 页布局、并发和恢复
+## Page layout, concurrency and recovery
 
-- 每张 4096 字节数据页含 14 字节页头与 4082 字节用户数据。逻辑地址 `x` 对应的物理字节为 `(1 + x / 4082) * 4096 + 14 + x % 4082`，除法取整。CRC32C 绑定版本、Chunk ID、unique_id、逻辑页号、有效长度、写序号和数据。
-- 从 EOF 写沿用尾页缓存及追加路径。页修复从权威源取回已确认损坏页的有效字节，按目标实例、页号和相邻健康页的写序重建页头，在原 spdk blob 上写回。最后一页以封存长度为界。
-- 同 Chunk 的修改串行。Read 使用进入时已发布的 EOF，可与中段覆盖同时执行。同一物理页可见通过 CRC 的旧版或新版，跨多页允许混合。任何一页校验失败，整次读返回错误。在同一条被写请求占用的 RPC 连接上，后续请求仍须等待，重叠读写可使用两条 channel。
-- 成功 ACK 表示本次数据 IO 完成。掉电或未确认的多页写可能留下各页有效的新旧组合。Writable 重启按后端可验证的尾部恢复 EOF，Sealed 通过 footer 验证长度和封存时间。只按恢复后的 EOF 判断能否继续增长，因此实际数据丢失使 EOF 回退到 capacity 以内时，允许再次增长。普通 Append 不写生命周期 journal；正式修页在同步读回后记录剩余损坏范围。[页格式](../../include/kyte/protocol/chunk_format.h) [AIO 故障与重启用例](../../tests/chaos/aio.py)
+- Each 4096-byte data page contains a 14-byte header and 4082 bytes of user data. The physical byte corresponding to the logical address `x` is calculated as `(1 + x / 4082) * 4096 + 14 + x % 4082`, with the result rounded to the nearest integer. The CRC32C binding version, Chunk ID, unique_id, logical page number, valid length, write sequence number, and data are included.
+- Writes at EOF reuse the tail-page cache and Append path. Page repair fetches the valid bytes of a confirmed damaged page from an authoritative source. It rebuilds the page header using the target instance, page index and write sequence of the neighboring healthy pages, then writes the page back to the existing spdk blob. The sealed length bounds the last page.
+- The modifications are serial to those of Chunk. Read uses the EOF that has already been published upon entry, which can be executed simultaneously with the overwrite of intermediate chunks. The same physical page can be visible through old or new CRCs, and mixing across multiple pages is allowed. If any page verification fails, the entire read operation returns an error. On the same RPC connection occupied by a write request, subsequent requests must wait, and overlapping read and write operations can use two channels.
+- The successful ACK indicates that the data IO is complete. Unacknowledged multi-page writes may leave a combination of valid old and new pages. Writable restart restores the EOF based on verifiable backend information. Sealed ensures the length and sealing time are verified through the footer. Only the restored EOF is considered to determine whether further growth is allowed. Therefore, if actual data loss causes the EOF to fall back within the capacity, growth is allowed again. Regular Append does not write to the lifecycle journal. Formal page repairs record the remaining damaged range after synchronous readback. [Page format](../../include/kyte/protocol/chunk_format.h) [AIO failure and restart scenarios](../../tests/chaos/aio.py)
 
-## 历史 SPDK AIO 覆盖写实验
+## Historical SPDK AIO overwrite experiment
 
-在 `/data00/tmp` 的 6 个新建 O_DIRECT 镜像上，先通过现有 ChunkServer RPC 写入 4 个完整逻辑页和 77 字节尾部，然后关闭服务。探针通过相同的 ChunkFS、spdk blob 和页 CRC 代码定点覆盖，最后启动独立 ChunkServer 从原盘读回。
+On the 6 newly created O_DIRECT images in `/data00/tmp`, first write 4 full logical pages and 77 bytes of the tail using the existing ChunkServer RPC. Then, shut down the service. The probe uses the same ChunkFS, spdk blob, and page CRC code for fixed-point coverage. Finally, start an independent ChunkServer to read back from the original disk.
 
-- 3 次完整覆盖均通过。修改包括一个整页，以及跨另一页边界的 13 字节（前页末 5 字节、后页首 8 字节）。服务读回的 16,437 字节全部与独立预期相同。每个镜像内的 spdk blob ID、分配簇数、Chunk 长度、生命周期 chunk_journal_sn 和 journal 字节均保持稳定。
-- 3 次在两次整页覆盖之间强杀探针。重启均读到第一张目标页的新值、第二张目标页的旧值，RPC 成功且 CRC 全部通过。实验验证的是原位写和进程中断语义。真实断电、直通 NVMe 原子写能力和随机写性能尚需独立验收。
+- All 3 full overwrites were successful. The modifications included one entire page, as well as 13 bytes across the page boundary (5 bytes at the end of the previous page, 8 bytes at the beginning of the next page). The 16,437 bytes read back from the service were all consistent with the independent expectations. The spdk blob ID within each mirror, the number of allocated clusters, the Chunk length, the lifecycle chunk_journal_sn, and the journal bytes remained stable.
+- 3 times forced termination of probes between two full-page overwrites. Restarting resulted in reading the new value of the first target page and the old value of the second target page. RPC was successful and all CRC checks passed. The experiment verified the semantics of in-place writing and process interruption. The actual power failure, direct NVMe atomic writing capability, and random writing performance still require independent evaluation.
 
 ```bash
 # Build the probe with Photon, SPDK and KYTE_BUILD_EXPERIMENTS enabled.
@@ -43,8 +43,8 @@ python3 tests/experiments/probe_blob_overwrite.py \
   --chaos-server CHAOS_BUILD/chunkserver_chaos --data-dir /data00/tmp
 ```
 
-每个镜像的 spdk blob ID、簇数、chunk_journal_sn、读回数据和 journal 摘要已归档。[原始结果](../../tests/experiments/results/2026-11-18-blob-overwrite.json) [实验驱动](../../tests/experiments/probe_blob_overwrite.py)
+The spdk blob ID, number of clusters, chunk_journal_sn, read-back data, and journal summary for each image have been archived.[Original results](../../tests/experiments/results/2026-11-18-blob-overwrite.json) [Experimental-driven](../../tests/experiments/probe_blob_overwrite.py)
 
-在同一命令后加 `--mode aligned` 可运行 4 KiB 逻辑 offset 实验。三个独立镜像分别从逻辑 4096 写入 8192 字节，覆盖三张物理页，只读取了两张边界旧页。随后在 8192 和 16384 各改 13 字节，后者命中已有部分尾页，每次只读一张旧页。重新启动服务后，全部 16,437 字节与预期相同，长度、spdk blob 和 journal 均保持稳定。另对当时的 wire v3 做了三次回环验证。在 EOF 为 4096 的 Append 协程延迟恢复期间，第二条连接都能在 ACK 前读取旧尾，超出已发布 EOF 的读返回 `ReadPastEnd`。当前 ACK 的 Offset 槽三次均为 0。这些测量覆盖早期 spdk blob 定点 IO 和 Append 路径。正式修页的现行契约见[副本修复](../publish/replica-repair.md)。[本次原始数据](../../tests/experiments/results/2026-11-18-aligned-pwrite.json)
+Adding `--mode aligned` to the same command allows running experiments with 4 KiB logical offset. Three independent images wrote 8192 bytes from 4096 in logical space, overwriting three physical pages, while only two old boundary pages were read. Subsequently, 13 bytes were changed in 8192 and 16384, with the latter hitting some existing tail pages, and only one old page was read each time. After restarting the service, all 16,437 bytes were consistent with expectations, and the length, spdk blob, and journal remained stable. Additionally, three round-robin verifications were performed on wire v3 at that time. During the delay recovery period of the Append coroutine with EOF set to 4096, the second connection could read the old tail before ACK, and the read returns from the EOF that had been released exceeded `ReadPastEnd`. The Offset slot for the current ACK was 0 on all three occasions. These measurements cover early spdk blob fixed-point IO and Append paths. For the current contract regarding page repair, see [Replica repair](../publish/replica-repair.md). [Current original data](../../tests/experiments/results/2026-11-18-aligned-pwrite.json)
 
-`--mode byte-offset` 在另外三个独立镜像上验证任意字节地址。三次从 4089 写 2 字节均读改写两张页。故意损坏第二页的旧 CRC 时，探针在提交前拒绝写，两张物理页都与故障注入前的预期字节一致（复原注入位后比较）。从 8180 写 4090 字节时，每次写一张页、读零张旧页。各轮还覆盖同页单字节、同长度改尾、从中段跨 EOF、从非对齐 EOF 连续写以及零长度写。按可读零的间隙方案，从长度 24,629 跳至位置 600,001 写 1 字节，要填充 575,372 字节的零，实际写了 141 张物理页，分成 4 次 `WritePages` 提交。三个镜像分别重开 ChunkServer 后，按生产 Read RPC 逐字节核对全部 600,002 字节，spdk blob ID、分配簇数和生命周期 journal 均稳定。[字节寻址实验记录](../../tests/experiments/results/2026-11-18-byte-pwrite.json)
+`--mode byte-offset` Verify any byte address on three independent mirrors. Writing 2 bytes from 4089 three times resulted in write operations on two pages. When the old CRC of the second page was deliberately corrupted, the probe refused to write before submission. Both physical pages matched the expected bytes before the fault injection (compared after restoring the injection bit). Writing 4090 bytes from 8180 resulted in writing one page at a time and reading zero old pages. Each round also included single-byte modifications of the same page, modifications of the same length but ending at a different position, continuous writing from the middle to the EOF, continuous writing from non-aligned EOFs, and zero-length writes. According to the readable-zero gap scheme, writing 1 byte from a length of 24,629 to position 600,001 required filling 575,372 bytes with zeros. In total, 141 physical pages were written, divided into 4 `WritePages` submissions. After reopening the ChunkServer on all three mirrors, each byte of the entire 600,002 bytes was checked against the production Read RPC. The spdk blob ID, allocated cluster size, and lifecycle journal were all stable.[Byte addressing experiment records](../../tests/experiments/results/2026-11-18-byte-pwrite.json)

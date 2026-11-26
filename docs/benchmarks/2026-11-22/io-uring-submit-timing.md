@@ -1,37 +1,37 @@
-# io_uring 提交时机对 ChunkServer 的影响
+# Effect of io_uring submission timing on ChunkServer
 
-2026-11-22 22:55–22:56（北京时间），对同一条 SDK → TCP → ChunkFS → spdk blob 链路测试三种镜像写法。SPDK AIO 在处理请求时调用 Linux `io_submit`。SPDK v25.09 的 uring bdev 先填好提交队列条目（SQE），由下一次 bdev poll 调用 `io_uring_submit`。实验版在填好每笔读写的 SQE 后立即尝试提交，沿用原来的完成轮询、CPU 绑定和存储语义。[SPDK AIO 源码](https://github.com/spdk/spdk/blob/v25.09/module/bdev/aio/bdev_aio.c) · [SPDK uring 源码](https://github.com/spdk/spdk/blob/v25.09/module/bdev/uring/bdev_uring.c)
+2026-11-22 22:55–22:56 (Beijing time), testing three image implementations for the same SDK → TCP → ChunkFS → spdk blob link. SPDK AIO calls Linux `io_submit` when processing requests. In SPDK v25.09, the uring bdev prepares the submission queue entries (SQE) before the next bdev poll calls `io_uring_submit`. The experimental version attempts to submit immediately after preparing each read/write SQE, continuing with the original completion polling, CPU binding, and storage semantics. [SPDK AIO source code](https://github.com/spdk/spdk/blob/v25.09/module/bdev/aio/bdev_aio.c) · [SPDK uring source code](https://github.com/spdk/spdk/blob/v25.09/module/bdev/uring/bdev_uring.c)
 
-## 同一条 SDK 链路的对照
+## Comparison on the same SDK path
 
-32 个 SDK 线程、32 个连接，分别访问 32 个 Chunk，设备在途上限为 32。表中数字是六个正式轮次的中位数。每轮调整运行顺序，三种引擎的六种排列各用一次。吞吐按用户字节计算，CPU 包含 SDK 和服务器，后端耗时从 ChunkFS 提交计到收到 SPDK 回调，按每轮的采样请求取平均。[逐轮结果](../../../tests/benchmarks/results/2026-11-22-uring-submit/trials.csv)
+32 SDK threads, 32 connections, accessing 32 Chunks respectively. The maximum number of Chunks that the device can process simultaneously is 32. The numbers in the table represent the median of six formal rounds. The running order is adjusted in each round, with each of the three engines and the six possible arrangements being used once. The throughput is calculated in user bytes. The CPU includes both the SDK and the server. The backend time is measured from the submission of ChunkFS to the receipt of the SPDK callback, with the average value taken from the sampled requests in each round. [Round-by-round Results](../../../tests/benchmarks/results/2026-11-22-uring-submit/trials.csv)
 
-| 引擎与提交时机 | 4 KiB Append MiB/s | 4 KiB Read MiB/s | 64 KiB Append MiB/s | 64 KiB Read MiB/s | 4 KiB Append 后端耗时 µs | 4 KiB Append 全进程 CPU µs/笔 |
+| Engine and submission timing | 4 KiB Append MiB/s | 4 KiB Read MiB/s | 64 KiB Append MiB/s | 64 KiB Read MiB/s | Backend time per 4 KiB Append (µs) | Process CPU per 4 KiB Append (µs) |
 |---|---:|---:|---:|---:|---:|---:|
-| SPDK AIO，到请求即提交 | 98.2 | 97.7 | 204.7 | 169.9 | 404.2 | 63.2 |
-| SPDK io_uring，等下一次轮询提交 | 83.3 | 87.8 | 207.0 | 170.1 | 527.2 | 72.3 |
-| SPDK io_uring，到请求即尝试提交 | 97.3 | 98.5 | 214.1 | 170.1 | 415.2 | 64.4 |
+| SPDK AIO, submits immediately upon request | 98.2 | 97.7 | 204.7 | 169.9 | 404.2 | 63.2 |
+| SPDK io_uring, submits at the next polling time | 83.3 | 87.8 | 207.0 | 170.1 | 527.2 | 72.3 |
+| SPDK io_uring, attempts to commit as soon as a request is received | 97.3 | 98.5 | 214.1 | 170.1 | 415.2 | 64.4 |
 
-两种 uring 实现的 4 KiB 读和写均在六轮中每轮由立即提交领先。4 KiB Append 的 SDK P99 从 2.49 ms 降到 2.12 ms，AIO 为 2.11 ms。这说明提交时机能解释当前镜像、该并发点的大部分吞吐差距。实际生产版本仍使用 SPDK AIO。更深队列、长负载和真实 PCIe NVMe 的性能需要在各自路径测量。[此前的并发曲线](io-uring-queue-depth.md)
+Two implementations achieved 4 KiB read and write operations with immediate submission leading in all six rounds. The SDK P99 for 4 KiB Append reduced from 2.49 ms to 2.12 ms, while AIO achieved 2.11 ms. This indicates that the timing of submission can explain most of the throughput differences at this concurrency point. The production version still uses SPDK AIO. Performance at deeper queues, high loads, and with real PCIe NVMe requires measurement on each path.[Previous concurrency curve](io-uring-queue-depth.md)
 
-## 提交前等待
+## Waiting before submission
 
-另用单独的诊断二进制，在原 uring bdev 填好 SQE 以及即将调用 `io_uring_submit` 时读取 SPDK 时钟。统计实际传输 8 KiB 的请求，测量程序校验本轮提交数。表中每项是六轮平均值的中位数。吞吐对照的两个 uring 二进制均未加入该测点。[提交前计时](../../../tests/benchmarks/results/2026-11-22-uring-submit/before-submit.csv)
+Another separate diagnostic binary is used to fill in the SQE during the original uring bdev process, and the SPDK clock is read when `io_uring_submit` is called. The actual number of 8 KiB requests transmitted is counted, and the number of submissions in this round is measured. Each item in the table is the median of the average values over six rounds. Neither of the two uring binaries used for throughput comparison includes this measurement point.[Timing before committing](../../../tests/benchmarks/results/2026-11-22-uring-submit/before-submit.csv)
 
-| 8 KiB 物理 IO | 每轮命中笔数 | 每批平均笔数 | SQE 就绪至尝试提交 µs | 提交调用本身 µs |
+| 8 KiB physical I/O | Hits per run | Mean operations per batch | SQE ready to submission attempt (µs) | Submission call itself (µs) |
 |---|---:|---:|---:|---:|
-| 写 | 4,096 | 15.5 | 53.9 | 24.5 |
-| 读 | 4,064 | 15.3 | 19.4 | 24.0 |
+| Writing | 4,096 | 15.5 | 53.9 | 24.5 |
+| Read | 4,064 | 15.3 | 19.4 | 24.0 |
 
-4,096 笔 4 KiB Append 产生 16 MiB 用户数据，三种配置均向 spdk blob 写入 32 MiB，均为每笔一次数据提交。最后一次读取每个 Chunk 时可复用尾页，剩余 32 笔读各发出 4 KiB 的物理 IO。表中的提交调用耗时按发出该请求的整批调用计时。提前提交也会改变设备接收请求的节奏，53.9 µs 不能用来逐项分摊两种策略的全部后端耗时差。
+4,096 entries, each with a size of 4 KiB, result in a total user data size of 16 MiB. All three configurations write 32 MiB to the spdk blob, with each entry having a single data submission. The last read of each chunk can reuse the tail page. The remaining 32 entries each generate 4 KiB of physical IO. The time taken for each submission in the table is calculated based on the entire batch of requests that originated that call. Early submissions can also affect the rate at which the device receives requests. Therefore, 53.9 µs cannot be used to evenly distribute the total backend time difference between the two strategies.
 
-## 条件与复现
+## Conditions and reproduction
 
-- 本地 `main@bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63` 加工作区改动。Clang 16.0.6、libc++ 16、Release、Photon `2c70e439dd1c`、SPDK v25.09、liburing 2.15。KVM 客体的 `/data00` 为 virtio-blk 的 ext4。盘 owner 在 CPU 8，SDK 在 CPU 9–15。本次未使用 PCIe NVMe 设备。[版本、二进制指纹和运行时间](../../../tests/benchmarks/results/2026-11-22-uring-submit/run.json)
-- 每组先预热一轮，六轮正式对照共 184,320 笔 SDK 请求。各次读回都比对用户数据，每笔一次 RPC、一次 spdk blob 数据提交。三种引擎均验证 `O_DIRECT`，无 IO 错误、Busy 重试或 staging copy。基准内的生命周期 journal 为内存 fixture，计时仅覆盖普通 Append 和 Read。[各轮日志和分段计数](../../../tests/benchmarks/results/2026-11-22-uring-submit/logs.tar.xz)
-- 两款 uring 二进制均单独链接此前用于对照的实验 bdev，带真实 fsync、强制 direct open 和部分提交计数处理。立即提交版本只在读写 SQE 入队后尝试提交，余下条目仍由轮询处理。此次对照的验收范围是正常读写性能。[复现脚本与补丁](../../../tests/benchmarks/results/2026-11-22-uring-submit/reproduce.tar.gz)
+- Local `main@bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63` has made changes to the workspace. Clang 16.0.6, libc++ 16, Release, Photon `2c70e439dd1c`, SPDK v25.09, liburing 2.15. The KVM target's `/data00` is an ext4 file system for virtio-blk. The disk is located on CPU 8, and the SDK is on CPUs 9–15. No PCIe NVMe devices were used in this operation. [Version, binary fingerprint, and runtime](../../../tests/benchmarks/results/2026-11-22-uring-submit/run.json)
+- Each group is preheated first, and in total six rounds of testing cover 184,320 SDK requests. Each read operation compares user data, and each request involves an RPC call and a spdk blob data submission. All three engines verify `O_DIRECT`, with no IO errors, Busy retries, or staging copies. The lifecycle journal within the benchmark is a memory-based fixture, and timing only covers standard Append and Read operations. [Logs and segment counts for each round](../../../tests/benchmarks/results/2026-11-22-uring-submit/logs.tar.xz)
+- Two uring binary versions are linked separately to the previously used comparison experiment bdev. These versions include real fsync, forced direct open, and partial commit count processing. The immediate commit version only attempts to commit after the read/write SQE is enqueued. The remaining entries are still processed through polling. The scope of this comparison includes normal read/write performance.[Reproduction script and patches](../../../tests/benchmarks/results/2026-11-22-uring-submit/reproduce.tar.gz)
 
-在解开的复现包目录下，使用启用 SPDK 的 Ninja Release 构建运行。设置 `SCRATCH` 为目标存储挂载点的临时目录，`OUT` 为新增的结果目录。
+In the directory where the decompiled package is located, use the Ninja Release build with SPDK enabled to run the build. Set the `SCRATCH` as the temporary directory for the target storage mount point, and `OUT` as the new result directory.
 
 ```sh
 mkdir -p "$OUT"

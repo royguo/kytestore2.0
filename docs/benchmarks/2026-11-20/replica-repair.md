@@ -1,53 +1,53 @@
-# 两个 ChunkServer 的页修复和整块替换
+# Page repair and whole-Chunk replacement across two ChunkServers
 
-2026-11-20 18:52:30–18:56:17（北京时间）。分支 `feature/chunk-repair`，提交 `b8e7c9cae617796c2a28e593eeac62fb3ca070bd`，六组性能运行开始时工作树均干净。Release 启用 Photon、SPDK 和 jemalloc，关闭故障注入和覆盖率。每组 JSON 记录了运行命令、两端使用的正式服务程序、发起修复 RPC 的原生 Client 程序和前台 C Library 的 SHA-256。
+2026-11-20 18:52:30–18:56:17 (Beijing time). Branch `feature/chunk-repair`, submission `b8e7c9cae617796c2a28e593eeac62fb3ca070bd`. When the six groups of performance runs began, the working trees were clean. The release enabled Photon, SPDK, and jemalloc, and fault injection and coverage testing were disabled. Each group's JSON file included the run commands, official service programs used at both ends, the native Client programs that initiated the repair RPC, and the SHA-256 hashes of the foreground C Library.
 
-## 环境与方法
+## Environment and method
 
-- Linux 5.15.120.bsk.3-amd64，KVM，Intel Xeon Platinum 8582C。源、目标进程分别绑定 CPU 0、1，通过 TCP 回环通信。两个独立的 SPDK AIO O_DIRECT 镜像位于同一 `/data00` 挂载点，客机设备为 ext4 上的 `/dev/vdb`。本组数据测到同盘竞争和本地网络开销。跨机和直通 NVMe 需独立测量。
-- 普通副本每轮新建一个薄分配的目标和源，各写入不同的伪随机数据，共 128 MiB + 19 B。首先原位修复一张中间数据页，核对修复页及左右相邻页，再执行整块替换；发布前做全量回读，返回后和强杀重启后，驱动分别逐字节与独立原始输入对照。
-- 性能计时期间禁用定时 chunk_meta_checkpoint，独立恢复用例另测快照路径。目标每次处理 1,024 张数据页，单窗口 4,179,968 B 用户负载。每个配置独立跑三轮，另有一轮 128 MiB EC。RPC 计时由原生 Client 在连接建立后开始，涵盖源定位、网络读取、写入、同步、本地回读和发布。目标页修复计时也包含建立源视图和校验。驱动启动和结果二次核对在计时外。
-- 前台负载为同一目标盘上的另一个 Chunk、一个 SDK/C Client 连接、QD1、每笔 4 KiB。Read 每次校验数据；Append 使用建议 offset，随后逐笔核对序号和全部数据。先测约 350 ms 无修复的基线，再持续到修复 RPC 返回。P99 为各轮 P99 的中位数；每轮样本数和最大值保存在 JSON。页修复时段单独计时。
+- Linux 5.15.120.bsk.3-amd64, KVM, Intel Xeon Platinum 8582C. The source and target processes are bound to CPUs 0 and 1, respectively, and communicate via TCP loopback. Two independent SPDK AIO O_DIRECT images are located at the same `/data00` mount point. The guest device is `/dev/vdb` on ext4. This set of tests detected disk contention and local network overhead. Cross-machine and direct NVMe communication require separate measurement.
+- Ordinary replicas create a new thin allocation target and source for each round, writing different pseudo-random data, totaling 128 MiB + 19 B. First, repair an intermediate data page in place, verify the repaired page and its adjacent pages, then perform a block replacement. Before publishing, perform a full read-back. After returning and restarting after a strong kill, the driver compares each byte with the original input.
+- During performance timing, disable the scheduled chunk_meta_checkpoint. Independent recovery cases require separate snapshot paths. The target processes 1,024 data pages at a time, with a single window load of 4,179,968 B. Each configuration runs three rounds independently, with another round of 128 MiB EC. RPC timing starts after the native client establishes a connection, covering source location, network reading, writing, synchronization, local readback, and publishing. The target page repair timing also includes establishing a source view and verification. Driver startup and result rechecking occur outside of the timing.
+- The foreground load consists of one Chunk on the same target disk, one SDK/C Client connection, QD1, and 4 KiB of data per entry. For Read operations, data is verified at each step. For Append operations, it is recommended to use an offset, and then check the sequence number and all data individually. Initially, a baseline with a latency of approximately 350 ms was tested, without any fixes required. Later, testing continued until the RPC returns results after fixing the issues. P99 represents the median value of P99 metrics across all rounds of testing. The number of samples and maximum values for each round are stored in JSON format. The time taken for each round of testing is measured separately.
 
-## 普通副本
+## Replicated Chunks
 
-| 前台 | 目标盘修复限额 MiB/s | 一张页 ms | 整块 MiB/s | 整块秒 | 前台独跑 P99 ms | 同时修复 P99 ms |
+| Foreground | Repair limit on target disk (MiB/s) | One-page latency (ms) | Whole-Chunk throughput (MiB/s) | Whole-Chunk time (s) | Foreground-only P99 (ms) | P99 with concurrent repair (ms) |
 |---|---:|---:|---:|---:|---:|---:|
-| Read | 不限 | 2.91 | 70.3 | 1.82 | 1.01 | 3.31 |
+| Read | Unlimited | 2.91 | 70.3 | 1.82 | 1.01 | 3.31 |
 | Read | 64 | 3.09 | 28.9 | 4.43 | 0.98 | 1.51 |
 | Read | 32 | 3.36 | 15.4 | 8.31 | 1.03 | 1.39 |
-| Append | 不限 | 3.20 | 69.3 | 1.85 | 1.22 | 3.31 |
+| Append | Unlimited | 3.20 | 69.3 | 1.85 | 1.22 | 3.31 |
 | Append | 64 | 3.49 | 29.2 | 4.39 | 1.20 | 1.65 |
 
-限额按目标数据页的写入和校验回读合并计费。一份用户数据至少触发等量的目标写入和回读，因此 64 MiB/s 的物理预算对应约 32 MiB/s 的逻辑上界。源盘读取、目标元数据、TCP 和前台 I/O 另计。同盘修复仍会抬高前台尾延迟。部署时可以按本盘的前台 P99 预算设定上限。[普通副本 Read 逐轮数据](../../../tests/benchmarks/results/2026-11-20-replica-repair/read-0.json) · [64 MiB/s](../../../tests/benchmarks/results/2026-11-20-replica-repair/read-64.json) · [32 MiB/s](../../../tests/benchmarks/results/2026-11-20-replica-repair/read-32.json) · [前台 Append，不限速](../../../tests/benchmarks/results/2026-11-20-replica-repair/append-0.json) · [前台 Append，64 MiB/s](../../../tests/benchmarks/results/2026-11-20-replica-repair/append-64.json)
+Quotas are calculated based on the combination of write operations to target data pages and verification read operations. Each set of user data triggers an equivalent amount of target write and read operations. Therefore, a physical budget of 64 MiB/s corresponds to a logical upper limit of approximately 32 MiB/s. Read operations from the source disk, target metadata, TCP, and foreground I/O are calculated separately. Repair operations on the same disk will still increase the foreground end-to-end latency. During deployment, the upper limit can be set based on the foreground P99 budget of this disk.[Regular replica read with data per round](../../../tests/benchmarks/results/2026-11-20-replica-repair/read-0.json) · [64 MiB/s](../../../tests/benchmarks/results/2026-11-20-replica-repair/read-64.json) · [32 MiB/s](../../../tests/benchmarks/results/2026-11-20-replica-repair/read-32.json) · [foreground append, no speed limit](../../../tests/benchmarks/results/2026-11-20-replica-repair/append-0.json) · [foreground append, 64 MiB/s](../../../tests/benchmarks/results/2026-11-20-replica-repair/append-64.json)
 
 ## EC(6,3)
 
-源进程提供 0、1、3、5、7、8 号六个真实 Sealed 分片，目标在 CPU 1 本地重建缺失的 2 号数据分片。数据由独立的多项式实现生成，对页范围及整片都逐字节核对，每组末轮强杀并验证封存状态、footer 和数据。表中速率为恢复出的单分片用户字节除以 RPC 耗时；源端需要读取约六倍的用户字节。EC 计时期间没有叠加前台 QD1 负载。
+The source process provides six real Sealed shards with numbers 0, 1, 3, 5, 7, and 8. The target reconstructs the missing shard number 2 locally on CPU 1. The data is generated by independent polynomials, and byte-by-byte checks are performed on page ranges and entire shards. Each group undergoes strong killing and verification of the sealing status, footer, and data. The speed of recovery is calculated by dividing the bytes of a single shard recovered by the RPC time taken. The source side needs to read approximately six times the number of bytes of the user data. No superposition of the foreground QD1 load is applied during the EC timing.
 
-| 目标分片用户字节 | 轮数 | 目标限额 MiB/s | 一张页 ms | 整片秒 | 重建 MiB/s |
+| User bytes in target shard | Runs | Target limit (MiB/s) | One-page latency (ms) | Time for one full shard (s) | Reconstruction (MiB/s) |
 |---:|---:|---:|---:|---:|---:|
-| 8,388,627 | 3 | 不限 | 6.03 | 0.248 | 32.3 |
+| 8,388,627 | 3 | Unlimited | 6.03 | 0.248 | 32.3 |
 | 8,388,627 | 3 | 64 | 5.56 | 0.449 | 17.8 |
 | 8,388,627 | 3 | 32 | 4.23 | 0.696 | 11.5 |
-| 134,217,747 | 1 | 不限 | 5.66 | 5.413 | 23.6 |
+| 134,217,747 | 1 | Unlimited | 5.66 | 5.413 | 23.6 |
 
-源和目标都在单机，六个源分片共用一个源进程。真实跨机拓扑下的带宽和延迟需要另测。[128 MiB EC 原始记录](../../../tests/benchmarks/results/2026-11-20-replica-repair/ec-full.json)
+Both the source and target are located on a single machine. Six source shards share one source process. The bandwidth and latency in a real cross-machine topology need to be measured separately.[128 MiB EC original record](../../../tests/benchmarks/results/2026-11-20-replica-repair/ec-full.json)
 
-## 最终代码复测
+## Retest on the final revision
 
-提交 `76ca08d390202bf336574f95bd98c9c0e851f805` 加入同一 Chunk 残留修复对象的重试保护。上一个临时对象或旧读仍占用物理实例时，再次整块修复返回 `Busy`，待 maintainer 回收后可重试。2026-11-20 19:00:02–19:01:13（北京时间） 在相同环境再次运行两组基准，每组三轮。完整 UT 使用同一构建产物。
+Submit `76ca08d390202bf336574f95bd98c9c0e851f805` for retry protection against residual repair objects in the same chunk. When the previous temporary object or old read still occupies the physical instance, the full chunk repair will return `Busy`. Retry after the maintainer has reclaimed the resource. 2026-11-20 19:00:02–19:01:13 (Beijing time). Run two sets of benchmarks in the same environment, with three runs for each set. The complete UT uses the same build product.
 
-| 最终版本场景 | 128 MiB 整块 MiB/s | 前台独跑 P99 ms | 同时修复 P99 ms |
+| Final revision and scenario | 128 MiB whole-Chunk throughput (MiB/s) | Foreground-only P99 (ms) | P99 with concurrent repair (ms) |
 |---|---:|---:|---:|
-| 前台 Read，不限速 | 70.3 | 1.14 | 3.32 |
-| 前台 Append，限 64 MiB/s | 28.9 | 1.24 | 1.74 |
+| foreground Read, no speed limit | 70.3 | 1.14 | 3.32 |
+| foreground Append, limit of 64 MiB/s | 28.9 | 1.24 | 1.74 |
 
-每轮同时复核原始副本字节、重启读回和封存 EC 副本。[最终版本不限速](../../../tests/benchmarks/results/2026-11-20-replica-repair/final-read-0.json) · [最终版本限速](../../../tests/benchmarks/results/2026-11-20-replica-repair/final-append-64.json)
+Each round will simultaneously review original replica bytes, restart readback, and seal EC replicas.[Final version, no speed limit](../../../tests/benchmarks/results/2026-11-20-replica-repair/final-read-0.json) · [Final version speed limit](../../../tests/benchmarks/results/2026-11-20-replica-repair/final-append-64.json)
 
-## 复现
+## Reproduction
 
-先准备普通 Release 构建目录及 `/data00` 上的临时目录。每次运行选择一个全新的输出目录。只会格式化测试创建的私有镜像。
+First, prepare the regular Release build directory and the temporary directory on `/data00`. Select a completely new output directory for each run. Only the private images created during testing will be formatted.
 
 ```bash
 python3 tests/benchmarks/run.py chunkserver --mode repair --backend spdk-aio \
@@ -56,4 +56,4 @@ python3 tests/benchmarks/run.py chunkserver --mode repair --backend spdk-aio \
   --repair-foreground read --repair-io-mib-per-second 64
 ```
 
-前台写对照使用 `--repair-foreground append --ec-shard-mib 0`；满尺寸 EC 使用 `--trials 1 --ec-shard-mib 128`。[实现与调用契约](../../discussion/chunk-repair.md) · [进程故障测试回执](../../../tests/chaos/results/2026-11-20-replica-repair/repair-crash.json)
+foreground writing uses `--repair-foreground append --ec-shard-mib 0`. Full-size EC uses `--trials 1 --ec-shard-mib 128`. [Implementation and call contract](../../discussion/chunk-repair.md) · [Process failure test report](../../../tests/chaos/results/2026-11-20-replica-repair/repair-crash.json)

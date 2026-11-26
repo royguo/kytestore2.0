@@ -1,38 +1,38 @@
-# Append 分片完整性（历史备选方案）
+# Append fragment integrity (historical alternative)
 
-2026-11-20 已选定保留失败 Append 的合法前缀。当前数据页沿用 V7，恢复过程中保留 B 已写入的字节。客户端依据实测 EOF 决定如何续写或隔离。下文记录已搁置的分片设计。[现行 Append 契约](single-node-api.md)
+2026-11-20 The selected prefixes for retaining data have been saved. The current data page follows the standards of V7. Any bytes already written during the recovery process will also be retained. The client will decide how to continue writing data or isolate certain parts of the data based on actual EOF conditions. The following details describe the abandoned shard designs. [Current Append contract.](single-node-api.md)
 
-恢复的单位是一次原始 SDK Append。一个 RPC 可以聚合多个调用。若 A 完整、B 只写入了一部分，保留 A，清零 B 的残留，以 B 的起点作为可继续追加的 EOF。只要边界和旧数据能校验，Chunk 保持 Writable。该备选方案需要变更协议与恢复行为，现行实现见 [V7 布局](../publish/chunk-layout.md)。
+The units for recovery are based on original SDK Append operations. A single RPC can aggregate multiple calls. If A is complete and only a portion of B has been written, A should be retained, while the remaining data of B should be cleared. The starting point of B can then be used as the new EOF for further appends. As long as the boundaries and old data can be verified, the Chunk can remain writable. This alternative approach requires changes to the protocol and recovery behavior. For the current implementation, refer to [V7 layout.](../publish/chunk-layout.md).
 
-## 落盘边界
+## Disk write boundaries
 
-建议按物理数据页给一次 SDK Append 编号，包括被此次追加改写的旧尾页。同一次调用的分片使用同一个 `write_seq_sn`。在当前数据页头的 14 B 基础上考虑以下三个小端字段，全部由页 CRC32C 覆盖。
+It is recommended to assign a SDK Append number based on the physical data page, including the old end pages that are modified this time. The shards in the same call use the same `write_seq_sn`. In addition to the 14 B header of the current data page, consider the following three little-endian fields, all of which are covered by the page CRC32C.
 
-| 字段 | 大小 | 用途 |
+| Field | Size | Purpose |
 |---|---:|---|
-| `part_index` | 2 B | 当前页在此次 Append 中的序号，从 0 开始 |
-| `total_parts` | 2 B | 此次 Append 跨越的物理页数，至少为 1 |
-| `first_page_prefix_bytes` | 2 B | 追加前首个物理页内已确认的字节数。各分片记录同一值，使恢复可以从任何可信分片还原写入起点 |
+| `part_index` | 2 B | Serial number of the current page in this append operation, starting from 0 |
+| `total_parts` | 2 B | The number of physical pages spanned by this append operation, with a minimum of 1 |
+| `first_page_prefix_bytes` | 2 B | The number of bytes confirmed in the first physical page before the append. Each shard records the same value, allowing recovery from any trusted shard to restore the write starting point |
 
-此布局每页剩余 4,076 B 用户数据。按单次 64 MiB 硬上限和最不利的起始对齐，一笔最多涉及 16,466 页，两个 16 位索引均足够。根据逻辑页号减去 `part_index` 得到首个物理数据页，再加首个页内偏移得到此次 Append 的用户起点。
+This layout has 4,076 B of user data remaining per page. With a maximum single transfer size of 64 MiB and the worst-case alignment, a single transfer can involve up to 16,466 pages. Both 16-bit indexes are sufficient for this purpose. The starting point of the user data for this append operation is determined by subtracting `part_index` from the logical page number, and then adding the offset within the first page.
 
-旧尾页可能同时包含两次成功写入的数据。V7 实测中，第一笔写满一页并在下一页写了 317 B；第二笔把该尾页填满并继续跨页。旧尾页的写序号随第二笔更新，原来确认的 317 B 全部正确。恢复时，后一个 Append 可以合法接替前一个 Append 的最后一张短尾页。扫描器需要识别这个衔接，清理时也必须保留共享页上此前的前缀。[追加和尾页复用](../../src/chunkserver/local_chunk.cc) · [SPDK AIO 实测](../../tests/chaos/results/2026-11-20-append-retry/journal-fence.json)
+The old end page may contain data written successfully twice. In V7 testing, the first write filled one page, and 317 B was written on the next page. The second write filled the end page and continued across pages. The write sequence number of the old end page is updated with the second write, and all 317 B were correctly recorded. During recovery, the subsequent Append operation can legally replace the last short end page of the previous Append operation. The scanner needs to recognize this connection, and during cleanup, the prefixes on the shared pages must also be retained.[Reuse of append and tail pages](../../src/chunkserver/local_chunk.cc) · [SPDK AIO measurement](../../tests/chaos/results/2026-11-20-append-retry/journal-fence.json)
 
-## 恢复与清理
+## Recovery and cleanup
 
-- 从已发布的 checkpoint EOF 开始校验后续新增数据。完整组要求页 CRC、物理位置、写序号、分片索引和总数一致，并校验前后两次写入在共享尾页处的交接。一组通过后才允许把它计入可发布 EOF。
-- 即使第一片缺失，也有可能只留下后面的片。沿用 V7 的“遇到零页或短页立即结束”会漏掉这种情况。可以在发出其余页前，等待首个很小的页组完成，并在恢复看到疑似 EOF 时探查该页组的剩余位置。组大小和对单次 4 KiB Append 的 I/O 影响需要在 SPDK AIO 上对照。该顺序覆盖现有直接 I/O 的进程停机语义，设备掉电后的写入顺序另取决于设备的持久化保证。
-- 发现可验证的不完整 B 后，暂缓此 Chunk 的后续写入。已验证的 A 及更早数据保持可读。首个共享页保留旧前缀，清零 B 的字节并重算 CRC，其余属于 B 的已写数据页直接清零。薄分配的未分配区间已经读为零。清理成功并确认同步后，从 B 的起点开放追加。如果清理 I/O 暂时失败，只对此 Chunk 保留待处理状态并重试。只有已确认的数据校验失败，或无法安全判定写入归属等损坏，才按原有 Broken 隔离策略处理。
-- 清理需要能在再次停机后继续。例如可以把最后一个包含清理边界的可信页留到最后改写，先同步其余页，再恢复该页的旧前缀并同步。若使用持久化清理待办，应同时保存 Chunk 创建标识和范围，覆盖 checkpoint 轮转和同 ID 重建。验收必须在清理各阶段中断并重新读盘。整笔均未写入时保持原 EOF；整笔已经落盘而响应丢失时保留完整请求，上层按原 offset 对账。
+- Starting from the released checkpoint EOF, the subsequent new data will be verified. For a complete group, the page CRC, physical location, write sequence number, shard index, and total number must be consistent. Additionally, the transition between the two writes at the shared tail page must be verified. Only after a group passes the verification can it be included in the eligible EOF.
+- Even if the first piece is missing, it is possible that only the subsequent pieces remain. Following the V7 approach of "ending immediately upon encountering a zero-page or short-page" may miss this situation. It is possible to wait for the first small group of pages to complete before issuing the remaining pages, and to probe the remaining positions of that group when a suspected EOF is detected. The impact of the group size and the I/O for a single 4 KiB Append operation needs to be compared on SPDK AIO. This order covers the process shutdown semantics of existing direct I/O, while the write order after a device power failure depends on the device's persistence guarantees.
+- Upon discovering a verifiable incomplete B, the subsequent writing of this Chunk is postponed. The verified A and earlier data remain readable. The first shared page retains the old prefix, the bytes of B are cleared, and the CRC is recalculated. The other written data pages belonging to B are directly cleared. The thinly allocated unallocated regions have been read as zero. After successful cleanup and confirmation of synchronization, additional writes can be initiated from the starting point of B. If the cleanup I/O temporarily fails, only this Chunk remains in a pending state and is retried. Only when the data verification fails or the ownership of the write cannot be safely determined, such as in the case of corruption, will it be handled according to the original Broken isolation policy.
+- Cleanup must be able to continue after a shutdown. For example, the last trusted page containing the cleanup boundary can be rewritten later. First, synchronize the remaining pages, then restore the old prefix of that page and synchronize it. If persistent cleanup tasks are used, the creation identifier and range of the Chunk should be saved simultaneously, covering the checkpoint rotation and reconstruction with the same ID. Acceptance must be interrupted at each stage of cleanup and the disk read again. Keep the original EOF when no data has been written. Retain the complete request if data has been written to the disk but the response is lost, and reconcile at the original offset by the upper layer.
 
-## 聚合 RPC 与上层返回
+## Batched RPCs and caller-visible results
 
-当前 Client 会把同一 Chunk 的多笔 SDK Append 聚合到同一个 RPC，Server 收到一段连续载荷。为了按原始调用恢复，聚合 RPC 需携带各调用的长度并纳入请求 CRC。服务端需要在多个调用共用一页时保留足以识别最后一个完整调用的边界。一次 RPC 仍可批量提交 I/O。[Client 聚合](../../src/client/client_core.cc) · [RPC 编码](../../src/client/chunkserver_client.cc)
+The current client aggregates multiple SDK Append requests for the same Chunk into a single RPC, allowing the server to receive a continuous payload. To restore the original call, the aggregated RPC must include the length of each call and incorporate the request CRC. The server needs to maintain a boundary that can identify the last complete call when multiple calls share one page. I/O can still be submitted in batches within one RPC. [Client aggregation](../../src/client/client_core.cc) · [RPC encoding](../../src/client/chunkserver_client.cc)
 
-| 停机或写错时的证据 | 恢复后的 EOF | 应用语义 |
+| Evidence after a crash or write error | EOF after recovery | Application semantics |
 |---|---|---|
-| A 完整，B 从未写入 | A 的末尾 | A 生效，B 可在原起点追加 |
-| A 完整，B 部分写入，A 的内容与边界均通过校验 | 清理后为 A 的末尾 | A 生效，B 整笔失败，恢复为可继续追加的 Writable |
-| A、B 都完整 | B 的末尾 | 两笔都生效，即使响应未送达 |
+| A complete, B never written | End of A | A effective, B can be appended at the original starting point |
+| A complete, B partially written, both the content and boundaries of A are verified | After cleaning, it becomes the end of A | A effective, B fails entirely, restored to a Writable state that allows continued appending |
+| Both A and B are complete | End of B | Both entries are effective, even if the response is not delivered |
 
-连接可用时，聚合响应需要让客户端分别完成每个调用。已确认完整的 A 可以返回成功和实际 offset，B 返回实际写入错误。进程退出或响应丢失时，客户端按既有规则返回 `OutcomeUnknown`，从恢复后的状态对账。验收应覆盖同页与跨页多笔、checkpoint 截在两笔之间、ENOSPC、清理中再次停机，以及从 A 的末尾重新追加和逐字节回读。
+When the connection is available, the aggregation response requires the client to complete each call separately. Complete A can return a success status and the actual offset, while B returns an error regarding the actual write operation. When the process exits or the response is lost, the client returns `OutcomeUnknown` according to the existing rules, and then proceeds to reconcile the data from the restored state. Acceptance checks should cover multiple transactions on the same page and across different pages, checkpoints between two transactions, ENOSPC, re-stop during cleanup, as well as re-adding data from the end of A and reading byte by byte.

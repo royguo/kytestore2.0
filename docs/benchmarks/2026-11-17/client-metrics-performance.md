@@ -1,95 +1,70 @@
-# Client 计时、关键队列监控与延迟评估
+# Client timing, queue monitoring and latency
 
-本报告归档于 2026-11-17。各组参测版本、介质和原始数据见[当日性能记录](README.md)。
+Archived on 2026-11-17. The daily report lists the revisions, storage media and raw measurements for each run. [Daily benchmark record](README.md)
 
-2026-11-17。本次在已有服务端分层打点上补齐 ClientCore，默认采样仍为 1/64。
-计时字段和 API 见 [Client Library](../../discussion/client-library.md#client-观测接口)，
-队列定义见 [ChunkServer metrics](../../discussion/chunkserver-metrics.md#队列监控)。
-原始 CSV、日志、命令与完整产物 SHA 见 [本轮证据](../../../tests/benchmarks/results/2026-11-17-client-metrics/README.md)。
+2026-11-17. This time, ClientCore will be added based on the existing server layer-by-layer structure. The default sampling rate remains 1/64. For timing fields and APIs, see [Client Library](../../discussion/client-library.md#client-observability-api). For queue definitions, see [ChunkServer metrics](../../discussion/chunkserver-metrics.md#queue-monitoring). The original CSV files, logs, commands, and complete product SHA-256 hashes can be found in [Evidence from this run](../../../tests/benchmarks/results/2026-11-17-client-metrics/README.md).
 
-## 结论与使用建议
+## Findings and usage
 
-- 默认采样相对仅计数，六个读写场景吞吐中位数变化 -0.7%～+5.5%，P99 变化 -7.2%～+1.7%。
-  出现正负方向和全量采样偶尔更快，说明短跑噪声不可忽略，不能把正值当作优化收益。
-- 相对本轮改动前的完整产物，默认配置吞吐变化 -3.9%～+1.6%；三种写场景 P99 增加约
-  4.5% / 6.0% / 4.9%。观测存在成本，不能宣称“零延迟影响”。单 Chunk 聚合写 P99
-  从 2.294 ms 到 2.398 ms，全量采样为 2.654 ms（相对改动前 +15.7%）。保留 1/64 默认，
-  全量采样用于短时诊断；需要更少计时开销可设 0，队列和全量计数仍保留。
-- 新指标将主要等待定位到了 ClientCore：32 个 caller 使用 2 个 channel 时，跨 Chunk 写
-  平均 86%～92% 的 ClientCore 请求时间在队列中。聚合选择只占约 0.5～1.2 us/组。
-  应先用队列深度、最老年龄、channel 占用和分层时间判断，不能把 API P99 直接视为存储延迟。
-- 同 Chunk 聚合写仍只有一个 writer；此次观测到 1 个活跃 channel、28～32 个请求的队列峰值，
-  但服务端 writer_wait / DMA wait 峰值均为 0。这是既定客户端串行聚合语义，不是服务端写锁拥塞。
-- 本轮仅 SPDK malloc + loopback；不代表真实 NVMe、网络或长期持续上报验收。NVMe SQ/CQ、
-  内核 backlog、Photon runnable、journal/checkpoint helper 队列仍未细分，不能宣称所有队列均已覆盖。
+- The default sampling is relative to only counting, with the median throughput changing by -0.7% to +5.5% in six read-write scenarios, and the P99 variation ranging from -7.2% to +1.7%. Occasional faster results in positive or negative directions and for full sampling indicate that short-term noise cannot be ignored, and positive values should not be considered as optimization gains.
+- Compared to the previous complete product, the default configuration has a throughput change of -3.9% to +1.6%. The P99 times for the three write scenarios have increased by approximately 4.5%, 6.0%, and 4.9% respectively. There is a cost associated with observation, and it cannot be claimed that there is "zero delay impact." The P99 time for single chunk aggregation write has decreased from 2.294 ms to 2.398 ms, with a full sample time of 2.654 ms (a relative increase of +15.7% compared to before the change). The 1/64 default setting is retained, and the full sample time is used for short-term diagnostics. If less timing overhead is required, this setting can be set to 0, while the queue and full count settings remain.
+- The new metric will primarily be measured for ClientCore: when 32 callers use 2 channels, the average time for cross-Chunk writes accounts for 86% to 92% of the ClientCore request times in the queue. The aggregation takes only about 0.5 to 1.2 microseconds per group. It is necessary to judge based on the queue depth, oldest age, channel occupancy, and latency time. Do not directly consider API P99 as a measure of storage latency.
+- The aggregation write with Chunk still has only one writer. This observation indicates 1 active channel and a peak queue of 28-32 requests. However, the peak values of server-side writer_wait/ DMA wait are both 0. This is due to the established client-side serial aggregation semantics, not server-side write lock congestion.
+- This round only involves SPDK malloc + loopback. It does not represent real NVMe, network, or long-term continuous reporting and acceptance. NVMe SQ/CQ, kernel backlog, Photon runnable, journal/checkpoint helper queues are still not subdivided, and it cannot be claimed that all queues have been covered.
 
-## 对照方法
+## Comparison method
 
-四组完整 benchmark 和匹配的 Client `.so`：before 为本轮开始前的服务端分层版本；
-counters/default/all 分别将客户端采样设为 0/64/1，三组来自同一份当前二进制。
-所有组服务端采样固定 64，CRC、1 MiB 协作粒度、2 channel、64 fragment 上限、4 MiB 聚合目标相同。
-没有修改 wire、磁盘格式、ACK 或 Read/Append 语义，也没有关闭网络 CRC。
+Four complete benchmark sets and corresponding Client `.so` files: before refers to the server-side layered version before this round began. Counters/default/all sets the client sampling to 0/64/1. All three sets are from the same current binary. The server-side sampling for all groups is fixed at 64, with the same CRC, 1 MiB collaboration granularity, 2 channels, 64 fragment upper limit, and 4 MiB aggregate target. No modifications were made to wire, disk format, ACK, or Read/Append semantics, and network CRC was not disabled.
 
-每种工作负载一轮预热、五轮循环换序，进程串行；测试期间不运行构建或 UT。
-owner 固定 CPU 0，ClientCore/32 个调用线程使用 CPU 1–31。每次写和读各 256 MiB；
-64 KiB 为 32×128 次，1 MiB 为 32×8 次。每次新进程、新设备，易失性 lifecycle，不测持久性。
-每次 Read 核对内容，自动 offset 核对不重叠/不遗漏；正式样本 Busy 重试与 DMA waits 均为 0。
+Each workload had one warm-up and five measured runs in rotating order. Processes ran sequentially, with no concurrent build or UT. The owner was pinned to CPU 0. ClientCore and 32 caller threads used CPUs 1–31. Each run wrote and read 256 MiB each, using 32 × 128 operations at 64 KiB or 32 × 8 at 1 MiB. Each process started with a fresh device and a volatile lifecycle. These runs measured no durability guarantees. Every Read checked content. Automatically assigned offsets were checked for gaps and overlaps. The measured samples recorded 0 Busy retries and DMA waits.
 
-下表为五轮中位数，百分比是中位数之比。1 MiB 场景每轮只有 256 个请求，P99 容易受少数慢请求影响。
-完整 P50/P99、每轮取值、CPU 和 RSS（含模拟设备）在 CSV 中；这些不是线上 SLA 或开销上限。
-背景 reporter 未开启，表格衡量热路径新增计时/队列统计；其周期日志/上报开销需另外长稳测量。
+The following table shows the median values for five rounds, with percentages being the ratios of the medians. In the 1 MiB scenario, there are only 256 requests per round, and the P99 value is susceptible to a few slow requests. The complete P50/P99 values, values per round, CPU, and RSS (including simulated devices) are provided in CSV format. These are not online SLA or overhead limits. The background reporter is not enabled, and the table measures the timing/queue statistics for the hot path. The overhead for periodic logging/reporting needs to be measured separately.
 
-## 吞吐（MiB/s）
+## Throughput (MiB/s)
 
-| 场景 / 操作 | 改动前 | 仅计数 | 默认 1/64 | 全量 | 默认对改动前 |
+| Scenario / operation | Before the change | Counters only | Default 1/64 | Full instrumentation | Default versus before the change |
 |---|---:|---:|---:|---:|---:|
-| 单 Chunk 聚合 64 KiB 写 | 1538.0 | 1472.5 | 1495.1 | 1421.3 | -2.8% |
-| 单 Chunk 聚合 64 KiB 读 | 1818.0 | 1823.7 | 1836.5 | 1811.0 | +1.0% |
-| 32 Chunk 64 KiB 写 | 1752.4 | 1695.5 | 1683.8 | 1731.9 | -3.9% |
-| 32 Chunk 64 KiB 读 | 1978.7 | 1838.9 | 1940.3 | 1923.7 | -1.9% |
-| 32 Chunk 1 MiB 写 | 2524.3 | 2437.3 | 2484.2 | 2537.1 | -1.6% |
-| 32 Chunk 1 MiB 读 | 2484.1 | 2525.7 | 2524.5 | 2571.8 | +1.6% |
+| Aggregated 64 KiB writes to one Chunk | 1538.0 | 1472.5 | 1495.1 | 1421.3 | -2.8% |
+| Aggregated 64 KiB reads from one Chunk | 1818.0 | 1823.7 | 1836.5 | 1811.0 | +1.0% |
+| 64 KiB writes across 32 Chunks | 1752.4 | 1695.5 | 1683.8 | 1731.9 | -3.9% |
+| 64 KiB reads across 32 Chunks | 1978.7 | 1838.9 | 1940.3 | 1923.7 | -1.9% |
+| 1 MiB writes across 32 Chunks | 2524.3 | 2437.3 | 2484.2 | 2537.1 | -1.6% |
+| 1 MiB reads across 32 Chunks | 2484.1 | 2525.7 | 2524.5 | 2571.8 | +1.6% |
 
 ## SDK API P99
 
-| 场景 / 操作 | 改动前 P99 | 仅计数 P99 | 默认 P99 | 全量 P99 | 默认对改动前 |
+| Scenario / operation | P99 before the change | Counters-only P99 | Default P99 | Full instrumentation P99 | Default versus before the change |
 |---|---:|---:|---:|---:|---:|
-| 单 Chunk 聚合 64 KiB 写 | 2.294 ms | 2.391 ms | 2.398 ms | 2.654 ms | +4.5% |
-| 单 Chunk 聚合 64 KiB 读 | 1.405 ms | 1.377 ms | 1.401 ms | 1.442 ms | -0.3% |
-| 32 Chunk 64 KiB 写 | 1.482 ms | 1.547 ms | 1.571 ms | 1.479 ms | +6.0% |
-| 32 Chunk 64 KiB 读 | 1.352 ms | 1.423 ms | 1.321 ms | 1.420 ms | -2.3% |
-| 32 Chunk 1 MiB 写 | 11.723 ms | 12.970 ms | 12.299 ms | 12.629 ms | +4.9% |
-| 32 Chunk 1 MiB 读 | 15.637 ms | 13.482 ms | 13.145 ms | 13.508 ms | -15.9% |
+| Aggregated 64 KiB writes to one Chunk | 2.294 ms | 2.391 ms | 2.398 ms | 2.654 ms | +4.5% |
+| Aggregated 64 KiB reads from one Chunk | 1.405 ms | 1.377 ms | 1.401 ms | 1.442 ms | -0.3% |
+| 64 KiB writes across 32 Chunks | 1.482 ms | 1.547 ms | 1.571 ms | 1.479 ms | +6.0% |
+| 64 KiB reads across 32 Chunks | 1.352 ms | 1.423 ms | 1.321 ms | 1.420 ms | -2.3% |
+| 1 MiB writes across 32 Chunks | 11.723 ms | 12.970 ms | 12.299 ms | 12.629 ms | +4.9% |
+| 1 MiB reads across 32 Chunks | 15.637 ms | 13.482 ms | 13.145 ms | 13.508 ms | -15.9% |
 
-API P99 取全部用户调用的精确计时，分层直方图只提供固定桶的近似分布，不能相互替代。
+API P99 captures the precise timing of all user calls. Hierarchical histograms only provide approximate distributions for fixed buckets and cannot be substituted for each other.
 
-## 新计时对写路径的解释
+## What the new timings show about writes
 
-下面将五轮全量采样合并后求平均，单位 us。原始请求与聚合组分开计数，**不是可直接相加的独立阶段**。
+The following will combine the results of five rounds of full sampling and calculate the average, in units of us. The original requests and the aggregated results are counted separately; **These intervals overlap and cannot be added directly**
 
-| 场景 | 每请求 total | 每请求 queue_wait | 每请求 execute | 每请求 caller_resume | 每组 select | 每组 request_crc | 每组纯 CRC work | 每组 response_wait |
+| Scenario | total per request | queue_wait per request | execute per request | caller_resume per request | select per batch | request_crc per batch | CRC work alone per batch | response_wait per batch |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| 单 Chunk 64 KiB 聚合 | 1382.1 | 508.5 | 724.4 | 121.5 | 1.22 | 129.2 | 127.4 | 370.2 |
+| Aggregation of single Chunk of 64 KiB | 1382.1 | 508.5 | 724.4 | 121.5 | 1.22 | 129.2 | 127.4 | 370.2 |
 | 32 Chunk 64 KiB | 1105.6 | 947.6 | 69.2 | 84.8 | 0.50 | 7.79 | 7.54 | 47.5 |
 | 32 Chunk 1 MiB | 11096.8 | 10207.1 | 774.9 | 114.4 | 0.94 | 73.9 | 71.8 | 590.2 |
 
-聚合场景每轮 4096 个请求派发为 261～269 组，平均约 15.45 个请求/组；共享 CRC 只记录一次。
-发送侧每 256 MiB 的纯 CRC work 平均约 33.8 ms，总 CRC 阶段约 34.3 ms，差值约 0.5 ms。
-这支持此前“CRC 扫描成本比协作让出更显著”的判断，但仍不是历史 -16.2% 回退的精确分摊。
-`response_wait` 包含服务端接收、CRC、ChunkFS/IO、返回及调度，不是单纯网络 RTT 或裸设备耗时。
+In the aggregation scenario, 4096 requests are distributed into 261 to 269 groups, with an average of approximately 15.45 requests per group. The shared CRC is recorded only once. On the sending side, the processing of pure CRC work every 256 MiB takes an average of approximately 33.8 ms, while the total CRC phase takes approximately 34.3 ms, with a difference of approximately 0.5 ms. This supports the previous judgment that "the cost of CRC scanning is significantly lower than that of collaboration," but it still does not accurately reflect the historical reduction of -16.2%. `response_wait` includes server reception, CRC processing, ChunkFS/IO, response generation, and scheduling, and does not solely represent network RTT or raw device latency.
 
-写阶段 IO pending 峰值依次 1 / 1 / 2；DMA wait 和服务端 writer wait 均为 0。
-Read 最多同时使用 2 个 channel，应用数据 IO 峰值最多 2；这没有充分驱动硬件深队列，不能据此声称并发读已经达到设备极限。
-下一步可以独立评估 channel 数量和 fragment CRC 组合；同 Chunk 不应仅靠增加 channel 打破单 writer 契约。
+During the writing phase, the peak IO pending values are 1 / 1 / 2 in sequence. Both DMA wait and server writer wait are 0. For reading, a maximum of 2 channels are used simultaneously, and the peak IO for applying data is 2. This does not fully drive the hardware's deep queue, so it cannot be claimed that concurrent reading has reached the device's limit. The next step is to independently evaluate the number of channels and the combination of fragment CRCs. The same chunk should not rely solely on increasing the number of channels to break the single writer's contract.
 
-## 验证与剩余边界
+## Verification and remaining limits
 
-- Debug 43/43，Release 40/40，最小构建 10/10；安装后独立 C/C++17 消费者 1/1，20 个 C 导出符号及客户端依赖边界通过。
-- 干净计数、只跑 UT：生产行覆盖率 5065/5344 = **94.78%**，函数 96.9%、分支 57.8%。90% 门槛指行覆盖率。
-- 阻塞/故障测试覆盖客户端排队、聚合计数、采样关闭、请求/字节拒绝、读分配 OOM、队列超时、关闭后清理；
-  阶段注入区分 execute/CRC/send。真实 DMA 池耗尽、SPDK poll/resume 延迟、服务端 writer wait 和尾页 reader 阻塞可被观测并归零。
-- 真实 Prometheus 验证 Remote Write、服务端和 SDK OpenMetrics 抓取/PromQL；Remote Write 503/429/4xx、积压上限、TLS、编码 OOM 继续通过。
-- 服务端最大标签/最大计数 fixture 的文本为 211461 bytes，保持 256 KiB 上界；SDK 文本固定 128 KiB 上界。
-- 队列当前值/最老年龄在快照中反映当时积压；peak 为生命周期峰值，不能当成单窗口峰值；跨请求/跨组/跨周期的样本数也不必相等。
+- Debug 43/43, Release 40/40, Minimum build 10/10. Independent C/C++17 consumer after installation 1/1, 20 C export symbols and client dependency boundaries passed.
+- Clean count, only running UT: Production line coverage rate 5065/5344 = **94.78%**, functions 96.9%, branches 57.8%. The 90% threshold refers to the line coverage rate.
+- Blockage/Fault testing covers client queueing, aggregation counting, sampling shutdown, request/byte rejection, OOM for read allocation, queue timeout, cleanup after shutdown. Phase injection distinguishes between execute/CRC/send. Observable and zeroed out are the real DMA pool exhaustion, SPDK poll/resume delay, server-side writer wait, and end-of-page reader blocking.
+- Real Prometheus verifies Remote Write, server-side and SDK OpenMetrics capture/PromQL. Remote Write 503/429/4xx, backlog limit, TLS, encoding OOM continue to pass.
+- The text for the server-side maximum tag/maximum count fixture is 211461 bytes, maintaining a upper bound of 256 KiB. The SDK text has a fixed upper bound of 128 KiB.
+- The current value/oldest age of the queue is reflected in the snapshot at that time. The peak represents the peak value during the lifecycle and should not be considered as a single window peak. The number of samples across requests, groups, or periods does not need to be equal.
 
-[测试证据](../../../tests/ut/results/2026-11-17-client-metrics/README.md)。
+[Test evidence](../../../tests/ut/results/2026-11-17-client-metrics/README.md).

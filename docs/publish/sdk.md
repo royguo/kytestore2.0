@@ -2,28 +2,186 @@
 
 ## Blob interface
 
-Include `<kytestore/sdk.h>` for C++17 or `<kytestore/c/blob.h>` for C. Both use the installed CMake target `KyteStore::sdk_cpp` and `libkytestore_sdk.so.6`. Local initialization, Blob ID conversion, argument validation and completion handling are implemented. Valid operations that need the distributed Blob service currently return `Unsupported`. The following table gives the frozen signatures and their intended service semantics. [C++ interface](../../include/kytestore/blob_sdk.h) · [C ABI](../../include/kytestore/c/blob.h)
+The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. SDK ABI 11 adds two fields to the options structure passed by value. Rebuild applications compiled against ABI 10. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
+
+```cmake
+cmake_minimum_required(VERSION 3.20)
+project(blob_app LANGUAGES C)
+find_package(KyteStoreClient 11 CONFIG REQUIRED)
+add_executable(blob_app main.c)
+target_link_libraries(blob_app PRIVATE KyteStore::sdk)
+```
+
+The SDK implements Create, Lookup and Stat through MS. Photon-enabled builds also implement Open, Append, direct and degraded PRead, and Close against remote ChunkServers. Sync, hard links, rename, unlink, listing names, truncation and deletion currently return `Unsupported` at the public SDK boundary.
 
 | C++ call | Inputs, outputs and completion |
 |---|---|
-| `sdk.Initialize(options)` | Copies 1–32 comma-separated MetaServer `host:port` endpoints locally. The request timeout covers a whole foreground call, with zero selecting 30,000 ms. Invalid endpoints or a second initialization return `InvalidArgument`. |
-| `sdk.CreateBlob(options, id)` | Exclusively creates an empty named Blob with positive capacity in bytes. The default policy is `Replica3`. A name collision returns `AlreadyExists`. Failure clears the output ID. |
+| `sdk.Initialize(options)` | Copies 1–32 comma-separated RootServer `host:port` endpoints locally. The request timeout covers a whole foreground call, with zero selecting 30,000 ms. Invalid endpoints or a second initialization return `InvalidArgument`. |
+| `sdk.GetMetricsText(text)` | Returns an OpenMetrics snapshot for this SDK instance. Counters cover successful read extents by route, map refresh attempts by reason, failed public reads, cooldown skips and recovery probes. |
+| `sdk.CreateBlob(options, id)` | Exclusively creates an empty named Blob with capacity from 1 byte through 128 GiB inclusive. A larger capacity returns `OutOfRange`. The default policy is `Replica` with three copies. A name collision returns `AlreadyExists`. Failure clears the output ID. |
 | `sdk.LookupBlobId(name, id)` | Resolves the current byte-exact name. Subsequent operations use the ID. Failure clears it. |
-| `sdk.OpenBlob(id, mode, handle)` | Opens into an empty output handle. `ReadOnly` acquires a read view. `Append` also acquires exclusive write ownership. |
-| `sdk.StatBlob(id, stat)` | Returns capacity, absolute EOF in `used_size_bytes`, `first_valid_offset`, redundancy type and `link_count`. The readable range is `[first_valid_offset, used_size_bytes)`. Failure clears the result. |
+| `sdk.OpenBlob(id, mode, handle)` | Opens into an empty output handle. `ReadOnly` acquires all published group routes in one MS request. `Append` also acquires exclusive write ownership. |
+| `sdk.StatBlob(id, stat)` | Returns capacity, absolute EOF in `used_size_bytes`, `first_valid_offset`, redundancy type, resolved `replica_count` (zero for EC), EC geometry and `link_count`. The readable range is `[first_valid_offset, used_size_bytes)`. Failure clears the result. |
 | `sdk.HardLinkBlob(id, new_name)`, `RenameBlob(id, old_name, new_name)`, `UnlinkBlob(id, name)` | Add, move or remove one binding. Names share the same ID, contents and writer. Removing the final name retires the object. |
 | `sdk.ListBlobNames(id, after_name, limit, page)` | Takes an exclusive cursor (empty for the first page) and 1–256 slots. The page owns its names and `has_more`. Each page reads the current bindings in byte order. On failure the page is empty. |
 | `sdk.TruncateBlob(id, new_length)` | Sets the absolute EOF within the current readable range, including both endpoints. A new writer appends from that EOF. |
 | `sdk.FTruncateBlob(id, before_offset, first_valid_offset)` | Keeps the Chunk at the absolute offset and its immediate predecessor. Earlier whole Chunks can be released. Returns the actual start, including on a successful no-op. The append cursor stays at EOF. Failure clears the output. |
 | `sdk.DeleteBlob(id)` | Deletes an object with one remaining name. Multiple names return `Conflict`. Physical reclamation proceeds in the background. |
 | `handle.Append(data, result)`, `AppendAsync(data, result, done)` | Final success identifies the complete call's absolute Blob offset and length. Failure sets `{UINT64_MAX, 0}`. |
-| `handle.PRead(offset, buffer, length, bytes_read)`, `PReadAsync(offset, buffer, length, bytes_read, done)` | A read starting before the view's retained start or beyond EOF returns `OutOfRange`. At EOF it returns zero bytes. A failed read delivers zero valid bytes. |
+| `handle.PRead(offset, buffer, length, bytes_read)`, `PReadAsync(offset, buffer, length, bytes_read, done)` | On a read handle, a start beyond cached EOF, or a nonempty read at cached EOF, refreshes the full map once. A start beyond the refreshed EOF or below the retained start returns `OutOfRange`. At the confirmed EOF a read succeeds with zero bytes. A read starting inside the visible range may return a short prefix up to EOF. A failed read delivers zero valid bytes. |
 | `handle.Sync(synced_end)` | Requests a durable boundary for the writer's retained prefix. Returns the absolute end on success and zero on failure. The caller may continue appending. |
 | `handle.Close()` | Drains accepted I/O and closes the handle. An empty or closed handle may be closed repeatedly. The same ID can be opened later. |
+
+Configure only RS seed addresses. Initialization is local. The first catalog call discovers the namespace and live MS addresses. The SDK caches the directory for up to 60 seconds, calls MS directly on a cache hit and refreshes after route failure. An empty directory returns `Unavailable`. A process bound to one namespace rejects a replacement address serving another. Concurrent callers share a directory refresh. An exhausted MS list can trigger one discovery under the original deadline and retry budget. Unchanged addresses retain their cooldown. Automatic Create retries keep the same operation ID and arguments across MS nodes. A confirmed receipt returns the original decision. An unconfirmed mutation returns `OutcomeUnknown` with its cause. [Directory Client](../../src/sdk/blob_directory.cc)
 
 Blob names are 1–255 non-NUL bytes, including any slashes or trailing spaces. A live object has at least one name. Blob IDs have two nonzero 64-bit fields. `FormatBlobId(id, text)` and `ParseBlobId(text, id)` work offline and use exactly 32 lowercase hexadecimal digits, namespace first. For example, `{1, 42}` formats as `0000000000000001000000000000002a`. [Installed C and C++ examples](../../tests/ut/installed_consumer)
 
 Every call returns a primary status and an underlying cause code. An asynchronous submission returning `OK` delivers exactly one final callback, possibly inline. A rejection returns its error immediately and produces zero callbacks. Keep the SDK, handle, buffers, outputs and completion alive through completion. Each concurrent request needs its own outputs. Append and PRead accept up to 64 MiB per call. A failed Append with `OutcomeUnknown` may have written data. Reissuing it can duplicate those bytes. [Status codes](../../include/kytestore/c/status.h)
+
+### Redundancy at Blob creation
+
+The replication factor is fixed for the lifetime of each Blob. In C++ set `BlobCreateOptions::replica_count`. In C use `KYTESTORE_REPLICA` and the same field on `kytestore_blob_create_options_t`. Values from 1 through 64 select that many independent copies. An omitted or zero count selects three. The upper bound is the width of the group’s readable-slot bitmap. Larger counts, EC fields on a replicated Blob, and nonzero replica counts on an EC Blob return `InvalidArgument`.
+
+```cpp
+kytestore::BlobCreateOptions copies;
+copies.capacity_bytes = 1ULL << 30;
+copies.blob_name = "logs/five-copies";
+copies.replica_count = 5;
+auto status = sdk.CreateBlob(copies, id);
+```
+
+For EC, pass the mode and optional `EcLayout{data_units, parity_units, stripe_size_bytes}` to `Sdk::CreateBlob`. The logical stripe contains one packet per data unit. Both EC modes accept any geometry with at least two data units, between one and `data_units` parity units, and at most 64 physical targets per group. The configured stripe must be positive, divide evenly by the data count and fit within 16 MiB. When both counts are omitted they default to 8+3. Omitting the stripe size selects a 64 KiB packet per data unit. For example, `{5, 2, 5 * 32768}` uses five data disks, two parity disks and 32 KiB packets. MS also checks that a packet and the required UAW redo record fit its unit capacities. Each target needs an independently placed live node when the writer obtains a group. [Creation contract](../../include/kyte/meta/blob_validation.h)
+
+| Policy | Physical streams per group | Nonempty Append | PRead when the addressed unit fails |
+|---|---|---|---|
+| Replica | N complete copies on N nodes | Any byte length. All N disks must acknowledge. A lost or failed receipt after submission returns `OutcomeUnknown`. | Try other eligible copies within the call deadline. A single-copy Blob has no alternate read source. |
+| EC AW | D data + P parity | Start and length must be whole logical stripes. Misalignment returns `InvalidArgument` before data submission. | Use D independent data or parity units to reconstruct the requested columns. |
+| EC UAW | D data + P parity + P redo | Any byte length. A partial stripe requires acknowledgements from its affected data units and all P redo units. Finishing a stripe requires its remaining data and all P formal parity units. | Full stripes use the AW decoder. For a partial stripe the SDK validates the selected redo chain and verifies the reconstructed tail against its SHA-256 digest. |
+
+Create commits the empty Blob name, ID and policy in MySQL. At write Open or rotation, MS prepares a private placement. If fewer than the requested number of independent nodes are available, placement returns `Unavailable` and leaves the group unpublished. The SDK creates the units in parallel, binds the UID returned by each disk, and commits the entire group to MS. Only an activated group can receive application writes. MS records an opaque creation tag with the candidate. After retirement, it can use that tag to discover the local UID even when the SDK lost the Create reply. Nonempty Append runs directly against the selected ChunkServers and returns its actual Blob offset. The UAW writer retains up to one partial stripe for the next append. Group rotation retains any adopted tail and redo with its sealed predecessor. [Placement and activation](../../src/metaserver/groups.cc) · [Writer](../../src/sdk/blob_io.cc)
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant W as Writer SDK
+    participant D as Affected data units
+    participant P as Parity units
+    participant R as Redo units
+    App->>W: Append user bytes
+    loop Each portion up to a stripe or group boundary
+        W->>D: Append newly supplied bytes at each unit's EOF
+        alt This portion completes the stripe
+            W->>P: Append parity computed from cached and new bytes
+        else The stripe is still partial
+            W->>R: Append redo protecting the partial stripe
+        end
+        Note over W,R: Unit writes can run in parallel. The writer verifies every required receipt.
+    end
+    alt All portions confirmed
+        W-->>App: OK, absolute start and length
+    else A distributed write has an uncertain outcome
+        W-->>App: OutcomeUnknown and the underlying cause
+    end
+```
+
+The writer can read its acknowledged range immediately. An independent reader opens one committed snapshot from the retained start through the published EOF, including the checked-in part of the active group. The handle binary-searches compact routing blocks locally. All blocks arrive on the same MS connection. An EOF refresh atomically replaces the snapshot and uses no writer lease. A failed refresh returns its underlying error and preserves the previous snapshot for in-range reads. A background worker renews active writer leases and publishes confirmed progress when it can take a snapshot between requests. Close adopts the final end. PRead reads the data units for the requested range. A short physical read within a published extent returns `ReadPastEnd` from that source and can trigger selection of another source or a map refresh. If rotation fails before this public Append submits payload, it returns the control error. The same live writer can retry after the dependency recovers. It replays an ambiguous activation with the original operation ID and arguments. A partial distributed Append stops further writes on that handle and reports `OutcomeUnknown` with its cause. After a writer disappears, MS automatically freezes the committed tail and publishes the EOF it can verify. A new writer may see Busy while MS gathers a layout quorum or verifies a partial EC tail. Its first group can use alternate disks even while an old disk is offline. If a private Create fails before activation, the SDK can ask MS for one fresh placement under the same lease before returning the error. An ordinary Append acknowledges direct I/O completion. A failed degraded read returns an error and zero valid bytes. Device power-loss barriers for ordinary Append remain outside this acknowledgement contract. [Append](../../src/sdk/blob_io.cc) · [PRead](../../src/sdk/blob_pread.cc) · [Writer sessions](../../src/sdk/blob_sessions.cc)
+
+### Read routing
+
+A read-only handle uses one CS RPC per healthy replicated extent. All handles of one SDK prefer eligible disks with a cached or in-progress connection. A stable per-SDK ranking breaks ties, including on the first cold read. Concurrent callers opening the same disk share one dial. Independent SDK instances disperse hot reads across the eligible copies. Every physical Blob read supplies the UID published by MS, including the first replica or data column. An independently recreated Chunk with the same logical ID cannot satisfy an old Blob map. The single-node Chunk API still permits reads by Chunk ID. Direct EC reads go to the addressed data column. A failed source can trigger parallel reads of independent rows. A full EC stripe needs D independent equations. For a partial UAW stripe, the SDK verifies the reconstructed bytes against the MS digest. Each additional eligible equation unlocks new combinations. Verification stops on a match, exhaustion of the eligible combinations, or the request deadline. Attributing the mismatch to a particular disk requires separate evidence. Outstanding donors retain private buffers through completion. [Source selection](../../include/kyte/protocol/read_sources.h) · [SDK reader](../../src/sdk/blob_reader.cc)
+
+Configure these limits once in C++ `SdkOptions` or C `kytestore_blob_sdk_options_t` at initialization. Zero selects the default for each field.
+
+| Setting | Default | Scope |
+|---|---:|---|
+| `io_threads` | 2 | Physical network threads per SDK, shared by every CS connection. Range 1–64. The first disk connection starts the pool. |
+| `max_inflight_rpcs` | 64 | Concurrent physical CS operations across all disks in this SDK. Range 1–65,536. A cold connection bind also consumes a slot. |
+| `max_memory_bytes` | 512 MiB | Shared managed-memory budget for one SDK and all its handles. A failed required reservation returns `OutOfMemory`. |
+| `request_timeout_ms` | 30,000 ms | End-to-end deadline from public admission through queuing, data RPCs, map refresh and recovery. |
+| `read_source_timeout_ms` | 500 ms | Maximum time for one physical source attempt, including connection setup and the Read RPC. The remaining call budget can shorten an attempt to leave time for alternatives. |
+| `read_source_cooldown_ms` | 5,000 ms | Avoid a recently failed source across all handles belonging to this SDK instance. |
+
+A transport timeout or disconnect cools the disk. A page integrity error, redo verification failure or explicit range I/O error cools the matching physical instance and byte range. A UID conflict affects only that instance. A busy server or a local queue deadline leaves shared disk health intact. After cooldown one caller probes the source. When healthy alternatives cannot supply the data, the SDK can probe early within the original deadline. The cache holds up to 256 hints and never changes persistent Chunk health. [Read health](../../src/sdk/blob_read_health.h)
+
+A PRead spanning known Chunk Groups dispatches up to four disjoint ranges at a time. The caller handles one range. Across the process, at most three unit workers can coordinate additional ranges, leaving the other unit workers available for data and EC donors. A writer that needs another historical mapping first joins readers of its current view. A healthy single-group read stays on its calling worker.
+
+Each PRead can refresh its map once, within the deadline set at admission. The same allowance covers EOF discovery, stale physical identities and exhaustion of the cached replicas or EC combinations for an extent. A successful alternate read completes directly. A source failure can trigger a lookup after fallback and any last-resort cooldown probe have failed. Admission errors such as `Busy` and `OutOfMemory` take their usual error path. If MS returns the same map version and EOF for exhausted sources, the SDK returns the original data error. If the lookup itself fails after a data error, its status is recorded as the cause. A failed PRead reports zero valid bytes. [PRead and multi-group dispatch](../../src/sdk/blob_pread.cc) · [Source selection and EC decoding](../../src/sdk/blob_reader.cc)
+
+Concurrent fault-driven refreshes for the same Blob, map version and published EOF share one in-flight lookup per SDK instance. Each waiter keeps its own deadline. The validated snapshot is immutable and charged once to the SDK's memory budget. Handles continue using their own views until they refresh. Cold opens and EOF discovery fetch a fresh snapshot. The OpenMetrics refresh reasons are `eof`, `stale_source` and `sources_exhausted`. The separate refresh-join counter counts waiting callers. [Refresh coordination](../../src/sdk/blob_read_maps.cc)
+
+### SDK admission and asynchronous I/O
+
+| Execution context | Work performed |
+|---|---|
+| Application thread | Create, Lookup and Stat call the control plane synchronously. A synchronous Append or PRead on an idle handle starts on the caller. If another request owns the handle's FIFO, the caller queues and waits for its result. |
+| Four request workers per process | A coroutine drains each ready handle FIFO and runs its callbacks in order. While it waits for disk or metadata I/O, its worker can run other handles. A blocking application callback occupies the worker until it returns. |
+| Sixteen shard workers per process | Replica fan-out, EC donors and multi-group reads run as independently scheduled coroutines. The request and shard pools start on first use. |
+| Up to `io_threads` network threads per SDK | The Chunk Client assigns each disk connection to one Photon event loop. All handles share its RPC lane. A lane takes a global RPC slot when it has work ready for the wire. Requests queued behind a busy disk leave slots available to other disks. |
+| Four control workers per process | A coordinator coroutine waiting for a synchronous MS or RS call parks while a worker executes it. The pool starts on first use and admits up to 1,024 waiting calls. |
+| One maintenance thread per SDK with writer sessions | The first writer session starts a thread for lease renewal and progress check-ins across that SDK's writers. |
+
+For C Append and PRead, pass a zero-initialized `kytestore_blob_completion_t` to wait, or set its `done` and `context` fields for asynchronous completion. Callbacks have no thread affinity. Keep them short and hand off expensive work to the application's executor. Waiting synchronously on the same active handle or closing it from its callback returns `Busy`. [Handle dispatch](../../src/sdk/blob_handle.h) · [Worker pools](../../src/sdk/blob_executor.h) · [Writer sessions](../../src/sdk/blob_sessions.cc)
+
+The SDK reserves memory for handles, metadata responses and retained maps, queued request records, bound disk connections, writer state, batch staging and EC workspaces. A map refresh holds its previous and replacement reservations until the new snapshot validates. A rejected Open leaves its output empty. If an MS mutation may already have accepted the writer when the local reply runs out of memory, Open returns `OutOfMemory` with an `OutcomeUnknown` cause. Close releases the handle's state as soon as its admitted work and callbacks drain. Cached connections can outlive the last handle. When a different disk needs that budget, its dial can reclaim idle connections. Each SDK reserves the native network stacks once when its pool starts. It charges the dispatcher stack, RPC lane stack and transport allowance to each cached disk. Outstanding coordinator and shard tasks reserve their coroutine stacks. A late donor retains its own workspace through completion. Process-wide worker thread stacks, application buffers, allocator overhead outside these reservations and kernel socket memory have separate ownership. The limit measures admission credits in bytes. Process RSS also includes memory owned by the application, runtime and operating system.
+
+The live network thread count, current and peak active CS operations and configured limit appear in `kytestore_sdk_blob_io_threads`, `kytestore_sdk_blob_inflight_rpcs`, `kytestore_sdk_blob_inflight_rpcs_peak` and `kytestore_sdk_blob_inflight_rpcs_limit`. Use them to distinguish a saturated SDK from work queued on one disk. [Network pool](../../src/client/sdk_runtime.cc) · [RPC admission](../../src/client/sdk_io_slots.cc)
+
+Each handle admits up to 256 pending operations and 128 MiB of borrowed payload into its FIFO. Exceeding either queue limit returns `Busy`. The SDK may combine up to 16 already-queued asynchronous operations and 4 MiB into one contiguous I/O. PReads must cover adjacent bytes in the same visible view. Appends must individually satisfy the Blob policy and fit in the active group and write step. Short reads, group rotation, and requests with different operation types have independent completion boundaries. A lone request starts immediately. A batch uses bounded staging to gather writes or scatter reads and keeps the earliest deadline. If staging cannot fit, the FIFO executes each request separately. On successful Append each callback gets its own absolute offset and length. An ambiguous batch write reports `OutcomeUnknown` to every participant. Each accepted caller receives exactly one callback in submission order.
+
+`GetMetricsText` exports current reserved bytes, the configured limit, failed reservation attempts, successful disk connections, rejected UAW source sets, requests executed in batches by operation, and the number of group ranges submitted in multi-group windows. Optional work can fall back after a failed reservation. [Handle queue](../../src/sdk/blob_handle.h) · [Disk connections](../../src/sdk/blob_connections.cc) · [Group reads](../../src/sdk/blob_pread.cc) · [EC reads](../../src/sdk/blob_reader.cc)
+
+
+### Opening and refreshing a read handle
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant SDK as Blob SDK
+    participant MS as MetaServer
+    participant DB as MySQL
+    participant CS as ChunkServer
+    App->>SDK: OpenBlob(id, ReadOnly)
+    SDK->>MS: OpenRead(id)
+    MS->>DB: Read Blob, mappings and groups in one transaction
+    DB-->>MS: Commit the consistent read
+    MS-->>SDK: Complete routing snapshot, in one or more frames
+    SDK-->>App: Ready with the published EOF
+    App->>SDK: PRead(offset, length)
+    opt Start beyond cached EOF, or nonempty read at EOF
+        SDK->>MS: OpenRead(id) once
+        alt Refresh succeeds
+            MS-->>SDK: Complete mapping and published EOF
+            SDK->>SDK: Install the validated snapshot
+        else Refresh fails
+            break Current PRead ends
+                SDK-->>App: Refresh error, zero valid bytes
+            end
+        end
+    end
+    alt Offset inside the published range
+        opt Nonempty read
+            SDK->>CS: Read the primary, then use cached alternatives on failure
+            CS-->>SDK: Verified bytes or an error
+            opt Eligible sources exhausted and refresh allowance available
+                SDK->>MS: OpenRead once, shared with matching fault-driven refreshes
+                MS-->>SDK: Updated map or lookup error
+                opt Replacement available within caller deadline
+                    SDK->>CS: Read using the updated binding
+                    CS-->>SDK: Verified bytes or an error
+                end
+            end
+        end
+        SDK-->>App: Final status and valid byte count
+    else Start at EOF
+        SDK-->>App: OK, zero bytes
+    else Start outside the retained range
+        SDK-->>App: OutOfRange
+    end
+```
+
+The SDK installs a snapshot only after validating the last frame. A failed EOF lookup returns the lookup error. The previous map can still serve later reads inside its published range.
+
+Cache size follows the number of readable groups and their shard counts. A group stores its 64-bit start and group ID. Each slot stores a 64-bit physical Chunk ID and a 16-bit index into a per-block target dictionary. Slots are ordered by role, and up to 128 groups share disk identities and addresses in one block. At the same Blob size, many short sealed groups take more space than a few full groups. During refresh, the old and incoming snapshots coexist until the swap. [Read map structures](../../include/kyte/meta/types.h) · [128 GiB measurement](../benchmarks/2026-11-25/blob-read-map.md)
 
 ## Single-node Chunk SDK
 
@@ -37,12 +195,15 @@ Internal tools that access one ChunkServer can explicitly link `KyteStore::clien
 | `AppendChunk(id, unique_id, expect_offset, data)` | Cache the nonzero local instance UID with the logical ID. The CS checks both that UID and the required EOF in user bytes before writing. An old UID returns `Conflict` even if the two EOFs match. On success `info.assigned_offset` is the start of this call, including when the Client grouped it with other calls. |
 | `ReadChunk(id, offset, length, output)` | Delivers the exact requested range or clears the output string on failure. `ReadChunkInto` accepts caller-owned storage. On failure it sets the returned byte count to zero and the caller must discard any partial contents. |
 | `GetChunkInfo(id, info)` | Returns local observations including size, readable end, phase, health, damage information and this physical instance's `unique_id`. |
+| `FreezeChunk(id, unique_id, token, info)` | On an explicitly bound node/disk, stops writes and returns the journaled local EOF, readable extent, health and freeze identity. Both `token.writer_epoch` and `token.freeze_operation_id` must be positive. Reuse the pair after a lost reply. A retry after finalization returns `ChunkSealed`. |
 | `SealChunk(id, options)` | The caller supplies `final_size`, a positive `revision`, `seal_time` and the target replica's local `unique_id`. Keep the decision stable across retries. A long replica can seal the chosen prefix. A short one records the required suffix and returns `SealNeedsRepair`. |
 | `TrimChunk(id, unique_id, offset, length)` and `DeleteChunk(id, unique_id)` | Trim discards complete interior data pages of a sealed Chunk. Delete retires the local instance. Both operations require its nonzero UID. A healthy replacement with the same logical ID returns `Conflict` when addressed with the old UID. |
 
 Public reads resolve a logical Chunk ID on the bound disk. After physical replacement or deletion and recreation, a subsequent read can return the new instance's verified bytes. A preceding GetChunkInfo does not pin an instance. Internal repair clients can pin a healthy Sealed revision for multiple range reads. [Public read API](../../include/kytestore/c/client.h) · [Replica read views](replica-repair.md)
 
-The C++ create options expose capacity and preallocation. The C function `kytestore_chunk_create_with_profile` also accepts the replica type and EC shard index. After `AlreadyExists`, callers that need to verify an EC assignment must use the internal replica descriptor. Public GetChunkInfo omits those two fields. [Create options](../../include/kytestore/chunk_options.h) · [Replica descriptor API](../../include/kytestore/client/chunkserver_client.h)
+For a Frozen instance, pass the original token in `ChunkSealOptions::freeze`. A stale ordinary Seal or a different token returns `Conflict`. An authoritative size above the available local tail records the missing suffix for repair. Collected redo bytes can be bound to a freeze by reading a bounded range and repeating FreezeChunk on the same UID and token. Accept the bytes only when both observations agree on the healthy instance, journal sequence and readable extent. A missing instance returns `NotFound`; that response alone supplies no fence against a future Create. [Physical freeze and finalization](chunk-layout.md#freezing-a-physical-chunk)
+
+The C++ create options expose capacity and preallocation. The C function `kytestore_chunk_create_with_profile` also accepts the replica type and EC shard index. These fields are diagnostic hints. The authoritative unit assignment and geometry come from the sealed MS placement. [Create options](../../include/kytestore/chunk_options.h) · [Replica descriptor API](../../include/kytestore/client/chunkserver_client.h)
 
 SDK and internal clients send the same Seal decision. A verified reply sets `info.server_replied` even for Busy, NotFound or an instance conflict. `info.observed_eof` is `UINT64_MAX` until the server identifies the intended instance and observes its length. A lost reply leaves the flag clear. A retry sends the original decision including its UID. [Seal receipt and C interface](../../include/kytestore/c/client.h)
 
@@ -84,7 +245,7 @@ Reconnection restores service for later calls. The Client can retry a request on
 
 ## Slow RPC traces
 
-Wire v15 uses an 80-byte header. The last two big-endian words carry the trace ID and trace policy. The policy uses bit 63 for `force_log` and bits 0–62 for `max_timeout_ms`, saturating larger thresholds. The request and response CRCs cover both words. A zero ID disables tracing. With a positive ID, a zero threshold correlates ordinary logs and a positive threshold emits one `rpc_slow` warning if server time exceeds it. Setting `force_log=1` emits one `rpc_trace` stage summary for the chosen RPC even when it finishes within the threshold. The request deadline controls cancellation.
+Wire v19 uses an 80-byte header. Create and conditional Info use word 7 for the optional opaque creation tag. Ordinary Info sends zero. On successful Create the CRC-protected response carries the newly published local UID in header word 3. The last two big-endian words carry the trace ID and trace policy. The policy uses bit 63 for `force_log` and bits 0–62 for `max_timeout_ms`, saturating larger thresholds. The request and response CRCs cover both words. A zero ID disables tracing. With a positive ID, a zero threshold correlates ordinary logs and a positive threshold emits one `rpc_slow` warning if server time exceeds it. Setting `force_log=1` emits one `rpc_trace` stage summary for the chosen RPC even when it finishes within the threshold. The request deadline controls cancellation.
 
 In C++, create a `kytestore::RpcTraceScope` around synchronous calls on the same application thread.
 
@@ -137,7 +298,7 @@ In your application's `CMakeLists.txt`, link the installed target. C application
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(chunk_example LANGUAGES CXX)
-find_package(KyteStoreClient 7 CONFIG REQUIRED)
+find_package(KyteStoreClient 11 CONFIG REQUIRED)
 add_executable(chunk_example example.cc)
 target_link_libraries(chunk_example PRIVATE KyteStore::client)
 ```
@@ -166,7 +327,7 @@ int main() {
   constexpr std::uint64_t id = 42;
   constexpr std::string_view payload = "hello";
   kytestore::ChunkCreateOptions create;
-  create.capacity = 128ULL << 20;
+  create.capacity = 64ULL << 20;
   create.preallocate = false;
   if (auto status = chunks.CreateChunk(id, create); !status.ok()) return report(status);
 

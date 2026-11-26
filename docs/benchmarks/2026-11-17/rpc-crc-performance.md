@@ -1,79 +1,59 @@
-# RPC CRC32C 与大 IO 验证
+# RPC CRC32C and large I/O verification
 
-本报告归档于 2026-11-17。各组参测版本、介质和原始数据见[当日性能记录](README.md)。
+Archived on 2026-11-17. The daily report lists the revisions, storage media and raw measurements for each run. [Daily benchmark record](README.md)
 
-2026-11-17，同一主机三轮串行对照；自有代码为未提交工作区。原始日志、CSV 和二进制
-SHA256 位于 [结果目录](../../../tests/benchmarks/results/2026-11-17-rpc-crc/provenance.json)。
-旧版本使用保存的完整 executable + Client `.so`，新版本只支持 wire v3；没有为性能测试
-在新 Server 中保留旧协议。原始 CRC 源码也保存在临时基线目录。
+On 2026-11-17, three sequential comparison rounds ran on the same host using uncommitted project changes. The archive records the raw logs, CSVs and binary SHA256 values. The old path used the preserved executable and Client `.so`. The new server supported only wire v3. The comparison used the old binary to exercise the previous protocol. The temporary baseline directory also retained the original CRC source. [Artifacts and provenance](../../../tests/benchmarks/results/2026-11-17-rpc-crc/provenance.json)
 
-## CRC 单项
+## CRC microbenchmark
 
-固定第一个允许 CPU，4 KiB / 1 MiB / 16 MiB / 64 MiB，每轮每用例累计扫描 512 MiB。
-交替 before/after 顺序，每次改变输入一个字节并累计 checksum，所有相同输入 checksum 一致。
-对照旧单累积器 SSE4.2 与新三累积器 + GF(2) 合并实现，没有改变多项式或磁盘格式。
+The first fixed CPU allowance is 4 KiB / 1 MiB / 16 MiB / 64 MiB. For each round, a total of 512 MiB is scanned per case. The scanning is performed in an alternating before/after order. Each time an input byte is changed, the checksum is updated. All identical input values have consistent checksums. This implementation combines the old accumulator with SSE4.2 and the new accumulator with + GF(2), without changing the polynomial or disk format.
 
-| 数据长度 | 旧 MiB/s 中位数 | 新 MiB/s 中位数 | 倍率 |
+| Data length | Old median throughput (MiB/s) | New median throughput (MiB/s) | Ratio |
 |---|---:|---:|---:|
 | 4 KiB | 6037.8 | 20394.2 | 3.38× |
 | 1 MiB | 5651.1 | 20813.4 | 3.68× |
 | 16 MiB | 5606.1 | 15860.0 | 2.83× |
 | 64 MiB | 5572.2 | 15451.7 | 2.77× |
 
-64 MiB 一次 CRC 约 4.14 ms；这是微基准，不能替代网络或磁盘吞吐。
-portable / 硬件派发使用独立参考向量、随机种子、错位地址、768/3072 字节并行边界、
-增量拼接、64 MiB 数据做差分测试。未为整个进程启用 `-march=native`。
+64 MiB, approximately 4.14 ms per CRC operation. This is a micro benchmark and cannot replace network or disk throughput. Portable/hardware distribution uses independent reference vectors, random seeds, offset addresses, 768/3072 byte parallel boundaries, incremental splicing, and differential testing with 64 MiB data. The `-march=native` option was not enabled for the entire process.
 
-## 完整链路
+## End-to-end path
 
-真实 SPDK malloc Blobstore，server 固定一个 CPU，Client/调用线程用其余 CPU。
-每条读回内容和自动 offset 均验证；三轮 27 个独立进程、54 行 RPC 结果。
-这是整次修改的 A/B，包含新增帧 CRC、磁盘 CRC 加速、SDK 分配复用和收发协作变化，
-不能把所有变化都归因于 CRC 算法。单位 MiB/s，取三轮中位数：
+The real SPDK malloc Blobstore, the server allocates one CPU, while the client/invocation threads use the remaining CPUs. Each read-back operation and automatic offset are verified. There are three rounds with 27 independent processes and 54 RPC results. This is the A/B comparison of the entire modification, including the addition of frame CRC, disk CRC acceleration, SDK allocation reuse, and changes in sending and receiving collaboration. It is not possible to attribute all changes to the CRC algorithm. The unit is MiB/s, and the median value of the three rounds is taken.
 
-| 场景 | 旧 | 新 | 变化 |
+| Scenario | Old | New | Change |
 |---|---:|---:|---:|
 | 32 Chunk / 64 KiB append | 1347.5 | 1564.7 | +16.1% |
 | 32 Chunk / 64 KiB read | 1602.1 | 1911.4 | +19.3% |
 | 32 Chunk / 1 MiB append | 1711.0 | 1950.9 | +14.0% |
 | 32 Chunk / 1 MiB read | 1712.3 | 2123.5 | +24.0% |
-| 单 Chunk / 64 KiB 自动聚合 append | 1549.0 | 1298.2 | **-16.2%** |
-| 单 Chunk / 64 KiB read | 1586.7 | 1730.7 | +9.1% |
+| Automatic aggregation and append for single Chunk / 64 KiB | 1549.0 | 1298.2 | **-16.2%** |
+| Read for single Chunk / 64 KiB | 1586.7 | 1730.7 | +9.1% |
 
-单 Chunk 聚合写的回退必须保留：新增整帧处理和调度会付出代价，本次没有隔离其各自贡献。
-不能据多 Chunk 的提高声称所有工作负载都提高。
+The rollback of single chunk aggregation writing must be retained: adding full-frame processing and scheduling will incur costs, and their contributions are not isolated this time. It cannot be claimed that the improvement in multiple chunks will improve all workloads.
 
-新增大请求只测新版本：4 MiB（8 调用线程）append/read 1202.0/1870.6 MiB/s，
-16 MiB（2 线程）957.4/850.0，64 MiB（1 线程）778.1/610.7。
-这些大请求样本较少，且调用线程数不同，用于确认链路，不据此推导最佳 IO 尺寸或 P99 SLA。
+New large request tests for the new version: 4 MiB (8 call threads) append/read 1202.0/1870.6 MiB/s, 16 MiB (2 threads) 957.4/850.0, 64 MiB (1 thread) 778.1/610.7. These large request samples are small in number, and the number of call threads varies. They are used to confirm the link, but should not be used to derive the optimal IO size or P99 SLA.
 
-混合负载另做三轮：同一 SDK 两个 channel，同时 16 次 64 MiB Read 与持续 4 KiB Read。
-每轮在大请求期间完成 1641/1853/1961 次小请求；小请求 P99 为 2.570/2.538/2.613 ms。
-大请求中位延迟约 42 ms。三轮最终记录 Busy 重试均为 0；一次初始试跑遇到合法 Busy，
-失败日志保留为 `mixed-before-busy-backoff.log`，harness 此后仅重试 Busy，并将次数和
-等待时间计入最终结果，不重试 CRC、Unknown 或 IO 错误。固定延迟的准入反馈仍可能
-在大 IO 下触发 Busy，不能把软阈值放行理解为不受资源与准入约束。
+Three additional mixed-load runs used two channels in one SDK, issuing 16 reads of 64 MiB alongside continuous 4 KiB reads. The runs completed 1641/1853/1961 small reads while the large reads were in progress. Small-read P99 was 2.570/2.538/2.613 ms. Median large-read latency was about 42 ms. All three final runs recorded 0 Busy retries. An initial run received a valid Busy response, preserved in `mixed-before-busy-backoff.log`. The harness subsequently retried only Busy and included its count and wait time in the results. It did not retry CRC, Unknown or I/O errors. The fixed latency-based admission feedback could still return Busy under large I/O. Accepting I/O above the soft limit remained subject to resource and admission limits.
 
-## 拷贝和资源边界
+## Copies and resource limits
 
-- CRC 按 iovec / 接收片段增量计算，不拼接 payload；单 owner 内每约 1 MiB 协作让出 CPU。
-- SDK Read 在预留后直接使用最终字符串，同尺寸重复读取复用空间，避免二次接收缓冲和清零。
-- Server Append 接收缓冲不清零；网络 CRC 完成前不执行存储。
-- Client/Server 在途预算默认各 256 MiB，计费 `2*length+8192`；永久超预算与暂时 Busy 分开。
-- TCP 内核复制、页格式封装/解包、要求失败保持原 buffer 的 C Read 仍有复制。
-- malloc 结果不是物理 NVMe 性能；文件与 SPDK AIO 另有 16/64 MiB 实际读写测试。
+- CRC is calculated based on incremental reception of segments, without concatenating payloads. Within a single owner, CPU resources are allocated for collaboration every approximately 1 MiB.
+- SDK Read directly uses the final string after reservation. Reused space for repeated reads of the same size avoids secondary reception buffering and clearing.
+- Server Append does not clear the reception buffer. Storage is not performed until network CRC is completed.
+- The default size for in-transit budgets for both client/server is 256 MiB each. The billing amount is calculated as `2*length+8192`. Permanent budget exceeded and temporary busy conditions are handled separately.
+- TCP kernel replication, page format encapsulation/decapsulation, C Read that requires failure to maintain the original buffer still retains replication.
+- The results of malloc do not represent physical NVMe performance. Actual read and write tests with SPDK AIO show 16/64 MiB.
 
-复现：
+Reproduction
 
 ```sh
 python3 tests/experiments/archive/run-rpc-crc-bench.py BEFORE_FULL_BINARY_DIR AFTER_BUILD OUTPUT
 LD_LIBRARY_PATH=AFTER_BUILD:LIBAIO_LIB AFTER_BUILD/kyte_spdk_mixed_bench
 ```
 
-旧基线是 `/tmp/kytestore-pre-rpc-crc` 的临时产物，路径和 SHA 在 provenance 中记录；
-它不能只用当前 HEAD 重建，因为多轮实现尚未提交。
+The old baseline is a temporary artifact of `/tmp/kytestore-pre-rpc-crc`. The path and SHA are recorded in the provenance. It cannot be reconstructed using the current HEAD, as multiple rounds of implementation have not been committed yet.
 
-## 后续归因
+## Follow-up profiling
 
-历史 -16.2% 的五轮复测、当前控制变量实验和分层证据已补充到
-[IO 分层与性能归因](io-layer-performance.md)。历史记录保留，不用后续结果改写当时样本。
+History -16.2% of the five rounds of retesting, current control variable experiments, and hierarchical evidence have been added to [I/O stage timing and cost attribution](io-layer-performance.md). The historical records are retained, and the samples from that time are not rewritten with subsequent results.

@@ -1,48 +1,48 @@
-# 同 Chunk 并发读与一写多读：隔离 A/B
+# Concurrent reads and a single writer on one Chunk: isolated A/B tests
 
-本报告归档于 2026-11-16。各组参测版本、介质和原始数据见[当日性能记录](README.md)。
+Archived on 2026-11-16. The daily report lists the revisions, storage media and raw measurements for each run. [Daily benchmark record](README.md)
 
-本轮针对最新业务模型：**单 Chunk 通常单路追加写，重点提高同 Chunk 多读能力，并确保 writer 等待 IO 时 reader 不等待整 Chunk 写锁。** 不继续优化多写竞争。
+This round focuses on the latest business model: **Single Chunk is usually written sequentially by a single path. The focus is on improving the ability to read multiple Chunks simultaneously, and ensuring that the reader does not wait for the entire Chunk to be written when the writer is waiting for IO.** We will not continue to optimize multi-write competition.
 
-## 方案差异
+## Changes under test
 
-- before：已经采用新 hash LocalKV、加速 CRC；Server 用同一 per-Chunk Photon mutex 串行化读和写。
-- after：读不获取 writer mutex；读取先捕获已发布长度，并在任何历史页 IO yield 前复制需要的旧 tail。writer 保留旧 tail、等待已在途且尚未保护好的旧尾页读取结束，再覆盖物理尾页。等待方向是必要时 writer 等旧 reader，不是 reader 等 writer。
-- tail snapshot 防止 writer 扩满/覆盖旧尾页后，reader 按旧长度验证时读到不一致页。失败/fence仍对外报错，不返回部分成功数据。
-- 页格式、CRC算法、SDK协议、Photon owner、IO后端均不变。没有逐请求元数据同步，也没有新增持久化 ACK 保证。
+- Before: The new hash LocalKV and accelerated CRC have been adopted. The Server uses the same per-Chunk Photon mutex for serializing read and write operations.
+- After reading, the writer mutex is not acquired. The length of the published data is captured first, and the old tail required is copied before any historical page IO yield occurs. The writer retains the old tail and waits for the old tail pages that are in transit and not yet protected to be read before overwriting the physical tail page. The waiting direction is such that the writer waits for the old readers, not the reader waiting for the writer.
+- Tail snapshot prevents the writer from filling up/overwriting old tail pages, and when the reader verifies data at the old length, it may encounter inconsistent pages. If a failure/fence occurs, an error will be reported externally, and no partial successful data will be returned.
+- Page format, CRC algorithm, SDK protocol, Photon owner, and IO backend remain unchanged. There is no request-by-request metadata synchronization, nor is there any additional persistent ACK guarantee.
 
-## 正确性证据
+## Correctness checks
 
-独立 Release 全套 **12/12 通过**。`photon_read_snapshot_test.cc` 使用可控 GateFS，故意暂停 IO，而不是靠随机调度碰巧覆盖竞争：
+The independent release of the full set of **12/12 passed**. In `photon_read_snapshot_test.cc`, GateFS is used to deliberately pause IO, rather than relying on random scheduling to potentially overwrite competitors:
 
-1. 旧2048B tail被writer扩满后，暂停下一页写，旧范围reader必须在writer结束前返回正确数据。
-2. writer正加载旧tail时，后到reader仍可先完成。
-3. reader已在途读取旧tail时，writer在覆盖前等待其受保护；包含tail的读在历史页IO之前先pin tail。
-4. 并发写失败/读校验失败会fence，旧reader不能绕过已生效fence，旧状态也不能回退新长度。
-5. RPC层16连接读证明实际存在多个并发文件读取，而非只是内存接口不加锁。
+1. After the old 2048B tail is filled by the writer, the next page writing is paused. The old range reader must return correct data before the writer finishes.
+2. When the writer is loading old tail data, the later reader can still complete first.
+3. When the reader is in transit and reading an old tail, the writer waits for it to be protected before overwriting. The tail containing the tail is pinned before the read operation on the historical page IO.
+4. Concurrent write failures/read verification failures will trigger a fence, and the old reader cannot bypass the effective fence, nor can the old state be reverted to the new length.
+5. RPC layer 16 connection read proves that there are multiple concurrent file reads, not just a memory interface without locks.
 
-性能 A/B 共72个运行，**1,020,000次请求全部成功，其中984,000读、36,000写，0冲突、0非预期错误**。读取逐字节验证内容，最终长度与成功追加数量一致。基准有限owner trace检查通过；实际CQ线程归属证据仍见 [专用审计](photon-owner-audit.md)。
+There were a total of 72 performance A/B tests. **1,020,000 requests were all successful, including 984,000 reads and 36,000 writes, with 0 conflicts and 0 unexpected errors.** The content was verified byte by byte, and the final length matched the successfully added quantities. The benchmark limited owner trace check passed. Evidence of actual CQ thread ownership can still be found in [Dedicated audit](photon-owner-audit.md).
 
-## 方法与范围
+## Method and scope
 
-同机三轮逐用例 AB / BA / AB，其他工程线程暂停编译/测试。Release GCC C++20，O_DIRECT + Photon epoll/native AIO；仍为同进程同owner的SDK/Server TCP loopback。宿主CPU/磁盘资源和缓存不可控，不是物理服务器极限测试。
+The experiment is conducted in a setup of three cycles, with AB/BA/AB sequences. Other engineering threads are paused during compilation/testing. The release version uses GCC C++20, O_DIRECT, and Photon epoll/native AIO. The SDK/Server TCP loopback remains within the same process and owner. The host's CPU/disk resources and cache are uncontrollable, and this is not a test at the physical server's limit.
 
-每个用例一个全新Chunk，预写64KiB，每请求4096B，每连接1000请求：
+Each use case has a new Chunk, with a pre-written size of 64KiB, 4096B per request, and 1000 requests per connection.
 
-| 用例 | 读范围 | IO形状/说明 |
+| Test case | Read range | I/O pattern and notes |
 |---|---|---|
-| history | 固定offset=0 | 两个完整历史物理页；before/after相同 |
-| tail | 固定offset=61440 | 一个完整历史页+96B热tail；无writer |
-| one-writer | 1writer追加，1/8/32reader固定offset=0 | 历史页读形状不变；共2/9/33连接 |
-| one-writer-tail | 1writer追加，1/8/32reader读当前客户端已知ACK长度之前的最后4096B | 动态offset；验证原始s前缀与a追加内容 |
+| history | Fixed offset=0 | Two complete historical physical pages. Before/after same |
+| tail | Fixed offset=61440 | One complete historical page + 96B hot tail. No writer |
+| one-writer | 1 writer added, 1/8/32 readers with fixed offset = 0 | Historical page read pattern unchanged; 2/9/33 connections |
+| one-writer-tail | 1 writer added, 1/8/32 readers reading the last 4096B before the current client knows the ACK length | Dynamic offset. Verifying the original s prefix with the added a content |
 
-动态tail场景前后访问策略相同，但调度时序会改变请求对应的尾页和缓存命中比例，**不是逐请求完全相同的物理IO轨迹**。因此纯读history与one-writer固定历史区更适合隔离并发机制收益；动态tail用于验证真实访问策略与数据一致性。
+In the dynamic tail scenario, the access policies are the same before and after, but the scheduling timing changes the proportion of requests corresponding to the tail page and cache hits. **Not exactly the same physical IO trajectory for each request** Therefore, pure read history operations and one-writer fixed history areas are more suitable for isolating the benefits of the concurrency mechanism. The dynamic tail is used to verify the consistency between the actual access policies and the data.
 
-各连接是闭环、固定请求数，有限阶段内reader和writer完成时间可能不同。混合吞吐是所有请求/整个窗口时间，不是稳定饱和到无限时长的读写QPS。CPU含SDK、Server、CRC、内容验证和协程调度；100%=一核。RSS是进程生命周期峰值。
+Each connection is a closed-loop with a fixed number of requests. The completion times of reader and writer may differ within a limited period. Mixed throughput refers to the total number of requests per entire window, not the read/write QPS that stabilizes at saturation until an infinite duration. The CPU includes SDK, Server, CRC, content verification, and coroutine scheduling; 100% equals one core. RSS is the peak value of the process lifecycle.
 
-结果为三次中位数；p99/p999分别取每次运行百分位的中位数，不是合并直方图。单reader只有1000个样本，p999接近最大值，不能作为SLA。
+The result is the median of three times. P99/p999 are the medians of the percentiles for each run, not the combined histogram. A single reader has only 1000 samples, so p999 is close to the maximum value and cannot be used as part of the SLA.
 
-复现：
+Reproduction
 
 ```sh
 tests/experiments/archive/run-reader-ab-bench.sh BEFORE_BUILD AFTER_BUILD OUTPUT_DIR
@@ -50,11 +50,11 @@ python3 tests/benchmarks/summarize.py OUTPUT_DIR/before
 python3 tests/benchmarks/summarize.py OUTPUT_DIR/after
 ```
 
-环境/二进制指纹和原始CSV位于 `tests/benchmarks/results/2026-11-16-read-ab/`。
+The environment/binary fingerprint and original CSV are located at `tests/benchmarks/results/2026-11-16-read-ab/`.
 
-## 纯读结果
+## Read-only results
 
-| 读范围 | reader数 | 成功ops/s 前→后 | 倍数 | 读p99 ms 前→后 | 读p999 ms 前→后 |
+| Read range | Readers | Successful ops/s, before → after | Factor | Read P99 (ms), before → after | Read P99.9 (ms), before → after |
 |---|---:|---:|---:|---:|---:|
 | history | 1 | 4,347 → 5,039 | 1.16× | 1.200 → 0.694 | 2.580 → 1.559 |
 | history | 8 | 3,084 → 17,915 | 5.81× | 7.261 → 1.255 | 22.123 → 2.277 |
@@ -63,11 +63,11 @@ python3 tests/benchmarks/summarize.py OUTPUT_DIR/after
 | tail | 8 | 6,053 → 30,829 | 5.09× | 3.766 → 1.167 | 17.814 → 2.507 |
 | tail | 32 | 6,830 → 30,293 | 4.44× | 11.130 → 3.320 | 31.976 → 5.129 |
 
-## 一写多读结果
+## One writer with multiple readers
 
-这里writer固定为1个，reader数不包含writer；吞吐列为读+写总成功请求。
+Here, the number of writers is fixed at 1. The number of readers does not include writers. The throughput is calculated as the total number of successful read and write requests.
 
-| 读范围 | reader数 | 总成功ops/s 前→后 | 倍数 | 读p99 ms 前→后 | 读p999 ms 前→后 | 写p99 ms 前→后 |
+| Read range | Readers | Total successful ops/s, before → after | Factor | Read P99 (ms), before → after | Read P99.9 (ms), before → after | Write P99 (ms), before → after |
 |---|---:|---:|---:|---:|---:|---:|
 | one-writer | 1 | 2,955 → 5,954 | 2.02× | 2.539 → 1.273 | 3.561 → 3.447 | 2.460 → 1.272 |
 | one-writer | 8 | 2,873 → 11,039 | 3.84× | 8.675 → 1.954 | 16.903 → 2.747 | 8.500 → 1.177 |
@@ -76,11 +76,11 @@ python3 tests/benchmarks/summarize.py OUTPUT_DIR/after
 | one-writer-tail | 8 | 5,180 → 12,096 | 2.34× | 4.362 → 3.170 | 27.514 → 5.157 | 4.195 → 3.846 |
 | one-writer-tail | 32 | 4,532 → 22,128 | 4.88× | 16.796 → 5.405 | 95.942 → 7.651 | 17.188 → 6.761 |
 
-写p999和各次成功数量详见CSV。reader不持有整Chunk锁，writer不必等待完整历史区读完成；不过双方仍竞争同一磁盘和owner CPU，**不等待软件写锁不等于读延迟完全不受写IO影响**。
+The number of writes to p999 and the number of successful writes are detailed in the CSV file. The reader does not hold a lock on the entire chunk, so the writer does not need to wait for the entire historical area to be read. However, both parties still compete for the same disk and the owner's CPU. **Not waiting for software write locks does not mean that read latency is completely unaffected by write I/O.**
 
-## CPU、内存与资源竞争
+## CPU, memory and contention
 
-| 用例 | CPU% 前→后 | 峰值RSS KiB 前→后 |
+| Test case | CPU %, before → after | Peak RSS (KiB), before → after |
 |---|---:|---:|
 | history, 8reader | 23.7 → 58.5 | 4,408 → 4,412 |
 | history, 32reader | 28.0 → 58.2 | 6,200 → 6,460 |
@@ -88,15 +88,15 @@ python3 tests/benchmarks/summarize.py OUTPUT_DIR/after
 | one-writer, 32reader | 29.4 → 70.3 | 6,456 → 6,716 |
 | one-writer-tail, 32reader | 40.9 → 72.6 | 6,456 → 6,712 |
 
-并发推进使owner从等待单个串行IO转为处理更多在途IO，CPU利用率上升不代表每请求更贵。数据仍不支持无限提高并发：
+Concurrency advancement allows the owner to switch from waiting for a single serial I/O to handling more ongoing I/Os. An increase in CPU utilization does not mean that each request becomes more expensive. Data still does not support unlimited increase in concurrency:
 
-- 新history的32reader吞吐三轮为 **20.22k、12.16k、10.07k/s**，波动约2倍，中位数反而低于8reader。原始数据保留；不能把8或32断言为生产最优值。
-- 新tail在8→32reader时吞吐基本持平，p99增大，提示需要控制在途IO和排队长度。
-- 一写多读中CPU与磁盘提交/完成等待均存在竞争。某些混合用例的总吞吐高于纯读，不证明“写能提升读”，不同请求完成阶段、动态tail命中与云盘噪声都影响短测。
-- OS自愿/非自愿context-switch已记录，但不是Photon fiber切换计数，不表示请求迁移到其他OS线程。未取得perf/ptrace采样，不能给出未经测量的精确热点百分比。
+- The throughput of 32 readers in the new history was **20.22k, 12.16k, 10.07k/s**, with fluctuations of about 2 times. The median value was even lower than 8 readers. The original data is retained; 8 or 32 cannot be considered as the optimal values for production.
+- When the number of readers increases from 8 to 32, the throughput remains roughly the same. The p99 value increases, indicating that it is necessary to control the in-flight I/O and queuing length.
+- In write-many-read scenarios, there is competition between CPU and disk for submission/completion delays. In some hybrid cases, the total throughput is higher than in pure read scenarios, which does not prove that "writing can improve reading." The completion stages of different requests, dynamic tail hits, and cloud disk noise all affect short-term measurements.
+- The OS voluntary/non-voluntary context-switching has been recorded, but it does not represent the count of photon fiber switching. It does not indicate requests being migrated to other OS threads. No perf/ptrace sampling has been obtained, so an exact percentage of unmeasured hotspots cannot be provided.
 
-## 结论与下一步
+## Conclusions and next steps
 
-本轮已验证两件独立的事：**确定性测试证明写IO挂起时旧范围reader能够先返回；真实SDK链路多读吞吐/延迟相对整Chunk串行模型明显改善。** 单Chunk单writer这一业务模型不需要为多writer竞争继续优化。
+In this round, two independent facts have been verified: **Deterministic testing demonstrates that when write I/O is suspended, the old range reader can return first. The read throughput/ latency in the real SDK link is significantly improved compared to the serial model of the entire chunk.** The business model with a single Chunk and single Writer does not require further optimization for multi-Writer competition.
 
-下一步应继续保持当前layout与无读写互斥的语义，测试受控IO深度/批量连续页IO、长期运行与大工作集、独立客户端进程；特别观察读p99/p999和writer推进，避免通过过量读并发把磁盘队列堆满。
+The next step should continue to maintain the current layout and the semantics without read-write mutual exclusion. Test controlled IO depth/batch continuous page IO, long-term operation with a large working set, and independent client processes. Pay special attention to read p99/p999 and writer progression, and avoid filling the disk queue with excessive read concurrency.

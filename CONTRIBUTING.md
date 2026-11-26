@@ -4,13 +4,19 @@ Start with the [build guide](docs/publish/build.md) and the [test guide](tests/R
 
 Use Clang with libc++ for all routine builds and tests. Keep C++ source compatible with libstdc++.
 
-GitHub Actions runs the full `kytestore_ut` suite on pull requests, pushes to `main`, and manual runs of the CI workflow. It builds with Clang and libc++, enables Photon, SPDK, io_uring engine tests and fault injection, and runs the Prometheus integration inside the metrics test. A disposable MySQL 8.4 service exercises the metastore and multi-instance RootServer. The job runs on a Linux VM with temporary AIO images. Its `full-ut-results` artifact contains per-case results, JUnit output and diagnostic logs. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
+GitHub Actions runs the full `kytestore_ut` suite on pull requests, pushes to `main`, and manual runs of the CI workflow. It builds with Clang and libc++, enables Photon, SPDK, io_uring engine tests and fault injection, and runs the Prometheus integration inside the metrics test. A disposable MySQL 8.4 service exercises the metastore and multi-instance RootServer. CI also runs seeded SDK, ChunkServer, RootServer, MetaServer and multi-process cluster chaos tests and preserves their evidence. The job runs on a Linux VM with temporary AIO images. Its `full-ut-results` artifact contains per-case results, JUnit output and diagnostic logs. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
+
+## Policy code
+
+Keep decisions that can be verified from inputs and outputs independent of the service that applies them. Pass an immutable view of the relevant state and any seed or time the rule needs. Keep discovery, I/O, retries and persistence in the caller. Test invariants, boundary conditions and reproducibility directly. Use integration tests for how the service obtains inputs and commits the decision. The [MS placement policy](include/kyte/meta/placement.h) is one example.
 
 ## Documentation and comments
 
-Write the repository README and source comments in English. Explain the constraint a maintainer needs to preserve, such as which thread owns a DMA buffer, when a journal entry is durable, or which errors allow a retry. Document public API units, limits and failure semantics alongside the interface. Design discussions may use English or Chinese. Give readers enough context to follow a decision using material available in the repository or at a public upstream source. [Documentation layout](docs/AGENTS.md)
+Write the repository README, documentation and source comments in English. Explain the constraint a maintainer needs to preserve, such as which thread owns a DMA buffer, when a journal entry is durable, or which errors allow a retry. Document public API units, limits and failure semantics alongside the interface. Use sequence diagrams for interactions that depend on ordering or acknowledgements. Give readers enough context to follow a decision using material available in the repository or at a public upstream source. [Documentation layout](docs/AGENTS.md)
 
 Use repository-relative links, loopback addresses for local examples, and a caller-selected directory for disk images. A performance report should identify the revision, workload, backend, device class, toolchain and measurement method. Use stable labels for machines and paths when publishing logs, manifests or profiles. Preserve measured values and state any redactions in the published copy.
+
+Review the repository README when a public Blob API, service dependency or supported data path changes, and as part of release preparation.
 
 ## Commits and pull requests
 

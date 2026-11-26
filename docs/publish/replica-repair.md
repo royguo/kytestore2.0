@@ -1,6 +1,6 @@
 # Chunk replica repair
 
-The maintainer selects a damaged local replica with a seal decision and requests one snapshot containing the target geometry, source topology and complete discard list. Standalone deployments and tests supply this MetaServer contract through a mock. An internal caller can also submit `InternalChunkClient::Repair` with the logical Chunk ID, a repair kind and, for page repair, a page range. [Client entry points](../../include/kyte/internal_chunk_client.h) · [Repair and topology interfaces](../../include/kyte/repair_client.h)
+The maintainer selects a damaged local replica with a seal decision and requests one snapshot containing the target geometry, source topology and complete discard list. A cluster-connected disk discovers MS through RS and requests the sealed group by local Chunk ID, node and disk. Standalone tests can supply the same contract through an explicit mock. An internal caller can also submit `InternalChunkClient::Repair` with the logical Chunk ID, a repair kind and, for page repair, a page range. [Client entry points](../../include/kyte/internal_chunk_client.h) · [Repair and topology interfaces](../../include/kyte/repair_client.h)
 
 | Repair kind | When it applies | Publication |
 |---|---|---|
@@ -19,15 +19,19 @@ Ordinary reads and scrubs use local data. A discarded all-zero interior page fai
 
 The repair topology supplies each source's node ID, disk ID and an address hint. The internal Client verifies the node and disk before it opens a source read view. A stale address can be refreshed through the supplied RootServer client. Losing an open connection ends its pinned view. A subsequent repair attempt opens and validates a new one. [Topology contract](../../include/kyte/repair_client.h) · [Source connection](../../src/client/replica_client.cc)
 
-The target compares the sealed revision, length, seal time, capacity and replica profile. A mirror supplies the required bytes directly. For EC, the repairer can use a mirror of the required shard or reconstruct it from six distinct matching shard indices. Each node uses its own physical UID for page integrity. The topology provider supplies the association between logical shards. [Source selection and transfer](../../src/chunkserver/chunk_repair.cc)
+The target checks its sealed revision, physical extent, creation UID and capacity. MS supplies the redundancy layout. For replication, MS returns eligible sealed copies other than the target. The target needs one healthy donor. A single-copy Blob has no remote source for this repair. An EC target can recover a formal unit from D independent formal rows. A partial UAW data unit additionally uses the selected data and redo windows, validates the entire tail digest, and retains only its own suffix. Each donor read binds its own UID and verified immutable view. The local Chunk journal and page writer consume a stream of verified bytes. [Distributed source selection](../../src/client/repair_sources.cc) · [Local publication](../../src/chunkserver/chunk_repair.cc)
+
+A whole replacement registers an installation watch with MS after staging and verification and before the local journal switch. The watch is conditional on disk, previous UID, seal, placement and trim revision. MS polls for a healthy installed instance and updates the read map after checking the receipt. A crash after the local switch leaves recoverable work in MS. A missing nonempty historical redo stream currently needs a verified copy of that same unit. EC repairs with authoritative logical discards await per-unit range translation. In both cases repair stays pending. [MS authority](../../src/metaserver/replicas.cc) · [Disk adapter](../../src/client/meta_repair_topology.cc)
 
 ### Retrying a repair
 
+Foreground PRead and the sealed repair client share physical-slot eligibility rules and the EC decoder. Each repair round rotates the initial order of equivalent donors, pins their views and uses the process repair bandwidth budget. Only MS authorizes replacement. Local Chunk I/O validates the local UID, range and CRC. [Repair donor client](../../src/client/meta_repair_topology.cc) · [Source selection](../../src/client/repair_sources.cc)
+
 A failed donor open can fall through to another candidate immediately. If an opened donor stops serving data, or a retryable target transfer or readback fails, the target makes up to three attempts by default with the current candidates. Set `repair-source-attempts` to 1–8 at startup or online. The value includes the first attempt and takes effect at the start of each source round. Each attempt opens fresh views and repeats the requested repair range. After exhausting the configured attempts the target queries the topology provider again. Revision, length, seal time, target profile and discarded ranges must still match. [Retry policy and selection](../../src/chunkserver/chunk_repair.cc)
 
-For replicated data, the target selects another replica. For EC it can switch from a same-shard mirror to six distinct source indices, or replace a failing member of the decoding set. A donor error excludes that replica for the rest of the job. When only the set is implicated, the target rotates one member and keeps the other shards eligible. EC reconstruction starts again with the new decoding matrix. All attempts share the process repair bandwidth budget. [Repair options](../../include/kyte/chunkserver_options.h) · [Source reselection tests](../../tests/ut/chunk_repair_test.cc)
+For replicated data, the target selects another replica. For EC it can switch from a same-shard mirror to D distinct formal source indices, or replace a failing member of the decoding set. A donor error excludes that replica for the rest of the job. When only the set is implicated, the target rotates one member and keeps the other shards eligible. EC reconstruction starts again with the new decoding matrix. All attempts share the process repair bandwidth budget. [Repair options](../../include/kyte/chunkserver_options.h) · [Source reselection tests](../../tests/ut/chunk_repair_test.cc)
 
-One job tries up to nine rounds of candidates. It can finish earlier when no alternative supplies the sealed data. Whole replacement and installation reuse one private staging object throughout the job. Each publication requires local readback and a fresh check of the authoritative decision. A changed target, an uncertain local journal outcome, shutdown or the caller's deadline ends the attempt. The maintainer can revisit an eligible damaged Chunk on a later sweep. An absent installation requires its caller to resubmit it. [Repair and publication](../../src/chunkserver/chunk_repair.cc)
+One job tries up to nine rounds of candidates. It can finish earlier when no alternative supplies the sealed data. Whole replacement and installation reuse one private staging object throughout the job. Each publication requires local readback and a fresh check of the authoritative decision. A changed target, an uncertain local journal outcome, shutdown or the caller's deadline ends the attempt. The maintainer can revisit an eligible damaged Chunk on a later sweep. For an MS-assigned missing unit, the durable MS worker resubmits after interruption. The target maintains one owner-local installation slot and wakes its existing repair task, including with periodic scrub disabled. The scheduling reply acknowledges admission. Publication requires the installed local UID and verified seal. [Repair and publication](../../src/chunkserver/chunk_repair.cc)
 
 For explicit page repair, the target checks the local damage record before contacting a source. A request that includes a healthy page returns `Conflict`. Repairing the middle of a range retains the two damaged edges. If the split would exceed the eight-range metadata budget, the operation returns `MetadataLimitExceeded` before IO. A caller can repair from either edge in that case. [Damage ranges](../../include/kyte/chunk_types.h)
 
@@ -35,11 +39,37 @@ The target takes replacement bytes from pinned sources, generates the target pag
 
 The single-node Chunk SDK writes through Append with the cached local instance UID and a required expected offset. Internal clients request repairs by logical ID, repair kind and range. The target selects the sources and writes the pages. [Chunk SDK](../../include/kytestore/chunk_sdk.h) · [Internal Client](../../include/kyte/internal_chunk_client.h)
 
+### Repairing a sealed local replica
+
+```mermaid
+sequenceDiagram
+    participant M as Maintainer or internal caller
+    participant T as Target ChunkServer
+    participant A as Authoritative topology client
+    participant S as Source ChunkServers
+    participant D as Target disk
+    M->>T: Select repair kind and damaged range
+    T->>A: Read seal decision, topology and discarded ranges
+    A-->>T: Versioned repair plan
+    T->>S: Pin source views and read required ranges
+    S-->>T: Verified source bytes
+    alt Page repair
+        T->>D: Rewrite and verify selected damaged pages
+    else Whole replacement or installation
+        T->>D: Build and verify a private instance
+    end
+    T->>A: Recheck the decision before publication
+    T->>D: Journal the verified local result
+    T-->>M: Repair receipt with UID, verified bytes and publication status
+```
+
+A failed or superseded attempt requires fresh evidence before the target can publish it.
+
 ## From a failed read to a sealed repair
 
 1. A foreground Read or a scrub that detects a data-page CRC failure records the zero-based page range and marks the Unsealed instance BrokenReadOnly. The failing Read returns `CrcFailed` without payload. Other readable pages are still checked on each Read. Append returns `ChunkBroken`.
 2. The client reconciles the replicas and calls Seal with its chosen final length, revision, seal time and local UID. Until that decision is durable, automatic repair skips the damaged Unsealed instance and an explicit repair request returns `Conflict`. A sealed source in the topology alone cannot authorize replacement.
-3. Seal returns `SealNeedsRepair` when the decision is durable and the selected data still needs repair. A missing or damaged footer can leave the **local phase** Unsealed during this interval. The repairer checks the topology against the recorded length, revision and time before installing a healthy Sealed instance. A physically Sealed replica with only recorded page damage can be repaired in place. [Damage and Seal](../../src/chunkserver/local_chunk.cc) · [Repair eligibility and publication](../../src/chunkserver/chunk_repair.cc)
+3. Seal returns `SealNeedsRepair` when the decision is durable and the selected data still needs repair. A missing or damaged footer can leave the local phase Unsealed or Frozen during this interval. A freeze on its own supplies no final size for repair. The repairer checks the topology against the recorded length, revision and time before installing a healthy Sealed instance. A physically Sealed replica with only recorded page damage can be repaired in place. [Damage and Seal](../../src/chunkserver/local_chunk.cc) · [Repair eligibility and publication](../../src/chunkserver/chunk_repair.cc)
 
 A donor opens a pinned read view only for a healthy Sealed instance with a positive revision. Opening a healthy Writable instance returns `Conflict` before acquiring a pin. Subsequent reads validate the pinned instance, range and page CRCs. [Source view](../../src/chunkserver/local_chunk.cc)
 
@@ -48,6 +78,17 @@ A donor opens a pinned read view only for a healthy Sealed instance with a posit
 An automatic repair has no overall time limit. It can spend multiple bandwidth windows receiving, writing and verifying the same replica. Shutdown wakes bandwidth waiters. Each topology lookup and donor RPC has its own deadline. Local data I/O gets a fresh queue-admission deadline from `recovery-io-timeout-us` for each batch; submitted device I/O retains its buffers until completion. Explicit Repair RPCs additionally honor the caller's end-to-end `timeout_us`, which defaults to 300 seconds. [Repair execution](../../src/chunkserver/chunk_repair.cc) · [Donor client](../../src/client/replica_client.cc)
 
 The maintainer's timer wakes the scrubber's own coroutine on the disk owner. Each healthy-scan tick checks the header or a bounded batch of data pages. The defaults are one tick every 10 ms and up to eight 4 KiB pages per batch. This allows at most about 3.1 MiB/s of healthy data-page scanning before scheduling and header checks. `scrub-interval-us`, `scrub-pages` and `repair-io-mib-per-second` can be changed at runtime. A zero scrub interval pauses the sweep. GetInfo, foreground QPS and occupied SDK request slots do not suspend the timer. Concurrent changes to the same instance are checked before publishing damage. [Host scheduling](../../src/service/chunkserver_host.cc) · [Scrubber](../../src/chunkserver/chunk_scrubber.cc)
+
+Each ChunkServer admits ordinary Read and Append independently. All SDKs addressing that process share the per-direction limits. Foreground EC reconstruction consumes Read credits on each source contacted.
+
+| Dynamic CS setting | Default | Unit |
+|---|---:|---|
+| `max-read-qps` / `max-write-qps` | 500,000 / 200,000 | Read / Append requests per second |
+| `read-mib-per-second` | 1,536 | Requested logical MiB read per second |
+| `write-mib-per-second` | 500 | Logical MiB submitted per second |
+| `max-control-qps` | 200,000 | Other foreground RPCs per second |
+
+At 4 KiB per RPC, the default bandwidth limits require 393,216 reads/s and 128,000 writes/s. The default QPS limits leave room for both. Set a foreground limit to `-1` or `0` to disable that limit. Either exhausted limit returns `Busy` before execution and names the limiting resource. A rejection consumes zero request and byte credits. Rates account for admitted requests, including those that later fail. Each byte bucket initially allows one millisecond of credit. One indivisible request larger than the burst may use a full bucket and must repay its bytes over time. Shared in-flight request and memory limits still apply. Use the per-operation `kytestore_chunkserver_foreground_throttled_total` counter with `limit="qps"` or `limit="bandwidth"` to identify the cause. Older configurations using `max-qps` must select explicit per-direction and control limits. [Admission](../../src/service/admission.cc) · [Configuration loader](../../src/service/chunkserver_config.cc)
 
 The source and target use a separate maintenance admission path for repair control RPCs and reads through a pinned source view. Ordinary internal reads and writes use foreground admission. Source reads have a 64 MiB aggregate in-flight logical byte limit per process. Excess demand receives `Busy` and can retry on the same connection. Each target disk runs one repair at a time. The process bandwidth budget defaults to 128 MiB/s and accounts for scrub, donor reads and sends, and target transfer, write and verification. The CPU, physical IO queue, DMA pool and listener connection limit are shared. [RPC admission](../../src/transport/photon_chunk_server.cc) · [Bandwidth accounting](../../src/chunkserver/repair_bandwidth.cc)
 

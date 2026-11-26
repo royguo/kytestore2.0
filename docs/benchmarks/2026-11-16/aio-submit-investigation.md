@@ -1,6 +1,6 @@
 # Native AIO submission latency investigation (2026-11-16)
 
-本报告归档于 2026-11-16。各组参测版本、介质和原始数据见[当日性能记录](README.md)。
+Archived on 2026-11-16. The daily report lists the revisions, storage media and raw measurements for each run. [Daily benchmark record](README.md)
 
 ## Result
 

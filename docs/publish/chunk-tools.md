@@ -5,7 +5,7 @@ The release bundle contains one operator executable, `bin/chunk_tools`. A runnin
 | Command | Input | Result |
 |---|---|---|
 | `status` | `--admin HOST:PORT` | Live admission and memory statistics, plus sampled disk space, queue depths, journal, checkpoint and repair counters. The metrics snapshot timestamp identifies the sample. |
-| `chunk info` | `--rpc IPV4:PORT --chunk ID` | Bound node/disk ID, local UID, disposition, observed and readable EOF, seal decision, recovery flags and damaged page ranges. An undecided seal size is JSON `null`. |
+| `chunk info` | `--rpc IPV4:PORT --chunk ID` | Bound node/disk ID, local UID, phase, health, observed and readable EOF, seal decision, recovery flags and damaged page ranges. A frozen instance also reports its writer epoch and freeze operation ID. An undecided seal size is JSON `null`. |
 | `chunk verify` | Same as info, optional `--offset BYTES --length BYTES` | Reads the range through the CS with a bounded buffer. Reports view type, verified prefix and the first failed batch. A full check of a known broken replica reports damage even if its accessible bytes pass. |
 | `chunk repair` | Same RPC and ID, mandatory `--node-id NODE --disk-id DISK --kind KIND` | Runs the existing CS repair operation once. A successful receipt contains the resulting UID, verified bytes and publication flag. |
 | `meta check` | `--disk-data-dir DIR --disk-meta-dir DIR` | Checks image/metadata identity, active journal, anchored checkpoint generations and their journal replay in memory. Reports each path independently and returns nonzero when a required path is damaged. Generation zero denotes replay from the beginning. |

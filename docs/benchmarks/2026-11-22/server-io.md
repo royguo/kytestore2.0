@@ -1,64 +1,64 @@
-# 单路 4 KiB Append 的服务端 IO 延迟
+# Server-side I/O latency for single-flight 4 KiB Append
 
-默认轮询时，从 spdk blob 提交到回调，累计耗时的 **94.8%** 落在客户机块请求下发到完成之间。9,216 笔中有 9,209 笔在这个 blob IO 窗口内没有发生磁盘 owner 的 Linux 线程切出。这些请求的后端 P50 仍有 356.9 µs。服务端的提交、设备等待、取完成和请求协程恢复可以逐笔核对。[逐笔结果](../../../tests/benchmarks/results/2026-11-22-server-io/policy-io.csv.gz) · [分位数与调度统计](../../../tests/benchmarks/results/2026-11-22-server-io/policy-summary.json)
+During default polling, the time taken for the submission from spdk blob to the callback accounts for **94.8%** of the total time. Among the 9,216 requests, 9,209 did not involve any exit of the Linux thread from the disk owner during the client block request issuance process. The backend P50 for these requests still took 356.9 µs. The server-side submission, device waiting, completion, and request coroutine recovery can be verified individually. [Individual results](../../../tests/benchmarks/results/2026-11-22-server-io/policy-io.csv.gz) · [Quantiles and scheduling statistics](../../../tests/benchmarks/results/2026-11-22-server-io/policy-summary.json)
 
-## 测量条件
+## Measurement conditions
 
-- 2026-11-22 北京时间 18:19:52–18:21:17 比较轮询和完成通知，18:23:39–18:25:00 比较两种 owner 绑核位置。每组实验六轮轮换顺序，每种条件每轮 1,536 笔，另行跑了采集链路预检。两组正式实验共 110,592 次 Append。每笔核对返回的 offset、EOF，每个实例都在写完及重启后逐字节读回，72 次重启校验通过。[版本、二进制 SHA-256 与逐轮时间](../../../tests/benchmarks/results/2026-11-22-server-io/run.json)
-- 本地 `main@bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63` 加工作区改动。Release，Clang 16.0.6 + libc++ 16，jemalloc，SPDK v25.09，Photon 提交 `2c70e439`，wire v15。关闭故障注入与覆盖率。独立 SDK 与生产 ChunkServer 通过 loopback TCP 通信。单个预分配的 Writable Chunk，单连接、单生产者、QD1、批大小 1。宿主维护任务按正常配置启动，checkpoint 周期 60 秒，metrics 周期 30 秒。每轮从新建 Chunk 开始，Create、数据构造、校验在 Append 计时区间外。
-- KVM 虚机，32 个 vCPU，Xeon Platinum 8582C，Linux 5.15.120。私有 128 MiB 镜像位于 `/data00`，文件系统是 ext4，设备是 virtio-blk `/dev/vdb`，PCI ID 为 `1af4:1042`。每次启动检查打开镜像的写描述符带 `O_DIRECT`。普通 Append 完成时没有单笔 fsync。客户机没有可见 NVMe namespace，宿主机的介质类型和掉电持久化时间无法从本次测量确定。
+- 2026-11-22, 18:19:52–18:21:17 Beijing time. Comparing the results of polling and completion notifications. From 18:23:39 to 18:25:00, comparing the positions associated with each “owner”. Each group of experiments consists of six rounds of rotation. Each condition involves 1,536 records per round. A preliminary check was conducted on the data collection process. There were a total of 110,592 append operations in both groups of experiments. For each record, the offset and EOF values were checked. Each instance was read byte by byte after writing and restarting. All 72 restarts passed the verification. [Versions, binary SHA-256, and round-time](../../../tests/benchmarks/results/2026-11-22-server-io/run.json)
+- Local `main@bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63` has made changes to the workspace. Release, Clang 16.0.6 + libc++ 16, jemalloc, SPDK v25.09, Photon submitted `2c70e439`, wire v15. Fault injection and coverage were disabled. The independent SDK communicates with the production ChunkServer via loopback TCP. A single pre-allocated Writable Chunk, single connection, single producer, QD1, batch size 1. The host maintains tasks to start as configured, with a checkpoint interval of 60 seconds and a metrics interval of 30 seconds. Each round starts with a new Chunk, and Create, data construction, and verification occur outside the Append timing interval.
+- It's a KVM virtual machine, with 32 vCPUs. The processor used is Xeon Platinum 8582C, and the operating system is Linux 5.15.120. The private image has a size of 128 MiB. The image is stored in `/data00`. The file system used is ext4. The device used is virtio-blk `/dev/vdb`. The PCI ID of this device is `1af4:1042`. Every time the machine starts up, the write descriptor for the image is checked and activated with `O_DIRECT`. There is no separate fsync operation when performing normal append operations. The client machine does not have access to NVMe-related features. It's not possible to determine the media type and persistence time of the host machine based on this measurement.
 
-## 当前服务端如何提交 IO
+## How the server submits I/O
 
-请求协程进入 ChunkFS，在磁盘 owner 上调用 `spdk_blob_io_write`。AIO bdev 构造 `pwritev`，通过 Linux `io_submit` 提交。请求协程等待信号量时，同一原生线程上的 Photon poller 协程调用 `spdk_thread_poll`。Linux AIO 的完成环有结果后，SPDK 逐层回调到 ChunkFS，随后才唤醒请求协程。默认策略在有未完成 IO 时轮询，空闲后才使用休眠间隔。设置 `--spdk-aio-interrupts` 后，owner 可以等待 SPDK 完成描述符。[服务端提交与轮询](../../../src/chunkserver/spdk_chunk.cc) · [SPDK AIO bdev](https://github.com/spdk/spdk/blob/v25.09/module/bdev/aio/bdev_aio.c) · [本项目的 AIO 补丁](../../../cmake/spdk-v25.09-aio.patch)
+The request coroutine enters ChunkFS and calls `spdk_blob_io_write` on the disk owner. The Linux AIO bdev constructs a `pwritev` and submits it via Linux `io_submit`. While waiting for a semaphore, the Photon poller coroutine on the same native thread calls `spdk_thread_poll`. After the Linux AIO's completion event yields results, SPDK calls back to ChunkFS layer by layer, and then wakes up the request coroutine. The default strategy involves polling when there is unfinished I/O, and using the sleep interval only when idle. After setting `--spdk-aio-interrupts`, the owner can wait for the SPDK completion descriptor. [Server submission and polling](../../../src/chunkserver/spdk_chunk.cc) · [SPDK AIO bdev](https://github.com/spdk/spdk/blob/v25.09/module/bdev/aio/bdev_aio.c) · [AIO patch for this project](../../../cmake/spdk-v25.09-aio.patch)
 
-Photon 自带两套可选封装。bdev 封装在独立的原生线程上启动 SPDK app，通过消息提交请求。NVMe 封装在 Photon 协程中轮询 NVMe qpair。当前使用的 Photon 构建关闭了 `PHOTON_ENABLE_SPDK`，ChunkFS 直接驱动自己的 SPDK thread 和 blobstore。RTC 在用户态提交、回调和恢复三个位置都由同一磁盘 owner 承担。[Photon bdev 实现](https://github.com/alibaba/PhotonLibOS/blob/2c70e439dd1ca01065ff4412ad465e5a4e1aaa12/io/spdkbdev-wrapper.cpp) · [Photon NVMe 实现](https://github.com/alibaba/PhotonLibOS/blob/2c70e439dd1ca01065ff4412ad465e5a4e1aaa12/io/spdknvme-wrapper.cpp) · [SPDK 线程模型](https://spdk.io/doc/concurrency.html)
+Photon comes with two optional encapsulation methods. bdev encapsulates the SPDK app on independent native threads and submits requests via messages. NVMe encapsulates the polling of NVMe qpair within Photon coroutines. The current version of Photon disables `PHOTON_ENABLE_SPDK`, allowing ChunkFS to directly drive its own SPDK thread and blobstore. RTC is handled by the same disk owner at all three stages: submission, callback, and recovery in user mode. [Implementation of Photon bdev](https://github.com/alibaba/PhotonLibOS/blob/2c70e439dd1ca01065ff4412ad465e5a4e1aaa12/io/spdkbdev-wrapper.cpp) · [Implementation of Photon NVMe](https://github.com/alibaba/PhotonLibOS/blob/2c70e439dd1ca01065ff4412ad465e5a4e1aaa12/io/spdknvme-wrapper.cpp) · [SPDK thread model](https://spdk.io/doc/concurrency.html)
 
-## 默认轮询下的时间分布
+## Latency breakdown with default polling
 
-owner 固定 CPU 8，独立客户端固定 CPU 9–11。表中时间单位为 µs。前三行按同一请求的单调时间戳切段，均值可以相加。各列的分位数分别计算。
+The owner was pinned to CPU 8 and the independent client to CPUs 9–11. The table uses µs. The first three rows use consecutive monotonic timestamps from the same request, so their means can be added. Each column’s percentiles were calculated independently.
 
-| 阶段 | 均值 | P50 | P95 | P99 |
+| Phase | Mean | P50 | P95 | P99 |
 |---|---:|---:|---:|---:|
-| spdk blob 提交 → 客户机块请求下发 | 2.96 | 2.83 | 3.70 | 4.65 |
-| 客户机块请求下发 → 完成 | 321.30 | 333.93 | 466.61 | 571.87 |
-| 客户机块请求完成 → ChunkFS 收到 SPDK 回调 | 14.59 | 12.51 | 24.19 | 35.24 |
-| **spdk blob 提交 → 回调** | **338.86** | **356.96** | **492.05** | **608.89** |
-| 回调 → 请求协程恢复，单列 | 0.96 | 1 | 1 | 2 |
+| spdk blob submission → Client block request issuance | 2.96 | 2.83 | 3.70 | 4.65 |
+| Client block request issuance → Completed | 321.30 | 333.93 | 466.61 | 571.87 |
+| Guest block request completes → ChunkFS receives the SPDK callback | 14.59 | 12.51 | 24.19 | 35.24 |
+| **spdk blob submission → callback** | **338.86** | **356.96** | **492.05** | **608.89** |
+| Callback → Request coroutine resumes, single line | 0.96 | 1 | 1 | 2 |
 
-在提交阶段，进入 `io_submit` 之前的 P50 为 0.64 µs，从系统调用入口到块请求下发为 2.17 µs。完成后的 12.51 µs 同时覆盖 Linux 完成处理、AIO 完成环可见、owner 取完成和 SPDK 回调。该边界内各步骤的独立时间尚未测量。块设备阶段包括 virtio 队列、虚拟化后端及完成通知回到客户机，宿主机内部没有观测点。
+During the submission phase, the P50 time before entering `io_submit` is 0.64 µs, and the time from system call entry to block request issuance is 2.17 µs. The total time of 12.51 µs includes processing by Linux, visibility of AIO completion, retrieval of completion by owner, and SPDK callback. The independent times of each step within this boundary have not been measured. The block device phase includes the virtio queue, virtualization backend, and notification of completion back to the client. There are no observation points within the host machine.
 
-取第二轮 `trace_id=7000569`，实际发生的是 **3.191 + 330.256 + 23.517 = 356.964 µs**。Linux 提交线程和 ChunkFS 回调线程都是 TID 955908，整个区间这个线程没有被切出。CPU 14 收到块完成通知，CPU 8 执行 SPDK 回调。单看整个窗口的最大值也会掩盖不同成因。默认轮询组有一笔块请求耗时 230 µs，块完成后约 4.90 ms 才执行回调，期间没有记录到 owner 被 Linux 切出；客户机数据不足以定位这笔异常的具体原因。[逐笔观测](../../../tests/benchmarks/results/2026-11-22-server-io/policy-io.csv.gz)
+Taking the second round with `trace_id=7000569`, the actual value is **3.191 + 330.256 + 23.517 = 356.964 µs**. Both the Linux submission thread and the ChunkFS callback thread have the TID 955908, and this thread was not interrupted during the entire interval. The CPU 14 received the block completion notification, and the CPU 8 executed the SPDK callback. Observing the maximum value across the entire window may mask the cause of the issue. In the default polling group, there is a block request that takes 230 µs to complete, and the callback is executed approximately 4.90 ms after the block is completed. No record shows that the owner was interrupted by Linux during this period. The client data is insufficient to determine the specific cause of this anomaly.[Individual observations](../../../tests/benchmarks/results/2026-11-22-server-io/policy-io.csv.gz)
 
-每个用户请求是 4,096 B，布局中每页有效载荷是 4,082 B。默认轮询的 9,216 笔各有一次 spdk blob 数据提交，其中 9,186 笔写 8 KiB，30 笔写 12 KiB。9,180 笔对应一个 Linux 块请求，36 笔对应两个。对两个子请求，表中取首次下发到最后完成的墙钟区间；仅统计一个块请求的样本时，块设备时间占比仍为 94.8%。[每轮物理请求和字节数](../../../tests/benchmarks/results/2026-11-22-server-io/policy-trials.json)
+Each user request carried 4,096 B, and the layout provided 4,082 B of payload per page. With default polling, each of 9,216 requests issued one spdk blob data submission. Of those, 9,186 wrote 8 KiB and 30 wrote 12 KiB. Linux issued one block request in 9,180 cases and two in 36. For two requests, the table measures wall time from the first dispatch to the last completion. Restricting the sample to a single block request still placed 94.8% of the time at the block device. [Physical requests and bytes by run](../../../tests/benchmarks/results/2026-11-22-server-io/policy-trials.json)
 
-## 完成通知和绑核对照
+## Completion notification and CPU affinity
 
-| 9,216 笔/条件，P50 / P99，µs | 默认轮询 | 完成通知 |
+| P50 / P99 (µs), 9,216 operations per configuration | Default polling | Completion notification |
 |---|---:|---:|
-| 仅服务端 trace，spdk blob 提交 → 回调 | 256.66 / 561.69 | 425.97 / 775.21 |
-| 同时记录内核事件，spdk blob 提交 → 回调 | 356.96 / 608.89 | 433.36 / 781.88 |
-| 同时记录内核事件，块完成 → 回调 | 12.51 / 35.24 | 32.93 / 328.32 |
-| 块完成后，owner 未在 CPU 上的时间 | 0 / 0 | 29.91 / 311.06 |
-| 提交到回调内发生 owner 切出的请求 | 7 / 9,216 笔 | 9,216 / 9,216 笔 |
+| Only server-side trace, spdk blob submission → Callback received | 256.66 / 561.69 | 425.97 / 775.21 |
+| Record kernel events simultaneously, spdk blob submission → Callback received | 356.96 / 608.89 | 433.36 / 781.88 |
+| Record kernel events simultaneously, block completion → Callback received | 12.51 / 35.24 | 32.93 / 328.32 |
+| Time when the owner is not on the CPU after the block is completed. | 0 / 0 | 29.91 / 311.06 |
+| Requests where the owner exits during submission to the callback. | 7 / 9,216 blocks. | 9,216 / 9,216 blocks. |
 
-完成通知让 owner 在 IO 等待期间可以睡眠，这段睡眠与设备工作重叠。只看块完成之后，通知模式仍有明显的唤醒尾延迟。默认轮询在六次采集中的块设备时间占比为 91.8%–95.9%。采集内核事件的运行与仅做服务端 trace 的运行有明显时间差，应使用后者估计常规后端延迟，使用同笔内核事件定位耗时。关闭所有逐笔 trace 的普通 SDK 调用，轮询组 P50/P99 为 479.26/953.99 µs。[轮询与完成通知结果](../../../tests/benchmarks/results/2026-11-22-server-io/policy-summary.json)
+Completion notifications allow the owner to sleep during IO waiting periods, overlapping with the device's working time. After only checking block completion, the notification mode still shows a significant wake-up latency. The default polling results show that the block device time accounted for in six collections is 91.8%–95.9%. There is a clear time difference between the operation of collecting kernel events and the operation of only generating server-side traces. The latter should be used to estimate regular backend latency, while the same kernel events can be used to determine processing times. When all individual trace calls are disabled, the P50/P99 values for the polling group are 479.26/953.99 µs.[Results of polling and completion notifications.](../../../tests/benchmarks/results/2026-11-22-server-io/policy-summary.json)
 
-第二组实验使用同一条 virtio 队列，依次让 CPU 8、CPU 14 承担 owner。该队列的 IRQ 64 由 CPU 14 处理。两种位置的客户端 CPU 相同，采集器绑定 CPU 20，采集日志写到 tmpfs，AIO 镜像仍在同一 `/data00` 磁盘上。
+In the second set of experiments, the same virtio queue was used, with CPU 8 and CPU 14 taking on the role of owners in sequence. The IRQ 64 of this queue was handled by CPU 14. The clients in both positions used the same CPU, while the collector was bound to CPU 20. The collected logs were written to tmpfs, and the AIO image remained on the `/data00` disk.
 
-| 默认轮询，P50 / P99，µs | owner CPU 8 | owner CPU 14 |
+| Default polling, P50 / P99 (µs) | owner CPU 8 | owner CPU 14 |
 |---|---:|---:|
-| 块完成 → 回调，采集内核事件 | 22.62 / 33.00 | 3.70 / 13.88 |
-| spdk blob 提交 → 回调，仅服务端 trace | 385.52 / 611.69 | 234.62 / 426.96 |
-| 普通 SDK 调用往返，关闭逐笔 trace 和内核采集 | 530.12 / 993.14 | 706.46 / 1,185.82 |
+| Block completion → callback, kernel event collection. | 22.62 / 33.00 | 3.70 / 13.88 |
+| spdk blob submission → callback, only server-side trace. | 385.52 / 611.69 | 234.62 / 426.96 |
+| Normal SDK call round-trip, disabling individual trace and kernel collection. | 530.12 / 993.14 | 706.46 / 1,185.82 |
 
-六轮中，将 owner 放在 CPU 14 都缩短了后端 P50 和 P99，同时普通请求的往返 P50 和 P99 都上升。在有 trace、未采集内核事件的样本中，逐笔算出的服务端 trace 区间外耗时中位数由 217.69 µs 增至 382.62 µs，具体成因还需独立分解。CPU 14 上的请求也会切给内核 worker，整个 IO 期间 owner 切出的时间 P50 仅 1.33 µs。保留低延迟场景的默认轮询和可配置的 owner 绑核。部署时应同时比较业务往返和存储回调两项指标，物理 NVMe 需要在直通设备上单独测量。[绑核数据](../../../tests/benchmarks/results/2026-11-22-server-io/affinity-summary.json) · [逐笔绑核结果](../../../tests/benchmarks/results/2026-11-22-server-io/affinity-io.csv.gz)
+In all six runs, pinning the owner to CPU 14 reduced backend P50 and P99 but increased ordinary request round-trip P50 and P99. In traced requests without kernel event collection, the median per-request time outside the server trace increased from 217.69 µs to 382.62 µs. Its component costs remain unmeasured. Requests on CPU 14 also used kernel workers. Across the full I/O interval the median time the owner spent off CPU was only 1.33 µs. Keep default polling for low-latency workloads and leave owner affinity configurable. When choosing placement, measure both application round trips and storage callback latency. Physical NVMe requires a separate passthrough measurement. [Affinity summary](../../../tests/benchmarks/results/2026-11-22-server-io/affinity-summary.json) · [Per-request affinity results](../../../tests/benchmarks/results/2026-11-22-server-io/affinity-io.csv.gz)
 
-## 复现与核对
+## Reproduction and verification
 
-归档包含 SDK 驱动源文件、运行脚本、同一时钟上的服务端 trace、按测试镜像物理扇区筛选的块事件以及 owner 的调度事件。每个采集条件都按序号、起止时间、原生 TID、下发与完成的扇区和实际字节数对齐。分析器检查每一笔分段之和，包含所有正式采集样本。应用端点与 perf 使用同机 `CLOCK_MONOTONIC`。Linux 内核的调度记录仅覆盖客户机调度。[运行脚本与分析器](../../../tests/benchmarks/results/2026-11-22-server-io/reproduce.tar.gz) · [原始观测](../../../tests/benchmarks/results/2026-11-22-server-io/observations.tar.xz)
+The archive includes SDK driver source files, running scripts, server traces at the same clock, block events filtered by physical sectors of test images, and owner scheduling events. Each collection condition is recorded by serial number, start and end time, native TID, sectors sent and completed, and actual byte count. The analyzer checks the sum of each segment, including all officially collected samples. The application endpoint and perf use the same `CLOCK_MONOTONIC`. The Linux kernel's scheduling records only cover client scheduling. [Running scripts and analyzers.](../../../tests/benchmarks/results/2026-11-22-server-io/reproduce.tar.gz) · [Original observations.](../../../tests/benchmarks/results/2026-11-22-server-io/observations.tar.xz)
 
-从仓库根目录运行，`BUILD` 指向包含生产 ChunkServer 和 Client 的 Release 目录，`OUT` 指向已创建的空目录。机器需提供相应 CPU、perf tracepoint 访问权限和支持 FIEMAP 的本地文件系统。
+When running from the root directory of the warehouse, `BUILD` points to the Release directory containing the production ChunkServer and Client, while `OUT` points to an empty directory that has been created. The machine must have the necessary CPU resources, access to perf tracepoints, and a local file system that supports FIEMAP.
 
 ```sh
 RESULTS=tests/benchmarks/results/2026-11-22-server-io

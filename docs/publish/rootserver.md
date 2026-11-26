@@ -1,41 +1,90 @@
 # RootServer membership
 
-RootServer registers a ChunkServer's node ID, disk ID and advertised IPv4 endpoint. Multiple RS instances can serve traffic concurrently against the same writable MySQL 8.4/InnoDB database. ChunkServers contact RS over TCP. MetaServer placement, authoritative trim decisions and Blob allocation remain separate responsibilities.
+RootServer is the discovery entry point for SDK, MS and CS. It owns the permanent node-to-disk binding and the current session and network address of each ChunkServer disk. Deploy any number of RS processes against one writable MySQL 8.4/InnoDB database. Each RS can register, renew, resolve and list disks. CS uses this service for membership and peer resolution. MS can use the same Client to discover candidate disks. Chunk placement, seal and trim decisions belong to MS.
 
-## Deployment
+## Deployment and startup
 
-Build with Clang, libc++ and the MariaDB Connector/C development package. Supply a database and credentials. Run the schema command once with a deployment account that can create and inspect tables. Start each service with credentials that can read the version ledger, inspect the schema and read and write the membership tables. All instances serving the same cluster must use the same database. [Metastore configuration](metastore.md)
+Build with Clang, libc++, MariaDB Connector/C and libcurl. Point every RS in the cluster at the same fenced primary. Apply the schema using credentials with DDL privileges. The service account needs schema inspection and ordinary membership reads and writes. [Metastore configuration](metastore.md)
 
 ```sh
 cmake -S . -B build-rs -DKYTE_ENABLE_MYSQL=ON
 cmake --build build-rs --target kytestore_rootserver
 export KYTE_MYSQL_DATABASE=kytestore KYTE_MYSQL_USER=kyte
-# Supply KYTE_MYSQL_PASSWORD through the deployment's credential mechanism.
+export KYTE_RS_CLUSTER_ID=7401
+# Supply the database password through the deployment's credential mechanism.
 build-rs/kytestore_rootserver schema apply
-build-rs/kytestore_rootserver schema check
 build-rs/kytestore_rootserver serve --listen=127.0.0.1 --port=9700 --workers=4
 ```
 
-The default listener is 127.0.0.1:9700. Each worker handles one bounded request at a time. Set a reachable listener and provide each CS with a comma-separated list, for example `--rootserver-endpoints=rs-a.example:9700,rs-b.example:9700` or `KYTE_ROOTSERVER_ENDPOINTS`. CS uses Photon sockets, keeps a working RS as its preferred endpoint and tries alternatives within a shared three-second RPC budget. With an empty list, the CS uses its in-process membership service for standalone operation. The MetaServer heartbeat still uses a mock.
+Assign a distinct nonzero unsigned 64-bit `cluster_id` to each deployment and configure every RS in that deployment with the same value. Set it with `--cluster-id` or `KYTE_RS_CLUSTER_ID`. Only RS needs this setting. `schema apply` provisions the cluster explicitly and can be repeated. `serve` and `schema check` require an existing registry entry. Each entry has a unique, durable `namespace_id`. Provisioning currently initializes it from the cluster ID. Its value is part of persisted Blob IDs and must remain stable for the lifetime of the namespace. New allocations can evolve at RS without changing SDK or MS protocols. [Provisioning and keys](../../src/rootserver/mysql/schema.cc)
 
-The membership RPC assumes a trusted internal network. Its first version uses plaintext TCP and has no peer authentication. MySQL connections can use verified TLS through `KYTE_MYSQL_TLS_CA`. Use a durable single-primary database with fencing on failover. Restoring an earlier database snapshot while old CS sessions are active requires coordinated recovery of those sessions.
+Multiple clusters may share the same MySQL database. Node identities, disk bindings, registration receipts, endpoint claims and MS leases are scoped by cluster. The database schema version is shared. Deploy these binaries against the scoped schema. Schema verification rejects the earlier unscoped tables. [Membership transactions](../../src/rootserver/mysql/store.cc)
 
-## Registration, renewal and resolution
+| Startup or outage | Process and request behavior |
+|---|---|
+| RS starts before MySQL or schema deployment | RS opens its listener and answers valid RPCs with `Unavailable`. A background schema check retries indefinitely, backing off from 100 ms to 3 s. The same PID begins serving after the check succeeds. `schema check` remains a one-shot deployment command. |
+| CS starts before RS | CS opens its local storage and listener. The maintainer retries registration. Chunk requests receive `Unavailable` until CS obtains a lease. Local configuration, disk identity and recovery checks still run. |
+| CS starts before MS | After receiving a root session, CS reports it to an MS discovered through RS. A failed MS acknowledgement schedules another heartbeat within one second of completion. The CS continues local Chunk service while its RS lease is valid. |
+| An RS disappears | The Client tries other configured endpoints within the call deadline. When all RS instances are down, the CS keeps scheduling heartbeats. Its last confirmed lease bounds how long it may serve. |
+| The database disappears or becomes read-only | RS processes remain reachable. They cannot confirm ownership from local memory. Connections are reacquired on subsequent calls. Database unavailability and unknown disk identity have distinct results. |
 
-| Operation | Durable behavior | Caller action |
-|---|---|---|
-| Register | Bind the disk permanently to its node, allocate a session and record its random attempt ID in one transaction. A retry of the same live attempt returns the same session. | Keep the same attempt ID across a lost response or an RS switch. |
-| Renew | Match the disk, node, endpoint and session under a row lock, then advance the renewal counter and expiry. | A superseded session receives Conflict. An expired session receives NotFound and may register with a fresh attempt. |
-| Resolve | Look up the disk on its node and return its current live IP and port. | An unknown binding returns NotFound. An expired or fenced binding returns Unavailable. |
-| Change endpoint | A new registration at the same endpoint takes effect immediately. A port change for the same disk or an IP change for the node waits for the conflicting disk leases. | Busy includes a retry delay in microseconds. A replacement at a reused endpoint fences its previous disk. |
-| Storage or transport failure | A missing physical table, unreachable database or unconfirmed commit cannot grant a lease. | Retry using the same registration attempt or existing session. The CS serves only through its last confirmed local lease. |
+Each CS heartbeat includes `accepts_new_groups`. CS evaluates its allocation watermark and journal health before reporting. RS stores the flag with the disk session and heartbeat sequence. A retry with the same sequence must carry the same flag. The live-disk directory includes the flag and remaining lease in microseconds. Resolve continues to return live disks that have stopped accepting new groups, so existing data remains routable. Apply RS schema version 2 before deploying protocol KRS5. [Membership contract](../../include/kyte/root/membership.h)
 
-The heartbeat defaults to 60 seconds and is dynamically configurable through `heartbeat-interval-seconds`. A holder remains live through exactly two accepted heartbeat periods. RS uses the database clock to persist expiry and the CS takes its serving deadline from its own monotonic clock at request submission. Keep the database clock synchronized across primary changes.
+Configure CS with `--rootserver-endpoints=rs-a.example:9700,rs-b.example:9700` or `KYTE_ROOTSERVER_ENDPOINTS`. Up to 32 seeds can be specified. With an empty list CS uses standalone in-process membership. A clustered CS discovers MS endpoints from RS for its scheduled heartbeat. The heartbeat and its acknowledgement carry the namespace and disk session. [MS heartbeat protocol](../../include/kyte/protocol/meta_heartbeat.h)
 
-A competing address must also observe the same incumbent session and renewal counter for **more than** two of the incumbent's accepted periods on one RS monotonic clock. A successful renewal restarts the wait. Each CS numbers its heartbeat submissions. An older heartbeat that arrives after an acknowledged period change cannot shorten or extend the newer lease. Switching to a different RS, restarting the observer or evicting a cached observation can add another two periods. Every conflicting sibling disk must satisfy this rule before a node can change IP. The RS releases its database transaction while the contender waits.
+### How a disk joins the cluster
 
-## Durable scope
+```mermaid
+sequenceDiagram
+    participant CS as ChunkServer
+    participant RS as RootServer
+    participant DB as MySQL
+    participant MS as MetaServer
+    CS->>RS: Register node, disk and advertised address
+    RS->>DB: Check ownership and incumbent lease
+    alt A different address still owns the lease
+        RS-->>CS: Busy with a retry interval
+        Note over CS: The maintainer retries registration
+    else Registration commits
+        DB-->>RS: Disk session committed
+        RS-->>CS: Session and remaining lease
+        CS->>MS: Heartbeat with node, disk and session
+        MS->>RS: Resolve the disk and verify the session
+        RS-->>MS: Current binding
+        MS-->>CS: Acknowledge the matching session
+    end
+```
 
-`rs_nodes` serializes registration for one node. `rs_disks` stores permanent disk ownership, renewable sessions and a unique index on the advertised endpoint. `rs_attempts` keeps one receipt per successful new registration. Regular renewals update a disk row in place. Version 1 retains registration receipts so a delayed retry of a superseded attempt cannot reacquire the endpoint. The database holds membership per disk and registration history. Chunk contents and per-Chunk records stay outside this schema.
+The RS lease controls when a disk can serve requests. CS retries a missed MS heartbeat while that lease is valid. [CS membership](../../src/service/chunkserver_membership.cc) · [MS heartbeat handling](../../src/metaserver/control_rpc.cc)
 
-The integration suite runs independent RS processes on one real database, drops a successful registration response, races registrations, renews an incumbent during takeover, checks sibling fencing and restarts an RS. In a full SPDK build it also runs a real CS, takes down its preferred RS and verifies that the surviving RS renews its route and that the SDK can still read and write the CS. [Process test](../../tests/ut/run_rootserver.py)
+## Client and consistency
+
+Link the internal CMake target `kyte_root_client` and include `kyte/root/client.h`. MS uses its thread-safe native transport with asynchronous DNS. CS links the optional `kyte_root_client_photon` transport and uses cooperative sockets on its owner thread. The default call budget is three seconds. Reads may supply a shorter timeout in microseconds. Each Client rotates among available endpoints. After a transport failure it may retry the same address once, then switch. A logical call shares an absolute deadline and up to five extra attempts with its discovery requests. The first attempt of a new directory page is ordinary work. Three consecutive endpoint failures open a client-local cooldown. The next caller after expiry probes the endpoint. Repeated failed probes increase the cooldown base from five seconds up to thirty, with jitter. A registration that receives a lease wait remembers the responding RS for the next scheduled attempt. [Client interface](../../include/kyte/root/client.h)
+
+| Operation | Commitment and retry semantics |
+|---|---|
+| `Discover(view)` | Returns the namespace and live MS addresses, including a successful empty directory. The Client reads ordered pages of up to 64 addresses under one deadline. It publishes the result only after all pages succeed. |
+| `PublishMeta(report)` | A ready MS renews its address for two report intervals. A retry with the same instance, sequence and interval preserves its original expiry. Another instance can claim the address after expiry. |
+| `Report(report, 0)` | A successful transaction permanently binds disk to node, assigns a session, updates the endpoint index and records the attempt. Replay the same attempt ID after an uncertain response. A superseded attempt receives `Conflict`. |
+| `Report(report, session)` | RS locks the disk row, checks the holder and orders renewals by heartbeat sequence. Replaying the same sequence and period returns the remaining lease without extending it. An older sequence or a changed period on a duplicate yields `Conflict`. A current but expired session yields `NotFound` and permits fresh registration. |
+| `Resolve(node, disk, endpoint)` | One primary-key lookup returns the live address and session. An unknown binding yields `NotFound`. An expired or fenced binding yields `Unavailable`. A failed lookup leaves the caller's output untouched. |
+| `ListDisks(page, disks)` | One primary read returns up to 1,024 live disks ordered by disk ID, including node, address and current session. The default page holds 64 rows. MS requests 1,024 for placement discovery. Begin with an empty cursor. Pass the last returned disk ID as the exclusive cursor. A short page ends the scan. Each page sees one snapshot. Concurrent membership changes may appear between pages. |
+| Address change | A new registration at the same address can immediately fence its old incarnation. Reusing an address releases its previous disk's route in the same transaction. Changing a disk's port or a node's IP waits for conflicting incumbent leases. `Busy` includes a retry hint in microseconds. |
+| Client failover | A business rejection such as an expired target disk leaves the responding RS available. A shared database failure permits at most one alternate. RS, MS catalog and MS heartbeat replies distinguish endpoint failures, dependency failures and authoritative outcomes. A lost mutation reply stays uncertain until the same request receives a confirmed result. |
+| Unknown outcome or contention | A lost response after submission may return `OutcomeUnknown`. Retry the same intent. Confirmed transaction contention is retried with a fresh transaction up to three attempts within the retry budget. Sustained contention may return `Busy`. |
+
+At 131,072 disks, a complete MS placement refresh reads 129 pages including the final empty page. The 384-byte disk records account for 48 MiB per reader before framing and transport overhead. Each MS maintains its own directory, so simultaneous cold starts multiply this traffic. [Wire format](../../include/kyte/protocol/control_frame.h) · [MS placement reader](../../src/metaserver/placement_directory.cc)
+
+The first successful discovery binds a Client instance to its namespace. All subsequent RS requests carry that namespace, including registration and renewal. A reachable seed from a different namespace returns `NamespaceMismatch` before executing an operation. Configure seeds belonging to the intended cluster since a new Client trusts its first successful discovery. [Wire contract](../../include/kyte/protocol/root_rpc.h)
+
+A caller that starts a lookup on RS B after RS A acknowledged its write observes that commit or a subsequent change. RS sets READ COMMITTED and autocommit on each physical connection, including reconnects. The mutation linearizes at MySQL commit. A lookup or directory page uses a single autocommit statement and checks the database role in that same statement, including empty results. RS has no membership read cache. An expired registration is a normal later change. Applications that retain a resolved address still verify the node and disk at the data connection.
+
+## Leases and durable storage
+
+The configurable heartbeat interval defaults to 60 seconds. A lease lasts two accepted intervals. The CS bounds its local expiry by its monotonic time at submission plus the remaining lease returned by RS. A competing address also has to observe the same incumbent session and renewal counter for more than two periods on one RS monotonic clock. Switching or restarting the observer can delay takeover. The RS releases its transaction while the contender waits.
+
+`rs_clusters` binds cluster identities to namespaces. `rs_metaservers` indexes advertised addresses and leases by cluster. `rs_nodes` serializes arrivals for a node within its cluster. `rs_disks` holds disk identity, address, renewal sequence, counters and expiry, with a unique index on the cluster and advertised endpoint. `rs_attempts` retains one receipt per successful registration so a late retry cannot reacquire a superseded session. Normal heartbeats update a disk row in place. Capacity telemetry, administrative draining and durable MS placement are outside the first membership schema. [Design decisions](../discussion/rootserver-metadata.md)
+
+Configure MySQL for durable acknowledged commits. InnoDB supports flushing redo on each commit with `innodb_flush_log_at_trx_commit=1`. For binary-log durability, use `sync_binlog=1`. A deployment that promotes a new primary must fence the old writer and preserve acknowledged transactions on the promoted member. RS rejects reads and membership changes when the endpoint is read-only, redo is not flushed on commit, or an enabled binary log is not synchronized on commit. Keep primary clocks synchronized and coordinate session recovery before exposing a restored older database. These internal RPCs use plaintext TCP on the trusted cluster network. The MySQL connection supports verified TLS. [InnoDB durability](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) · [Binary log durability](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html#sysvar_sync_binlog)
+
+The process suite starts an SPDK AIO CS before RS and its MS heartbeat test peer. The chaos suite runs three RS processes and real MySQL, checks concurrent histories, drops replies, interrupts transactions and restarts processes. It can also create an exclusive MySQL daemon for database crash and read-only tests. [Running the tests](../../tests/README.md#rootserver-chaos)

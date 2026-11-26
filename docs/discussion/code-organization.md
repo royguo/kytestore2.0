@@ -1,53 +1,44 @@
-# 代码组织约定
+# Code organization
 
-2026-11-17 起，新增和重构代码遵循以下约定：
+Starting from 2026-11-17, new and refactored code must follow these conventions:
 
-- 源码、测试、构建脚本和文档示例中的代码注释统一使用英文。根目录的 `README.md` 使用英文，公开 SDK 的示例以可编译的应用为准。
-- 不使用匿名 namespace。模块私有操作归入所属类的 private/static 成员；
-  有独立职责的辅助逻辑使用具名工具类，不堆积跨领域全局工具函数。
-- 状态归入有生命周期的对象。进程级状态确实必须共享时，由具名类封装，
-  说明初始化、并发与释放约束；避免隐式可变全局状态。
-- 跨模块共享的核心 struct、enum、配置、默认值和协议字段集中定义。
-  实现专属的 worker mailbox、RAII guard、句柄等继续放在所属类，避免扩大公共接口。
-- 编码/校验和传输/IO 分开；布局、版本、CRC 覆盖范围只有一个定义。
-  只支持当前协议，不加入旧格式兼容分支。
-- 用户使用 SDK；内部 RPC Client、ClientCore 和 C ABI 保持 Client 命名。
-  Client 不能因共享协议而链接 Server、ChunkFS、SPDK 或管理服务。
-- Chunk 是单节点数据单元，Blob 是终端用户看到的分布式对象。文档和面向人的诊断统一将其在 SPDK 上的物理对象称为 **spdk blob**。Blobstore 指管理这些对象的存储层。调用上游接口时使用原名，例如 `spdk_blob_sync_md`。
-- 优先控制热路径的分配和复制：只读借用参数使用 `const&`、`std::string_view` 或 `std::span`，
-  不为比较/切片构造字符串；需要持有的数据明确取得所有权。异步或协程等待期间必须保证借用对象存活，
-  会并发变化的状态仍应保留必要快照，不能为了省复制暴露不稳定引用。
-- 固定尺寸、枚举映射、标签和能在编译期求值的纯函数使用 `constexpr`；批量缓冲预分配并复用，
-  所有权转移用 move 或容器交换。避免对局部返回值滥加 `std::move` 破坏复制消除。
-  保持实现简单，用 Release 基准验证关键路径收益，不为语法形式引入复杂模板或自建框架。
+- The code comments in the source code, test files, build scripts, and documentation examples should all be in English. The `README.md` in the root directory should also be in English. Examples of the public SDK should be based on compilable applications.
+- Do not use anonymous namespaces. Private operations of modules are included as private/static members of their respective classes. Auxiliary logic with independent responsibilities uses named utility classes, avoiding the accumulation of cross-domain global utility functions.
+- States are classified as objects with a lifecycle. When process-level states must be shared, they are encapsulated by named classes, which define initialization, concurrency, and release constraints. This helps to avoid implicit global mutable states.
+- Core struct, enum, configuration, default values, and protocol fields are centrally defined for cross-module sharing. Exclusive worker mailbox, RAII guard, handle, etc., are continued to be placed in their respective classes to avoid expanding the public interface.
+- Coding/checksum transmission/IO are separated. Layout, version, and CRC coverage are defined in only one way. Only the current protocol is supported, and no compatibility with old formats is added.
+- Users utilize SDKs. Internal RPC Clients, ClientCore, and C ABI maintain the naming convention of Clients. Clients cannot connect to Servers, ChunkFS, SPDK, or management services through shared protocols.
+- Chunk is a single-node data unit, whereas Blob is the distributed object that end-users access. The documentation and human-centered diagnostics refer to these physical objects in SPDK as **spdk blob**. Blobstore is the storage layer responsible for managing these objects. When calling upstream APIs, use the original names, such as `spdk_blob_sync_md`.
+- Priority control over the allocation and replication of the hot path: The read-only borrowing parameters should use `const&`, `std::string_view`, or `std::span`. Do not construct strings from comparisons/slicing. The data to be held must have clear ownership. During asynchronous or coroutine waiting, the borrowing object must be kept alive. States that are changing concurrently should still have necessary snapshots preserved, and unstable references should not be exposed to avoid instability.
+- Fixed-size data structures, enumerated mappings, labels, and pure functions that can be evaluated at compile time should use `constexpr`. Batch buffering should involve pre-allocation and reuse, with ownership transfer using move or container exchanges. Avoid excessive use of `std::move` to prevent breaking down copy elimination. Keep implementations simple, verify key path benefits using Release benchmarks, and avoid introducing complex templates or custom frameworks for syntax forms.
 
-| 职责 | 唯一入口 |
+| Responsibility | Entry point |
 |---|---|
-| 公开 C ABI 状态/IO 尺寸 | `include/kytestore/c/{status,io_limits,client}.h` |
-| 单节点 SDK 参数 | `include/kytestore/chunk_options.h` 管理连接限制、创建容量、预分配与封存参数 |
-| 物理分片参数 | `include/kytestore/client/chunk_profile.h` 由 Client、协议、存储和修复共用 |
-| Blob 创建契约 | `include/kytestore/blob_sdk.h` 使用 `replica_type.h` 的共同枚举 |
-| SDK 和内部 Client 连接选项及默认值 | `include/kytestore/chunk_options.h` 的 `ChunkSdkOptions`，内部别名为 `ClientOptions`，C API 初始化函数复用同一组默认值 |
-| 内部 Client ChunkInfo/统计/请求来源 | `include/kytestore/client/types.h`；错误语义在 `client/result.h` |
-| Chunk 状态、Page/PageBuffer/ChunkBuffer、KVRecord、恢复统计、journal 记录 | `include/kyte/chunk_types.h` |
-| 后端、RPC、admin、进程内存和绑核、metrics、`chunk_meta_checkpoint`、journal 选项与默认值 | `include/kyte/chunkserver_options.h`；准入沿用 `include/kyte/admission.h` |
-| 进程配置、内存规划、资源报告 | `include/kyte/chunkserver_config.h` |
-| 元数据子额度、容器分配器与容量统计 | `include/kyte/metadata_budget.h`，上限默认值在 `chunkserver_options.h` |
-| RPC wire v11 帧及编码 | `include/kytestore/protocol/chunk_rpc.h` 的 `FrameCodec`，不依赖 Photon/Server |
-| Photon 帧传输/截止时间 | `include/kyte/photon_wire.h` 的 `PhotonWireIO` |
-| 数据 page / Sealed footer | `include/kyte/protocol/chunk_format.h` 的 `ChunkFormat` |
-| 页和元数据共用的小端字段编解码 | `include/kyte/protocol/metadata_encoding.h` 的 `MetadataEncoding` |
-| identity / journal / `chunk_meta_checkpoint` | `include/kyte/protocol/metadata_format.h` 的领域格式类 |
-| SPDK 持久映射属性 | `include/kyte/protocol/spdk_mapping.h` 的 `SpdkMappingFormat` |
-| admin HTTP 边界 | `include/kyte/protocol/admin_http.h` |
-| 节点本地管理入口 | `include/kyte/chunkserver_admin.h` 的 `ChunkServerAdminEndpoint`；独立模块才称 AdminServer |
-| metrics 快照、计数与桶 | `include/kyte/metrics_types.h`；编码与 reporter 接口在 `include/kyte/metrics.h` |
-| IO 分层阶段、请求上下文和资源统计 | `include/kyte/io_metrics.h`；显式传递，不用 thread_local 当前请求 |
-| 标准 Remote Write schema | `proto/prometheus/remote_write.proto`，CMake 生成代码；无私有上传外壳 |
-| 通用数字解析、时间、线程 ID | `include/kytestore/system_util.h` 的 `SystemUtil` |
-| 元数据 FD/目录资源及同步 IO | `include/kyte/io_util.h` 的 `IoUtil` |
-| Photon 栈/安全 fiber 构造 | `include/kyte/photon_memory.h` 的 `PhotonMemory` |
-| 辅助线程 affinity | `include/kytestore/thread_placement.h` 的 `ThreadPlacement` |
-| 启动预检查 / 策略作用域 | `include/kyte/process_resources.h` 的 `ProcessResources` |
+| Public C ABI status/IO size | `include/kytestore/c/{status,io_limits,client}.h` |
+| Single-node SDK parameters | `include/kytestore/chunk_options.h` manages connection limits, creation capacity, pre-allocation, and sealing parameters |
+| Physical shard parameters | `include/kytestore/client/chunk_profile.h` is shared by Client, protocol, storage, and repairs |
+| Blob creation contract | `include/kytestore/blob_sdk.h` uses the common enumeration of `replica_type.h` |
+| SDK and internal Client connection options and default values | `ChunkSdkOptions` in `include/kytestore/chunk_options.h`, internally named `ClientOptions`. The C API initialization function reuses the same set of default values. |
+| Internal Client ChunkInfo/statistics/request sources | `include/kytestore/client/types.h`. Incorrect semantics at `client/result.h` |
+| Chunk status, Page/PageBuffer/ChunkBuffer, KVRecord, recovery statistics, journal records | `include/kyte/chunk_types.h` |
+| Backend, RPC, admin, process memory and binding cores, metrics, `chunk_meta_checkpoint`, journal options and default values | `include/kyte/chunkserver_options.h`. The system continues to use `include/kyte/admission.h` for authorization processes. |
+| Process configuration, memory planning, and resource reports | `include/kyte/chunkserver_config.h` |
+| Metadata sub-quotas, container allocator, and capacity statistics | `include/kyte/metadata_budget.h`: The default value for the upper limit is set to `chunkserver_options.h`. |
+| RPC wire v11 frames and encoding | The `FrameCodec` in `include/kytestore/protocol/chunk_rpc.h` does not depend on Photon/Server. |
+| Photon frame transmission/timeout | `PhotonWireIO` in `include/kyte/photon_wire.h` |
+| Data page/Sealed footer | `ChunkFormat` in `include/kyte/protocol/chunk_format.h` |
+| Byte-endian encoding and decoding for pages and metadata | `MetadataEncoding` from `include/kyte/protocol/metadata_encoding.h` |
+| identity / journal / `chunk_meta_checkpoint` | `include/kyte/protocol/metadata_format.h`'s domain-specific format classes |
+| SPDK persistent mapping properties | `include/kyte/protocol/spdk_mapping.h`'s `SpdkMappingFormat` |
+| admin HTTP boundaries | `include/kyte/protocol/admin_http.h` |
+| Node local management interface | `ChunkServerAdminEndpoint` in `include/kyte/chunkserver_admin.h`. An independent module is called AdminServer |
+| Metrics snapshots, counts, and buckets | `include/kyte/metrics_types.h`". Encoding and reporter interface are located in `include/kyte/metrics.h` |
+| IO tiering phases, request context, and resource statistics | `include/kyte/io_metrics.h`. Explicit passing, no need for thread_local for the current request |
+| Standard Remote Write schema | `proto/prometheus/remote_write.proto`, CMake generates the code. No private upload shell. |
+| General numerical analysis, time, thread ID | `SystemUtil` in `include/kytestore/system_util.h` |
+| Metadata FD/directory resources and synchronous IO | `IoUtil` in `include/kyte/io_util.h` |
+| Photon stack/safety fiber construction | `include/kyte/photon_memory.h`'s `PhotonMemory` |
+| Auxiliary thread affinity | `ThreadPlacement` in `include/kytestore/thread_placement.h` |
+| Pre-check upon startup/Policy scope | `ProcessResources` in `include/kyte/process_resources.h` |
 
-检查当前构建目录对应的源码时，可从仓库根目录运行 `rg -n 'namespace\s*\{' include src tools tests`。同一模块的实现和测试分别使用具名作用域，文件私有状态应保留内部链接。
+When checking the source code corresponding to the current build directory, you can run `rg -n 'namespace\s*\{' include src tools tests` from the root directory of the repository. Implementations and tests for the same module use named scopes, and the private state of files should be retained within internal links.

@@ -1,196 +1,170 @@
-# 单机 ChunkServer 加固计划
+# Single-node ChunkServer hardening plan
 
-更新于 2026-11-19，新增[后台任务迁移与监控计划](#后台任务迁移与监控计划)。基于当前工作树的生产能力评估，不把既有行覆盖率或
-SPDK malloc 基准等同于物理设备、资源耗尽和长稳验证。
+Updated on 2026-11-19, new [Migrating and monitoring background tasks](#migrating-and-monitoring-background-tasks) added. Based on the current production capacity assessment of the working tree, existing row coverage or SPDK malloc benchmarks are not equated with physical devices, resource exhaustion, and long-term stability verification.
 
-截至 `cf90d29`，整页错位、文件空洞静默错误和缺失 journal 误初始化已有修复及回归。
-单笔慢 IO 触发节点级准入拒绝的问题已修复。已完成排队写期限和 SPDK AIO 异步 flush。外部停止命令已覆盖永久缺失完成事件时的限时退出。设备持续故障时自动隔离与重新上线仍待交付。[异步 flush](../../tests/chaos/results/2026-11-18-native-flush/README.md) [停机记录](../../tests/chaos/results/2026-11-18-shutdown/summary.json)
-依据见[单机可靠性审查](chunkserver-reliability.md)，交付与验收见[阶段 4 执行顺序](#阶段-4-执行顺序)。
+As of `cf90d29`, issues such as misaligned pages, empty files, silent errors, and missing journal entries have been resolved. The problem of slow IO causing node-level access denial has also been fixed. Queuing duration settings and SPDK AIO asynchronous flushing functions have been implemented properly. External stop commands now cover the temporary exit scenarios when events related to missing resources occur. However, the automatic isolation and reconnection mechanisms in case of continuous device failures still need to be implemented before delivery. For more details on [Asynchronous flush](../../tests/chaos/results/2026-11-18-native-flush/README.md) and [Shutdown records](../../tests/chaos/results/2026-11-18-shutdown/summary.json), see [Standalone Reliability Review](chunkserver-reliability.md). Delivery and acceptance procedures can be found in [Phase 4 execution order](#phase-4-execution-order).
 
-## 范围与约定
+## Scope and conventions
 
-- 用户入口继续称 SDK；C ABI、ClientCore、ChunkServerClient 称 Client。
-- 单 Chunk 单写者、追加写、精确读取；跨 SDK handle 的写者归属由应用保证。
-- 普通 Append ACK 表示 IO completion；保持 best-effort 恢复，不增加逐 Append WAL、
-  ACK ledger 或 exactly-once 协议。
-- 开发阶段只实现最新格式，不新增旧格式兼容分支。
-- 阶段 1、2 已完成；阶段 3 已开始交付 ChunkServer 指标与日志，性能与规模继续单独验收。
-- 本轮新增及重构代码不使用匿名 namespace；工具逻辑归入具名类或所属类，
-  核心数据结构、配置和协议按领域集中定义，调用方不重复声明布局或默认值。
+- The user interface is referred to as SDK. C ABI, ClientCore, and ChunkServerClient are referred to as Client.
+- Single Chunk Single Writer, Append Write, Precise Read. Writers across SDKs are guaranteed by the application.
+- The ordinary Append ACK represents IO completion. It maintains a best-effort recovery mechanism, without increasing the per-append WAL, ACK ledger, or exactly-once protocol.
+- Only the latest format is implemented during the development phase. No new compatibility branches for old formats are added.
+- Phase 1 and 2 have been completed. Phase 3 has started delivering ChunkServer metrics and logs. Performance and scale will continue to be evaluated separately.
+- In this round, new and refactored code does not use anonymous namespaces. Tool logic is incorporated into named classes or related classes. Core data structures, configurations, and protocols are defined centrally by domain. Callers do not need to repeatedly declare layouts or default values.
 
-## 后台任务迁移与监控计划
+## Migrating and monitoring background tasks
 
-宿主使用一份周期表注册维护任务，启动预检按实际启用的任务计算协程栈和 FD。每项在独立的 Photon owner 协程内运行，同类任务最多一轮在途。到期、轮转通知、在线改周期和退出由 maintainer 处理。各模块保留执行逻辑与测试。[注册与生命周期](../../src/service/chunkserver_host.cc) · [任务名和周期](../../include/kyte/maintenance_types.h)
+The host uses a periodic table to register maintenance tasks and initiates pre-checking to calculate the coroutine stack and FDs based on the actually activated tasks. Each task runs within a separate Photon owner coroutine, and tasks of the same type can be processed at most once during transit. Expiration, rotation notifications, online changes to the periodic schedule, and task exit are handled by the maintainer. Each module retains its execution logic and testing processes. [Registration and Lifecycle](../../src/service/chunkserver_host.cc) · [Task Name and Period](../../include/kyte/maintenance_types.h)
 
-| 任务 | 默认触发 | 执行边界 |
+| Task | Default trigger | Execution boundary |
 |---|---|---|
-| chunk_meta_checkpoint | 周期 60 秒，另有满段通知 | 固定已同步的 journal 前缀，后台合并并发布快照和 head。前台满段只执行物理切换。 |
-| recovery | 5 秒 | 恢复模块串行复查可重试的 Broken，重试未完成的物理删除。 |
-| metrics | 启动首份，此后 30 秒，可热改 | reporter 在 owner 复制有界快照，编码、汇总日志、HTTP 及退避由现有上报线程处理。 |
-| rpc_watchdog | 100 ms | RPC 模块更新请求年龄和准入观察窗口，嵌入模式使用同一调度实现。 |
-| retention | 轮转发布通知、重启积压、30 秒重试 | journal 模块在辅助线程验证并删除过期代。运行中按归档截止 chunk_journal_sn 和代号定位，保留两代快照及前代截止点以后所有必需的 journal 段。 |
-| blob_audit | SPDK 启动后及每 30 秒 | SPDK 模块每批最多检查 256 个 locator 或目录槽，记录孤儿、缺失、重复、无效和跳过数。 |
-| tombstones | 5 秒 | 物理回收成功后，用现有 journal 持久化引用原 Delete chunk_journal_sn 的释放事件，再把目录槽交还空闲链表。 |
+| chunk_meta_checkpoint | Period is 60 seconds, with additional notifications for full segments. | Fixed journal prefix for already synchronized data. Background merging and snapshot and head release. Physical switching is only performed during full segments in the foreground. |
+| recovery | 5 seconds | Recovery module serializes and retries Broken tasks, and retries incomplete physical deletions. |
+| metrics | Start the first instance, then within 30 seconds, hot modification is possible. | The reporter copies bounded snapshots to the owner, encodes and aggregates logs, handles HTTP requests, and implements backoff mechanisms through existing reporting threads. |
+| rpc_watchdog | 100 ms | The RPC module updates the request age and admission observation window, with the embedding mode using the same scheduling mechanism. |
+| retention | Rotational release notifications, restart backlogs, and 30-second retries are implemented. | The journal module assists threads in verifying and deleting expired versions. During operation, it locates by the archiving deadline chunk_journal_sn and code name. It retains two snapshots and all necessary journal segments after the deadline of the previous generation. |
+| blob_audit | SPDK is activated and checked every 30 seconds. | Each batch of SPDK modules checks up to 256 locators or directory slots, recording orphaned, missing, duplicate, invalid, and skipped entries. |
+| tombstones | 5 seconds | After the physical recycling is successful, use the existing journal to persistently reference the release event of the original Delete chunk_journal_sn, and then return the directory slot to the idle linked list. |
 
-`maintenance_*` 反映调度延迟、在途时长、完成、失败和耗时分布。checkpoint 的屏障等待、锚点发布，以及修复、物理回收、目录释放、对账、上报缓存和远端确认分别计量。[指标定义](chunkserver-metrics.md)
+`maintenance_*` reflects the distribution of scheduling delays, transit times, completion rates, failures, and processing times. The measurement includes barrier waits during checkpoints, anchor release, as well as repairs, physical recycling, directory release, reconciliation, cache reporting, and remote confirmation.[Metric definitions](chunkserver-metrics.md)
 
-设备持续挂起时，后台复查仍可能占住一个设备 IO 槽。下一阶段需为低优先级数据页 CRC 巡检确定 IO 预算，再随分布式层接入健康副本和修复来源。对已报告的孤儿及重复映射，需先获得可证明的归属再执行物理处置。[故障与恢复约定](lifecycle-recovery.md)
+When devices remain in a suspended state, background rechecks may still occupy an IO slot. In the next phase, it is necessary to determine the IO budget for CRC inspections of low-priority data pages. Then, healthy replicas and source repairs will be integrated at the distributed layer level. For reported orphaned and duplicate mappings, it is necessary to obtain a proven ownership before performing physical disposal.[Fault and recovery conventions](lifecycle-recovery.md)
 
-接入验收覆盖模块 UT、两轮 SPDK AIO 混沌、同 ID 重建竞争与带校验的读写和生命周期混合负载。高频 checkpoint 下的数据吞吐有回退，继续跟踪 P99 与轮转开销。[逐轮数据](../../tests/chaos/results/2026-11-19-maintenance-jobs/summary.json)
+Access acceptance covers modules such as UT, two-wheeled SPDK AIO chaos, same ID reconstruction competition, as well as read-write operations with verification and mixed loads involving lifecycle. Data throughput under high-frequency checkpoints shows a decline, and we continue to track P99 and round-turn overhead.[Data in rounds](../../tests/chaos/results/2026-11-19-maintenance-jobs/summary.json)
 
-`chunk_meta_checkpoint` 已改为读取已同步的活动段前缀和所需归档段，支持快照期间追加及跨段恢复。[实现与复测](chunk-meta-checkpoint.md)
+`chunk_meta_checkpoint` has been modified to read the prefix of the synchronized active segments and the required archived segments, supporting additional segments during snapshots and cross-segment recovery.[Implementation and testing](chunk-meta-checkpoint.md)
 
-## 阶段 1：恢复、内存与 journal（已完成）
+## Phase 1: recovery, memory and the journal (complete)
 
-| 子任务 | 改动 | 验收要求 |
+| Subtask | Change | Acceptance requirements |
 |---|---|---|
-| 1.1 恢复错误分类 | 区分确定损坏、缺失和资源/操作失败；文件与 SPDK 路径一致 | EMFILE 重启失败后无新 Broken journal；恢复资源后所有健康 Chunk 可读；真实 CRC/footer 损坏仍隔离 |
-| 1.2 统一内存预算 | C++ 堆与显式预留的外部内存共用总预算，保留普通对象/DMA 分工；暴露用量、峰值、拒绝 | 多线程、对齐分配、跨线程释放、配额耗尽和回收验证；预算不重复计费为实际 payload；准确说明与 RSS 的边界 |
-| 1.3 OOM 收敛 | RPC 连接/请求、存储状态变更、journal/checkpoint worker 设置异常边界 | 分配失败返回明确错误；计数、锁和连接可回收；可能已修改的数据不得被误报为未执行；错误处理避免再次分配 |
-| 1.4 journal 生命周期 | 分批回放，checkpoint 建立生命周期截止 chunk_journal_sn，轮转并回收过期代 | 多次轮转后恢复一致，保留待回收 Deleted 并重放已持久化的目录释放。最新 checkpoint 损坏时可从上一代和桥接 journal 恢复。 |
-| 1.5 回归与证据 | 统一 UT 增加资源及轮转场景，复测 EMFILE；运行文件/SPDK 配置回归 | 保存命令、结果与边界；不沿用旧覆盖率声称新代码达到原覆盖率 |
+| 1.1 Recovery error classification | Differentiate between confirmed damage, missing resources, and resource/operation failures. Ensure file paths are consistent with SPDK paths. | After EMFILE restart failure, no new Broken journal found. All healthy Chunks are readable after resource restoration. The actual CRC/footer corruption remains isolated. |
+| 1.2 Unified Memory Budget | The total budget for sharing external memory with C++ heaps and explicit reservations is maintained, with separate allocation for ordinary objects/DMA operations. Exposure of usage, peak values, and rejects | Multithreading, aligned allocation, cross-thread release, quota exhaustion and recycling verification. Budget non-duplication billing refers to the actual payload. Clearly define the boundaries with RSS. |
+| 1.3 OOM Convergence | Abnormal boundaries are set for RPC connections/requests, storage status changes, and journal/checkpoint worker settings | Clear errors are returned for allocation failures. Counts, locks, and connections can be reclaimed. Data that may have been modified should not be falsely reported as not executed. Error handling prevents reallocation |
+| 1.4 Journal Lifecycle | Batch playback, checkpoint creation has a lifecycle limit of chunk_journal_sn, with rotation and recycling of expired instances | After multiple rotations, consistency is restored. The Deleted files are retained for recycling, and the persisted directories are released. When the latest checkpoint is damaged, it can be restored from the previous generation and bridging journal. |
+| 1.5 Regression and Evidence | Unified UT increases resources and rotates scenarios, re-testing EMFILE. Running files/SPDK configurations undergo regression | Save commands, results, and boundaries. Do not use old coverage claims to assert that new code achieves the same coverage |
 
-内存第一版的硬预算指被计费的活跃 C++ 分配和外部预留总量。
-Photon 栈按分配尺寸计费，allocator 保留页、OS 辅助栈、内核 socket 内存等仍不能用该数字直接证明 RSS 上界；
-部署级进程硬上限与运行余量应在配置阶段明确，不把准入字节数叫作进程内存硬限制。
+The hard budget for the first version of memory refers to the total amount of active C++ allocation and external reservations that are charged. The Photon stack is charged based on the allocation size, while the allocator reserves pages, OS auxiliary stacks, kernel sockets, and other memory that cannot be directly proven by this number to limit the upper bound of RSS. The hard limit and remaining capacity of deployed processes should be clearly defined during the configuration phase. Do not refer to the number of allowed bytes as the hard limit for process memory.
 
-## 阶段 2：配置与启动逻辑（已完成）
+## Phase 2: configuration and startup (complete)
 
-| 子任务 | 目标与验收 |
+| Subtask | Goal and acceptance criteria |
 |---|---|
-| 单一配置模型 | CLI、环境、默认值和在线参数有唯一来源、明确优先级；拒绝未知参数、溢出及不适用的后端选项 |
-| 消除重复与分歧 | 合并两套 runner 的通用初始化、信号、admin、checkpoint、退出逻辑；修复 SPDK 忽略 KYTE_ADMIN_PORT |
-| 参数关系 | 区分进程预算、准入预算、DMA 池、SPDK 预留、tail cache、Chunk 容量及请求 hard limit；统一交叉校验 |
-| 启动检查 | 启动时输出有效配置与来源；检查目录/设备身份、内存和 FD 余量；失败时完整清理资源 |
-| 部署资源 | 显式 CPU/NUMA、运行内存余量与部署硬上限；避免 runtime 与辅助线程意外争用同一核 |
-| 回归矩阵 | 文件与 SPDK 后端对同名通用参数有一致行为；无重复默认值和静默忽略的参数 |
-| 代码组织 | 配置/核心类型/协议采用集中头文件；工具逻辑归入具名类；重构入口移除匿名 namespace，保留 Client/Server 构建边界 |
+| Single configuration model | CLI, environment, default values, and online parameters have a unique source and clear priorities. Unknown parameters, overflows, and incompatible backend options are rejected |
+| Eliminate duplication and discrepancies | Merge the common initialization, signals, admin, checkpoint, and exit logic of the two sets of runners. Fix SPDK ignoring KYTE_ADMIN_PORT |
+| Parameter relationships | Differentiate between process budget, access budget, DMA pool, SPDK reservation, tail cache, Chunk capacity, and request hard limit. Unify cross-verification. |
+| Start Inspection | Output valid configuration and sources at startup. Check directory/device identity, memory, and remaining FD resources. Fully clean up resources in case of failure. |
+| Deployment resources | Explicit CPU/NUMA, remaining running memory and deployment hardware limits. Avoid unexpected contention for the same core between runtime and auxiliary threads |
+| Regression Matrix | The file and SPDK backend have consistent behavior regarding common parameters with the same name. There are no duplicate default values, and parameters that are silently ignored are not present. |
+| Code organization | The configuration/core type/protocol adopt centralized header files. Tool logic is categorized into named classes. The refactoring of the entry removes anonymous namespaces, retaining the Client/Server construction boundary. |
 
-## 后续阶段
+## Subsequent phases
 
-阶段 3 先交付 ChunkServer 标准监控接入，AdminServer 独立服务后续实现，约束见
-[AdminServer 与 metrics 设计](adminserver-metrics.md)。节点默认每 30 秒聚合上报，
-使用标准 Remote Write；接入用户自建 Prometheus 时不依赖私有上传协议。
-ChunkServer 首版已实现周期聚合日志、可在线修改周期、Remote Write 和本地 OpenMetrics，
-使用说明及边界见 [ChunkServer metrics](chunkserver-metrics.md)。AdminServer 尚未实现。
+Phase 3 first delivers the ChunkServer standard monitoring integration. The AdminServer will be implemented later. For details, refer to [AdminServer and metrics design](adminserver-metrics.md). Nodes will aggregate and report data every 30 seconds, using the standard Remote Write method. When users create their own Prometheus instances, they do not need to rely on a private upload protocol. The first version of ChunkServer already implements periodic log aggregation, allows online modification of periods, Remote Write, and local OpenMetrics. For detailed instructions and limitations, refer to [ChunkServer metrics](chunkserver-metrics.md). The AdminServer has not yet been implemented.
 
-| 阶段 | 工作 | 验收依据 |
+| Phase | Work | Acceptance criteria |
 |---|---|---|
-| 3 可观测性 | 分层延迟、错误/拒绝原因、内存池、空间、checkpoint 健康；低开销日志与有界请求 tracing | 运行中可定位压力来源和故障，无需退出进程；指标避免按 Chunk ID 建立高基数序列 |
-| 4 可用性与规模 | FD/spdk blob handle 管理、海量目录、设备挂死检测与排空策略、长稳混沌 | 资源占用收敛；资源故障不污染持久状态；挂死时能进入明确的停止准入/进程恢复流程 |
-| 5 性能验证 | 分层设备/ChunkFS/RPC/SDK 基准；单 Chunk 聚合写退化；大/小 IO 隔离；减少页封装复制 | 物理 NVMe/真实网络、多轮相同参数 A/B、P99 和 CPU/内存证据；不预先声称全链路 zero-copy 或已达极限 |
+| 3 Observability | Layered latency, reasons for errors/rejections, memory pool, space, checkpoint health. Low-cost logging and bounded request tracing | During operation, it is possible to locate the source of pressure and faults without needing to exit the process. Metrics avoid establishing a high cardinality sequence by Chunk ID. |
+| 4 Availability and Scale | FD/spdk blob handle management, massive directories, device deadlock detection and evacuation policies, long-term stability chaos testing | Resource usage convergence. Resource failures do not contaminate persistent state. In case of deadlock, a clear stop access/process recovery process can be initiated |
+| 5 Performance Verification | Layered Device/ChunkFS/RPC/SDK Benchmark. Single Chunk Aggregated Write Degradation. Separation of Large/Small IO. Reduction of Page Enclosing Replication | Physical NVMe/actual network, multiple rounds of A/B tests with the same parameters, P99 and CPU/memory metrics. Do not preclaim full-link zero-copy or reaching limits |
 
-## 阶段 4 执行顺序
+## Phase 4 execution order
 
-基线为 `cf90d29` 在 `/data00` 独立镜像上的 SPDK AIO。三轮共 216 个场景，成功读取的字节比对差异为 0，但三轮均有可用性失败。单个读没有完成回调时，另一个 Chunk 的读返回 `Busy`，发出 SIGTERM 后 2 秒仍未退出。给 AIO flush 注入 200 ms 延迟时，三轮的 `/stats` 分别耗时 201.1、201.6、201.2 ms。[原始汇总](../../tests/chaos/results/2026-11-18/summary.json)
+The baseline is `cf90d29`, which is an SPDK AIO on an independent image at `/data00`. There are 216 scenarios in total. The difference in the number of bytes successfully read is 0, but all three scenarios experienced availability failures. When the read operation for a single task was not completed, the read of another chunk returned `Busy`, and it remained in this state for 2 seconds after sending the SIGTERM signal. When a 200 ms delay was introduced during the AIO flush, the processing times for `/stats` were 201.1, 201.6, and 201.2 ms, respectively. [Raw summary](../../tests/chaos/results/2026-11-18/summary.json)
 
-### 分布式联调前的三个改动
+### Three changes before distributed integration
 
-三项改动都沿用同一个绑核的 Photon/SPDK owner。从 RPC 收包、原位 CRC、提交 IO、收取完成事件（CQE）到回包，用户态代码留在这个 OS 线程。一个请求的 fiber 等设备时让出执行权，owner 可以处理其他请求和完成事件。写入时 socket 的 iovec 指向请求 DMA 页的 payload，读取时响应 iovec 引用 SPDK 刚填充并校验的页。资源排队只记录请求和额度，跨等待保留原页的所有权。[SPDK owner 与 poller](../../src/chunkserver/spdk_chunk.cc)、[RPC 页收发](../../src/transport/photon_chunk_server.cc)、[现有复制边界](dma-zero-copy.md)
+All three modifications use the same Photon/SPDK owner. From RPC packet reception, in-place CRC, IO submission, CQE receipt to packet return, user-space code is retained in this OS thread. When a request's fiber or other devices are being processed, the execution rights are relinquished, allowing the owner to handle other requests and completion events. During writing, the socket's iovec points to the payload of the requested DMA page, while during reading, the response iovec references the page just filled and verified by SPDK. Resource queuing only records requests and quotas. Ownership of pages is retained across waits.[SPDK owner and poller](../../src/chunkserver/spdk_chunk.cc), [RPC page sending and receiving](../../src/transport/photon_chunk_server.cc), [Existing replication boundaries](dma-zero-copy.md)
 
-| 顺序 | 实现范围 | 必须通过的故障试验 |
+| Order | Implementation scope | Required fault test |
 |---|---|---|
-| 1 · 隔离单个慢 IO | 已交付固定 QPS 限速，保留请求数、字节和 DMA 硬预算。最老请求年龄、延迟及失败率只作观测。后续再评估延迟准入。服务端写锁和 IO 槽已共用请求截止时间，首笔数据 IO 提交前再次检查。 | 有至少两个 IO 槽且有剩余 DMA 时，扣住 Chunk A 的回调，同时读取 Sealed Chunk B 的非尾页，核对 B 的真实 AIO 提交、完成和内容。分别测永不完成、读写回调迟到、同 Chunk 排队写过期，以及额度耗尽后的有界拒绝。 |
-| 2 · 同一 owner 异步 flush | 已在固定版本的 Linux SPDK AIO bdev 中实现原生异步 FLUSH，复用普通 IO 的 channel、完成队列与 poller。使用现有 NVMe bdev 的原生 flush 路径。单个 Chunk 的首次写标记、footer 及 journal 按下述顺序推进。依赖补丁纳入仓库的可复现构建。 | 将测试注入点从同步 `fsync` 移至目标镜像的 flush 完成交付。owner 持有真实 CQE 并按单调时钟延迟交付 200 ms，持续轮询、释放其他 CQE。用新提交的非尾页读和管理请求验证进展，确认 Seal 始终等到 flush 和 journal 完成。另验提交队列满、错误完成、冷 spdk blob 打开和各持久化边界中途退出。 |
-| 3 · 整盘停顿时限时排空 | 现有 poller 分开记录 owner 心跳、设备真实提交和完成进度、最老在途年龄，覆盖数据及 flush。仅在有在途 IO 时判断无进展，必要时在预算内发一笔探测。确认设备停顿或长期挂起 IO 耗尽额度后，owner 停收数据、停发新 checkpoint，继续 poll 排空。进程外 supervisor 观察心跳和排空期限，负责超期终止、启动新实例，数据页和设备 channel 始终归原 owner。 | 分开测空闲、单笔卡住但其他 IO 有完成、全盘停止完成、owner 卡在系统调用、CPU 竞争。即使 owner 仍有心跳，也要执行已启动的排空期限。确认旧实例已退出、盘锁已释放且旧 IO 已收敛或被设备隔离，才重开原盘。若未能隔离，节点保持离线并告警。 |
+| 1 · Isolating individual slow IOs | Fixed QPS rate limit has been implemented, retaining the number of requests, bytes, and DMA hard budget. The oldest request age, latency, and failure rate are only for observation purposes. Latency access will be re-evaluated later. Server-side write locks and IO slots share the request deadline, and rechecking will be performed before the first data IO is submitted. | When there are at least two IO slots and there is remaining DMA, the callback for Chunk A is suspended. At the same time, the non-ending pages of Sealed Chunk B are read to verify the true AIO submission, completion, and content of B. Tests include never completing, delayed read/write callbacks, write queue expiration for the same Chunk, and bounded rejection when the quota is exhausted. |
+| 2 · Asynchronous flush for the same owner | Native asynchronous FLUSH has been implemented in the fixed version of Linux SPDK AIO bdev, utilizing the channel, completion queue, and poller of ordinary IO. The native FLUSH path of the existing NVMe bdev is used. The first write marker, footer, and journal of a single Chunk are advanced in the following order. The dependency on patches is included in the reproducible build repository. | The test injection point has been moved from synchronous `fsync` to the target image, where the flush operation is completed. The owner holds the actual CQE and delivers the request with a monotonic clock delay of 200 ms. The system continuously polls and releases other CQE resources. Progress is verified by new submission of non-final page read and management requests. It is ensured that Seal waits for the flush and journal operations to complete. Additionally, it is checked that the submission queue is full, error completion occurs, the cold spdk blob is open, and all persistence boundaries exit mid-process. |
+| 3 · Evacuation during full disk pause time limit | The existing poller separately records the owner's heartbeat, the device's actual submission and completion progress, the oldest pending age, covers the data, and performs flush. Only when there is no progress in pending IO, a probe is sent within the budget when necessary. Upon confirming that the device is paused or has been in a long-term suspended state with exhausted IO quota, the owner stops receiving data and issuing new checkpoints, and continues to poll for emptying. The external supervisor observes the heartbeat and emptying deadline, is responsible for terminating if the deadline is exceeded, starting a new instance, and ensuring that data pages and device channels remain under the ownership of the original owner. | Measure idle time separately, detect single blockage with completed other I/Os, complete full disk stop, owner stuck in system call, CPU contention. Even if the owner still has a heartbeat, the initiated evacuation period must be executed. Confirm that the old instance has exited, the disk lock has been released, and the old I/Os have converged or been isolated by the device before reopening the original disk. If isolation fails, the node remains offline and an alarm is issued. |
 
-当前 `Completion` 在请求 fiber 的栈上。第一版让已提交的请求保留这个 fiber、DMA、回调上下文、spdk blob 引用、IO 槽和必要的写锁，直到真实完成或旧实例安全终止。回调只结算一次，设备仍在途的资源始终计入上限。确定尚未执行的排队写过期用 `DeadlineExceeded`，额度耗尽用 `Busy`。修改可能已执行而响应丢失时，SDK 返回 `OutcomeUnknown` 并禁止自动重放。一次设备超时只影响运行时健康，持久化 `Broken` 需要损坏证据。
+The current `Completion` is on the stack of the requesting fiber. Version 1 retains the submitted request's fiber, DMA, callback context, spdk blob reference, IO slot, and necessary write locks until the actual completion or the old instance safely terminates. The callback is only executed once, and resources still in transit are always counted towards the upper limit. Unexecuted queued writes that exceed the `DeadlineExceeded` are marked as `Busy`. If modifications have been made but the response is lost, the SDK returns `OutcomeUnknown` and disables automatic replay. A single device timeout only affects runtime health. Persistent `Broken` status requires evidence of damage.
 
-#### AIO 持久化与元数据
+#### AIO durability and metadata
 
-- ChunkFS 继续调用 `spdk_bdev_flush`。AIO 驱动用 `io_prep_fsync` 在当前 channel 的 `io_ctx` 向原镜像 fd 提交 `IOCB_CMD_FSYNC`，复用 bdev 请求内的 IOCB。flush 无 payload，长度和读写 flags 为零。恰好提交一笔才计入在途，`EAGAIN` 走有界背压。原 owner 的 poller 收到结果为 0 的 CQE 才完成 barrier，失败沿原请求上报。服务就绪前检查后端支持，遇到不支持的实现要报错。Linux 5.15 的文件同步由内核工作队列执行，ChunkServer 的提交、轮询、回调均留在 owner。直通 NVMe 在设备需要 flush 时走原生队列。[SPDK AIO 源码](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/module/bdev/aio/bdev_aio.c#L205-L273)、[Linux AIO fsync](https://github.com/torvalds/linux/blob/v5.15/fs/aio.c#L1484-L1511)
-- 显式等待前置写完成再提交 barrier。首次写先持久化 spdk blob 的首次写标记，再提交数据。Seal 按 footer 写完成、镜像 flush 完成、Sealed journal 持久化、回复成功的顺序推进。Delete 先持久化 tombstone 再回收 spdk blob。普通 Append 继续按数据 IO 完成回复。首次写通过对应 spdk blob 的标记和 pin 在原 owner 等待，Create、Delete 的最终 flush 也在目录锁外完成，等待期间其他 Chunk 可以打开冷 spdk blob。[ChunkFS](../../src/chunkserver/spdk_chunk.cc)、[Chunk 生命周期](../../src/chunkserver/local_chunk.cc)
-- Create、Seal、Delete 的成功回复还依赖单独的 journal 文件，journal 满段会触发 checkpoint。两者现有实现均使用工作线程。按完整请求链路的 RTC 要求，将这部分作为第 2 项的单独提交。在同一 owner 上用有界元数据 io_uring（关闭 SQPOLL）提交 journal 的对齐写和 datasync，以及 checkpoint 的分批写、文件 fsync、链接或重命名发布及目录 fsync。回到 owner 后推进 chunk_journal_sn 和状态。启动时枚举并校验现有代，运行中按已知代回收，保留最近两份有效快照和桥接 journal。沿用原有持久化格式及次序，在轮转期间逐步注入失败或杀进程，验收原盘重启。[Journal](../../src/chunkserver/chunk_journal.cc)、[Checkpoint](../../src/chunkserver/photon_chunk_meta_checkpoint.cc)
+- ChunkFS continues to call `spdk_bdev_flush`. The AIO driver uses `io_prep_fsync` to submit `IOCB_CMD_FSYNC` to the original fd in the current channel's `io_ctx`, reusing the IOCB within the bdev request. The flush has no payload, with a length and read/write flags both set to zero. Only when exactly one IO is submitted is it counted as in transit. If `EAGAIN` occurs, there is bounded backpressure. The poller of the original owner completes the barrier only after receiving a CQE with a result of 0. If it fails, the error is reported along with the original request. Before the service is ready, it is necessary to check whether the backend supports this feature. If it does not support it, an error should be reported. In Linux 5.15, file synchronization is performed by the kernel work queue. The submission, polling, and callback operations of ChunkServer remain within the owner. For direct NVMe access, the native queue is used when the device needs to be flushed. [SPDK AIO source code](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/module/bdev/aio/bdev_aio.c#L205-L273), [Linux AIO fsync](https://github.com/torvalds/linux/blob/v5.15/fs/aio.c#L1484-L1511)
+- Explicitly wait for the pre-write to complete before submitting the barrier. The first write first persists the first-write marker of the spdk blob, and then the data is submitted. Seal progresses in the order of completion of the footer write, image flush, Sealed journal persistence, and successful response. Delete first persists the tombstone and then reclaims the spdk blob. The regular Append continues to respond according to the completion of data IO. The first write waits for the original owner through the marker and pin of the corresponding spdk blob. The final flush of Create and Delete is also completed outside of the directory lock, allowing other Chunks to open the cold spdk blob during the waiting period.[ChunkFS](../../src/chunkserver/spdk_chunk.cc), [Chunk Lifecycle](../../src/chunkserver/local_chunk.cc)
+- Successful Create, Seal and Delete also depend on a separate journal file. A full segment triggers a checkpoint. At the time of this review both paths used worker threads. To meet the end-to-end RTC requirement, the plan treats this part of item 2 as a separate change. A bounded metadata io_uring on the same owner, with SQPOLL disabled, would submit aligned journal writes and datasync, batched checkpoint writes, file fsync, publication by link or rename, and directory fsync. The owner would then advance chunk_journal_sn and publish state. Startup would enumerate and validate existing generations. Runtime reclamation would use the known generations and retain the two latest valid snapshots plus their bridging journal. Preserve the persistence format and ordering. Inject faults or kill the process at successive rotation steps and verify restart on the same disk. [Journal](../../src/chunkserver/chunk_journal.cc) · [Checkpoint](../../src/chunkserver/photon_chunk_meta_checkpoint.cc)
 
-2026-11-18 在本机 Linux 5.15.120、`/data00` ext4 独立 O_DIRECT 文件做了原生 libaio 探测。每轮单线程依次执行 128 次 4 KiB 写、等待写完成、提交完整 fsync，最后重开文件逐块读取比对。三轮 384 次 flush 在提交返回后的首次零超时轮询均尚未完成，随后由各轮同一 TID 收到全部成功 CQE，1.5 MiB 读回一致。三轮 flush 提交 P99 为 5.8、3.7、4.5 µs。同时探测到本机 `io_uring_setup(flags=0)` 成功，内核报告支持 WRITEV、FSYNC、OPENAT、LINKAT、RENAMEAT 和 UNLINKAT。现有 Photon 构建关闭了 io_uring。现已完成 SPDK AIO 补丁及端到端故障延迟验证。journal/checkpoint 的元数据 ring 与真实掉电验收属于后续工作。
+2026-11-18: In native Linux 5.15.120 and `/data00` ext4, independent O_DIRECT files were tested using libaio. Each thread performed 128 4 KiB write operations, waited for write completion, and committed full FSYNC. Finally, the file was read in blocks for comparison. After three rounds of 384 flushes, the first zero-timer round after commit return was still incomplete. However, all CQE requests with the same TID were successfully completed in each round, and 1.5 MiB of data was read back. The P99 times for the three rounds of flushes were 5.8, 3.7, and 4.5 µs, respectively. Additionally, it was detected that `io_uring_setup(flags=0)` was successfully implemented on the local system. The kernel reported support for WRITEV, FSYNC, OPENAT, LINKAT, RENAMEAT, and UNLINKAT. The existing Photon build has io_uring disabled. SPDK AIO patches and end-to-end fault latency verification have been completed. Metadata processing for journal/checkpoint and real-world power failure acceptance are subsequent tasks.
 
-#### 混沌与性能验收
+#### Chaos and performance acceptance tests
 
-以下是建议的 AIO 试验门槛，生产超时另按部署设备和负载校准。
+The following are the recommended thresholds for AIO experiments. For production timeouts, adjust according to the deployment equipment and load.
 
-- 复用种子 `20261118/19/20`，要求三轮均通过新增断言。所有成功 Read 与独立保存的输入逐字节相同，健康见证 Chunk 保持可读，已确认 Delete 的 ID 不复活。对原有 78 个进程崩溃样例，继续逐例记录已 ACK 数据的丢失量，以基线的 0 字节作为这组样例的回归门槛。另行注入的尾部介质损坏按可验证前缀及回退标志验收。
-- 在测试构建全量采集 owner TID 及页地址，对照 socket iovec 的 payload、ChunkFS 页基址、后端 IO 缓冲与回包 iovec。按逻辑页 payload 对齐的完整页读写要求 `staging_copy_bytes=0`，并核对每一页地址及范围。非对齐尾页另计现有复制字节，普通 TCP 仍有内核复制。所有权断言覆盖成功、错误和迟到完成。[已有 DMA 边界](dma-zero-copy.md)
-- 延迟交付真实 CQE 的试验检查协程调度、DMA 生命周期和 ACK 顺序。另在真实存储压力下测提交耗时、完成耗时及 owner poll 间隔，区分 `io_submit` 自身停顿与设备内部串行。设备全盘停顿时验收有界准入、诊断和退出，健康物理读进展只在设备仍处理其他命令的场景验收。[已有提交耗时对照](../benchmarks/2026-11-16/aio-submit-investigation.md)
-- 在预热、固定 owner 核且无额外 CPU 竞争的条件下，收集至少 100 个与延迟 flush 重叠的管理请求，目标 `/stats` P99 低于 50 ms。全盘挂起试验暂用 500 ms 无进展阈值、1 秒排空预算，从持续无进展开始到旧进程退出的目标为 2 秒。另记新进程启动、恢复和首次成功物理读的时间。
-- 在同机同盘上用关闭注入的 Release 二进制对比 `cf90d29`，至少五组配对运行，覆盖 4 KiB、64 KiB、大 IO 和多 Chunk 混合读写。对照吞吐、P99、CPU、DMA 峰值与复制字节。若吞吐中位数下降超过 5%，先复测并定位原因再合入。
+- Reuse seeds `20261118/19/20`, requiring all three rounds to pass the new assertion. All successfully read and independently saved inputs are identical bit by bit. The healthy witness Chunk remains readable, and IDs that have been confirmed to be deleted cannot be revived. For the 78 process crash examples, continue to record the amount of lost data that has been acknowledged, with 0 bytes as the baseline threshold for this set of examples. The separately injected failure of the tail media will be accepted based on verifiable prefixes and rollback flags.
+- In the test construction, we collect the full collection owner TID and page addresses, and compare them with the payload of the socket iovec, the page base address of ChunkFS, and the backend IO buffer and return packet iovec. The logical page payload should be aligned to read and write complete pages. `staging_copy_bytes=0`. We also verify the address and range of each page. For non-aligned last pages, additional bytes are counted for replication. For ordinary TCP, kernel replication is still performed. The ownership assertion covers successful, error, and late completion scenarios. [Existing DMA Boundaries](dma-zero-copy.md)
+- Test the scheduling of the experiment check process, the DMA lifecycle, and the ACK sequence for the delayed delivery of the actual CQE. Additionally, measure the submission time, completion time, and owner poll interval under real storage pressure, distinguishing between the pauses of `io_submit` itself and internal device delays. When the device experiences a full stoppage, acceptance criteria for bounded access, diagnosis, and exit should be applied. The health of physical read progress should only be evaluated when the device is still processing other commands.[Existing Submission Time Comparison](../benchmarks/2026-11-16/aio-submit-investigation.md)
+- Under preheating conditions, with a fixed owner core and no additional CPU competition, collect at least 100 management requests that overlap with delayed flushes. The P99 latency of the target `/stats` should be below 50 ms. For the full disk suspension test, a 500 ms progress threshold and a 1-second evacuation budget are used. The target time from starting without progress to the old process exiting is 2 seconds. Also record the time when the new process starts, resumes, and successfully performs a first physical read.
+- Compare Release binaries on the same machine and disk with disabled injection. Conduct at least five paired runs for `cf90d29`. Cover mixed read and write operations of 4 KiB, 64 KiB, large IO, and multiple Chunks. Compare throughput, P99, CPU usage, DMA peak values, and copied bytes. If the median throughput decreases by more than 5%, remeasure and identify the cause before integrating the results.
 
-### 生产放量前的后续工作
+### Remaining work before production rollout
 
-| 优先级 | 工作 | 验收依据 |
+| Priority | Work | Acceptance criteria |
 |---|---|---|
-| P1 · 内存压力 | 后台采集实际 cgroup v1/v2 限制、事件与 RSS。在总预算内为诊断和退出预留资源。受压时先收紧数据准入，回收可驱逐的尾页与空闲 DMA。 | 在独立可写 cgroup 内制造内存竞争和真实 OOM-kill，分别检查有余量时继续服务、解除压力后恢复，以及被杀后重开原盘。保存内核事件和数据比对。本机只读 cgroup 上的分配器注入单独计数。 |
-| P1 · IO 错误与 Client 重连 | 已贯通 Linux AIO 到 SDK 的 NoSpace、IoTimeout 与 IoError。后续为失效通道增加带退避重连，供新请求使用。 | 用读请求或确定未修改数据的请求注入 ENOSPC、ETIMEDOUT，在 RPC 和 SDK 分别验证 `NoSpace`、`IoTimeout`，并核对故障日志。只能确认通用 IO 错误时保留 `IoError`。写入后回包丢失时应返回 `OutcomeUnknown`，重连后按原 offset 核对内容及无重复追加。仅凭 GetInfo 的长度无法判断该请求是否成功。 |
-| P1 · 元数据与长稳 | 先提供只读 checkpoint/journal 诊断，定位磁盘身份、段、chunk_journal_sn、CRC 和缺失范围。按 1 千、10 万实际 Chunk 拉升负载，穿插增删、轮转、重启、CPU 竞争和慢日志接收端。 | 损坏元数据保持原样，已删除 ID 不复活。记录恢复时间、扫描字节、FD/spdk blob、RSS/DMA 高水位及健康读 P99，至少跑一轮 24 小时，识别随轮次持续增长的资源。直通 NVMe、硬件 reset 和断电另需对应环境。 |
+| P1 · Memory Pressure | Collect the actual cgroup v1/v2 limits and events, along with process RSS, in the background. Reserve part of the total budget for diagnostics and shutdown. Under pressure, first restrict data admission, then reclaim evictable tail pages and idle DMA buffers. | Create memory competition and actual OOM-kill within an independent writable cgroup. Check whether service can continue when there is remaining resources, restore after pressure is relieved, and restart the original disk after being killed. Save kernel events and compare data. Inject a separate count into the allocator on the local read-only cgroup. |
+| P1 · IO Errors and Client Reconnection | We have established a connection between Linux AIO and the SDK for NoSpace, IoTimeout, and IoError. For the deprecated channels, we have added a backoff reconnect mechanism for new requests. | Use read requests or requests to confirm that no data has been modified to trigger ENOSPC and ETIMEDOUT. Verify `NoSpace` and `IoTimeout` in RPC and SDK, and check the fault log. Keep `IoError` only when a general IO error is confirmed. If the response packet is lost after writing, return `OutcomeUnknown`. After reconnection, verify the content at the original offset and avoid duplicate additions. The length of the GetInfo response alone cannot determine whether the request was successful. |
+| P1 · Metadata and Long-Term Stability | First provide read-only checkpoint and journal diagnostics that identify the disk, segment, chunk_journal_sn, CRC and missing ranges. Increase the load from 1 thousand to 100 thousand real Chunks, interleaving Create, Delete, rotation, restart, CPU contention and a slow log receiver. | corrupted metadata remains unchanged, deleted IDs cannot be revived. Record recovery time, scanned bytes, FD/spdk blob, RSS/DMA high watermark, and healthy read P99, run for at least one cycle over 24 hours, to identify resources that grow with each cycle. Direct access to NVMe, hardware reset, and power failure require corresponding environments. |
 
-三个联调前改动共用同一组低基数指标，包括在途 IO 数与最老年龄、提交与完成数、owner 心跳延迟、flush 排队和耗时、准入拒绝及退出原因。Chunk ID、请求 tag、操作、offset、底层错误放在限频事件日志，便于按请求核对注入、完成、退出及恢复。
+The three changes before joint debugging share the same set of low cardinality metrics, including the number of IOs in transit, the oldest age, the number of submissions and completions, the owner heartbeat delay, the queue length and duration of flushing, as well as access denials and reasons for exit. Chunk ID, request tag, operation, offset, and underlying errors are recorded in the frequency-limited event log, facilitating verification of injection, completion, exit, and recovery based on requests.
 
-## 已确认的起点问题
+## Confirmed initial issues
 
-- EMFILE：50 个已验证健康 Chunk，在 NOFILE=32 下重启后 28 个被永久误标 Broken；
-  恢复正常上限仍不可读，数据文件哈希不变。
-- journal：完整历史常驻内存且每次从 chunk_journal_sn 0 回放，没有安全轮转。
-- 内存：当前局部队列/缓存/DMA 上限没有统一总预算；RPC/存储有未捕获分配异常。
-- 性能：已有 SPDK malloc 基准中单 Chunk 64 KiB 聚合写下降 16.2%；物理 NVMe 未验证。
+- EMFILE: 50 verified healthy Chunks. After restarting under NOFILE=32, 28 were permanently mislabeled as Broken. The normal upper limit has not been restored, and the data file hash remains unchanged.
+- journal: Complete historical data is permanently stored in memory, and each playback is from chunk_journal_sn 0. There is no security rotation.
+- Memory: The current upper limits for local queues/caches/DMA do not have a unified budget. RPC/storage have uncaptured allocation exceptions.
+- Performance: In the existing SPDK malloc benchmark, the aggregate write performance for Chunk 64 KiB has decreased by 16.2%. This has not been verified for physical NVMe.
 
-## 阶段 1 实施结果
+## Phase 1 results
 
-| 子项 | 交付与验证 |
+| Item | Deliverable and verification |
 |---|---|
-| 恢复分类 | 文件 open/stat/read/truncate/sync 与 SPDK read/write/flush 操作错误直接中止恢复；只有确认损坏才进入 Broken。50 个健康 Chunk 在 NOFILE=32 下恢复失败，journal 原字节不变；恢复资源后 50/50 可读。内存不足和 SPDK IoTimeout 也不污染持久状态 |
-| 内存预算 | jemalloc/system 下的全局 C++ 分配、Photon 栈与 SPDK 外部预留共享预算；standalone 默认 1 GiB、启动参数 `--memory-limit-mib`；admin 暴露总量、分项、峰值、拒绝数。实际多线程分配、对齐与跨线程释放验证通过 |
-| OOM 收敛 | RPC/admin handler、连接注册、存储修改、后台 journal/checkpoint 与文件启动资源有清理边界。Read OOM 后原连接仍可用；修改效果不确定时 fence store；目录发布失败禁止轮转。修复当前 Photon `thread_create11` 在栈分配失败后解引用空指针的调用风险，启动/accept 预算耗尽均验证 |
-| journal 治理 | 生产恢复分批回放、不常驻全历史；默认每段最多 65,536 条事件；按全局 cutoff chunk_journal_sn 发布 checkpoint 并轮转。正常保留两代快照、一段桥接日志和活跃后缀，保留 Deleted；最新快照损坏可回退；四个轮转故障点及 journal 提交后目录发布失败验证通过 |
+| Recovery Classification | File operations such as open, stat, read, truncate, and sync, as well as SPDK read/write and flush operations, can be directly aborted and recovered from errors. Only when damage is confirmed will it be classified as Broken. Recovery fails when there are 50 healthy Chunks under NOFILE=32, and the original bytes of the journal remain unchanged. After recovering the resources, 50/50 readability is achieved. Insufficient memory and SPDK IoTimeout also do not affect the persistent state. |
+| Memory budget | Global C++ allocation under jemalloc/system, Photon stack, and SPDK-related external reserved resources. For standalone mode, the default value is 1 GiB. This can be adjusted using the `--memory-limit-mib` startup parameter. The system also provides information on total resources allocated, individual usage patterns, peak usage levels, and the number of requests that were rejected. Actual multi-threaded allocation, alignment, and cross-thread release mechanisms have been verified to be working properly. |
+| OOM Convergence | RPC/admin handler, connection registration, storage modification, background journal/checkpoint, and file startup resources have cleanup boundaries. After Read OOM, the original connection remains available. When the modification effect is uncertain, use fence store. If directory publishing fails, rotation is prohibited. Fixed the risk of calling dereferencing an empty pointer after stack allocation failure in the current Photon `thread_create11`. Verification is performed when the startup/accept budget is exhausted. |
+| Journal Governance | Production recovery is batch playback, not full historical retention. By default, each segment contains up to 65,536 events. Checkpoints are published according to the global cutoff chunk_journal_sn and rotated. Normally, two generations of snapshots, a segment of bridging logs, and active suffixes are retained, with Deleted files also preserved. If the latest snapshot is damaged, it can be rolled back. Verification passes for the failure points and directory publication failures after four rotations and journal submissions. |
 
-| 验收 | 最终结果 |
+| Acceptance | Final result |
 |---|---|
 | Debug + Photon/SPDK + fault | 36/36 |
-| Release + Photon/SPDK，无 fault | 33/33 |
-| 最小 Release，system allocator | 9/9 |
-| 清空计数后仅完整 UT 的自有生产代码行覆盖率 | **3837 / 4089 = 93.84%**；函数 95.9%，分支 54.6% |
-| 实际 standalone 配置 | 256 MiB 文件服务完成纯 C Client 读写且 stats 对账；非法/溢出限额拒绝；128 MiB 下 SPDK 外部预留明确 OutOfMemory |
+| Release + Photon/SPDK, No Fault | 33/33 |
+| Minimum Release, System Allocator | 9/9 |
+| Only complete UT's own production code line coverage after clearing the count | **3837 / 4089 = 93.84%**. Function: 95.9%, Branch: 54.6% |
+| Actual Standalone Configuration | 256 MiB file service completed pure C Client read/write operations with stat reconciliation. Rejected due to illegal/overflow limits; 128 MiB below SPDK external reservation clearly OutOfMemory |
 
-证据、命令、二进制 SHA、工作树源码哈希见
-[阶段 1 测试结果](../../tests/ut/results/2026-11-17-hardening/README.md)。
-最新契约见 [恢复](lifecycle-recovery.md)、[内存预算](memory-budget.md) 和
-[API](single-node-api.md)。
+Evidence, commands, binary SHA, and working tree source code hashes are provided in [Phase 1 Test Results](../../tests/ut/results/2026-11-17-hardening/README.md). The latest contract details can be found in [Restoration](lifecycle-recovery.md), [Memory budget](memory-budget.md), and [API](single-node-api.md).
 
-本次升级为 **journal format 2 / checkpoint format 3**，按开发阶段约定不提供旧格式兼容或
-自动迁移；旧目录不会被自动重建。page format 2、Chunk footer format 3、wire v3 不变。
-普通 Append 仍没有逐写 journal/flush。未进行新的性能 A/B、物理 NVMe 或掉电验收。
+This upgrade adopts the **journal format 2 / checkpoint format 3** approach. As per the development phase agreement, compatibility with the old format or automatic migration is not provided. The old directories will not be automatically rebuilt. The page format 2, Chunk footer format 3, and wire v3 remain unchanged. The standard Append operation still does not support write-by-write journal/flush functionality. No new performance A/B tests, physical NVMe tests, or power failure acceptance tests have been conducted.
 
-## 阶段 2 实施结果
+## Phase 2 results
 
-| 子项 | 交付 |
+| Item | Deliverable |
 |---|---|
-| 配置模型 | `ChunkServerConfigLoader` 统一 CLI > 已注册环境变量 > 默认值；重复、未知、溢出及后端不适用参数明确拒绝；输出有效配置与来源 |
-| 公共 host | 删除重复的 file/SPDK runner；共用恢复、RPC/admin、checkpoint、信号、排空与清理。两种后端均遵守 `KYTE_ADMIN_PORT`；在线配置重启后回到解析出的启动值 |
-| 参数关系 | 总预算、runtime/SPDK/DMA、控制及连接 fiber 栈、tail cache、准入量和工作余量统一规划；自动推导连接数。在线请求/字节上限受启动资源限制；自动 journal 轮转与周期 checkpoint 共用配置 batch |
-| 资源预检 | `--check-config` 不产生磁盘副作用；检查目录、AIO 镜像、NVMe BDF/既有驱动、NOFILE、可见 cgroup v2 内存限制；部分启动失败后释放 listener/磁盘锁 |
-| CPU / NUMA | owner 绑核，journal/checkpoint/lifecycle 与 DPDK 控制线程使用 helper mask；支持显式 NUMA 内存绑定并恢复旧策略。逻辑 CPU affinity 经进程实测；单核 fallback 明确报告共用 |
-| 代码组织 | 核心 Chunk/Client struct、统一 options、RPC 操作号/槽位、page/footer、identity/journal/checkpoint、SPDK mapping 集中定义。新增/重构生产逻辑采用具名类和成员函数；纯协议与 Photon IO 分离 |
+| Configuration Model | `ChunkServerConfigLoader` unified CLI > registered environment variables > default values. Repeated, unknown, overflow, and backend-incompatible parameters are explicitly rejected. Output valid configuration and source |
+| Public host | Delete duplicate file/SPDK runners. Share recovery, RPC/admin, checkpoint, signaling, emptying, and cleaning functions. Both backends adhere to `KYTE_ADMIN_PORT`. Online configuration will revert to the resolved startup values after restarting. |
+| Parameter relationships | Total budget, runtime/SPDK/DMA, control and connection fiber stack, tail cache, admission and working surplus are planned uniformly. The number of connections is automatically derived. The upper limit of online requests/byte is limited by startup resources. Automatic journal rotation and periodic checkpoint sharing are configured with batch. |
+| Resource pre-inspection | `--check-config` does not cause any disk side effects. It checks the directory, AIO images, NVMe BDF/existing drivers, NOFILE, and visible cgroup v2 memory limits. Releases listener/disk locks after some startup failures |
+| CPU / NUMA | "Owner" refers to the core binding, while "journal/checkpoint/lifecycle" and DPDK control threads use the "helper mask". It supports explicit NUMA memory binding and restores the old policy. The "logical CPU affinity" is tested through processes; "single-core fallback" is clearly reported as shared." |
+| Code organization | Core Chunk/Client struct, unified options, RPC operation number/slot, page/footer, identity/journal/checkpoint, SPDK mapping are centrally defined. New/refined production logic uses named classes and member functions. Pure protocols are separated from Photon IO. |
 
-配置细节与全部参数见 [server-configuration.md](server-configuration.md)，
-类型/协议入口与后续代码规则见 [code-organization.md](code-organization.md)。
-最新验证结果记录在 [阶段 2 测试证据](../../tests/ut/results/2026-11-17-config/README.md)。
-Debug 39/39、Release 36/36、仅文件后端 31/31、最小构建 10/10，独立安装消费者 1/1；
-最终代码清空计数后仅 UT 的生产行覆盖率为 **4206/4452 = 94.47%**。
-本轮没有改变 page 2 / footer 3 / journal 2 / checkpoint 3 / wire 3 的版本，
-没有添加兼容分支或逐 Append WAL/flush。
+Configuration details and all parameters can be found in [server-configuration.md](server-configuration.md). Type/protocol entry and subsequent code rules can be found in [code-organization.md](code-organization.md). The latest verification results are recorded in [Phase 2 test evidence](../../tests/ut/results/2026-11-17-config/README.md). Debug 39/39, Release 36/36, only file backend 31/31, minimum build 10/10, independent installation of consumers 1/1. After clearing the final code, the production line coverage for UT was **4206/4452 = 94.47%**. This round did not change the versions of page 2 / footer 3 / journal 2 / checkpoint 3 / wire 3. No compatible branches were added, and WAL/flush was not performed sequentially.
 
-## 下一阶段需解决的具体问题
+## Issues for the next phase
 
-| 优先级 | 当前问题 | 下一阶段交付 |
+| Priority | Current issue | Next deliverable |
 |---|---|---|
-| 已交付 | Append/Read 分层耗时、DMA 等待/占用、SPDK 回调与恢复分离、复制字节、准入原因；默认请求采样 1/64 | 验证与既有聚合写回退归因见 [分层性能报告](../benchmarks/2026-11-17/io-layer-performance.md)；文件后端仍无独立回调计时 |
-| 已交付 | ClientCore 排队/聚合/CRC 分层，SDK/C 快照与 OpenMetrics，writer/tail/DMA/data IO/恢复/上报队列监控 | [客户端与队列性能报告](../benchmarks/2026-11-17/client-metrics-performance.md)；硬件 SQ/CQ、Photon runnable、metadata helper 队列仍未细分 |
-| 已交付（2026-11-18） | RPC 与数据页共用 DMA，完整 CRC 前不写入/发成功头；独立请求容量与 IO 深度，新增 request DMA / io_wait 监控 | [设计及边界](dma-zero-copy.md)、[多轮对照](../../tests/benchmarks/results/2026-11-18-dma/README.md)；尾页小量复制和 TCP 内核复制保留 |
-| P0 | checkpoint/journal 清理失败、空间耗尽、OOM 缺少持续健康视图 | 阶段 3：checkpoint 最近成功/失败、journal chunk_journal_sn/段大小/保留字节、空间、FD/spdk blob、内存分项和拒绝；低基数指标与告警条件 |
-| P1 | 当前 tracing 仅有有界事件片段，logger 同步输出仍可能影响 owner | 阶段 3：采样请求 ID/跨层关联、有界缓冲、限频及丢弃计数；测量日志/追踪开启与关闭的开销 |
-| 部分交付 / P0 | FD/spdk blob 有界 pin/LRU、空 spdk blob 快速恢复、无 Trim 位图已实现；目录/快照临时副本和 Deleted tombstone 仍增长 | 下一步：元数据记录预算、流式 checkpoint load、tombstone 紧凑表示；见 [规模加固](chunk-scale-hardening.md) |
-| 部分交付 / P0 | 受监督停止已具备排空期限，完整的设备无进展检测、故障隔离与自动上线尚待交付 | 按[阶段 4 执行顺序](#阶段-4-执行顺序)验证单 IO 隔离、整盘无进展时退出和原盘重启 |
-| P1 | 真实 NVMe/网络尚未验收；小 IO 写收益不稳定；聚合写已有网络 CRC 软件成本归因，历史 -16.2% 幅度未稳定复现 | 阶段 5：真实设备多轮 A/B、64 KiB 写 CPU profile、混合 IO、慢客户端占页、监控持续开销 |
+| Delivered | Append/Read latency, DMA latency/occupation, SPDK callback and recovery separation, byte replication, access reasons. Default request sampling is 1/64 | For verification and attribution of existing aggregate write back, see [Hierarchical performance report](../benchmarks/2026-11-17/io-layer-performance.md). There is still no independent callback timer for the file backend. |
+| Delivered | ClientCore queuing/aggregation/CRC layering, SDK/C snapshots and OpenMetrics, writer/tail/DMA/data IO/ restoration/reporting queue monitoring | [Client and queue performance report](../benchmarks/2026-11-17/client-metrics-performance.md). Hardware SQ/CQ, Photon runnable, and metadata helper queues are still not subdivided |
+| Delivered (2026-11-18) | RPC and data pages share DMA, no successful write/send without complete CRC. Independent request capacity and IO depth, additional monitoring for request DMA / io_wait | [Design and boundaries](dma-zero-copy.md), [Multiple rounds comparison](../../tests/benchmarks/results/2026-11-18-dma/README.md). Retained small amounts of copy from the end page and TCP kernel copy |
+| P0 | Failure to clean up checkpoint/journal, space exhaustion, OOM, lack of continuous health view | Phase 3: Checkpoints include recent successes/failures, journal chunk_journal_sn/segment size/reserved bytes, space, FD/spdk blob, memory subpartitioning, and rejections. Low cardinality metrics and alarm conditions |
+| P1 | Current tracing only has bounded event segments, logger synchronization output may still affect the owner | Phase 3: Sampling request ID/translayer association, bounded buffer, frequency limitation and discard count. Measurement of log/tracing startup and shutdown overhead |
+| Partially delivered / P0 | FD/spdk blob bounded pin/LRU, empty spdk blob quick recovery, no Trim bitmap implemented. Directory/snapshot temporary replicas and Deleted tombstone still growing | Next step: Compact representation of metadata records for budgets, streaming checkpoint loads, and tombstones. See [Scale-out reinforcement](chunk-scale-hardening.md) |
+| Partially delivered / P0 | Supervised shutdown with an empty period specified. Complete device without progress detection, fault isolation, and automatic online status is still pending delivery | Verify single IO isolation according to [Phase 4 execution order](#phase-4-execution-order). Exit if there is no progress in the entire disk, and restart the original disk. |
+| P1 | Actual NVMe/network has not been tested. Benefits of small IO writes are unstable. Cost attribution of aggregated writes using network CRC software shows a historical -16.2% range that is not stable and cannot be reproduced. | Phase 5: Real device multi-round A/B testing, 64 KiB write CPU profiling, mixed IO, slow clients occupying pages, continuous monitoring overhead |
 
-统一预算限制计费分配与外部预留，工作余量还不是管理/退出的专属应急池，
-受管预算也不等于 RSS 上界。`--check-config` 不设置 cgroup、不绑定 NVMe driver、不保证实际
-设备初始化成功；严格资源隔离、物理 NVMe DMA、断电恢复和长期性能仍需独立验证。
-未涉及的历史 allocator/CRC 等匿名 namespace，随对应模块后续重构按规则收敛。
+Unified budget limits billing allocation and external reservations. Work surplus is not an exclusive emergency pool for management/exit. Managed budgets also do not equal the upper limit of RSS. `--check-config` does not set up cgroups, does not bind to NVMe drivers, and does not guarantee successful device initialization. Strict resource isolation, physical NVMe DMA, power failure recovery, and long-term performance still require independent verification. Unprocessed anonymous namespaces such as allocator/CRC will be converged according to rules during subsequent refactoring of the corresponding modules.

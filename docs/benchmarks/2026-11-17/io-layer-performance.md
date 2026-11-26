@@ -1,128 +1,87 @@
-# ChunkServer 分层打点与聚合写性能归因
+# ChunkServer instrumentation and aggregated-write performance
 
-本报告归档于 2026-11-17。各组参测版本、介质和原始数据见[当日性能记录](README.md)。
+Archived on 2026-11-17. The daily report lists the revisions, storage media and raw measurements for each run. [Daily benchmark record](README.md)
 
-2026-11-17，自有代码基于 `aff76b80c418c635d5ebea9f741352868b374512` 的未提交工作区。
-本轮完成 Append/Read 分层统计、默认请求采样 1/64、资源/复制计数、标准出口和周期汇总日志。
-[语义与配置](../../discussion/chunkserver-metrics.md#append-和-read-分层打点)；
-[原始结果与运行时 SHA](../../../tests/benchmarks/results/2026-11-17-io-layers/README.md)。
+2026-11-17, the own code was executed on the uncommitted workspace based on `aff76b80c418c635d5ebea9f741352868b374512`. This round of operations included Append/Read hierarchical statistics, default request sampling 1/64, resource/copy counts, standard exports, and periodic summary logs. [Semantics and configuration](../../discussion/chunkserver-metrics.md#instrumenting-append-and-read-by-layer); [Raw results and runtime SHA](../../../tests/benchmarks/results/2026-11-17-io-layers/README.md).
 
-## 结论
+## Findings
 
-1. 历史 **-16.2%** 来自整轮 RPC CRC 改造的完整新旧链路对照，不是纯 CRC 算法基准。
-   保存的两组完整二进制和 Client `.so` 的 SHA 均与历史记录一致；五轮交错复测为 **-2.1%**，
-   未稳定复现 -16.2%。应保留历史结果，但不能把这个幅度当成稳定、精确可复现的回退。
-2. 当前版本的控制变量实验确认：**网络 payload CRC 扫描及其对单 Chunk 串行关键路径的影响
-   是显著成本**。同时省去 Client/Server 两端网络 body CRC，聚合写吞吐 +34.1%，每 256 MiB
-   的整段写时间约减少 44 ms，进程 CPU 时间减少约 32 ms。该实验保留快速磁盘页 CRC。
-   这解释了为什么加入网络保护可能使单 Chunk 聚合写变慢；不是对历史 -16.2% 的精确分摊。
-3. 本场景不支持“DMA 池耗尽、同 Chunk 服务端写锁、尾页落盘读取、完成后协程恢复”是主要瓶颈：
-   DMA 等待、tail miss、后端 staging copy 均为 0，写锁等待累计只有十几微秒。
-4. 将协作粒度从 1 MiB 放大到 64 MiB 只得到 +1.9%，远小于省去网络 CRC 的变化，且可能伤害
-   小 IO 公平性，因此保留生产的 1 MiB 粒度。没有加入关闭 CRC、旧协议或大粒度调度的生产开关。
+1. History **-16.2%** comes from the full comparison of the old and new links after the entire RPC CRC transformation. This is not a benchmark for the pure CRC algorithm. The SHA values of the two sets of complete binaries and Client `.so` are consistent with historical records. The five rounds of interleaved testing resulted in a **-2.1%**, which did not stabilize the -16.2% reduction. Historical results should be retained, but this range should not be considered a stable and reproducible version of the rollback.
+2. Experimental confirmation of control variables for the current version: **Network payload CRC scanning and its impact on the serial critical path of individual Chunks is a significant cost** Additionally, the network body CRC at both the Client/Server ends is omitted. The aggregated write throughput increases by 34.1%, and the write time for entire 256 MiB segments is reduced by approximately 44 ms, while the process CPU time is reduced by about 32 ms. The experiment retains the fast disk page CRC. This explains why adding network protection may slow down single Chunk aggregated writes. It does not accurately reflect the historical reduction of -16.2%.
+3. In this scenario, the main bottlenecks are: DMA pool exhaustion, write locks on the same Chunk server, read operations for the last page written to disk, and recovery of the completion coroutine. The specific issues include: DMA waiting, tail miss, and backend staging copies being 0. The cumulative wait time for write locks is only a few milliseconds.
+4. The scale-out of the collaboration granularity from 1 MiB to 64 MiB results in a increase of only +1.9%. This is far less than the change caused by eliminating network CRC, and it may also affect the fairness of small IO operations. Therefore, the 1 MiB granularity used in production is retained. There are no switches to turn off CRC, old protocols, or large-granularity scheduling in production.
 
-## 实验边界
+## Scope of the experiment
 
-- 都是 **SPDK malloc bdev、loopback TCP、易失性 benchmark lifecycle**；不是物理 NVMe、
-  跨机器网络、掉电持久性或完整 standalone Host 的性能验收。
-- owner 固定 CPU 0；ClientCore 与 32 个调用线程使用其余允许 CPU 1–31。逐进程串行，
-  测量期间没有同时执行构建或 UT。每组先一轮预热，再五轮循环换序。
-- 历史 fixture 每次写/读 64 MiB；当前采样及隔离实验扩大到每次 256 MiB。**不跨 fixture
-  比较绝对吞吐**。每次都是新进程、新设备，仍含冷缓存和初始有界 tracing 填充成本。
-- 每次读取核对 payload；聚合写核对分配 offset 不重叠、不遗漏。只重试确定的 Busy，等待计入
-  延迟。下面正式 SPDK 样本的 Busy、DMA waits 均为 0。
-- 计时采样对照保留全量计数；off 不是“全部监控零开销”。默认不启动 reporter helper，
-  因此这组数据衡量热路径打点成本，不替代慢日志设备、远程接收端或 30 秒上报的持续压力验收。
-- CPU 为整个进程的 CPU seconds；RSS 为高水位，包含模拟设备。SDK P99 来自全部 API 调用，
-  与分层直方图的近似 P99 不同。这里只是本机五轮观测，不是线上 SLA 或无噪声的开销上限。
+- It refers to **SPDK malloc bdev, loopback TCP, volatile benchmark lifecycle**. Not the performance of physical NVMe, cross-machine networking, durability in case of power loss, or a fully standalone Host.
+- Owner is fixed at CPU 0. ClientCore and 32 call threads use the remaining allowed CPUs 1–31. Processes are executed serially, and no construction or UT operations are performed simultaneously during measurement. Each group undergoes one round of preheating followed by five rounds of cyclic permutation.
+- The historical fixture allows writing/read of 64 MiB per operation. The current sampling and isolation experiments have been extended to 256 MiB per operation.**Absolute throughput is not compared across fixtures** Each operation involves a new process and new device, and still includes the cost of cold cache and initial bounded tracing filling.
+- Every Read verified the payload. Aggregated writes verified that assigned offsets neither overlapped nor left gaps. Only a confirmed Busy was retried, and the wait counted toward latency. The measured SPDK runs below recorded 0 Busy responses and DMA waits.
+- Timed sampling retains full counts; "off" does not mean "all monitoring with zero overhead". The reporter helper is not enabled by default. Therefore, this set of data measures the cost of instrumentation on the hot path, and does not replace slow log devices, remote receiving endpoints, or the continuous stress acceptance reported every 30 seconds.
+- CPU represents the CPU seconds of the entire process. RSS is at a high level, including simulated devices. SDK P99 comes from all API calls, which is different from the approximate P99 in the hierarchical histogram. This is just a local five-round observation, not the online SLA or the upper limit of noise-free overhead.
 
-## 采样成本
+## Sampling cost
 
-五轮中位数，单位 MiB/s。64 KiB 每线程 128 次；1 MiB 每线程 8 次；共 32 线程。
+Five-round median, unit: MiB/s. 64 KiB per thread, 128 times; 1 MiB per thread, 8 times. Total of 32 threads.
 
-| 场景 | 分层计时 off | 默认 1/64 | 默认相对 off | 全量计时 |
+| Scenario | Stage timing off | Default 1/64 | Default versus off | All stages timed |
 |---|---:|---:|---:|---:|
-| 单 Chunk 聚合 / 64 KiB Append | 1523.9 | 1492.9 | -2.0% | 1527.6 |
-| 单 Chunk / 64 KiB Read | 1816.8 | 1790.8 | -1.4% | 1773.0 |
+| Aggregate write per Chunk / 64 KiB Append | 1523.9 | 1492.9 | -2.0% | 1527.6 |
+| Read per Chunk / 64 KiB | 1816.8 | 1790.8 | -1.4% | 1773.0 |
 | 32 Chunk / 64 KiB Append | 1722.6 | 1715.0 | -0.4% | 1707.3 |
 | 32 Chunk / 64 KiB Read | 1955.3 | 1920.7 | -1.8% | 1887.8 |
 | 32 Chunk / 1 MiB Append | 2453.7 | 2374.3 | -3.2% | 2425.0 |
 | 32 Chunk / 1 MiB Read | 2464.2 | 2431.5 | -1.3% | 2481.7 |
 
-全量并不总比采样慢，说明吞吐还有调度/缓存噪声，不能据单个差值倒推出精确的计时指令成本。
-默认采样相对 off：单 Chunk 写 SDK P99 2.474→2.440 ms，进程 CPU 0.318→0.315 s；
-32 Chunk / 1 MiB 写 P99 12.204→12.825 ms，CPU 0.183→0.184 s。
-RSS 中位数差约 0.2–1.3 MiB，没有发现随请求增长的监控内存队列。
-全部 P50/P99、CPU、RSS、RPC/IO 次数和吞吐范围保存在 `medians.csv` 与各组 `results.csv`，
-不能只取表中的有利项。
+The full data is not always slower than the sampled data, indicating that there is still scheduling/caching noise in throughput measurements. It is not possible to infer the exact timing cost of instructions based on individual differences. By default, the sampled data shows the following results: for single Chunk write operations, the P99 time is 2.474→2.440 ms, and the CPU usage is 0.318→0.315 s. For 32 Chunks/1 MiB write operations, the P99 time is 12.204→12.825 ms, and the CPU usage is 0.183→0.184 s. The median difference in RSS is approximately 0.2–1.3 MiB, and no monitoring memory queue was observed as the request volume increased. The P50/P99 values, CPU usage, RSS, RPC/IO counts, and throughput ranges for all scenarios are stored in `medians.csv` and `results.csv`. It is not possible to solely focus on the favorable aspects of the data.
 
-## 历史回退复测
+## Reproducing the earlier regression
 
-仅重放 SHA 匹配的历史二进制，不为当前协议加入兼容代码。
+Only replaying the historical binary data that match SHA, without adding compatible code for the current protocol.
 
-| 完整链路版本 | 历史三轮中位数 | 本次五轮中位数 | 本次范围 | 本次 SDK P99 中位数 |
+| End-to-end revision | Historical median of three runs | Median of these five runs | Scope of this run | Median SDK P99 in this run |
 |---|---:|---:|---:|---:|
-| RPC CRC 改造前 | 1549.0 | 1459.9 | 1366.7–1503.2 | 2.379 ms |
-| RPC CRC 改造后 | 1298.2 | 1428.8 | 1346.1–1480.9 | 2.537 ms |
+| Before the RPC CRC change | 1549.0 | 1459.9 | 1366.7–1503.2 | 2.379 ms |
+| After the RPC CRC change | 1298.2 | 1428.8 | 1346.1–1480.9 | 2.537 ms |
 
-历史负载每次只有 64 MiB，写阶段约几十毫秒，两个版本的复测范围重叠。新的数据证明
-**回退幅度不稳定**；没有证据将差额全部归咎于某个调度函数或监控代码。分层监控是在
-历史退化之后才加入的，也不能反向成为那次退化的原因。
+The historical load was only 64 MiB per time point, with the write phase taking about a few dozen milliseconds. The test ranges for the two versions overlapped. The new data indicates that the **The size of the regression varied**. There is no evidence that the difference can be attributed solely to a certain scheduling function or monitoring code. Hierarchical monitoring was introduced after the historical degradation, and it cannot have been a cause of that degradation as well.
 
-## 当前控制变量归因
+## Controlled comparisons
 
-同一个当前实现、相同参数、全量分层计时；只在 `/tmp` 的隔离源码副本做实验修改。
-保留 56 字节 v3 header、header CRC、磁盘 CRC、聚合算法、DMA batch 和数据校验。
-“无网络 body CRC”只省去发送/接收 payload 校验计算，不是可部署版本。
+The same current implementation, same parameters, full hierarchical timing. Modifications are only made on the isolated source code copy in `/tmp`. The 56-byte v3 header, header CRC, disk CRC, aggregation algorithm, DMA batch, and data verification are retained. "No network body CRC" eliminates the calculation of payload verification for sending/receiving. This is not a deployable version.
 
-| 变量 | Append MiB/s | 相对正常 | SDK P99 | 进程 CPU / 256 MiB | RPC / SPDK 提交 |
+| Variable | Append MiB/s | Relative to normal | SDK P99 | Process CPU / 256 MiB | RPCs / SPDK submissions |
 |---|---:|---:|---:|---:|---:|
-| 正常 CRC，1 MiB 协作 | 1477.6 | 基线 | 2.584 ms | 0.321 s | 275 / 1199 |
-| 无网络 body CRC，1 MiB 协作 | 1981.0 | +34.1% | 2.161 ms | 0.289 s | 278 / 1198 |
-| 正常 CRC，64 MiB 协作 | 1505.6 | +1.9% | 2.488 ms | 0.319 s | 274 / 1197 |
-| 无网络 body CRC，64 MiB 协作 | 1942.7 | +31.5% | 2.196 ms | 0.287 s | 275 / 1202 |
+| Normal CRC, 1 MiB collaboration | 1477.6 | Baseline | 2.584 ms | 0.321 s | 275 / 1199 |
+| No network body CRC, 1 MiB collaboration | 1981.0 | +34.1% | 2.161 ms | 0.289 s | 278 / 1198 |
+| Normal CRC, 64 MiB collaboration | 1505.6 | +1.9% | 2.488 ms | 0.319 s | 274 / 1197 |
+| No network body CRC, 64 MiB collaboration | 1942.7 | +31.5% | 2.196 ms | 0.287 s | 275 / 1202 |
 
-4096 次 SDK Append 聚合成约 274 次 Append RPC（表中 RPC 含首次 GetInfo），每 RPC 约
-15 个片段。请求数与磁盘提交数几乎不变，所以变化不是“多合了很多请求”或“少写了很多磁盘”。
-单 Chunk ClientCore 串行化 mutation，服务端并不会因为增加 channel 就并行写同一个 Chunk。
+4096 SDK Append operations are converted to approximately 274 Append RPC calls (with the first GetInfo call included in the RPC count), and each RPC involves about 15 segments. The number of requests is almost constant compared to the number of disk writes, so the change is not due to "many more requests being combined" or "much less disk writing". The serialization of mutations by Single Chunk ClientCore does not result in the server writing to the same chunk in parallel just because of the increased number of channels.
 
-正常版本全量分层，256 MiB Append 各项累计耗时的五轮中位数：
+Normal version full layering, 256 MiB Append. Median time for each round of accumulation:
 
-| 观测项 | 累计值 | 解释 |
+| Measurement | Cumulative value | Interpretation |
 |---|---:|---|
-| Receive | 54.84 ms | 含接收等待、CRC 与协作让出 |
-| Request CRC | 12.89 ms | Receive 子项；省去 body CRC 后约 0.10 ms |
-| ChunkFS 总耗时 | 48.37 ms | 下列 page/DMA/IO 的父阶段 |
-| Page work | 24.55 ms | payload 复制、填充及磁盘页 CRC |
-| DMA acquire | 0.104 ms | 等待次数为 0 |
-| SPDK submit→callback | 20.45 ms | 软件 Blobstore/malloc/poll 路径，不是 NVMe 延迟 |
-| Callback→fiber resume | 1.30 ms | 累计 1199 次左右提交 |
-| 服务端 writer mutex 获取 | 0.013 ms | 接近无竞争；不是客户端队列等待 |
+| Receive | 54.84 ms | Includes receiving wait, CRC, and collaboration relinquishment |
+| Request CRC | 12.89 ms | Receive sub-items. Approximately 0.10 ms without body CRC |
+| Total ChunkFS time | 48.37 ms | Parent stages for the following page/DMA/IO |
+| Page work | 24.55 ms | Payload replication, filling, and disk page CRC |
+| DMA acquire | 0.104 ms | 0 waits |
+| SPDK submit→callback | 20.45 ms | Software Blobstore/malloc/poll paths, not NVMe latency |
+| Callback→fiber resume | 1.30 ms | About 1199 submissions in total |
+| Server-side writer mutex acquisition | 0.013 ms | Close to no competition. Not client queue waiting |
 
-这些是父子阶段的累计值，不能直接全部相加。当前还没有 ClientCore 队列、聚合选择、
-发送端 CRC 的独立耗时，所以剩余端到端时间不能自动标成“网络延迟”。控制变量实验隔离了
-两端 body CRC 的综合影响，尚未精确拆分发送方/接收方及缓存影响。
+These are the cumulative values at the parent-child stages, and they cannot be added together directly. Currently, there is no independent time consumption for the ClientCore queue, aggregation selection, or sender CRC. Therefore, the remaining end-to-end time cannot be automatically labeled as "network latency." The control variable experiment has isolated the combined effects of the body CRCs on both ends, but the effects of the sender/receiver and cache have not been accurately separated yet.
 
-物理写字节中位数 269,950,976，相对逻辑 268,435,456 约 +0.56%；有页封装和尾页重写。
-后端 staging copy 为 0 只说明批量 IO 使用 DMA loan，**并不等于全链路 zero-copy**：
-请求缓冲到页的复制、Read payload 解包、内核 TCP 复制仍然存在。
+Physical write byte count: 269,950,976, relative to the logical byte count of 268,435,456, approximately +0.56%. Page encapsulation and tail page rewriting are implemented. The backend staging copy being 0 indicates that batch IO uses DMA loans. **Not equivalent to full-link zero-copy** request buffering to page-level replication, unpacking of read payloads, and kernel-level TCP replication still occur.
 
-## 后续顺序
+## Follow-up experiments
 
-1. 保留网络 CRC；优先给 ClientCore 的排队、聚合选择、发送端 CRC 加显式上下文采样，补齐
-   当前约束下尚未观测的部分。之后实验在单个 fragment 上计算 CRC，再在聚合时组合，
-   测试能否减少 ClientCore owner 的串行扫描；不能未经测量就把成本移到用户线程。
-2. 将 page work 的复制/填充和页 CRC 再细分，研究页布局/接收缓冲复用。当前页头与 payload
-   布局决定了仍有复制，不能通过重命名 buffer 声称零拷贝。
-3. 用真实 NVMe、真实网络及持续混合大小 IO 重做 A/B，验证并发 Read 极限、CPU/NUMA、
-   poll 公平性和默认 30 秒监控开销。恢复、journal、日志阻塞与空间健康视图继续按硬化计划治理。
+1. Retain the network CRC. First add explicit-context sampling for ClientCore queueing, batch selection and sender-side CRC to cover the current gaps. Then measure computing a CRC per fragment and combining the values at batching time. This could reduce the serial scan on the ClientCore owner. Measure cost before moving work to application threads.
+2. Time page copies, filling and page CRC separately to evaluate page layout and receive-buffer reuse. The current header and payload arrangement still requires copying. Measure the bytes copied when evaluating a zero-copy change.
+3. Repeat the A/B runs on real NVMe and a physical network under a sustained mixed-size workload. Measure concurrent Read throughput, CPU and NUMA placement, polling fairness and the overhead of the default 30-second reporting period. The hardening plan also covers recovery, the journal, blocked logging and disk-space health.
 
-## 正确性与集成验证
+## Correctness and integration checks
 
-Debug 干净覆盖率运行 42/42，Release 39/39，Photon/SPDK 关闭的最小构建 10/10。
-生产源文件行覆盖率 4804/5076 = **94.64%**；函数 96.7%，分支 57.4%。
-真实 Prometheus push/query/pull 及 Client 模块边界验证通过。
-真实 DMA 耗尽和定向 20 ms 延迟验证 receive/send、DMA、SPDK callback/resume、writer wait
-分别归属；最大允许转义标签配合大计数值的 OpenMetrics 197019 字节，低于 256 KiB。
-额外文件后端 smoke 在读写过程中启用 1 秒 reporter，实际产生周期汇总及分层日志；未将
-这次单次 smoke 当作性能 A/B。详见 [UT 证据](../../../tests/ut/results/2026-11-17-io-layers/README.md)。
+Debug mode has a clean coverage of 42/42. Release mode has 39/39. For Photon/SPDK, the minimum build with disabled features has 10/10 coverage. The production source file line coverage is 4804/5076, which equals **94.64%**. Function coverage is 96.7%, and branch coverage is 57.4%. All real Prometheus push/query/pull operations, as well as client module boundary verifications, have passed. Real-time DMA exhaustion and a 20 ms latency verification have been completed for receive/send, DMA, SPDK callback/resume, and writer wait operations. The maximum allowed escape tags, combined with the large value in OpenMetrics, amount to 197019 bytes, which is below 256 KiB. The additional file backend smoke test is enabled for 1 second during read/write operations, and actual cycle summaries and hierarchical logs are generated. This single smoke test should not be considered as a performance A/B test. For more details, see [Unit-test evidence](../../../tests/ut/results/2026-11-17-io-layers/README.md).

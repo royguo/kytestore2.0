@@ -1,142 +1,103 @@
-# 单机 Chunk API、并发与异常语义
+# Single-node Chunk API, concurrency and failures
 
-本页描述 2026-11-22 工作区实现。直连入口为 `kytestore::Sdk::Chunks()` 或 `kytestore::ChunkSdk`。C ABI、ClientCore、
-ChunkServerClient 仍称 Client。磁盘模型见 [Chunk model](chunk-model.md)。
+This page describes the implementation of the workspace on 2026-11-22. The direct access points are `kytestore::Sdk::Chunks()` or `kytestore::ChunkSdk`. C ABI, ClientCore, and ChunkServerClient are still referred to as “Client”. For details on the disk model, see [Chunk model](chunk-model.md).
 
-## 统一状态码
+## Common status codes
 
-[status.h](../../include/kytestore/c/status.h) 是 C、Client C++、wire v11、LocalChunkStore
-共同的状态值来源。C 返回 `kytestore_status_t`；SDK 返回 `{code, message}`。
-成功为 0，C error message 为空；失败消息通常包含小写状态名与上下文，OOM 回退允许空消息。
-程序按 code 分支，不能解析可能截断的 message；`kytestore_status_name` 提供稳定名称。
+[status.h](../../include/kytestore/c/status.h) is the source of state values for C, Client C++, wire v11, and LocalChunkStore. C returns `kytestore_status_t`. The SDK returns `{code, message}`. A success result is 0, and the C error message is empty. Failure messages typically include lowercase state names and context. For OOM situations, an empty message is allowed. The program branches based on the code, and the potentially truncated message cannot be parsed. `kytestore_status_name` provides stable names for these status values.
 
-| 状态 / 值 | 精确定义与处理 |
+| State / value | Definition and handling |
 |---|---|
-| `ok` / 0 | 操作完成。Append 在 direct IO 完成时确认，设备的易失写缓存可能仍有数据。Seal 等待数据、footer 和生命周期记录持久化后确认。多页写遇到故障时可能部分生效。 |
-| `invalid_argument` / 1 | 无效参数、配置、指针或 Trim 对齐；调用方修正请求 |
-| `not_found` / 2、`already_exists` / 3 | 目录中查无该 ID，或 Create 遇到仍被 Writable、Sealed、Broken 对象占用的 ID |
-| `conflict` / 4、`out_of_range` / 5 | 未决写暂停新的追加。封存请求与既有决定或实例不符返回 Conflict。维护操作超出合法范围时返回 OutOfRange。 |
-| `corruption` / 6 | 元数据、身份或恢复输入损坏；数据页 CRC/格式使用 22/23 |
-| `io_error` / 7 | 设备、文件或元数据 IO 失败。Append 无法排除部分提交时使用 OutcomeUnknown 并携带此原因。 |
-| `busy` / 8 | 客户端队列、字节预算、服务端准入或可用句柄不足，Trim 正在排空读者，或 Create 遇到删除/回收中的 ID。可以退避重试 |
-| `closed` / 9 | handle 已 Shutdown/SDK 未 Open；新请求没有发送 |
-| `deadline_exceeded` / 10 | Client 在发送前过期，或 Server 在用户数据写入开始前拒绝过期写入。Read 在存储侧过期且错误帧完整送达时返回此码，交付零字节，可重试 |
-| `unavailable` / 11 | 请求尚未发送时连接不可用 |
-| `outcome_unknown` / 12 | 已发出的任意 RPC 在收到完整响应前断连。修改请求超时或收到无法验证的响应也使用此码。读可重新发起，修改先核对结果 |
-| `internal` / 13 | Client 内部异常；消息仅供诊断 |
-| `offset_overflow` / 14 | offset 超过有符号存储地址范围 `INT64_MAX` |
-| `length_overflow` / 15 | length 或 offset + length 超过 `INT64_MAX`；与逻辑 EOF、容量和单次 RPC 大小分开 |
-| `offset_mismatch` / 16 | expect_offset 与本地 EOF 不符。本次未写入，返回本机 EOF 与实例标识，保持健康状态与 journal 序号。 |
-| `read_past_end` / 17 | 精确读取超出当前 observed size；失败不返回一个看似成功的短读 |
-| `chunk_capacity_exceeded` / 18 | EOF ≤ capacity 时起点大于 capacity，或 EOF > capacity 时试图继续扩展。整笔拒绝。单笔允许从阈值内或恰在阈值处跨过一次 |
-| `chunk_sealed` / 19 | Sealed Chunk 拒绝 Append，包括空写 |
-| `chunk_broken` / 20 | broken_readonly 拒绝写入，broken_not_available 拒绝数据读写。GetChunkInfo 提供具体状态，Delete 可清理对象 |
-| `chunk_deleted` / 21 | 旧 Chunk 已删除，拒绝读写。Delete 可重试回收，回收完成后显式 Create 可创建同 ID 的新空 Chunk |
-| `crc_failed` / 22 | RPC 请求/只读响应 CRC32C 不符，或磁盘页 CRC 不符；非零磁盘损坏/异常尾页会隔离 Chunk；Sealed 的全零内部完整页可能已被 Trim，只返回当前 Read 错误；网络失败不标记 Broken |
-| `invalid_page` / 23 | CRC 可以正确，但 valid-size、padding 或页位置/预期长度不符；随后隔离 Chunk |
-| `io_timeout` / 24 | 只读网络 IO 超时，或后端明确报告 IO 超时；后端写超时可能有部分效果。修改请求丢响应使用 12 |
-| `no_space` / 25 | 后端 ENOSPC/EDQUOT。Append 确认没有修改数据时直接返回此码。可能部分生效时，返回 OutcomeUnknown 并携带此原因。 |
-| `protocol_error` / 26 | 非法请求/只读响应版本、字段、关联或长度；修改响应不可信时使用 12 |
-| `journal_unavailable` / 27 | 生命周期持久化失败后服务端已关闭正常访问；最初失败保留具体 IO 原因，后续请求返回 27 |
-| `out_of_memory` / 28 | 已捕获的分配失败；不是进程级 OOM killer 的保证，也不能推导所有写失败均无副作用 |
-| `unsupported` / 29 | 不支持的后端能力/协议操作 |
-| `request_too_large` / 30 | Append/Read 超过 64 MiB，或单请求即使空闲也超过配置的总在途字节预算；不等于 Chunk 容量不足 |
-| `metadata_limit_exceeded` / 31 | 新增目录/locator 超过记录或字节额度；该次 Create 未创建物理对象，已有 Chunk 不因局部配额被隔离；需要调整容量，不宜盲目重试 |
-| `seal_needs_repair` / 32 | 已持久化上层封存裁决，副本需要修复才能达到该终点。回执和 GetInfo 提供本地进度，后台按损坏信息修复。 |
+| `ok` / 0 | Operation completed. Append is confirmed when direct IO is completed. The device's volatile write cache may still contain data. Seal waits for data, footer, and lifecycle records to be persisted before confirmation. Multi-page writes may be partially effective in case of failures. |
+| `invalid_argument` / 1 | Invalid parameters, configurations, pointers, or Trim alignment. Caller must correct the request |
+| `not_found` / 2, `already_exists` / 3 | The ID is not found in the directory, or the ID is still occupied by writable, sealed, or broken objects during creation. |
+| `conflict` / 4, `out_of_range` / 5 | Pending writes are paused from being added. Requests that conflict with existing decisions or instances return the “Conflict” status. When maintenance operations go beyond the allowable range, “OutOfRange” is returned. |
+| `corruption` / 6 | Metadata, identity, or recovery of corrupted input. Data page CRC/format usage 22/23 |
+| `io_error` / 7 | Device, file, or metadata IO failure. Append cannot exclude partial commits with OutcomeUnknown and carry this reason. |
+| `busy` / 8 | Client queue, byte budget, server access or available handles are insufficient. Trim is emptying readers, or Create encounters IDs being deleted/reclaimed. Retry can be initiated. |
+| `closed` / 9 | handle has been Shutdown/SDK not Open. No new requests sent |
+| `deadline_exceeded` / 10 | The client expires before sending, or the server refuses to allow expiration before the user data is written. The Read code is returned when the storage side expires and the error frame is fully delivered, resulting in delivering zero bytes. This can be retried. |
+| `unavailable` / 11 | Connection unavailable when requests have not been sent |
+| `outcome_unknown` / 12 | Any sent RPC will be disconnected before receiving a complete response. This code is also used for modification requests that time out or receive unverifiable responses. Reading can be re-initiated, but modification requests must first check the results. |
+| `internal` / 13 | Internal client exception. Messages for diagnostic purposes only |
+| `offset_overflow` / 14 | Offset exceeds the range of signed storage addresses `INT64_MAX` |
+| `length_overflow` / 15 | The length or offset + length exceeds `INT64_MAX`. This is separate from logical EOF, capacity, and single RPC size. |
+| `offset_mismatch` / 16 | expect_offset does not match the local EOF. No write has been performed this time. Return the local EOF and instance identifier. Maintain a healthy status and journal sequence number. |
+| `read_past_end` / 17 | Exact read exceeds the currently observed size. Failure without returning a seemingly successful short read |
+| `chunk_capacity_exceeded` / 18 | When EOF ≤ capacity, the starting point is greater than capacity, or when EOF > capacity, an attempt is made to continue expanding. A complete rejection. A single transaction is allowed to cross the threshold once, or exactly at the threshold. |
+| `chunk_sealed` / 19 | Sealed Chunk rejects Append, including empty writes |
+| `chunk_broken` / 20 | broken_readonly indicates a write denial, and broken_not_available indicates a denial of data read/write. GetChunkInfo provides specific status information, and Delete can be used to clean up objects. |
+| `chunk_deleted` / 21 | The old Chunk has been deleted, and read/write is not allowed. The Delete operation can be retried for recycling. After recycling is completed, an explicit Create operation can create a new empty Chunk with the same ID. |
+| `crc_failed` / 22 | RPC request/read-only response CRC32C does not match, or disk page CRC does not match. Non-zero disk damage/anomalous end pages will isolate Chunk. Sealed with all zeros may indicate a completely trimmed internal full page, only current Read errors are returned. Network failures are not marked as Broken. |
+| `invalid_page` / 23 | CRC can be correct, but the valid-size, padding, or page position/expected length do not match. Subsequently, the Chunk is isolated. |
+| `io_timeout` / 24 | Read-only network IO timeout, or backend explicitly reports IO timeout. Backend write timeout may have partial effect. Response lost for modification requests uses 12 |
+| `no_space` / 25 | Backend ENOSPC/EDQUOT. The Append operation returns this code directly if no data has been modified. If it is partially effective, OutcomeUnknown is returned along with this reason. |
+| `protocol_error` / 26 | Illegal request/readonly response version, field, association, or length. Modification response not credible uses 12 |
+| `journal_unavailable` / 27 | Server has closed normal access after lifecycle persistence failure. Specific IO reasons retained for initial failure, subsequent requests return 27 |
+| `out_of_memory` / 28 | Captured allocation failure. Not guaranteed by process-level OOM killer, nor can all write failures be inferred without side effects |
+| `unsupported` / 29 | Unsupported backend capabilities/protocol operations |
+| `request_too_large` / 30 | Append/Read exceeds 64 MiB, or even when idle, the single request exceeds the configured total in-transit byte budget. Not equal to the Chunk capacity is insufficient |
+| `metadata_limit_exceeded` / 31 | Added directory/locator exceeds record or byte limit. This Create did not create a physical object, existing Chunk is not isolated due to local quota. Capacity needs adjustment, should not blindly retry |
+| `seal_needs_repair` / 32 | The upper-level sealing judgment has been persisted. The replica needs to be repaired to reach this goal. The receipt and GetInfo provide local progress, while the background repairs are based on the damage information. |
 
-正常 handle 和合法指针下，先判断算术溢出，再判断 64 MiB RPC 硬限额；服务端检查
-Chunk 可访问状态、expected offset、逻辑边界。多个参数同时错误时只返回首个检查结果。
-EOF 处的零长度 Read 合法；EOF 之外的零长度 Read 仍越界。空 Append 仍检查状态和 offset。
-Delete 和 Trim 都要求传入作出操作决定时观察到的本地 `unique_id`，重试沿用同一实例。只有 Sealed 接受 Trim。SDK 把合法字节范围向内对齐到 4082 字节 payload 页，保留最后数据页。原始 RPC 严格校验对齐。
-MS 管理废弃清单，单机修复通过 mock 从同一份快照取得拓扑和清单。漏收物理 Trim 的副本可能仍能读到原数据。
-CS 读取已清零的 Sealed 内部完整页时返回 `CrcFailed`，其他完好范围仍可读。CS 在本地无法区分主动清零和意外丢失的页。
-SPDK write-zeroes 保留已分配的 cluster，整 spdk blob 被物理回收时才释放这些 cluster。
-冷打开或淘汰失败保留 `io_error` / `io_timeout` 等原始状态；有后端证据表明数据 IO 尚未开始时，
-保持原有健康状态。已提交且结果未知的 Append 保留已确认前缀和未决范围。明确的介质读取失败、数据 CRC 或页序错误分别记录相应的健康状态和损坏范围。
+Under normal handling and valid pointers, first check for arithmetic overflow, then assess the 64 MiB RPC hard limit. The server checks the accessibility of Chunk, the expected offset, and logical boundaries. If multiple parameters are incorrect, only the first check result is returned. A zero-length Read at EOF is valid. However, zero-length Reads outside of EOF still exceed the boundary. Empty Append still checks the status and offset. Both Delete and Trim require the local `unique_id` observed at the time of the operation, and retries use the same instance. Only Sealed accepts Trim. The SDK aligns the valid byte range to 4082 bytes per payload page, retaining the last data page. The original RPC strictly checks alignment. MS manages a list of deprecated items, and single-node repairs obtain the topology and list from the same snapshot using mock methods. Missing copies of physical Trim may still allow access to the original data. When CS reads a Sealed internal full page that has been cleared, it returns `CrcFailed`. Other intact ranges remain readable. CS cannot distinguish between actively cleared and accidentally lost pages locally. SPDK write-zeroes retains the allocated clusters until the entire spdk blob is physically reclaimed. For failed cold opening or eviction operations, the original status such as `io_error` or `io_timeout` is retained. If there is evidence from the backend that data IO has not yet started, the original health status is maintained. Submitted and unknown results for Append retain the confirmed prefix and unresolved ranges. Explicit media read failures, data CRC errors, and page order errors are recorded separately with corresponding health statuses and damaged ranges.
 
-单次 Append/Read 的 soft limit 为 **16 MiB**，hard limit 为 **64 MiB**（67,108,864 字节）。
-边界值包含在内：16 MiB 不告警；大于 16 MiB 到 64 MiB 正常准入并稀疏告警；
-大于 64 MiB 返回 RequestTooLarge，不分配大缓冲、不发送、不拆分。
-限额指用户数据，不包含 RPC header 或磁盘页格式开销。公开常量位于
-`kytestore/c/io_limits.h`；必填 expect_offset、Read、ReadInto、分配式 Read 使用同一规则。
-Trim 的范围不受 payload 限额约束，但仍检查整数和 Chunk 边界。
+The soft limit for a single Append/Read operation is **16 MiB**, and the hard limit is **64 MiB** (67,108,864 bytes). The boundary values are as follows: 16 MiB does not trigger an alarm. Values between 16 MiB and 64 MiB are allowed with sparse alerts. Values exceeding 64 MiB result in a RequestTooLarge error, with no large buffer allocation, no data transmission, and no splitting. The limit applies to user data, excluding RPC headers or disk page format overhead. Public constants can be found in `kytestore/c/io_limits.h`. The required parameters expect_offset, Read, ReadInto, and the allocation method for Read follow the same rules. The Trim range is not restricted by the payload limit, but integer and Chunk boundaries are still checked.
 
-Client RPC 层和 Server 分别使用 `LOG_EVERY_N_SECONDS(WARNING, 30, ...)` 提示大 IO，
-包含实际字节数、Chunk ID、16 MiB soft / 64 MiB hard limit。每个调用点独立限频，
-不会逐请求格式化或打印。服务端 admin stats 另暴露 `large_io_requests` 与 `rpc_crc_failures`。
+The Client RPC layer and Server use `LOG_EVERY_N_SECONDS(WARNING, 30, ...)` to indicate large IO operations, including the actual number of bytes, Chunk ID, and 16 MiB soft / 64 MiB hard limits. Each call has a separate frequency limit, and no formatting or printing is performed per request. The server admin stats also expose `large_io_requests` and `rpc_crc_failures`.
 
-## 停机、丢失与对账
+## Shutdown, data loss and reconciliation
 
-真实盘满时，如果部分批次已经提交，SDK 收到 `OutcomeUnknown` 和底层 `NoSpace`。任务停在已确认的 EOF，由上层裁决保留哪一段；同一 offset 的盲目重试不能证明已写入的数据。[历史盘满实验](append-retry-and-journal-status.md)
+When the disk is truly full, if some batches have already been submitted, the SDK receives `OutcomeUnknown` and the underlying `NoSpace`. The task stops at the confirmed EOF, and it is up to the higher-level decision which segment will be retained. Blind retries at the same offset cannot prove that the data has been written.[Historical disk full experiments](append-retry-and-journal-status.md)
 
-`GetChunkInfo` / `kytestore_chunk_get_info` 返回 ID、observed size、创建时的 capacity 和 preallocate、五种状态、
-seal time、lifecycle chunk_journal_sn、recovery flags。目录可用时，已知 Broken/Deleted 也能查询。生命周期 journal 故障使节点停止数据服务时，对任何 ID 的 GetInfo 都返回 `JournalUnavailable`。完成重启回放后，查询反映已恢复的目录状态。
-`KYTESTORE_RECOVERED` 表示该记录经过本次启动恢复，`KYTESTORE_TAIL_ROLLED_BACK`
-表示本次恢复观察到的 EOF 小于快照记录的 EOF。`KYTESTORE_WRITE_RECOVERY_REQUIRED`（位值 4）表示运行中追加或 Seal 的物理结果待确认。
-GetChunkInfo 返回已发布长度和最新 journal 序号。未决 Append 保存在持久化元数据中，进程重启后仍可查询；Recovered 和 TailRolledBack 描述本次启动。
-状态为 Broken 时，`KYTESTORE_RECOVERY_RETRY_PENDING`（位值 8）表示后台会复查该 Chunk。复查目标由 journal 和 `chunk_meta_checkpoint` 持久化，重启后仍可查询。复查期间允许对已知范围发起 Read，按页验证，写入返回 ChunkBroken。等待下次复查期间允许 Delete，正在复查同一 Chunk 时 Delete 返回 Busy。
+`GetChunkInfo` / `kytestore_chunk_get_info` returns the ID, observed size, capacity at creation, and five states: preallocate, seal time, lifecycle chunk_journal_sn, and recovery flags. The directory can be queried even when it is known to be Broken/Deleted. When a failure in the lifecycle journal causes the node to stop data services, `JournalUnavailable` will be returned for GetInfo of any ID. After a restart and recovery, the directory status reflected the recovered state will be queried. `KYTESTORE_RECOVERED` indicates that the record has been recovered during this startup, while `KYTESTORE_TAIL_ROLLED_BACK` indicates that the observed EOF during recovery is less than the EOF recorded in the snapshot. `KYTESTORE_WRITE_RECOVERY_REQUIRED` (bit value 4) indicates that the physical results of append or seal operations during runtime need to be confirmed. GetChunkInfo returns the published length and the latest journal sequence number. Unresolved Append operations are stored in persistent metadata and can still be queried after the process restarts. Recovered and TailRolledBack describe the recovery during this startup. When the state is Broken, `KYTESTORE_RECOVERY_RETRY_PENDING` (bit value 8) indicates that the chunk will be rechecked in the background. The recheck target is persisted by the journal and `chunk_meta_checkpoint`, and can still be queried after the restart. During the recheck period, Read operations within the known range are allowed, and verification is done page by page. Writing returns ChunkBroken. During the waiting period for the next recheck, Delete is allowed, but Delete returns Busy when the same Chunk is being rechecked.
 
-| 场景 | 当前行为 |
+| Scenario | Current behavior |
 |---|---|
-| 发送前队列已满/过期 | Busy / DeadlineExceeded，确认本次业务修改未发送 |
-| 请求已发出，停机或普通断网导致响应不完整 | 所有操作均返回 OutcomeUnknown。Read/GetInfo 可重新发起，修改操作记录 Chunk/offset/length 后对账 |
-| 追加时空间用尽 | 返回 NoSpace。能确认尚未提交数据，或回读首批页确认旧尾页与追加区均未变时，可按原 offset 重试 |
-| 已提交的数据 IO 结果无法确认 | 返回 OutcomeUnknown 和底层 cause_code。在 journal 持久化已发布 EOF、旧尾页证明和可用的未决请求摘要，保持原健康状态与可读前缀。上层的封存决定处理该后缀。 |
-| 前台 spdk blob 报错 | 明确的数据写入前拒绝返回原始错误。已提交的 Append 返回 OutcomeUnknown。读取时确认设备故障隔离实际失败的对象为 BrokenNotAvailable。 |
-| 扫描 Writable 遇到物理全零页 | 以该页起点作为 EOF，保持 Writable。若 EOF 小于快照记录，设置 TailRolledBack |
-| 扫描 Writable 遇到非零坏页 | 持久化 broken_readonly。继续确定本地范围，下次 Read 触及坏页时返回 CrcFailed 或 InvalidPage，完好页仍可读取。恢复扫描或一次 Read 已取得的相邻有效页写序号下降时，读取上界止于异常页起点。单页 Read 只校验该页 |
-| 文件或映射缺失、映射重复、Chunk header 身份或物理几何不符 | broken_not_available，拒绝数据读写 |
-| 仅 footer 损坏 | broken_readonly，使用 journal 的 Sealed 长度或从 Writable 数据页恢复的范围。逐页校验返回数据 |
-| journal 仍为 Writable，物理 footer 已经有效 | 先等待覆盖数据和 footer 的文件或设备同步完成，再同步 Sealed journal。GetChunkInfo 返回原长度和 seal time，Append 返回 ChunkSealed |
-| Deleted 已提交，物理删除持续失败 | 启动保留 Deleted，其他 Chunk 可服务。目标读写返回 ChunkDeleted，同 ID Create 返回 Busy。后台自动重试，物理回收成功后允许显式 Create 新对象 |
-| 单个 Chunk 恢复读返回 IoError 或 IoTimeout | 启动最多尝试三次，耗尽后持久化 broken_readonly 和原目标状态，健康 Chunk 继续上线。后台校验成功后同步新的生命周期记录，再恢复服务 |
-| 恢复时 FD/内存不足、共享元数据或回滚写入、同步失败 | 启动失败并保留原错误，恢复资源后重新启动 |
-| 前缀损坏而尾部有效 | 启动快速恢复可能未发现；触及坏页的每次读取返回 CrcFailed / InvalidPage，其他通过校验的范围可读。单个请求遇错时交付零字节 |
-| 生命周期 journal 失败或损坏 | 运行时停止正常访问；启动时校验失败则不发布一个猜测的目录 |
-| Deleted 已物理回收且释放记录已同步 | GetChunkInfo、Read、重复 Delete 都返回 NotFound。同 ID 可以重新 Create，得到长度为 0 的 Writable Chunk。重启及从上一代 `chunk_meta_checkpoint` 回退重放保留该语义 |
+| Queue full/expired before sending | Busy / DeadlineExceeded. The business mutation was not sent. |
+| Request sent, incomplete response due to shutdown or normal network interruption | All operations return OutcomeUnknown. Read/GetInfo can be re-initiated. After modifying the operation record with Chunk/offset/length, a reconciliation can be performed. |
+| Space exhausted during addition | Return to NoSpace. If it can be confirmed that no data has been committed, or if the first batch of pages are read and it is confirmed that the old tail pages and the append area remain unchanged, then retry with the original offset. |
+| Unconfirmed IO results for committed data | Return OutcomeUnknown and underlying cause_code. The journal persistently stores the released EOF, old end page proof, and available unresolved request summaries, maintaining the original health status and readable prefixes. The upper-level sealing determines the handling of this suffix. |
+| Error in foreground spdk blob | Rejecting the return of the original error before explicit data writing. The submitted Append returns OutcomeUnknown. The actual object that fails due to equipment failure isolation during reading is identified as BrokenNotAvailable. |
+| Writable scan encounters physically all-zero pages | Take this page as the EOF, and keep Writable. If the EOF is less than the snapshot record, set TailRolledBack. |
+| Writable scan encounters non-zero bad pages | Persistently broken_readonly. Continue to determine the local range. When the next Read encounters a bad page, return CrcFailed or InvalidPage. The good pages can still be read. When the recovery scan is performed or the write sequence number of the adjacent valid pages obtained in a single Read decreases, the upper limit of reading stops at the starting point of the abnormal page. A single-page Read only verifies that page. |
+| Missing files or mappings, duplicate mappings, mismatched chunk header identity or physical geometry | broken_not_available, data read/write denied |
+| Only footer is damaged | broken_readonly: The range of Sealed length using the journal or the range recovered from the Writable data page. The data returned by the page-by-page verification. |
+| Journal is still writable, but physical footer is already valid | First, wait for the files or devices that contain data and footer to complete synchronization, then synchronize the Sealed journal. GetChunkInfo returns the original length and seal time, while Append returns ChunkSealed. |
+| Deleted: committed but physical deletion continues to fail | Start with Deleted retained, other Chunks can be served. Target reads return ChunkDeleted, same ID creation returns Busy. Automatically retry in the background, allow explicit creation of new objects after physical recycling is successful. |
+| Recovery of a single chunk results in IoError or IoTimeout | Initiate up to three attempts. After exhaustion, persist the broken_readonly state and the original target state, while healthy Chunks continue to be online. After successful backend verification, synchronize the new lifecycle records, and then resume services. |
+| Insufficient FD/memory during recovery, shared metadata or rollback writes, synchronization failure | Startup failure with original error retained. Restart after restoring resources |
+| Prefix corruption while the tail remains valid | Quick recovery may not be triggered. Every read that encounters a bad page will return CrcFailed/InvalidPage. Other parts that pass the verification can be read. When a single request encounters an error, zero bytes are delivered. |
+| Journal lifecycle failure or corruption | Normal access stopped during operation. Failure in startup verification results in no publication of a guessed directory |
+| Deleted: Physically reclaimed with release records synchronized | GetChunkInfo, Read, and repeated Delete all return NotFound. Writable Chunks with a length of 0 can be obtained by re-creating with the same ID. Restarting and rolling back from the previous generation's `chunk_meta_checkpoint` preserves this semantics. |
 
-没有逐 Append WAL、ACK ledger 或 request-id 去重，所以无法总是区分“从未写入”和
-“已 ACK 但停机后丢失”，也无法通过 GetChunkInfo 证明 exactly-once。
-observed size 可能包含未收到 ACK 的写入；断电后也可能失去曾 ACK 的尾部。
-常规 Append 的 direct IO 完成时，设备仍可能持有尚未持久化的尾部数据。整机断电后通过数据页恢复实际 EOF。
-前台将 Writable 封存时，先等待数据和 footer 的持久化屏障，再同步 Sealed 记录。
-重启后，文件后端对从 Writable 推断出 Sealed 的 Chunk 先做 `fdatasync`。该文件的同步连续三次返回 IO 错误时，记录 Broken 和待复查目标，再开放健康 Chunk。后台重新验证 footer、同步数据文件并提交 Sealed 后，Seal 才能返回成功。持久化 SPDK 后端在加载 Blobstore 前统一执行设备 flush，失败时停止挂载。[恢复流程](lifecycle-recovery.md)
-需要更强语义的上层自行保存请求身份并对账，本阶段不加入昂贵的强提交协议。
-服务端从收帧开始使用单调时钟计算请求期限。已提交 IO 仍由原 owner 等待真实完成。停机统一关闭 RPC 连接。已发出的请求在响应头、响应体或 ReadInto 接收途中遇到 EOF/reset 时均返回 OutcomeUnknown。完整错误帧保留服务端状态码；只读本地等待到期仍为 IoTimeout。读失败时有效交付字节数为零，借用缓冲可能被部分填充，调用方应丢弃其内容。修改操作核对原 offset 的实际内容后再决定是否补写。底层仍持有的 DMA 页、spdk blob 和回调随请求保留到完成。
+Without deduplication using append-based WAL, ACK-ledgers, or request IDs, it is impossible to distinguish between "never written" and "ACKed but lost after shutdown." Additionally, it is not possible to prove exactly-once with GetChunkInfo. The observed size may include writes that have not received an ACK. The tail of previously ACKed writes may also be lost after a power outage. When direct IO for regular append operations is completed, the device may still hold unpersisted tail data. The actual EOF is restored through data pages after a complete power outage. When sealing a writable object, the system first waits for the persistence barrier of data and footer before synchronizing the sealed record. After a restart, the file backend performs `fdatasync` on the Chunks that are inferred to be Sealed from the Writable. If the synchronization fails three times and returns an IO error, the record is marked as Broken and requires review, and then the healthy Chunks are made available. The backend reverifies the footer, synchronizes the data file, and commits the Sealed record before the Seal returns a success status. The persistent SPDK backend performs a device flush before loading the Blobstore, and stops mounting if it fails. The [Recovery process](lifecycle-recovery.md) requires a stronger semantic upper layer to preserve the request identity and perform reconciliation. An expensive strong commit protocol is not included at this stage. The server uses a monotonic clock to calculate the request duration from the start of receiving frames. Submitted IOs are still waiting for actual completion by the original owner. Shutdowns uniformly close RPC connections. Requests that have been sent return OutcomeUnknown if they encounter EOF/reset during the reception of the response header, response body, or ReadInto. Complete error frames retain the server's status code. Read operations that wait for expiration still result in IoTimeout. When reading fails, the number of valid delivered bytes is zero, and the borrowed buffer may be partially filled. The caller should discard its contents. Modification operations should check the actual content of the original offset before deciding whether to supplement the data. The underlying DMA pages, spdk blobs, and callbacks are retained until the request is completed.
 
-standalone Server 的 C++ 堆、Photon 栈和 SPDK 外部预留现共用总预算，默认 1 GiB；
-与请求准入的工作量预算分开。Read OOM 释放资源且不隔离 Chunk；修改途中抛异常时停止
-store 正常访问，后续返回 JournalUnavailable。已提交 journal 的目录发布失败会禁止日志
-轮转。具体计费、空错误消息及 RSS 边界见 [内存预算](memory-budget.md)。
+The total budget for the C++ heap, Photon stack, and SPDK external reservations of the standalone Server is shared, with a default value of 1 GiB. This budget is separate from the workload budget for request admission. When resources are released due to Read OOM, the Chunk is not isolated. If an exception occurs during modification, normal access to the store is interrupted, and the status is set to JournalUnavailable. If the directory of submitted journals fails to be published, log rotation will be prohibited. For details on billing, error messages, and RSS boundaries, see [Memory budget](memory-budget.md).
 
-## SDK 裁决与权威封存
+## SDK decisions and authoritative sealing
 
-上层的内部 `ReplicaAppendTask` 接收同一请求、不同节点的回执。All 策略要求全部成功，Majority 要求过半成功，每一份都要确认相同起点和请求长度。若三副本两成功一失败，All 保留上一次已确认 EOF，Majority 推进到这一笔的结束位置。任务给出需对账的标志。上层持久化决定后，将同一 `(final_size, revision, seal_time)` 配上各自的本地 `unique_id` 发给副本。用既有 Append 回执或 GetInfo 获取本地身份。SDK 的任务游标只保存在进程内。
+The upper-level internal `ReplicaAppendTask` receives acknowledgments from different nodes for the same request. The All policy requires all to succeed, while the Majority policy requires more than half to succeed. Each acknowledgment must have the same starting point and request length. If two replicas succeed and one fails, All retains the last confirmed EOF, and Majority advances to the end of this transaction. The task provides flags for reconciliation. After the upper-level persistence process is completed, the same `(final_size, revision, seal_time)` is sent to the replicas along with their local `unique_id`. The local identity can be obtained using either the Append acknowledgment or GetInfo. The task cursor in the SDK is only stored within the process.
 
-| 副本状态 | CS 行为 |
+| Replica state | CS behavior |
 |---|---|
-| 本地可信 EOF 大于目标 | 持久化目标，将用户 Read 和副本导出裁到目标。最后一页完整校验，仅返回逻辑前缀。 |
-| EOF 等于目标 | 写 footer 并同步，发布 Sealed。恢复会继续已持久化的封存。 |
-| 本地有结果未知的 Append | 在接受其扩展前核对完整请求摘要、页 CRC、写序和共用尾页的原前缀。能够验证整笔数据时可直接完成。 |
-| 可信 EOF 小于目标 | 持久化 MissingSuffix 并返回 `SealNeedsRepair`（32）及本机 EOF，提供已验证的前缀。后台从同 revision 的 Sealed 源补齐、回读校验并发布。 |
-| 同一决定再次到达 | 返回当前完成或待修复的结果。不同决定或退役实例返回 Conflict。 |
+| Local trusted EOF greater than target | Persistently target the user Read and replica exports to the target. Last page is fully verified, only logical prefix is returned. |
+| EOF equals target | Write footer and synchronize, publish as Sealed. Recovery continues with the persisted sealing. |
+| Append with unknown results locally | Verify the complete request summary, page CRC, write order, and the original prefix of the shared tail page before accepting its extension. The entire data can be verified and completed directly. |
+| Trusted EOF is less than the target | Persist the MissingSuffix and return `SealNeedsRepair`(32) and local EOF, providing verified prefixes. The backend will complement, read back, verify, and publish from the Sealed source with the same revision. |
+| The same decision is reached again | Return the currently completed or pending repaired results. Different decisions or retired instances return Conflict. |
 
-上层的最终长度必须覆盖已经向用户确认的连续前缀。无可信回包时保存此次尝试的 offset 和内容，不把另一副本的长度当成本次数据已经提交的证明。[修复与巡检](chunk-repair.md)
+The final length of the upper layer must cover the continuous prefix that has been confirmed with the user. If there is no reliable response, save the offset and content of this attempt, and do not consider the length of the other copy as proof that this data has been submitted.[Fixing and Background Inspections](chunk-repair.md)
 
-## 多 Chunk 调度与单 Chunk 写入
+## Scheduling across Chunks and writing to a single Chunk
 
-一个 handle 只创建一个私有 OS/Photon owner，使用有界数量的持久 RPC channel。
-普通调用线程通过有界队列提交借用的 buffer；owner 用 eventfd 等待唤醒，执行 RPC 时不持有
-OS mutex。各 lane 在同一 owner 协程调度，第一次使用时建立额外连接。
-不同 Chunk 可以同时推进。同 Chunk 的 Create/Append/Trim/Seal/Delete 在 Client 和 Server 分别串行。没有每 Chunk 常驻线程、连接或永久 mutex；服务端锁只覆盖正在执行/等待的操作。
+A handle allows only one private OS/Photon owner, using a bounded number of persistent RPC channels. Regular call threads submit borrowed buffers through a bounded queue. The owner is awakened by eventfd and does not hold an OS mutex during RPC execution. Each lane is scheduled within the same owner's coroutine, and additional connections are established upon first use. Different Chunks can progress simultaneously. Operations such as Create/Append/Trim/Seal/Delete for the same Chunk are serialized on both the Client and Server sides. There are no resident threads, connections, or permanent mutexes for each Chunk. The server lock only covers operations that are currently being executed or waiting.
 
-Read/GetInfo 不占写锁。Read 读取进入操作时已发布的长度，必要时快照旧尾页；并发 Append
-未完成的长度不可见。Trim/Delete 排空已有读者后再回收物理页。并发调用的先后顺序按
-实际入队/执行定义，不能用普通线程启动时间推导顺序。
+Read/GetInfo does not occupy a write lock. Read operations retrieve the length that has been published during the entry operation. If necessary, the old tail page of the snapshot is used. The length of unfinished concurrent Append operations is not visible. Trim/Delete operations empty the existing readers before reclaiming the physical pages. The order of concurrent calls is determined by the actual queuing/execution logic, and cannot be deduced from the start time of ordinary threads.
 
-同一个 Read 的冷句柄等待、周转 DMA、IO 槽和后续批次共用收帧时建立的截止时间。队列里的读过期后归还其资源。已经提交给设备的 IO 由原协程等到真实完成，再归还 DMA 和句柄。迟到的结果按错误应答，调用方可重新读取。
+The deadline established when the frame is received by the subsequent batches, including the cold handle waiting time for the same Read, the turnover DMA, the IO slot, and the subsequent batches. The resources are returned to the queue after the read has expired. The IO that has been submitted to the device is returned to the original coroutine until it is truly completed, and then the DMA and handle are returned. If there is a delay, the result is reported as an error, and the caller can read again.
 
-写任务持有下一次请求的起点。已知新 Chunk 从 0 开始，接管旧 Chunk 时先从权威写者或节点查询。
+The write task holds the starting point for the next request. It is known that the new Chunk starts from 0, and when taking over the old Chunk, it first queries the authoritative writer or node.
 
 ```cpp
 kytestore::ChunkAppendTask task(id, starting_offset);
@@ -147,104 +108,64 @@ if (first.ok()) {
 }
 ```
 
-独立调用使用 `chunks.AppendChunk(id, expect_offset, data)`。任务只在成功回执后推进。遇到 `OffsetMismatch` 或 `OutcomeUnknown`，任务保留上次确认的 offset，等待上层核对后显式调用 `ResumeAt`。任务属于单个写者。CS 对稳定的 EOF 可以在校验请求头后先回错，再排空正文以复用连接。前面还有同 Chunk 写者时，以写锁内复核的结果为准。
+The `chunks.AppendChunk(id, expect_offset, data)` method is called independently. The task progresses only after a successful response is received. In the event of a `OffsetMismatch` or `OutcomeUnknown` error, the task retains the last confirmed offset and waits for confirmation from the upper level before explicitly calling the `ResumeAt` method. The task is performed by a single writer. CS can first return an error for a stable EOF after verifying the request header, and then empty the body to reuse the connection. When there are other writers for the same Chunk, the decision is based on the results of the recheck within the write lock.
 
-`server_replied` 表示完整回执通过 CRC。`expect_offset` 和 `request_length` 属于原 SDK 调用，`rpc_expect_offset` 和 `rpc_length` 描述实际聚合请求。成功返回 `assigned_offset`，错误时该字段为 `UINT64_MAX`。`observed_eof`、`unique_id`、`node_id`、`disk_id` 和 `request_tag` 可用于对账。`cause_code` 保存服务端已知的底层原因，网络断连且无可信回执时为 0。
+`server_replied` indicates that the complete acknowledgment has passed the CRC check. `expect_offset` and `request_length` are from the original SDK call, while `rpc_expect_offset` and `rpc_length` describe the actual aggregated request. A successful return value is `assigned_offset`. In the event of an error, this field is set to `UINT64_MAX`. `observed_eof`, `unique_id`, `node_id`, `disk_id`, and `request_tag` can be used for reconciliation. `cause_code` stores the underlying reason known to the server. It is set to 0 in cases of network disconnection with no reliable acknowledgment.
 
-Client 仅聚合同一 Chunk 的连续 expect_offset。
-聚合目标最多 64 个片段、总计不超过 4 MiB，使用 writev 引用原 buffer，不拼接 payload，
-没有人为等待凑批的定时器。不同操作或不连续 offset 是聚合边界。
-4 MiB 仅是凑批目标，单个大于 4 MiB 的合法调用直接独立发送，不继续凑批。
-一组 RPC 使用组内最早 deadline，子请求共享该次 RPC 的结果和超时预算；后入队请求
-可能随整组更早失败。发送前的 DeadlineExceeded 仍表示本次追加没有发送。
-服务端在写数据前拒绝跨容量阈值的聚合包。Client 只对此类明确的整组拒绝拆分重试，逐笔返回实际起点。多个连接在 CS 的同 Chunk 写锁内比较 EOF。
+The client only aggregates consecutive expect_offset for the same Chunk. The aggregate target is a maximum of 64 fragments, totaling no more than 4 MiB. writev is used to reference the original buffer without concatenating the payload, and there is no timer to manually wait for batching. Different operations or discontinuous offsets are considered the boundaries of aggregation. 4 MiB is merely the target for batching. Any call that exceeds 4 MiB is sent independently without continuing the batching process. A group of RPCs uses the earliest deadline within the group, and sub-requests share the results and timeout budgets of that RPC. Requests queued later may fail earlier than the group. A DeadlineExceeded before sending still indicates that the addition has not been sent. The server rejects aggregation packets that cross the capacity threshold before writing data. The client only retries separately for such explicit group rejections, returning the actual starting point for each case. Multiple connections within the same Chunk write lock on CS compare EOF.
 
-Append 回执由整帧 CRC 保护。内部页修复的条件见[副本修复](../publish/replica-repair.md)。
+The append acknowledgment is protected by a full-frame CRC. Conditions for internal page repair are described in [Replica repair](../publish/replica-repair.md).
 
-其他节点通过内部 Client 传入逻辑 `chunk_id`、修复类型和页范围。目标 ChunkServer 接单时固定本机损坏实例，源节点打开时固定自己的实例和 EOF。成功回执报告目标 `unique_id`、已校验的字节数以及是否切换实例。对之前 Append 观察结果进行条件隔离的 `MarkReadOnly` 仍需比对 UID 和 EOF。[副本修复契约](chunk-repair.md)
+Other nodes transmit logical `chunk_id`, repair type, and page range through the internal Client. The target ChunkServer fixes local damaged instances, while the source node fixes its own instances and EOF. The successful reply reports the target's `unique_id`, the number of bytes verified, and whether the instance has been switched. The `MarkReadOnly` that conditionally isolates the results of previous Append operations still needs to compare the UID and EOF. [Replica repair contract](chunk-repair.md)
 
 
-options v2 默认 2 个 channel、64 个片段；可设 channel 1..64、batch 1..64。
-队列默认最多 256 请求、256 MiB 保守预留；预留量为 `8192 + 2 * payload_length`，
-包括准备缓冲区、排队和正在执行的请求，不等于 RSS。单请求超过总预算返回 RequestTooLarge；
-能容纳的请求因其他在途请求占用而暂时不足才返回 Busy。默认预算能接纳一次 64 MiB IO。上限是 65536 请求；建议按队列延迟与工作负载调整，
-不以不断增大队列代替背压。大 IO 的最优连接数与设备相关，见 [实测](../benchmarks/2026-11-17/single-node-performance.md)。
+options v2 defaults to 2 channels and 64 segments. Channels can be set to 1..64, and batches to 1..64. The queue defaults to a maximum of 256 requests and 256 MiB of conservative reservations. The reserved capacity is `8192 + 2 * payload_length`, including preparation buffers, queuing, and ongoing requests, and is not equal to RSS. If a single request exceeds the total budget, it will be returned as RequestTooLarge. If the available requests are temporarily insufficient due to occupied by other in-flight requests, it will be returned as Busy. The default budget can handle 64 MiB of IO per request. The upper limit is 65536 requests. It is recommended to adjust the budget based on queue latency and workload, rather than continuously increasing the queue size to achieve backpressure. The optimal number of connections for large IO depends on the device. See [Measurement](../benchmarks/2026-11-17/single-node-performance.md) for details.
 
-## 输出与生命周期
+## Outputs and lifecycle
 
-- 原 C `kytestore_chunk_read`：精确读取，失败时 caller buffer 保持原样，`bytes_read=0`。
-- 新 `kytestore_chunk_read_into` / SDK `ReadChunkInto`：直接接收到借用目的 buffer，失败时
-  `bytes_read=0`，buffer **可能已有部分数据，必须丢弃**。两者都不把网络短读当成功。
-- SDK `ReadChunk`：调用 `kytestore_chunk_read_allocated`，先预留 count/bytes，再在调用线程
-  回调调整最终字符串尺寸，直接接收并验 CRC；同尺寸重复 Read 复用已有缓冲，避免重新清零。
-  失败输出为空。输入/输出在调用返回前不能被其他线程访问。
-- `kytestore_chunk_read_allocated`：分配回调最多一次，零长度不调用；回调返回 NULL 为
-  OutOfMemory，不得抛异常或重入同一 Client。分配失败、超时、关闭和排队失败都会释放预留。
-  Shutdown 等待准备中的请求；回调执行时不持有桥接 mutex。
-- 输入、输出和 assigned-offset 指针在同步调用返回前必须有效；输入不能被同时修改。
-- timeout 从提交时开始，默认 5 秒、范围 1 微秒到 60 秒。已发出的请求等待 owner 收尾后
-  才释放调用方 buffer。Shutdown 可与调用并发，拒绝新请求并排空旧请求；Close/析构/Open/move
-  必须先停止并等待其他调用。该同步 API 不应在外部 Photon owner 内作为非阻塞 API 使用。
+- Original C `kytestore_chunk_read`: Exact reading. If it fails, the caller's buffer remains unchanged, with `bytes_read=0`.
+- New `kytestore_chunk_read_into`/SDK `ReadChunkInto`: Directly receives the borrowed buffer. If it fails, `bytes_read=0`, and the buffer **Some data may already exist. It must be discarded** Neither method considers a short read over the network as a success.
+- SDK `ReadChunk`: Call `kytestore_chunk_read_allocated` to reserve the required count/bytes. Then, adjust the final string size during the call thread's callback, and directly receive and verify the CRC. For the same size, reuse the existing buffer to avoid re-zeroing. No output is generated in case of failure. The input/output cannot be accessed by other threads before the call returns.
+- `kytestore_chunk_read_allocated`: The allocation callback is called at most once. No callback is invoked for zero-length cases. If the callback returns NULL, it indicates OutOfMemory. No exceptions should be thrown, and the same Client should not be re-entered. If the allocation fails, times out, is closed, or queuing fails, the reservation will be released. Shutdown waits for pending requests. The callback does not hold the bridge mutex during execution.
+- Input, output, and assigned-offset pointers must be valid before the synchronous call returns. Input cannot be modified simultaneously.
+- Timeout starts from the moment of submission, defaulting to 5 seconds, with a range of 1 microsecond to 60 seconds. Sent requests are released from the caller's buffer only after the owner has completed their tasks. Shutdown can occur concurrently with calls, rejecting new requests and clearing old ones. Close/destructor/Open/move must be stopped and other calls must wait. This synchronization API should not be used as a non-blocking API within an external Photon owner.
 
-## Client ABI 与 RPC 协议
+## Client ABI and RPC protocol
 
-C Library ABI 为 4，ELF SONAME 为 `libkytestore_client.so.4`。GetInfo V5 含本地 unique_id、封存目标与最多八个坏页区间。C 调用方初始化 struct_size 和 version。
+The C Library ABI is set to 4, and the ELF SONAME is “`libkytestore_client.so.4`”. GetInfo V5 includes local unique_id, archive target, and up to eight bad page regions. The C caller initializes struct_size and version parameters.
 
-当前 RPC 为 wire v11（magic `0x4b5954450000000b`），Client 与 Server 同步部署。每条 TCP 连接须先用 BindTarget 确认挂载盘的 node_id 和 disk_id，再收发业务请求。数据页及 footer 为 V7，chunk_op_journal 和 chunk_meta_checkpoint 体为 V13。版本不匹配返回错误。生命周期日志积压的准入与恢复规则见[生命周期恢复](lifecycle-recovery.md)。
+The current RPC version is wire v11 (magic `0x4b5954450000000b`). The Client and Server are deployed synchronously. Each TCP connection must first use BindTarget to confirm the node_id and disk_id of the mounted disk before sending and receiving business requests. The data pages and footer are version V7, while the chunk_op_journal and chunk_meta_checkpoint are version V13. Errors are returned if the versions do not match. For rules regarding the admission and recovery of lifecycle log backlog, see [Lifecycle recovery](lifecycle-recovery.md).
 
-内部 SealAt 的参数为 chunk_id、expected_eof 和 seal_time。目标与本地 EOF 相符时封存，重复同一目标返回成功并保留首次 seal_time。请求短于或长于实际 EOF 均返回 OffsetMismatch 和本机实际值，Chunk 保持原状。修改结果不确定时，调用方查询 GetInfo。部署方可用实际 EOF 对照各个副本。[副本修复和安装](chunk-repair.md)
+The parameters of the internal SealAt function are chunk_id, expected_eof, and seal_time. The object is sealed when it matches the local EOF. If the same object is encountered again, a success is returned with the first seal_time retained. If the request duration is shorter or longer than the actual EOF, OffsetMismatch and the actual local value will be returned, and the Chunk remains unchanged. If the modification result is uncertain, the caller should query GetInfo. The deployer can use the actual EOF to compare each replica.[Replica repair and installation](chunk-repair.md)
 
-## 整帧 CRC32C
+## Full-frame CRC32C
 
-固定 header 为 56 字节，7 个 big-endian uint64：
+A fixed header of 56 bytes, consisting of 7 big-endian uint64s:
 
-| slot | 请求 | 响应 |
+| slot | Request | Response |
 |---|---|---|
 | 0 | magic/version | magic/version |
-| 1 | source 高 8 位，opcode 低 8 位，bit 8 标记聚合 | status |
-| 2 | Chunk ID | Append 回执前缀字节数。其他操作为 0 |
-| 3 | Append 必填 expect_offset、FinalizeSeal 最终长度，或对应操作的参数 | Append 成功起点、FinalizeSeal 完成或需修复时的实际 EOF |
-| 4 | Append 正文长度、Read 请求长度或 Create 预分配标志 / MarkReadOnly 比对的 unique_id | response body 长度 |
-| 5 | correlation ID | 回显 correlation ID |
-| 6 | 低 32 位为整帧 CRC32C。Append 高 32 位另存独立 header CRC32C | 整帧 CRC32C |
+| 1 | The high 8 bits of source, the low 8 bits of opcode, and bit 8 to indicate aggregation | status |
+| 2 | Chunk ID | Number of prefix bytes for Append. Other operations are 0 |
+| 3 | For Append, expect_offset is required, FinalizeSeal is the final length, or parameters for the corresponding operation | Starting point of success for Append, actual EOF when FinalizeSeal is completed or requires repair |
+| 4 | Append: Body length. Read: Request length. Create: Pre-allocated flag. MarkReadOnly: unique_id for comparison. | Length of response body |
+| 5 | correlation ID | Echo correlation ID |
+| 6 | The lower 32 bits are the frame CRC32C. The upper 32 bits of Append store a separate header CRC32C | Full-frame CRC32C |
 
-SealAt（opcode 13）在 slot 3、4 分别传 expected_eof 和 seal_time。FinalizeSeal（opcode 15）的 24 B 请求体依次携带 revision、seal_time、本地 unique_id。Quarantine（opcode 14）在这两个位置传逻辑 revision 和本机观察到的 chunk_journal_sn。
+SealAt (opcode 13) passes expected_eof and seal_time in slots 3 and 4 respectively. The 24 B request body of FinalizeSeal (opcode 15) contains revision, seal_time, and local unique_id in sequence. Quarantine (opcode 14) passes the logical revision and the chunk_journal_sn observed locally in these two positions.
 
-Append 的成功与错误响应都有前缀。前四个大端 uint64 依次是 Chunk ID、observed EOF、unique_id、名称与原因字段。第四个字段低 32 位是节点名长度，高 32 位是 cause_code。其后为节点名和磁盘 ID 的原始字节，错误文本在前缀之后。MarkReadOnly 的 opcode 为 9，按实例和 EOF 比对后同步生命周期日志。
+The success and error responses of Append all have prefixes. The first four big-endian uint64s represent Chunk ID, observed EOF, unique_id, name, and reason fields in sequence. The lower 32 bits of the fourth field represent the length of the node name, while the upper 32 bits represent the cause_code. Following that are the original bytes of the node name and disk ID. The error text is placed after the prefix. The opcode of MarkReadOnly is 9, and lifecycle logs are synchronized by comparing instances with EOF.
 
-CRC 为 `CRC32C(header 将整个 slot 6 置零 || payload)`，覆盖完整序列化头及正文。
-空正文也校验 header，GetInfo 正文为 240 字节，包含 EOF、容量、阶段和健康、seal time、journal 序号、恢复标志、预分配、可读上界、封存决定、损坏原因、实例 UID 与八个页段槽。字段顺序见 FrameCodec。所有响应，包括错误响应，
-都带 CRC；错误正文最多 4096 字节，避免小请求被巨型错误响应绕过预算。
+The CRC is `CRC32C(header with all bytes of slot 6 zeroed || payload)`, covering the complete serialized header and payload. An empty payload also verifies the header. The GetInfo payload consists of 240 bytes, including EOF, capacity, phase and health, seal time, journal sequence number, recovery flag, preallocation, readable upper bound, sealing decision, cause of damage, instance UID, and eight page segment slots. For the field order, refer to FrameCodec. All responses, including error responses, include CRC. The error payload can be up to 4096 bytes to prevent small requests from being bypassed by the gigabit error response budget.
 
-Client 在聚合及 offset 确定后对 iovec 增量计算，无 payload 拼接。Server 的顺序为：
-读固定 header → 结构/整数/硬限额检查 → 按字节准入 → 收到最终缓冲并增量 CRC →
-比较 CRC → ChunkFS。限流拒绝时不验证 body CRC，用有界 scratch 排空或关闭连接。
-尚未通过 CRC 的长度只能在硬限额及预算检查后用于分配。
+After the client determines the aggregation and offset, it performs incremental calculations on iovec without payload concatenation. The server's sequence is as follows: read fixed header → check for structure/integer/hard limit issues → byte-by-byte access → receive final buffer and incremental CRC → compare CRC → ChunkFS. If throttling is rejected, the body CRC is not verified, and the connection is emptied using bounded scratch or closed. The length that has not passed the CRC can only be used for allocation after checking the hard limit and budget.
 
-请求 CRC 失败不执行存储、不标记 Broken，返回可校验的 CrcFailed，并关闭连接避免帧错位。
-Client 收到可关联的明确拒绝时保留 CrcFailed；只读响应 CRC 失败也返回 CrcFailed，丢弃输出。
-修改响应 CRC 失败、关联失败或断连仍是 OutcomeUnknown，不推导没有执行、不自动重放。
-RPC CRC 失败单独计数，不混成磁盘服务错误使全局 IO 限流误收缩。
+Request CRC failure results in no storage action or no marking as Broken. Instead, a verifiable CrcFailed is returned, and the connection is closed to prevent frame misalignment. The Client retains CrcFailed when receiving a clear refusal. If the read-only response also fails with CRC failure, CrcFailed is returned, and the output is discarded. If the response fails to modify, fails to associate, or results in a disconnection, it remains OutcomeUnknown. No inference is made regarding no execution, and no automatic replay is performed. RPC CRC failures are counted separately, and they are not mixed with disk service errors, which may cause global IO throttling to be miscalculated.
 
-现有 CRC32C 改为运行时选择 SSE4.2 三个独立累积器，使用预计算 GF(2) 位移表合并，
-减少指令依赖链；不支持硬件时走 portable 实现。参考向量、不同初值/对齐、分块边界、
-增量拼接和 64 MiB 数据做差分验证。网络接收单段最多 256 KiB，CRC 和发送每处理约
-1 MiB 在同 owner 内协作让出 CPU，deadline 包含校验耗时。没有将 CRC 交给另一个线程。
+The existing CRC32C is replaced with the runtime selection of three independent accumulators from SSE4.2. Precomputed GF(2) shift tables are used for merging, reducing the instruction dependency chain. When hardware is not available, a portable implementation is used. Reference vectors, different initial values/alignment, block boundaries, incremental concatenation, and differential verification for 64 MiB data are considered. The network can receive up to 256 KiB of data at a time, and CRC and transmission processes handle approximately 1 MiB per operation. CPU is allocated to perform these tasks within the same owner, including verification time. CRC is not handed over to another thread.
 
-SDK Read 直接接收最终缓冲；Server Append 使用未初始化的最终接收缓冲，去掉一次清零。
-SPDK DMA 批缓冲仍有界复用。TCP 内核复制、4082 字节 payload 与 4 KiB page 的封装/
-解包复制、要求失败不改 buffer 的 C Read 复制仍存在，因此不声称全链路零拷贝。
-整帧 CRC 完成前不写 Chunk 数据，接收缓冲的整个生命周期必须计入资源预算。
+SDK Read directly receives the final buffer. Server Append uses an uninitialized final receiving buffer, eliminating the need for a single clear operation. SPDK DMA batch buffering still allows for boundary reuse. TCP kernel replication, encapsulation/decapsulation replication with 4082 bytes of payload and 4 KiB pages, C Read replication that does not modify the buffer upon failure still exist, thus it cannot claim zero-copy throughout the entire process. Chunk data is not written until the entire frame CRC is completed. The entire lifecycle of the receiving buffer must be included in the resource budget.
 
-## 验证范围
+## Verification scope
 
-受控 peer 验证跨 Chunk 同时在途、同 Chunk 单写、必填 expect_offset 聚合、容量安全拆分、
-聚合丢响应、部分接收、超时及不重放；真实独立进程通过纯 C 和 SDK 完成读写与重启。
-真实文件与 SPDK AIO 覆盖 16 MiB、16 MiB + 1、64 MiB 精确读写及内容验证，64 MiB + 1 拒绝；
-原始 socket 覆盖坏 payload/header/CRC、错误版本、校验失败不写盘和准入先于 CRC。
-受控 peer 覆盖响应损坏、Unknown 与 CrcFailed 区分、错误正文上界、分配前拒绝、
-分配失败/超时释放预留、Shutdown 等待准备请求和不持有桥接锁执行分配回调。
-三个 2 MiB 合法追加仍聚合为 4 MiB + 2 MiB；合法大于聚合目标的单请求独立发送。
-文件和 SPDK AIO 故障注入覆盖 torn tail、坏 footer、丢失映射、prefix CRC 与后续 Broken；
-实际 API 覆盖 errno 类错误、边界、状态和 observed size/恢复标记。
-malloc bdev 多轮性能测试不是真实 NVMe 或掉电测试。各场景的环境和原始数据见[性能档案](../benchmarks/README.md)。
+Controlled peer verifies cross-chunk simultaneous in transit, single-write within the same chunk, required expect_offset aggregation, capacity-safe splitting, aggregated response loss, partial reception, timeout, and non-replay. The actual independent process completes read/write and restart operations through pure C and SDK. The actual file and SPDK AIO support precise read/write operations for 16 MiB, 16 MiB + 1, and 64 MiB, with content verification for 64 MiB + 1. Original sockets cover scenarios with corrupted payload/header/CRC, incorrect versions, write failure due to verification failure, and CRC-based access priority. The controlled peer distinguishes between damaged responses, Unknown, and CrcFailed, sets an upper limit for incorrect text, rejects requests before allocation, releases reservations in case of allocation failure/timeout, and waits for preparation requests during Shutdown without holding a bridging lock to execute allocation callbacks. Three additional 2 MiB segments are still aggregated into 4 MiB + 2 MiB. Single requests that exceed the aggregated target are sent independently. File and SPDK AIO failures include torn tails, corrupted footers, lost mappings, prefix CRC errors, and subsequent Broken errors. Actual APIs cover errno-related errors, boundaries, status, observed size, and recovery markers. The multiple rounds of performance testing on malloc bdev are not real NVMe or power-off tests. Details about the environments and original data for each scenario can be found in [Performance profile](../benchmarks/README.md).

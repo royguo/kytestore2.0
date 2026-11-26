@@ -1,37 +1,37 @@
-# ChunkServer 节点身份、注册与心跳
+# ChunkServer node identity, registration and heartbeats
 
-本文保留单进程 mock 的设计与测试背景。跨进程 RS 的部署、持久化会话和换址等待以[当前实现文档](../publish/rootserver.md)为准。
+This document retains the design and testing background of the single-process mock. The deployment of cross-process RS, persistent sessions, and address switching delays are subject to the [Current Implementation Documentation](../publish/rootserver.md).
 
-每台主机使用一个持久化 `node_id`，每个 ChunkServer 进程管理一个 `disk_id`。RootServer 按这两个 ID 解析当前 RPC 地址。MetaServer 的心跳只携带逻辑 ID 和注册会话。一个 Chunk 的 `unique_id` 仍标识该盘上的 Chunk 实例。[Client 接口与报告字段](../../include/kyte/chunkserver_membership.h)
+Each host uses a persistent `node_id`, and each ChunkServer process manages a `disk_id`. RootServer resolves the current RPC address based on these two IDs. The heartbeat of MetaServer only carries a logical ID and registered sessions. The `unique_id` of a Chunk still identifies the Chunk instance on that disk.[Client Interface and Report Fields](../../include/kyte/chunkserver_membership.h)
 
-## 首次启用与重启
+## First startup and restart
 
-| 位置 | 记录与启动行为 |
+| Location | Record and startup behavior |
 |---|---|
-| 主机共享的 `--node-config-dir` | 默认 `/var/lib/kytestore`，所有 CS 进程使用同一持久目录。首次启动在 `chunkserver.lock` 的独占锁下生成 128 位随机 ID，原子发布文本文件 `chunkserver.conf` 并同步目录。其他盘读取同一个 ID。部署时备份此文件。 |
-| 每盘元数据目录 | `disk.conf` 是带版本和 CRC32C 的二进制记录，含随机盘 ID、所属节点 ID 和写序号预留上界。启动先校验 CRC 和归属，错盘退出并记录盘 ID、原节点与本节点。已经初始化的盘若丢失身份文件，需要恢复对应文件。 |
-| SPDK AIO / NVMe | 同一身份格式保存在 spdk blobstore 的 super spdk blob，启动用 `spdk_bs_get_super` 定位，然后核对盘和节点 ID。这个逻辑固定入口由 SPDK 管理物理位置。主机元数据目录和数据设备必须配对，首次格式化要求新设备及新元数据目录。SPDK 的写序号上界以 super spdk blob 中的值为准。 |
+| Host shared `--node-config-dir` | The default persistence directory is `/var/lib/kytestore`, and all CS processes use the same persistent directory. During the first startup, a 128-bit random ID is generated under the exclusive lock of `chunkserver.lock`. The `chunkserver.conf` file is atomically published, and the directory is synchronized. Other disks read the same ID. Back up this file during deployment. |
+| Metadata Directory per Disk | `disk.conf` is a binary record with a version number and CRC32C. It contains the random disk ID, node ID, and a reserved upper bound for the write sequence number. During startup, the CRC and ownership are verified. If the disk is incorrect, the system exits and records the disk ID, the original node, and this node. If the identity file of an initialized disk is lost, the corresponding file needs to be restored. |
+| SPDK AIO / NVMe | The same identity format is stored in the super spdk blob of SPDK blobstore. To access it, use the `spdk_bs_get_super` function. Then, verify the disk and node ID. The fixed entry point for this logic is managed by SPDK, which determines the physical location. The host metadata directory and data devices must be paired. The first formatting requires new devices and a new metadata directory. The upper limit of the write sequence number in SPDK is determined by the value in the super spdk blob. |
 
-主机目录和盘元数据目录应分开。旧版盘身份记录缺少所属节点，启动会拒绝挂载。首次部署本版使用新盘，已有数据需保留原盘并另行迁移。同一主机的 CS 使用相同的通告 IPv4，各盘分别绑定自己的 RPC 端口。指定端口 0 会把实际绑定端口上报给 RootServer。监听 `0.0.0.0` 时必须显式指定 `--advertise-address`。需要重启后立即恢复原地址时，应为每个进程分配固定端口。[身份持久化](../../src/service/store_identity.cc) · [SPDK 挂载校验](../../src/chunkserver/spdk_chunk.cc)
+The host directory and disk metadata directory should be separated. The old disk identity records lack the node to which they belong, and mounting will be rejected. For the first deployment of this version, use new disks. Existing data must be retained on the original disks and migrated elsewhere. CSs on the same host use the same advertised IPv4 address, and each disk is bound to its own RPC port. Specifying port 0 will report the actual bound port to RootServer. When listening on `0.0.0.0`, it is necessary to explicitly specify `--advertise-address`. When it is necessary to restore the original address after a restart, a fixed port should be allocated to each process. [Identity Persistence](../../src/service/store_identity.cc) · [SPDK Mount Verification](../../src/chunkserver/spdk_chunk.cc)
 
-## 注册仲裁
+## Registration arbitration
 
-| CS 上报场景 | RootServer 的裁决 |
+| CS reporting scenario | RootServer decision |
 |---|---|
-| 新节点，或存活节点在同一 IP 增加另一块盘 | 立即注册。每个进程只报告自己管理的盘，RootServer 合并各盘报告。任意一块盘仍在有效期内即可认为节点存活。 |
-| 同一盘以原 IP、原端口重新注册 | 立即返回新会话。旧会话的迟到续约被拒绝。 |
-| 更换磁盘，新的盘 ID 复用原 IP 和端口 | 新盘可立即注册。原盘立即从存活盘列表移除，原盘的地址查询返回 `Unavailable`，迟到的旧会话续约返回 `Conflict`。 |
-| 同一盘换端口，或整个节点换 IP | 旧地址仍存活时返回 `Busy`、冲突地址和 `retry_after_us`。换 IP 要等旧 IP 上最后一块存活盘到期。 |
-| 已知盘试图归属另一个节点 | 返回 `Conflict`。等待或重试不能更改盘的归属。 |
+| New nodes or surviving nodes add another disk to the same IP | Register now. Each process only reports the disks it manages. The RootServer combines reports from all disks. A node is considered alive as long as any disk is still within its validity period. |
+| The same disk is re-registered using the original IP and port | Immediately return a new session. Late renewals for old sessions are rejected. |
+| Replace the disk. The new disk ID uses the original IP and port | New disks can be registered immediately. The original disks will be removed from the surviving disk list. The address query for the original disks returns `Unavailable`. For late-renewed old sessions, the response is `Conflict`. |
+| Change the port for the same disk, or change the IP for the entire node | When the old address is still alive, return `Busy`, report the conflicting address, and `retry_after_us`. To change the IP address, wait for the last surviving disk on the old IP to expire. |
+| The known disk is attempting to belong to another node | Return `Conflict`. Waiting or retrying cannot change the ownership of the disk. |
 
-RootServer 用自己的单调时钟计时。截止点为**旧地址最后一次成功上报的接收时刻 + 2 × 当时接受的心跳周期**。恰好到截止点仍须等待，超过后新的注册才可接管。例子中旧周期为 60 秒，最后一次心跳在 12:00:00，12:02:00 整仍返回等待。竞争者的重试及其提交的周期都不会改变旧截止点。[仲裁实现](../../src/service/chunkserver_membership.cc)
+RootServer uses its own monotonous clock for timing purposes. The deadline is set at **The last successful reporting time at the old address + 2 × the heartbeat cycle at that time**. It’s necessary to wait until the deadline has passed before a new registration can take place. In the example, the old cycle duration is 60 seconds. The last heartbeat was at 12:00:00, and the device continues to wait until 12:02:00. Neither the retries nor the updated cycle duration will change the original deadline. [Arbitration Implementation](../../src/service/chunkserver_membership.cc)
 
-## 心跳与服务状态
+## Heartbeats and service state
 
-恢复完成并取得实际 RPC 端口后，maintainer 立即唤醒 `root_heartbeat`。注册成功后立即唤醒 `meta_heartbeat`，随后两项任务独立调度。Root 心跳携带节点 ID、单盘列表、通告 IP、端口和周期。Meta 心跳携带节点 ID、盘 ID 和 Root 会话。等待注册期间管理端口可用，数据 RPC 返回 `Unavailable`。
+After the recovery is completed and the actual RPC port is obtained, the maintainer immediately wakes up `root_heartbeat`. After successful registration, `meta_heartbeat` is awakened immediately. The two subsequent tasks are scheduled independently. The Root heartbeat carries the node ID, disk list, announced IP, port, and period. The Meta heartbeat carries the node ID, disk ID, and Root session. During the registration wait period, the management port is available, and the data RPC returns `Unavailable`.
 
-默认周期为 60 秒，范围 1–86400 秒。启动用 `--heartbeat-interval-seconds` 或 `KYTE_HEARTBEAT_INTERVAL_SECONDS`，运行时可向管理端口发送 `PUT /config`，正文例如 `heartbeat_interval_seconds=15`。两条心跳随即被唤醒。延长周期要收到 Root 的确认才延长本地有效期。调短周期从发送时起收紧本地有效期，即使回包丢失也不会沿用旧的长有效期。
+The default period is 60 seconds, with a range of 1–86400 seconds. To start, use `--heartbeat-interval-seconds` or `KYTE_HEARTBEAT_INTERVAL_SECONDS`. During operation, send `PUT /config` to the management port. The configuration, for example, can be `heartbeat_interval_seconds=15`. Two heartbeats are triggered subsequently. The period can only be extended after receiving confirmation from the Root. Shortening the period means tightening the local validity period from the moment the request is sent. Even if the response is lost, the old long validity period will not be continued.
 
-Meta 心跳失败独立记账。Root 短时不可达时，CS 在最后确认的有效期内继续服务，到期后拒绝新请求及等待写锁后尚未执行的修改。已提交给设备的 IO 可以完成。心跳运行在维护任务中，前台使用本地有效期判断。指标可按 `task="root_heartbeat"`、`task="meta_heartbeat"` 查看完成次数、失败次数、最近状态与调度延迟。[启动与调度](../../src/service/chunkserver_host.cc) · [数据 RPC 检查](../../src/transport/photon_chunk_server.cc)
+Meta heartbeat failure is recorded separately. When the Root is temporarily unreachable, the CS continues to serve within the last valid period. After the period expires, new requests are rejected, and modifications that have not been executed after waiting for the write lock are abandoned. IO submissions to the device can still be completed. Heartbeat operations are performed during maintenance tasks, and the foreground uses local validity periods for judgment. Metrics can be viewed for completion counts, failure counts, recent status, and scheduling delays using `task="root_heartbeat"` and `task="meta_heartbeat"`. [Startup and Scheduling](../../src/service/chunkserver_host.cc) · [Data RPC Inspection](../../src/transport/photon_chunk_server.cc)
 
-当前两个 Client 均可注入。独立启动的 CS 默认使用各自进程内的 mock。多 CS 仲裁测试共享同一个 Root mock。真实跨进程注册和 RootServer 重启后的会话管理留待接入控制面。[仲裁与失联测试](../../tests/ut/membership_test.cc) · [真实进程启动测试](../../tests/ut/run_startup_process.py)
+Both clients can inject data at present. The CSs started independently use mock data within their respective processes. The multi-CS arbitration test shares the same Root mock. Realistic cross-process registration and session management after the RootServer restarts are left for the access control layer to handle.[Arbitration and Disconnection Testing](../../tests/ut/membership_test.cc) · [Real process startup test](../../tests/ut/run_startup_process.py)

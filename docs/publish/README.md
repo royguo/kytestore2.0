@@ -9,4 +9,5 @@
 | [Chunk operations toolkit](chunk-tools.md) | Online status, replica checks, manual repair and read-only offline metadata inspection |
 | [Observability](observability.md) | Metrics collection and delivery, periodic log summaries and per-request timing |
 | [Control-plane metastore](metastore.md) | Connection pool, transaction outcomes and schema deployment |
-| [RootServer](rootserver.md) | Starting multiple instances, node and disk registration, fencing and address resolution |
+| [RootServer](rootserver.md) | Cluster provisioning, SDK bootstrap, service discovery, disk leases and address resolution |
+| [MetaServer](metaserver.md) | Network catalog, namespace binding, embedded metadata API, writer recovery and replicated or erasure-coded group publication |

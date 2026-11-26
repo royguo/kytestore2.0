@@ -1,19 +1,19 @@
-# CRC 优化：同机同窗口隔离 A/B
+# CRC optimization: isolated A/B tests on the same host
 
-本报告归档于 2026-11-16。各组参测版本、介质和原始数据见[当日性能记录](README.md)。
+Archived on 2026-11-16. The daily report lists the revisions, storage media and raw measurements for each run. [Daily benchmark record](README.md)
 
-2026-11-16，沿用 [LocalKV 初步基准](localkv-benchmark.md) 的数据、协议和页面格式，只替换 CRC 实现及快照的 streaming CRC。**优化前同样已经是新 hash LocalKV**，这不是旧 std::map 与新目录的比较。
+On 2026-11-16, we continued to use the data, protocols, and page format from the [Initial LocalKV benchmark](localkv-benchmark.md) framework. All that changed was the implementation of the CRC algorithm, as well as the way snapshots were stored. **LocalKV is already new hash before optimization** This isn’t a comparison between the old std::map and the new directory structure.
 
-## 测试方法
+## Test method
 
-- 三轮按用例交错 AB / BA / AB；其他工程线程停止编译/测试。共享云宿主仍可能有不可控噪声。
-- 保留优化前二进制，优化后使用同一 GCC Release `-O3 -DNDEBUG` 编译，benchmark 源文件完全一致。指纹及起止时间见结果目录。
-- CRC-only：真实 API、4096 B 输入、200,000 次，每次修改一个输入字节并累积 checksum；同时测旧逐 bit、新 SSE4.2 runtime dispatch、强制 portable table。输入常驻缓存，因此这是 CRC CPU 吞吐，不是存储带宽。
-- RPC：1/8/32连接，每连接1000次，五种 workload；另有100k synthetic目录记录的快照开/关用例。尾缓存、offset冲突、RSS和百分位样本边界与初步基准相同。
-- 未改变 Chunk 页格式、CRC初始/最终异或约定、追加语义、锁或 IO 批大小。CPU支持检测仅选择单函数 SSE4.2 路径，不为整个 Kyte 库添加 `-march=native`。
-- 共111份CSV，其中102份RPC运行：**1,326,000次尝试、1,097,999成功、228,001预期offset冲突、0非预期错误**。三种CRC路径三轮累计checksum均为 `523114047249855`。
+- Three rounds of testing with alternating AB/BA/AB. Other engineering threads are stopped during compilation/testing. The shared cloud host may still have uncontrollable noise.
+- Retain the binary before optimization. After optimization, compile using the same GCC Release `-O3 -DNDEBUG`. The benchmark source files remain identical. The fingerprint and start and end times can be found in the result directory.
+- CRC-only: Real API, 4096 B input, 200,000 operations. Each operation modifies one input byte and accumulates the checksum. It also tests the old version bit by bit, the new SSE4.2 runtime dispatch, and mandatory portable tables. The input is always in cache, so this is the CRC CPU throughput, not the storage bandwidth.
+- RPC: 1/8/32 connections, 1,000 operations per connection, involving five types of workloads. Additionally, there are snapshots of test cases recorded in a 100k-sized synthetic directory. Issues related to tail buffer size, offset conflicts, RSS values, and percentile sample boundaries remain the same as those in the initial benchmark.
+- The Chunk page format, CRC initial/final XOR convention, append semantics, and lock or IO batch size remain unchanged. The CPU supports detection, and only the single-function SSE4.2 path is selected. The `-march=native` flag is not added to the entire Kyte library.
+- Total of 111 CSV files, among which 102 RPC runs: **1,326,000 attempts, 1,097,999 successes, 228,001 expected offset conflicts, 0 unexpected errors**. The cumulative checksums of the three CRC paths are all `523114047249855`.
 
-复现脚本：
+Reproduction script
 
 ```sh
 tests/experiments/archive/run-crc-ab-bench.sh BEFORE_BUILD AFTER_BUILD OUTPUT_DIR
@@ -21,21 +21,21 @@ python3 tests/benchmarks/summarize.py OUTPUT_DIR/before
 python3 tests/benchmarks/summarize.py OUTPUT_DIR/after
 ```
 
-两套 build 目录均应提供 `kyte_localkv_bench` 和 `kyte_photon_kv_bench`；如 after 目录还提供以 `KYTE_CRC32C_FORCE_PORTABLE` 编译的 `kyte_localkv_portable_bench`，脚本一并测量。结果在 `tests/benchmarks/results/2026-11-16-crc-ab/`。
+Both set of build directories should provide `kyte_localkv_bench` and `kyte_photon_kv_bench`. If the after directory also contains `kyte_localkv_portable_bench` compiled with `KYTE_CRC32C_FORCE_PORTABLE`, the scripts should also be measured. The results are located in `tests/benchmarks/results/2026-11-16-crc-ab/`.
 
-## CRC CPU 成本（三轮中位数）
+## CRC CPU cost (median of three runs)
 
-| 实现 | 单次4KiB CRC | 吞吐 | 相对逐bit |
+| Implementation | CRC for a single 4 KiB block | Throughput | Relative to bit-by-bit CRC |
 |---|---:|---:|---:|
-| 旧逐bit | 48.800 µs | 80.0 MiB/s | 1.0× |
-| 新SSE4.2 dispatch | 0.470 µs | 8,303.5 MiB/s | 103.7× |
-| 新portable table | 11.127 µs | 351.1 MiB/s | 4.4× |
+| Previous bit-by-bit implementation | 48.800 µs | 80.0 MiB/s | 1.0× |
+| New SSE4.2 dispatch | 0.470 µs | 8,303.5 MiB/s | 103.7× |
+| New portable table | 11.127 µs | 351.1 MiB/s | 4.4× |
 
-这确认了旧 CRC 是显著 CPU 开销，且无需更改数据格式。CRC microbenchmark 的约104倍收益不会直接变成整个请求104倍，因为RPC、分配、锁、磁盘提交/等待和拷贝仍存在。
+This confirms that the old CRC requires significant CPU overhead, and there is no need to change the data format. The approximately 104 times improvement in the CRC microbenchmark will not directly translate into a 104 times increase in the entire request, as RPC, allocation, locking, disk submission/waiting, and copying still exist.
 
-## 不同 Chunk 的端到端结果
+## End-to-end results on separate Chunks
 
-| 操作 | 连接 | 成功ops/s 前→后 | 吞吐倍数 | p99 µs 前→后 | 进程CPU% 前→后 |
+| Operation | Connections | Successful ops/s, before → after | Throughput ratio | P99 (µs), before → after | Process CPU %, before → after |
 |---|---:|---:|---:|---:|---:|
 | read | 1 | 5,821 → 8,031 | 1.38× | 458 → 487 | 50.7 → 25.8 |
 | read | 8 | 11,362 → 28,277 | 2.49× | 2,022 → 968 | 79.8 → 61.4 |
@@ -47,47 +47,47 @@ python3 tests/benchmarks/summarize.py OUTPUT_DIR/after
 | mixed | 8 | 4,337 → 10,361 | 2.39× | 5,194 → 2,667 | 70.0 → 44.0 |
 | mixed | 32 | 4,723 → 11,492 | 2.43× | 14,843 → 8,012 | 74.3 → 46.3 |
 
-高并发读、写、混合均获得明显收益。32连接读近3倍、写约2倍、混合约2.4倍，支持“旧CRC是主要可优化CPU成本之一”的判断。但32连接写与8连接写接近，说明移除CRC成本后，继续增加在途请求并不能无限增加吞吐。
+Concurrent read, write and mixed workloads all improved. At 32 connections reads approached 3× baseline, writes about 2× and the mixed workload about 2.4×. These results support the old CRC routine as a significant reducible CPU cost. Write throughput at 32 connections was close to that at 8, showing that extra in-flight requests delivered little further benefit once that cost fell.
 
-**不是所有指标都变好：** 单连接read/append的p99变差；1000个样本的尾延迟易受云盘抖动影响，不能在没有更长运行证据时把这一项解释成确定回归或确定改善。p999详见CSV，不据此承诺SLA。
+**Some metrics regressed** The p99 value for single connection read/append has worsened. The tail delay for 1000 samples is vulnerable to cloud disk fluctuations, and this cannot be interpreted as a definite improvement without longer running evidence. The p999 value is detailed in the CSV file, and no SLA commitments are made based on this.
 
-## CPU归因与线程边界
+## CPU attribution and thread boundaries
 
-没有perf/ptrace权限，因此未获得采样火焰图。以下是进程CPU时间除以成功请求数，不是纯Server CPU；含SDK和验证。CRC-only是直接子模块测量，端到端A/B是控制变量验证，不能冒充完整分段profile。
+Since the user does not have the necessary permissions for perf/ptrace, it is not possible to generate a sampling flame graph. The result shows the CPU time spent by the process divided by the number of successful requests. This measurement does not include only Server CPU usage. It also includes factors related to the SDK and verification processes. The CRC-only measurement refers to measurements taken from direct sub-modules, while the end-to-end A/B comparison involves verification using control variables. It is not possible to obtain a complete segmented profile through this method.
 
-| 用例 | CPU µs/成功请求 前→后 |
+| Test case | CPU per successful request (µs), before → after |
 |---|---:|
-| read, 32连接 | 67.41 → 20.32 |
-| append, 8连接 | 158.58 → 45.05 |
-| mixed, 32连接 | 162.81 → 41.42 |
+| Read, 32 connections | 67.41 → 20.32 |
+| Append, 8 connections | 158.58 → 45.05 |
+| Mixed, 32 connections | 162.81 → 41.42 |
 
-所有基准的有限TID trace检查均通过，实际提交/CQ收割/恢复的专用证据见 [owner审计](photon-owner-audit.md)。OS context-switch不为0是正常现象，不意味着Photon协程换到另一OS线程。CSV记录此计数，但不能将其变化全部归因于CRC或误称为协程切换次数。
+All bounded TID trace checks passed. The owner-thread audit traces actual submission, CQ harvesting and coroutine resumption. A nonzero OS context-switch count does not imply a Photon coroutine migrated to another OS thread. The CSV records this count, but it cannot isolate CRC cost or measure coroutine switches. [Owner-thread audit](photon-owner-audit.md)
 
-## 同 Chunk 争用与快照
+## Contention and snapshots on the same Chunk
 
-| 用例 | 成功ops/s 前→后 | p99 µs 前→后 |
+| Test case | Successful ops/s, before → after | P99 (µs), before → after |
 |---|---:|---:|
-| hot-read, 8连接 | 4,962 → 7,316 | 3,916 → 3,325 |
-| hot-read, 32连接 | 5,145 → 7,977 | 11,292 → 8,640 |
-| hot-append, 8连接 | 2,700 → 3,564 | 1,156 → 1,045 |
-| hot-append, 32连接 | 1,338 → 1,183 | 2,798 → 3,615 |
+| Hot reads, 8 connections | 4,962 → 7,316 | 3,916 → 3,325 |
+| Hot reads, 32 connections | 5,145 → 7,977 | 11,292 → 8,640 |
+| Hot-append, 8 connections | 2,700 → 3,564 | 1,156 → 1,045 |
+| Hot-append, 32 connections | 1,338 → 1,183 | 2,798 → 3,615 |
 
-32连接hot-append成功吞吐下降约11.6%，每轮中位数仍只有1,000次成功、31,000次冲突。CRC不解决请求争用、冲突放大和锁队列问题；该场景值得后续独立调度/背压优化，不能藏在总体收益之后。
+The throughput of successful connections to hot-append decreased by approximately 11.6% after 32 connections. The median number of successful attempts per round was still only 1,000, with 31,000 conflicts. CRC does not solve problems such as request contention, conflict amplification, and lock queue issues. This scenario warrants independent scheduling/backpressure optimization and should not be overlooked in overall performance evaluation.
 
-优化后的100k目录快照压力：
+Optimized 100k directory snapshot pressure:
 
-| 配置 | 成功ops/s | p99 µs | CPU% |
+| Configuration | Successful ops/s | p99 µs | CPU% |
 |---|---:|---:|---:|
-| 关闭 | 10,052 | 2,286 | 40.8 |
-| 每轮后100ms | 9,089 | 2,615 | 49.8 |
+| Off | 10,052 | 2,286 | 40.8 |
+| 100 ms after each round | 9,089 | 2,615 | 49.8 |
 
-优化后此轮快照压力仍造成约9.6%吞吐下降、约14.4% p99增长；dump逐批握手、序列化、文件写入/同步及旧快照校验仍有代价。旧CRC对照中快照开启反而出现更高吞吐，说明短时云盘样本有噪声，不能称快照能够加速前台。快照代数和CPU原始值均保留，generation可能包括StopPeriodic收尾完成的最后一轮。
+It is noted that this snapshot generation still causes a decrease in throughput of approximately 9.6%, and an increase in the p99 value by approximately 14.4%. The process of batch-by-batch handshake, serialization, file writing/synchronization, and verification of old snapshots still incurs costs. However, comparing the old CRC values shows that the throughput is higher when snapshots are enabled, indicating that there is noise in the short-term cloud disk samples. Therefore, it cannot be said that snapshots can accelerate the foreground process. The snapshot generation number and the original CPU value are both retained. The "generation" may include the last round of operations completed by the "StopPeriodic" mechanism.
 
-## 下一步
+## Next steps
 
-1. 对IO submit系统调用耗时与提交后等待分开量测，比较文件增长写与预分配覆盖，确认是否存在owner内同步阻塞。
-2. 保持layout，尝试连续页面批量IO，减少逐页submit/yield/reap。
-3. 根据最新业务约束，单 Chunk 通常单路写；下一轮重点是同 Chunk 多读及一写多读，不继续优化多写竞争。保留热点冲突数据仅作历史边界证据。
-4. 对最终候选进行更长时间、更大数据集和独立客户端进程测试；当前结果是本云环境可重复的初步优化证据，不是生产性能上限。
+1. Measure the time taken for the IO submit system call and the waiting time after submission separately. Compare the growth of files during writing with the pre-allocated coverage. Confirm whether there is synchronization blocking within the owner.
+2. Maintain the layout, attempt continuous page batch IO, reduce per-page submit/yield/reap.
+3. According to the latest business constraints, a single Chunk is usually written to a single path. The next focus will be multiple reads for the same Chunk and one write with multiple reads. We will not continue to optimize multi-write competition. Hotspot conflict data will be retained only as historical boundary evidence.
+4. Conduct longer-term testing with larger datasets and independent client processes on the final candidate. The current results are preliminary optimization evidence that can be replicated in this cloud environment, but they do not represent the upper limit of production performance.
 
-后续按单writer、多reader模型完成了 [同Chunk并发读A/B](concurrent-read-performance.md)，两边均保留本阶段加速CRC，未把两项收益混算。
+Subsequently, the [Concurrent reads of one Chunk, A/B](concurrent-read-performance.md) was implemented using the single writer, multiple readers model. Both sides retained the CRC acceleration for this phase, and the benefits of both methods were not combined.

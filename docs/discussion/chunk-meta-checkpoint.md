@@ -1,101 +1,101 @@
-# Chunk 元数据快照与前台 IO
+# Chunk metadata checkpoints and foreground I/O
 
-`chunk_meta_checkpoint` 保存 Chunk 目录在某个生命周期 chunk_journal_sn 的视图。普通 Append 和 Read 继续在原 Photon owner 上使用原数据页及 SPDK channel。快照辅助线程处理生命周期元数据，数据页始终由数据链路持有。[存储格式](../../include/kyte/protocol/metadata_format.h) · [journal 实现](../../src/chunkserver/chunk_journal.cc)
+`chunk_meta_checkpoint` saves a view of the Chunk directory at a certain lifecycle chunk_journal_sn. Normal Append and Read operations continue to use the original data pages and SPDK channel on the original Photon owner. The snapshot-assisted thread handles lifecycle metadata, and the data pages are always held by the data path.[Storage Format](../../include/kyte/protocol/metadata_format.h) · [Implementation of Journal](../../src/chunkserver/chunk_journal.cc)
 
-默认每 60 秒检查一次，常规部署建议使用至少 10 秒的周期。启动参数 `--chunk-meta-checkpoint-interval-us=30000000` 将周期调为 30 秒，优先于环境变量 `KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US`。没有新的生命周期记录时跳过快照写入。设为 0 可以关闭定时检查，journal 满段仍会通知维护调度器。[配置说明](server-configuration.md)
+The default interval is 60 seconds, and a period of at least 10 seconds is recommended for regular deployments. The startup parameter `--chunk-meta-checkpoint-interval-us=30000000` sets the period to 30 seconds, taking precedence over the environment variable `KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US`. If there are no new lifecycle records, the check will be skipped and written. Setting it to 0 disables scheduled checks, but notifications will still be sent when the journal reaches a certain size. [Configuration Instructions](server-configuration.md)
 
-## 截止 chunk_journal_sn 和追加锁
+## Checkpoint boundary and append locking for chunk_journal_sn
 
-设已发布快照截止于 B。owner 在 journal 写者的同一把协程锁内取得已完成 `fdatasync` 的连续水位，按本轮增量额度选 C，并复制活动段的只读 FD。此后即可释放锁。每条生命周期记录占独立的 4 KiB 块，后续追加、自然换段均能和后台读取 `(B,C]` 并行。捕获无需切换活动段。写者仍串行分配 chunk_journal_sn，确认 direct write 和文件同步，满段时切换物理段。[前缀读取](../../src/chunkserver/chunk_journal_reader.cc)
+Let the released snapshot end at B. The owner obtains the continuously updated `fdatasync` status within the same coroutine lock as the journal writer. Select C based on the current increment, and copy the read-only FDs of the active segment. After that, the lock can be released. Each lifecycle record occupies an independent 4 KiB block, and subsequent additions and natural segment switches can be performed in parallel with background reads of `(B,C]`. No need to switch the active segment during capture. The writer still assigns chunk_journal_sn serially, confirms direct write and file synchronization, and switches to the physical segment when the segment is full. [Prefix reading](../../src/chunkserver/chunk_journal_reader.cc)
 
-| 工作 | 占用前台资源的范围 |
+| Work | Foreground resource usage |
 |---|---|
-| 取截止点 | 快照协程可能等候正在同步的生命周期操作。取得锁后仅检查状态、固定 FD 与 chunk_journal_sn，并登记本次代号。 |
-| 合并和发布 | 辅助线程读取旧快照和增量，对同一 ID 按 chunk_journal_sn 应用状态转换，按 ID 升序输出。CRC、快照文件及目录同步、恢复锚点发布均在追加锁外。 |
-| Writable 长度提示 | 辅助线程通过 eventfd 唤醒 owner。owner 每次最多查询 256 条，仅当 ID、Writable 和生命周期 chunk_journal_sn 匹配时补采长度。重建后的同 ID 不会污染旧生命周期。长度是恢复提示，重启后仍校验数据页。 |
-| 换段和回收 | 段满后的第一笔追加承担新段头同步、旧段归档及活动文件切换。retention 通过 maintainer 单独回收旧文件。共享元数据盘、CPU 和 IO 带宽仍可能影响尾延迟。 |
+| Take the cut-off point | The snapshot coroutine may wait for lifecycle operations that are being synchronized. After obtaining the lock, it only checks the status, fixes the FD and chunk_journal_sn, and registers the current code. |
+| Merge and publish | Auxiliary threads read old snapshots and increments, apply state transitions for the same ID based on chunk_journal_sn, and output in ascending order of ID. CRC, snapshot files and directory synchronization, and recovery anchor publishing all occur outside of additional locks. |
+| Writable length hint | Auxiliary threads wake up the owner through eventfd. The owner can query a maximum of 256 entries at a time, and the replenishment length is only applied when the ID, Writable, and lifecycle chunk_journal_sn match. The reconstructed entries with the same ID will not contaminate the old lifecycle. The length serves as a recovery prompt, and the data page will still be verified after a restart. |
+| Segment switching and recycling | The first batch after segment completion will undertake new segment header synchronization, archive old segments, and switch active files. Retention is managed separately by the maintainer for old files. Shared metadata disks, CPU, and IO bandwidth may still affect tail latency. |
 
-单次增量按 `min(4 MiB, metadata 字节上限) / sizeof(JournalRecord)` 限制。在途目录以有序流处理，也无需复制整份存活目录。截断一轮增量时，完成后继续通知调度器。周期默认 60 秒，配为 0 后满段仍可触发快照。未快照记录达到 32 个配置段，或已有 32 个可清理归档段时，新的 Create、Seal、Delete 在产生物理副作用前返回 Busy，允许重试。已进入的状态提交、修复以及回收还可以推进。这是按历史积压给新请求施加的背压，不能视作磁盘字节硬上限。[快照合并](../../src/chunkserver/photon_chunk_meta_checkpoint.cc) · [配置](server-configuration.md)
+The single incremental update is limited to `min(4 MiB, metadata_byte_limit) / sizeof(JournalRecord)`. In-transit directories are processed in an ordered stream, eliminating the need to copy the entire surviving directory. When truncating an incremental update, notify the scheduler after completion. The default interval is 60 seconds. Setting it to 0 allows snapshots to be triggered even after completing a full segment. When the number of unsnapped records reaches 32 segments, or when there are 32 segments that can be cleaned up and archived, new Create, Seal, and Delete operations will return Busy before causing physical side effects, allowing retries. States that have already been entered, such as submission, repair, and recycling, can still be progressed. This is a backpressure applied to new requests based on historical backlog and should not be considered a hard limit on disk bytes. [Snapshot merging](../../src/chunkserver/photon_chunk_meta_checkpoint.cc) · [Configuration](server-configuration.md)
 
-本次在 512 MiB 的 `/data00` SPDK AIO 镜像上创建 129 个薄分配 Chunk，采集最后一代发布的指标。等待追加锁为 0 µs（微秒分辨率），持锁 2 µs，锁外构建和发布 6.607 ms。这是一轮实测，不能作为持锁时间上界。另在 checkpoint 发布前注入 900 ms 延迟，期间并发完成了 Create、Read、Append 和 PWrite，重启后读回结果一致。[本次观测](../../tests/experiments/results/2026-11-19-chunk-header.json)
+129 thinly allocated chunks were created on the 512 MiB `/data00` SPDK AIO image. Metrics from the latest release were collected. The wait time for acquiring a lock was 0 µs (microseconds), the lock duration was 2 µs, and the construction and release outside the lock took 6.607 ms. This is a real-world measurement and cannot serve as an upper limit for lock duration. Additionally, a 900 ms delay was introduced before checkpoint release. During this period, Create, Read, Append, and PWrite operations were completed concurrently. After restarting, the read results were consistent. [This observation](../../tests/experiments/results/2026-11-19-chunk-header.json)
 
-## 快照长度与恢复扫描
+## Checkpointed lengths and recovery scans
 
-截止 chunk_journal_sn 固定目录的生命周期状态。每条 Writable 记录的 `length` 是 owner 在构建期间采到的**已完成写入的逻辑 EOF**，各条记录可以来自不同时间。Append 在数据 IO 完成后更新内存，未进入生命周期 journal。当前仅当有新生命周期 chunk_journal_sn 时发布新一代。即使持续写入并跨过多个定时周期，盘上 EOF 也可能维持旧值。重放恢复 ID、创建代号和状态，后续需以物理证据恢复 Writable 长度。[捕获截止点](../../src/chunkserver/chunk_journal.cc) · [采集长度](../../src/chunkserver/local_kv.cc)
+The cutoff chunk_journal_sn fixes the directory’s lifecycle state. Each Writable record’s `length` is the **logical EOF of completed writes** observed by the owner during checkpoint construction. Records may be sampled at different times. Append updates memory after data I/O completes and writes no lifecycle journal record. A new checkpoint generation is published only after the lifecycle chunk_journal_sn advances. Continuous appends alone can therefore leave an older EOF on disk for several checkpoint intervals. Replay restores IDs, instance generations and states. Recovery then uses physical evidence to establish the Writable length. [Cutoff capture](../../src/chunkserver/chunk_journal.cc) · [Length sampling](../../src/chunkserver/local_kv.cc)
 
-默认每 60 秒检查是否需要发布快照，使用 `--chunk-meta-checkpoint-interval-us` 调整。只有 Append 的期间，持久化的长度提示 H 可能比一个周期更旧。
+By default, snapshots are checked every 60 seconds. The value can be adjusted using `--chunk-meta-checkpoint-interval-us`. During the Append process, the persisted data may be older than one cycle.
 
-| 场景 | 当前恢复决策 |
+| Scenario | Current recovery decision |
 |---|---|
-| Writable 和 Sealed | 先读永久头页，校验 CRC32C、创建身份和选项。薄分配 Chunk 的头页也占用第一个 cluster。 |
-| 扫描中两个相邻有效页的写序号下降 | 持久化 `broken_readonly`，可读前缀截止在倒序页起点。相等允许跨 IO 批次出现。 |
-| 存在合法 Seal footer | 校验并完成 Sealed 转换，再开放服务。 |
-| 无 footer，H 大于 0 | 定位到包含 H 最后一个字节的页，即 `(H-1)/4082`。若物理范围缩短则定位到最后一个尚存的页。有前一页时从前一页开始读，用于校验跨入快照尾页的序号。H 为 0 从物理第 1 页（首个数据槽）开始。 |
-| CRC 有效的数据页 | 满页继续，短页以 `页号 × 4082 + 有效字节数` 结束。有效载荷全是零的编码页仍属数据。 |
-| 遇到物理全零页或到达末端 | 全零页以其逻辑起点作为 EOF，物理末端取已验证长度。保持 Writable，回退时置 TailRolledBack。 |
-| 扫描中非零页 CRC、身份或编码失败 | 持久化 `broken_readonly`，保留坏数据页的校验入口。永久头页或物理映射身份不符时使用 `broken_not_available`。恢复 IO 错误重试耗尽后标只读。 |
+| Writable and Sealed | Read the permanent header page first, verify the CRC32C, and create the identity and options. The header page for the thinly allocated Chunk also occupies the first cluster. |
+| Write Sequence Numbers of Two Adjacent Valid Pages During Scanning Decrease | Persistent storage `broken_readonly`. The readable prefix ends at the starting point of the reverse-order page. Equality is allowed across IO batches. |
+| Valid Seal Footer Present | Verification and Sealed Conversion Completed, Then Service Released |
+| No Footer Present, H Greater Than 0 | Locate the page that contains the last byte of H, namely `(H-1)/4082`. If the physical range becomes too small, then the process will continue to the last remaining page. If there’s an earlier page available, read from that page to verify the sequence number of the pages after the snapshot ends. When H is 0, the reading starts from the 1st physical page (the first data slot). |
+| CRC-Valid Data Pages | Continuing on the full page, the short page ends at `page_index * 4082 + valid_bytes`. Encoding pages with all payloads being zero still count as data. |
+| Encountered Physically All-Zero Pages or Reached End | An all-zero page sets EOF at its logical start. At the physical end, use the verified length. The Chunk stays Writable and sets TailRolledBack if EOF moved backward. |
+| Non-Zero Page CRC, Identity, or Encoding Failed During Scanning | Persistent storage `broken_readonly` retains the verification entry for corrupted data pages. When the permanent header page or physical mapping identity does not match, `broken_not_available` is used. After retries for IO errors are exhausted, it is marked as read-only. |
 
-恢复在同一 Photon owner 上以有界协程并行处理多个 Chunk。每个 Chunk 顺序校验，从两页探测开始，后续使用批量直接读。启动不清除零页之后的物理页。旧后缀仍可能保留 CRC 有效的同地址数据，上层负责副本间的内容对账。[恢复实现](../../include/kyte/chunk_recovery.h)
+Multiple Chunks are processed in parallel on the same Photon owner using bounded coroutines. Each Chunk is verified sequentially, starting from two pages, with subsequent operations using batch read operations. Physical pages after the zero pages are cleared are not affected by this process. Old suffixes may still retain data with valid CRC at the same address, and upper-level processes are responsible for reconciling the content between replicas.[Recovery Implementation](../../include/kyte/chunk_recovery.h)
 
-## 历史方案对照实验
+## Comparison of historical designs
 
-以下数值来自切换正向恢复之前的隔离实验，包含当时允许 Writable Trim 的样本。
+The following values come from isolation experiments before switching to forward recovery, including samples where Writable Trim was allowed at that time.
 
-这里评估把用户写入收敛为 Append、把 PWrite 留给内部修复后的启动行为。实验通过真实的 Create、Append、Trim、Seal 和 Read RPC 构造样本。用户数据全部由 Append 写入。对每组样本先从已发布的 `chunk_meta_checkpoint` 文件读出各 Chunk 的逻辑 EOF 提示 H，再继续追加并强杀进程。每轮从同一份镜像和元数据重新启动，使用独立生成的字节串核对 Read。设备为 `/data00` 上的 ext4 普通文件，SPDK AIO 的可写数据 FD 在每次启动时都确认使用 O_DIRECT，客体设备为 virtio `/dev/vdb`。
+Here, the user writes are converged to Append, and PWrite is left for internal debugging of the startup behavior. Experiments construct samples using real Create, Append, Trim, Seal, and Read RPC calls. All user data is written using Append. For each sample, the logical EOF hint H for each Chunk is read from the published `chunk_meta_checkpoint` file, and then the process continues to append data and terminate forcibly. Each round starts from the same image and metadata, and Read operations are verified using independently generated byte strings. The device is an ext4 ordinary file on `/data00`, and the writable data FD of SPDK AIO is confirmed to use O_DIRECT at each startup, with the target device being virtio `/dev/vdb`.
 
-当时的生产对照使用反向查尾。在隔离构建中比较四条路径。所有路径都保留空 Chunk header 校验、Seal footer 恢复、设备读失败处理和提示页失效时的保守恢复。对正长度提示，起点为 `(H-1)/4090`。校验包含 H 的旧尾页才能识别同一页内的追加。
+At that time, production comparison was carried out using reverse tail checking. Four paths were compared during isolation construction. All paths retained the empty Chunk header verification, Seal footer recovery, handling of device read failures, and conservative recovery in case of page invalidation. For the correct length indication, the starting point was `(H-1)/4090`. The verification included the old tail pages of H to identify additional content within the same page.
 
-| 实验路径 | 终止依据与重新开放写入的条件 |
+| Experimental path | Stop condition and requirements for reopening writes |
 |---|---|
-| 反向（reverse） | 从预分配 spdk blob 的物理末端或薄分配的最高已分配位置向前查尾，与生产对照核对读页数。 |
-| 有界正向（bounded） | 当提示页到物理上界不超过一个 64 页批次时，读完这段并验证候选 EOF 后余页全零。发现断裂、提示失效或范围更大时走现有反向路径。 |
-| 仅正向（probe） | 自提示页起，先取至多两页，后续每次至多 64 页。遇第一个短页、空页或校验失败即结束延伸，按得到的 EOF 开放 Append。此路径专门检验旧数据再次可见的风险。 |
-| 正向并清尾（prefix） | 和仅正向选择相同的 EOF。开放 Append 前，对其后至已知物理上界的数据槽发起 `spdk_blob_io_write_zeroes` 并 flush，保留专用 footer 槽。这里计量的是一种具体清理实现的逻辑写零量。 |
+| Reverse | Search from the physical end of the pre-allocated spdk blob or the highest allocated position of the thin allocation, and compare with the production data to check the number of pages read. |
+| Bounded forward | When the number of pages reaching the physical upper limit does not exceed one batch of 64 pages, read this section and verify that the remaining pages are all zero after checking the candidate EOF. If any breaks, invalidations, or a larger range are detected, proceed using the existing reverse path. |
+| Only forward probe | Starting from the prompt page, up to two pages are taken at a time, and subsequently up to 64 pages at a time. The extension ends when the first short page, empty page, or verification failure is encountered. Append is opened based on the obtained EOF. This path is specifically used to check for the risk of old data becoming visible again. |
+| Prefix | And the EOF is the same as the forward selection. Before opening Append, initiate `spdk_blob_io_write_zeroes` for the data slots until the known physical upper bound, and flush them, reserving a dedicated footer slot. Here, the measurement refers to the logical amount of zeros written for a specific cleanup implementation. |
 
-### 恢复代价
+### Recovery cost
 
-容量均为 128 MiB。每行另有一个用于触发快照的空薄分配对象，贡献 0 次数据页读取。表内读量按单个被测 Chunk 折算，耗时是整组 Chunk 的恢复阶段中位数。四个实验模式轮换顺序，每种运行四轮，每个形态额外运行一次未经改动的生产二进制。镜像复制、强杀前造数和重启后的全量字节比对均在计时外。
+The capacity is 128 MiB for each. Each row also has an empty thin allocation object used to trigger snapshots, contributing 0 times data page reads. The read volume within the table is calculated based on individual Chunk units, and the time taken is the median of the recovery phase for the entire Chunk group. The four experimental modes are rotated in sequence, with each mode running four rounds. Each configuration also runs one additional round of unmodified production binary. Image replication, strong kill before creation, and full byte comparison after restart are all conducted outside of the timing scope.
 
-| 样本（H → 强杀前 EOF） | Chunk 数 | 反向 / 有界 / 仅正向读页数，每页 4 KiB | 清尾的逻辑写零量，每 Chunk | 恢复耗时 ms，反向 / 有界 / 仅正向 / 正向并清尾 |
+| Sample (H → EOF before forced termination) | Chunk count | Pages read in reverse / bounded / forward-only scans (4 KiB each) | Logical bytes zeroed per Chunk during tail cleanup | Recovery time (ms), reverse / bounded / forward-only / forward with tail clearing |
 |---|---:|---:|---:|---:|
-| 预分配空 | 2 | 1 / 1 / 1 | 0 KiB | 1.1 / 1.4 / 1.7 / 1.4 |
-| 薄分配空 | 2 | 0 / 0 / 0 | 0 KiB | 0.8 / 0.9 / 0.7 / 0.7 |
-| 预分配 0 → 32 KiB | 2 | 33,025 / 33,025 / 68 | 128.96 MiB | 1,203.6 / 1,202.1 / 3.4 / 1,203.7 |
-| 预分配 32 → 33 KiB | 2 | 33,024 / 33,024 / 3 | 128.96 MiB | 1,214.4 / 1,205.4 / 2.6 / 1,213.1 |
-| 预分配 1 → 9 MiB | 2 | 30,720 / 30,720 / 2,115 | 119.98 MiB | 1,119.0 / 1,114.7 / 53.6 / 1,203.5 |
-| 预分配 127 MiB → 再增 1 KiB | 1 | 512 / 512 / 3 | 1.81 MiB | 5.4 / 5.6 / 1.4 / 5.0 |
-| 预分配 0 → 127 MiB | 1 | 513 / 513 / 32,580 | 1.81 MiB | 5.5 / 6.2 / 507.6 / 514.8 |
-| 薄分配 32 → 33 KiB | 2 | 256 / 256 / 2 | 988 KiB | 6.1 / 5.9 / 1.7 / 5.8 |
-| 薄分配第 250 → 251 个满页 | 2 | 64 / 7 / 7 | 20 KiB | 2.4 / 1.6 / 2.3 / 5.5 |
-| 薄分配空，规模组 | 256 | 0 / 0 / 0 | 0 KiB | 58.1 / 51.3 / 64.2 / 62.1 |
+| Pre-allocated empty | 2 | 1 / 1 / 1 | 0 KiB | 1.1 / 1.4 / 1.7 / 1.4 |
+| Thin allocation empty | 2 | 0 / 0 / 0 | 0 KiB | 0.8 / 0.9 / 0.7 / 0.7 |
+| Pre-allocate 0 → 32 KiB | 2 | 33,025 / 33,025 / 68 | 128.96 MiB | 1,203.6 / 1,202.1 / 3.4 / 1,203.7 |
+| Pre-allocate 32 → 33 KiB | 2 | 33,024 / 33,024 / 3 | 128.96 MiB | 1,214.4 / 1,205.4 / 2.6 / 1,213.1 |
+| Pre-allocate 1 → 9 MiB | 2 | 30,720 / 30,720 / 2,115 | 119.98 MiB | 1,119.0 / 1,114.7 / 53.6 / 1,203.5 |
+| Pre-allocate 127 MiB → Increase by 1 KiB | 1 | 512 / 512 / 3 | 1.81 MiB | 5.4 / 5.6 / 1.4 / 5.0 |
+| Pre-allocate 0 → 127 MiB | 1 | 513 / 513 / 32,580 | 1.81 MiB | 5.5 / 6.2 / 507.6 / 514.8 |
+| Thin allocation of 32 → 33 KiB | 2 | 256 / 256 / 2 | 988 KiB | 6.1 / 5.9 / 1.7 / 5.8 |
+| Thin allocation for the 250th → 251st full page | 2 | 64 / 7 / 7 | 20 KiB | 2.4 / 1.6 / 2.3 / 5.5 |
+| Thin allocation for empty size groups | 256 | 0 / 0 / 0 | 0 KiB | 58.1 / 51.3 / 64.2 / 62.1 |
 
-从创建进程到发现 RPC 监听并确认 O_DIRECT，两个预分配 Chunk 从 32 KiB 增至 33 KiB 的中位数分别为 1,452 ms（反向）、250 ms（仅正向）、1,456 ms（清尾后开放）。256 个空薄分配 Chunk 加一个哨兵的反向恢复数据读量为零，目录扫描仍耗时 58.1 ms，进程至监听用时 428 ms。页数排除了 spdk blob 元数据、checkpoint 和 journal 自身的读取，进程至监听时间包含这些启动工作。
+From the creation process to discovering the RPC listening and confirming O_DIRECT, the median time for increasing the pre-allocated Chunk size from 32 KiB to 33 KiB was 1,452 ms (reverse direction), 250 ms (only forward direction), and 1,456 ms (open after clearing the tail). The read volume for the reverse recovery data with 256 empty thinly allocated Chunks plus one sentinel was zero. Directory scanning still took 58.1 ms, and the time from the process to listening was 428 ms. The page count excludes the reading of spdk blob metadata, checkpoints, and journal itself. The time from the process to listening includes these initialization tasks.
 
-按单盘 8 TB 十进制、Chunk 128 MiB、spdk blob 按 1 MiB cluster 取整估算，每个预分配对象占 129 MiB。忽略 Blobstore 元数据和预留空间，最多约 59,142 个。若全部为健康空对象，现行数据页读取约 231 MiB。若全部是 32 KiB 增至 33 KiB 的小非空对象，现行反向读约 7.276 TiB，实验的仅正向读约 693 MiB，正向后全清尾另提交约 7.274 TiB 的逻辑写零。业务盘应把每类 Chunk 的单体代价乘以实际数量后相加。仅在有效扫描带宽为 1 GiB/s 的假设下，7.276 TiB 扫描约需 2 小时 4 分钟。估算总用时还需计入逐对象打开和校验。
+Based on 8 TB per disk, Chunk size of 128 MiB, and spdk blobs rounded to clusters of 1 MiB, it is estimated that each pre-allocated object occupies 129 MiB. Ignoring Blobstore metadata and reserved space, this allows for approximately 59,142 objects. If all objects are healthy empty ones, the current data page size would be about 231 MiB. If all objects are small non-empty ones, increasing from 32 KiB to 33 KiB, the current reverse read would be about 7.276 TiB. The experimental forward read would be only about 693 MiB, and the logical write zero for clearing the tail after forward would be about 7.274 TiB. The cost per Chunk type on the business disk should be multiplied by the actual number and then added together. Assuming an effective scanning bandwidth of 1 GiB/s, 7.276 TiB of scanning would take about 2 hours and 4 minutes. The total estimated time also includes the time required for opening and verifying each object.
 
-### 恢复正确性
+### Recovery correctness
 
-| 强杀时的盘面或后续操作 | 实际观测 |
+| Disk state or next action after a forced stop | Observation |
 |---|---|
-| 4 页数据，H 为 4,090 字节，H 后第一张数据页被 Writable Trim 或离线清零 | 反向和有界正向均恢复 EOF 16,360。读取中间缺页返回 `CrcFailed`，随后仍可逐字节读回末尾 8,180 字节。两条连续前缀路径都选 EOF 4,090，越界读返回 `ReadPastEnd`。新 EOF 与 H 一致，这两个零洞样本均只有 `Recovered` 标记。 |
-| 薄分配，H 在第 250 个满页末端，同一已分配 cluster 内后续仍有三页完好数据 | 把 H 后第一张页离线清零。有界正向读了 7 页，发现空洞后还有有效页，回退到反向再读 64 页，正确恢复到 1,038,860 字节。仅正向停在 1,022,500 字节。 |
-| 同一位置出现单比特错误，或被换回 CRC 正确的旧短页 | 反向恢复保留更后的页。触及坏页时分别返回 `CrcFailed`、`InvalidPage`，随后该 Chunk 返回 `ChunkBroken`。连续前缀路径分别选 EOF 4,090、4,154。 |
-| H 本身指向丢失的页，或最后一张已追加数据页 CRC 损坏 | 前者从 8,180 退到 4,090，后者从写入的 16,360 退到 12,270。均带 `TailRolledBack`。预分配 Chunk 的唯一数据页和 EMPTY 证据同时丢失时返回 `ChunkBroken`。 |
-| 空或非空 Chunk 的 Seal footer 已落盘，末尾的 Seal journal 记录丢失 | 两个 Chunk 都按 footer 恢复为 Sealed，长度和 seal 时间正确，后续 Append 都返回 `ChunkSealed`。 |
-| 数据损坏发生在有效提示页之前 | 各算法均找到 EOF 16,360。读取缺失页时返回 `CrcFailed`，证明重启查尾和全量数据校验覆盖不同范围。 |
-| 首次 Append 三页，在第一批数据页的 flush 等待中强杀 | 强杀前并发 GetInfo 仍报 EOF 0。生产对照与四种实验模式均恢复出第一张有效页的 4,090 字节。从该位置补齐，第二次强杀重启后 12,270 字节全量比对一致。该笔未确认请求允许部分可见。 |
-| 按第一处空页截到 4,090，追加一整张新的有效页，再次强杀 | 分别用 Writable Trim 和离线丢页构造空洞，两次均复现。仅正向恢复到 16,360，Read 返回了上一次已丢弃的 8,180 字节。先清尾并 flush 的版本恢复到期望的 8,180，越界读返回 `ReadPastEnd`。 |
-| 先丢失旧尾页，按回退后的 EOF 成功 Append 新内容，再在停机镜像中把同一位置换回之前完整的旧页 | 现行生产二进制和四条实验路径的 Read 都返回成功和 4,090 字节旧内容。每个模式均用一份无旧页替换的副本对照，均能读回最新 8,180 字节。 |
+| 4 pages of data, with H being 4,090 bytes. The first data page after H is Writable Trimmed or offline cleared | Both reverse and bounded forward scenarios recover EOF 16,360. Reading intermediate missing pages returns `CrcFailed`, but the remaining 8,180 bytes can still be read byte by byte. Both consecutive prefix paths select EOF 4,090, and out-of-bounds reads return `ReadPastEnd`. The new EOF is consistent with H, and both zero-hole samples have only the `Recovered` marker. |
+| Thin allocation, with H at the end of the 250th full page. There are still three intact pages of data within the same allocated cluster | The first page after H has been offline and cleared. After reading 7 pages in a bounded forward direction, a void was found, but there were still valid pages. Reverting to the reverse direction and reading 64 pages, the correct recovery reached 1,038,860 bytes. Only 1,022,500 bytes were read in the forward direction. |
+| Single-bit errors occur at the same location, or the old short pages with correct CRC are replaced | Reverse recovery retains the later pages. When a bad page is encountered, the return values are `CrcFailed` and `InvalidPage`. Subsequently, the Chunk returns `ChunkBroken`. The consecutive prefix paths are set to EOF 4,090 and 4,154, respectively. |
+| H refers to lost pages, or the last added data page with corrupted CRC | The former decreased from 8,180 to 4,090, and the latter decreased from the written 16,360 to 12,270. Both have `TailRolledBack`. When the unique data page of the pre-allocated Chunk and the EMPTY evidence are lost simultaneously, `ChunkBroken` is returned. |
+| The Seal footer of empty or non-empty Chunks has been written to disk, and the ending Seal journal records are lost | Both Chunks are restored to Sealed state according to the footer, with correct length and seal time. Subsequent Append operations return `ChunkSealed`. |
+| Data corruption occurs before the valid page | Each algorithm found EOF 16,360. When reading the missing pages, `CrcFailed` was returned, indicating that the restart of the end-of-file check and full data verification covered different ranges. |
+| The first three pages are appended, and a forced kill occurs during the waiting for the first batch of data pages to be flushed | Before the forced kill, the GetInfo operation still reported EOF 0. The production comparison and the four experimental modes all recovered 4,090 bytes as the first valid page. Completing the missing parts from this position, after the second forced kill and restart, the full comparison showed consistency of 12,270 bytes. This unconfirmed request allows for partial visibility. |
+| Stop at page 4,090 based on the first empty page, and add a whole new valid page, followed by another forced kill | Empty spaces were created using Writable Trim and offline page eviction, both of which were successfully replicated. Only the forward recovery to 16,360 was performed, while Read returned the 8,180 bytes that were discarded previously. The version that cleared the end and was flushed was restored to the expected 8,180, and out-of-bounds reads returned `ReadPastEnd`. |
+| First, the old end page is lost. After rolling back to the EOF, the new content is successfully appended. Then, in the down-time image, the same position is restored to the previous complete old page. | The current production binary and the four experimental paths both return success with 4,090 bytes of old content. Each pattern is compared with a replica that has no old pages replaced, and all can read back the latest 8,180 bytes. |
 
-最后一项涉及同一 Chunk 生命周期、同一页下标和相同有效长度。现行页 CRC 绑定格式版本、Chunk ID、页下标和页内容，两个版本均有合法 CRC。单纯反向或正向扫描均无法判定哪一次写入较新。这个实验用离线页替换检验可检测性，未测物理 SSD 掉电后发生这种回退的概率。[数据页 CRC 定义](../../include/kyte/protocol/chunk_format.h) · [实验驱动](../../tests/experiments/append_recovery.py) · [逐轮结果](../../tests/experiments/results/2026-11-19-append-recovery.json)
+The last item involves the same Chunk lifecycle, the same page index, and the same valid length. The current page CRC binding format, Chunk ID, page index, and page content are both valid for both versions. Neither reverse nor forward scanning can determine which write operation is more recent. This experiment uses offline pages to replace the testability. The probability of such regression occurring after a physical SSD loses power has not been tested. [Definition of data page CRC](../../include/kyte/protocol/chunk_format.h) · [Experimental-driven](../../tests/experiments/append_recovery.py) · [Round-by-round Results](../../tests/experiments/results/2026-11-19-append-recovery.json)
 
-### 对单机实现的建议
+### Implications for a single node
 
-1. 用户只追加、内部 PWrite 只在已有逻辑长度内用经过校验的权威副本修复，均可保留现有数据页布局。若继续允许 Writable Trim，恢复必须保留洞以后的健康页。即使只允许对 Sealed 做物理 Trim，介质丢页仍可能留下相同的盘面。
-2. 保留健康 EMPTY 和 Sealed 的现有快路径。对薄分配，若从 H 到 spdk blob 的已分配上界很短，可一次读齐。对非空预分配 Chunk，H 仍是提示。若启动时间成为瓶颈，优先评估按几个 MiB 一次、在跨区写数据前持久化可写上界，恢复时只需从该上界查尾。它会给跨区的 Append 增加一次持久化开销，需另外测量。
-3. 对已经确认长度回退的 Chunk，最简单的保护是停止在旧 Chunk 上追加，隔离后由可信副本重建到新 Chunk ID。其他 Chunk 可继续服务。若业务需要在原 ID、原页下标上写入不同的新字节，需要有独立于该页的版本或内容摘要依据。仅把 EOF 写回快照或在页内重算 CRC 都无法鉴别同地址的完整旧页。
+1. Users can simply append new data. Internal PWrite operations will only use verified authoritative copies to repair data within the existing logical length, thereby preserving the current layout of data pages. If Writable Trim is allowed, recovery processes must ensure that healthy pages after the deleted data are retained. Even if only physical Trim is allowed on Sealed data, it’s still possible for media page loss to occur, resulting in the same layout being preserved.
+2. Keep the existing fast paths for Health EMPTY and Sealed. For thin allocation, if the allocated upper bound from H to spdk blob is very short, it can be read in one go. For non-EMPTY pre-allocated Chunks, H will still prompt. If startup time becomes a bottleneck, prioritize evaluating a writeable upper bound of several MiB at a time, which can be persisted before cross-region data writing. During recovery, only need to search from this upper bound to the end. This will add a persistence overhead for cross-region Append operations, which needs to be measured separately.
+3. For Chunks that have been confirmed to have length backtracking, the simplest protection is to stop adding data to the old Chunk and isolate it, then rebuild it into the new Chunk ID using a trusted replica. Other Chunks can continue to serve requests. If the business requires writing different new bytes at the original ID and page index, a version or content digest independent of that page is required. Simply writing EOF back to the snapshot or recalculating the CRC within the page cannot ensure the integrity of the old page at the same address.
 
-复现时，`release_build` 指向此版本启用 Photon 和 SPDK 的 Release 构建，`chaos_binary` 指向同一源码版本的故障注入构建。实验构建目录必须是新目录。运行脚本会在给定的 `/data00` 目录中创建私有测试镜像。
+Upon recurrence, `release_build` refers to the Release build that enables Photon and SPDK, while `chaos_binary` refers to the fault injection build of the same source code version. The experimental build directory must be a new directory. The script will create a private test image in the given `/data00` directory.
 
 ```bash
 python3 tests/experiments/build_io_variant.py --reference-build "$release_build" \
@@ -105,75 +105,75 @@ python3 tests/experiments/append_recovery.py --control "$release_build/kytestore
   --rounds 4 --data-dir /data00/tmp --output "$result_json"
 ```
 
-## 发布、崩溃与回退
+## Publication, crash recovery and fallback
 
-快照先同步文件，发布不可覆盖的 `chunk_meta_checkpoint.<generation>` 并同步目录。随后同步 4 KiB 临时锚点，rename 为 `chunk_meta_checkpoint.head`，再次同步目录。锚点包含磁盘身份、CRC，以及本代和上一代各自的代号、截止 chunk_journal_sn。journal V13 段头记录段起点。V13 快照记录为 256 字节，偏移 16 存储读上界（UINT64_MAX 表示按状态推导），偏移 56 的标志包含阶段、健康、恢复复查意图、创建选项和物理命名空间。偏移 64 起保存封存目标、坏页区间和未决写证明。KV 槽的内存修改计数在装载时从 1 开始。生产快照按 ID 严格递增。[恢复流程](lifecycle-recovery.md)
+The snapshot first syncs the files, publishes the non-overwriteable `chunk_meta_checkpoint.<generation>`, and syncs the directories. Subsequently, it syncs the 4 KiB temporary anchor point, renames it to `chunk_meta_checkpoint.head`, and syncs the directories once again. The anchor point includes information about the disk identity, CRC values, as well as details regarding the current and previous generations of objects, along with the deadline for chunk_journal_sn. The beginning of the V13 journal record indicates the start of the segment. V13 snapshots are 256 bytes in size. Offset 16 stores the upper limit of readable data (UINT64_MAX is used to represent this value). The flags at offset 56 include information about the stage, health status, intention for recovery checks, creation options, and physical namespace details. Starting from offset 64, the snapshot stores information about the target object, bad page regions, and unresolved write proofs. The memory modification count for KV slots starts at 1 during loading. Production snapshots are strictly ordered by ID. [Recovery process](lifecycle-recovery.md)
 
-| 重启时看到的持久状态 | 处理 |
+| Durable state at restart | Handling |
 |---|---|
-| 新快照已经写出，head 仍指向旧代 | 从旧代回放到 journal 尾。尚未发布的快照文件不能决定恢复起点。 |
-| head 已指向新代 | 校验该代，连续回放 C 之后的记录，可跨任意数量的保留段。 |
-| 最新快照体损坏或缺失 | 使用 head 指定的前代和其后的全部必需日志段重建。CRC、身份、chunk_journal_sn 连续性或归档链校验失败会中止启动。 |
-| 元数据配额、内存或 IO 错误 | 直接返回对应的错误。已确认的旧锚点和回退历史留在盘上。 |
+| New snapshots have been written, but the head still points to the old generation | Revert from the old generation to the end of the journal. Snapshot files that have not been released cannot determine the recovery starting point. |
+| The head has been pointed to the new generation | Verify this generation. Continuously replay the records after C, across any number of reserved segments. |
+| The latest snapshot body is damaged or missing. | Rebuild using the predecessor specified by head and all subsequent required log segments. The startup will be aborted if CRC, identity, chunk_journal_sn continuity, or archiving chain verification fails. |
+| Metadata quota, memory, or IO errors. | Directly return the corresponding error. Confirmed old anchors and rollback history remain on the disk. |
 
-只删除结束 chunk_journal_sn 小于等于前代截止点的归档，以及早于前代的可识别快照体。若 head 文件本身损坏，启动报告错误。若 head 缺失，必须能够从 chunk_journal_sn 0 连续重放。恢复与构建共用状态转换校验，Deleted 释放须匹配原 Delete chunk_journal_sn。普通 Create 从空的 Writable 开始，Install 从空目录发布已完整核验的 Sealed 副本。[实现](../../src/chunkserver/chunk_journal.cc) · [并发与回退 UT](../../tests/ut/journal_rotation_test.cc)
+Only the archives with end chunk_journal_sn less than or equal to the previous generation's deadline, as well as the identifiable snapshot bodies that precede the previous generation, will be deleted. If the head file itself is damaged, a report error will be triggered. If the head is missing, it must be able to be continuously replayed from chunk_journal_sn 0. The restoration and construction share the same state transition verification. The Deleted operation must match the original Delete chunk_journal_sn. The ordinary Create operation starts from an empty Writable, while the Install operation starts from an empty directory and publishes a Sealed copy that has been fully verified.[Implementation](../../src/chunkserver/chunk_journal.cc) · [Concurrency and rollback UT](../../tests/ut/journal_rotation_test.cc)
 
-## 本次实测
+## Measurements
 
-改造前后使用同一 C Client、独立的 `/data00` SPDK AIO 镜像和同一混合负载。另用元数据基准在已有大目录上触发一次真实合并，并逐条校验快照和重放结果。原始观测、二进制摘要、运行命令和测量边界见[逐轮结果](../../tests/experiments/results/2026-11-19-journal-cutover.json)。
+The same C Client, independent `/data00` SPDK AIO image, and the same mixed load were used before and after the transformation. Additionally, a real merge was triggered on the existing large directory using the metadata benchmark, and the snapshot and replay results were verified individually. For original observations, binary summaries, run commands, and measurement boundaries, see [Round-by-round Results](../../tests/experiments/results/2026-11-19-journal-cutover.json).
 
-每组新旧各跑四轮，每轮 10 秒，交替先后。两个数据流持续交替覆盖写和读回，每次 16,360 个用户字节，另一个流每约 200 ms 创建、Seal、删除一个 Chunk。表内为每轮统计量的中位数。P99 均为客户端实测，端到端时间包括本机 TCP。捕获持锁是各轮最后一次有效发布的 gauge。
+Each group of old and new processes runs four rounds, with each round lasting 10 seconds, in a alternating sequence. Two data streams continuously alternate between writing and reading back, with each round processing 16,360 user bytes. The other stream creates, seals, and deletes a Chunk every approximately 200 ms. The median of the statistics for each round is shown in the table. P99 values are measured by clients, and the end-to-end time includes local TCP. The captured gauge is the last valid release in each round.
 
-| 场景或指标 | 改造前 | 改造后 |
+| Scenario or metric | Before | After |
 |---|---:|---:|
-| 每 100 ms 检查时，快照捕获持锁 | 12.766 ms | 2 µs |
-| 每 100 ms 检查时，每轮实际发布次数 | 53 | 79.5 |
-| 每 100 ms 检查时，读写合计 RPC/s | 2,958 | 2,530 |
-| 每 100 ms 检查时，Read / PWrite P99 | 1.767 / 1.741 ms | 1.859 / 1.961 ms |
-| 每 100 ms 检查时，Create / Seal / Delete P99 | 7.427 / 7.983 / 16.022 ms | 7.091 / 7.738 / 6.579 ms |
-| 关闭周期快照，读写合计 RPC/s | 2,737 | 3,022 |
-| 关闭周期快照，Read / PWrite P99 | 1.705 / 1.821 ms | 1.729 / 1.729 ms |
-| 32 连接创建 512 个真实 spdk blob，32 条记录切段，Create/s | 306 | 402 |
+| When checking every 100 ms, the snapshot captures locks. | 12.766 ms | 2 µs |
+| When checking every 100 ms, the actual number of releases per round. | 53 | 79.5 |
+| When checking every 100 ms, the total number of RPCs for reading and writing per second. | 2,958 | 2,530 |
+| When checking every 100 ms, P99 values for Read / PWrite. | 1.767 / 1.741 ms | 1.859 / 1.961 ms |
+| When checking every 100 ms, P99 values for Create / Seal / Delete. | 7.427 / 7.983 / 16.022 ms | 7.091 / 7.738 / 6.579 ms |
+| Disabling periodic snapshots, total RPCs per read/write | 2,737 | 3,022 |
+| Disabling periodic snapshots, Read/PWrite P99 | 1.705 / 1.821 ms | 1.729 / 1.729 ms |
+| Creating 512 real spdk blobs with 32 connections, segmenting 32 records, Create/s | 306 | 402 |
 
-高频快照下，吞吐中位数下降 14.5%，配对四轮分别为 −17.1%、−12.0%、−19.8%、+36.8%。关闭周期快照后吞吐中位数上升 10.4%。高频组中，采样的后端读/写均值由 200/309 µs 变为 208/315 µs。各轮数据 IO 等待队列峰值为零，在途峰值为二。快照发布频率、同盘 IO 和宿主机波动都影响解读，现有测量不能单独量化各因素。16 轮共核对 223,408 次读回。512 个真实 spdk blob 的创建压测新旧各三轮，每轮强杀后完整检查了 512 个 ID、容量、状态及连续 chunk_journal_sn，另有三个数据样本核对成功。
+Under high-frequency snapshots, the median throughput decreased by 14.5%. The corresponding values for the four rounds were −17.1%, −12.0%, −19.8%, and +36.8%, respectively. After disabling periodic snapshots, the median throughput increased by 10.4%. In the high-frequency group, the average backend read/write time changed from 200/309 µs to 208/315 µs. The peak values of data IO wait queues were zero for all rounds, with the peak values in transit being two. The snapshot release frequency, disk IO, and host machine fluctuations all affect the interpretation. Current measurements cannot quantify each factor separately. A total of 223,408 readbacks were performed over 16 rounds. The creation of 512 real spdk blobs was tested in both new and old rounds. After each round of strong termination, 512 IDs, capacities, statuses, and continuous chunk_journal_sn were fully checked. Additionally, three data samples were successfully verified.
 
-有序元数据夹具在同一挂载点测三轮。每个条目初始均为 Writable，使用生产默认每批 256 条补采长度，并与并行的 journal direct write、fdatasync 共享设备。十万条目录的快照耗时中位数为 89.6 ms，期间完成 37 笔生命周期追加。百万条为 736.8 ms，期间完成 404 笔，持锁 1 µs，owner CPU 时间 47.2 ms。百万条实验全进程 managed 内存峰值中位数为 139.5 MiB，含夹具及验证过程。此项只测元数据路径。[基准实现](../../tests/benchmarks/metadata_bench.cc)
+The ordered metadata fixture ran three times on one mount. Each record started Writable. The owner sampled lengths in the production default batches of 256 while journal direct writes and fdatasyncs used the same device. At 100,000 entries median checkpoint time was 89.6 ms, during which 37 lifecycle appends completed. At one million entries it took 736.8 ms and 404 appends completed. The capture lock was held for 1 µs and owner CPU time was 47.2 ms. At one million entries the median peak of process-managed memory was 139.5 MiB, including setup and validation. The experiment exercised only the metadata path. [Benchmark implementation](../../tests/benchmarks/metadata_bench.cc)
 
-快照写线程固定注入 900 ms 延迟，改造前相同种子的 Create 用时 909.62 和 910.69 ms。改造后两轮分别在 5.16 和 4.42 ms 内读到成功应答，当时仍是旧 head。计时包含并行读写与校验，给出应答到达的上界。发布前和发布后各强杀两次，head 的截止 chunk_journal_sn 分别为 3 和 4，前台均已确认至 14。重启后核对了同 ID 重建的 32,768 字节容量、Seal 状态、8,500 字节数据以及其余已确认的 ID。
+The snapshot write thread has a fixed delay of 900 ms. The time taken for Create with the same seed before the modification was 909.62 and 910.69 ms. After the modification, the read operations were successful within 5.16 and 4.42 ms respectively. At that time, the head was still the old one. The timing includes parallel reading and verification, providing an upper bound for the arrival of responses. Two strong kills were performed before and after the release, with the deadline for chunk_journal_sn being 3 and 4 respectively. The foreground has been confirmed to 14. After restarting, the 32,768 bytes of capacity, Seal status, 8,500 bytes of data, and other confirmed IDs were checked.
 
-## 历史基线：改造前的同版本对照
+## Historical baseline on the same revision before the change
 
-在 `/data00` 的独占 SPDK AIO 镜像上，用同一 Release 服务与 C Client 做四轮对照，交替执行顺序。每次采样 10 秒。对照组关闭定时快照，压力组每 100 ms 检查一次，每批 16 条。生产默认间隔为 60 秒。纯数据组在单个 Chunk 的固定位置交替 PWrite 和 ReadInto，逐笔核对 16,360 个用户字节。混合组使用两个数据线程、两个 Chunk，并约每 200 ms 创建、Seal、删除一个新 Chunk。配置禁用时各轮 journal 的 base chunk_journal_sn 均为 0。[运行脚本](../../tests/experiments/chunk_meta_checkpoint.py)
+On the exclusive SPDK AIO image in `/data00`, four rounds of comparisons were conducted using the same Release service with the C Client, with alternating execution orders. Each sampling period lasted 10 seconds. The control group did not use scheduled snapshots, while the stress group checked every 100 ms, with 16 records per batch. The default interval for the production group was 60 seconds. The pure data group alternated between PWrite and ReadInto at a fixed position within a single Chunk, verifying 16,360 user bytes per record. The mixed group used two data threads and two Chunks, creating, sealing, and deleting a new Chunk every approximately 200 ms. When the configuration was disabled, the base chunk_journal_sn for each round of journaling was 0.[Running scripts](../../tests/experiments/chunk_meta_checkpoint.py)
 
-下表均为四轮统计量的中位数，箭头左侧是关闭周期快照，右侧是 100 ms。数据 RPC/s 合计 Read 和 PWrite，P99 单位为 ms。
+The following table shows the median of four-round statistics. The arrow on the left side indicates the closed cycle snapshot, while the right side indicates 100 ms. The data for RPC/s, total Read, and PWrite, with P99 measured in ms.
 
-| 负载和元数据位置 | 数据 RPC/s | Read P99 | PWrite P99 | Create P99 |
+| Payload and metadata location | Data RPCs/s | Read P99 | PWrite P99 | Create P99 |
 |---|---:|---:|---:|---:|
-| 混合，同一挂载点 | 2,577 → 2,931 | 1.868 → 1.728 | 1.915 → 1.752 | 6.788 → 7.191 |
-| 混合，元数据在另一客体块设备 | 2,795 → 2,639 | 1.711 → 1.877 | 1.761 → 1.855 | 6.448 → 6.446 |
-| 纯数据，同一挂载点 | 1,471 → 1,528 | 1.242 → 1.258 | 1.384 → 1.383 | — |
+| Hybrid, same mount point | 2,577 → 2,931 | 1.868 → 1.728 | 1.915 → 1.752 | 6.788 → 7.191 |
+| Hybrid, metadata is stored on another object block device | 2,795 → 2,639 | 1.711 → 1.877 | 1.761 → 1.855 | 6.448 → 6.446 |
+| Pure data, same mount point | 1,471 → 1,528 | 1.242 → 1.258 | 1.384 → 1.383 | — |
 
-同盘混合组每次实际发布 49–56 份快照。四轮中有三轮观测到 journal 追加直接等锁，每轮最长等待为 11.34–14.22 ms，另一轮没有重叠。每轮只有 47 笔 Create，Create P99 接近该轮最大值。纯数据组在计时前已经发布唯一一次快照，此后四轮均只有空检查。分盘组把元数据放在 `/dev/vda1`，数据仍在 `/dev/vdb`，四轮配对的吞吐变化从 −14.2% 到 +13.4%。宿主机的后端拓扑未知。此前跨版本混合负载下降 18.35%，本次同版本同盘对照未复现该幅降幅，也没有证据据此推算生产默认周期的损失。[历史跨版本实验](../../tests/chaos/results/2026-11-19-maintenance-jobs/summary.json)
+The hybrid group on the same disk actually releases 49–56 snapshots each time. In three out of four rounds, direct lock contention was observed during journal operations, with the longest wait time ranging from 11.34–14.22 ms. Another round did not show any overlap. In each round, there were only 47 Create operations, and the Create P99 value approached the maximum value of that round. The pure data group released a unique snapshot only once before timing, and in the subsequent four rounds, only empty checks were performed. The partition group stores metadata in `/dev/vda1`, while data is still located in `/dev/vdb`. The throughput of the four rounds varied from -14.2% to +13.4%. The backend topology of the host is unknown. The cross-version hybrid load decreased by 18.35% previously, but this reduction was not replicated in the same-disck comparison of the same version. There is no evidence to estimate the loss due to the default production cycle. [Historical cross-version experiments](../../tests/chaos/results/2026-11-19-maintenance-jobs/summary.json)
 
-全部 24 次测量中，应用侧等待数据 IO 槽的队列峰值均为 0，纯数据和混合负载的在途峰值分别为 1 和 2。同盘混合负载开启高频快照时，采样的 SPDK 提交到回调均值从读 203 µs、写 322 µs 变为读 184 µs、写 299 µs。这个区间同时包含后端 IO 和 owner 观察完成的时间。设备竞争对吞吐的贡献仍需在宿主机存储条件受控时单独测量。
+In all 24 measurements, the peak queue length for data IO slots on the application side was 0. The peak latencies for pure data and mixed workloads were 1 and 2, respectively. When high-frequency snapshots were enabled for the mixed workload on the same disk, the average time for SPDK submissions to the callback changed from 203 µs for reading and 322 µs for writing to 184 µs for reading and 299 µs for writing. This interval includes both the backend IO and the time it takes for the owner to complete observation. The contribution of device contention to throughput still needs to be measured separately when the host storage conditions are controlled.
 
-在两轮 SPDK AIO 混沌测试中，单独让快照写线程延迟 900 ms，同时发出 Create，并在健康 Chunk 上执行 Read、Append、PWrite 和回读校验。两轮数据操作合计分别为 4.44 和 4.33 ms，前台 Create 为 909.62 和 910.69 ms。每轮恰有一条生命周期追加直接等待 journal 锁，实测 905.28 和 906.09 ms。两轮重启后均逐字节验证成功。
+In the two rounds of SPDK AIO chaos testing, the snapshot write thread was individually delayed by 900 ms. At the same time, Create operations were performed, and Read, Append, PWrite, and re-read checks were executed on healthy Chunk objects. The total data operations in both rounds were 4.44 ms and 4.33 ms, respectively. The foreground Create operations took 909.62 ms and 910.69 ms. In each round, there was exactly one lifecycle append operation that directly waited for the journal lock, with measured times of 905.28 ms and 906.09 ms. After restarting in both rounds, each byte was successfully verified.
 
-独立的系统调用跟踪捕获到一次满段轮转。快照线程写临时文件、同步文件、发布代文件名并同步目录。journal 线程写新段头并同步文件，归档旧段后同步目录，切换活动段后再次同步目录。一次轮转的长锁范围内实际发生两次文件同步和三次目录同步。随后强杀并重启，已确认的 Chunk 数据和跨轮转创建的 ID 均验证成功。
+An independent system call tracking captured a full segment rotation. The snapshot thread writes to temporary files, synchronizes files, publishes the file name, and synchronizes directories. The journal thread writes to the new segment header and synchronizes files, archives the old segment and then synchronizes directories. After switching to the active segment, the directories are synchronized again. Within the long lock range of one rotation, there were actually two file synchronizations and three directory synchronizations. Subsequently, a forced kill was performed and the system restarted. All confirmed Chunk data and IDs created across the rotation were verified to be valid.
 
-## 历史基线：16 KiB 物理 IO 的软件开销
+## Historical baseline for software overhead on 16 KiB physical I/O
 
-独立跑 fio 和 ChunkServer，双方均为 QD1，在各自文件的同一已分配位置严格交替写、读，每笔为四个物理页。fio 使用 libaio 和 O_DIRECT，每轮读写各 5,000 笔。ChunkServer 使用本机 TCP、C Client、SPDK AIO，关闭周期快照，读写各计 30,312 笔且逐笔校验，每个 RPC 恰有一个后端 IO 样本。此处普通写按 direct IO 完成确认。需要每笔持久化确认的工作负载另见 fio 的 O_DSYNC 和 fdatasync 组。[常规 IO 大小、队列深度与同步写基线](../../tests/benchmarks/results/2026-11-19-local-fio/README.md)
+Independent runs of fio and ChunkServer, both using QD1, performed write and read operations strictly in alternating order at the same allocated location in their respective files, with four physical pages per operation. fio utilized libaio and O_DIRECT, with 5,000 read and write operations per round. ChunkServer used local TCP, C Client, SPDK AIO, and disabled periodic snapshots. It recorded 30,312 read and write operations per operation, with verification performed for each operation. Each RPC had exactly one backend IO sample. For operations that require persistent confirmation per operation, refer to fio's O_DSYNC and fdatasync functions. [Regular IO size, queue depth, and synchronous write baseline](../../tests/benchmarks/results/2026-11-19-local-fio/README.md)
 
-每格为四轮统计量的中位数，单位 µs。C API 的外部计时包含 Python 调用边界，读回后的字节比对在计时外。服务端从读到请求头后计至发送应答结束，后端从提交 SPDK 到 owner 收到完成回调。
+The median of the four round statistics per cell, measured in µs. The external timing of the C API includes the Python call boundary, and the byte comparison after reading back is not included in the timing. The server counts from the read to the request header until the response is sent, while the backend counts from submitting SPDK to receiving the completion callback from the owner.
 
-| 测量区间 | 读取 | 原位写入 |
+| Measurement interval | Read | In-place write |
 |---|---:|---:|
-| fio 固定地址，均值 / P99 | 297.4 / 614.4 | 450.4 / 770.0 |
-| C API 端到端，均值 / P99 | 614.0 / 1,241.7 | 735.4 / 1,383.6 |
-| 服务端请求均值 | 252.2 | 372.5 |
-| SPDK 提交到回调均值 | 237.2 | 352.7 |
-| 同批 RPC 在服务端内、后端区间外的均值 | 14.2 | 18.2 |
-| 同批 RPC 在服务端请求区间外的均值 | 358.8 | 357.6 |
+| fio Fixed address, average/P99 | 297.4 / 614.4 | 450.4 / 770.0 |
+| C API End-to-end, average/P99 | 614.0 / 1,241.7 | 735.4 / 1,383.6 |
+| Server-side request average | 252.2 | 372.5 |
+| SPDK submission to callback average | 237.2 | 352.7 |
+| Average of the same batch of RPCs within the server, outside the backend interval | 14.2 | 18.2 |
+| Average of the same batch of RPCs outside the server request interval | 358.8 | 357.6 |
 
-最后两行先对同一轮、同一批请求的均值求差，再取四轮中位数。两套 IO 引擎使用独立文件，fio 的完成延迟不等于 SPDK 的内部区间。此负载的端到端开销仍有可测空间。下一次优化宜先用已有的 `bridge_wait`、`queue_wait`、`caller_resume`、`send` 和响应阶段指标拆开约 0.36 ms 的区间，再决定是否调整客户端唤醒或 RPC 收发。[客户端计时定义](../../include/kytestore/client/metrics.h) · [逐轮数据、系统调用顺序与故障注入结果](../../tests/experiments/results/2026-11-19-chunk-meta-checkpoint.json)
+In the last two lines, the difference between the means of the same round and the same batch of requests is calculated first, and then the median of four rounds is taken. Both sets of IO engines use independent files, and the completion latency of fio does not equal the internal interval of SPDK. There is still room for measurable improvement in the end-to-end overhead of this load. In the next optimization, it is advisable to first separate the interval of approximately 0.36 ms using the existing `bridge_wait`, `queue_wait`, `caller_resume`, `send`, and response phase metrics. Only after that can we decide whether to adjust the client wake-up or RPC sending and receiving. [Client-side timing definition](../../include/kytestore/client/metrics.h) · [Data and system call order per round, as well as fault injection results](../../tests/experiments/results/2026-11-19-chunk-meta-checkpoint.json)

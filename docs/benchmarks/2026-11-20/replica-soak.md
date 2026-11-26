@@ -1,46 +1,46 @@
-# ChunkServer 单机混沌循环与修复性能
+# Single-node ChunkServer chaos runs and repair performance
 
-2026-11-20，北京时间。实测版本为 `feature/chunk-repair@e03671ae2b44ff8ddb8cfebedf6159f448ebec35`。使用 /data00 上的私有 SPDK AIO 镜像，每次启动都检查写 FD 的 O_DIRECT 标志。底层为 ext4 客机设备 /dev/vdb，源、目标是经 TCP 回环通信的独立 ChunkServer 进程，副本拓扑来自 mock MetaServer。基础、Photon/SPDK Release、故障注入构建分别通过 12、48、51 项 UT。新增三个注入点只编入故障构建。[构建指纹和测试回执](../../../tests/chaos/results/2026-11-20-replica-soak/acceptance.json)
+2026-11-20, Beijing time. The actual version used is `feature/chunk-repair@e03671ae2b44ff8ddb8cfebedf6159f448ebec35`. The private SPDK AIO image located at /data00 is utilized. Each startup process checks the O_DIRECT flag of write file descriptors. The underlying storage is provided by the ext4 file system, using device /dev/vdb. The source and target processes are independent ChunkServer processes that communicate via TCP loopback. The replication topology is based on the mock MetaServer. Various builds, including those with Photon/SPDK features, as well as those involving fault injection, have been tested using UT tests numbered 12, 48, and 51 respectively. Three new injection points have been added, and these are only included in the fault-based builds. [Building fingerprints and test reports](../../../tests/chaos/results/2026-11-20-replica-soak/acceptance.json)
 
-## 单机结果
+## Single-node results
 
-| 运行 | 种子 | 墙钟时长 | 观测结果 |
+| Run | Seed | Wall-clock duration | Observation |
 |---|---|---:|---|
-| 完整混沌矩阵，连续三轮 | 42610–42612 | 10.3 分钟 | 324 项通过。每轮核对两种 journal 失败的 Delete 行为、正常读写及重启，另覆盖设备空间不足、内存预算、CPU 竞争、网络 CRC、等待队列及 IO Hang。 |
-| 修复专项，连续三轮 | 42330–42332 | 2.7 分钟 | 84 项通过。每轮必测 13 个边界组合，另选 12 次 10%、35% 或 80% 的注入，记录实际命中序号。 |
-| 单目标进程长跑 | 42777 | 23.8 秒 | 同一进程发布 256 个不同的物理实例，收到 376 次修复调用，同盘其他 Chunk 完成 1,856 对带实际 offset 的 Append 和逐字节 Read。强杀重启后重新核对最后的修复数据及全部前台 ACK。 |
+| Complete Chaotic Matrix, three consecutive rounds | 42610–42612 | 10.3 minutes | 324 items passed. Each round includes checking two types of failed Delete operations in the journal, normal read and write operations, and restart attempts. Additionally, it covers issues such as insufficient device space, memory budget, CPU competition, network CRC errors, wait queues, and IO hang. |
+| Repair special project, three consecutive rounds | 42330–42332 | 2.7 minutes | 84 items passed. Each round involves testing 13 boundary combinations, and additionally selecting 12 injections at 10%, 35%, or 80% of the total. Record the actual hit sequence numbers. |
+| Single target process long run | 42777 | 23.8 seconds | The same process released 256 different physical instances, received 376 repair calls, and other Chunks on the same disk completed 1,856 appends with actual offsets and byte-by-byte reads. After a forced restart, the final repair data and all foreground ACKs were rechecked. |
 
-前两组实际触发 110/132 个单点修复试验，RPC 返回码、发布标志、UID、EOF、读边界及成功读取的字节均按独立输入核验。连续隔离和替换用例还核对了 54 次发布的 metrics 与回执。两条循环有部分并行，时长分别统计。[完整轮次](../../../tests/chaos/results/2026-11-20-replica-soak/full-manifest.json) · [修复轮次](../../../tests/chaos/results/2026-11-20-replica-soak/replica-manifest.json)
+The first two groups actually triggered 110/132 single-point fix tests. The RPC return codes, release flags, UID, EOF, read boundaries, and bytes successfully read were verified independently. For the consecutive isolation and replacement scenarios, 54 published metrics and receipts were also checked. Some of the loops were parallel, and the durations were counted separately. [Complete round](../../../tests/chaos/results/2026-11-20-replica-soak/full-manifest.json) · [Repair round](../../../tests/chaos/results/2026-11-20-replica-soak/replica-manifest.json)
 
-完整矩阵中有 1,536 对无注入并发写读和 36 次随机停机切点，这些切点记录的已 ACK 字节损失为 0。Read 和 Append 的 IO 永久不返回时，另一个 Chunk 仍成功读写。主动停机后，客户端在 19–26 ms 断连，停机工具在 2,056–2,063 ms 强制终止挂住的进程，原盘重启后成功追加。该项覆盖进程退出和恢复。内存测试触发预算拒绝与分配错误，真实 cgroup OOM-kill 和 SSD 整机掉电仍需对应环境验收。[逐项回执](../../../tests/chaos/results/2026-11-20-replica-soak/full-42610.json)
+In the complete matrix, there are 1,536 pairs of non-injected concurrent write and read operations, as well as 36 random downtime points. The recorded byte loss for these points is 0. When the IO for Read and Append operations never returns, another Chunk can still be successfully read or written. After an active shutdown, the client disconnects within 19–26 ms. The shutdown tool forcibly terminates the hung process within 2,056–2,063 ms. After the original disk is restarted, the append operation is successful. This includes process exit and recovery. Memory tests trigger budget rejection and allocation errors. Real cgroup OOM-kill and SSD power failure still require corresponding environmental acceptance tests.[Item-by-item acknowledgment](../../../tests/chaos/results/2026-11-20-replica-soak/full-42610.json)
 
-长跑期间出现的 Busy、注入的资源和 I/O 错误均计入重试，失败不能发布新 UID。停注入后修复成功数及 verified_bytes 与所有成功回执相符，chunk_meta_checkpoint 追平最新 chunk_journal_sn，目录仅余两个活跃物理定位记录，准备中记录为零。长跑对同一目标 PID 每 750 ms 采样一次。从第 2 秒开始到该 PID 退出，观测到的 RSS 范围为 103.6–104.2 MiB，打开的 FD 为 36–41 个。[长跑回执与采样](../../../tests/chaos/results/2026-11-20-replica-soak/resident-42777.json)
+During the long-running process, any Busy errors, resource injection issues, and I/O errors are counted as retries. If a failure occurs, no new UID can be released. After the injection stops, the number of successful repairs and verified_bytes match all successful acknowledgments. The chunk_meta_checkpoint is updated to the latest chunk_journal_sn. Only two active physical positioning records remain in the directory, and the number of preparations is zero. The long-running process samples the same target PID every 750 milliseconds. From the 2nd second until the PID exits, the observed RSS range was 103.6–104.2 MiB, with 36–41 open file descriptors.[Long run acknowledgment and sampling](../../../tests/chaos/results/2026-11-20-replica-soak/resident-42777.json)
 
-## 实际失败和处理
+## Failures observed and how they were handled
 
-| 场景 | 观测到的结果 | 当前处理 |
+| Scenario | Observed result | Current handling |
 |---|---|---|
-| 旧 spdk blob 删除成功，随后设备 flush 单次失败 | 后台将已经删除的物理 ID 判为归属不明，12 秒后两个活跃对象仍占三个定位记录，影响同 ID 复用。 | 已修复。保留实例校验，重试未完成的 flush 后释放定位记录。测试要求原进程重新 Create 同 ID，强杀重启后读取新数据。 |
-| 刚删除的 ID 重新 Create，Create 的 journal 已写入但同步报错，此时再次 Delete | 原实现返回成功并删除新对象，重启重放后新目录项指向缺失的 spdk blob，状态变成 BrokenNotAvailable。 | 已修复。盘级隔离期间 Delete 返回 JournalUnavailable。等待旧读者结束的 Delete 同样会复查。恢复后由 journal 选择保留哪个实例。 |
-| 中间版本 4fc81ad，种子 42220，源端准备数据时 Seal 超过 500 ms | 在与其他构建/测试同盘并跑时，服务日志记录 531,090 µs 在途请求，客户端读到 EOF，测试退出 1。未启用该源的注入计划。 | 记录为该轮失败。复制原盘镜像重启，状态为 Sealed，66,280 字节逐字节一致。重试和再次强杀后仍然一致。同一旧二进制和 500 ms 截止时间另跑三次相同源端建盘及 Seal，三次均成功，均在重启后核对了全部数据。调用方遇到断连要先查询状态。 |
-| EC(6,3) 的六个健康源中混入另一个条带版本的一页 | Release 无注入。源数据长度、封存时间、页内 CRC 均有效。Install 返回成功，报告校验 24,511 B，独立基准却发现 4,064 B 不同，重启仍能读出这些错字节。同代六源对照全量一致。 | **分布式自动修复发布门禁未通过。** 建议封存时由上层登记不可变条带版本及各目标分片的权威内容摘要，Install/Replace 在已有回读过程校验，匹配后再写发布 journal。 |
+| Old spdk blob deleted successfully, followed by a single device flush failure | The backend marks the deleted physical ID as unknown ownership. After 12 seconds, two active objects still occupy three location records, affecting the reuse of the same ID. | Fixed. Instance verification is retained, and the positioning record is released after retrying the incomplete flush. The test requires the original process to recreate with the same ID, and after forcefully killing and restarting, the new data should be read. |
+| The just-deleted ID is being recreated. The journal for the creation has been written, but a synchronization error occurred. At this time, the ID is being deleted again. | The original implementation returns success and deletes the new object. After restarting and replaying, the new directory entry points to the missing spdk blob, and the status becomes BrokenNotAvailable. | Fixed. During disk-level isolation, Delete returns JournalUnavailable. Wait for the old reader to complete the Delete operation, which will also be reviewed. After recovery, the journal will choose which instance to retain. |
+| Intermediate version 4fc81ad, seed 42220, the preparation time for data on the source side exceeds 500 ms. | When running with other builds/tests on the same disk, the service recorded 531,090 µs of pending requests. The client read EOF, and the test exited with 1. The injection plan for this source is not enabled. | Recorded as a failure in this round. Replicated the original disk image and restarted the system. The status is Sealed, with 66,280 bytes being consistent byte by byte. It remained consistent after retries and another forced termination. The same old binary and a 500 ms deadline were used to create disks and seal them three times from the same source. All three attempts were successful, and all data was checked after restarting. The caller should query the status in case of disconnection. |
+| One page from another stripe version mixed in among the six healthy sources of EC (6,3). | Release: No injection. The source data length, sealing time, and page CRC are all valid. Installation returned success, with a reported verification of 24,511 B, but independent benchmarks found a discrepancy of 4,064 B. Restarting still allowed these incorrect bytes to be read. The six sources of the same generation are completely consistent. | **The distributed automatic repair release access failed.** recommends that when sealing the data, it is necessary to record the immutable strip versions at the upper level, as well as the authoritative content summaries of each target shard. During Install/Replace operations, existing read processes will be utilized for verification. After matching the results, the journal can be used for publishing the updated data. |
 
-两个本地缺陷都用修改前的程序复现，并保留实际错误回执。EC 反例由正常 Append/Seal 写出不同内容，不依赖破坏本地介质。目标目前把源端重建得到的字节作为回读对照，同一错误源同时影响两者。七个同代源中单片读超时的正向用例则要求本次安装保持不可见，重试用剩余六片重建，安装后和重启后分别通过独立的逐字节校验。[修复前后证据](../../../tests/chaos/results/2026-11-20-replica-soak/acceptance.json) · [EC 反例原始回执](../../../tests/chaos/results/2026-11-20-replica-soak/ec-authority.json)
+Both local defects were reproduced using the pre-modified program, and the actual error reports were retained. The EC counter-examples were written with different content using normal Append/Seal operations, without relying on damaging the local medium. Currently, the bytes reconstructed from the source are used as a reference for read-back. The same error source affects both defects simultaneously. For the positive cases where one of the seven identical sources experiences a read timeout, it is required that this installation remains invisible. The remaining six sources will be reconstructed, and independent byte-by-byte verification will be performed after installation and restart.[Evidence before and after the repair.](../../../tests/chaos/results/2026-11-20-replica-soak/acceptance.json) · [Original receipt of the EC counterexample.](../../../tests/chaos/results/2026-11-20-replica-soak/ec-authority.json)
 
-## Release 性能
+## Release-build performance
 
-混沌循环结束后，单独运行无注入的生产服务。每组 3 轮，每轮修复 128 MiB + 19 B，源/目标 owner 分别在 CPU 0、1，前台对另一个 Chunk 做 4 KiB QD1 操作。整块吞吐按通过回读并已发布的逻辑字节计算。表中为三轮中位数，箭头从同机同配置的 f074ffd 指向本次结果。目标 64 MiB/s 限额同时计算落盘和回读。[历史基准](lifecycle-v12.md)
+After the chaotic loop ends, run the production service without any injection. Each group performs 3 rounds, with each round fixing 128 MiB + 19 B of data. The source/target owners are located on CPUs 0 and 1, respectively. The foreground process performs 4 KiB QD1 operations on another Chunk. The total throughput is calculated based on the logical bytes that have been read back and published. The median values from three rounds are shown in the table, with the arrow pointing from the f074ffd with the same configuration in the same machine to the current result. The target 64 MiB/s limit is also considered when calculating both writing to disk and reading back.[Historical benchmarks.](lifecycle-v12.md)
 
-| 前台及目标修复限额 | 整块修复 MiB/s | 本次单页修复 ms | 本次前台独跑 P99 ms | 修复期间前台 P99 ms |
+| Foreground and target repair limits | Whole-Chunk repair (MiB/s) | Single-page repair in this run (ms) | Foreground-only P99 in this run (ms) | Foreground P99 during repair (ms) |
 |---|---:|---:|---:|---:|
-| Read，不限速 | 70.3 → 70.3 | 2.82 | 0.98 | 3.27 → 3.30 |
-| Append，64 MiB/s | 28.9 → 28.9 | 2.64 | 1.20 | 1.75 → 1.77 |
+| Read, no speed limit. | 70.3 → 70.3 | 2.82 | 0.98 | 3.27 → 3.30 |
+| Append, 64 MiB/s | 28.9 → 28.9 | 2.64 | 1.20 | 1.75 → 1.77 |
 
-另有一组同盘并跑观察，在完整混沌仍占用同一 /dev/vdb 时运行相同的 Release 基准。Read 组为 58.5 MiB/s、前台 P99 4.49 ms，Append 组为 26.5 MiB/s、前台 P99 1.84 ms。该组的后台负载随测试阶段变化，仅用于展示争用时的实测范围。[并跑 Read](../../../tests/benchmarks/results/2026-11-20-replica-soak/contended-read-0.json) · [并跑 Append](../../../tests/benchmarks/results/2026-11-20-replica-soak/contended-append-64.json)
+Another set of observations on concurrent operations on the same disk was conducted while the complete chaos test still utilized the same /dev/vdb device. The Read group achieved a throughput of 58.5 MiB/s with a P99 latency of 4.49 ms, while the Append group achieved a throughput of 26.5 MiB/s with a P99 latency of 1.84 ms. The background load of this group varied throughout the test phase, and it was used solely to demonstrate the actual range of contention during the test.[Concurrent Read](../../../tests/benchmarks/results/2026-11-20-replica-soak/contended-read-0.json) · [Concurrent Append](../../../tests/benchmarks/results/2026-11-20-replica-soak/contended-append-64.json)
 
-性能数据始末时间、每轮样本数、进程二进制指纹和完整命令都在原始记录中。此处测量短时单机负载，尾延迟随盘队列和宿主调度有波动。[前台 Read](../../../tests/benchmarks/results/2026-11-20-replica-soak/read-0.json) · [前台 Append](../../../tests/benchmarks/results/2026-11-20-replica-soak/append-64.json)
+Performance data includes the start and end times, number of samples per round, process binary fingerprint, and complete commands. This measurement is for short-term single-node load, and tail latency varies with disk queue and host scheduling.[foreground Read](../../../tests/benchmarks/results/2026-11-20-replica-soak/read-0.json) · [foreground Append](../../../tests/benchmarks/results/2026-11-20-replica-soak/append-64.json)
 
-## 复测
+## Retest
 
 ```sh
 python3 tests/chaos/run.py chunkserver --build-dir build-chaos --backend spdk-aio \
@@ -51,4 +51,4 @@ python3 tests/experiments/ec_repair_authority.py --build-dir build-release \
   --data-dir /data00/scratch --output /data00/scratch/ec-authority.json
 ```
 
-混沌测试要求输出目录路径尚未创建，scratch 目录已存在。EC 实验发现错误发布时会返回退出码 1 并保留镜像，以便修正发布契约后复测。[测试入口与构建说明](../../../tests/README.md)
+The output directory path is required for chaos testing, but the scratch directory already exists. The EC experiment will return exit code 1 and retain the image in case re-testing is needed after correcting the release contract.[Test entry and construction instructions](../../../tests/README.md)

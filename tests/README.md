@@ -1,15 +1,78 @@
-# 测试分类
+# Tests
 
-运行磁盘测试前，将 `KYTE_TEST_DATA` 设为测试盘上已有的可写目录。SPDK AIO 需要底层文件系统支持 direct I/O。
+Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support.
 
-| 目录 | 用途 | 入口 |
+| Directory | Purpose | Entry point |
 |---|---|---|
-| `benchmarks/` | 可重复的性能测量，独立 Release 构建，默认三轮 | `python3 tests/benchmarks/run.py chunkserver ...`、`chunkserver_bench` |
-| `chaos/` | 随机故障、进程崩溃、数据损坏后的语义与恢复，不测性能 | `python3 tests/chaos/run.py chunkserver ...`、`chunkserver_chaos`、`crash.py` |
-| `experiments/` | 短期 CRC、DMA/分层 SPDK IO、内存分配器、native AIO 实验 | 显式 `KYTE_BUILD_EXPERIMENTS=ON`；默认不构建 |
-| `ut/` | 确定性正确性、边界、错误路径、集成与恢复回归 | 唯一 UT 二进制 `kytestore_ut` |
+| `ut/` | Deterministic unit and integration tests | `kytestore_ut` |
+| `chaos/` | Injected faults, process crashes and recovery | The five independent targets below |
+| `benchmarks/` | Repeatable performance measurements | `tests/benchmarks/run.py` |
+| `experiments/` | Short-lived hardware, allocator and I/O studies | Build with `KYTE_BUILD_EXPERIMENTS=ON` |
 
-启用 `KYTE_ENABLE_MYSQL=ON` 和 `KYTE_TEST_MYSQL_INTEGRATION=ON` 后，统一 UT 还会在独立临时数据库内测试事务、schema 迁移和双 RootServer 的注册仲裁。SPDK 构建会让真实 CS 在其中一台 RS 停机后继续续租，并用 SDK 验证读写。[Metastore 测试配置](../docs/publish/metastore.md) · [RootServer](../docs/publish/rootserver.md)
+With `KYTE_ENABLE_MYSQL=ON` and `KYTE_TEST_MYSQL_INTEGRATION=ON`, the UT suite exercises real transactions, schema migrations and multi-instance registration. [Metastore test configuration](../docs/publish/metastore.md) · [RootServer contract](../docs/publish/rootserver.md)
+
+## Independent chaos suites
+
+The acceptance records identify the seeds, binaries and byte-level checks for each campaign. [Writer takeover at target directory scale](chaos/results/2026-11-26-writer-takeover/acceptance.json) · [November 25 campaign](chaos/results/2026-11-25-sdk-and-cluster/acceptance.json) · [Audit findings](../docs/discussion/blob-stack-audit.md)
+
+Build any target by name with `KYTE_ENABLE_FAULT_INJECTION=ON`. All five can be built with `BUILD_TESTING=OFF`. Use Clang and libc++. Enable Photon, SPDK and MySQL for the complete set. Each invocation takes a fresh evidence directory.
+
+| Target | Exercised component and dependencies | Failure or recovery evidence |
+|---|---|---|
+| `sdk_chaos` | Public SDK, real transports, scripted loopback RS/MS/CS peers | Discovery loss, dropped Create and Append receipts, truncated read map, CRC corruption on one or both sources, per-SDK memory exhaustion and recovery, and healthy-disk progress at RPC depth one and two while another disk stalls |
+| `metaserver_chaos` | MS instances, transactional memory store and injected RS/CS Clients | Metadata decisions, operation receipts, lease takeover and UAW repair under dependency failures |
+| `rootserver_chaos` | Three real RS processes on a shared private MySQL database | Concurrent membership histories, endpoint failover, database outages and recovery |
+| `chunkserver_chaos` | One or more CS processes with private SPDK AIO images | Disk, memory and journal failures, process interruption, preserved healthy data and page repair |
+| `cluster_chaos` | Separate public SDK clients, one RS, two MS processes sharing MySQL and seven CS processes with private SPDK AIO images | Failover on the connected read disk, full data-path outage, independent and cold restarts, writer death during Append and after acknowledgement, an Append that times out with disk connections open, and takeover while an original disk stays offline |
+
+```sh
+cmake --build build-chaos --target sdk_chaos metaserver_chaos rootserver_chaos chunkserver_chaos cluster_chaos
+build-chaos/sdk_chaos --output /tmp/kyte-sdk-run --seed 17001 --rounds 2 --trials 14 --require-fault-coverage
+build-chaos/chunkserver_chaos --data-dir "$KYTE_TEST_DATA" \
+  --output /tmp/kyte-cs-run --seed 17001 --rounds 1 --trials 3 --smoke-only
+# Configure KYTE_TEST_MYSQL_USER, KYTE_TEST_MYSQL_PASSWORD, KYTE_TEST_MYSQL_HOST and KYTE_TEST_MYSQL_PORT.
+build-chaos/cluster_chaos --data-dir "$KYTE_TEST_DATA" --output /tmp/kyte-cluster-run \
+  --seed 17001 --rounds 3 --require-fault-coverage --scale-directory --default-chunk-boundary
+```
+
+The cluster runner creates a private database on the supplied MySQL service. Each CS has a private SPDK AIO image and node identity. Most rounds use 64 MiB images. Each full cluster round shuffles ten faults. Three full cycles exercise every fault with replication, aligned EC and UAW EC. Increase `--rounds` for a longer run with fresh storage for each cluster. The SDK checks the exact content, ID, confirmed offsets and EOF from a fresh process after recovery. When a writer dies between submission and completion, the successor may retain an exact prefix of the offered suffix. Once the harness has seen the ACK, the full suffix must survive. A new append at the recovered offset and a final read of every Blob check that recovery can resume service. The manifest records seeds, observed receipts, binary hashes, layouts, faults and deferred APIs. Process logs identify the failing trial. The seed fixes input data and planned faults. Kernel scheduling determines which acknowledgements win a crash race.
+
+The transient-disk trial keeps the original writer open, stops a disk, requests an MS inspection over the wire, waits for the public mask to withdraw that slot and reads the acknowledged bytes. It restarts the same disk, verifies the original UID, then appends with the same handle. The takeover trial instead kills the writer and requires the old unit to disappear on disk after a successor acquires the lease. To exercise a return near the default grace boundary, use `--fault transient_disk --rounds 1 --trials 1 --return-delay-seconds 52`. Small test images use explicit MS unit reservations. With `--default-chunk-boundary`, the first cluster boots with production MS capacity defaults and 256 MiB images. A public SDK Append crosses the 64 MiB boundary, a fresh reader checks the entire Blob and MS must publish distinct groups for the two adjacent offsets.
+
+The optional `--scale-directory` check populates a private MySQL database with 8,192 nodes and 131,072 disk rows. Three fresh instances of the production MS placement reader load all rows through a real RS and place a 14-unit group. One run disconnects the transport after the first page, requires an error with no published snapshot, then loads the entire directory using the same client. The manifest records the number of attempts and the wall time from restored access to publication. These counts correspond to 1 EiB of raw capacity at 16 disks of 8 TiB per host.
+
+The cluster runner exercises the current Create, Lookup, Stat, Open, Append, PRead and Close paths, including async data I/O. The SDK completion plan lists the pending operations and their acceptance tests. [SDK completion plan](../docs/discussion/blob-sdk-completion.md)
+
+## RootServer chaos
+
+Configure with Clang, libc++, `-DKYTE_ENABLE_MYSQL=ON` and `-DKYTE_ENABLE_FAULT_INJECTION=ON`. Both modes start three RS processes and write their evidence into a new directory.
+
+```sh
+cmake --build build-chaos --target rootserver_chaos
+# Use a test database server. Set KYTE_TEST_MYSQL_USER and its connection parameters.
+build-chaos/rootserver_chaos --output /tmp/kyte-rs-run --seed 17001 --rounds 8
+# Initialize a private MySQL 8.4 data directory. This run may kill and restart its own mysqld.
+build-chaos/rootserver_chaos --mysqld /usr/sbin/mysqld --output /tmp/kyte-rs-crash \
+  --seed 17002 --rounds 8 --duration-seconds 180
+```
+
+External MySQL runs create a randomly named database. A TCP forwarder can disconnect all RS connections to it. The private-daemon mode also switches the database to read-only and kills and restarts its own MySQL process. It sets the server default to READ UNCOMMITTED and checks that a concurrent RS lookup never sees an uncommitted session.
+
+The runner snapshots its executables and checks operation histories against real-time precedence, reordered heartbeats, unique endpoint ownership and durable receipts. A native Client probe reports read and renewal counts per RS. Each run writes `summary.json`, `operations.jsonl` and per-process logs. The seed reproduces the generated inputs and fault choices. Thread interleavings may vary. [RootServer contract](../docs/publish/rootserver.md) · [Multi-instance acceptance record](chaos/results/2026-11-23-rootserver-membership/acceptance.json)
+
+## MetaServer chaos
+
+The in-process suite runs two MS instances over a serializable mock store and injectable RS and CS Clients. Each round races namespace updates and switches MS instances during replicated (1, 2, 3, 4, 5 and 8 copies) and aligned EC writes, UAW group rotation, writer takeover, durable barriers and garbage collection. The oracle reconstructs bytes using the published mappings and independent mock disks. The runner saves the seed, executable hash, per-site calls and hits, retries, recreated service pairs and checked bytes. A fixed seed replays the workload and fault streams. The two racing threads can acquire the store in either order. A separate policy oracle draws placements from the target-size directory and injects individual disk, node and correlated node-group losses. It checks the original voter count, recoverable stripe rank and eligibility masks against independently counted observations.
+
+```sh
+cmake --build build-chaos --target kytestore_ut metaserver_chaos
+build-chaos/kytestore_ut --case metaserver_service
+build-chaos/metaserver_chaos --output /tmp/kyte-ms-chaos --seed 17001 --rounds 4 --trials 30 --fault-ppm 50000
+```
+
+Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-coverage` to require at least one observed failure at every registered site across the entire campaign. This suite runs without a database daemon, physical CS, SPDK or Photon. [MetaServer contract](../docs/publish/metaserver.md) · [Standalone acceptance record](chaos/results/2026-11-24-metaserver-control/acceptance.json)
+
+## Other test suites
 
 开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](../docs/benchmarks/2026-11-22/chunk-io-engines.md)
 
@@ -20,10 +83,7 @@ python3 tests/benchmarks/run.py chunkserver --mode io-engines --trials 6 \
 
 历史性能对照按测试日期、版本和实际后端查阅。[性能测试档案](../docs/benchmarks/README.md)
 
-MetaServer 目前只有生命周期骨架，Cluster 尚无服务实现。性能/混沌框架已注册
-`metaserver`、`cluster`，相应 `metaserver_bench`、`cluster_bench`、
-`metaserver_chaos`、`cluster_chaos` 入口返回 **77 / UNSUPPORTED**，不会生成通过或性能结果。
-以后补充驱动即可复用参数、重复执行和结果记录框架。
+整集群混沌测试和 MS、集群性能套件仍是预留入口，返回 **77 / UNSUPPORTED**。
 
 修复的独立覆盖包括纯 EC 编解码 `ec_repair`、mock Client 与持久化目录 `chunk_repair`、两个 SPDK AIO 进程的 `replica_repair_process`。运行性能对照可使用统一入口，结果写入 `repair.json`。
 
@@ -261,3 +321,19 @@ Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排�
 `chunkserver_bench --client-sample-every 0|1|64` 与服务端 `--sample-every` 独立控制；
 `--metrics-output` 包含 Client 请求/组阶段和队列高水位。
 多轮证据和复现方法见 [Client 性能报告](../docs/benchmarks/2026-11-17/client-metrics-performance.md)。
+
+### MetaServer placement
+
+Run `kytestore_ut --filter metaserver_placement` to test selection independently of MySQL and service processes. The case checks deterministic slot order, distribution across unequal disk counts, node isolation, capacity eligibility, pagination, single-flight refresh and lease expiry. Run `kytestore_ut --filter metaserver_service` to check candidate persistence and replay with injected clients. [Policy tests](ut/metaserver_placement_test.cc)
+
+### MySQL transaction and recovery tests
+
+With Photon, SPDK and MySQL integration enabled, run `kytestore_ut --filter blob_cluster` against a disposable test MySQL service. The fixture starts RS, MS and 16 ChunkServer processes with private SPDK AIO images and 15 distinct node identities. Two disk processes share a node identity. The fixture starts Blob and Chunk allocation at 2³⁴ after the first empty Blob, exercises 64-bit IDs across MySQL, the SDK and CS, and verifies that all 14 UAW slots use different nodes. It compares replication with 1, 2, 3, 4 and 5 copies, AW (3+1 and 8+3) and UAW (4+2, 5+2 and 8+3) against the original Blob bytes. It suspends disks up to and beyond the decoding threshold, interrupts group creation, kills a writer and replaces its MS coordinator. It also quarantines a sealed disk unit in each mode and verifies the recovered bytes and replacement UID through MS. [Cluster fixture](ut/run_blob_cluster.py) · [SDK workload](ut/blob_cluster_test.cc)
+
+With `KYTE_ENABLE_MYSQL=ON` and `KYTE_TEST_MYSQL_INTEGRATION=ON`, the normal UT suite runs `mysql_metastore` and `mysql_ms` against a private database on the configured test server. Two MS instances exercise the same catalog, writer, repair and UAW contracts used by the in-memory suite. The discovery case starts network MS and RS hosts for two clusters sharing the same tables. It checks identical disk and name registrations, a namespace distinct from the RS cluster ID, endpoint reuse by a foreign namespace, SDK catalog failover, and namespace-checked CS heartbeats. A TCP relay discards real COMMIT replies independently during Blob creation and UAW successor publication, then disconnects a partially written transaction. A fresh MS must read the original committed receipt before replay. The test also checks bounded logs, recovery on the same pool, schema loss and a misplaced checksummed row.
+
+For lock timeouts, primary demotion, unsafe flush settings and a database process crash, supply a MySQL 8.4 daemon binary. The runner creates and removes its own data directory under `TMPDIR`. These daemon-wide faults run only on its privately owned process.
+
+```sh
+python3 tests/ut/run_mysql_ms.py build/kytestore_ut --managed-mysqld /path/to/mysqld
+```

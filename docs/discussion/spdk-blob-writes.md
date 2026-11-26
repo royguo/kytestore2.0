@@ -1,142 +1,142 @@
-# spdk blob 的尾页写入与首写成本
+# spdk blob tail-page writes and first-write cost
 
-下文记录 V4 的首写与恢复实验。当前实现使用[永久 4 KiB 头页与 V7 数据布局](../publish/chunk-layout.md)。
+The following records the initial and recovery experiments of V4. The current implementation uses [Permanent 4 KiB head page and V7 data layout](../publish/chunk-layout.md).
 
-## 尾页与向量写
+## Tail pages and vectored writes
 
-Chunk 数据页占 4096 字节，前 4 字节为 CRC32C，随后 2 字节为有效长度，用户 payload 最多 4090 字节。RPC 用 `recv` 的 iovec 视图把新 payload 直接收到请求的 DMA 页。Append 和写到 EOF 的 PWrite 在缓存命中时引用已提交的旧尾页，将有效前缀复制到第一张请求页，更新有效长度、零填充和 CRC，按连续 DMA 页批量提交。并发读共享旧版本，写完成后才发布新长度和新尾页。[RPC 接收](../../src/transport/photon_chunk_server.cc) · [尾页与 Append 实现](../../src/chunkserver/local_chunk.cc) · [页格式](../../include/kyte/protocol/chunk_format.h)
+The Chunk data page occupies 4096 bytes, with the first 4 bytes being the CRC32C, followed by 2 bytes representing the effective length. The user payload can be up to 4090 bytes. RPC uses the iovec view of `recv` to directly send the new payload to the DMA page required by the request. Append and PWrite operations that write to the EOF reference the previously committed end page when the cache is hit. They copy the effective prefix to the first requested page, update the effective length, zero-fill, and CRC, and submit the data in batches of consecutive DMA pages. Concurrent reads share the old version, and the new length and end page are only released after the write operation is completed. [RPC reception](../../src/transport/photon_chunk_server.cc) · [Implementation of tail pages and Append operations](../../src/chunkserver/local_chunk.cc) · [Page format](../../include/kyte/protocol/chunk_format.h)
 
-连续两次各 Append 4096 字节，第二次开始时旧尾页仅有 6 个有效 payload 字节。`page_copy_bytes` 从 8198 降至 6。新尾页的 6 字节页头和 12 字节 payload 单独计入 `tail_cache_fill_bytes`，本笔为 18 字节。两版均只触发一次 8192 字节的镜像写。最靠近页末的测试中，4089 字节的有效前缀仍需复制，随后一次写出 12 KiB。[改造前后的逐笔计数](../../tests/experiments/results/2026-11-19-tail-cache.json)
+Append 4096 bytes each in two consecutive operations. In the second operation, only 6 valid payload bytes remained in the old tail page. `page_copy_bytes` decreased from 8198 to 6. The 6-byte page header and 12-byte payload of the new tail page were individually counted as `tail_cache_fill_bytes`, totaling 18 bytes. Both versions only triggered one 8192-byte mirror write operation. In the test closest to the end of the page, 4089 bytes of valid prefix still needed to be copied, followed by the writing of 12 KiB. [Comparison of counts before and after modification](../../tests/experiments/results/2026-11-19-tail-cache.json)
 
-spdk blob 的向量接口 `spdk_blob_io_writev` 按内存片段顺序写入对象内连续的 IO unit，由 Blobstore 映射到底层设备。AIO bdev 在 Linux 上最终提交 `IOCB_CMD_PWRITEV`。对子页切片，即使总长凑成 4096 字节，位于 DMA 页内偏移 6 的旧 payload 仍不满足当前 AIO bdev 的缓冲对齐要求。SPDK 会取得对齐缓冲并复制。CRC 可以按格式版本、Chunk ID、页号、有效长度、各段 payload 和零填充依次增量计算。修改有效长度后，旧页头的 CRC 也需要更新。[SPDK v25.09 向量写接口](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/include/spdk/blob.h#L996-L1011) · [bdev 对齐检查](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/lib/bdev/bdev.c#L1969-L1988)
+Vector interface of spdk blob `spdk_blob_io_writev` writes consecutive IO units within an object in memory fragment order, which are mapped to the underlying device by Blobstore. AIO bdev ultimately submits `IOCB_CMD_PWRITEV` on Linux. For sub-page slicing, even if the total length is 4096 bytes, the old payload located at an offset of 6 within the DMA page still does not meet the current AIO bdev's buffer alignment requirements. SPDK will obtain an aligned buffer and copy the data. CRC can be calculated incrementally based on the format version, Chunk ID, page number, effective length, individual payloads, and zero padding. After modifying the effective length, the CRC of the old page header also needs to be updated. [SPDK v25.09 vector write interface](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/include/spdk/blob.h#L996-L1011) · [Bdev alignment check](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/lib/bdev/bdev.c#L1969-L1988)
 
-下表来自三轮独立的 `/data00` SPDK AIO 实测。在测试程序内比较传给 spdk blob 的每个 iovec 和实际送到内核 `io_submit` 的地址、长度，每轮均回读并验证全部字节和页 CRC。前两行的输入来自相互独立的 DMA 缓冲。
+The following table is based on independent measurements from the `/data00` SPDK AIO. Within the test program, the addresses and lengths of each iovec passed to spdk blob were compared with the actual addresses sent to the kernel's `io_submit`. CRCs for all bytes and pages were read back and verified in each round. The first two lines of input came from independent DMA buffers.
 
-| 提交给 spdk blob 的片段 | 实际 AIO 写 | 内核沿用的原始地址 |
+| Segments submitted to the spdk blob | Actual AIO writes | Original address retained by the kernel |
 |---|---|---|
-| 6 字节页头、2048 字节旧前缀、2042 字节新数据 | 1 次，1 段，共 4096 字节 | 0 / 3 |
-| 同样的 3 段再加 1 张完整对齐页 | 1 次，1 段，共 8192 字节 | 0 / 4 |
-| 2 张独立的完整对齐页 | 1 次，2 段，共 8192 字节 | 2 / 2 |
+| 6 byte page header, 2048 bytes old prefix, 2042 bytes new data | 1 time, 1 segment, total 4096 bytes | 0 / 3 |
+| The same 3 segments plus 1 fully aligned page | 1 time, 1 segment, total 8192 bytes | 0 / 4 |
+| 2 separate fully aligned pages | 1 time, 2 segments, total 8192 bytes | 2 / 2 |
 
-已提交尾页按单页持有。旧页由最后一个引用释放，在 LRU 淘汰后仍计入 `tail-cache-mib` 的额度。没有其他使用者时，直接在原槽位填入新页头和有效数据，若尾页变短则清零原有有效后缀。若读者仍持有旧版本，缓存可以在额度内另存新版本。全部槽位都被持有时暂时跳过新缓存填充，后续从盘读取。缓存关闭时，写请求仍可发布其协程内的旧页，可能比写请求活得更久的读者取得私有快照。提交失败时仍保留已发布前缀的 CRC。尾页读在首段 IO 前取快照，请求持有的 DMA 和提交回调留在原 Photon owner 上。[尾页生命周期](../../src/chunkserver/local_chunk.cc) · [DMA 额度](dma-zero-copy.md)
+The tail pages are held per page. Old pages are released by the last reference and are still counted in the `tail-cache-mib` quota after LRU elimination. When there are no other users, the new page header and valid data are directly written into the original slot. If the tail pages become shorter, the original valid suffix is cleared. If readers still hold the old version, the cache can store a new version within the quota. When all slots are occupied, new cache filling is temporarily skipped, and subsequent reads from the disk are performed. When the cache is closed, write requests can still release the old pages within their coroutines, allowing readers who may survive longer than the write requests to obtain private snapshots. If submission fails, the published prefixes' CRCs are retained. Tail page reads take snapshots before the first IO, and the DMA and submission callbacks remain with the original Photon owner. [Lifecycle of the tail page](../../src/chunkserver/local_chunk.cc) · [DMA quota](dma-zero-copy.md)
 
-当前边界页和后续整页已处于请求的 DMA 批次中，磁盘沿用同一批页。对非连续的独立整页，上述探针验证了 `spdk_blob_io_writev` 可原样提交其地址。[向量写探针](../../tests/experiments/spdk_tail_writev_probe.cc)
+The current boundary page and subsequent pages are included in the requested DMA batch, and the disk continues to use the same batch of pages. For non-discontinuous individual pages, the above probes have verified that `spdk_blob_io_writev` can submit their addresses as is. [Vector write probes](../../tests/experiments/spdk_tail_writev_probe.cc)
 
-### 端到端性能
+### End-to-end performance
 
-在同一台机器交替运行改造前后的 Release。四个 SDK 调用线程通过四条本地 TCP 连接各自写一个 Chunk，随后按返回位置回读，逐字节核对。每组交替六轮，下表列出各轮分位数的中位数。两版的九个逐笔跟踪场景具有完全相同的镜像 IO 序列。[压测程序](../../tests/benchmarks/chunkserver_bench.cc) · [逐轮延迟、吞吐与 CPU 数据](../../tests/experiments/results/2026-11-19-tail-cache.json)
+Release is run alternately on the same machine before and after the transformation. The four SDK call threads write each Chunk through four local TCP connections, and then read back according to the returned position, checking each byte individually. Each group alternates six rounds, and the table below lists the median of the fractional positions for each round. The nine trace scenarios for each version have exactly the same IO sequence.[Stress testing program](../../tests/benchmarks/chunkserver_bench.cc) · [Round-by-round latency, throughput, and CPU data](../../tests/experiments/results/2026-11-19-tail-cache.json)
 
-| Append 负载 | 每轮 RPC | P50 改造前 → 后 | P99 改造前 → 后 |
+| Append workload | RPCs per run | P50 before → after | P99 before → after |
 |---|---:|---:|---:|
-| 4 KiB，关闭分层计时 | 2,048 | 0.684 → 0.820 ms | 1.372 → 1.505 ms |
-| 4 KiB，关闭分层计时 | 8,192 | 0.789 → 0.701 ms | 1.536 → 1.362 ms |
-| 4 KiB，每笔分层计时 | 8,192 | 0.758 → 0.762 ms | 1.454 → 1.516 ms |
-| 1 MiB，关闭分层计时 | 512 | 22.370 → 22.366 ms | 25.006 → 25.093 ms |
+| 4 KiB, stage timing disabled | 2,048 | 0.684 → 0.820 ms | 1.372 → 1.505 ms |
+| 4 KiB, stage timing disabled | 8,192 | 0.789 → 0.701 ms | 1.536 → 1.362 ms |
+| 4 KiB, per transaction tiering timer | 8,192 | 0.758 → 0.762 ms | 1.454 → 1.516 ms |
+| 1 MiB, disable tiering timer | 512 | 22.370 → 22.366 ms | 25.006 → 25.093 ms |
 
-4 KiB 的短测和长测方向相反，端到端收益尚未稳定复现。对每笔计时的长测，按每轮阶段累计时间除以同轮 Append 数再取六轮中位数，尾页获取从 0.133 降至 0.079 µs，SPDK 提交到回调从 330.7 增至 339.0 µs。尾页复制造成的 CPU 工作已减少，整条链路的时延仍主要花在设备完成和 RPC 等待上。[分层计时与计数](../../tests/experiments/results/2026-11-19-tail-cache.json)
+The directions of short and long measurements for 4 KiB are opposite, and the end-to-end benefits have not yet been stabilized and reproduced. For each long measurement, the median value is calculated by dividing the cumulative time for each round by the number of Append operations in that round, and then taking the median of six rounds. The latency on the last page has decreased from 0.133 to 0.079 µs, while the time from SPDK submission to callback has increased from 330.7 to 339.0 µs. The CPU workload caused by page replication has decreased, but the overall latency of the entire link is still mainly due to device completion and RPC waiting.[Tiering timer and counting](../../tests/experiments/results/2026-11-19-tail-cache.json)
 
-## V4 实验中的 Create 写入与恢复
+## Create writes and recovery in the V4 experiment
 
-Create 先持久化物理身份，再同步一条长度为 0 的 Writable journal，最后发布内存目录。`KYTECH01` 记录 48 字节，包括 CRC32C、格式标识、Chunk ID、创建代号、逻辑容量和预分配策略。创建代号取物理创建前已持久化的 journal chunk_journal_sn。不同 ID 可以共享同一代号。同一 ID 的删除和再次创建之间至少有一条 Delete，所以两次已发布的创建可以区分。journal v8 和 `chunk_meta_checkpoint` v7 均保存该代号。[header 协议](../../include/kyte/protocol/chunk_header.h) · [元数据协议](../../include/kyte/protocol/metadata_format.h)
+Create first persist the physical identity, then synchronize a Writable journal with a length of 0. Finally, publish the memory directory. `KYTECH01` records 48 bytes, including CRC32C, format identifier, Chunk ID, creation code, logical capacity, and pre-allocation strategy. The creation code is taken from the journal chunk_journal_sn that has been persisted before physical creation. Different IDs can share the same code. There must be at least one Delete between the deletion and recreation of the same ID, so two published creations can be distinguished. Both journal v8 and `chunk_meta_checkpoint` v7 store this code. [Header protocol](../../include/kyte/protocol/chunk_header.h) · [Metadata protocol](../../include/kyte/protocol/metadata_format.h)
 
-| 路径 | Create 在哪里写 header | 重启判空 | 第一次写数据 |
+| Path | Where Create writes the header | Empty-Chunk check on restart | First data write |
 |---|---|---|---|
-| 预分配 spdk blob | 原生映射携带身份，物理数据槽 0 写入相同的 EMPTY 记录，4 KiB 页尾全零 | 目录长度为 0、映射允许判空时，只读槽 0 并校验身份、代号、容量、CRC 和填充 | 直接用请求的 DMA 页覆盖槽 0，完成一次设备 flush 后才提交其余页。正常首写省掉一次映射重写。 |
-| 薄分配 spdk blob | header 内联于映射，空对象占用零个数据 cluster | 校验映射后查原生分配表，无已分配 cluster 时读取零个数据页 | 首次占用 cluster 时由 SPDK 持久化分配映射。KyteStore 对这条路径不增加首写 flush。 |
-| 文件 | O_DIRECT 在槽 0 写入 EMPTY，持久化文件和目录 | 用文件实际长度定位末页。空文件应为一个匹配的 EMPTY 页，缺失 header 的零字节 inode 会隔离为 Broken | 正常数据覆盖槽 0，文件末端界定恢复扫描范围。空 Seal 用 footer 覆盖槽 0。 |
+| Pre-allocate spdk blob | Native mapping carries identity. Physical data slot 0 writes the same EMPTY record, with a 4 KiB page ending in all zeros. | If the directory length is 0 and mapping allows null values, read-only slot 0 checks identity, code, capacity, CRC, and padding. | Overwrite slot 0 with the requested DMA page, and submit the remaining pages only after completing a device flush. Normally, the first write eliminates the need for a map rewrite. |
+| Thin allocation for spdk blobs. | The header is integrated with mapping. An empty object occupies zero data clusters. | After verifying the mapping, check the native allocation table. If no allocated clusters are found, read zero data pages. | When the cluster is occupied for the first time, the mapping is allocated persistently by SPDK. KyteStore does not add any initial write flushing to this path. |
+| Files | O_DIRECT is used to write EMPTY in slot 0 for persistent files and directories. | Locate the last page based on the actual length of the file. An EMPTY file should be a matching EMPTY page. Inodes with missing headers and zero bytes will be isolated as Broken. | Normal data overwrites slot 0. The end of the file defines the recovery scan range. An empty Seal is overwritten in slot 0 using the footer. |
 
-用户逻辑偏移 0 和每页 4,090 字节 payload 的映射继续沿用。预分配对象首次直接写其他槽（包括空 Seal 写固定 footer）时，先同步原生映射中撤销 EMPTY 快速判空的标志，才提交该写。重启可发现已落盘但尚未写 Seal journal 的 footer。薄分配在分配 cluster 后、数据写完成前退出时，恢复扫描已分配范围。全部为零且原生 header 有效时可以恢复空对象。[spdk blob 实现](../../src/chunkserver/spdk_chunk.cc) · [现行文件后端](../../src/chunkserver/file_chunk_fs.cc) · [SPDK 分配语义](https://spdk.io/doc/blob.html)
+The mapping between user logic offset 0 and a payload of 4,090 bytes per page continues. When a pre-allocated object is written to other slots for the first time (including writing a fixed footer with an EMPTY Seal), the EMPTY flag in the native mapping is first revoked before the write is committed. Restarting the system reveals footers that have been written to the disk but not yet sealed in the journal. When thin allocation is terminated before data writing is completed, the scanned allocated range is restored. When all values are zero and the native header is valid, EMPTY objects can be restored. [Implementation using spdk blob](../../src/chunkserver/spdk_chunk.cc) · [Current file backend](../../src/chunkserver/file_chunk_fs.cc) · [SPDK allocation semantics](https://spdk.io/doc/blob.html)
 
-在 `/data00` 独立 AIO 镜像上，分别跟踪三笔 128 MiB Create 的 RPC 往返。每笔预分配 Create 依次产生镜像映射写、打开时的映射读、独立 header 页写、镜像 fsync、journal 写和 journal fdatasync。薄分配省去独立 header 页写。写请求均为 4 KiB。两笔应用持久化操作分别对应预分配 **3 笔写**、薄分配 **2 笔写**，镜像只 flush 一次。不同碎片程度或设备可能产生不同的底层请求数。对同样的 8,191 字节首笔 Append，预分配实测写 4 KiB、flush、写 8 KiB，随后一次 200 字节追加只写 4 KiB。[逐笔 AIO 跟踪与强杀恢复验证](../../tests/experiments/results/2026-11-19-chunk-header.json)
+On the independent AIO image at `/data00`, three RPC calls for creating a 128 MiB file were tracked. Each pre-allocated create operation involved write operations to the image mapping, read operations during mapping, write operations to the independent header pages, fsync of the image, write operations to the journal, and fdatasync of the journal. The thin allocation eliminated the write operations to the independent header pages. All write requests were 4 KiB in size. The two application persistence operations corresponded to pre-allocating **3 writes** and thin allocation **2 writes**, respectively. The image was flushed only once. Different fragmentation levels or devices may result in different numbers of underlying requests. For the same 8,191-byte Append operation, the pre-allocated write operation measured 4 KiB, followed by a flush and another write of 8 KiB. A subsequent 200-byte append operation only required 4 KiB of write operations. [Individual AIO tracking and strong kill recovery verification](../../tests/experiments/results/2026-11-19-chunk-header.json)
 
-按 8 TB SSD、128 MiB 预分配 Chunk、1 MiB cluster 的上限估算，59,142 个**健康空 Writable** 判空共读 231.02 MiB 数据页。若需要保守扫描，10,000 个预留 129 MiB 的对象可产生约 1.23 TiB 读量。两项均不含 Blobstore 枚举、打开和目录回放。非空对象的 EOF 搜索策略见[快照位置与恢复边界](chunk-meta-checkpoint.md#快照长度与恢复扫描)。
+Based on an estimate of 8 TB of SSD storage, 128 MiB of pre-allocated chunks, and a maximum cluster size of 1 MiB, 59,142 **Healthy empty Writable** objects would require a total of 231.02 MiB of data pages for read-only operations. If a conservative scan is required, 10,000 reserved 129 MiB objects would generate approximately 1.23 TiB of read capacity. Both scenarios do not include enumeration, opening, or directory playback of Blobstore data. For details on the EOF search strategy for non-empty objects, refer to [Snapshot location and recovery boundary](chunk-meta-checkpoint.md#checkpointed-lengths-and-recovery-scans).
 
-## 首次写入与恢复
+## First write and recovery
 
-以下为 Blobstore type `KyteChunkV3` 时的对照记录。本节的“现行”和“候选”均指实验当时的状态。当前实现和实测结果见上面的 Create 一节。
+The following is the comparison record for the Blobstore type `KyteChunkV3`. The terms "current" and "candidate" in this section refer to the states at the time of the experiment. For the current implementation and actual measurement results, see the Create section above.
 
 
-Create 在 spdk blob 的 `kyte.mapping.v2` 属性中保存带 CRC 的 Chunk ID 和 `never_written=true`。恢复时，只有目录为 Writable、记录长度为零、映射可信、几何尺寸与配置一致，才可以据此跳过打开和数据页扫描。首次物理写先将标记改为 false，等待 `spdk_blob_sync_md` 和设备 flush 完成，再提交数据。如果在标记落盘与数据写入之间中断，重启会扫描一个可能仍为空的对象。如果将清标记延后到数据写入之后，重启可能仍信任旧标记，把已有数据当作空 Chunk。普通写入按 direct IO 完成确认，每个对象只承担一次清标记屏障，普通 Append 不增加生命周期 journal 记录。[spdk blob 实现](../../src/chunkserver/spdk_chunk.cc) · [映射属性](../../include/kyte/protocol/spdk_mapping.h)
+Create Chunk IDs with CRC and set `never_written=true` in the `kyte.mapping.v2` attribute of spdk blob. During recovery, only those directories that are writable, with zero record length, mapped reliably, and with geometric dimensions consistent with the configuration can be skipped during opening and data page scanning. The first physical write changes the flag to false, waits for `spdk_blob_sync_md` and device flush to complete, and then submits the data. If the flag is written to disk is interrupted before data writing is completed, a restart will scan an object that may still be empty. If the flag clearing is delayed after data writing, a restart may still trust the old flag and treat existing data as empty Chunks. Regular writes are confirmed using direct IO. Each object only supports one flag clearing barrier, and regular Append operations do not increase the lifecycle journal record. [Implementation using spdk blob](../../src/chunkserver/spdk_chunk.cc) · [Mapping Attributes](../../include/kyte/protocol/spdk_mapping.h)
 
-在新建的 64 KiB 容量 Chunk 上追加 4 KiB，数据页共写 8 KiB。预分配时，第一次在镜像上观察到 4 KiB 元数据写、一次 fsync 和 8 KiB 数据写。薄分配还多一次 4 KiB 写，用于首次分配 cluster。第二次两种模式都只有 8 KiB 数据写。改变 `chunk_meta_checkpoint` 的周期不会消除首写屏障。后续写入进入一个尚未分配的薄 cluster，或扩大 spdk blob 几何尺寸时，还可能产生相应的元数据操作。[两种策略的实际 IO 序列](../../tests/experiments/results/2026-11-19-spdk-blob-writes.json)
+Add 4 KiB to the newly created 64 KiB capacity Chunk, with a total data page size of 8 KiB. During pre-allocation, 4 KiB of metadata writing, one fsync operation, and 8 KiB of data writing are observed in the first instance. Thin allocation involves an additional 4 KiB of writing to allocate the cluster for the first time. In the second instance, only 8 KiB of data writing occurs in both modes. Changing the period of `chunk_meta_checkpoint` will not remove the initial write barrier. Subsequent writes to an unallocated thin cluster, or when expanding the geometry of the spdk blob, may still result in corresponding metadata operations. [Actual IO Sequences for Two Strategies](../../tests/experiments/results/2026-11-19-spdk-blob-writes.json)
 
-### 小对象的延迟和启动代价
+### Small-object latency and startup cost
 
-实验版本为初始占一个逻辑 cluster 的新 spdk blob 在创建时将内存和持久化标记都置为 false。这样可以省去首写清标记，启动按既有保守恢复流程检查。对照版本运行现行策略。生产默认仍采用现行策略。
+In the experimental version, when a new spdk blob is created for the initial logical cluster, both the memory and persistence flags are set to false. This eliminates the need for a first-write clear flag and allows the system to start with a conservative recovery process. The current policy is applied in comparison with the reference version. In production, the current policy is still used by default.
 
-本机 `/data00` 为客体可见 virtio 设备上的 ext4。使用 Release、SPDK AIO、1 MiB cluster、热句柄、单连接 TCP、QD1，每个写入的对象依次追加八笔 4 KiB。每轮另留 96 个空对象。下表取四轮各自统计值的中位数，每组共 384 次首写及 2688 次后续写。每轮完成写入后强杀、重启并校验全部 192 个 ID、容量、状态、长度和所有已写字节。启动耗时含监听就绪探测。[逐轮结果与二进制指纹](../../tests/experiments/results/2026-11-19-spdk-blob-writes.json)
+The local `/data00` contains ext4 data on the virtio device that is visible to other processes. The following operations were used: Release, SPDK AIO, 1 MiB cluster, hot handle, single-connection TCP, and QD1. Each write operation added eight 4 KiB objects in sequence. An additional 96 empty objects were reserved for each round. The median values from four rounds were taken as the statistics. In each group, there were 384 initial writes and 2688 subsequent writes. After each round of writes, all 192 IDs, capacities, statuses, lengths, and written bytes were forcibly deleted, the system was restarted, and all data was verified. The startup time includes the time required for listening readiness checks. [Round-by-Round Results and Binary Fingerprints](../../tests/experiments/results/2026-11-19-spdk-blob-writes.json)
 
-| 物理分配与策略 | 首写 P50 / P95 | 后续写 P50 | 每轮恢复读取页数 | 启动至就绪 |
+| Physical allocation and policy | First-write P50 / P95 | Subsequent write P50 | Pages read per recovery run | Startup to ready |
 |---|---:|---:|---:|---:|
-| 薄分配，现行 | 1.987 / 2.788 ms | 0.503 ms | 24,576 | 527 ms |
-| 薄分配，创建即允许扫描 | 0.871 / 1.326 ms | 0.495 ms | 24,576 | 514 ms |
-| 预分配，现行 | 1.781 / 2.442 ms | 0.599 ms | 24,576 | 518 ms |
-| 预分配，创建即允许扫描 | 0.557 / 0.920 ms | 0.563 ms | 49,152 | 1,001 ms |
+| Thin Allocation, Current | 1.987 / 2.788 ms | 0.503 ms | 24,576 | 527 ms |
+| Thin Allocation, Scanning Allowed Upon Creation | 0.871 / 1.326 ms | 0.495 ms | 24,576 | 514 ms |
+| Pre-Allocation, Current | 1.781 / 2.442 ms | 0.599 ms | 24,576 | 518 ms |
+| Pre-Allocation, Scanning Allowed Upon Creation | 0.557 / 0.920 ms | 0.563 ms | 49,152 | 1,001 ms |
 
-小对象场景的关键变量是每秒首次写入的对象数。对同一个 spdk blob 持续写入，固定成本可以由其生命周期内的多次写分摊。对大量只写一两次的对象，首写延迟会直接反映到业务。未写入的薄 spdk blob 仍需打开检查，原生分配表可跳过无分配区间，本实验的 96 个空对象没有增加数据页读取。对预分配且可能长期为空的对象，即使逻辑容量仅 64 KiB，每个空对象保守恢复也会多扫一个 1 MiB cluster，本次合计多读 96 MiB。原生分配状态可用于界定扫描范围，数据有效性仍由页 CRC、地址及内容决定。[SPDK 分配查询](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/include/spdk/blob.h#L508-L532) · [恢复实现](../../src/chunkserver/spdk_chunk.cc)
+The key variable in small object scenarios is the number of objects written to the storage system per second. For continuous writes to the same spdk blob, the fixed cost can be distributed across multiple writes during its lifecycle. For a large number of objects that are written only once or twice, the first-write latency will directly affect the business. Unwritten spdk blobs still need to be checked. The native allocation mechanism can skip unallocated intervals. In this experiment, the 96 empty objects did not increase the number of data page reads. For pre-allocated objects that may remain empty for a long time, even if the logical capacity is only 64 KiB, each empty object conservatively consumes an additional 1 MiB of cluster resources. In total, this results in an additional 96 MiB of data reads. The native allocation mechanism can be used to define the scope of scanning, but the data validity is still determined by the page CRC, address, and content.[SPDK Allocation Query](https://github.com/spdk/spdk/blob/a2f2a0b2794366fe1e42b97061782aae25119457/include/spdk/blob.h#L508-L532) · [Recovery Implementation](../../src/chunkserver/spdk_chunk.cc)
 
-### 所有新 spdk blob 的首写评估
+### First-write assessment for all new spdk blobs
 
-若可承担启动扫描成本，建议把“创建时进入保守恢复”应用到所有新 spdk blob。新对象在 Create 本来就要同步的映射属性和内存 locator 中均使用 `never_written=false`。此后首笔 Append/PWrite 直接进入原有数据链路。这一调整只涉及新对象的初始标记，沿用现有生命周期 journal。生产端目前使用首写屏障，本节评估使用单独构建的实验二进制。
+If the cost of initiating scanning is acceptable, it is recommended to apply "Conservative Recovery at Creation" to all new spdk blobs. For new objects, `never_written=false` should be used for both the mapped properties and the memory locator during the Create operation. Subsequent Append/PWrite operations will directly use the existing data path. This adjustment only affects the initial marking of new objects, continuing to use the existing lifecycle journal. The production side currently uses a first-write barrier. In this evaluation, a separately built experimental binary will be used instead.
 
-| 场景 | 评估方案下仍需完成的操作 |
+| Scenario | Operations still required in the proposed design |
 |---|---|
-| 已预分配，写入在现有几何范围内 | 仅数据页写入。本次从偏移零开始的 4 KiB 用户首写，对应一次 8 KiB 数据写。 |
-| 薄分配，首次触及一个新 cluster | Blobstore 分配并记录物理映射，再完成数据写入。4 KiB 首写实测仍有一笔 4 KiB 元数据写，镜像没有收到首写标记的 fsync。 |
-| 跨出当前 spdk blob 几何范围、Seal、Delete | 扩容、封存和删除各自的持久化顺序仍需执行。 |
-| 异常重启 | Writable 的观察长度由地址绑定的页 CRC、有效长度、padding 和 footer 确定。薄分配用原生分配表定位扫描上界。厚分配通常需要扫描未用的预留尾部，空对象可能读完整个预留区。 |
+| Pre-allocated, written within the existing geometric range | Only data page writing. This time, starting from offset zero, 4 KiB of user initial write, corresponding to 8 KiB of data writing. |
+| Thin allocation, first contact with a new cluster | Blobstore allocates and records physical mappings, then performs data writing. Even after writing 4 KiB of data, there is still a 4 KiB of metadata writing. The image does not receive a fsync for the write marker. |
+| Exceeding the current spdk blob geometric range, Seal, Delete | Expansion, sealing, and deletion still require their respective persistence sequences. |
+| Abnormal restart | The observation length of Writable is determined by the page CRC bound to the address, the effective length, padding, and footer. Thin allocation uses native allocation tables to locate the upper bound of scanning. Thick allocation usually requires scanning unused reserved tails, and empty objects may need to read the entire reserved area. |
 
-以默认的 8 MiB 物理预留复测。每轮保留 32 个空对象，另给 32 个对象各追加八次 4 KiB。四轮交替对照，每次强杀后校验所有 Chunk 的状态、长度与数据，再删除一个已写对象、用同 ID 重建空对象，第二次强杀重启验证。两种分配方式、两种策略合计通过 32 次强杀恢复。另做四组首笔 PWrite 专项，向另一空对象偏移 8197 处写入 4096 字节。八次强杀恢复后，确认重建对象仍为空，并逐字节核对另一个对象的零填充间隙和 payload。专项用时单列于原始结果。[逐轮记录、实验补丁与二进制指纹](../../tests/experiments/results/2026-11-19-tail-cache.json)
+Use the default 8 MiB physical reserved method for testing. Retain 32 empty objects in each round, and add 4 KiB to 32 other objects eight times each. Alternate between these four rounds, verifying the status, length, and data of all Chunks after each strong kill. Then delete one written object and rebuild an empty object with the same ID. Restart the verification after the second strong kill. Combining both allocation methods and strategies allows for recovery through 32 strong kills. Additionally, perform four special PWrite operations, writing 4096 bytes at offset 8197 in another empty object. After eight strong kills, confirm that the rebuilt object is still empty, and check each byte of the payload in the other object. The results of these special operations are listed separately from the original results.[Round-by-round recording, experimental patches, and binary fingerprints](../../tests/experiments/results/2026-11-19-tail-cache.json)
 
-| 默认容量下的对照 | 首写 P50 现行 → 创建即允许扫描 | 每轮恢复读取 | 重启到可服务 |
+| Comparison at default capacity | First-write P50, current → scan enabled at Create | Recovery reads per run | Restart to serving |
 |---|---:|---:|---:|
-| 薄分配 | 1.902 → 0.990 ms | 32 → 32 MiB | 387 → 419 ms |
-| 预分配 | 1.506 → 0.562 ms | 256 → 512 MiB | 1.404 → 2.799 s |
+| Thin allocation | 1.902 → 0.990 ms | 32 → 32 MiB | 387 → 419 ms |
+| Preallocation | 1.506 → 0.562 ms | 256 → 512 MiB | 1.404 → 2.799 s |
 
-CRC 包含 Chunk ID 和页号，显式删除后重用同一 ID 还依赖物理回收的清零契约。实验专门覆盖已写对象删除、同 ID 空对象重建、强杀再恢复并验证 `ReadPastEnd`。普通数据写的确认仍是 direct IO 完成，整机掉电持久性需在目标设备单独验证。[容量与清零策略](phase2-spdk.md)
+CRC includes Chunk ID and page number. Reusing the same ID after explicit deletion still depends on the physical recycling of the zeroing contract. The experiment specifically covers the deletion of written objects, the reconstruction of empty objects with the same ID, the restoration after forced termination, and the verification of `ReadPastEnd`. The confirmation of ordinary data writes still involves direct IO completion. The persistence of the system during power loss requires separate verification on the target device.[Capacity and Zeroing Policy](phase2-spdk.md)
 
-### 128 MiB Chunk 的额外恢复扫描
+### Additional recovery scanning for 128 MiB Chunks
 
-假设最近的 `chunk_meta_checkpoint` 看到长度为 0。随后有两种可能，对象一直为空，或一次 Append 已成功、进程在下次快照前退出。两者的 `chunk_op_journal` 都只有 Create。现行首写在提交数据前持久化清除 `never_written`，因此恢复时若标记仍为真，就有依据直接发布空对象。取消首写同步的实验策略在 Create 时直接标记为“可能写过”。恢复必须通过原生分配表或盘上的有效页确定 Writable 的 EOF。扫描从可能存在数据的最靠后位置开始，向前找到首个有效页即可确定长度。一个零页只能说明这一页的内容，内部 Trim 或受损页都可能出现在有效数据之前。[首写顺序和逆向恢复](../../src/chunkserver/spdk_chunk.cc)
+Assuming the most recent `chunk_meta_checkpoint` sees a length of 0. There are two possible scenarios: either the object remains empty, or an append operation was successful, with the process exiting before the next snapshot. In both cases, the `chunk_op_journal` only records a Create operation. Currently, the first write is permanently cleared as `never_written` before the data is committed. Therefore, if the flag remains true during recovery, it is possible to directly create an empty object. The experimental strategy of canceling write synchronization involves directly marking the operation as "possibly written" during creation. Recovery requires determining the EOF of the Writable state using the native allocation table or valid pages on the disk. The scan starts from the latest possible location where data might exist, and the first valid page found determines the length. A zero page only indicates the content of that page. Internal Trims or damaged pages may also appear before the valid data.[First-In-Order and Reverse Recovery](../../src/chunkserver/spdk_chunk.cc)
 
-| 单个 128 MiB 逻辑 Chunk | 预分配 | 薄分配 |
+| One logical 128 MiB Chunk | Preallocation | Thin allocation |
 |---|---|---|
-| Create 后 | 129 个 1 MiB 物理 cluster 已归该对象所有，EOF 为 0。 | 建立同样的逻辑地址范围，初始占用 0 个数据 cluster，EOF 为 0。首次写到新 cluster 时再分配并记录映射。 |
-| 从未写入，取消标记后的数据页读量 | 分配表只能说明空间已预留。恢复需从末尾扫到开头确认全零，额外读 129 MiB。 | 分配表显示没有任何数据 cluster，数据页读取为 0。仍有对象打开和元数据检查开销。 |
-| 只在开头写过 32 KiB | 从预留区末端回扫，实测读 129 MiB。原策略也需要这次扫描。 | 跳过末尾 128 个未分配的 cluster，从首个已分配 cluster 末端回扫，实测读 1 MiB。原策略也需要这次扫描。 |
+| After Creation | 129 1 MiB Physical Clusters belong to this object, with EOF set to 0. | Establish the same logical address range, initially occupying 0 data clusters, with EOF set to 0. Allocate and record the mapping when writing to a new cluster for the first time. |
+| Data pages read after unmarking data that was never written | The allocation table only indicates that space has been reserved. Recovery requires scanning from the end to the beginning to confirm all zeros, with an additional read of 129 MiB. | The allocation table shows no data clusters, with data page readings of 0. There is still overhead for opening objects and metadata checks. |
+| Only 32 KiB was written at the beginning | Scanned back from the end of the reserved area, with a measured read of 129 MiB. The original policy also requires this scan. | Skip the last 128 unallocated clusters, scan back from the end of the first allocated cluster, and measure a read of 1 MiB. The original policy also requires this scan. |
 
-在 `/data00` SPDK AIO 上用一个空对象和一个仅写入 32 KiB 的对象复核。现行与取消首写同步两版的恢复读取总量，预分配分别为 129 和 258 MiB，薄分配都是 1 MiB。四组共八次进程强杀恢复均通过。计数来自 Chunk 恢复读页，Blobstore 元数据 IO 另计。[实测数据与命令](../../tests/experiments/results/2026-11-19-128mib-recovery.json) · [SPDK 分配语义](https://spdk.io/doc/blob.html)
+On the `/data00` SPDK AIO, a null object and an object with only 32 KiB written to the storage system were used for testing. The total amount of read data from the current and canceled write operations was 129 and 258 MiB, respectively. The thin allocation was 1 MiB. All four sets of eight process kills for recovery were successful. The count of read pages from Chunk recovery and the IO for Blobstore metadata were also recorded separately. [Measured data and commands](../../tests/experiments/results/2026-11-19-128mib-recovery.json) · [SPDK allocation semantics](https://spdk.io/doc/blob.html)
 
-按 8 TB 单盘估算，额外读量取决于原本能凭空对象标记跳过的 Writable 数量。每 10,000 个这样的预分配对象会多读约 **1.23 TiB**。若这些对象采用薄分配，新增的数据页读取为 **0**。已经写过的 Writable 原本就要定位尾页，正常 Sealed 只校验 footer。[单盘估算基线](chunk-model.md#单盘估算基线)
+Based on an 8 TB per disk estimate, the additional read volume depends on the number of Writable objects that could have been skipped due to object markers. Approximately **1.23 TiB** of additional read volume occurs for every 10,000 such pre-allocated objects. If these objects are allocated thinly, the additional data page reads will be **0**. Writable objects that have already been written will already have their end pages located, and normal Sealed operations only verify the footer. [Single-disk sizing assumptions](chunk-model.md#single-disk-sizing-assumptions)
 
-### 用首个数据页判空的设计评估
+### Detecting empty Chunks from the first data page
 
-Create 的 journal 已记录零长度。周期性 `chunk_meta_checkpoint` 中的长度是采样时的 EOF。考虑快照后成功追加 32 KiB 的预分配对象，它和一直为空的对象都可以有正确的固定身份头、长度为 0 的目录记录和全零的物理末页。身份头能校验映射。要从一页判断为空，还需要该页包含只在本次创建且仍为空时才可能存在的证据。当前的持久化 `never_written` 已提供这种证据，代价是首写屏障。下列改动为候选方案。[快照长度的采样规则](chunk-meta-checkpoint.md) · [现行恢复顺序](../../src/chunkserver/spdk_chunk.cc)
+The created journal has recorded zero length. The length in the periodic `chunk_meta_checkpoint` is the EOF during sampling. After a snapshot, a pre-allocated object of 32 KiB was successfully added. Both this pre-allocated object and an empty object can have a correct fixed header, a directory record with a length of 0, and a physically zero physical end page. The header can be used to verify the mapping. To determine that a page is empty, it is necessary for the page to contain evidence that exists only during this creation and is still empty. The current persistent `never_written` provides such evidence, but at the cost of a first-write barrier. The following changes are candidate solutions. [Sampling rules for snapshot length](chunk-meta-checkpoint.md) · [Current recovery order](../../src/chunkserver/spdk_chunk.cc)
 
-| 判空策略 | 每个健康空预分配对象的数据页读取 | 10,000 个 | 59,142 个 |
+| Empty-Chunk check | Data pages read per healthy, empty preallocated object | 10,000 entries | 59,142 entries |
 |---|---:|---:|---:|
-| 现行，可信 `never_written` | 0 | 0 | 0 |
-| 去掉证明，实验对照的反向扫描 | 129 MiB | 1.23 TiB | 约 7.28 TiB |
-| 候选，校验固定位置的空记录 | 4 KiB | 39.06 MiB | 231.02 MiB |
-| 候选，另读固定 footer 排除未记入 journal 的 Seal | 8 KiB | 78.13 MiB | 462.05 MiB |
+| Current, credible `never_written` | 0 | 0 | 0 |
+| Reverse scanning for proof elimination and control experiments | 129 MiB | 1.23 TiB | Approximately 7.28 TiB |
+| Candidates, checking empty records at fixed positions | 4 KiB | 39.06 MiB | 231.02 MiB |
+| Candidates, re-reading the fixed footer to exclude Seals not recorded in the journal | 8 KiB | 78.13 MiB | 462.05 MiB |
 
-表中只计 Chunk 页，目录回放和 Blobstore 元数据另计。候选行假设下述身份、写入顺序和封存条件成立，未计异常回退。
+In the table, only Chunk pages are counted. Directory playback and Blobstore metadata are counted separately. The candidate rows assume the following identities, writing order, and sealing conditions. No exceptional backtracking is counted.
 
-**预分配。** 可在创建时把带类型、格式版本、Chunk ID、创建代号和 CRC 的 `EMPTY` 记录写入第 0 个数据槽。创建代号在物理创建前确定，同时写入 Create 记录，以区分同 ID 的不同生命周期。首个非空 Append 直接用正常数据页覆盖它。首次 PWrite 跳过 EOF 时也从第 0 页开始写入带 CRC 的间隙页。Trim 可以把首个历史页清零，但只有 Create 可以生成有效的 `EMPTY`。恢复只在目录长度为 0、身份和创建代号一致、封存与写入顺序均允许时发布空对象。全零、校验失败或与正长度快照矛盾时走保守恢复。确认读到其他身份的记录时隔离该映射，拒绝对外提供数据。[跨 EOF 写入](../../src/chunkserver/local_chunk.cc) · [Trim 契约](trim-discard.md)
+**Preallocation** allows for the writing of `EMPTY` records, including information such as band type, format version, Chunk ID, creation code, and CRC, into the 0th data slot during creation. The creation code is determined before the physical creation process begins. The Create record is also written along with this information, thereby enabling differentiation between records with the same ID but different lifecycle states. The first Append operation that results in non-EMPTY data is simply overwritten using a normal data page. During the first PWrite operation, writing starts from page 0, including the gap pages with CRC information. Trim can clear the first historical page, but only Create can generate valid `EMPTY` records. Restoration is only performed when the directory length is 0, the identity and creation code match, and both sealing and writing orders are valid. In cases of all-zero values, verification failures, or conflicts with positive-length snapshots, a conservative restoration method is used. If records from other identities are found, the mapping is isolated, and external data provision is denied. [Writing across EOF](../../src/chunkserver/local_chunk.cc) · [Trim contract](trim-discard.md)
 
-**封存和写入顺序。** 空 Chunk 也能 Seal。当前先同步物理 footer，再写 Seal journal，二者之间退出时，目录仍会显示 Writable。第一版可先读固定 footer，再用首个数据槽判空。若要把这条路径收敛为一页，空 Seal 应在同一槽留下可恢复的封存记录，或在 footer 可见前持久撤销 `EMPTY`。对首次多页写，direct IO 和页 CRC 本身无法排除掉电后“旧的有效 `EMPTY` 加已写入的后续页”。若要求这种情况下也能信任一页判空，需先使首个数据页的更新持久，再允许后续页落盘。无法建立这种顺序时，保留现有持久标记或使用保守扫描。首写是否能省去单独的 flush 取决于后端提供的保证。[空 Chunk 封存恢复用例](../../tests/chaos/aio.py) · [页格式](../../include/kyte/protocol/chunk_format.h)
+**Sealing and writing order** EMPTY Chunks can also be sealed. Currently, the physical footer is synchronized first, followed by writing the Seal journal. When exiting between the two, the directory will still indicate that the path is writable. The first version can read the fixed footer and then determine emptiness based on the first data slot. If the path needs to be consolidated into one page, an EMPTY Seal should leave a recoverable sealing record in the same slot, or permanently revoke `EMPTY` before the footer becomes visible. For first-time multi-page writes, direct IO and page CRC cannot eliminate "old valid `EMPTY` plus subsequently written pages" after power loss. If it is required to trust the emptiness of a single page in this case, the update of the first data page must be made persistent, and then subsequent pages can be written to the disk. If this order cannot be established, retaining existing persistent markers or using conservative scanning is necessary. Whether a separate flush is unnecessary depends on the guarantees provided by the backend. [Empty Chunk sealing and restoration scenario](../../tests/chaos/aio.py) · [Page format](../../include/kyte/protocol/chunk_format.h)
 
-**薄分配。** 保留 Chunk ID 在 spdk blob 映射属性中，利用原生分配表判空。没有分配数据 cluster 时，数据页读取为 0。若为了放置同样的 4 KiB 头而写入第 0 页，每个新建空对象都会立即占用一个 1 MiB cluster。[SPDK 分配语义](https://spdk.io/doc/blob.html)
+**Thin allocation.** retains the Chunk ID in the spdk blob mapping properties, using native allocation tables to handle empty chunks. When no data is allocated for a particular cluster, the data page reading result is 0. If the same 4 KiB header is written to page 0, each newly created empty object will immediately occupy a 1 MiB cluster. [SPDK allocation semantics](https://spdk.io/doc/blob.html)
 
-**非空 Writable（当时的候选方案）。** 后续落地规则见[快照与恢复扫描](chunk-meta-checkpoint.md#快照长度与恢复扫描)。若要缩小正常非空对象的扫描范围，可进一步验证从快照 EOF 查找随写入移动的结束标记。所有推进 EOF 的 Append 和 PWrite 都必须消费旧标记，覆盖写和 Trim 要保持当前边界。EOF 恰在 4090 字节 payload 边界时，需为下一槽的结束标记留位置，单独核算额外页写和与 footer 共用边界的处理。快照后有增长时仍需追到新末尾，遇到 Trim、损坏或写入顺序不确定则回退。要把任意非空对象的恢复也限制在固定页数，需要额外的持久化尾部位置或等价证明。
+For the subsequent implementation details of **Non-empty Writable (the candidate solution at that time).**, see [Snapshots and recovery scans are implemented.](chunk-meta-checkpoint.md#checkpointed-lengths-and-recovery-scans). To reduce the scanning range for normal, non-empty objects, it’s necessary to verify the end marker that is moved along with the data being written, starting from the snapshot’s EOF. All Append and PWrite operations that push the EOF marker must consume the old marker. Overwrite operations and Trim actions must maintain the current boundaries. When EOF occurs at the 4090 byte payload boundary, sufficient space must be reserved for the end marker of the next slot. Additional page writing operations and handling of boundaries shared with the footer require separate consideration. In cases where there is additional growth after the snapshot is created, it’s necessary to continue tracking up to the new end point. If any Trim, corruption, or uncertainty in the writing order occurs, the process must be reversed. To limit the recovery of any non-empty objects to a fixed number of pages, additional persistent storage space or equivalent solutions are required.
 
-**Create 的 IO 数。** 物理对象和身份信息须先持久化，然后发布 Create journal。三个独立的 128 MiB Create 请求在现行 `/data00` SPDK AIO 上均观测到镜像写 4 KiB、读 4 KiB、两次 AIO fsync，以及 journal 写 4 KiB 和一次 fdatasync。`PhotonSpdkChunkFS::Create` 和 `SyncCreated` 当前各发一次 flush。如果引入首个数据槽的空记录，建议在现有物理创建阶段写入它，再验证一次屏障能覆盖映射和数据槽，之后发布 journal。两次逻辑提交的设备请求数需实际跟踪。[本次 Create 跟踪及恢复反例](../../tests/experiments/results/2026-11-19-128mib-recovery.json)
+**I/O per Create.** The physical object and its identity must persist before the Create journal record is published. Each of three independent 128 MiB Creates on the current `/data00` SPDK AIO backend issued a 4 KiB image write, a 4 KiB image read and two AIO fsyncs, plus a 4 KiB journal write and one fdatasync. `PhotonSpdkChunkFS::Create` and `SyncCreated` each issue one flush. If adding an empty record in the first data slot, write it during physical creation and verify that one barrier covers both the mapping and the data slot before publishing the journal. Trace both logical submissions to count actual device requests. [Create trace and recovery counterexample](../../tests/experiments/results/2026-11-19-128mib-recovery.json)
 
-本次另在同一生产格式上向偏移 12,287 写入 64 字节，并 Trim 开头两个完整 payload 页。没有新快照，数据写和 Trim 期间 journal 大小不变。强杀重启后 EOF 为 12,351，首字节读返回 `CrcFailed`，末尾 64 字节逐字节一致。首部遇到无效数据页时仍需寻找后面的有效数据。[实验记录](../../tests/experiments/results/2026-11-19-128mib-recovery.json)
+This time, 64 bytes were written to offset 12,287 in the same production format, and the first two complete payload pages were trimmed. There were no new snapshots, and the size of the journal remained unchanged during the data writing and trimming processes. After the forced restart, EOF was 12,351, and the first byte read returned `CrcFailed`. The last 64 bytes were consistent bit by bit. When invalid data pages were encountered at the beginning, it was still necessary to find valid data later. [Experimental records](../../tests/experiments/results/2026-11-19-128mib-recovery.json)
 
-### 复现
+### Reproduction
 
-`RELEASE` 指已配置 Photon、SPDK 和依赖的 Release 构建目录，`SCRATCH` 指 `/data00` 中新建的实验目录。以下 CPU 编号对应本次机器，服务与压测客户端使用互不重叠的 CPU。
+`RELEASE` refers to the configured Photon, SPDK, and dependent RELEASE build directories, while `SCRATCH` refers to the new experimental directory created in `/data00`. The following CPU numbers correspond to this machine, and the CPU resources used by the service and stress testing client do not overlap.
 
 ```sh
 python3 tests/experiments/build_io_variant.py --reference-build "$RELEASE" --output "$SCRATCH/control" --target kytestore_chunkserver
@@ -149,4 +149,4 @@ cmake --build "$RELEASE" --target kyte_spdk_tail_writev_probe
 taskset -c 16-19 "$RELEASE/kyte_spdk_tail_writev_probe" "$SCRATCH"
 ```
 
-评估所有新对象时，将实验构建参数换为 `--scan-all-spdk-blobs`。在 `first_append.py` 中使用 `--capacity 134217728 --objects 1 --rounds 1` 可复现 128 MiB 逻辑容量下的读量对照。早先的 8 MiB 物理预留实验使用 `--capacity 8372230 --objects 32 --rounds 4`。
+When evaluating all new objects, replace the experimental build parameters with `--scan-all-spdk-blobs`. In `first_append.py`, using `--capacity 134217728 --objects 1 --rounds 1` can reproduce the read performance under a logical capacity of 128 MiB. The earlier 8 MiB physical reserved experiment used `--capacity 8372230 --objects 32 --rounds 4`.

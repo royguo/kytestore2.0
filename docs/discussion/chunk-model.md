@@ -1,51 +1,46 @@
-# 单机 Chunk 模型与恢复约定
+# Single-node Chunk model and recovery contract
 
-2026-11-20 核对单机实现。本文记录当前目录状态、API 行为与重启恢复约定。
-目标是在不增加普通数据 IO 的日志与同步成本的前提下，重启后尽最大努力恢复可用数据。
+2026-11-20 Verification of single-node implementation. This document records the current directory status, API behavior, and restart recovery procedures. The goal is to restore available data as much as possible after restarting, without increasing the log and synchronization costs of regular data IO operations.
 
-## 名词
+## Terminology
 
-| 名称 | 定义 | 持久化与权威关系 |
+| Name | Definition | Persistence and authority |
 |---|---|---|
-| `Chunk` | 按逻辑字节定位写、追加和读取的数据单元。底层可以是文件或 spdk blob | 永久头页、数据页和封存 footer 存在物理存储中 |
-| spdk blob | Blobstore 管理的物理对象。一个使用 SPDK 后端的 Chunk 将数据页和 footer 写在同一对象内 | 映射属性保存 Chunk ID、创建标识和 CRC32C。[创建与恢复](../publish/chunk-layout.md) |
-| `ChunkMeta` | 一个 Chunk 的目录记录：ID、状态、物理映射、逻辑长度、seal 时间、最后生命周期 chunk_journal_sn | 常驻内存，生命周期由 `chunk_meta_checkpoint` + journal 重建；Writable 长度需恢复时重新观察 |
-| `ChunkMetaStore` | 管理全部 ChunkMeta 的内存目录 | 对应当前 `MemoryLocalKV`；不保存用户 tail 数据 |
-| `chunk_meta_checkpoint` | Chunk 元数据目录在一个生命周期截止 chunk_journal_sn 的快照 | 文件名为 `chunk_meta_checkpoint.<generation>`。与 `chunk_op_journal` 一起恢复目录，Writable 长度仍需在启动时检查。 |
-| `ChunkOpJournal` | 生命周期操作日志 | 记录 Create、Seal、隔离、恢复复查、整块替换、安装、Delete 和墓碑释放。每条记录有 chunk_journal_sn、身份和 CRC。普通 Read / Append 不写日志。 |
-| `ChunkTailCache` | 可重建的干净尾页缓存 | 有容量上限，按需缓存、LRU 淘汰；不要求每个 Chunk 常驻一页，也不承担持久化职责 |
-| `ChunkHeader` | 标识本次创建的盘上记录 | 所有后端在物理第 0 页保存版本、ID、unique_id、创建时间、容量、分配策略、副本类型、EC 分片号和 CRC32C。 |
-| `ChunkFooter` | Sealed Chunk 的固定长度校验记录 | 至少含 Chunk ID、format version、logical size、seal time、footer CRC32C |
-| `chunk_id` / `unique_id` | 前者标识上层逻辑 Chunk，后者标识本节点一次物理创建 | 同一逻辑 Chunk 的不同副本各自生成随机非零 64 位 UID。页修复沿用 UID，整块替换或删除后重建会生成新 UID。 |
-| `observed_size` | 根据当前物理内容恢复出的逻辑长度 | 不等于客户端成功收到 ACK 的最后 offset |
+| `Chunk` | Data units written, appended, and read are located by logical bytes. The underlying storage can be files or spdk blobs | Permanent header pages, data pages, and sealed footers exist in physical storage |
+| spdk blob | The physical objects managed by Blobstore. In SPDK backend, Chunks write data pages and footers within the same object. | The mapping attributes store Chunk ID, creation identifier, and CRC32C. [Creation and recovery](../publish/chunk-layout.md) |
+| `ChunkMeta` | A Chunk's directory records: ID, status, physical mapping, logical length, seal time, last lifecycle chunk_journal_sn | In persistent memory, its lifecycle is reconstructed by `chunk_meta_checkpoint` + journal. The writable length needs to be rechecked when restoration is required. |
+| `ChunkMetaStore` | Managing the entire ChunkMeta memory directory | Corresponding to the current `MemoryLocalKV`. Does not save user tail data. |
+| `chunk_meta_checkpoint` | The Chunk metadata directory is stored as a snapshot ending at chunk_journal_sn within a lifecycle | The file name is `chunk_meta_checkpoint.<generation>`. It is restored together with `chunk_op_journal`. The writable length still needs to be checked during startup. |
+| `ChunkOpJournal` | Lifecycle operation logs | Record creation, sealing, isolation, recovery review, block replacement, installation, deletion, and tombstone release. Each record contains chunk_journal_sn, identity, and CRC. Regular Read/Append does not write to the log. |
+| `ChunkTailCache` | Rebuildable clean tail page cache | Has a capacity limit, cached on demand, with LRU elimination. Does not require every Chunk to occupy one page, and does not assume persistence responsibilities |
+| `ChunkHeader` | Identifies the record created on the disk | All backends store the format version, ID, unique_id, creation time, capacity, allocation policy, replica type, EC shard index and CRC32C in physical page 0. |
+| `ChunkFooter` | Fixed-length verification records for Sealed Chunks | At least including Chunk ID, format version, logical size, seal time, footer CRC32C |
+| `chunk_id` / `unique_id` | The former identifies the upper-level logical Chunk, while the latter identifies a physical creation at this node | Different replicas of the same logical chunk each generate a random, non-zero 64-bit UID. Page repair uses the UID, while rebuilding after a whole-block replacement or deletion generates a new UID. |
+| `observed_size` | Logical length recovered from the current physical content | Not equal to the final offset when the client successfully receives an ACK |
 
-`chunk size` 默认指逻辑 payload 字节数。`physical size` 包含页头、padding 和 footer；
-`capacity` 是 Create 指定的逻辑增长阈值，`preallocate` 指定是否预留物理空间。一次 Append 可跨过阈值，此后拒绝继续增长。内部覆盖只作用于已发布 EOF 内的字节。Chunk ID 列表来自
-`chunk_meta_checkpoint` + journal。spdk blob xattr 可以保存和验证物理映射，不能单独把未被目录记录的 spdk blob 收编为正常 Chunk。
+`chunk size` refers to the logical payload size by default. `physical size` includes the header, padding, and footer. `capacity` is the logical growth threshold specified in Create. `preallocate` specifies whether to reserve physical space in advance. An append operation can exceed the threshold, and further growth will be rejected. Internal overwriting only applies to bytes within the published EOF. The list of Chunk IDs comes from `chunk_meta_checkpoint` + journal. spdk blob xattr can store and verify the physical mapping. spdk blobs that are not recorded in the directory cannot be recognized as normal Chunks.
 
-代码命名逐步迁移：`ChunkState` 保留状态字段含义，`KVRecord` 对应 ChunkMeta，
-`MemoryLocalKV` 对应 ChunkMetaStore，`PhotonChunkMetaCheckpoint` 实现 `chunk_meta_checkpoint`，
-`PhotonChunkJournal` 对应 OpJournal 的当前实现。无需为了统一名词一次性改动 wire/磁盘格式。
+Code naming migration process: `ChunkState` retains the meaning of state fields. `KVRecord` corresponds to ChunkMeta. `MemoryLocalKV` corresponds to ChunkMetaStore. `PhotonChunkMetaCheckpoint` implements `chunk_meta_checkpoint`. `PhotonChunkJournal` corresponds to the current implementation of OpJournal. There is no need to change the wire/disk format all at once to standardize terminology.
 
-## 单盘估算基线
+## Single-disk sizing assumptions
 
-后续单盘容量、Chunk 数和重启读量估算统一使用一块标称 **8 TB SSD**（8,000,000,000,000 字节，约 7.276 TiB），每个 Chunk 的用户可见 `capacity` 为 **128 MiB**（134,217,728 字节）。实测记录单独注明测试介质与对象规格。
+The subsequent estimates for single disk capacity, number of Chunks, and read volume after restarting will all use a nominal **8 TB SSD** (8,000,000,000,000 bytes, approximately 7.276 TiB). The `capacity` that is visible to users for each Chunk is **128 MiB** (134,217,728 bytes). The actual measurements are noted separately for the test media and the specific object specifications.
 
-每个 4 KiB 数据页可存 4082 字节用户数据。128 MiB 需要 32,881 个数据页，另有永久头页和 1 个 footer 页。按当前 1 MiB 的 Blobstore cluster 向上取整，单个 spdk blob 的逻辑范围为 **129 MiB**。预分配在 Create 时占用这 129 个数据 cluster。按初始容量计算，8 TB 除以 129 MiB 的理论上限为 **59,142 个**，实际还要扣除 Blobstore 元数据、运维预留和越过容量阈值写入所需的额外空间。薄分配按已占用的 cluster 计费，空 Chunk 的数量还受目录和 Blobstore 元数据容量约束。[页与 footer 大小](../../include/kyte/protocol/chunk_format.h) · [分配粒度](../../src/chunkserver/spdk_chunk.cc) · [恢复读量实测](spdk-blob-writes.md#128-mib-chunk-的额外恢复扫描)
+Each 4 KiB data page can store 4082 bytes of user data. A 128 MiB volume requires 32,881 data pages, in addition to a permanent header page and 1 footer page. Upgrading to a 1 MiB Blobstore cluster, the logical range for a single spdk blob is **129 MiB**. Pre-allocating these 129 data clusters during creation is necessary. Calculated based on the initial capacity, 8 TB divided by 129 MiB results in a theoretical upper limit of **59,142 entries**. However, actual capacity may be reduced due to Blobstore metadata, operational reservations, and additional space required for writing beyond the capacity threshold. Thin allocation is charged based on the occupied clusters, and the number of empty Chunks is also limited by the capacity of the directory and Blobstore metadata. [Page and Footer Size](../../include/kyte/protocol/chunk_format.h) · [Allocation Granularity](../../src/chunkserver/spdk_chunk.cc) · [Measured Recovery Read Volume](spdk-blob-writes.md#additional-recovery-scanning-for-128-mib-chunks)
 
-## 生命周期与健康状态
+## Lifecycle and health
 
-同一个本机物理实例有两个持久属性。`phase` 依次为 Unsealed、Sealed、Deleted，`health` 可为 Healthy、BrokenReadOnly、BrokenNotAvailable。Deleted 只采用 Healthy 这一种编码。SDK 的 `state` 是这两个属性的投影。健康实例的 `readable_end` 等于已发布 EOF；序号倒退时只收紧可读上界，已封存的 EOF 在本实例整个生命周期内固定。CRC 损坏单页时，其他校验通过的页仍可读。不可用实例和墓碑的可读上界均为零。[共享定义](../../include/kytestore/chunk_state.h)
+The same local physical instance has two persistent properties. The `phase` values are Unsealed, Sealed, and Deleted, respectively. The `health` value can be Healthy, BrokenReadOnly, or BrokenNotAvailable. The Deleted state only uses the Healthy encoding. The `state` in the SDK is a projection of these two properties. The `readable_end` of a healthy instance is equal to the released EOF. When the sequence number is reversed, only the upper limit of readability is adjusted, while the sealed EOF remains unchanged throughout the instance's lifecycle. When a CRC is damaged, other pages that pass the verification remain readable. The upper limit of readability for unavailable instances and monuments is zero. [Shared Definition](../../include/kytestore/chunk_state.h)
 
-创建和安装中间态只占一个内存目录名额。正在构建的实例对查询和读请求返回 Busy，成功提交生命周期日志后才进入下表。
+Creating and installing an intermediate state only occupies one memory directory slot. The instance being built returns Busy for queries and read requests. It only enters the following table after successfully submitting lifecycle logs.
 
-| 状态 | 含义 | 允许的业务操作 |
+| State | Meaning | Allowed operations |
 |---|---|---|
-| `Writable` | 可以继续追加，当前长度由成功 IO 或恢复观察产生 | Read、Append、Seal、Delete |
-| `Sealed` | 已封存，footer 与生命周期记录一致 | Read、Trim、Delete；拒绝 Append |
-| `broken_readonly` | 数据页、写序或 footer 异常，启动恢复读重试耗尽，或客户端显式隔离 | 在已知范围内逐页校验读取，也可 GetInfo、Delete、整块替换。确定损坏时允许页修复。 |
-| `broken_not_available` | 无可信物理映射或身份，或前台 spdk blob 设备错误 | GetInfo、Delete、整块替换可用，普通数据读写均拒绝。 |
-| `Deleted` | 旧对象已逻辑删除，目录保留诊断记录 | 拒绝读写，可重试回收。回收并同步后，允许上层显式 Create 同一 ID |
+| `Writable` | Can continue to be added. Current length generated by successful IO or recovery observation | Read, Append, Seal, Delete |
+| `Sealed` | Archived. Footer and lifecycle records consistent | Read, Trim, Delete. Append denied |
+| `broken_readonly` | Data page, write order, or footer anomalies. Recovery read retries exhausted, or client explicitly isolated | Page verification reading within known range. Also GetInfo, Delete, block replacement. Page repair allowed when damage confirmed. |
+| `broken_not_available` | No reliable physical mapping or identity available, or error with the foreground spdk blob device. | GetInfo, Delete, and block replacement are available, but normal data reading and writing are denied. |
+| `Deleted` | Old objects have been logically deleted, but the directory retains diagnostic records. | Reading and writing are denied. Retrying recycling is possible. After recycling and synchronization, explicit Create operations with the same ID are allowed. |
 
 ```text
 NotFound --Create--> Writable --Seal / matching SealAt--> Sealed
@@ -58,105 +53,70 @@ BrokenReadOnly / BrokenNotAvailable --verified whole replacement--> authoritativ
 Writable / Sealed / either broken state --Delete--> Deleted --reclaim and release--> NotFound
 ```
 
-- **封存历史**。SDK 先下发已确认的 revision 与最终长度。CS 持久化裁决，核对本地范围，完成 footer 后再持久化 Sealed。
-- **损坏与只读**。已知范围内的坏页仍可请求，校验失败返回错误。有效页继续可读。已封存 Chunk 合法 Trim 造成的内部全零页在读取时返回校验错误，保留 Sealed。建议 Append offset 不符只返回 `OffsetMismatch` 和本地 EOF。上层使用这次观察到的 UID、EOF 显式调用 `MarkReadOnly` 时会再次比对，避免隔离已变化的副本。
-- **修复与读并发**。修复控制请求仅带逻辑 ID、修复类型和范围。目标在接单时固定本机实例，源在开读时固定本机实例与 EOF。页修复在原实例写入并验证指定范围，状态保持只读。整块修复完整验证新对象、持久化 Replace，再切换目录。已进入的旧读继续用旧对象，最后一个读退出后后台回收。[修复契约](chunk-repair.md)
-- **删除与复用**。Deleted 先写 journal，随后回收物理数据，再写墓碑释放记录。释放后 GetInfo、Read、重复 Delete 均返回 `NotFound`。回收已完成且无遗留修复对象时，显式 Create 也可直接使用同一 ID，新实例从空 Writable 开始。上层负责逻辑 ID 复用时取消此前排队的任务。
+- **Archived history**. The SDK first distributes the confirmed revision and the final length. The CS persists the ruling, checks the local scope, and after completing the footer, persists the Sealed version.
+- **Damaged and read-only**. Known bad pages can still be requested, while verification failures will return an error. Valid pages remain readable. Chunkes that have been sealed due to legitimate Trim operations will return a verification error upon reading, and will remain sealed. It is recommended that Append offset mismatches only return `OffsetMismatch` and local EOF. When the upper layer explicitly calls `MarkReadOnly` using the observed UID and EOF, a recheck will be performed to avoid isolating changed replicas.
+- **Repair and read concurrency**. Fixed the issue where control requests only contained a logical ID, as well as fixing issues related to types and ranges. When a target instance is assigned, it remains fixed to the local instance. When the source instance is read, it remains fixed to the local instance until EOF is reached. The page repair process involves writing data to the original instance and verifying the specified range. The state remains read-only during this process. After complete verification of the new object, it is persisted using the “Replace” method. Then, the directory is switched accordingly. Existing objects continue to be used for reading purposes until the last read operation is completed, after which the resources are reclaimed in the background. [Repair contract](chunk-repair.md)
+- **Deletion and reuse**. The deleted data is first written to the journal, followed by the physical data being reclaimed, and then a tombstone release record is written. After release, operations such as GetInfo, Read, and repeated Deletion will all return `NotFound`. When the recycling is complete and there are no remaining repair objects, an explicit Create can also be used directly with the same ID. The new instance starts with an empty Writable state. The upper-level logic is responsible for canceling any queued tasks when reusing logical IDs.
 
-巡检发现健康 Sealed 副本与权威版本不一致时，可调用内部 `Quarantine`，传入逻辑 revision 和观察到的本机 chunk_journal_sn。两者都匹配时才持久化 Sealed + BrokenNotAvailable，随后可整块替换。过期观察返回 `Conflict`。[隔离接口](chunk-repair.md)
+When the inspection reveals inconsistencies between healthy Sealed replicas and the authoritative version, the internal `Quarantine` can be called. This requires providing the logical revision and the observed local chunk_journal_sn. Only when both match will Sealed + BrokenNotAvailable be persisted, allowing for the replacement of entire chunks. If the observation expires with a `Conflict`, the [Isolated interface](chunk-repair.md) can be used.
 
-未决 Append 的 WriteRecoveryRequired 与原 EOF 持久化。读者仍可访问已确认前缀。封存裁决与缺尾修复见[单机 API 契约](single-node-api.md)。
+The unresolved Append operation has been marked with the "WriteRecoveryRequired" status, along with the issue of incomplete file endings. Readers can still access the confirmed prefixes. For details regarding final rulings and fixes for these issues, see [Stand-alone API contract](single-node-api.md).
 
-## 写入与持久化边界
+## Writes and durability boundaries
 
-一个数据页有 4,096 字节，含写序号和 CRC 的页头占 14 字节，每页承载 4,082 字节用户数据。对已写过、空间已分配、句柄热的 spdk blob，末尾追加 4,096 个用户字节通常覆盖两个连续物理页。默认每批最多 64 页，ChunkFS 一次提交 8 KiB。若从某页最后 13 个用户字节之一开始，则覆盖三页，一次提交 12 KiB。CRC 随数据页写入。
+A data page consists of 4,096 bytes, with a page header of 14 bytes containing the write sequence number and CRC. Each page carries 4,082 bytes of user data. For spdk blobs that have been written to, have been allocated space, and have hot handles, an additional 4,096 user bytes are appended at the end, typically covering two consecutive physical pages. By default, a maximum of 64 pages are submitted at a time, with ChunkFS submitting 8 KiB at a time. If overwriting starts from one of the last 13 user bytes of a page, three pages are covered, with a total submission of 12 KiB. The CRC is written along with the data page.
 
-以下为 V4 的实测记录。V7 的首次 Append 可直接成批提交，完整布局见[磁盘协议](../publish/chunk-layout.md)。
+The following are the actual measurement records for V4. The first Append operation in V7 can be submitted in batches. For the complete layout, see [Disk protocol](../publish/chunk-layout.md).
 
-| 单次请求和实测位置 | ChunkFS 提交的数据 IO | AIO 镜像实际收到 |
+| Per-request measurement and location | Data I/O submitted by ChunkFS | Writes received by the AIO image |
 |---|---|---|
-| Append 到 EOF，尾页命中，位置 4,096 | 一次写 | 写 8 KiB |
-| Append 到 EOF，位置 8,179 | 一次写 | 写 12 KiB |
-| Append 从 1 MiB cluster 的最后一页写到下一 cluster | 一次写 | 两次 4 KiB 写 |
-| 内部 PWrite 到已有数据中间，位置 0，需要保留末页后缀 | 一读一写 | 读 4 KiB，写 8 KiB |
-| 内部 PWrite 到已有数据中间，位置 4,096，需要保留两端 | 两读一写 | 各读 4 KiB，再写 8 KiB |
-| 首次向已预分配的空 spdk blob Append 8,191 个用户字节 | 首槽使用请求 DMA，后续页一次提交 | 写 4 KiB 数据、一次 fsync、写 8 KiB 数据。[逐笔跟踪](../../tests/experiments/results/2026-11-19-chunk-header.json) |
+| Append to EOF, end page hit, position 4,096 | One write | Write 8 KiB |
+| Append to EOF, position 8,179 | One write | Write 12 KiB |
+| Append from the last page of the 1 MiB cluster to the next cluster | One write | Two 4 KiB writes |
+| Internal PWrite to the middle of existing data, position 0, need to retain the end page suffix | One read and one write | Read 4 KiB, write 8 KiB |
+| Internal PWrite to the middle of existing data, position 4,096, need to retain both ends | Two reads and one write | Each read consumes 4 KiB, and then 8 KiB is written. |
+| The first time, 8,191 user bytes are appended to a pre-allocated empty spdk blob. | The first slot uses DMA for requests, and subsequent pages are submitted in one go. | Write 4 KiB of data, perform fsync once, write 8 KiB of data.[Tracking is done on a per-item basis.](../../tests/experiments/results/2026-11-19-chunk-header.json) |
 
-以上数据写均逐字节回读，生命周期 journal 大小保持不变。薄分配首次占用新区域、spdk blob 扩容、跳过 EOF 补零或更小的批大小也会改变底层 IO 数。本次计数来自实际镜像的 Linux AIO 请求，虚拟设备以下的硬件命令数不在该观测层。[逐笔计数](../../tests/experiments/results/2026-11-19-small-write-io.json) · [可复现实验](../../tests/experiments/small_write_io.py)
+All the above data writes are read byte by byte, and the lifecycle of the journal size remains unchanged. Changes such as the first allocation to a new region, the expansion of spdk blobs, skipping EOF to fill in zeros, or smaller batch sizes will also affect the number of underlying IO operations. This count comes from actual Linux AIO requests for image mirroring. The number of hardware commands below the virtual device is not included in this observation layer. [Counting is done on a per-item basis.](../../tests/experiments/results/2026-11-19-small-write-io.json) · [Reproducible experiments are possible.](../../tests/experiments/small_write_io.py)
 
-- 普通 Append 使用 direct IO 写数据页，完成后发布内存长度并 ACK。重启可能只恢复多页请求的有效前缀。第 0 个物理页一直保留为创建头页，首个用户数据页从物理槽 1 开始。薄分配首次占用新 cluster 时由 Blobstore 建立映射。
-- 两种数据后端都将生命周期 journal 写入文件系统元数据目录。每条记录使用 direct IO 并等待 `fdatasync` 成功后才确认。
-- Create：物理映射可用后记录 Writable，再对外发布；崩溃遗留的未记录物理对象暂不自动收编。
-- Seal 先同步数据与 footer，再同步 Sealed 日志。重启时，目录中已知 Writable Chunk 的有效 footer 可用于补记 Sealed，并拒绝后续 Append。
-- Delete：先记录 Deleted，再回收物理对象；即使回收未完成，也不能让旧数据复活。
-- MarkBroken：先限制该 Chunk 的新写入，设备不可用时同时限制读取，再记录状态；不把局部数据损坏扩散成其他 Chunk 不可恢复。
-- `chunk_meta_checkpoint`：周期性生成，不能迫使每次 Append 等待它。journal 写者固定已同步的截止 chunk_journal_sn 和活动段只读 FD。
-  后台合并旧快照及该前缀，每条目录记录携带最后一次生命周期 chunk_journal_sn。Writable 长度在 owner 上按身份补采。独立 head 发布后才可清理前代恢复所需范围之前的文件。
+- The ordinary Append method uses direct IO to write data pages. After completion, the memory length is released and an ACK is sent. Restarting may only restore the valid prefix of multi-page requests. The 0th physical page is always reserved as the creation header page, and the first user data page starts from physical slot 1. The initial allocation of thin allocation is established by Blobstore when the new cluster is first occupied.
+- Both data backends write lifecycle journal entries to the file system metadata directory. Each entry uses direct IO and waits for `fdatasync` to succeed before confirmation.
+- Create: Once the physical mapping is available, it is recorded as Writable, and then released to the outside. Unrecorded physical objects left after a crash are not automatically reclaimed.
+- Seal first synchronizes the data with the footer, and then synchronizes the Sealed log. During restart, the valid footer of the Writable Chunk in the directory can be used to supplement the Sealed log, and subsequent Append operations will be rejected.
+- Delete: First, it is recorded as Deleted, and then the physical object is reclaimed. Even if the reclamation is not completed, the old data cannot be restored.
+- MarkBroken: First, limit the new writes to the Chunk, and when the device is unavailable, also limit reads, then record the status. Prevent local data corruption from spreading to other Chunks that become unrecoverable.
+- `chunk_meta_checkpoint`: It is generated periodically, so it cannot be forced to wait for each append operation. Journal writers ensure that the synchronized deadline chunk_journal_sn and the active segment read-only FD are fixed. The background merges old snapshots with this prefix, and each directory record carries the last lifecycle chunk_journal_sn. The writable length is supplemented according to the identity of the owner. Only after the independent head is released can files before the required range for previous recovery be cleaned up.
 
-## 重启恢复
+## Restart recovery
 
-1. 加载 `chunk_meta_checkpoint.head` 指定的快照。快照体缺失或损坏时，使用 head 指定的前代。
-2. 校验并回放 ChunkOpJournal，按 chunk_journal_sn 合并生命周期变化，形成 Chunk ID、状态与映射的目录。
-   重放必须避免旧记录覆盖新状态，尤其不能使 Deleted 复活。日志自身损坏与某个 Chunk 数据损坏分别处理；
-   第一版不通过猜测跳过中间日志来获得一个看似完整的目录。
-3. 遍历该目录。未知文件/spdk blob 属于 orphan，保留供后续清理，不自动发布。
-4. 对 Sealed 和 Writable 均先校验永久头页及其目录身份。Sealed 校验固定 footer 的 ID、unique_id、版本、总长度、seal 时间与 CRC；不默认扫描全部 payload。
-   仅 footer 缺失或不匹配时标记 `broken_readonly`，保留 Sealed journal 确认的长度。
-5. Writable 检查文件最终页或 spdk blob 专用 footer 槽。有效 footer 的 ID、版本、CRC、长度及物理范围必须吻合，
-   空 Chunk 也可据此恢复为 Sealed。仅 footer 损坏时扫描数据页确定可读范围，转为 `broken_readonly`。
-   没有 footer 时，复核快照尾页，再顺序检查后续页。每见合法满页继续，合法短页按实际字节结束，首个物理全零页按其逻辑起点结束。边界规则见[快照与恢复扫描](chunk-meta-checkpoint.md#快照长度与恢复扫描)。
-6. 找到上述边界，Chunk 继续 Writable，恢复的 EOF 若小于提示值则设置 TailRolledBack。遇到非零坏页则标记 `broken_readonly`，继续确定可读取的本地范围。
-7. 完整扫描后，把新发现的 Sealed 和 Broken 写回同一个 ChunkOpJournal 并同步，再接收请求。
-   Deleted 重试物理回收。旧数据保持不可访问，只有新的显式 Create 能开放该 ID。
+1. Load the snapshot specified by `chunk_meta_checkpoint.head`. If the snapshot body is missing or damaged, use the predecessor specified by the head.
+2. Verify and replay the ChunkOpJournal, merge lifecycle changes by chunk_journal_sn, to create a directory of Chunk IDs, states, and mappings. Replay must avoid overwriting new states with old records, especially preventing Deleted items from being revived. Log corruption and data corruption of a specific Chunk should be handled separately. If the first version fails, skip intermediate logs to obtain a seemingly complete directory.
+3. Traverse the directory. Unknown files/spdk blobs are considered orphaned and are reserved for future cleanup, not automatically released.
+4. For both Sealed and Writable, the permanent header page and its directory identity are first verified. For Sealed, the ID, unique_id, version, total length, seal time, and CRC of the fixed footer are checked. Not all payloads are scanned by default. If only the footer is missing or does not match, `broken_readonly` is marked, and the confirmed length of the Sealed journal is retained.
+5. Writable checks the final page of the file or the dedicated footer slot for spdk blobs. A valid footer's ID, version, CRC, length, and physical range must be consistent. An empty Chunk can also be restored to a Sealed state based on this information. Only when the footer is damaged is the readable range of the data page determined, resulting in a `broken_readonly` status. In the absence of a footer, the last page of the snapshot is reviewed, followed by a sequential check of the subsequent pages. If a valid full page is found, the process continues. If it is a valid short page, it ends at the actual byte count. The first physically all-zero page ends at its logical starting point. For boundary rules, refer to [Snapshots and recovery scans are implemented.](chunk-meta-checkpoint.md#checkpointed-lengths-and-recovery-scans).
+6. Found the above boundaries. The Chunk remains writable. If the restored EOF is less than the specified value, set TailRolledBack. If a non-zero bad page is encountered, mark it as `broken_readonly`, and continue to determine the readable local range.
+7. After a complete scan, any newly discovered Sealed or Broken items are written back to the same ChunkOpJournal and synchronized, followed by receiving requests. Deleted items are retried for physical recycling. Old data remains inaccessible, and only a new explicit Create operation can make the ID accessible.
 
-单个 Chunk 的恢复读返回 EIO 或 IO timeout 时最多尝试三次，耗尽后记为 `broken_readonly`，并在
-journal 和 `chunk_meta_checkpoint` 保留其 Writable 或 Sealed 来源。健康 Chunk 继续上线。后台每轮复查间隔
-5 秒。待复查时，已知范围内的数据通过身份和页校验即可读取。复查通过后提交新的生命周期记录。确定的损坏等待外部修复。
-EMFILE、ENOMEM、目录或 journal 故障、截断或 flush 失败仍中止启动并保留原错误。
+When the recovery read of a single Chunk returns an EIO or IO timeout, up to three attempts are made. After exhausting these attempts, it is recorded as `broken_readonly`. The source remains writable or sealed in the journal and `chunk_meta_checkpoint`. Healthy Chunks continue to be online. The backend performs rechecks every 5 seconds. During rechecks, data within the known range can be read using identity and page verification. After the recheck is successful, a new lifecycle record is submitted. Confirmed damages are left for external repair. The process is aborted and the original error is retained if there are failures such as EMFILE, ENOMEM, directory or journal failures, or truncations or flush failures.
 
-尾部快速恢复不证明前缀所有页完好，也不能排除“旧短尾页后出现新有效页”等中间断裂。
-第一版接受这个边界：读取仍做页 CRC/长度校验。Sealed 的全零内部完整页可能由 Trim 产生，其 CRC 失败只终止
-当前 Read，不标记整个 Chunk 为 Broken；非零损坏页、异常尾页仍隔离。全量校验留给可选 scrub。
-不为单机恢复加入逐写 WAL、请求去重或强事务提交。恢复可能包含未获客户端 ACK 的数据，
-也可能回退不完整的后缀；上层不能据此推导 exactly-once 或请求级原子性。
+The fast recovery at the end does not prove that all pages with prefixes are intact, nor does it rule out the possibility of intermediate breaks, such as the appearance of new valid pages after old short tail pages. The first version accepts this boundary: reading still performs page CRC/length checks. Sealed full-zero internal complete pages may be generated by Trim, and their CRC failures only terminate the current Read, without marking the entire Chunk as Broken. Non-zero damaged pages and abnormal tail pages are still isolated. Full checks are reserved for optional scrubbing. For single-node recovery, write WALs are not added, deduplication is not requested, and strong transaction commits are not performed. Recovery may include data that has not received client ACKs, and incomplete suffixes may be rolled back. Higher-level systems cannot infer exactly-once or request-level atomicity based on this.
 
-## 当前实现对应关系
+## Implementation references
 
-文件和 SPDK 后端共用上述五种状态、`chunk_meta_checkpoint` + journal 恢复入口，以及相同的 footer 校验格式。
-文件映射由磁盘身份 + Chunk ID 文件名确定；SPDK 由磁盘身份 + Chunk ID 查询 spdk blob xattr 映射。
-当前 KV/`chunk_meta_checkpoint`/journal 没有另存一个可变的 spdk blob ID 字段，xattr 只解析这个稳定的物理定位键，
-不增加目录中不存在的 Chunk。Blobstore 中保存磁盘身份的 spdk blob 与 metadata directory 校验同一磁盘身份。
+The file and SPDK backend share the same five states, the `chunk_meta_checkpoint` + journal recovery entry, as well as the same footer verification format. File mapping is determined by the disk identity + Chunk ID file name. SPDK is identified by the disk identity + Chunk ID, and mapped to the spdk blob xattr. Currently, the KV/`chunk_meta_checkpoint`/journal does not have a separate variable spdk blob ID field. The xattr only parses this stable physical location key, without adding Chunks that do not exist in the directory. The spdk blob stored in Blobstore and the metadata directory verify the same disk identity.
 
-Writable 从快照尾页及其前一页起顺着逻辑页号查找连续数据，遇到首个全零页即停。有效页的写序号下降时，Chunk 转为 `broken_readonly`，可信前缀截止在倒序页的起点。后续读量取决于提示之后的实际数据量和批次预读。Sealed 的 footer CRC 只验证 footer 本身，数据页由各自 CRC 保护，
-并不代表已计算和验证整个 Chunk 的 checksum。数据页和 footer 使用 V7。页 CRC32C
-绑定格式、Chunk ID、unique_id 和逻辑页号，整页错位不能仅凭原来的有效 CRC 通过校验。14 字节页头记录写序号，序号也参与页 CRC。
+Writable searches for consecutive data starting from the last page of the snapshot and the page before it, along with the logical page numbers. It stops when it encounters the first page with all zeros. When the write sequence number of valid pages decreases, the Chunk is converted to `broken_readonly`. The end of the trusted prefix is located at the starting point of the reverse-order pages. The subsequent read volume depends on the actual amount of data after the prompt and the batch prefetching. The sealed footer CRC only verifies the footer itself. Data pages are protected by their respective CRCs, and this does not indicate that the checksum of the entire Chunk has been calculated and verified. Data pages and footers use V7. The page CRC32C binds the format, Chunk ID, unique_id, and logical page number. Page misalignment cannot be verified solely based on the original valid CRC. The 14-byte page header records the write sequence number, which is also used in the page CRC.
 
-`chunk_meta_checkpoint` 体和 journal 均为 V13，独立 head 为 V1。快照和 journal 记录持久化阶段、健康状态、读上界及复查标志。journal 回放逐条校验前序状态和物理实例身份。
-从所选快照的截止 chunk_journal_sn 连续回放至日志尾，后缀可以跨多个封闭段和活动段。journal 中的目录释放记录引用该 ID 的原 Delete chunk_journal_sn。
-SPDK 的 journal/`chunk_meta_checkpoint` 先复用 filesystem metadata directory，数据页仍走 SPDK。
-详细机制与验证边界见 [生命周期恢复实现](lifecycle-recovery.md)。
-Blobstore 类型同步升级为 `KyteChunkV7`，映射使用 `kyte.chunk-identity.v1`。旧目录不会自动升级或格式化。
+`chunk_meta_checkpoint` and journal are both at V13, while the independent head is at V1. The snapshot and journal record the persistence phase, health status, read upper bound, and review flags. The journal plays back the sequence of each verification and the physical instance identity. Starting from the selected snapshot, the playback continues from the end of chunk_journal_sn to the end of the log. The suffix can span multiple closed and active segments. The directory release records in the journal reference the original Delete chunk_journal_sn with that ID. SPDK's journal/`chunk_meta_checkpoint` first reuses the filesystem metadata directory, while the data pages still go through SPDK. For detailed mechanisms and verification boundaries, refer to [Lifecycle recovery implementation is in place.](lifecycle-recovery.md). The Blobstore type has been upgraded to `KyteChunkV7`, and the mapping uses `kyte.chunk-identity.v1`. The old directories will not be automatically upgraded or formatted.
 
-## 业务 API 对应关系
+## Mapping to the public API
 
-`GetChunkInfo` 提供 observed size、readable_end、capacity、preallocate、生命周期阶段、健康状态、派生的五种状态、seal time、lifecycle chunk_journal_sn 和
-本次恢复/尾部回退标记。Broken 和等待回收或释放的 Deleted 可查询。Deleted 记录释放后，GetChunkInfo、Read 和再次 Delete 均返回 NotFound，同一 ID 可以重新 Create。
-Append 必填 expect_offset。位置不符的回执供上层对账，可显式标记该实例只读。
-没有引入多进程写 lease、逐写 WAL 或 ACK ledger。
-完整错误与并发约定见 [单机 API](single-node-api.md)。
+`GetChunkInfo` provides five states: observed_size, readable_end, capacity, preallocate, lifecycle_stage, health_status, as well as two additional states: derived and seal_time. It also includes lifecycle_chunk_journal_sn and a flag indicating whether this is a recovery/rollback operation. States like Broken, Deleted (waiting to be recycled or released), and NotFound are also available for tracking. After a Deleted record is released, calls to GetChunkInfo, Read, and Delete will return NotFound. The same ID can be recreated later. The parameter expect_offset is required for the Append operation. Instances with invalid status reports can be marked as read-only for further processing. No multi-process write leases, individual WAL entries, or ACK-ledgers are used in this system. For detailed error handling and concurrency management policies, see [Standalone API](single-node-api.md).
 
-## Trim 与句柄回收（2026-11-17）
+## Trim and handle reclamation (2026-11-17)
 
-不维护 Trim 位图或区间元数据。应用负责记录废弃范围；读取废弃范围允许零数据或 `CrcFailed`，
-不能依靠 Read 判断该范围是否曾被 Trim。文件后端 punch-hole 与 SPDK write-zeroes 均保留原始零页，
-读取返回 CRC 错误，不把整个 Chunk 隔离。文件系统 hole 也可能来自异常 extent 丢失，不能为其合成有效 CRC。
-SPDK 不使用读值不确定的 UNMAP 来保证该契约。Trim 不改变长度、不释放预分配 spdk blob 的 cluster，
-完整物理容量在 Delete 时回收。异常停机后仍按 best-effort 恢复，不承诺 Trim 的事务原子性。
+Does not maintain the Trim bitmap or interval metadata. Applications are responsible for recording the deprecated range. Reading the deprecated range may result in zero data or `CrcFailed`. It is not possible to determine whether the range has been Trimmed based on the Read operation. Both the file backend punch-hole and SPDK write-zeroes retain the original zero pages. If a CRC error is returned during reading, the entire Chunk is not isolated. File system holes may also arise from the loss of abnormal extents, making it impossible to synthesize a valid CRC. SPDK does not use UNMAP with uncertain read values to ensure this commitment. Trim does not change the length or release the pre-allocated spdk blob cluster. The full physical capacity is reclaimed during deletion. After an abnormal shutdown, recovery is still done in a best-effort manner, and no transaction atomicity is guaranteed for Trim operations.
 
-两后端共用 pin + 有界空闲 LRU。`max-open-handles` 默认 256，IO、DMA 等待和生命周期操作持有 pin，
-淘汰只关闭无 pin 的句柄。缓存满且全部被使用时返回 Busy，禁止隐式突破上限。
-目录状态决定用户访问权限；ChunkFS 的冷打开是物理访问能力，不承担目录授权。
-文件恢复逐个检查后关闭 FD；SPDK 枚举只保留 compact locator，服务时按需打开 spdk blob。
-两种后端在启动时识别仍有物理对象的 Deleted 记录，开放服务后由 owner 协程重试回收。回收前同 ID 的 Create 返回 Busy。未知孤儿保留供后续治理。
+Two backends share a common pin mechanism and a bounded idle LRU mechanism. The default value of `max-open-handles` is 256. Pins are retained for IO, DMA wait, and lifecycle operations, while handles without pins are discarded. When the cache is full and all handles are in use, the system returns a Busy status, preventing implicit overflow. The directory status determines user access rights. Cold opening in ChunkFS involves physical access capabilities, without directory authorization. File recovery closes FDs after individual checks. SPDK enumeration retains only the compact locator, with spdk blobs opened as needed during service. Both backends recognize Deleted records with physical objects during startup. After service is initiated, the owner coroutine retries the recycling process. Create operations with the same ID before recycling return a Busy status. Unknown orphaned objects are reserved for future management.
 
-具体进展、代价和下一阶段见 [规模加固计划](chunk-scale-hardening.md)。
+Specific progress, costs, and the next stage can be found in the [Scale Reinforcement Plan](chunk-scale-hardening.md).

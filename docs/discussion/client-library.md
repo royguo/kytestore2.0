@@ -1,21 +1,21 @@
-# SDK 与 Client Library
+# SDK and Client Library
 
-本文保留单机 Chunk Client 开发阶段的接口与打包设计。当前对外入口为 `kytestore::Sdk` 的 Blob 接口，单机工具显式使用内部 Chunk Client。当前安装目标、错误与回调契约见[公开 SDK 文档](../publish/sdk.md)。
+This document retains the interface specifications and packaging design used during the development phase of the standalone Chunk Client. The current interface for external access is through the Blob interface provided by `kytestore::Sdk`. The standalone tool explicitly uses the internal Chunk Client framework. Details regarding the installation targets, errors, and callback mechanisms can be found in the [Public SDK Documentation](../publish/sdk.md) documentation.
 
-| 调用方 | 操作对象及地址 | 创建参数 | 追加和返回值 |
+| Caller | Target object and address | Create parameters | Append and return value |
 |---|---|---|---|
-| 单节点工具、测试和上层存储客户端 | `ChunkSdk` 连接一个 host/port，以本地 `chunk_id` 操作 | 使用盘默认值，或指定容量（用户字节）和是否预分配 | `AppendChunk(id, unique_id, expect_offset, data)` 校验该 Chunk 的逻辑 EOF。回执提供本机的写入起点、EOF、节点、盘和实例。 |
-| 终端应用 | `Sdk` 创建逻辑 Blob，可按名称查得 BlobId，再按 ID 调用 `OpenBlob` 获得 `BlobHandle`。一个 Blob 由顺序排列的 Chunk 组成 | `BlobCreateOptions` 必须提供名称和正容量，`ReplicaType` 默认三副本，冗余模式在创建时确定 | `BlobHandle::Append` 返回 Blob 内的逻辑起点和确认字节数，`PRead` 使用同一地址空间。两者均有异步形式。 |
-| 副本放置与修复 | 内部 Client 向指定盘创建已经选好的副本或 EC 分片 | `ChunkCreateProfile` 包含物理角色、分片号和几何参数，CS 把这些标签写入本地 header | 多副本确认策略属于上层。单节点写入只比较本地 EOF。 |
+| Single-node Tools, Tests, and Upper-Level Storage Clients | `ChunkSdk` connects to a host/port to perform operations with the local `chunk_id` | Use default disk settings, or specify capacity (user bytes) and whether to pre-allocate | `AppendChunk(id, unique_id, expect_offset, data)` verifies the logical EOF of the Chunk. The reply provides the local write start point, EOF, node, disk, and instance. |
+| Terminal Applications | `Sdk` creates a logical Blob. The BlobId can be obtained by name, and then `OpenBlob` is called to obtain the `BlobHandle`. A Blob is composed of Chunks arranged in a specific order. | `BlobCreateOptions` must specify the name and positive capacity. The `ReplicaType` defaults to three replicas, and the redundancy mode is determined during creation. | `BlobHandle::Append` returns the logical starting point and the number of confirmed bytes within the Blob. `PRead` uses the same address space. Both methods are asynchronous. |
+| Replica Placement and Repair | Internal Clients create selected replicas or EC shards on specified disks | `ChunkCreateProfile` contains physical role, shard number, and geometric parameters. The CS writes these tags to the local header. | Multi-replica confirmation strategies are handled at the upper level. Single-node writes only compare local EOF. |
 
-Blob SDK 已实现本地初始化和 ID 转换，持久映射、重开和写者接管属于分布式控制面。文中的 spdk blob 是存放一个本地 Chunk 实例的物理对象，终端 Blob 可以横跨多个 Chunk 和磁盘。[Chunk 接口](../../include/kytestore/chunk_sdk.h) · [Blob 契约](../../include/kytestore/blob_sdk.h)
+The Blob SDK has implemented local initialization and ID conversion. Persistent mapping, reopening, and takeover of writes are handled by the distributed control layer. In the document, "spdk blob" refers to the physical object that stores a local Chunk instance. Terminal Blobs can span multiple Chunks and disks.[Chunk Interface](../../include/kytestore/chunk_sdk.h) · [Blob Contract](../../include/kytestore/blob_sdk.h)
 
-## 模块与命名
+## Modules and naming
 
 ```mermaid
 flowchart LR
   S["Internal ChunkSdk"] --> C["Client C ABI"]
-  J["未来 Java SDK / JNI"] -.-> C
+  J["future Java SDK / JNI"] -.-> C
   C --> R["ClientCore"]
   R --> P["ChunkServerClient"]
   I["InternalChunkClient"] --> P
@@ -25,65 +25,44 @@ flowchart LR
   A --> B["PhotonSpdkChunkFS / Blobstore / bdev"]
 ```
 
-`Client C ABI → ClientCore → ChunkServerClient` 编入 `libkytestore_client.so`。
-共享库不包含 ChunkServer、LocalChunkStore、文件后端、journal、`chunk_meta_checkpoint` 或准入控制实现。
-内部服务已经有 Photon owner 时，可以直接复用 `ChunkServerClient`，不必绕经语言 SDK。
+`Client C ABI → ClientCore → ChunkServerClient` has been incorporated into `libkytestore_client.so`. The shared library does not include ChunkServer, LocalChunkStore, file backend, journal, `chunk_meta_checkpoint`, or access control implementations. When the internal service already has a Photon owner, `ChunkServerClient` can be directly reused without going through the language SDK.
 
-| 层 | 名称及文件 | CMake target / 产物 |
+| Layer | Name and file | CMake target / artifact |
 |---|---|---|
-| 公共 C++ SDK | `Sdk`、`BlobHandle`、`Status`。[sdk.h](../../include/kytestore/sdk.h) | `KyteStore::sdk_cpp`，`libkytestore_sdk.so.6` |
-| 稳定 C 边界 | `kytestore_client_t`、`kytestore_client_*`、`kytestore_chunk_*`；[client.h](../../include/kytestore/c/client.h) | `kytestore_client` / `KyteStore::client`，`libkytestore_client.so` |
-| Client 运行时 | `kytestore::client::ClientCore`；[client_core.h](../../include/kytestore/client/client_core.h) | `kytestore_client_core`，内部静态库 |
-| ChunkServer RPC 代理 | `kytestore::client::ChunkServerClient`；[chunkserver_client.h](../../include/kytestore/client/chunkserver_client.h) | `kytestore_chunkserver_client`，内部静态库 |
-| 服务端运行模块 | RPC handler、文件后端、journal、恢复、`chunk_meta_checkpoint`、管理接口和 runner | `kytestore_chunkserver_runtime`，内部静态库 |
-| 服务端程序 | [chunkserver.cc](../../tools/chunkserver.cc) | `kytestore_chunkserver` |
+| Public C++ SDK | `Sdk`, `BlobHandle`, `Status`.[sdk.h](../../include/kytestore/sdk.h) | `KyteStore::sdk_cpp`, `libkytestore_sdk.so.7` |
+| Stable C Boundaries | `kytestore_client_t`, `kytestore_client_*`, `kytestore_chunk_*`. [client.h](../../include/kytestore/c/client.h) | `kytestore_client` / `KyteStore::client`, `libkytestore_client.so` |
+| Client Runtime | `kytestore::client::ClientCore`. [client_core.h](../../include/kytestore/client/client_core.h) | `kytestore_client_core`, internal static library |
+| ChunkServer RPC Proxy | `kytestore::client::ChunkServerClient`. [chunkserver_client.h](../../include/kytestore/client/chunkserver_client.h) | `kytestore_chunkserver_client`, internal static library |
+| Server-side Running Modules | RPC handler, file backend, journal, recovery, `chunk_meta_checkpoint`, management interface, and runner | `kytestore_chunkserver_runtime`, internal static library |
+| Server Programs | [chunkserver.cc](../../tools/chunkserver.cc) | `kytestore_chunkserver` |
 
-未来的 Blob 实现组织位置解析、跨 Chunk 映射与确认策略。Chunk 的 ClientCore 只访问指定的 ChunkServer。Java 对外类建议 `KyteStoreSdk`；
-JNI 调用这里的 C ABI。Java binding、RootServer/MetaServer 的路由逻辑尚未实现。
+Future Blob implementations will include organization location parsing, cross-chunk mapping, and confirmation strategies. The ClientCore of a Chunk will only access the designated ChunkServer. For Java interfaces, it is recommended to use `KyteStoreSdk`. JNI calls will utilize the C ABI here. The routing logic for Java bindings, RootServer/MetaServer, has not yet been implemented.
 
-原 `PhotonChunkClient` 保留为 `ChunkServerClient` 的源码兼容别名。
-`InternalChunkClient` 已直接使用新代理。旧 `kyte_photon` 变为测试/demo 的 INTERFACE 组合 target；
-正式客户端和独立服务端分别链接自己的实现。
+The original `PhotonChunkClient` remains a compatible alias for the source code of `ChunkServerClient`. `InternalChunkClient` now uses the new proxy directly. The old `kyte_photon` has been changed to target the INTERFACE combination for testing/demo purposes. The official client and independent server will each link to their own implementations.
 
-## 运行与接口契约
+## Runtime and interface contract
 
-当前版本已经提供有界 RPC 连接池、跨 Chunk 并行、同 Chunk 写聚合、精细错误码和 GetChunkInfo。
-一个 handle 保持一个私有 OS/Photon owner；普通用户线程无需接触 Photon。
+The current version provides a bounded RPC connection pool, cross-chunk parallelism, chunk-level write aggregation, detailed error codes, and GetChunkInfo. A handle maintains a private OS/Photon owner. Ordinary user threads do not need to interact with Photon.
 
-| 用户接口 | Client C ABI | 语义 |
+| User interface | Client C ABI | Semantics |
 |---|---|---|
-| `CreateChunk` | `kytestore_chunk_create` | 上层传入 ID。已占用返回 AlreadyExists，回收中返回 Busy，回收完成后可显式新建空 Chunk |
-| `CreateChunk(id, options)` | `kytestore_chunk_create_with_options` | 指定正的逻辑容量和预分配策略。 |
-| `AppendChunk(id, unique_id, expect_offset, data)` | `kytestore_chunk_append_with_result` | 必须给出逻辑起点。CS 不匹配时回传本地 EOF、节点、盘和实例。 |
-| `ChunkAppendTask::Write(sdk, data)` | 同上 | 写任务保存一个 Chunk 的 expect_offset，回执成功后推进。 |
-| `MarkChunkReadOnly(mismatch)` | `kytestore_chunk_mark_readonly` | 客户端显式隔离回执所指 Chunk，服务端核对实例和 EOF 后提交 journal |
-| `ReadChunk` | 内部使用 `kytestore_chunk_read_allocated` | 精确读取；失败字符串为空 |
-| `ReadChunkInto` | `kytestore_chunk_read_into` | 借用目的 buffer；失败后丢弃可能收到的部分内容 |
-| `GetChunkInfo` | `kytestore_chunk_get_info` | observed size / capacity / preallocate / 五种状态 / seal time / chunk_journal_sn / 恢复标记 |
-| `TrimChunk / SealChunk / DeleteChunk` | `kytestore_chunk_trim / seal / delete` | 维护操作仍与同 Chunk 写入串行 |
+| `CreateChunk` | `kytestore_chunk_create` | Upper layer input ID. AlreadyExists for occupied status, Busy for recycling process, and an empty Chunk can be explicitly created after recycling is completed. |
+| `CreateChunk(id, options)` | `kytestore_chunk_create_with_options` | Specify the correct logical capacity and pre-allocation strategy. |
+| `AppendChunk(id, unique_id, expect_offset, data)` | `kytestore_chunk_append_with_result` | The logical starting point must be provided. When CS does not match, return local EOF, node, disk, and instance. |
+| `ChunkAppendTask::Write(sdk, data)` | Same as above | The write task saves the expect_offset of a Chunk, and advances after the acknowledgment is successful. |
+| `MarkChunkReadOnly(mismatch)` | `kytestore_chunk_mark_readonly` | The client explicitly isolates the Chunk referred to in the acknowledgment, and the server checks the instance and EOF before submitting the journal. |
+| `ReadChunk` | `kytestore_chunk_read_allocated` | Exact reading. Failure string is empty. |
+| `ReadChunkInto` | `kytestore_chunk_read_into` | Borrow the target buffer. Discard the possibly received partial content after failure. |
+| `GetChunkInfo` | `kytestore_chunk_get_info` | observed size / capacity / preallocate / five states / seal time / chunk_journal_sn / recovery marker |
+| `TrimChunk / SealChunk / DeleteChunk` | `kytestore_chunk_trim / seal / delete` | Maintenance operations are still written serially to the same Chunk. |
 
-原 C `kytestore_chunk_read` 保留失败不修改输出 buffer 的契约。
-单次 Append/Read（含 ReadInto）soft limit 为 **16 MiB**（稀疏 WARNING），
-hard limit 为 **64 MiB**（超出返回 `KYTESTORE_REQUEST_TOO_LARGE`）。4 MiB 只是聚合目标，
-合法大请求独立发送。默认在途预算 256 MiB，资源暂时不足仍返回 Busy。
-SDK Read 通过分配回调在预留成功后复用最终字符串，直接接收并校验整帧 CRC，失败清空输出。
-普通 Append ACK 表示 IO 完成。已发出的 RPC 在完整响应到达前断连时，读、查询和修改均返回 OutcomeUnknown。读可重新发起，修改交给调用方对账。追加在收到成功响应后填入实际起点，失败时保留 UINT64_MAX。
-完整的边界检查、状态码表、异常停机对账、并发与资源生命周期见
-[单机 API 契约](single-node-api.md)，性能和连接数建议见 [性能记录](../benchmarks/2026-11-17/single-node-performance.md)。
+The original C `kytestore_chunk_read` retains the failure status without modifying the output buffer contract. The soft limit for a single Append/Read (including ReadInto) is **16 MiB** (sparse WARNING), and the hard limit is **64 MiB** (exceeding returns `KYTESTORE_REQUEST_TOO_LARGE`). 4 MiB is just an aggregate target. Legitimate large requests are sent independently. The default in-transit budget is 256 MiB. If resources are temporarily insufficient, the request will still return Busy. The SDK Read method reuses the final string after successful allocation in the callback, directly receives and verifies the entire frame's CRC, and clears the output if there is a failure. A normal Append ACK indicates that IO is complete. For issued RPCs that disconnect before a complete response arrives, read, query, and modify operations all return OutcomeUnknown. Reading can be re-initiated, while modifications are handled by the caller for reconciliation. The actual starting point is filled in after receiving a successful response. If it fails, UINT64_MAX is retained. For a complete list of boundary checks, status code tables, exception reconciliation, concurrency, and resource lifecycle, refer to [Stand-alone API contract](single-node-api.md). For performance and connection numbers, see [Performance records](../benchmarks/2026-11-17/single-node-performance.md).
 
-RPC 使用 wire v11。每条连接先发送 BindTarget，确认目标 node_id 和 disk_id。连接池共享这对 ID 与地址版本。握手发现错盘立即重查，连接或普通请求连续失败默认三次后重新查址并握手。未发送任何字节的业务请求可在原期限内重试一次，已发出、结果未知的写入由调用方对账。[目标绑定与重连](../publish/sdk.md#target-binding-and-reconnection)
-C 头文件仅使用固定宽度整数、指针、opaque handle、分配回调和调用方所有的错误缓冲区。
-原 options/init/open 布局保留；新增 options_v2/init_v2/open_v2，C++ SDK 使用 v2。
-标准库对象和异常不跨越 C ABI；ELF SONAME 为 `libkytestore_client.so.4`，
-符号版本为 `KYTESTORE_CLIENT_4`，只导出 24 个 `kytestore_*` 函数。
+RPC uses wire v11. Each connection first sends BindTarget, confirming the target node_id and disk_id. The connection pool shares these IDs with the address version. If the handshake fails to find the correct disk, the process is rechecked immediately. For business requests that fail consecutively three times, the address is rechecked and the handshake is performed again. Business requests that have not sent any bytes can be retried once within the original duration. For writes that have been sent but for which the result is unknown, the caller is responsible for reconciliation. [Target binding and reconnection](../publish/sdk.md#target-binding-and-reconnection) The C header file only uses fixed-width integers, pointers, opaque handles, allocation callbacks, and all error buffers from the caller. The original options/init/open layout is retained. The new options_v2/init_v2/open_v2 is introduced, and the C++ SDK uses version v2. Standard library objects and exceptions do not cross the C ABI. The ELF SONAME is `libkytestore_client.so.4`, and the symbol version is `KYTESTORE_CLIENT_4`. Only 24 `kytestore_*` functions are exported.
 
-## 编译与安装
+## Build and installation
 
-依赖版本见 [THIRD_PARTY.md](../../THIRD_PARTY.md)。Photon 的静态库及其他静态依赖必须支持 PIC，
-以便链接进共享库；本次使用固定 SHA 的 Photon，以 `CMAKE_POSITION_INDEPENDENT_CODE=ON` 构建。
-服务端及库内部使用 C++20；安装后的 C++ SDK 仅要求 C++17，C API 可由 C 编译器直接使用。
-仓库程序默认链接 jemalloc，需要其开发库；可用 `-DKYTE_PROCESS_ALLOCATOR=system`
-选择系统分配器（包括只构建 Client 的场景）。Client 共享库本身不强制宿主使用 jemalloc。
+The dependent versions can be found in [THIRD_PARTY.md](../../THIRD_PARTY.md). The static libraries and other static dependencies of Photon must support PIC in order to be linked into the shared library. This version of Photon uses a fixed SHA, and is built with `CMAKE_POSITION_INDEPENDENT_CODE=ON`. The server and library internally use C++20. The installed C++ SDK only requires C++17. The C API can be used directly by the C compiler. The repository program defaults to linking with jemalloc, and requires its development libraries. You can use `-DKYTE_PROCESS_ALLOCATOR=system` to choose the system allocator (including scenarios where only the Client is built). The Client shared library itself does not require the host to use jemalloc.
 
 ```sh
 cmake -S . -B build-client -DCMAKE_BUILD_TYPE=Release \
@@ -102,18 +81,13 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client
 ```
 
-默认构建安装面向应用的 Blob SDK 和 C ABI。`KYTE_ENABLE_PHOTON=ON` 另外安装内部单盘 Client。C/C++ Blob 应用链接 `KyteStore::sdk_cpp`，单盘工具链接 `KyteStore::client` 并显式包含 Chunk 接口。完整的外部工程示例使用安装包进行验证。[Blob 接口](../publish/sdk.md#blob-interface) · [单盘示例](../publish/sdk.md#build-a-single-node-chunk-sdk-example)
+The default build installs the application-oriented Blob SDK and C ABI. With `KYTE_ENABLE_PHOTON=ON`, the internal single-disk Client is also installed. C/C++ Blob applications can link to `KyteStore::sdk_cpp`, and single-disk tools can link to `KyteStore::client`, while explicitly including the Chunk interface. The complete external project can be verified using the installation package. [Blob interface](../publish/sdk.md#blob-interface) · [Single disk example](../publish/sdk.md#build-a-single-node-chunk-sdk-example)
 
-## 验证
+## Verification
 
-启用 Photon 后，CTest 中的 `client_library_process` 分别启动独立服务端、纯 C 程序和 C++ SDK 程序。
-它验证六种操作、二进制内容、文件长度、12 个跨 Chunk 调用线程、同 Chunk 任务游标与并发显式 offset、多个 SDK handle、移动所有权，
-以及正常服务重启后的 Writable/Sealed 恢复与继续追加。既有 `photon_file_process` 另覆盖 SIGKILL 后恢复。
-`client_runtime` 用可控 TCP peer 检查失联、结果未知、不重放、数量/字节预算、超时、闲置后分段响应及 Shutdown 排空。
-`client_parallel` 检查并行 channel、单写聚合、容量拆分、聚合结果未知与直接读取失败。
-`client_module_boundaries` 检查共享库导出符号与服务端/客户端实现隔离。
+With Photon enabled, the CTest case `client_library_process` starts a separate server, a C application and a C++ SDK application. It verifies six operations, binary payloads, file lengths, 12 caller threads across Chunks, same-Chunk task cursors with concurrent explicit offsets, multiple SDK handles, move ownership, recovery of Writable and Sealed Chunks after orderly restart, and continued Append. The existing `photon_file_process` also covers recovery after SIGKILL. Using a controlled TCP peer, `client_runtime` tests disconnection, uncertain outcomes, replay prevention, count and byte budgets, timeouts, segmented replies after idle periods, and draining during Shutdown. The `client_parallel` case checks parallel channels, single-writer batching, splitting to capacity, uncertain batch outcomes and direct-read failures. Finally, `client_module_boundaries` checks exported shared-library symbols and separation of server and client implementations.
 
-安装后再从独立 CMake 工程验证：
+Verification after installation using an independent CMake project:
 
 ```sh
 cmake -S tests/ut/installed_consumer -B build-consumer \
@@ -124,19 +98,12 @@ cmake --build build-consumer -j4
 ctest --test-dir build-consumer --output-on-failure
 ```
 
-独立安装包的验证项目见 [CMake 消费端](../../tests/ut/installed_consumer/CMakeLists.txt)。
+The verification items for the standalone installation package can be found in [CMake consumer side](../../tests/ut/installed_consumer/CMakeLists.txt).
 
 
-## Client 观测接口
+## Client observability API
 
-`ChunkSdkOptions::metrics_sample_every` 默认 64，与 ChunkServer 的同名设置独立；0 只保留计数与队列，
-1 全量计时，N 按有效 Append/Read 请求以 1/N 概率采样（范围 0–1000000）。
-`ChunkSdk::GetMetrics(ChunkSdkMetrics&)` / `kytestore_client_get_metrics` 返回固定大小、无指针的快照；
-`ChunkSdk::GetMetricsText(std::string&)` / `kytestore_client_metrics_text` 导出 OpenMetrics 1.0 文本。
-C 快照调用方初始化 `struct_size=sizeof(snapshot)`、`version=KYTESTORE_CLIENT_METRICS_VERSION`。
-C 的 GetInfo 输出使用 `KYTESTORE_CHUNK_INFO_VERSION`，其中 `preallocate` 表示创建时选定的策略。
-文本接口 `NULL,0` 可查询所需大小（含 NUL），小缓冲区返回 InvalidArgument 且不修改缓冲区；
-生产 exporter 可直接预留 `KYTESTORE_CLIENT_METRICS_TEXT_CAPACITY`（128 KiB），避免两次查询间长度变化。
+`ChunkSdkOptions::metrics_sample_every` defaults to 64, independently of the ChunkServer setting of the same name. With 0, only counters and queues are collected. With 1, every valid Append or Read is timed. A value N samples each valid request with probability 1/N (range 0–1000000). `ChunkSdk::GetMetrics(ChunkSdkMetrics&)` and `kytestore_client_get_metrics` return a fixed-size snapshot containing no pointers. `ChunkSdk::GetMetricsText(std::string&)` and `kytestore_client_metrics_text` export OpenMetrics 1.0 text. A C caller initializes `struct_size=sizeof(snapshot)` and `version=KYTESTORE_CLIENT_METRICS_VERSION`. C GetInfo uses `KYTESTORE_CHUNK_INFO_VERSION`, and `preallocate` reports the policy selected at creation. Pass `NULL,0` to the text interface to query the required size including the NUL terminator. A short buffer returns InvalidArgument and its contents remain untouched. A production exporter can reserve `KYTESTORE_CLIENT_METRICS_TEXT_CAPACITY` (128 KiB) to handle changes between calls.
 
 ```cpp
 kytestore::ChunkSdkOptions options;
@@ -151,50 +118,30 @@ if (status.ok()) {
 }
 ```
 
-客户端指标属于应用进程中的一个 SDK handle，用户 exporter 可为不同 handle 添加受控的实例标签。
-SDK 内部不启动 HTTP listener 或额外上报线程，也不把客户端指标混入服务器自身的快照。
-纯 C/C++17 消费者不需要 Photon、Prometheus、Curl 或 protobuf 头文件。
-C options_v2 按当前大小严格校验，新增采样字段后需重新编译；不接受旧 v2 布局。
+Client metrics belong to an SDK handle within the application process. The user exporter can add controlled instance tags for different handles. The SDK does not initiate an HTTP listener or additional reporting threads, nor does it mix client metrics into the server's own snapshots. Pure C/C++17 consumers do not require Photon, Prometheus, Curl, or protobuf header files. The C options_v2 is strictly verified by its current size, and recompilation is required after adding new sampling fields. The old v2 layout is not accepted.
 
-| 计时口径 | 阶段 | 边界 |
+| Timing definition | Phase | Boundary |
 |---|---|---|
-| 每个原始请求 | bridge_wait | 首次获取 ClientCore 原生桥接锁 |
-| 每个原始请求 | prepare | Read 资源预留后在调用线程执行分配回调，含再次获取桥接锁 |
-| 每个原始请求 | queue_wait | 入队到被选中或取消，包含等待 channel、同 Chunk writer 和 owner 调度 |
-| 每个原始请求 | execute | 被选中到结果就绪，包含聚合组共享的执行时间 |
-| 每个原始请求 | caller_resume | 结果就绪到调用线程醒来并重新取得锁 |
-| 每个原始请求 | total | 通过参数校验后到 ClientCore 返回前；含上述阶段及其间的管理工作 |
-| 每个派发组 | select / dispatch | owner 扫描队列、选择聚合组；选择完成到 lane 协程运行 |
-| 每个派发组 | prepare | 建连、offset/capacity 查询和拆批准备 |
-| 每个派发组 | request_crc / request_crc_work | 请求整帧 CRC 阶段总时间；其中真正执行 CRC 的片段时间，不含协作让出 |
-| 每个派发组 | send / response_wait | writev 到本机传输栈完成；等待完整响应头 |
-| 每个派发组 | response_body / response_crc | 接收响应体并校验；头和响应片段的 CRC 计算 |
+| Per original request | bridge_wait | First acquisition of ClientCore native bridge lock |
+| Per original request | prepare | Resource reservation before calling the thread execution callback, including reacquiring the bridge lock |
+| Per original request | queue_wait | Enqueueing to be selected or canceled, including waiting for the channel, coordinating with the Chunk writer and owner scheduling |
+| Per original request | execute | Being selected until the result is ready, including the execution time of the aggregate group sharing |
+| Per original request | caller_resume | Result ready until the calling thread wakes up and reacquires the lock |
+| Per original request | total | After passing the parameter verification until the ClientCore returns. Including the above stages and the management work in between |
+| Per dispatched batch | select / dispatch | Owner scan queue, selecting the aggregate group. From selection completion to lane coroutine execution |
+| Per dispatched batch | prepare | Establishing connections, offset/capacity queries, and batch splitting preparation |
+| Per dispatched batch | request_crc / request_crc_work | Total time for the entire frame CRC phase. The actual time for CRC execution, excluding time spent on collaborative handoffs |
+| Per dispatched batch | send / response_wait | writev to the local transmission stack is completed. Waiting for a complete response header |
+| Per dispatched batch | response_body / response_crc | Receiving the response body and verifying it. Calculating the CRC for the header and response segments |
 
-派发组采用首请求的采样决定，避免“任一 fragment 被采样就采整个组”造成大聚合组过采样。
-一个组即使包含 32 个请求，CRC 也只入账一个组样本；容量不足拆成多个 RPC 时，阶段累加到原派发组。
-`groups` 表示派发组数，不等同于网络 RPC 数（准备失败可能未发送，拆批可能发送多个 RPC）。
-每请求计时和每组计时是不同口径，`execute` 与 group 阶段重叠，`request_crc_work` 包含于
-`request_crc`，响应 CRC 也与 body 接收部分重叠；不可直接相加，更不能将各层 P99 相加。
-无采样阶段不生成观察样本，微秒级的极短操作可能记录为 0。
+The distribution group adopts the sampling method based on the first request, to avoid over-sampling the entire group if any fragment is sampled. Even if a group contains 32 requests, the CRC will only record one group sample. When the capacity is insufficient and the group is split into multiple RPCs, the phase will be added to the original distribution group. `groups` represents the number of distribution groups, which is not equivalent to the number of network RPCs (some requests may not be sent due to preparation failures, and multiple RPCs may be sent during splitting). The request timing and group timing are of different scales. The `execute` phase overlaps with the group phase, and `request_crc_work` is included in `request_crc`. The response CRC also overlaps with the body reception part. They cannot be directly added together, and the P99 values at each layer cannot be added together. Without sampling, no observation samples are generated. Very short operations in microseconds may be recorded as 0.
 
-所有队列/请求/拒绝计数保持全量。快照 version 2 包含 queued、preparing、executing、completing、inflight 及字节预算，
-排队最老年龄、峰值、受活跃 writer 阻塞的请求数、active/peak/retired channels、请求/字节拒绝数及排队超时数。
-queued_bytes 是排队请求的预算占用（8192 + 2 × payload），不是纯网络 payload。
-峰值自 handle 创建累计；失败和关闭路径同样归还资源。参数校验直接拒绝的请求没有进入 ClientCore 计数。
-快照在已有桥接锁下复制，writer_blocked 扫描当前排队请求；文本编码在锁外执行。
-建议低频抓取（例如 30 秒），不要将文本编码放入每请求回调。
+All queue/request/rejection counts are maintained in full detail. The snapshot version 2 includes queued, preparing, executing, completing, inflight, and byte budget information. It also includes the oldest age of queued requests, peak values, number of requests blocked by active writers, active/peak/retired channels, number of requests/byte rejections, and number of queue timeout occurrences. queued_bytes represents the budget allocated to queued requests (8192 + 2 × payload), not just the pure network payload. Peak values are accumulated since the handle was created. Failed and closed paths also return resources. Requests that are directly rejected due to parameter validation do not enter the ClientCore count. Snapshots are copied under existing bridge locks, and writer_blocked scans the current queued requests. Text encoding is executed outside of locks. It is recommended to perform infrequent retrievals (e.g., every 30 seconds), and do not include text encoding in each request callback.
 
-详细性能与队列覆盖见 [客户端计时与队列报告](../benchmarks/2026-11-17/client-metrics-performance.md)。
+For detailed performance and queue coverage, see [Client timing and queue reporting](../benchmarks/2026-11-17/client-metrics-performance.md).
 
-## 排队与内存上限
+## Queue and memory limits
 
-`max_inflight_requests=256` 与 `max_inflight_bytes=256 MiB` 同时限制一个 Client handle
-的 preparing + queued + executing + completing。每个请求保守计费 `8192 + 2 × payload_length`，
-非数据请求计费 8192；聚合不解除单请求额度。Read 分配回调只能在取得额度后执行。
-RPC 已完成但调用线程尚未取回结果时仍占额度，避免慢调用线程绕开 Read 内存限制。
-单请求超过总预算返回 RequestTooLarge；暂时没有额度返回 Busy，尚未发送请求，不等待一个无界外部队列。
-排队超时、分配失败、关闭、通道异常和完成领取均归还额度；调用方提供的 buffer 必须存活至返回。
+`max_inflight_bytes=256 MiB` and `max_inflight_requests=256` limit the total number of preparing, queuing, executing, and completing operations for a Client handle. Each request is charged conservatively at `8192 + 2 × payload_length`. For non-data requests, a charge of 8192 is applied. The quota for a single request is not released upon aggregation. Read allocation callbacks can only be executed after the quota is obtained. Quotas are retained even when RPC operations are completed but the calling thread has not yet retrieved the results, to prevent slow threads from bypassing Read memory limits. If a single request exceeds the total budget, "RequestTooLarge" is returned. If there is no available quota, "Busy" is returned. No unbounded external queue is waited for when the request has not been sent. Quota is reclaimed in case of queue timeout, allocation failure, closure, channel exception, or successful retrieval. The buffer provided by the caller must remain alive until the operation is completed.
 
-快照与 OpenMetrics 提供 request_limit / byte_limit、inflight_peak_bytes、completing_requests 等。
-这是每 handle 的准入预算，不是整个宿主进程的 RSS 限制：应用自己创建的线程/输入、已返回的 Read
-结果、多个 Client handle 和固定运行时栈仍须由应用规划。不要建立无界重试线程队列。
+Snapshot and OpenMetrics provide metrics such as request_limit / byte_limit, inflight_peak_bytes, and completing_requests. These are the access budgets per handle, not the RSS limits of the entire host process. Applications must plan for the threads created by themselves, the returned Read results, multiple Client handles, and the fixed runtime stack. Do not create unbounded retry thread queues.

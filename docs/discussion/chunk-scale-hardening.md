@@ -1,42 +1,32 @@
-# ChunkServer 规模加固与下一阶段计划
+# ChunkServer scaling and hardening plan
 
-更新：2026-11-17。此处将用户提到的 FB 按 FD（文件描述符）处理。
-保持单 Chunk 单写、普通 Append 无逐写 WAL、best-effort 重启恢复。
+Update: 2026-11-17. The FB mentioned by the user is processed as FD (file descriptor). The single Chunk single-write policy is maintained, there is no WAL writing for ordinary Append operations, and the restart recovery is done in a best-effort manner.
 
-## 本轮交付
+## Changes delivered
 
-| 任务 | 实现与语义 | 代价 / 范围 |
+| Task | Implementation and semantics | Cost / scope |
 |---|---|---|
-| 不保存 Trim 位图 | 删除 SPDK Trim xattr/bitmap；文件 punch-hole、SPDK write-zeroes；读废弃范围允许零或 CRC 错误 | SPDK 全零内部完整页错误不隔离整个 Chunk，也不触发全局过载退避；非零损坏和异常尾页仍隔离。Trim 不释放 thick spdk blob 的 cluster |
-| Client 队列与内存 | 每 handle 同时受请求数与保守字节预算限制；覆盖准备、排队、执行以及完成待领取；Read 分配前先预留 | 默认 256 请求 / 256 MiB；每请求 8192 + 2×payload 字节，聚合不退还额度；不等于应用总 RSS 或多 handle 共享预算 |
-| 空 Writable 恢复 | 文件及预分配 spdk blob 校验本代 EMPTY header；薄分配检查原生 header 和分配表 | 健康空预分配对象读取 1 页，薄分配读取 0 个数据页。首个预分配数据页在其他页之前持久化。[创建和首写实测](spdk-blob-writes.md) |
-| FD / spdk blob 回收 | 共用有上限的句柄缓存与空闲 LRU，默认 256 个句柄。SPDK 枚举只保留 locator。 | 借出的句柄会被保护，缓存无可驱逐句柄时返回 Busy。SPDK 的不同 ID 可以并发创建、冷打开和驱逐，同一 ID 的冷读共享打开。 |
-| Delete 重试 | 启动识别已有 tombstone 的残留对象，后台重试文件 unlink 或 spdk blob 删除及同步，成功后释放物理映射 | 单机在回收期间拒绝同 ID Create，回收后可显式新建。unknown orphan 和重复映射保留诊断证据 |
+| Do not save the Trim bitmap. | Remove the SPDK Trim xattr and bitmap. The file backend punches holes and SPDK writes zeros. A read of a discarded range may return zeros or a CRC error. | SPDK with zero internal complete page errors does not isolate the entire Chunk, nor does it trigger global overload avoidance. Non-zero damages and abnormal end pages are still isolated. Trim does not release the thick spdk blob cluster. |
+| Client queues and memory | Each handle is limited by the number of requests received simultaneously and the conservative byte budget. It covers preparation, queuing, execution, and completion of pending tasks. Resources are reserved before allocation for reading. | Default: 256 requests per 256 MiB. Each request requires 8192 + 2×payload bytes. Aggregated requests do not refund quotas. Does not equal the total RSS of the application or the budget shared by multiple handles. |
+| Empty Writable Recovery | The file and pre-allocated spdk blob check the current generation EMPTY header. Thin allocation checks the native header and allocation table. | Health air preallocation object reads 1 page, thin preallocation reads 0 data pages. The first preallocated data page is persisted before the other pages.[Creation and initial write testing](spdk-blob-writes.md) |
+| FD / spdk blob recycling | Shared handle cache with an upper limit and idle LRU, default is 256 handles. SPDK enumeration only retains the locator. | The borrowed handles are protected. When no handles can be evicted from the cache, it returns “Busy”. Different IDs in SPDK can be used for concurrent creation, cold opening, and eviction. Handles with the same ID can be shared for cold reading purposes. |
+| Delete Retry | Start identifying residual objects with existing tombstones. Retry the unlink operation or delete and synchronize the spdk blob in the background. Release the physical mapping after successful completion. | The node rejects Create for the same ID while reclamation is pending. The ID can be created again after reclamation. It retains evidence of unidentified orphan objects and duplicate mappings for diagnosis. |
 
-冷打开/淘汰、DMA 准备或首写标记失败，会保留原始错误码及内部“数据 IO 尚未开始”证据。
-Read、尚未写出任何批次的 Append、尚未写 footer 的 Seal 可失败重试，不把目标 Chunk 误标 Broken。
-实际缺失/损坏、数据 IO 失败或已经部分写出的 Append 仍沿用隔离规则。
+Cold startup/elimination, DMA preparation, or write flag failure will retain the original error code and internal evidence of "data IO has not yet started". Read operations, Append operations that have not yet written any batches, and Seal operations that have not yet written the footer can fail and be retried without falsely marking the target Chunk as Broken. For actual missing/damaged data, data IO failures, or Append operations that have been partially written, the isolation rules will still apply.
 
-**不能按“页有效/无效”直接二分尾部。** 内部 Trim、CRC 损坏、torn write 都会破坏单调性。
-本轮选用可证明的空 spdk blob 快速路径；没有把检查首个零页当作整 Chunk 为空的证据。
-首写多一次持久化屏障是明确的性能取舍，尤其要在真实 NVMe 上单独评估首写 P99。
+**It is not possible to directly split the tail based on "page valid/invalid".** Internal Trim operations, CRC errors, and other issues can all corrupt the monotonicity of the data structure. In this round, a proofable empty spdk blob fast path is used. The check for the first zero-page is not considered as evidence that the entire Chunk is empty. Adding an extra persistence barrier at the beginning of the write process is a clear choice between performance and efficiency. It’s especially important to evaluate the P99 performance under real NVMe conditions.
 
-当前 Blobstore type 为 `KyteChunkV4`，身份属性为 `kyte.chunk-header.v1`，数据页及 footer 为 format 4，journal 为 format 8，checkpoint 体为 format 7。[格式与恢复](lifecycle-recovery.md)
+The current Blobstore type is `KyteChunkV4`. The identity attribute is `kyte.chunk-header.v1`. The data page and footer are in format 4, the journal is in format 8, and the checkpoint is in format 7. [Format and recovery](lifecycle-recovery.md)
 
-## 下一阶段（按顺序）
+## Next steps in order
 
-| 优先级 / 顺序 | 当前剩余问题 | 具体交付与验收 |
+| Priority / order | Remaining issue | Deliverable and acceptance criteria |
 |---|---|---|
-| P0 / 1，已实现 | 目录和 locator 共享默认 64 MiB 字节额度，统一记录数上限；Create 先准备目录；checkpoint 分批构建并校验后发布 | **元数据容量治理**：Quota / OOM 不进入损坏回退；无全量解码副本，维护缓冲预分配。实现和验收见 [专项记录](metadata-capacity.md) |
-| 容量治理 | 物理回收后释放 Deleted 的目录名额，SPDK 后台对账发现孤儿、缺失与重复映射 | 对账结果保留供诊断。仍需上层提供归属证明及健康副本，再接入物理处置与数据修复 |
-| P1 / 3 | 有写入历史的预分配 spdk blob 仍可能扫描大段空白；首次写屏障尚无真实设备数据 | **恢复与冷启动基准**：真实 AIO/NVMe 分开测 Create、首写、后续 Append、空/稀疏/满 Chunk 恢复；研究粗粒度已分配段或写入上界提示，任何提示失效必须回退，不能再引入逐 Append journal |
-| P1 / 4 | 工作集超过句柄缓存容量时会频繁冷打开。SPDK 已移除不同 ID 的物理目录锁等待。文件后端采用平铺目录。此前元数据治理后的跨 Chunk 写吞吐下降 4.57%，仍待归因。 | 固定 CPU 拓扑与频率，区分 Client、目录更新、pin/LRU 和代码布局的成本。在 1 千和 10 万实际对象上测随机热度、混合读写和 4/64/256/4096 个句柄的缓存，观察 miss、eviction、Busy、FD、RSS 和 P99，再决定是否调整预取和目录分桶。[创建并发验收](../../tests/chaos/results/2026-11-18-blob-concurrency/summary.json) |
-| P1 / 5 | SDK 多 handle 总内存、固定 fiber 栈、已返回结果不在单 handle 在途预算内；连接长时间空闲/设备永不完成也有退出边界 | **进程资源与长稳**：可选共享 Client 预算、固定运行时成本披露；连接 idle/request deadline 分离与安全重连（禁止重放不确定修改）；挂死设备停止准入、诊断和退出策略；cgroup 限制下长稳与混沌 |
-| P2 / 6 | 4096 物理页中只有 4090 payload，页封装和解包仍复制，页 CRC 未绑定 chunk/page identity | **layout 实验**：对比完整 4 KiB payload + 分组 checksum/identity 元数据、当前布局；同时测 CPU、IO 放大、小尾页、恢复与 Trim，只有证明净收益才升级格式。全链路 zero-copy 仍不能宣称已完成 |
+| P0 / 1, already implemented | The directory and locator share a default quota of 64 MiB bytes, with a unified limit on the number of records. Create prepares the directory first. Checkpoints are built in batches, verified, and then released. | **Metadata capacity management**: Quotas/OOM issues are not handled through corruption rollback. No full decoding copies are maintained, and buffer pre-allocations are kept. For implementation and acceptance, refer to [Special records](metadata-capacity.md) |
+| Capacity management | After physical recycling, the Deleted directory quota is released. SPDK backend reconciliation identifies orphaned, missing, and duplicate mappings. | Reconciliation results are retained for diagnosis. It is still necessary for the upper level to provide ownership confirmation and healthy replicas, then proceed with physical disposal and data repair. |
+| P1 / 3 | Pre-allocated spdk blobs with write history may still scan large areas of blank space. The first write barrier does not have real device data. | **Recovery and cold start benchmarks**: Realistic AIO/NVMe scenarios include separate measurements for Create, initial write, subsequent Append, and empty/sparse/full Chunk recovery. The study considers coarse-grained allocated segments or upper-bound write hints. If any hint fails, the system must revert to the previous state, avoiding the introduction of per-Append journaling. |
+| P1 / 4 | When the working set exceeds the handle cache capacity, frequent cold opens occur. SPDK has removed physical directory locks for different IDs. The file backend uses a tiling directory approach. The write throughput across chunks after metadata governance decreased by 4.57%, and the cause is still being attributed. | Fix CPU topology and frequency to distinguish Client, directory-update, pin/LRU and code-layout costs. With 1,000 and 100,000 real objects, vary access popularity, mixed reads and writes, and handle-cache sizes of 4/64/256/4096. Measure misses, evictions, Busy, FD count, RSS and P99 before changing prefetch or directory partitioning. [Concurrent Create tests](../../tests/chaos/results/2026-11-18-blob-concurrency/summary.json) |
+| P1 / 5 | The total memory of multiple SDK handles, fixed fiber stack, and results that exceed the budget of a single handle are not processed. Connections that are idle for a long time or devices that never complete also have an exit boundary. | **Process Resources and Stability**: Optional disclosure of shared client budgets and fixed runtime costs. Separation of connection idleness/request deadlines and security reconnection (prohibiting replay of uncertain modifications). Strategies for stopping, diagnosing, and exiting from dead devices. Stability and chaos control under cgroup restrictions |
+| P2 / 6 | In 4096 physical pages, only 4090 are payload space. Page encapsulation and deencapsulation are still replicated. Page CRC is not bound to chunk/page identity. | **Layout Experiment**: Compare the complete 4 KiB payload with packet checksum/identity metadata and the current layout. Simultaneously measure CPU and IO performance, small tail pages, recovery, and Trim operations. The format will only be upgraded if there is a net improvement. The full-link zero-copy technology still cannot be claimed to be fully implemented. |
 
-本轮测试和性能证据见 [验收记录](../../tests/ut/results/2026-11-17-scale/README.md)。
-Debug 43/43、Release 40/40、最小构建 10/10、独立安装消费者 1/1；生产行覆盖率 94.52%。
-SPDK malloc 默认缓存跨 Chunk 吞吐接近基线，小缓存强制淘汰有明确开销；聚合写短跑回退未稳定复现，
-单 Chunk 读仍有小幅回退。完整数据见 [性能复测](../../tests/benchmarks/results/2026-11-17-scale/README.md)。
-句柄数量有界不意味着百万实际 Chunk 已经过压测。以上是规模加固前一轮基线；
-元数据治理结果见 [专项记录](metadata-capacity.md)，下一项优先处理 P0 / 2 的可审计回收。
+Tests passed in Debug (43/43), Release (40/40), the minimal build (10/10) and an independent installed consumer (1/1). Production line coverage was 94.52%. On SPDK malloc with the default cache, cross-Chunk throughput was close to baseline. Forced eviction from a small cache had a measurable cost. The short aggregated-write regression did not reproduce consistently, and single-Chunk reads still showed a small regression. A bounded handle count alone does not establish performance with a million physical Chunks. This was the baseline before scale hardening. The subsequent metadata work is documented separately. Auditable reclamation (P0 / 2) was next in priority. [Acceptance record](../../tests/ut/results/2026-11-17-scale/README.md) · [Performance retests](../../tests/benchmarks/results/2026-11-17-scale/README.md) · [Metadata capacity](metadata-capacity.md)

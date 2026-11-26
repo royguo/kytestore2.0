@@ -1,22 +1,22 @@
-# Blob SDK 读写路径与 MetaServer 分工
+# Blob SDK data paths and MetaServer responsibilities
 
-这是一份分布式 Blob 设计提案。普通追加完成于 ChunkServer（CS）的副本回执，已知范围的读取由 SDK 直接访问 CS。MetaServer（MS）负责写者、放置、段边界、Blob 尾部截断、头部释放和删除决定，并保存 Chunk 内部的 Trim 清单。当前仓库已提供 Blob SDK 门面、单盘 Chunk Client 和 RootServer（RS）成员服务。MS 的 Blob 数据服务及下述会话、换段、接管协议仍待实现。[现有 SDK 接口](../publish/sdk.md) · [MS 服务入口](../../src/metaserver/metaserver.cc) · [MS 接口与 MySQL 设计](metaserver-api-and-mysql.md)
+This is a proposal for distributed Blob design. Regular appends are completed in ChunkServer (CS) replicas, while range-based reads are accessed directly through the SDK to CS. MetaServer (MS) is responsible for write operations, placement, segment boundaries, Blob tail truncation, header release, and deletion decisions, as well as maintaining a Trim list within Chunks. The current repository provides Blob SDK interfaces, single-disk Chunk Clients, and RootServer (RS) member services. MS's Blob data services, as well as the following protocols such as session switching and takeover, are still to be implemented. [Existing SDK Interfaces](../publish/sdk.md) · [MS Service Entrance](../../src/metaserver/metaserver.cc) · [MS Interfaces and MySQL Design](metaserver-api-and-mysql.md)
 
-## 前台调用路径
+## Foreground call paths
 
-常规读写的计数以三副本、一个请求位于一个段、已打开句柄、路由和连接有效为前提。打开或换段按已有有效 SDK 会话核算。表中“轮”表示相互依赖的网络往返，三副本并发发送只算一轮。重试、后台续租、数据损坏和跨段另计。
+The counting of regular reads and writes is based on the premise of three replicas, one request per segment, open handles, valid routing and connections. Opening or switching segments is calculated based on existing valid SDK sessions. The term "round" in the table represents interdependent network round-trips. Concurrent sending with three replicas is only counted as one round. Retries, background renewals, data corruption, and cross-segment operations are counted separately.
 
-| 场景 | SDK 的执行顺序 | 前台 MS RPC |
+| Scenario | SDK execution order | Foreground MS RPC |
 |---|---|---:|
-| 首次按名称找对象 | `LookupBlobId` 取得该名称当前绑定的 ID，接下来按这个 ID 打开。已持有 ID 可直接打开 | 名称查询 1 次，打开另计 |
-| 普通 Append | 使用本地写游标，将同一份数据并行写入三个 CS，核对三份成功回执后完成调用 | 0 |
-| PRead 命中已知可读区间 | 选一份合格副本，校验读回的数据。命中权威 Trim 的部分由 SDK 填零 | 0 |
-| 同一个开放 Chunk 在增长，读到了旧 EOF | 并行向原尾段的 CS 查询可读长度。覆盖请求就直接读 CS | 0 |
-| 原尾段不足以覆盖请求、映射失效或缺段 | `GetChunks` 刷新所需映射。有新开放尾段时按需查询该段 CS，再读数据 | 通常 1，跨分页另计 |
-| 首次写打开、换段、正常关闭写句柄 | 分别由 `OpenWrite`、`AddChunk`、`CloseWriter` 取得计划、采用旧边界或交还写权 | 各 1，建段另有 CS RPC |
-| 显式 Sync | 写队列确定屏障切点，SyncWriter 先固定开放段边界，再收齐所需副本的持久化证据并登记可恢复前缀。同前缀的成功证据可复用 | 新的持久化边界需要 MS 确认 |
-| FTruncateBlob | 按绝对偏移请求 MS 释放完整前段，得到实际可读起点。目标在开放尾且已有进度不足时，才需向 CS 核实落点。旧段随后回收 | 已采用段内 1 次 |
-| Create、HardLink、Rename、Unlink、ListBlobNames、Stat、Truncate、Delete | 建立、移动和列出名称，以及解除非末个名称，只访问 MS。Stat 查询开放尾的当前长度时还需探测 CS。截断活跃尾或删除有写者的最后一个名称需完成写侧隔离 | 按操作计 |
+| First find the object by name | `LookupBlobId` | Name query 1 time, open another record |
+| Ordinary append | Use local cursor to write the same data to three CSs in parallel. Complete the call after verifying the success of the three receipts | 0 |
+| PRead hits the known readable range | Select a qualified replica to verify the read data. Fill zero in the authoritative Trim part by SDK | 0 |
+| The same open Chunk is growing, and an old EOF is read | Parallelly query the readable length from the CS at the original end. Directly read from CS if the request covers it | 0 |
+| The original end is insufficient to cover the request, the mapping is invalid, or the segment is missing | `GetChunks` refreshes the required mappings. When new segments are opened, query the corresponding CS segment as needed, and then read the data. | Usually 1, calculate across pages |
+| First write, open the segment, and normally close the write handle | Obtained the plan through `OpenWrite`, `AddChunk`, and `CloseWriter`. Adopted the old boundary or reclaimed the write rights. | Each 1, create a segment with another CS RPC |
+| Explicit Sync | Writing to the queue determines the barrier cut-off point. The SyncWriter first fixes the boundary of the open segment, then collects the persistent evidence of the required replicas and registers the recoverable prefixes. The successful evidence for the same prefix can be reused. | The new persistence boundary requires MS confirmation |
+| FTruncateBlob | According to the absolute offset request MS, release the complete segment to obtain the actual readable starting point. The target should only verify the landing point with CS when the open end is reached and the progress is insufficient. The old segment will then be reclaimed. | 1 within an adopted extent |
+| Create, HardLink, Rename, Unlink, ListBlobNames, Stat, Truncate, Delete | Create, move, and list names, as well as remove non-last names, only access MS. When querying the current length of the open tail, it is also necessary to detect CS. Truncating the active tail or deleting the last name with writers requires completing write-side isolation. | Calculated by operations |
 
 ```text
 Append     SDK ---- Append(chunk_id, uid, expect_offset, writer_epoch) ---> CS A/B/C
@@ -31,106 +31,106 @@ Tail miss  SDK ---- GetChunkInfo -----------------------------------------> curr
                still short -> MS.GetChunks -> new tail CS if needed -> PRead / current EOF
 ```
 
-对于新的写句柄，MS 分配新的 ChunkId 和不复用的段序号，写者在三个指定盘上建好段并核对各自的 UID 后才接收数据。读句柄可看见计划，但仅凭目标已分配不能返回字节。正常建段的 MS 决定在写打开或换段时完成，不要求首次 Append 再向 MS 确认三份 Create。健康长写者可按时间或新增字节数合并 `CheckinChunk`，只提交已连续确认的进度。每盘保有自己的 UID，RS 的地址和连接由 SDK 缓存，绑定出错或连接连续失败时按现有规则刷新。[建段与对账](chunk-creation-and-reconciliation.md) · [单盘 Client 契约](../publish/sdk.md#target-binding-and-reconnection)
+For new write operations, MS assigns a new ChunkId and disables the previously used segment numbers. The writer must create the segment on the three specified disks and verify the respective UID before receiving the data. Read operations can only access the planned data, but cannot retrieve individual bytes without knowing the allocated segment numbers. MS decides to complete the creation of segments during write operations or segment switching. There is no need to submit the creation request again to MS after the first append operation. Healthy writers can combine `CheckinChunk` based on time or the number of additional bytes transferred, submitting only those segments that have been successfully confirmed. Each disk has its own UID. The addresses and connections of RS are cached by the SDK. If there are errors in binding or continuous connection failures, the connections will be refreshed according to the existing rules. [Segment creation and reconciliation](chunk-creation-and-reconciliation.md) · [Single disk client contract](../publish/sdk.md#target-binding-and-reconnection)
 
-PRead 将用户缓冲区按段和有效范围切成视图，直接交给内部 Client 的 ReadChunkInto。命中 Trim 的子区间就地清零。有副本重试时，只有这次读取最终通过校验才交付缓冲区。写端对三个目标复用原始输入与偏移描述，性能验收分别计 SDK 新增的复制字节和现有传输/CS 的复制字节。[单盘数据接口](../publish/sdk.md#chunk-operations)
+PRead divides the user buffer into views based on segments and valid ranges, and directly passes them to the internal Client's ReadChunkInto function. The sub-intervals that hit Trim are cleared in place. During replica retry, only the data that ultimately passes the verification is delivered to the buffer. The write side uses the original input and offset descriptions for the three targets. Performance acceptance is measured by the number of copied bytes added by the SDK and the number of copied bytes from existing transmissions/CS.[Single disk data interface](../publish/sdk.md#chunk-operations)
 
-## 写入、读取与持久化位置
+## Write, read and durability boundaries
 
-下面的位置均为自 Blob 创建时的零点起算的绝对字节偏移。CS 返回 Chunk 内偏移，SDK 加上该段实际起点进行换算。
+The following locations are absolute byte offsets starting from zero when the Blob is created. The CS returns the offset within the Chunk, and the SDK adds the actual starting point to perform the conversion.
 
-| 值 | 谁维护 | 可用来做什么 |
+| Value | Owner | Uses |
 |---|---|---|
-| `first_valid_offset` | MS，在对象创建时置零，头部释放时推进 | 当前视图最早可读的位置，保留数据的偏移按原值解释。 |
-| `sealed_prefix_end` | MS，在换段、关闭、接管或截尾决定提交时持久化 | 已采用且保留的段覆盖 `[first_valid_offset,sealed_prefix_end)`。显式截尾可缩短该区间。 |
-| `checkin_end` | MS，对当前写者和尾段持久化的已确认进度 | 活跃尾段的恢复下界。最新一次写成功可以远在其后。新段的初值是其逻辑起点。 |
-| `writer_acked_end` | 写者 SDK | 连续满足写入策略的末尾。分配给排队请求的 offset 单独维护，排队不能推进成功水位。 |
-| `visible_end` | 读者 SDK，根据已采用边界、开放尾段副本和缓存视图计算 | 此次可以尝试读到哪里。其他读者可看到未向写者回报成功的开放尾字节。接管可能舍弃这些字节。 |
-| `synced_end` | MS，根据当前映射的副本持久化证据提交，写者通过显式 Sync 获取 | 已确认可经掉电恢复的绝对末尾。只保护仍保留的字节。若新起点已越过该水位，旧屏障覆盖的保留字节数为零。截尾时同步裁剪下界并隔离旧版本的在途报告。 |
+| `first_valid_offset` | MS: Set to zero when an object is created, and advanced when the header is released | The earliest readable position in the current view. The offset of retained data is interpreted as the original value. |
+| `sealed_prefix_end` | MS: Persisted when segment switching, shutdown, takeover, or termination decisions are made | The used and retained segments cover the range `[first_valid_offset,sealed_prefix_end)`. Explicit truncation can shorten this range. |
+| `checkin_end` | MS: Confirmed progress in persisting for the current writer and the last segment | Lower bound for the recovery of active last segments. The most recent successful write can occur much later. The initial value of a new segment is its logical starting point. |
+| `writer_acked_end` | Writer SDK | The end that continuously meets the write policy. The offset assigned to the queued request is maintained separately, and the queue cannot advance beyond the successful water level. |
+| `visible_end` | Reader SDK, calculated based on the adopted boundary, open tail replicas, and cache view | Where this attempt can be read. Other readers can see the open tail bytes that have not been successfully reported to the writer. The controller may discard these bytes. |
+| `synced_end` | MS, submitted based on the current mapped replica persistence evidence, obtained by the writer through explicit Sync | Confirmed absolutely final position that can be restored after power loss. Only bytes that are still retained are protected. If the new starting point has exceeded this level, the number of retained bytes covered by the old barrier is zero. During truncation, the lower bound of synchronization is adjusted, and old versions of in-transit reports are isolated. |
 
-举例，MS 已登记 10 MiB，写者将三个副本写到 11 MiB 并收齐成功回执，此时即可向应用返回。另一进程此前只看到 10 MiB，读 2 MiB 处无需刷新。读 10 MiB 处可向原 CS 发现新增的 1 MiB。若写者在下次 Checkin 之前退出，接管必须调查副本并保留已确认区间。直接把旧尾段封在 10 MiB 会丢失用户已收到成功的后缀。
+For example, MS has registered 10 MiB. The writer writes three replicas to 11 MiB and receives a successful receipt. At this point, it can return to the application. Another process has only seen 10 MiB before. Reading 2 MiB does not require refreshing. Reading 10 MiB can discover the newly added 1 MiB from the original CS. If the writer exits before the next Checkin, the process must investigate the replicas and retain the confirmed intervals. Directly sealing the old tail segment at 10 MiB would result in losing the suffix indicating successful receipt by the user.
 
-## 公开 SDK 契约
+## Public SDK contract
 
-已确定的签名、参数、错误、名称与句柄的生命周期集中在一份接口清单中。本文保留它们在 SDK、MS 与 CS 间的执行时序。[Blob SDK v1 接口定稿](blob-sdk-api.md) · [当前安装包](../publish/sdk.md#blob-interface)
+The lifecycle of the identified signatures, parameters, errors, names, and handles is centralized in a list of interfaces. This document retains their execution order between the SDK, MS, and CS.[Blob SDK v1 API](blob-sdk-api.md) · [Current installation package](../publish/sdk.md#blob-interface)
 
-### 多个名称指向同一个 Blob
+### Multiple names for one Blob
 
-首版一个集群一个命名空间。名称按 1 至 255 个非 NUL 字节精确匹配，可包含斜线，大小写和尾随空格有意义。每个名称直接映射到一个 BlobId。应用持有 ID 后，建链接、开句柄及后续读写直接使用这个身份。SDK 通过 MS 强读查询名称的当前绑定，旧名被另一对象复用后，只有新的名称查询会得到新 ID。CS 数据请求沿用 ChunkId 和既有实例校验。[名称表与 BlobId 分配](metaserver-api-and-mysql.md#名称索引和对象身份)
+The first version assigned a cluster to each namespace. Names must exactly match 1 to 255 non-NUL bytes, can include slashes, and the case and trailing space are significant. Each name directly maps to a BlobId. Once the application holds the ID, it can be used to create links, open handles, and perform subsequent read and write operations. The SDK queries the current binding of names through MS strong read operations. After an old name is reused by another object, only the new name query will yield a new ID. CS data requests continue to use ChunkId and existing instance verification.[Name table and BlobId allocation](metaserver-api-and-mysql.md#name-indexes-and-object-identity)
 
-| 操作 | 当前绑定 | 调用方能观察到什么 |
+| Operation | Current binding | Caller-visible behavior |
 |---|---|---|
-| 以 `logs/a` 创建 B，写者按 B 打开，再执行 `HardLinkBlob(B, "logs/b")` | `logs/a → B`，`logs/b → B` | 两个名称解析出的 ID 相等。另一个 SDK 经任一名称申请写权都遵循 B 的同一写租约。读者按通常的可见范围发现追加数据。 |
-| `RenameBlob(B, "logs/b", "logs/c")`，再 `UnlinkBlob(B, "logs/a")` | `logs/c → B` | 初始名称可以移除。已有句柄继续读写 B。此时可用 `logs/a` 创建全新的 C，迟到的 `UnlinkBlob(B, "logs/a")` 不能解除 C 的绑定。 |
-| 对 B 执行 Truncate，再 `UnlinkBlob(B, "logs/c")` | B 的名称数归零 | 截断作用于 B 的共享地址空间。最后一个名称解除时公布墓碑，新打开 B 返回 `NotFound`。旧读视图和在途写遵循下文的删除边界。 |
+| Create a B with `logs/a`, and the writer opens it according to the B. Then execute `HardLinkBlob(B, "logs/b")`. | `logs/a → B`, `logs/b → B` | The two IDs resolved from the names are equal. Any other SDK that applies for write rights follows the same write lease as B. Readers discover additional data within the usual visible range. |
+| `RenameBlob(B, "logs/b", "logs/c")`, then `UnlinkBlob(B, "logs/a")` | `logs/c → B` | The initial name can be removed while existing handles continue to read or write B. A new Blob C can then take the name `logs/a`. A late `UnlinkBlob(B, "logs/a")` cannot remove C's binding. |
+| Execute Truncate on B, then `UnlinkBlob(B, "logs/c")` | The number of names of B is zeroed out | The truncation applies to B's shared address space. The last name is removed, and a tombstone is published. When B is re-opened, it returns `NotFound`. The old read views and in-transit writes follow the deletion boundaries described below. |
 
-持有 ID 的调用方若遇到 `DeleteBlob` 返回 `Conflict`，可用 `ListBlobNames` 查出当前绑定，选定名称后再解除。并发方可能继续建链接，每次解除都由 MS 重新核对。批量建立链接可在有批量调用需求时再定义逐项状态。C/C++ 的 `BlobStat.link_count` 记录名称数，名称本身通过分页查询取得。
+If the caller with the ID encounters a `DeleteBlob` operation that returns a `Conflict` result, they can use the `ListBlobNames` command to retrieve the currently bound names. Once the appropriate names are identified, they can be unbound. The concurrent caller may continue to create links, and each unbinding operation must be confirmed by MS. Batch linking can be utilized when multiple operations need to be performed. The number of names stored in C/C++’s `BlobStat.link_count` can be obtained through pagination queries.
 
-### 追加、跨段与失败
+### Appending across groups and handling failures
 
-1. 同一 Blob 的写队列同时限制深度和借用字节数。低并发有请求就发，高并发按连续 offset 合批。各盘复用现有 Client 的单 Chunk 有序写队列，可并行向不同盘、不同 Blob 投递。SDK 按连续的三副本成功前缀交付结果。首个未决批次挡住该 Blob 后续的成功通知。写句柄可直接将本地已确认游标用于同一有效视图内随后的 PRead。[已有组批与单写调度](../../src/client/client_core.cc)
-2. 用本地预留末尾检查整笔是否超过 Blob 容量，先验证末尾合法，再比较 `length > capacity - reserved_end`。越界整笔拒绝，避免写出一半才发现必然超限。沿用单次 16 MiB 软提示、64 MiB 硬上限。普通零长追加排到前序写之后，返回已确认末尾，毋须访问 CS 或 MS。
-3. 默认三台不同节点全确认。每次发送都携带目标盘、该盘的 Chunk UID、Chunk 内 `expect_offset`、writer epoch 和请求标识。SDK 逐份核对收到的目标、实例、起点、长度和请求归属。不同端点返回重复 slot 不得重复计数。数据缓冲区在并行写期间只读，可由多个发送描述复用。现有 CS 已校验 UID 和 offset，分布式 epoch 与回执绑定仍须接入。[本地 Append](../../src/chunkserver/local_chunk.cc) · [现有副本确认函数](../../include/kytestore/blob/replica_append.h)
-4. 以 128 MiB 段为例，从 127 MiB 追加 4 MiB，先完成旧段的 1 MiB，经 `AddChunk` 换段再写余下 3 MiB。只有两部分都成功才向应用返回 `OK(127 MiB, 4 MiB)`。如果后半段失败，读者仍可能读到前 1 MiB。跨段调用没有整笔原子可见性。
-5. 明确未投递可在时限内按原意图重试。部分副本成功时，如果 writer 仍持有有效写权、能证明自己的连续确认边界且保有原缓冲区，可按下表换段重试。数据可能已写入但最终结果无法确认时，SDK 返回 `OutcomeUnknown` 和底层 cause，停止推进这个尾段。只有最终 `OK` 时，调用方才能采用 `out.offset/length`。普通追加沿用现有 CS direct I/O 完成契约，Seal 有自己的刷盘边界。[本地持久化语义](../publish/sdk.md#chunk-operations)
+1. The write queue for the same Blob is limited in both depth and borrowed bytes. For low concurrency, requests are processed immediately. For high concurrency, requests are processed in continuous offsets and in batches. Each disk uses the existing Client's single-chunk ordered write queue, allowing parallel processing to different disks and different Blobs. The SDK delivers results based on three consecutive successful replicas. The first unresolved batch blocks any subsequent successful notifications for that Blob. The write handle can directly use the locally confirmed cursor for subsequent PRead operations within the same valid view.[Existing group batch and single write scheduling](../../src/client/client_core.cc)
+2. Use a local reserved end check to determine whether the entire amount exceeds the Blob capacity. First, verify the end of the data, and then compare `length > capacity - reserved_end`. Any out-of-bounds situation will be rejected to prevent writing half of the data only to find that it definitely exceeds the capacity. Continue using the soft limit of 16 MiB and the hard limit of 64 MiB. Append zero-length data to the end after the previous writes. Once the end of the data is confirmed, there is no need to access the CS or MS.
+3. Default: all three different nodes are fully confirmed. Each transmission carries the target disk, the Chunk UID of that disk, the `expect_offset` within the Chunk, the writer epoch, and the request identifier. The SDK checks the received target, instance, start point, length, and request ownership for each piece. Do not count duplicate slots returned by different endpoints. The data buffer is read-only during parallel writing and can be reused by multiple transmissions. Existing CS has already verified the UID and offset. However, the binding of the distributed epoch to the receipt still needs to be implemented. [Local append operation](../../src/chunkserver/local_chunk.cc) · [Existing replica confirmation function](../../include/kytestore/blob/replica_append.h)
+4. Taking 128 MiB as an example, 4 MiB is added from 127 MiB. First, 1 MiB of the old segment is completed. Then, the remaining 3 MiB is written after switching segments through `AddChunk`. Only when both parts are successful will `OK(127 MiB, 4 MiB)` be returned to the application. If the latter part fails, the reader may still be able to read the first 1 MiB. Cross-segment calls do not have atomic visibility of the entire amount.
+5. If data is not delivered, it can be retried according to the original intention within the specified time limit. When some copies are successfully written, if the writer still holds valid write rights, can prove its continuous confirmation boundaries, and retains the original buffer, it can retry according to the table below. When data may have been written but the final result cannot be confirmed, the SDK returns `OutcomeUnknown` and the underlying cause, and stops advancing this segment. Only when the final result is `OK`, can the caller use `out.offset/length`. Regular appends follow the existing CS direct I/O completion contract, while Seal has its own flushing boundary. [Local persistence semantics](../publish/sdk.md#chunk-operations)
 
-| 两份成功、第三份超时 | 处理 |
+| Two successes and a timeout on the third | Handling |
 |---|---|
-| 原写者在线，仍在处理同一调用 | 停止向旧段投递，封住该发送代次的回调，确定所有已交付或已连续确认的字节。按这一边界用同一 operation_id 执行 AddChunk。只有 MS 确认旧边界和唯一后继后，才将尚未确认的后缀按原 Blob offset 写入新段，保留已经确认的前半段。迟到的旧回执不得推进新批次，各发送方最后一次访问借用内存后才能完成用户回调。 |
-| 写者丢失游标、租约或无法确认换段是否成功 | 查询原控制操作。无法确定就返回 OutcomeUnknown。接管方先冻结旧段和核实副本，再决定边界。应用重新调用 Append 会发起另一笔写，可能把同一份数据追加两次。 |
+| Original writer online, still processing the same call | Stop delivering to the old segment, block the callback for the sending generation, and ensure all delivered or continuously confirmed bytes are accounted for. Execute AddChunk with the same operation_id up to this boundary. Only after MS confirms the old boundary and the unique successor will the unconfirmed suffixes be written to the new segment at the original Blob offset, while the already confirmed first half is retained. Late old receipts cannot advance the new batch, and user callbacks can only be completed after each sender has last accessed the borrowed memory. |
+| Writer loses cursor, lease, or cannot confirm whether the segment transfer was successful | Query the original control operation. If it cannot be determined, return OutcomeUnknown. The receiver first freezes the old segment and verifies the replica, then decides on the boundary. When the application re-calls Append, another write will be initiated, potentially appending the same data twice. |
 
-### Append 的完成语义
+### Append completion semantics
 
-两种追加方法共用 `BlobAppendResult`，其中 `offset` 是本次写入的 Blob 起点，`length` 是本次确认的长度，单位均为字节。
+The two append methods share the `BlobAppendResult`. Here, `offset` represents the starting point of the Blob being written, while `length` represents the length of the Blob being confirmed, both measured in bytes.
 
 ```cpp
 Status Append(std::string_view data, BlobAppendResult& out);
 Status AppendAsync(std::string_view data, BlobAppendResult& out, BlobCompletion& done);
 ```
 
-| 调用方观察到的时点 | 行为 |
+| Time observed by the caller | Behavior |
 |---|---|
-| 同步 Append 返回 | 返回最终状态。成功时可立即使用 `out.offset/length`。 |
-| 异步提交被拒绝 | 直接返回错误，请求未投递，没有后续回调。 |
-| 异步提交返回 `OK` | SDK 已受理请求。`Done(final_status)` 恰好调用一次，也可能在提交函数返回前执行。SDK 在调用 `Done` 前写好结果，只有最终成功时区间才有效。输入缓冲区、输出和回调对象按异步约定保持有效。 |
+| Synchronous append return | Return to the final state. If successful, `out.offset/length` can be used immediately. |
+| Asynchronous submission rejected | Directly returns an error, request not delivered, no subsequent callback. |
+| Asynchronous submission returned `OK` | The SDK has accepted the request. `Done(final_status)` is called exactly once, and it may also be executed before the function returns. The SDK writes the result before calling `Done`, and this result is valid only when the operation is ultimately successful. The input buffer, output, and callback objects remain valid according to asynchronous conventions. |
 
-应用若要稍后消费结果，可在回调中写入自己的请求对象或完成一个 future。SDK 按现有队列限额管理在途请求，使用内部请求标识关联副本回执、拆段和重试。交付完成后即可回收单笔请求记录，写者只保留后续 Checkin、换段和 Close 所需的连续确认边界及副本证据。
+If the application wants to consume the results later, it can write its own request object in the callback or complete a future. The SDK manages in-transit requests according to the existing queue limits, using internal request identifiers to associate replicas with receipts, segments, and retries. After the delivery is completed, the individual request record can be reclaimed. The writer only retains the continuous confirmation boundaries and replica evidence required for subsequent Checkin, segment switching, and Close operations.
 
-若回包丢失且 SDK 用尽安全重试后仍无法裁决，两种入口均将 `OutcomeUnknown` 作为最终状态交付。应用重新发起 Append 可能造成重复追加。进程退出前未收到完成通知时，重新打开 Blob、读取数据或观察 EOF 都无法普遍判定原调用的结果。创建和其他控制面变更共用 SDK 内部操作号，同一次公开调用的自动重试沿用该号。[MS 控制操作的重试](metaserver-api-and-mysql.md#操作结果与重试)
+If the response packet is lost and the SDK cannot make a decision after a safe retry, both entry points will deliver `OutcomeUnknown` as the final status. Re-issuing the Append operation may result in duplicate additions. When no completion notification is received before the process exits, reopening the Blob, reading data, or observing EOF cannot generally determine the result of the original call. The internal operation number used for creating and other control plane changes is shared among SDK operations. The automatic retry of the same public call uses this number.[MS Retry for Control Operations](metaserver-api-and-mysql.md#operation-outcomes-and-retries)
 
-## 读取、截断和删除的边界
+## Read, truncation and deletion boundaries
 
-- 读缓存按 Blob、段、放置版本和 Trim 版本保存可读区间，并限制条目数和总字节数。命中覆盖区间就读一份副本。为了发现增长，并行查询当前尾段各 CS 的元数据。建议首版允许一份同代、健康且可读长度已覆盖请求的副本立即供读，由数据读取核实页 CRC。也因此，只有一份写成的未确认字节可能短暂可见。较短的单盘返回不能决定 EOF。原尾不够时先刷新 MS。若仍为同一开放尾段，Replica3 至少取两个不同 slot 的合格观测，Replica1 取该段唯一同代实例的观测。用已观察到的最大可读长度判断本次短读或 EOF，结果须覆盖已知成功下界。证据不足返回 `Unavailable`。CRC 失败先查有无新的权威 Trim 或放置，再换合格副本。只把 MS 清单授权的区间填零。
-- 头部释放、尾部截断及删除都允许旧读视图自然失效，期间仍可能读到已移除的数据。新打开和已刷新的句柄按同一版本的可读起点和 EOF 裁剪读取，遇到墓碑返回 `NotFound`。若 PRead 的起点在已释放前缀内，即使请求跨入保留区也返回 `OutOfRange` 和 0 个有效字节。跨段刷新发现映射变更时，按新视图复核整次范围。迟到的旧映射不能覆盖已观察到的新版本。
-- Chunk 层另有仅限已封段的内部 Trim。它按每页 4082 个逻辑字节向内取整、保留最后一页。MS 保存权威丢弃清单，修复同时取得清单和同代拓扑。读者仅对权威清单内的可见区间填零。这个协议独立于 Blob 长度变化。[Chunk Trim 协议](trim-discard.md) · [修复 Client 契约](../../include/kyte/repair_client.h)
-- 解除非末个名称只提交名称变更。删除最后一个名称时，MS 在同一事务解除绑定并持久化墓碑，阻止新打开、轮换和续写。若旧写者仍可能收齐成功回执，先对旧计划建立写屏障才返回 `OK`。合并同一操作的重试。物理回收由后台按 ChunkId、各盘 UID 和决定版本执行，无需等待旧读句柄关闭。本地副本拒读或消失后，SDK 按正常读错误路径刷新。无法取得可校验数据或权威决定时，返回相应错误。
+- Read cache stores the readable range based on Blob, segment, placement version, and Trim version, and limits the number of entries and total bytes. A copy is created if the range is hit. To detect growth, the metadata of each CS in the current tail segment is queried in parallel. It is recommended that the first version allow immediate access to a copy that is of the same generation, healthy, and has a readable length that covers the request. The data read verifies the page CRC. Therefore, only a small number of unconfirmed bytes written may be temporarily visible. A shorter single disk return cannot determine EOF. If the original tail is insufficient, the MS is refreshed first. If it is still the same open tail segment, Replica3 selects observations from at least two different slots, while Replica1 selects observations from the unique instance of the same generation in that segment. The maximum readable length observed is used to determine whether this short read or EOF is the case, with the result covering the known successful lower bound. Insufficient evidence results in `Unavailable` being returned. If the CRC fails, check for a new authoritative Trim or placement, and then switch to a qualified copy. Only the intervals authorized by the MS list are set to zero.
+- Prefix reclamation, tail truncation and deletion allow old read views to expire naturally. A reader may still see removed data during that window. Newly opened and refreshed handles clip reads to the retained start and EOF from one version. A tombstone returns `NotFound`. A PRead starting in the released prefix returns `OutOfRange` and 0 valid bytes, including a request that also reaches the retained range. If a cross-group refresh finds a mapping change, recheck the entire request against the new view. A late, older mapping must never replace a newer version already observed.
+- The Chunk layer also includes an internal Trim that is only available for already segmented data. It rounds up to the nearest logical byte of 4082 for each page, retaining the last page. The MS maintains an authoritative discard list, and this protocol addresses the issue of obtaining the list and the same generation topology at the same time. Readers only fill in zeros for the visible intervals within the authoritative list. This protocol is independent of changes in Blob length. [Chunk Trim Protocol](trim-discard.md) · [Repairing the Client Contract](../../include/kyte/repair_client.h)
+- For removing non-last names, only name changes need to be submitted. When deleting the last name, MS unbind and persist the flag within the same transaction, preventing new openings, rotations, and overwrites. If the old writer can still receive successful acknowledgments, a write barrier is established on the old plan before returning `OK`. Retries for the same operation are combined. Physical recycling is performed in the background based on ChunkId, each disk's UID, and the determined version, without waiting for the old read handles to close. After the local copy is rejected or disappears, the SDK refreshes according to the normal read error path. When verification data or authoritative determination cannot be obtained, the corresponding error is returned.
 
-### 尾部截断
+### Tail truncation
 
-例如 `abcdef` 截到 3 字节后，新视图读到 `abc`。重新打开同一 Blob，追加 `XY` 的起点为 3，内容变为 `abcXY`。三副本按字节精确截断。目标等于已核实的 EOF 时数据不变，超过 EOF 或低于 `first_valid_offset` 返回 `OutOfRange`。截到 `first_valid_offset` 会清空保留数据，下一写者从这个绝对位置开始。首版分布式 EC 数据服务仍待实现，后续 EC 截尾需校验条带对齐并明确拒绝不满足条件的长度。
+For example, when `abcdef` is truncated after 3 bytes, the new view reads `abc`. When the same Blob is opened again, if `XY` is appended with a starting point of 3 bytes, the content becomes `abcXY`. The three replicas will accurately truncate the data by byte. When the target equals the verified EOF, the data remains unchanged. If the truncation exceeds the EOF or falls below `first_valid_offset`, `OutOfRange` will be returned. Truncating to `first_valid_offset` will clear any retained data, and the next writer will start from this absolute position. The first version of the distributed EC data service is still under development. Future truncations of data will require verification to ensure stripe alignment, and lengths that do not meet the conditions will be explicitly rejected.
 
-存在活跃写者时，MS 记录截断意图和旧写代次，隔离在途写并核实稳定边界，再按原操作 ID、写代次和尾段版本确认。只有新 EOF 和映射已持久化才能返回成功。后续写打开使用新写代次和新 ChunkId。当切点落在已封 Chunk 内，MS 缩短该段向 Blob 暴露的长度，保留原 Chunk 的封存长度和修复依据。完全移除的段后台回收。读者始终按映射长度限制底层读取，避免原盘仍在的后缀出现在新视图中。[MS 截断事务](metaserver-api-and-mysql.md#关键事务)
+When there are active writers, the MS records the truncation intention and the old write level, isolates the in-transit writes, and verifies the stable boundary. Then, it confirms the operation ID, write level, and the last version of the data. Only when the new EOF and mapping are persisted can a successful return be achieved. Subsequent writes use the new write level and new ChunkId. When the cutpoint falls within a already sealed Chunk, the MS reduces the length exposed to the Blob, preserving the sealing length of the original Chunk and the basis for repair. Sealed segments are recycled in the background. Readers always limit their underlying reads to the mapped length, preventing prefixes that still exist on the original disk from appearing in the new view. [MS Trimming Transactions](metaserver-api-and-mysql.md#key-transactions)
 
-### 头部释放
+### Prefix reclamation
 
-MS 按实际段边界选定目标及其前一个有效段。只有更早的整个段退出映射。MS 在同一次提交中发布新的可读起点和映射版本，并登记后台回收工作。现有写者继续使用原写代次、尾段和游标，普通 Append 和命中读缓存的 PRead 维持原有直连 CS 路径。换段或 Sync 与头部释放并发时，按新映射复核仍保留的范围和原写者归属。Chunk 内部的页级 Trim 清单只用于仍被映射的范围。[公开偏移与边界约定](blob-sdk-api.md#头部释放的偏移规则) · [MS 事务](metaserver-api-and-mysql.md#关键事务)
+MS selects the target and the effective segment preceding it based on the actual segment boundary. Only the entire earlier segment is removed from the mapping. MS releases a new readable starting point and mapping version in the same commit, and registers background recycling work. Existing writers continue to use the original write level, tail segment, and cursor. Ordinary Append operations and PRead operations that hit the read cache maintain the original direct connection to the CS path. When segment switching or sync occurs concurrently with header release, the range still retained by the new mapping and the ownership of the original writers are preserved. The page-level Trim list within Chunk is only used for the range still being mapped. [Public Offset and Boundary Agreements](blob-sdk-api.md#offset-rules-for-prefix-reclamation) · [MS Transactions](metaserver-api-and-mysql.md#key-transactions)
 
-## 写者失联与尾段接管
+## Writer loss and tail takeover
 
-正常换段或 Close 使用当前写者排空后提交的连续回执边界。正常换段先结算旧段，返回新计划后可并行封旧段、建新段。异常接管发生在写者失联、租约失效或尾批结果未明时。
+Normal segment switching or Close uses the current writer to empty the submitted continuous acknowledgment boundaries. Normal segment switching first settles the old segment, and after returning the new plan, the old segment can be sealed and the new segment can be created in parallel. Abnormal takeover occurs when the writer is disconnected, the lease expires, or the final batch results are unclear.
 
-1. MS 持久化 `Recovering(recovery_id, old_epoch, old_plan)`，冻结旧写者的控制操作。读者仍可读取已采用段。新写者等待，只影响这个 Blob。
-2. 对原计划的盘发 `FenceTail(chunk_id, uid, old_epoch, recovery_id)`。CS 停止受理旧写，收敛先前已投递的 I/O，持久化屏障后返回稳定可读长度、UID、健康状态和屏障版本。仍挂起或有校验错误的盘不能出具完整证据。屏障在 CS 重启后仍生效。现有 `GetInfo` 再 `Seal` 之间容许旧写插入。现有 `MarkReadOnly` 代表损坏，需为正常隔离定义独立语义。[现有 CS 生命周期](../../src/chunkserver/local_chunk.cc)
-3. 三副本全确认策略下，首版保守采用至少两个不同原始 slot **已经冻结、最终长度相同、候选后缀内容相符**的长度。对于有疑点的后缀按逻辑用户字节复核，按范围分批，跨盘本地 UID 可以不同。一致长度还须覆盖最新持久化下界及已知成功回执。只剩一个可信副本或长短分歧无法裁决，就保留 Recovering 并重试。不能降到 Checkin 长度来强行完成。例如以 MiB 为单位，三个可信观测为 `12/12/10` 时可采用匹配的 12，`10/12/离线` 时继续等待。这里依赖三副本全确认和仍有足够完好副本的故障模型。缺少客户端成功回包的字节也可能被采用。
-4. MS 用 recovery_id 和旧代次做条件事务，一次固定旧段长度、封存版本、待办和写权状态。然后才向 CS 发送可能裁尾的 Seal，短副本按既有流程修复。后继写者使用新 epoch、新 ChunkId，从已采用边界继续。迟到的上代数据无法进入新段。中途 MS/CS 重启时按持久状态和同一 recovery_id 继续。
+1. MS Persistency `Recovering(freeze_operation_id, old_epoch, old_plan)`: Freezes the control operations of the old writers. Readers can still read the existing segments. The new writers wait, affecting only this Blob.
+2. For the originally planned disk operations `FenceTail(chunk_id, uid, old_epoch, freeze_operation_id)`. The CS will stop accepting old writes, reconcile previously delivered I/O operations, and return a stable readable length, UID, health status, and barrier version after the persistence barrier is set. Disks that are still suspended or have verification errors cannot provide complete evidence. The barrier remains effective even after the CS restarts. Currently, old writes are allowed to be inserted between `Seal` and `GetInfo`. The current `MarkReadOnly` function indicates a failure, and it is necessary to define a separate semantics for normal isolation. [Existing CS Lifecycle](../../src/chunkserver/local_chunk.cc)
+3. Under the three-replica full confirmation strategy, the first version conservatively adopts a length that consists of at least two different original slots **Already Frozen, Final Length Same, Candidate Suffixes Match** For suffixes with doubts, they are reviewed logically by users, and processed in batches by range. The local UIDs across disks can be different. The consistent length must also cover the latest persistent lower bound and known successful receipts. If there is only one trusted replica or a disagreement in length cannot be resolved, the process will be retried. It is not allowed to force completion by reducing the length to the Checkin length. For example, when three trusted observations are `12/12/10`, a matching value of 12 can be used. When it is `10/12/offline`, further waiting is required. This depends on the three-replica full confirmation mechanism and a failure model with sufficient intact replicas. Bytes lacking client success receipts may also be considered.
+4. MS uses freeze_operation_id and the old epoch to establish conditional transactions. The length of the old chunk, its version, status of pending operations, and write rights are all fixed at once. Only after that does MS send a “Seal” to CS, with the short copies being repaired according to the existing process. Subsequent writers use the new epoch and new ChunkId, continuing from where they left off. Late data from previous generations cannot be incorporated into the new chunk. In case of MS/CS restarts during the process, the operation continues based on the persistent state and the same freeze_operation_id.
 
-## 范围与验收
+## Scope and acceptance criteria
 
-首版默认 Replica3，Replica1 用于显式单副本测试。Replica1 的异常尾部只能由该盘成功冻结并验证，失盘即无法裁决。EC 分片的可重建门槛、Append 成功门槛以及未对齐尾条带的处理需要独立设计。为非对齐 EC 准备候选段再 CommitChunk 的协议留到 EC 阶段。已有 EC 修复组件继续按既有契约使用。[MS 事务与测试清单](metaserver-api-and-mysql.md)
+The first version defaults to Replica3. Replica1 is available for explicit single-replica tests. An uncertain Replica1 tail can be resolved only if its disk can be fenced and verified. Loss of that disk leaves the outcome undecidable. EC reconstruction thresholds, Append acknowledgements and partial tail stripes need a separate design. The proposal deferred preparing a candidate group and publishing it with CommitChunk to the unaligned EC phase. Existing EC repair components retain their established contracts. [MS transactions and tests](metaserver-api-and-mysql.md)
 
-## 放置所需的 CS 到 RS 容量上报
+## Capacity reporting from CS to RS for placement
 
-1. **一次采样，一条心跳。** 沿用可配置的 60 秒默认周期。CS 在盘 owner 上读取已有计数器，冻结磁盘观测、`session` 和 `heartbeat_sn` 后再通过 Client 发送。观测包括 SPDK 可用总量、空闲物理字节数、逻辑已用字节数、逻辑容量合计、停止写入水位和当前是否可接收新写入，带显式的已知/未知状态。薄分配允许逻辑容量合计超过物理总量。上报不遍历 Chunk 或 spdk blob。高频性能指标继续走 metrics 通路。[空间统计](../../include/kyte/chunk_types.h) · [现有水位判断](../../src/chunkserver/local_chunk.cc)
-2. **一次事务，一份回执。** 扩展共享 Report、Wire、Mock、MySQL schema 和磁盘查询结果。RS 在主库锁定磁盘行，验证 node/disk、端点和当前会话，将租约、已接受序号、完整观测和数据库接收时间原子更新，再返回 `{session, accepted_sn, remaining_lease_us}`。同会话同序号同内容返回原决定和剩余租期，同序号不同内容或较旧序号返回冲突。重试同一条心跳时整个采样保持不变。新会话从自身样本开始，后台查询不能把旧会话的可写状态算给新持有者。
-3. **选盘和诊断各用恰当的时间点。** MS 通过分页 `ListDisks` 选择租约有效、观测新鲜且可写的候选盘。未知或超时的采样使该盘退出新分配，已有副本仍可经有效路由读取。按盘诊断能查看最后成功报告及其时间，即使当前已经离线。RS 宕机、只读主库、丢失 COMMIT 回执时，Client 跨 RS 重试，CS 维持已有租约规则。已确认样本可被更高序号替代，RS 只保存最新值。CS 在实际 Create/Append 时再次执行本地容量准入。
-4. **部署与验收。** schema 升级时旧行的新增字段初始为未知，下一次成功上报填充。同步更新协议版本和定长帧上界测试，按最新协议部署。现有内部 RPC 面向可信网络。需要验证上报者身份的部署使用节点凭据或双向 TLS，将认证主体与 node_id 绑定，再允许首次注册。将乱序、重复且内容冲突、盘挪节点、RS 或 MySQL 重启、断网后水位变化加入 `rootserver_chaos`。每次都从另一台 RS 比对已确认序号、会话和整组统计，确认无法取得新鲜观测时不会选盘。[当前 RS 契约](../publish/rootserver.md) · [现有 RS 进程测试](../../tests/ut/run_rootserver.py)
+1. **One sampling, one heartbeat.** The configurable 60-second default cycle is retained. CS reads the existing counters on the disk owner, freezes the disk observations, `session`, and `heartbeat_sn`, and then sends them via the Client. The observations include the total SPDK availability, idle physical bytes, logical used bytes, total logical capacity, stop writing level, and whether the disk can currently accept new writes, with explicit known/unknown states. Thin allocation allows the total logical capacity to exceed the total physical capacity. Reporting does not traverse Chunk or spdk blobs. High-frequency performance metrics continue through the metrics pathway. [Space statistics.](../../include/kyte/chunk_types.h) · [Current water level assessment.](../../src/chunkserver/local_chunk.cc)
+2. **One transaction, one receipt.** Expand shared reports, Wire, Mock, MySQL schema, and disk query results. RS locks disk rows in the main database, verifies node/disk, endpoints, and the current session. Atomically updates the lease, accepted sequence number, complete observations, and database receipt time, then returns `{session, accepted_sn, remaining_lease_us}`. For the same session, the same sequence number, and the same content, return the original decision and remaining lease period. For the same sequence number but different content or an older sequence number, return a conflict. If the same heartbeat is retried, the entire sample remains unchanged. New sessions start from their own samples, and background queries must not count the writable state of old sessions as belonging to the new holders.
+3. **Appropriate time points for disk selection and diagnosis.** MS uses the `ListDisks` command to select disks that are valid for leases, fresh for observation, and writable. Disks that have unknown or expired samples will be removed from the newly allocated list, but existing replicas can still be read through valid routes. Disk diagnosis allows viewing the last successful report and its time, even if the disk is already offline. When the RS goes down, the read-only primary database is unavailable, or the COMMIT receipt is lost, the Client will retry across RSs. CS maintains the existing lease rules. Confirmed samples can be replaced by higher sequence numbers, and RS only retains the latest values. CS performs local capacity validation again during actual Create/Append operations.
+4. **Deployment and acceptance.** When upgrading the schema, the new fields in the old row are initially unknown and will be filled in upon successful reporting. Update the protocol version and the fixed-length frame upper limit test synchronously, and deploy according to the latest protocol. Existing internal RPCs are directed to trusted networks. Deployments that require verification of the reporter's identity should use node credentials or two-way TLS to bind the authenticated entity with the node_id, and allow initial registration. Add disorder, duplicates, content conflicts, disk relocation, RS or MySQL restarts, and changes in water level after network disconnection to `rootserver_chaos`. Compare confirmed sequences, sessions, and overall statistics with another RS every time, and do not select disks when fresh observations cannot be obtained.[Current RS contract.](../publish/rootserver.md) · [Existing RS process testing.](../../tests/ut/run_rootserver.py)

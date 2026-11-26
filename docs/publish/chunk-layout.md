@@ -1,6 +1,6 @@
 # Chunk disk layout
 
-Format version 7 uses 4,096-byte pages and little-endian fields. Each spdk blob reserves physical page 0 for the lifetime of a Chunk. Its header contains the `KYTECHNK` magic, layout version, preallocation flag, logical Chunk ID, local 64-bit `unique_id`, creation time in microseconds, capacity, replica type and EC shard index. The final four bytes contain a CRC32C over the preceding 4,092 bytes. [Chunk header codec](../../include/kyte/protocol/chunk_header.h)
+Format version 8 uses 4,096-byte pages and little-endian fields. Each spdk blob reserves physical page 0 for the lifetime of a Chunk. Its header contains the `KYTECHNK` magic, layout version, preallocation flag, logical Chunk ID, local 64-bit `unique_id`, creation time in microseconds, capacity, replica type, EC shard index and an optional 64-bit creation tag at bytes 52–59. The tag is an opaque value supplied at Create. The disk still generates the local instance UID. The replica type and shard index are opaque diagnostic hints. Placement and repair policy come from MS. The final four bytes contain a CRC32C over the preceding 4,092 bytes. [Chunk header codec](../../include/kyte/protocol/chunk_header.h)
 
 ## Data pages
 
@@ -20,7 +20,9 @@ page_crc32c      = CRC32C(LE64(7) || LE64(chunk_id) || LE64(unique_id)
                           || LE64(page_index) || page[4:4096])
 ```
 
-Division in the address calculation is integer division. A 128 MiB user capacity requires 32,881 data pages. With one header page, one footer page and 1 MiB allocation clusters, a preallocated spdk blob occupies 129 MiB. [Page codec and capacity calculation](../../include/kyte/protocol/chunk_format.h)
+Division in the address calculation is integer division. The default 64 MiB logical Chunk capacity requires 16,441 data pages. With one header page, one footer page and 1 MiB allocation clusters, a full preallocated spdk blob occupies 65 MiB. [Page codec and capacity calculation](../../include/kyte/protocol/chunk_format.h)
+
+For a standalone CS Create without an explicit capacity, `--spdk-chunk-mib=0` selects the 64 MiB logical default. A positive value specifies the physical reservation size, from which CS derives the usable payload after format overhead. MS defaults each data, parity and redo unit to 64 MiB of logical capacity and can override the data and redo budgets independently with `--unit-capacity-bytes` and `--redo-capacity-bytes`. Already created Chunks retain the capacity in their header. [CS configuration](../../src/service/chunkserver_config.cc) · [MS group allocation](../../src/metaserver/groups.cc)
 
 ## Write sequence and disk identity
 
@@ -36,6 +38,31 @@ The disk identity record starts with `KYTE-DISK-2\n` and stores the disk ID, own
 
 The footer records the footer magic, layout version, logical Chunk ID, sealed length, seal time, local instance ID and a CRC32C. Sealed recovery checks the permanent header and footer. Data reads verify the requested pages. [Footer codec](../../include/kyte/protocol/chunk_format.h)
 
+```mermaid
+sequenceDiagram
+    participant CS as ChunkServer at startup
+    participant Meta as Local metadata
+    participant Disk as spdk blob
+    CS->>Meta: Load the chunk meta checkpoint and replay the operation journal
+    Meta-->>CS: Known Chunks, identities, states and length hints
+    loop Known Chunks, with bounded parallel I/O
+        CS->>Disk: Open the mapped instance and validate its header
+        alt Sealed
+            CS->>Disk: Verify the footer against the journaled seal
+        else Frozen
+            CS->>Disk: Verify the mapped identity and addressable extent
+            CS->>CS: Preserve the journaled EOF and writer freeze identity
+        else Writable
+            CS->>Disk: Check for a seal and scan data pages from the recovery boundary
+        end
+        alt Inspection succeeds
+            CS->>CS: Publish the recovered state and readable end
+        else Local I/O still fails after bounded retries
+            CS->>CS: Record the affected Chunk and continue startup
+        end
+    end
+```
+
 After loading the disk identity, physical mappings, chunk meta checkpoint and operation journal, startup inspects known Chunks in parallel on the disk owner. `--recovery-io-timeout-us` sets the time allowed for one recovery IO stage and defaults to 5,000,000 µs. Opening a mapped spdk blob, reading the Chunk header, probing the footer and reading each Writable scan batch have independent waits. A successful batch renews the deadline for the next batch. A completed local IO error can be retried up to two times. A read still owned by the device retains its fiber, DMA, handle and IO credit. Retries observe that pending operation. A late completion releases its resources and cannot publish a new state. [Recovery supervisor](../../src/chunkserver/chunk_recovery.cc) · [SPDK inspection](../../src/chunkserver/spdk_chunk.cc)
 
 When local inspection exhausts its attempts, the CS logs the UID and stage, records BrokenReadOnly and continues startup. An interrupted Writable scan exposes its verified prefix through `readable_end`. Reads past that point return ReadPastEnd. A sealed replica retains its journaled size and verifies the page CRC on each read. If the header was unreadable, serving bytes also requires confirming the replica identity. A five-second maintainer recheck can reopen a replica isolated for a transient storage error after completing its inspection and storage barrier. A confirmed checksum or footer failure retains its specific damage evidence for repair. If all device slots remain busy, the RPC endpoint can serve metadata while data IO needs a free slot. Failures mounting the disk or replaying the authoritative journal are disk-level startup failures. [Read bounds and recheck](../../src/chunkserver/local_chunk.cc)
@@ -43,6 +70,35 @@ When local inspection exhausts its attempts, the CS logs the UID and stage, reco
 Writable recovery starts at the last data page indicated by the checkpoint EOF hint and includes its predecessor when available. It scans forward, checking page identity, CRC, used length and nondecreasing write sequence. A zero page or a valid short page ends the scan. A damaged page or a sequence decrease marks the replica read-only. A decrease also bounds readable data at the start of the out-of-order page. Recovery establishes an observed prefix, which may include only part of an interrupted Append. [Recovery scanner](../../include/kyte/chunk_recovery.h) · [Recovery publication](../../src/chunkserver/chunk_recovery.cc)
 
 For example, if a zero page follows A and precedes an old page C, recovery stops after A. If a later Append fills the gap with a full page X and the next scan reaches C, a decrease from X to C reveals the stale suffix. A CRC-valid sequence that remains ordered can require comparison with another replica to establish its history. [SPDK AIO restart tests](../../tests/chaos/aio.py)
+
+## Freezing a physical Chunk
+
+A controller can freeze one physical instance before choosing its final size. The target consists of the bound node and disk, the Chunk ID and the local UID. The first freeze records the controller-supplied writer epoch and freeze operation ID. A frozen instance remains readable up to its local readable end and stays closed to ordinary writes across restart. Replica health is independent of this lifecycle phase. The local EOF is measured in bytes of this unit. Combining observations from data, parity and redo units into a Blob EOF belongs to the controller.
+
+```mermaid
+sequenceDiagram
+    participant Controller
+    participant CS as ChunkServer
+    participant Disk as Local storage
+    Controller->>CS: FreezeChunk(uid, writer_epoch, freeze_operation_id)
+    CS->>CS: Reject queued writers and drain the executing mutation
+    CS->>Disk: Persist Frozen, local EOF and freeze identity in the operation journal
+    alt Local tail is settled
+        CS-->>Controller: Local EOF, readable end, health and journal sequence
+    else An earlier Append has an unverified suffix
+        CS-->>Controller: OutcomeUnknown, stable observation withheld
+    end
+    Controller->>CS: SealChunk(uid, same freeze identity, size, revision, time)
+    CS->>Disk: Persist the final decision
+    alt Local prefix covers the chosen size and is healthy
+        CS->>Disk: Write and flush the final footer, then journal Sealed
+        CS-->>Controller: OK
+    else The replica needs repair
+        CS-->>Controller: SealNeedsRepair and observed local EOF
+    end
+```
+
+The ordinary close path can seal a Writable instance directly. Freezing a settled local tail adds one lifecycle journal record. It leaves the data pages and footer untouched. A repeat with the same identity observes the existing freeze. A different freeze operation ID or writer epoch conflicts. An executing device request retains its IO resources until completion. A freeze that expires waiting for that request supplies no evidence. If the final decision was persisted before the process stopped, the maintainer resumes that exact decision. [Local transitions](../../src/chunkserver/local_chunk.cc) · [Crash and restart tests](../../tests/ut/spdk_recovery_test.cc)
 
 ## Deletion and disk space
 
@@ -52,7 +108,7 @@ The denominator is the mounted spdk blobstore's usable data clusters. The numera
 
 Per-disk metrics include `kytestore_chunkserver_disk_usable_bytes`, `kytestore_chunkserver_disk_free_bytes`, `kytestore_chunkserver_disk_stop_writing_percent` and `kytestore_chunkserver_disk_write_watermark_rejections_total`. The periodic `disk_space` log includes the same measurements. [Metrics encoder](../../src/service/metrics_encoder.cc)
 
-The chunk operation journal and chunk meta checkpoint use metadata format 14. Delete flushes a `logical_deleted` record containing the local instance UID before publishing the tombstone. The mandatory local recovery pass visits pending tombstones alongside replicas awaiting a recheck. After current readers release their references, it deletes the spdk blob, confirms durable absence, then flushes a `physical_deleted` record referencing the original logical deletion's `chunk_journal_sn`. Only then can the directory release the slot and accept a new Create for that ID. Replaying either a checkpoint or the journal can resume this sequence, including a restart after the device already freed the object. [Local operations](../../src/chunkserver/local_chunk.cc) · [Recovery](../../src/chunkserver/chunk_recovery.cc)
+The chunk operation journal and chunk meta checkpoint use metadata format 17. Both persist the creation tag, including across restart and journal compaction. A checkpoint record remains 256 bytes. Its CRC covers the tag and lifecycle policy. Delete flushes a `logical_deleted` record containing the local instance UID before publishing the tombstone. The mandatory local recovery pass visits pending tombstones alongside replicas awaiting a recheck. After current readers release their references, it deletes the spdk blob, confirms durable absence, then flushes a `physical_deleted` record referencing the original logical deletion's `chunk_journal_sn`. Only then can the directory release the slot and accept a new Create for that ID. Replaying either a checkpoint or the journal can resume this sequence, including a restart after the device already freed the object. [Local operations](../../src/chunkserver/local_chunk.cc) · [Recovery](../../src/chunkserver/chunk_recovery.cc)
 
 The directory accounts for live logical EOF bytes and declared live capacity on each state change. Both drop at logical deletion. Physical usage counts allocated spdk blobstore data clusters, including allocations pending deletion and repair objects. Thin replicas consume clusters as they grow. Each chunk meta checkpoint records totals for the logical records it contains and the most recent physical sample. Startup rebuilds logical totals from recovered metadata and samples the mounted device for current physical usage. [Directory](../../src/chunkserver/local_kv.cc) · [Checkpoint](../../src/chunkserver/photon_chunk_meta_checkpoint.cc)
 
@@ -64,14 +120,14 @@ Trim preserves the sealed EOF and declared capacity. The default SPDK engine con
 
 Budget the per-disk `--disk-meta-dir` independently of the SPDK data image. A checkpoint body for **N records** has a 256-byte header, N 256-byte records and a 256-byte footer. The logical file size is exactly `256 × (N + 2)` bytes. Count pending logical deletions until physical reclamation is journaled. The durable head selects the current and previous generations. While a new one is built, allow for three bodies if retention has caught up. Filesystem allocation can round each file up. [Checkpoint encoding](../../include/kyte/protocol/metadata_format.h) · [Publication and retention](../../src/chunkserver/chunk_journal.cc)
 
-| Data image occupancy | Maximum number of full 128 MiB Chunks | One checkpoint body | Three bodies at that count |
+| Data image occupancy | Maximum number of full 64 MiB Chunks | One checkpoint body | Three bodies at that count |
 |---|---:|---:|---:|
-| 90% of 8 TB | 53,228 | 13.00 MiB | 38.99 MiB |
-| 100% of 8 TB | 59,142 | 14.44 MiB | 43.32 MiB |
+| 90% of 8 TiB | 116,149 | 28.36 MiB | 85.07 MiB |
+| 100% of 8 TiB | 129,055 | 31.51 MiB | 94.52 MiB |
 
-These estimates use decimal TB, a 1 MiB allocation cluster and 129 MiB of physical space per full Chunk. They exclude the blobstore's own overhead. For thin or partially filled Chunks, use the actual metadata record count. At the maximum configurable 10,000,000 records the format would require 2.38 GiB per body, or 7.15 GiB for three. The default 64 MiB in-memory metadata budget also limits how many records can coexist. [Metadata options](../../include/kyte/chunkserver_options.h)
+These upper bounds use binary TiB, a 1 MiB allocation cluster and 65 MiB of physical space per full Chunk. They exclude the blobstore's own overhead. For thin or partially filled Chunks, use the actual metadata record count. At the maximum configurable 10,000,000 records the format would require 2.38 GiB per body, or 7.15 GiB for three. The default 64 MiB in-memory metadata budget also limits how many records can coexist. [Metadata options](../../include/kyte/chunkserver_options.h)
 
-Each journal segment has a 4 KiB header and one 4 KiB record per persisted lifecycle transition. Ordinary data Appends and Reads add no lifecycle records. At the default 65,536 records per segment, a full file occupies 256 MiB + 4 KiB. As a sizing example, two full segments and three 59,142-record checkpoint bodies total about 555 MiB, plus small identity and head files. The default admission threshold of 32 segments represents 8 GiB of journal record payload past the selected checkpoint. Recovery, older archives needed by the previous checkpoint, and outstanding cleanup also consume space. [Journal format](../../include/kyte/protocol/metadata_format.h) · [Segment size](../../include/kyte/chunkserver_options.h) · [Admission](../../src/chunkserver/chunk_journal.cc)
+Each journal segment has a 4 KiB header and one 4 KiB record per persisted lifecycle transition. Ordinary data Appends and Reads add no lifecycle records. At the default 65,536 records per segment, a full file occupies 256 MiB + 4 KiB. As a sizing example, two full segments and three 129,055-record checkpoint bodies total about 607 MiB, plus small identity and head files. The default admission threshold of 32 segments represents 8 GiB of journal record payload past the selected checkpoint. Recovery, older archives needed by the previous checkpoint, and outstanding cleanup also consume space. [Journal format](../../include/kyte/protocol/metadata_format.h) · [Segment size](../../include/kyte/chunkserver_options.h) · [Admission](../../src/chunkserver/chunk_journal.cc)
 
 The directory has no enforced byte quota. If a checkpoint body becomes durable but publishing its head repeatedly fails, each retry can leave a complete unpublished generation. Persistent retention failures can also accumulate old files. With the default segment settings and this Chunk density, 16 GiB per disk is a starting provision for a monitored metadata filesystem. Size shared metadata volumes for the number of disk processes they serve and monitor filesystem free space and checkpoint/retention failures. The data image's 90% stop-writing watermark measures SPDK clusters inside the image. [Checkpoint staging](../../src/chunkserver/photon_chunk_meta_checkpoint.cc) · [Watermark accounting](../../src/chunkserver/spdk_chunk.cc)
 
