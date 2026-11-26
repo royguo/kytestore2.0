@@ -103,7 +103,8 @@ Status Service::RenameBlob(const Mutation& m, BlobId id, std::string_view old_na
 Status Service::ListBlobNames(const Call& c, BlobId id, std::string_view after, uint32_t limit,
                               kytestore::BlobNamePage& out) {
   out = {};
-  if (!limit || limit > 256 || (!after.empty() && !BlobValidation::ValidName({after.data(), after.size()})))
+  if (!limit || limit > KYTESTORE_BLOB_NAME_PAGE_MAX ||
+      (!after.empty() && !BlobValidation::ValidName({after.data(), after.size()})))
     return {KYTESTORE_INVALID_ARGUMENT, "invalid name page"};
   kytestore::BlobNamePage page;
   auto s = Transact(c, false, [&](Transaction& tx) -> Status {
@@ -112,8 +113,11 @@ Status Service::ListBlobNames(const Call& c, BlobId id, std::string_view after, 
     if (!status.ok())
       return status;
     StoreKey first{Table::Alias, id.low, 0, std::string(after)};
-    first.name.push_back('\0');  // Names cannot contain NUL. Start strictly after the cursor.
-    for (const auto& [k, row] : tx.Range(first, {Table::Alias, id.low, 1}, limit + 1)) {
+    // The inclusive storage key must also fit a maximum-length cursor. A rename
+    // between pages can remove the cursor row, so skip it only if it exists.
+    const size_t scan_limit = limit + 1 + size_t(!after.empty());
+    for (const auto& [k, row] : tx.Range(first, {Table::Alias, id.low, 1}, scan_limit)) {
+      if (k.name == after) continue;
       if (page.names.size() == limit) {
         page.has_more = true;
         break;
@@ -128,10 +132,7 @@ Status Service::ListBlobNames(const Call& c, BlobId id, std::string_view after, 
 }
 Status Service::Remove(const Mutation& m, BlobId id, std::optional<std::string_view> name,
                        Decision<std::monostate>& out) {
-  Arguments args;
-  args.Add(id);
-  if (name)
-    args.Add(*name);
+  const auto args = Arguments::Removal(id, name);
   const auto method = name ? MutationMethod::UnlinkBlob : MutationMethod::DeleteBlob;
   return Decide(m, method, id.low, args, out, [&](Transaction& tx, Change& change) -> Status {
     const auto operation = OpKey(id.low, m.operation_id);

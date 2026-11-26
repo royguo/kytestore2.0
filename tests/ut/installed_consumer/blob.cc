@@ -19,14 +19,14 @@ int main() {
   assert(sdk.Initialize({"127.0.0.1:1"}).ok());
   assert(sdk.CreateBlob({4096, kytestore::ReplicaType::Replica, "logs/current"}, id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.LookupBlobId("logs/current", id).code == KYTESTORE_UNAVAILABLE);
-  assert(sdk.RenameBlob({1, 2}, "logs/current", "logs/old").code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.RenameBlob({1, 2}, "logs/current", "logs/old").code == KYTESTORE_UNAVAILABLE);
   assert(sdk.TruncateBlob({1, 2}, 17).code == KYTESTORE_UNSUPPORTED);
   uint64_t offset = 150;
   assert(sdk.FTruncateBlob({1, 2}, offset, offset).code == KYTESTORE_UNSUPPORTED && !offset);
-  assert(sdk.HardLinkBlob({1, 2}, "other").code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.HardLinkBlob({1, 2}, "other").code == KYTESTORE_UNAVAILABLE);
   kytestore::BlobNamePage page;
-  assert(sdk.ListBlobNames({1, 2}, {}, 1, page).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.UnlinkBlob({1, 2}, "other").code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.ListBlobNames({1, 2}, {}, 1, page).code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.UnlinkBlob({1, 2}, "other").code == KYTESTORE_UNAVAILABLE);
   kytestore::BlobHandle handle;
   assert(handle.Sync(offset).code == KYTESTORE_CLOSED && !offset);
   kytestore::BlobAppendResult result{};

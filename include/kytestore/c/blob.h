@@ -92,7 +92,9 @@ KYTESTORE_BLOB_API void kytestore_blob_handle_release(kytestore_blob_handle_t* h
 
 // Create claims the first name exclusively. An object's names share its ID,
 // contents and writer. Unlinking its last name retires it. Delete requires a
-// single remaining name. Outputs are valid only on success.
+// single remaining name. The name becomes reusable when retirement commits.
+// Success on final removal confirms that any active writer was fenced. An
+// expired wait returns OutcomeUnknown. Physical reclamation runs asynchronously.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_create(kytestore_blob_client_t*,
     kytestore_blob_create_options_t options, kytestore_blob_id_t* id);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_lookup_id(kytestore_blob_client_t*,

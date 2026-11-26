@@ -4,7 +4,9 @@
 #include <thread>
 #include <vector>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <unistd.h>
 namespace kytestore::tests::log {
 int Entry(int, char**) {
@@ -14,7 +16,11 @@ int Entry(int, char**) {
   std::atomic<unsigned> accepted{0}; std::vector<std::thread> threads;
   for(unsigned i=0;i<16;++i) threads.emplace_back([&]{if(limiter.Allow(50,20)) ++accepted;});
   for(auto& thread:threads) thread.join(); assert(accepted==1);
-  FILE* captured=std::tmpfile(); assert(captured);
+  auto path = (std::filesystem::temp_directory_path() / "kytestore-log-XXXXXX").string();
+  const int fd = ::mkstemp(path.data());
+  assert(fd >= 0 && ::unlink(path.c_str()) == 0);
+  FILE* captured = ::fdopen(fd, "w+");
+  assert(captured);
   const int old=dup(STDERR_FILENO); assert(old>=0 && dup2(fileno(captured),STDERR_FILENO)>=0);
   unsigned formatted=0;
   for(unsigned i=0;i<1000;++i) LOG_EVERY_N_SECONDS(WARNING,30,"sparse message %u",++formatted);

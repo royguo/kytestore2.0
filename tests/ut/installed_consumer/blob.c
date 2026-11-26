@@ -37,15 +37,15 @@ int main(void) {
   assert(kytestore_blob_lookup_id(client, (kytestore_blob_string_view_t){NULL, 1}, &id).code == KYTESTORE_INVALID_ARGUMENT);
   assert(kytestore_blob_lookup_id(client, name, NULL).code == KYTESTORE_INVALID_ARGUMENT);
   assert(kytestore_blob_rename(client, (kytestore_blob_id_t){1, 2}, name,
-      (kytestore_blob_string_view_t){"logs/old", 8}).code == KYTESTORE_UNSUPPORTED);
+      (kytestore_blob_string_view_t){"logs/old", 8}).code == KYTESTORE_UNAVAILABLE);
   assert(kytestore_blob_stat(client, (kytestore_blob_id_t){1, 2}, &stat).code == KYTESTORE_UNAVAILABLE);
   assert(!stat.link_count && !stat.first_valid_offset);
-  assert(kytestore_blob_hard_link(client, object, name).code == KYTESTORE_UNSUPPORTED);
-  assert(kytestore_blob_unlink(client, object, name).code == KYTESTORE_UNSUPPORTED);
+  assert(kytestore_blob_hard_link(client, object, name).code == KYTESTORE_UNAVAILABLE);
+  assert(kytestore_blob_unlink(client, object, name).code == KYTESTORE_UNAVAILABLE);
   kytestore_blob_name_entry_t slots[1];
   uint32_t names = 8;
   uint8_t more = 1;
-  assert(kytestore_blob_list_names(client, object, (kytestore_blob_string_view_t){0}, 1, slots, &names, &more).code == KYTESTORE_UNSUPPORTED);
+  assert(kytestore_blob_list_names(client, object, (kytestore_blob_string_view_t){0}, 1, slots, &names, &more).code == KYTESTORE_UNAVAILABLE);
   assert(!names && !more);
   more = 1;
   assert(kytestore_blob_list_names(client, object, name, 1, slots, NULL, &more).code == KYTESTORE_INVALID_ARGUMENT && !more);

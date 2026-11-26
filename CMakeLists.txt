@@ -51,7 +51,7 @@ target_include_directories(kyte_meta_api INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_features(kyte_meta_api INTERFACE cxx_std_20)
 target_link_libraries(kyte_metaserver PUBLIC kyte_meta_api)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver/control_rpc.cc src/metaserver/service.cc src/metaserver/arguments.cc
+target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver/control_rpc.cc src/metaserver/service.cc
   src/metaserver/placement.cc src/metaserver/placement_directory.cc
   src/metaserver/catalog.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/lifecycle.cc
   src/metaserver/lease_closer.cc src/metaserver/frozen_quorum.cc src/metaserver/tail_verification.cc src/metaserver/replica_health.cc src/metaserver/replica_isolation.cc src/metaserver/replicas.cc src/metaserver/maintenance.cc)
@@ -63,7 +63,7 @@ target_link_libraries(kyte_metaserver PRIVATE OpenSSL::Crypto)
 find_package(Threads REQUIRED)
 include(CMakePackageConfigHelpers)
 add_library(kytestore_sdk_cpp SHARED
-  src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_control_executor.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
+  src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_control_executor.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
   src/sdk/blob_io.cc src/sdk/blob_pread.cc src/sdk/blob_reader.cc src/sdk/blob_read_batch.cc
   src/sdk/blob_read_maps.cc src/sdk/stripe_encoder.cc)
 add_library(KyteStore::sdk ALIAS kytestore_sdk_cpp)
@@ -115,6 +115,8 @@ if(KYTE_ENABLE_MYSQL)
 endif()
 
 add_library(kyte_membership STATIC src/common/membership.cc src/common/control_frame.cc src/common/root_rpc.cc src/common/control_socket.cc src/common/meta_heartbeat.cc src/common/meta_catalog.cc src/common/meta_io.cc src/common/blob_read_map.cc)
+target_sources(kyte_membership PRIVATE src/common/meta_arguments.cc)
+target_link_libraries(kyte_membership PRIVATE OpenSSL::Crypto)
 target_include_directories(kyte_membership PUBLIC include)
 set_target_properties(kyte_membership PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(kyte_root_client STATIC src/client/root_client.cc src/client/control_endpoint_pool.cc src/client/native_root_transport.cc)

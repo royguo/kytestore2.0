@@ -123,13 +123,13 @@ void BlobNames() {
   BlobCreateOptions options{4096, ReplicaType::Replica, longest};
   assert(sdk.CreateBlob(options, found).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.LookupBlobId(longest, found).code == KYTESTORE_UNAVAILABLE);
-  assert(sdk.RenameBlob(original, "log/current", longest).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.HardLinkBlob(original, longest).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.UnlinkBlob(original, longest).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.RenameBlob(original, "log/current", longest).code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.HardLinkBlob(original, longest).code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.UnlinkBlob(original, longest).code == KYTESTORE_UNAVAILABLE);
   BlobNamePage page{{"previous"}, true};
-  assert(sdk.ListBlobNames(original, page.names.back(), 1, page).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.ListBlobNames(original, page.names.back(), 1, page).code == KYTESTORE_UNAVAILABLE);
   assert(page.names.empty() && !page.has_more);
-  assert(sdk.ListBlobNames(original, {}, KYTESTORE_BLOB_NAME_PAGE_MAX, page).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.ListBlobNames(original, {}, KYTESTORE_BLOB_NAME_PAGE_MAX, page).code == KYTESTORE_UNAVAILABLE);
   for (auto limit : {0u, 257u, UINT32_MAX}) {
     assert(sdk.ListBlobNames(original, {}, limit, page).code == KYTESTORE_INVALID_ARGUMENT);
   }
@@ -149,7 +149,7 @@ void BlobNames() {
       assert(sdk.ListBlobNames(original, invalid, 1, page).code == KYTESTORE_INVALID_ARGUMENT);
   }
   assert(sdk.RenameBlob({}, "log/current", "log/old").code == KYTESTORE_INVALID_ARGUMENT);
-  assert(sdk.RenameBlob(original, "log/current", "log/current").code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.RenameBlob(original, "log/current", "log/current").code == KYTESTORE_UNAVAILABLE);
   BlobStat stat{};
   stat.first_valid_offset = stat.used_size_bytes = stat.link_count = 4;
   assert(sdk.StatBlob(original, stat).code == KYTESTORE_UNAVAILABLE);
@@ -221,7 +221,7 @@ int Entry(int, char**) {
   assert(sdk.TruncateBlob(id, 0).code == KYTESTORE_UNSUPPORTED);
   assert(sdk.TruncateBlob(id, 17).code == KYTESTORE_UNSUPPORTED);
   assert(sdk.TruncateBlob(id, UINT64_MAX).code == KYTESTORE_UNSUPPORTED);
-  assert(sdk.DeleteBlob(id).code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.DeleteBlob(id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.CreateBlob({BlobCreateOptions::kMaxCapacityBytes + 1, ReplicaType::Replica, "too-large", {}, 1}, created).code ==
          KYTESTORE_OUT_OF_RANGE && !created.low);
   assert(sdk.CreateBlob({0, ReplicaType::Replica, "logs/test"}, created).code == KYTESTORE_INVALID_ARGUMENT);

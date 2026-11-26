@@ -12,7 +12,7 @@ add_executable(blob_app main.c)
 target_link_libraries(blob_app PRIVATE KyteStore::sdk)
 ```
 
-The SDK implements Create, Lookup and Stat through MS. Photon-enabled builds also implement Open, Append, direct and degraded PRead, and Close against remote ChunkServers. Sync, hard links, rename, unlink, listing names, truncation and deletion currently return `Unsupported` at the public SDK boundary.
+The public SDK implements Blob creation, lookup, stat, name management and deletion through MS. Photon-enabled builds also implement Open, Append, direct and degraded PRead, and Close. The reserved Sync, TruncateBlob and FTruncateBlob calls currently return `Unsupported`.
 
 | C++ call | Inputs, outputs and completion |
 |---|---|
@@ -22,7 +22,9 @@ The SDK implements Create, Lookup and Stat through MS. Photon-enabled builds als
 | `sdk.LookupBlobId(name, id)` | Resolves the current byte-exact name. Subsequent operations use the ID. Failure clears it. |
 | `sdk.OpenBlob(id, mode, handle)` | Opens into an empty output handle. `ReadOnly` acquires all published group routes in one MS request. `Append` also acquires exclusive write ownership. |
 | `sdk.StatBlob(id, stat)` | Returns capacity, absolute EOF in `used_size_bytes`, `first_valid_offset`, redundancy type, resolved `replica_count` (zero for EC), EC geometry and `link_count`. The readable range is `[first_valid_offset, used_size_bytes)`. Failure clears the result. |
-| `sdk.HardLinkBlob(id, new_name)`, `RenameBlob(id, old_name, new_name)`, `UnlinkBlob(id, name)` | Add, move or remove one binding. Names share the same ID, contents and writer. Removing the final name retires the object. |
+| `sdk.HardLinkBlob(id, new_name)` | Adds a name to the same contents and writer. An occupied destination returns `AlreadyExists`, including a name already bound to this ID. |
+| `sdk.RenameBlob(id, old_name, new_name)` | Atomically moves a binding. A stale source returns `Conflict` for a live ID. An occupied destination returns `AlreadyExists`. Renaming a current binding to itself succeeds. |
+| `sdk.UnlinkBlob(id, name)` | Removes the named binding if it still belongs to the ID. Other bindings keep the Blob live. Removing its final name retires the ID. |
 | `sdk.ListBlobNames(id, after_name, limit, page)` | Takes an exclusive cursor (empty for the first page) and 1–256 slots. The page owns its names and `has_more`. Each page reads the current bindings in byte order. On failure the page is empty. |
 | `sdk.TruncateBlob(id, new_length)` | Sets the absolute EOF within the current readable range, including both endpoints. A new writer appends from that EOF. |
 | `sdk.FTruncateBlob(id, before_offset, first_valid_offset)` | Keeps the Chunk at the absolute offset and its immediate predecessor. Earlier whole Chunks can be released. Returns the actual start, including on a successful no-op. The append cursor stays at EOF. Failure clears the output. |
@@ -35,6 +37,26 @@ The SDK implements Create, Lookup and Stat through MS. Photon-enabled builds als
 Configure only RS seed addresses. Initialization is local. The first catalog call discovers the namespace and live MS addresses. The SDK caches the directory for up to 60 seconds, calls MS directly on a cache hit and refreshes after route failure. An empty directory returns `Unavailable`. A process bound to one namespace rejects a replacement address serving another. Concurrent callers share a directory refresh. An exhausted MS list can trigger one discovery under the original deadline and retry budget. Unchanged addresses retain their cooldown. Automatic Create retries keep the same operation ID and arguments across MS nodes. A confirmed receipt returns the original decision. An unconfirmed mutation returns `OutcomeUnknown` with its cause. [Directory Client](../../src/sdk/blob_directory.cc)
 
 Blob names are 1–255 non-NUL bytes, including any slashes or trailing spaces. A live object has at least one name. Blob IDs have two nonzero 64-bit fields. `FormatBlobId(id, text)` and `ParseBlobId(text, id)` work offline and use exactly 32 lowercase hexadecimal digits, namespace first. For example, `{1, 42}` formats as `0000000000000001000000000000002a`. [Installed C and C++ examples](../../tests/ut/installed_consumer)
+
+The SDK keeps one operation ID across automatic retries of each name mutation. A last Unlink or Delete commits the retirement and frees the name in one transaction. New lookups can bind that name to a new ID immediately. A fresh open of the retired ID returns `NotFound`. A previously opened reader has best-effort access until its cached view expires or physical data is reclaimed. An already accepted removal can continue on MS after the caller's deadline. The SDK returns `OutcomeUnknown` with cause `DeadlineExceeded` if it is still waiting for the writer fence. Retain the original BlobId when reconciling an uncertain result. [SDK removal](../../src/sdk/blob_names.cc) · [MS catalog](../../src/metaserver/catalog.cc)
+
+```mermaid
+sequenceDiagram
+    participant SDK
+    participant MS
+    participant DB as MySQL
+    participant CS as Writer's ChunkServers
+    SDK->>MS: Unlink last name or Delete by ID
+    MS->>DB: Commit name removal, retired ID and operation decision
+    alt Active writer group
+        MS-->>SDK: Pending
+        MS->>CS: Freeze each bound unit
+        CS-->>MS: Confirm fences
+        MS->>DB: Complete decision and queue reclamation
+        SDK->>MS: Query original operation
+    end
+    MS-->>SDK: Return confirmed result
+```
 
 Every call returns a primary status and an underlying cause code. An asynchronous submission returning `OK` delivers exactly one final callback, possibly inline. A rejection returns its error immediately and produces zero callbacks. Keep the SDK, handle, buffers, outputs and completion alive through completion. Each concurrent request needs its own outputs. Append and PRead accept up to 64 MiB per call. A failed Append with `OutcomeUnknown` may have written data. Reissuing it can duplicate those bytes. [Status codes](../../include/kytestore/c/status.h)
 

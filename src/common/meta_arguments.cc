@@ -4,6 +4,12 @@
 #include <cstring>
 
 namespace kyte::meta {
+Arguments Arguments::Removal(BlobId id, std::optional<std::string_view> name) {
+  Arguments args;
+  args.Add(id);
+  if (name) args.Add(*name);
+  return args;
+}
 Arguments& Arguments::Add(uint64_t value) {
   for (unsigned shift = 0; shift != 64; shift += 8) bytes_.push_back(static_cast<char>(value >> shift));
   return *this;

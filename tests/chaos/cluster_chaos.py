@@ -24,7 +24,7 @@ from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
-          "transient_disk")
+          "transient_disk", "namespace_reuse")
 LAYOUTS = ("replica", "aw", "uaw")
 
 
@@ -381,6 +381,50 @@ class Workload:
             row["append_ack_seen"] = ack or tail == b"ACK\n"
         return "takeover" if row["append_ack_seen"] else "uncertain-takeover"
 
+    def namespace_reuse(self, rng):
+        row, c = self.row, self.cluster
+        with ExitStack() as stack:
+            writer, event, log = self.barrier(stack, "namespace-reuse")
+            active = self.routes()
+            sealed = [Binding(*line.split()) for line in self.probe("routes", c.address, row["id"], "0")]
+            original = rng.choice(active)
+            victim = next(role for role, (_, disk) in c.ids.items() if disk == original.disk)
+            row.update(retired_id=row["id"], victims=[victim, "ms"])
+            disk = c.live[victim]
+            disk.send_signal(signal.SIGSTOP)
+            stack.callback(disk.send_signal, signal.SIGCONT)
+            writer.stdin.write(b"continue\n")
+            event(b"REBOUND")
+            c.crash("ms")
+            disk.send_signal(signal.SIGCONT)
+            c.start("ms")
+            c.ready("ms")
+            writer.stdin.write(b"continue\n")
+            output, _ = writer.communicate(timeout=35)
+            log.write(output)
+            match = re.fullmatch(rb"REPLACEMENT ([0-9a-f]{32})\n", output)
+            if writer.returncode or not match or match[1].decode() == row["retired_id"]:
+                raise RuntimeError(f"replacement receipt missing or recycled: {output!r}; see {log.name}")
+            row["id"] = match[1].decode()
+        # Both the sealed prefix and the open tail belong to the retired ID.
+        remaining = sealed + active
+        row["retired_units"] = len(remaining)
+        until = time.monotonic() + 50
+        while remaining:
+            for unit in remaining.copy():
+                state = self.probe("physical", unit.node, unit.disk, unit.host, unit.port, unit.unit)
+                if state == ["absent"]:
+                    remaining.remove(unit)
+                elif state not in (["present " + unit.uid], ["deleted " + unit.uid], ["deleted"]):
+                    raise RuntimeError(f"unexpected retired unit state: {state}")
+            if remaining:
+                if time.monotonic() >= until:
+                    raise TimeoutError(f"old physical bindings survived reclamation: {remaining}")
+                time.sleep(.2)
+        row["retired_units_reclaimed"] = True
+        self.run("verify-replacement")
+        c.check_live()
+
     def trial(self, rng):
         row, c = self.row, self.cluster
         fault = row["fault"]
@@ -389,6 +433,8 @@ class Workload:
         if not match:
             raise RuntimeError(f"missing create receipt: {created}")
         row["id"], row["base_bytes"] = match[1], int(match[2])
+        if fault == "namespace_reuse":
+            return self.namespace_reuse(rng)
         finish = "extend"
         result = None
         if fault in ("kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "takeover_missing_disk"):
@@ -485,8 +531,7 @@ def main():
     output.mkdir(parents=True, exist_ok=False)
     manifest = dict(suite="cluster", backend="external MySQL, one RS, two MS processes, public SDK and seven SPDK AIO disks",
                     seed=args.seed, faults=list(faults), trials=[], passed=False,
-                    deferred_sdk_apis=["ListBlobNames", "HardLinkBlob", "RenameBlob", "UnlinkBlob", "DeleteBlob",
-                                       "Sync", "TruncateBlob", "FTruncateBlob"])
+                    deferred_sdk_apis=["Sync", "TruncateBlob", "FTruncateBlob"])
     evidence = output / "manifest.json"
     try:
         binaries = ("kytestore_rootserver", "kytestore_metaserver", "kytestore_chunkserver",
@@ -528,7 +573,7 @@ def main():
                 # Reopen every earlier Blob after subsequent independent faults.
                 for row in manifest["trials"]:
                     if row["round"] == n:
-                        cluster.workload(row).run("verify")
+                        cluster.workload(row).run("verify-replacement" if row["fault"] == "namespace_reuse" else "verify")
                 cluster.check_live()
         passed = [row for row in manifest["trials"] if row["passed"]]
         coverage = {layout: sorted({row["fault"] for row in passed if row["layout"] == layout}) for layout in LAYOUTS}

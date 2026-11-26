@@ -28,6 +28,7 @@ class BlobDirectory {
   using Wire = kyte::protocol::MetaIoWire;
   using Lease = memory::InstanceBudget::Lease;
   Status OpenRead(BlobId id, kyte::meta::BlobReadMap& map, Lease& retained);
+  Status Remove(BlobId, std::optional<std::string_view> name);
   template <class Output, class... Input>
   Status Request(Wire::Op op, BlobId blob, Output& out, const Input&... input) {
     kyte::meta::OperationId id{};
@@ -66,6 +67,7 @@ class BlobDirectory {
       if (received && Wire::Mutation(op)) return {KYTESTORE_OUTCOME_UNKNOWN, {}, KYTESTORE_OUT_OF_MEMORY};
       return {KYTESTORE_OUT_OF_MEMORY, {}};
     } catch (const kyte::meta::StoreFailure&) {
+      if (received && Wire::Mutation(op)) return {KYTESTORE_OUTCOME_UNKNOWN, {}, KYTESTORE_PROTOCOL_ERROR};
       return {KYTESTORE_PROTOCOL_ERROR, "invalid metadata result"};
     }
   }

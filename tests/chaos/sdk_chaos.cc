@@ -1,4 +1,5 @@
 #include "blob_chaos.h"
+#include "kyte/meta/arguments.h"
 #include "kyte/protocol/control_listener.h"
 #include "kyte/protocol/meta_catalog.h"
 #include "kyte/protocol/meta_io.h"
@@ -18,9 +19,13 @@ using Root = kyte::root::RootWire;
 using Socket = kyte::protocol::ControlSocket;
 using Deadline = kyte::v2::local::IoDeadline;
 
-enum class Fault { Discovery, CreateReply, MapReply, ReadCrc, AllReadCrc, HandleBudget, AppendReply, CrcAndBusy, SlowDisk };
+enum class Fault {
+  Discovery, CreateReply, MapReply, ReadCrc, AllReadCrc, HandleBudget, AppendReply, CrcAndBusy, SlowDisk,
+  PendingRemoval, NamePage
+};
 constexpr std::array kFaultNames{"drop_discovery", "drop_create_ack", "drop_read_map", "bad_replica_crc",
-                                 "all_replica_crc", "handle_budget", "drop_append_ack", "crc_and_busy", "slow_disk_isolation"};
+                                 "all_replica_crc", "handle_budget", "drop_append_ack", "crc_and_busy", "slow_disk_isolation",
+                                 "pending_removal", "invalid_name_page"};
 
 // Script only the peer responses used by the SDK. No service or database runs in this suite.
 class Peers {
@@ -42,6 +47,7 @@ class Peers {
     }
     SdkOptions options{addr, 700, 150, 100};
     if (fault_ == Fault::HandleBudget) options.max_memory_bytes = 256U << 10;
+    if (fault_ == Fault::PendingRemoval) options.request_timeout_ms = 250;
     Check(sdk.Initialize(options), "initialize");
     BlobId id{};
     auto status = sdk.CreateBlob({65536, ReplicaType::Replica, "seeded", {}, 2}, id);
@@ -63,7 +69,23 @@ class Peers {
       Check(status, "create");
       Require(id.high == kId.high && id.low == kId.low, "wrong blob ID");
       if (fault_ == Fault::AppendReply) WriteWithoutReceipt(sdk, id);
-      else ReaderTrial(sdk, id, addr, seed);
+      else if (fault_ == Fault::PendingRemoval) {
+        Check(sdk.UnlinkBlob(id, "seeded"), "wait for final unlink decision");
+        const auto late = sdk.DeleteBlob(id);
+        Require(late.code == KYTESTORE_OUTCOME_UNKNOWN && late.cause_code == KYTESTORE_DEADLINE_EXCEEDED,
+                "unfinished deletion reported a definite outcome");
+        Require(removals_ == 2 && !operation_changed_, "pending poll replayed or changed the accepted mutation");
+        const auto malformed = sdk.HardLinkBlob(id, "alias");
+        Require(malformed.code == KYTESTORE_OUTCOME_UNKNOWN && malformed.cause_code == KYTESTORE_PROTOCOL_ERROR,
+                "malformed mutation acknowledgement reported a definite outcome");
+      } else if (fault_ == Fault::NamePage) {
+        for (int i = 0; i < 4; ++i) {
+          BlobNamePage page{{"old"}, true};
+          auto s = sdk.ListBlobNames(id, "b", 2, page);
+          Require(s.code == KYTESTORE_PROTOCOL_ERROR && page.names.empty() && !page.has_more,
+                  "invalid name page returned partial results");
+        }
+      } else ReaderTrial(sdk, id, addr, seed);
     }
     Require(hits_ > 0, "selected fault did not fire");
   }
@@ -246,6 +268,10 @@ class Peers {
     MapWire::Header request;
     std::string body;
     if (!MapWire::Decode(frame, request) || !MapWire::Receive(fd, request, body, deadline)) return;
+    if (fault_ == Fault::NamePage || fault_ == Fault::PendingRemoval) {
+      NamespaceReply(fd, request, body, deadline);
+      return;
+    }
     if (request.op != MapWire::Op::OpenRead) {
       WriterReply(fd, request, deadline);
       return;
@@ -285,6 +311,42 @@ class Peers {
       block.target_indices = {0};
     }
     MapWire::SendReadMap(fd, request, map, deadline);
+  }
+
+  void NamespaceReply(int fd, const MapWire::Header& h, std::string_view input, const Deadline& deadline) {
+    using namespace kyte::meta;
+    using Op = MapWire::Op;
+    RowWriter reply;
+    reply(Status{}, uint32_t{0});
+    if (h.op == Op::ListNames) {
+      switch (hits_++) {
+        case 0: reply(BlobNamePage{{"d", "c"}, false}); break;
+        case 1: reply(BlobNamePage{{"b"}, false}); break;
+        case 2: reply(BlobNamePage{{"c"}, true}); break;
+        default: reply(uint32_t{KYTESTORE_BLOB_NAME_PAGE_MAX + 1}); break;
+      }
+    } else if (h.op == Op::HardLink) {
+      reply(uint8_t{1});  // A successful HardLink has no result body.
+    } else if (h.op == Op::DeleteBlob || h.op == Op::Unlink) {
+      ++removals_;
+      removal_id_ = h.id;
+      removing_name_ = h.op == Op::Unlink;
+      reply(Decision<std::monostate>{Pending{1000}});
+    } else if (h.op == Op::QueryOperation) {
+      OperationQuery q;
+      RowReader reader(input);
+      reader(q);
+      const auto method = removing_name_ ? MutationMethod::UnlinkBlob : MutationMethod::DeleteBlob;
+      const std::optional<std::string_view> name = removing_name_ ? std::optional<std::string_view>("seeded") : std::nullopt;
+      if (!reader.bytes.empty() || removal_id_ == OperationId{} || q.operation_id != removal_id_ ||
+          q.method != method || !q.blob || q.blob->high != kId.high || q.blob->low != kId.low ||
+          q.arguments_digest != Arguments::Removal(kId, name).Hash()) operation_changed_ = true;
+      if (++hits_ >= 2 && removing_name_) reply(OperationState{CompletedOperation{}});
+      else reply(OperationState{Pending{removing_name_ ? uint64_t{1000} : UINT64_MAX}});
+    } else return;
+    Catalog::Frame frame;
+    MapWire::Encode(h, reply.data, frame);
+    if (Socket::Transfer(fd, frame, true, deadline)) Socket::Transfer(fd, reply.data, true, deadline);
   }
 
   // A single, empty two-replica placement is enough to exercise the public writer.
@@ -397,6 +459,9 @@ class Peers {
   std::array<std::atomic<unsigned>, 2> append_calls_{};
   // Catalog requests are serialized by the single mock MS listener worker.
   bool created_ = false;
+  bool removing_name_ = false;
+  kyte::meta::OperationId removal_id_{};
+  std::atomic<unsigned> removals_{0};
   std::pair<uint64_t, uint64_t> operation_{};
   std::array<kyte::protocol::ControlListener, 2> disks_;
   kyte::protocol::ControlListener meta_, root_;

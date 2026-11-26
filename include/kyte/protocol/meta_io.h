@@ -24,7 +24,13 @@ class MetaIoWire {
     WatchInstallation,
     MaintenanceMetrics,
     RequestChunkCheck,
-    AuthorizeInstall
+    AuthorizeInstall,
+    ListNames,
+    HardLink,
+    Rename,
+    Unlink,
+    DeleteBlob,
+    QueryOperation
   };
   struct Header {
     Op op{};
@@ -34,7 +40,8 @@ class MetaIoWire {
   };
   static constexpr size_t kMaxBody = meta::RecordFormat::kMaxBytes;
   static bool Mutation(Op op) {
-    return op != Op::MaintenanceMetrics && op != Op::RepairTopology && op != Op::Checkin && op != Op::Renew && op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat;
+    return op != Op::MaintenanceMetrics && op != Op::RepairTopology && op != Op::Checkin && op != Op::Renew &&
+           op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames && op != Op::QueryOperation;
   }
   static bool Matches(const ControlFrame::Frame& frame);
   static void Encode(Header, std::string_view, ControlFrame::Frame&);

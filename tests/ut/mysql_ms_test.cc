@@ -118,6 +118,120 @@ class Driver {
     Ok(f.b->LookupBlobId(call, "owned", found));
     assert(found.high == id.high && found.low == id.low);
   }
+  static void Names(Sdk& sdk, Sdk& other_cluster, const std::string& address) {
+    BlobId a{}, b{}, found{};
+    Ok(sdk.CreateBlob({4096, ReplicaType::Replica, "names/first", {}, 1}, a));
+    Ok(sdk.CreateBlob({4096, ReplicaType::Replica, "names/second", {}, 1}, b));
+    Sdk peer;
+    Ok(peer.Initialize({address}));
+    std::barrier start(2);
+    Status concurrent;
+    std::thread contender([&] {
+      start.arrive_and_wait();
+      concurrent = peer.HardLinkBlob(b, "names/race");
+    });
+    start.arrive_and_wait();
+    auto local = sdk.HardLinkBlob(a, "names/race");
+    contender.join();
+    assert((local.ok() && concurrent.code == KYTESTORE_ALREADY_EXISTS) ||
+           (concurrent.ok() && local.code == KYTESTORE_ALREADY_EXISTS));
+    const auto owner = local.ok() ? a : b;
+    const auto other = local.ok() ? b : a;
+    Ok(sdk.LookupBlobId("names/race", found));
+    assert(found.low == owner.low && found.high == owner.high);
+    assert(sdk.UnlinkBlob(other, "names/race").code == KYTESTORE_CONFLICT);
+    assert(sdk.DeleteBlob(owner).code == KYTESTORE_CONFLICT);
+    assert(sdk.RenameBlob(owner, "names/race", "names/second").code == KYTESTORE_ALREADY_EXISTS);
+    Ok(sdk.RenameBlob(owner, "names/race", "names/race"));
+    assert(other_cluster.HardLinkBlob(owner, "names/foreign").code == KYTESTORE_NAMESPACE_MISMATCH);
+
+    // Lose both replies on the first endpoint after each commit. The peer must
+    // return the original decision even when the original name is already gone.
+    auto replay = [&](auto mutate) {
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+      kytestore::fault::Configure(7, {{"ms.names.drop_reply", 1000000, 0, 2, client::Code::kUnavailable}});
+#endif
+      Sdk fresh;
+      Ok(fresh.Initialize({address}));
+      Ok(mutate(fresh));
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+      assert(kytestore::fault::Snapshot().front().hits == 2);
+      kytestore::fault::Reset();
+#endif
+    };
+    replay([&](Sdk& s) { return s.HardLinkBlob(a, "names/replay"); });
+    replay([&](Sdk& s) { return s.RenameBlob(a, "names/replay", "names/moved"); });
+    assert(sdk.LookupBlobId("names/replay", found).code == KYTESTORE_NOT_FOUND);
+    replay([&](Sdk& s) { return s.UnlinkBlob(a, "names/moved"); });
+    Ok(sdk.UnlinkBlob(owner, "names/race"));
+    BlobStat stat;
+    Ok(sdk.StatBlob(a, stat));
+    assert(stat.link_count == 1);
+    replay([&](Sdk& s) { return s.DeleteBlob(b); });
+    assert(sdk.StatBlob(b, stat).code == KYTESTORE_NOT_FOUND);
+    replay([&](Sdk& s) { return s.UnlinkBlob(a, "names/first"); });
+    BlobId replaced{};
+    Ok(sdk.CreateBlob({4096, ReplicaType::Replica, "names/first", {}, 1}, replaced));
+    assert(replaced.low != a.low && sdk.UnlinkBlob(a, "names/first").code == KYTESTORE_NOT_FOUND);
+    Ok(sdk.LookupBlobId("names/first", found));
+    assert(found.low == replaced.low);
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+    kytestore::fault::Configure(8, {{"ms.names.drop_reply", 1000000, 0, UINT64_MAX, client::Code::kUnavailable}});
+    auto unknown = sdk.RenameBlob(replaced, "names/first", "names/unconfirmed");
+    kytestore::fault::Reset();
+    assert(unknown.code == KYTESTORE_OUTCOME_UNKNOWN);
+    Ok(peer.LookupBlobId("names/unconfirmed", found));
+    assert(found.low == replaced.low);
+#endif
+  }
+
+  static void NamePages(Sdk& sdk, const std::string& address) {
+    BlobId id{};
+    Ok(sdk.CreateBlob({4096, ReplicaType::Replica, "~last", {}, 1}, id));
+    std::vector<std::string> aliases;
+    for (uint32_t i = 0; i < KYTESTORE_BLOB_NAME_PAGE_MAX; ++i) {
+      auto& alias = aliases.emplace_back("pages/" + std::to_string(1000 + i));
+      alias.resize(KYTESTORE_BLOB_NAME_MAX_BYTES, char(0xff));
+      Ok(sdk.HardLinkBlob(id, alias));
+    }
+    kytestore_blob_client_t* client = nullptr;
+    kytestore_blob_sdk_options_t opts{};
+    opts.rootserver_endpoints = {address.data(), address.size()};
+    assert(kytestore_blob_client_init(opts, &client).code == KYTESTORE_OK);
+    std::vector<kytestore_blob_name_entry_t> slots(aliases.size());
+    uint32_t count = 0;
+    uint8_t more = 0;
+    assert(kytestore_blob_list_names(client, id, {}, slots.size(), slots.data(), &count, &more).code == KYTESTORE_OK);
+    assert(count == aliases.size() && more);
+    for (size_t i = 0; i < slots.size(); ++i)
+      assert(slots[i].data[slots[i].size] == 0 && std::string_view(slots[i].data, slots[i].size) == aliases[i]);
+    constexpr kytestore_blob_string_view_t first{"c-api/names", 11}, alias{"c-api/alias", 11}, moved{"c-api/moved", 11};
+    kytestore_blob_create_options_t create{};
+    create.capacity_bytes = 4096;
+    create.replica_type = KYTESTORE_REPLICA;
+    create.blob_name = first;
+    kytestore_blob_id_t object{};
+    assert(kytestore_blob_create(client, create, &object).code == KYTESTORE_OK);
+    assert(kytestore_blob_hard_link(client, object, alias).code == KYTESTORE_OK);
+    assert(kytestore_blob_rename(client, object, alias, moved).code == KYTESTORE_OK);
+    assert(kytestore_blob_delete(client, object).code == KYTESTORE_CONFLICT);
+    assert(kytestore_blob_unlink(client, object, first).code == KYTESTORE_OK);
+    assert(kytestore_blob_delete(client, object).code == KYTESTORE_OK);
+    assert(kytestore_blob_list_names(client, object, {}, 1, slots.data(), &count, &more).code == KYTESTORE_NOT_FOUND);
+    assert(count == 0 && more == 0);
+    kytestore_blob_client_release(client);
+    BlobNamePage page;
+    Ok(sdk.ListBlobNames(id, {}, KYTESTORE_BLOB_NAME_PAGE_MAX, page));
+    assert(page.names == aliases && page.has_more);
+    Ok(sdk.ListBlobNames(id, page.names.back(), 1, page));
+    assert(page.names == std::vector<std::string>{"~last"} && !page.has_more);
+    Ok(sdk.ListBlobNames(id, page.names.back(), 1, page));
+    assert(page.names.empty() && !page.has_more);
+    Ok(sdk.UnlinkBlob(id, aliases.front()));
+    Ok(sdk.ListBlobNames(id, aliases.front(), 1, page));
+    assert(page.names == std::vector<std::string>{aliases[1]} && page.has_more);
+  }
+
   static void Discovery(const MetaStoreOptions& db) {
     using namespace kyte;
     using namespace kyte::root;
@@ -212,6 +326,8 @@ class Driver {
     assert(sdk_b.LookupBlobId(name, found).code == KYTESTORE_NOT_FOUND);
     Ok(sdk_b.CreateBlob(spec, right));
     assert(left.high == a && right.high == scope_b && left.low == right.low);
+    Names(sdk_a, sdk_b, addr(ep_a));
+    NamePages(sdk_a, addr(ep_a));
 #ifdef KYTE_ENABLE_FAULT_INJECTION
     // After two lost responses, the peer replays the original Create decision.
     BlobCreateOptions replay{4096, ReplicaType::Replica, "lost-create-reply", {}, 1};

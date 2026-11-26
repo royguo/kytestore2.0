@@ -7,7 +7,7 @@ namespace kytestore::chaos {
 class ClusterClient {
  public:
   ClusterClient(std::string_view address, std::string_view layout, std::string_view name, uint64_t seed)
-      : name_(name), seed_(seed) {
+      : address_(address), name_(name), seed_(seed) {
     constexpr size_t stripe = 8192;
     options_ = {2U << 20, ReplicaType::Replica, name_, {}, 4};
     if (layout == "aw") options_ = {2U << 20, ReplicaType::EcAw, name_, {2, 2, stripe}};
@@ -60,6 +60,8 @@ class ClusterClient {
     std::string formatted;
     Check(FormatBlobId(id_, formatted), "format ID");
     Require(formatted == identity, "name resolved to a different Blob");
+    if (action == "namespace-reuse") return NamespaceReuse();
+    if (action == "verify-replacement") return Verify(marker_);
     if (action == "control-alive") return;
     if (action == "readable" || action == "unreadable" || action == "routed-read") {
       BlobHandle h;
@@ -150,6 +152,65 @@ class ClusterClient {
   }
 
  private:
+  void NamespaceReuse() {
+    auto writer = Writer();
+    BlobHandle reader;
+    Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "open original reader");
+    const auto alias = name_ + "/alias", moved = name_ + "/renamed";
+    Check(sdk_.HardLinkBlob(id_, alias), "link while open");
+    Check(sdk_.RenameBlob(id_, alias, moved), "rename while open");
+    BlobNamePage page;
+    Check(sdk_.ListBlobNames(id_, {}, 1, page), "first name page");
+    Require(page.names == std::vector<std::string>{name_} && page.has_more, "wrong first binding");
+    Check(sdk_.ListBlobNames(id_, page.names.back(), 1, page), "last name page");
+    Require(page.names == std::vector<std::string>{moved} && !page.has_more, "wrong last binding");
+    Require(sdk_.DeleteBlob(id_).code == KYTESTORE_CONFLICT, "Delete retired a multiply linked Blob");
+    Check(sdk_.UnlinkBlob(id_, moved), "remove extra binding");
+    Require(Write(writer, step_, true) == base_.size(), "namespace mutation changed writer offset");
+    ReadExactly(reader, 0, base_, false);
+    Signal("READY");
+    const auto retired = id_;
+    auto s = sdk_.UnlinkBlob(retired, name_);
+    Require(s.code == KYTESTORE_OUTCOME_UNKNOWN && s.cause_code == KYTESTORE_DEADLINE_EXCEEDED,
+            "missing writer fence reported a definite outcome");
+    BlobId found{};
+    BlobStat stat;
+    Require(sdk_.StatBlob(retired, stat).code == KYTESTORE_NOT_FOUND &&
+            sdk_.LookupBlobId(name_, found).code == KYTESTORE_NOT_FOUND, "retired object visible in new metadata reads");
+    Check(sdk_.CreateBlob(options_, id_), "reuse name during pending fence");
+    Require(id_.high == retired.high && id_.low != retired.low, "recycled Blob ID");
+    Require(sdk_.UnlinkBlob(retired, name_).code == KYTESTORE_NOT_FOUND &&
+            sdk_.DeleteBlob(retired).code == KYTESTORE_NOT_FOUND, "stale removal reached replacement");
+    Signal("REBOUND");
+    auto replacement = Writer(true);
+    Require(Write(replacement, marker_, false) == 0, "replacement inherited old data");
+    Check(replacement.Close(), "close replacement");
+    Verify(marker_);
+    char prefix[16]{};
+    size_t got = 0;
+    const auto stale = reader.PRead(0, prefix, sizeof(prefix), got);
+    Require(stale.ok() ? got <= sizeof(prefix) && std::string_view(prefix, got) == std::string_view(base_).substr(0, got)
+                       : got == 0, "old read handle returned bytes from the replacement");
+
+    // A confirmed delete must have fenced even a still-open writer on another SDK.
+    Sdk remover;
+    Check(remover.Initialize({address_, 12000}), "initialize deleting SDK");
+    const auto surviving = id_;
+    auto separate = options_;
+    separate.blob_name = moved;
+    Check(sdk_.CreateBlob(separate, id_), "create independent deletion target");
+    auto active = Writer(true);
+    Require(Write(active, marker_, true) == 0, "independent append");
+    Check(remover.DeleteBlob(id_), "delete with active writer");
+    BlobAppendResult rejected{};
+    Require(!active.Append(marker_, rejected).ok() && !rejected.length, "stale writer appended after confirmed delete");
+    Require(sdk_.LookupBlobId(moved, found).code == KYTESTORE_NOT_FOUND, "deleted name still visible");
+    id_ = surviving;
+    std::string formatted;
+    Check(FormatBlobId(id_, formatted), "format replacement ID");
+    std::cout << "REPLACEMENT " << formatted << std::endl;
+  }
+
   void DefaultCapacityBoundary() {
     const size_t capacity = client::ChunkCreateProfile::kDefaultCapacityBytes;
     constexpr size_t overlap = 13, suffix = 8192, batch = 1U << 20;
@@ -227,7 +288,7 @@ class ClusterClient {
   }
 
   Sdk sdk_;
-  std::string name_;
+  std::string address_, name_;
   uint64_t seed_;
   BlobCreateOptions options_;
   BlobId id_{};

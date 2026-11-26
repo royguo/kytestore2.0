@@ -8,17 +8,20 @@ The first release of the KyteStore 2.0 architecture provides a basic Blob read/w
 
 ## Blob API
 
-A Blob is a named, append-only byte address space with a stable ID and capacity of up to **128 GiB**. Initialize one SDK with RootServer seed addresses and share it across handles. C applications include `<kytestore/c/blob.h>`. The header-only C++17 wrapper in `<kytestore/sdk.h>` uses the same C ABI. Both link `KyteStore::sdk`.
+A Blob is a named, append-only byte address space with a stable ID and capacity of up to **128 GiB**. Initialize one SDK with RootServer seed addresses and share it across handles. C applications include `<kytestore/c/blob.h>`. The header-only C++17 wrapper in `<kytestore/sdk.h>` uses the same C ABI. Both link `KyteStore::sdk`. Name management and deletion are available in builds from `main` after v2.0.1.
 
 | Operation | C API | C++17 API |
 |---|---|---|
 | Initialize and release an SDK | `kytestore_blob_client_init`, `kytestore_blob_client_release` | `Sdk::Initialize`, RAII |
 | Create a named Blob or resolve a name to its ID | `kytestore_blob_create`, `kytestore_blob_lookup_id` | `CreateBlob`, `LookupBlobId` |
+| List the names of one Blob, one page at a time | `kytestore_blob_list_names` | `ListBlobNames` |
+| Add or rename a binding to the same ID | `kytestore_blob_hard_link`, `kytestore_blob_rename` | `HardLinkBlob`, `RenameBlob` |
+| Remove one binding or delete a singly named Blob | `kytestore_blob_unlink`, `kytestore_blob_delete` | `UnlinkBlob`, `DeleteBlob` |
 | Convert a Blob ID to or from its 32-digit text form | `kytestore_blob_id_format`, `kytestore_blob_id_parse` | `FormatBlobId`, `ParseBlobId` |
 | Open a read handle or the exclusive append handle | `kytestore_blob_open` | `OpenBlob` |
 | Append and obtain the assigned offset and length | `kytestore_blob_append` | `Append`, `AppendAsync` |
 | Read at an absolute offset and obtain the actual byte count | `kytestore_blob_pread` | `PRead`, `PReadAsync` |
-| Inspect capacity, visible EOF and redundancy | `kytestore_blob_stat` | `StatBlob` |
+| Inspect capacity, visible EOF, redundancy and link count | `kytestore_blob_stat` | `StatBlob` |
 | Close a handle and release it | `kytestore_blob_close`, `kytestore_blob_handle_release` | `BlobHandle::Close`, RAII |
 | Read the SDK's OpenMetrics snapshot | `kytestore_blob_metrics_text` | `GetMetricsText` |
 

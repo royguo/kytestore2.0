@@ -1,5 +1,6 @@
 #pragma once
 #include "kyte/meta/store.h"
+#include "kyte/meta/blob_validation.h"
 #include "kyte/crc32c.h"
 #include "kytestore/memory/instance_budget.h"
 #include <algorithm>
@@ -138,6 +139,10 @@ class RecordFormat {
       io(v.retry_after_us);
     else if constexpr (std::is_same_v<U, CompletedOperation>)
       io(v.status, v.value);
+    else if constexpr (std::is_same_v<U, OperationQuery>)
+      io(v.operation_id.high, v.operation_id.low, v.method, v.blob, v.arguments_digest);
+    else if constexpr (std::is_same_v<U, kytestore::BlobNamePage>)
+      io(v.names, v.has_more);
     else if constexpr (std::is_same_v<U, ReplicaObservation>)
       io(v.creation_epoch, v.placement_revision, v.slot, v.info);
     else if constexpr (std::is_same_v<U, kytestore::client::ChunkInfo>)
@@ -250,10 +255,11 @@ class RowWriter {
   void Write(const char (&s)[N]) {
     Bytes({s, N});
   }
-  void Write(const std::string& s) {
+  void Write(std::string_view s) {
     Count(s.size());
     Bytes(s);
   }
+  void Write(const std::string& s) { Write(std::string_view(s)); }
   template <class T>
   void Write(const std::optional<T>& v) {
     Write(v.has_value());
@@ -325,12 +331,32 @@ class RowReader {
     auto data = Take(N);
     std::copy(data.begin(), data.end(), s);
   }
-  void Read(std::string& s) {
+  void Read(std::string_view& s) {
     uint32_t n;
     Read(n);
-    auto data = Take(n);
-    if (n > s.capacity()) Charge(n + 1);
+    s = Take(n);
+  }
+  void Read(std::string& s) {
+    std::string_view data;
+    Read(data);
+    if (data.size() > s.capacity()) Charge(data.size() + 1);
     s = data;
+  }
+  void Read(kytestore::BlobNamePage& page) {
+    uint32_t count;
+    Read(count);
+    if (count > KYTESTORE_BLOB_NAME_PAGE_MAX) RecordFormat::Invalid();
+    Charge(size_t(count) * sizeof(std::string));
+    page.names.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      std::string_view name;
+      Read(name);
+      if (!BlobValidation::ValidName({name.data(), name.size()}) ||
+          (i && name <= page.names.back())) RecordFormat::Invalid();
+      Charge(name.size() + 1);
+      page.names.emplace_back(name);
+    }
+    Read(page.has_more);
   }
   template <class T>
   void Read(std::optional<T>& v) {

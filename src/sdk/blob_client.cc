@@ -48,11 +48,23 @@ class BlobClient {
       return {KYTESTORE_OUT_OF_MEMORY, KYTESTORE_OK};
     }
   }
-  static kytestore_blob_status_t Metadata(kytestore_blob_client_t* client, kytestore_blob_id_t id) {
+  template<class Action>
+  static kytestore_blob_status_t Metadata(kytestore_blob_client_t* client, BlobId id, Action&& action) {
     if (!client) return Closed;
     if (!kyte::meta::BlobValidation::ValidId(id)) return Invalid;
     if (!client->runtime->directory.Matches(id)) return {KYTESTORE_NAMESPACE_MISMATCH, KYTESTORE_OK};
-    return Unsupported;
+    return Guard([&] { return Public(action(client->runtime->directory)); });
+  }
+  static kytestore_blob_status_t Metadata(kytestore_blob_client_t* client, BlobId id) {
+    return Metadata(client, id, [](BlobDirectory&) { return Status{KYTESTORE_UNSUPPORTED, {}}; });
+  }
+  template<class... Names>
+  static kytestore_blob_status_t Bind(kytestore_blob_client_t* client, BlobId id, BlobDirectory::Wire::Op op,
+                                      Names... names) {
+    return Metadata(client, id, [&](BlobDirectory& directory) {
+      std::monostate result;
+      return directory.Request(op, id, result, id, std::string_view(names.data, names.size)...);
+    });
   }
 };
 }  // namespace kytestore::blob
@@ -164,19 +176,21 @@ kytestore_blob_status_t kytestore_blob_rename(kytestore_blob_client_t* client, k
   if (!BlobValidation::ValidName(old_name) || !BlobValidation::ValidName(new_name)) {
     return BlobClient::Invalid;
   }
-  return BlobClient::Metadata(client, id);
+  return BlobClient::Bind(client, id, kyte::protocol::MetaIoWire::Op::Rename, old_name, new_name);
 }
 
 kytestore_blob_status_t kytestore_blob_hard_link(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                                  kytestore_blob_string_view_t new_name) {
   if (!BlobValidation::ValidName(new_name)) return BlobClient::Invalid;
-  return BlobClient::Metadata(client, id);
+  return BlobClient::Bind(client, id, kyte::protocol::MetaIoWire::Op::HardLink, new_name);
 }
 
 kytestore_blob_status_t kytestore_blob_unlink(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                               kytestore_blob_string_view_t name) {
   if (!BlobValidation::ValidName(name)) return BlobClient::Invalid;
-  return BlobClient::Metadata(client, id);
+  return BlobClient::Metadata(client, id, [&](auto& directory) {
+    return directory.Remove(id, std::string_view(name.data, name.size));
+  });
 }
 
 kytestore_blob_status_t kytestore_blob_list_names(kytestore_blob_client_t* client, kytestore_blob_id_t id,
@@ -188,7 +202,24 @@ kytestore_blob_status_t kytestore_blob_list_names(kytestore_blob_client_t* clien
   if (!count || !has_more || !names || !limit || limit > KYTESTORE_BLOB_NAME_PAGE_MAX ||
       (after_name.size && !BlobValidation::ValidName(after_name)))
     return BlobClient::Invalid;
-  return BlobClient::Metadata(client, id);
+  return BlobClient::Metadata(client, id, [&](auto& directory) -> kytestore::Status {
+    const auto cursor = after_name.size ? std::string_view(after_name.data, after_name.size) : std::string_view{};
+    kytestore::BlobNamePage page;
+    kytestore::memory::InstanceBudget::Lease retained(client->runtime->memory);
+    auto s = directory.RequestRetained(retained, kyte::protocol::MetaIoWire::Op::ListNames, id, page, id, cursor, limit);
+    if (!s.ok()) return s;
+    if (page.names.size() > limit || (page.has_more && page.names.size() != limit) ||
+        (!page.names.empty() && page.names.front() <= cursor))
+      return {KYTESTORE_PROTOCOL_ERROR, "invalid Blob name page"};
+    for (size_t i = 0; i < page.names.size(); ++i) {
+      const auto& name = page.names[i];
+      std::memcpy(names[i].data, name.c_str(), name.size() + 1);
+      names[i].size = static_cast<uint16_t>(name.size());
+    }
+    *count = static_cast<uint32_t>(page.names.size());
+    *has_more = page.has_more;
+    return {};
+  });
 }
 
 kytestore_blob_status_t kytestore_blob_open(kytestore_blob_client_t* client, kytestore_blob_id_t id, uint32_t mode,
@@ -247,7 +278,7 @@ kytestore_blob_status_t kytestore_blob_ftruncate(kytestore_blob_client_t* client
 }
 
 kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_client_t* client, kytestore_blob_id_t id) {
-  return BlobClient::Metadata(client, id);
+  return BlobClient::Metadata(client, id, [&](auto& directory) { return directory.Remove(id, std::nullopt); });
 }
 
 kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t* handle, const void* data, size_t length,

@@ -1,6 +1,7 @@
 #include "blob_rpc.h"
 #include <tuple>
 #include "kyte/protocol/native_control.h"
+#include "kytestore/fault_injection.h"
 
 namespace kyte::meta {
 using Wire = protocol::MetaIoWire;
@@ -104,6 +105,32 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<BlobState, BlobId>(
               r, output, [&](auto id, auto& out) { return service->StatBlob(call, id, out); });
           break;
+        case Wire::Op::ListNames:
+          s = InvokeBlobMethod<kytestore::BlobNamePage, BlobId, std::string_view, uint32_t>(
+              r, output, [&](auto id, auto after, auto limit, auto& page) {
+                return service->ListBlobNames(call, id, after, limit, page);
+              });
+          break;
+        case Wire::Op::HardLink:
+          s = InvokeBlobMethod<std::monostate, BlobId, std::string_view>(
+              r, output, [&](auto id, auto name, auto&) { return service->HardLinkBlob(m, id, name); });
+          break;
+        case Wire::Op::Rename:
+          s = InvokeBlobMethod<std::monostate, BlobId, std::string_view, std::string_view>(
+              r, output, [&](auto id, auto from, auto to, auto&) { return service->RenameBlob(m, id, from, to); });
+          break;
+        case Wire::Op::Unlink:
+          s = InvokeBlobMethod<Decision<std::monostate>, BlobId, std::string_view>(
+              r, output, [&](auto id, auto name, auto& out) { return service->UnlinkBlob(m, id, name, out); });
+          break;
+        case Wire::Op::DeleteBlob:
+          s = InvokeBlobMethod<Decision<std::monostate>, BlobId>(
+              r, output, [&](auto id, auto& out) { return service->DeleteBlob(m, id, out); });
+          break;
+        case Wire::Op::QueryOperation:
+          s = InvokeBlobMethod<OperationState, OperationQuery>(
+              r, output, [&](const auto& query, auto& out) { return service->QueryOperation(call, query, out); });
+          break;
         case Wire::Op::GetChunks:
           s = InvokeBlobMethod<ReadView, BlobId, ChunkRange>(r, output, [&](auto id, auto& range, auto& out) {
             return service->GetChunks(call, id, range, out);
@@ -160,6 +187,12 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
   } catch (const std::bad_alloc&) {
     s.code = KYTESTORE_OUT_OF_MEMORY;
   }
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+  kytestore::client::Code injected;
+  if (s.ok() && (h.op == Wire::Op::HardLink || h.op == Wire::Op::Rename ||
+                 h.op == Wire::Op::Unlink || h.op == Wire::Op::DeleteBlob) &&
+      kytestore::fault::Inject("ms.names.drop_reply", injected)) return;
+#endif
   RowWriter reply;
   reply(s, uint32_t(hint.Encode()));
   if (s.ok()) reply.data.append(output.data);
