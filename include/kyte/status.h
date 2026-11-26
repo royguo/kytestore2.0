@@ -9,4 +9,4 @@ struct Status {
   static Status InvalidConfig(std::string message);
   static Status InvalidState(std::string message);
 };
-}
+}  // namespace kyte::v2

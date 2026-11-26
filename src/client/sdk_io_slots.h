@@ -1,11 +1,15 @@
 #pragma once
-#include "sdk_runtime.h"
 #include <photon/thread/thread.h>
+
 #include <atomic>
 #include <memory>
 #include <vector>
 
-namespace kytestore::client { class IoWorker; }
+#include "sdk_runtime.h"
+
+namespace kytestore::client {
+class IoWorker;
+}
 struct kytestore_io_pool {
   explicit kytestore_io_pool(uint32_t depth);
   ~kytestore_io_pool();

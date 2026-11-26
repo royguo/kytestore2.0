@@ -14,4 +14,4 @@ Status ChunkServer::Start() { return lifecycle_.Start(); }
 void ChunkServer::Stop() noexcept { lifecycle_.Stop(); }
 void ChunkServer::Close() noexcept { lifecycle_.Close(); }
 ModuleState ChunkServer::state() const noexcept { return lifecycle_.state(); }
-}
+}  // namespace kyte::v2

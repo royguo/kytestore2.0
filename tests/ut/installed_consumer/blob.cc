@@ -1,4 +1,5 @@
 #include <kytestore/sdk.h>
+
 #include <cassert>
 
 #if __has_include(<kytestore/chunk_sdk.h>) || __has_include(<kytestore/c/client.h>)

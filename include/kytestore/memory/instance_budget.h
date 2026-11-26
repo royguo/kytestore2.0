@@ -47,6 +47,7 @@ class InstanceBudget {
     void Reset() noexcept {
       if (bytes_) owner_->used_.fetch_sub(std::exchange(bytes_, 0), std::memory_order_relaxed);
     }
+
    private:
     InstanceBudget* owner_ = nullptr;
     uint64_t bytes_ = 0;
@@ -54,6 +55,7 @@ class InstanceBudget {
   uint64_t Used() const noexcept { return used_.load(std::memory_order_relaxed); }
   uint64_t Limit() const noexcept { return limit_; }
   uint64_t Rejections() const noexcept { return rejected_.load(std::memory_order_relaxed); }
+
  private:
   const uint64_t limit_;
   std::atomic<uint64_t> used_{}, rejected_{};

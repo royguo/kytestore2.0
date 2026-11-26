@@ -11,7 +11,8 @@ class Lifecycle {
   void Stop() noexcept;
   void Close() noexcept;
   ModuleState state() const noexcept { return state_; }
+
  private:
   ModuleState state_ = ModuleState::kCreated;
 };
-}
+}  // namespace kyte::v2

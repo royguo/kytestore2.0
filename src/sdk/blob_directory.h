@@ -1,18 +1,20 @@
 #pragma once
+#include <condition_variable>
+#include <memory>
+
 #include "blob_condition.h"
 #include "blob_deadline.h"
 #include "kyte/protocol/meta_catalog.h"
 #include "kyte/protocol/meta_io.h"
 #include "kyte/root/client.h"
-#include <memory>
-#include <condition_variable>
 
 namespace kytestore::blob {
 class BlobDirectory {
  public:
   BlobDirectory(memory::InstanceBudget& memory, std::vector<ChunkServerEndpoint> roots, uint32_t timeout_ms,
                 kyte::control::RetryOptions retries = {})
-      : memory_(memory), roots_(roots, kyte::root::NativeRootTransport, retries),
+      : memory_(memory),
+        roots_(roots, kyte::root::NativeRootTransport, retries),
         timeout_us_(uint64_t(timeout_ms) * 1000),
         metas_(kyte::control::Service::Meta, retries),
         refresh_backoff_us_(retries.initial_cooldown_us) {
@@ -21,9 +23,7 @@ class BlobDirectory {
       root_seeds_ += ep.ip + ":" + std::to_string(ep.port);
     }
   }
-  const char* RootSeeds() const {
-    return root_seeds_.c_str();
-  }
+  const char* RootSeeds() const { return root_seeds_.c_str(); }
   client::Result Catalog(kyte::protocol::MetaCatalogWire::Op, BlobCreateOptions, BlobId&);
   using Wire = kyte::protocol::MetaIoWire;
   using Lease = memory::InstanceBudget::Lease;
@@ -31,8 +31,8 @@ class BlobDirectory {
   Status Remove(BlobId, std::optional<std::string_view> name);
   Status Truncate(BlobId, uint64_t end);
   Status FTruncate(BlobId, uint64_t before, uint64_t& first);
-  Status Sync(const kyte::meta::WriterProgress&, uint64_t end, uint64_t slots,
-              kyte::meta::OperationId&, kyte::meta::DurableEnd&);
+  Status Sync(const kyte::meta::WriterProgress&, uint64_t end, uint64_t slots, kyte::meta::OperationId&,
+              kyte::meta::DurableEnd&);
   template <class Output, class... Input>
   Status Request(Wire::Op op, BlobId blob, Output& out, const Input&... input) {
     kyte::meta::OperationId id{};
@@ -44,7 +44,7 @@ class BlobDirectory {
   }
   // Busy is a definite, retryable rejection, including a rolled-back MySQL
   // deadlock. Keep one operation identity and one deadline across attempts.
-  template<class Output, class... Input>
+  template <class Output, class... Input>
   Status RequestWhenReady(kyte::meta::OperationId& id, Wire::Op op, BlobId blob, Output& out, const Input&... input) {
     BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));
     uint64_t backoff = 10'000;
@@ -59,8 +59,8 @@ class BlobDirectory {
     return DecodeRequest(id, op, blob, &retained, out, input...);
   }
   template <class Output, class... Input>
-  Status DecodeRequest(kyte::meta::OperationId& id, Wire::Op op, BlobId blob, Lease* retained,
-                       Output& out, const Input&... input) {
+  Status DecodeRequest(kyte::meta::OperationId& id, Wire::Op op, BlobId blob, Lease* retained, Output& out,
+                       const Input&... input) {
     bool received = false;
     try {
       Lease encoded(memory_), decoded_memory(memory_);
@@ -90,15 +90,10 @@ class BlobDirectory {
     const auto remaining = BlobDeadline::Current().Capped(timeout ? timeout : timeout_us_).Remaining();
     if (!remaining) return {KYTESTORE_DEADLINE_EXCEEDED, "expired before disk lookup"};
     auto r = roots_.Resolve(target.node_id, target.disk_id, endpoint, remaining);
-    return {static_cast<kytestore_status_t>(r.code), std::move(r.message),
-            static_cast<kytestore_status_t>(r.cause)};
+    return {static_cast<kytestore_status_t>(r.code), std::move(r.message), static_cast<kytestore_status_t>(r.cause)};
   }
-  uint64_t TimeoutUs() const {
-    return timeout_us_;
-  }
-  kyte::control::RetryStats Stats() const {
-    return metas_.Stats();
-  }
+  uint64_t TimeoutUs() const { return timeout_us_; }
+  kyte::control::RetryStats Stats() const { return metas_.Stats(); }
   bool Matches(BlobId id) const {
     auto view = std::atomic_load(&cached_);
     return !view || view->directory.namespace_id == id.high;
@@ -107,7 +102,7 @@ class BlobDirectory {
  private:
   static bool WaitForDecision(uint64_t& backoff, uint64_t hint = 0);
   Status Await(const kyte::meta::OperationQuery&, kyte::meta::Pending, kyte::meta::OperationValue&);
-  template<class T>
+  template <class T>
   Status Complete(Status status, const kyte::meta::OperationQuery& query, kyte::meta::Decision<T>& decision, T& out) {
     if (!status.ok()) return status;
     if (auto* value = std::get_if<T>(&decision)) {

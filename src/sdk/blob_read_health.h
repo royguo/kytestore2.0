@@ -1,8 +1,5 @@
 #pragma once
 
-#include "kyte/meta/types.h"
-#include "kytestore/memory/instance_budget.h"
-#include "kyte/protocol/read_sources.h"
 #include <algorithm>
 #include <atomic>
 #include <functional>
@@ -10,13 +7,20 @@
 #include <string_view>
 #include <vector>
 
+#include "kyte/meta/types.h"
+#include "kyte/protocol/read_sources.h"
+#include "kytestore/memory/instance_budget.h"
+
 namespace kytestore::blob {
 // Advisory only. A newer physical UID never inherits another instance's data errors.
 class BlobReadHealth {
  public:
   using Unit = kyte::meta::ReadSlice::Unit;
   using Scope = kyte::protocol::ReadSources::FaultScope;
-  struct Probe { uint64_t id = 0; kytestore_status_t skip = KYTESTORE_OK; };
+  struct Probe {
+    uint64_t id = 0;
+    kytestore_status_t skip = KYTESTORE_OK;
+  };
   explicit BlobReadHealth(uint64_t cooldown_us, memory::InstanceBudget::Lease charge = {})
       : cooldown_(cooldown_us), charge_(std::move(charge)) {}
 
@@ -36,8 +40,7 @@ class BlobReadHealth {
     return {candidate->id, KYTESTORE_OK};
   }
 
-  void Finish(Probe probe, const Unit& unit, uint64_t at, uint64_t length,
-              kytestore_status_t code, uint64_t now = 0) {
+  void Finish(Probe probe, const Unit& unit, uint64_t at, uint64_t length, kytestore_status_t code, uint64_t now = 0) {
     const bool remember = code != KYTESTORE_DEADLINE_EXCEEDED && kyte::protocol::ReadSources::SourceFailure(code);
     if (!probe.id && !remember) return;
     std::lock_guard lock(mutex_);
@@ -46,9 +49,9 @@ class BlobReadHealth {
       if (it != entries_.end()) {
         it->probing = false;
         // A successful probe into one byte cannot clear a larger suspect range.
-        if (code == KYTESTORE_OK && (it->scope != Scope::Range ||
-            (at <= it->offset && at + length >= it->offset + it->length) ||
-            (now ? now : SystemUtil::MonotonicMicros()) >= it->until)) {
+        if (code == KYTESTORE_OK &&
+            (it->scope != Scope::Range || (at <= it->offset && at + length >= it->offset + it->length) ||
+             (now ? now : SystemUtil::MonotonicMicros()) >= it->until)) {
           entries_.erase(it);
           RefreshDisks();
         }
@@ -104,9 +107,9 @@ class BlobReadHealth {
     uint64_t id, until;
     bool probing = false;
     bool Matches(const Unit& unit, uint64_t at, uint64_t bytes) const {
-      return target == unit.target && (scope == Scope::Disk ||
-          (chunk == unit.id && uid == unit.uid && (scope == Scope::Instance ||
-           (at < offset + length && offset < at + bytes))));
+      return target == unit.target &&
+             (scope == Scope::Disk || (chunk == unit.id && uid == unit.uid &&
+                                       (scope == Scope::Instance || (at < offset + length && offset < at + bytes))));
     }
   };
   // False positives only take the slow path. Full identities are checked under the mutex.

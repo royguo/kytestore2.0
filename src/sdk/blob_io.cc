@@ -1,10 +1,12 @@
 #include "blob_io.h"
-#include "kytestore/protocol/chunk_pages.h"
-#include "kyte/protocol/uaw_redo.h"
-#include "kytestore/log.h"
-#include "kyte/meta/blob_validation.h"
+
 #include <algorithm>
 #include <cstring>
+
+#include "kyte/meta/blob_validation.h"
+#include "kyte/protocol/uaw_redo.h"
+#include "kytestore/log.h"
+#include "kytestore/protocol/chunk_pages.h"
 
 namespace kytestore::blob {
 using namespace kyte::meta;
@@ -12,12 +14,12 @@ using namespace kyte::meta;
 #ifdef KYTE_BLOB_DATA_CLIENT
 Status BlobIo::CheckLease() const {
   if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "blob request deadline expired"};
-  return SystemUtil::MonotonicMicros() < lease_->expires.load()
-             ? Status{}
-             : Status{KYTESTORE_CONFLICT, "writer lease expired"};
+  return SystemUtil::MonotonicMicros() < lease_->expires.load() ? Status{}
+                                                                : Status{KYTESTORE_CONFLICT, "writer lease expired"};
 }
 void BlobIo::LogControlFailure(const char* operation, const Status& s, uint64_t group) const {
-  LOG_EVERY_N_SECONDS(WARNING, 5,
+  LOG_EVERY_N_SECONDS(
+      WARNING, 5,
       "blob writer control failed operation=%s namespace=%llu blob=%llu group=%llu code=%s cause=%s detail=%s",
       operation, (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)group,
       kytestore_status_label(s.code), kytestore_status_label(s.cause_code), s.message.c_str());
@@ -44,13 +46,14 @@ Status BlobIo::Open() {
       s = Install(std::move(*w.candidate), true);
       if (!s.ok() && !activation_ && failed_create_slots_ && CheckLease().ok()) {
         PreparedChunk replacement;
-        s = dir_.Request(Op::Prepare, id_, replacement, PrepareChunkRequest{
-            progress_.position, prior, replace_candidate_, failed_create_slots_});
-        if (s.ok()) s = Install(std::move(replacement));
-        else LogControlFailure("prepare_replacement", s);
+        s = dir_.Request(Op::Prepare, id_, replacement,
+                         PrepareChunkRequest{progress_.position, prior, replace_candidate_, failed_create_slots_});
+        if (s.ok())
+          s = Install(std::move(replacement));
+        else
+          LogControlFailure("prepare_replacement", s);
       }
-    }
-    else if (view_.state.open_tail)
+    } else if (view_.state.open_tail)
       s = {KYTESTORE_PROTOCOL_ERROR, "writer received an active group without a prepared candidate"};
     if (s.ok()) s = CheckLease();
   }
@@ -69,8 +72,8 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
   if (!s.ok()) return s;
   if (!writer_charge_.Size()) {
     // Active/staged plans, receipts, lease snapshots and one retained UAW stripe.
-    const uint64_t retained = (p.replica_type == ReplicaType::EcUaw ? p.ec.stripe_size_bytes : 0)
-                              + p.replicas.size() * 4096 + 4096;
+    const uint64_t retained =
+        (p.replica_type == ReplicaType::EcUaw ? p.ec.stripe_size_bytes : 0) + p.replicas.size() * 4096 + 4096;
     if (!writer_charge_.TryGrow(retained)) return {KYTESTORE_OUT_OF_MEMORY, "writer reservation exhausted"};
   }
   if (!candidate.creation_tag) return {KYTESTORE_PROTOCOL_ERROR, "placement lacks a creation tag"};
@@ -82,7 +85,8 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
   std::atomic<uint64_t> failed{};
   s = BlobExecutor::Parallel(runtime_, disks.size(), [&](size_t i) -> Status {
     const auto remaining = BlobDeadline::Current().Capped(dir_.TimeoutUs()).Remaining();
-    BlobDeadline attempt(BlobDeadline::Current().Capped(reserve_retry ? std::max<uint64_t>(1, remaining / 2) : remaining));
+    BlobDeadline attempt(
+        BlobDeadline::Current().Capped(reserve_retry ? std::max<uint64_t>(1, remaining / 2) : remaining));
     auto& slot = p.replicas[i];
     auto result = disks_.Get(slot.target, slot.endpoint, id_, disks[i]);
     if (result.ok()) {
@@ -92,14 +96,16 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
                                     candidate.creation_tag);
     }
     if (!result.ok()) {
-      LOG_EVERY_N_SECONDS(WARNING, 5, (logging::Fields{slot.unique_id, slot.target.node_id, slot.target.disk_id}),
+      LOG_EVERY_N_SECONDS(
+          WARNING, 5, (logging::Fields{slot.unique_id, slot.target.node_id, slot.target.disk_id}),
           "blob unit creation failed namespace=%llu blob=%llu group=%llu chunk=%llu slot=%zu code=%s cause=%s",
           (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)p.key.chunk_id,
           (unsigned long long)slot.unit_chunk_id, i, kytestore_status_label(result.code),
           kytestore_status_label(result.cause_code));
     }
     if (result.code == KYTESTORE_OUTCOME_UNKNOWN || result.code == KYTESTORE_UNAVAILABLE ||
-        result.code == KYTESTORE_IO_TIMEOUT || result.code == KYTESTORE_DEADLINE_EXCEEDED || result.code == KYTESTORE_NO_SPACE)
+        result.code == KYTESTORE_IO_TIMEOUT || result.code == KYTESTORE_DEADLINE_EXCEEDED ||
+        result.code == KYTESTORE_NO_SPACE)
       failed.fetch_or(UINT64_C(1) << i, std::memory_order_relaxed);
     return result;
   });
@@ -157,8 +163,7 @@ Status BlobIo::Activate() {
 }
 void BlobIo::RememberGroup() {
   if (!progress_.tail || !progress_.tail->confirmed_length) return;
-  if (view_.chunks.size() >= 64 ||
-      (!view_.chunks.empty() && view_.chunks.back().plan.blob_start >= plan_.blob_start)) {
+  if (view_.chunks.size() >= 64 || (!view_.chunks.empty() && view_.chunks.back().plan.blob_start >= plan_.blob_start)) {
     std::vector<SealedChunk>().swap(view_.chunks);
     history_charge_.Reset();
   }
@@ -177,7 +182,8 @@ Status BlobIo::Rotate() {
   } else {
     PreparedChunk candidate;
     std::optional<ChunkKey> predecessor;
-    if (plan_.key.chunk_id) predecessor = plan_.key;
+    if (plan_.key.chunk_id)
+      predecessor = plan_.key;
     else if (end_) {
       // A writer opened at full capacity has no candidate; front truncation
       // may have since made room. Fetch only its immediate predecessor.
@@ -187,15 +193,17 @@ Status BlobIo::Rotate() {
       if (last.chunks.size() != 1) return {KYTESTORE_CONFLICT, "writer predecessor changed"};
       predecessor = last.chunks.front().plan.key;
     }
-    s = dir_.RequestWithId(prepare_id_, Op::Prepare, id_, candidate,
-                           PrepareChunkRequest{progress_.position, predecessor, replace_candidate_, failed_create_slots_});
+    s = dir_.RequestWithId(
+        prepare_id_, Op::Prepare, id_, candidate,
+        PrepareChunkRequest{progress_.position, predecessor, replace_candidate_, failed_create_slots_});
     if (s.ok()) {
       prepare_id_ = {};
       s = Install(std::move(candidate));
     }
   }
   if (!s.ok())
-    LOG_EVERY_N_SECONDS(WARNING, 5, "blob group rotation namespace=%llu blob=%llu predecessor=%llu epoch=%llu code=%s detail=%s",
+    LOG_EVERY_N_SECONDS(
+        WARNING, 5, "blob group rotation namespace=%llu blob=%llu predecessor=%llu epoch=%llu code=%s detail=%s",
         (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)plan_.key.chunk_id,
         (unsigned long long)progress_.position.owner.epoch, kytestore_status_label(s.code), s.message.c_str());
   // A lost control reply does not imply that this Append submitted user data.
@@ -217,8 +225,9 @@ Status BlobIo::WritePart(std::string_view bytes) {
   const bool ec = BlobValidation::IsEc(plan_.replica_type);
   auto& t = *progress_.tail;
   BlobDirectory::Lease scratch(runtime_->memory);
-  const uint64_t protection = ec ? plan_.ec.parity_units *
-      (2ULL * std::min<uint64_t>(plan_.packet_bytes, tail_.size() + bytes.size()) + 512) : 0;
+  const uint64_t protection =
+      ec ? plan_.ec.parity_units * (2ULL * std::min<uint64_t>(plan_.packet_bytes, tail_.size() + bytes.size()) + 512)
+         : 0;
   if (!scratch.TryGrow(protection + active_.size() * (sizeof(SlotReceipt) + 256)))
     return {KYTESTORE_OUT_OF_MEMORY, "write workspace reservation exhausted"};
   StripeStep step;
@@ -252,8 +261,8 @@ Status BlobIo::WritePart(std::string_view bytes) {
     if (!r.ok()) {
       // ClientCore reports ambiguous transport completions as OutcomeUnknown.
       // A local admission rejection or a queue deadline issued no mutation.
-      if (!r.info.server_replied && (r.code == KYTESTORE_DEADLINE_EXCEEDED ||
-          r.code == KYTESTORE_BUSY || r.code == KYTESTORE_OUT_OF_MEMORY))
+      if (!r.info.server_replied &&
+          (r.code == KYTESTORE_DEADLINE_EXCEEDED || r.code == KYTESTORE_BUSY || r.code == KYTESTORE_OUT_OF_MEMORY))
         may_have_written[j] = 0;
       return r;
     }
@@ -306,8 +315,9 @@ bool BlobIo::CanBatch(bool append, uint64_t offset, size_t prefix, size_t total)
     return offset >= first && offset <= eof && total <= eof - offset;
   }
   if (!writer_ || !progress_.tail || activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low ||
-      progress_.outcome_unknown || protect_partial_tail_ || end_ > view_.state.CapacityEnd() || total > view_.state.CapacityEnd() - end_ ||
-      total > plan_.capacity_bytes - progress_.tail->confirmed_length) return false;
+      progress_.outcome_unknown || protect_partial_tail_ || end_ > view_.state.CapacityEnd() ||
+      total > view_.state.CapacityEnd() - end_ || total > plan_.capacity_bytes - progress_.tail->confirmed_length)
+    return false;
   if (plan_.replica_type == ReplicaType::Replica) return true;
   const auto stripe = plan_.ec.stripe_size_bytes;
   if (plan_.replica_type == ReplicaType::EcAw && (prefix % stripe || (total - prefix) % stripe)) return false;
@@ -315,7 +325,7 @@ bool BlobIo::CanBatch(bool append, uint64_t offset, size_t prefix, size_t total)
   if (total + tail_.size() == stripe) return true;
   const auto& proof = progress_.tail->uaw;
   return proof && plan_.redo_capacity_bytes - proof->units.back().valid_end >=
-      std::min<size_t>(plan_.packet_bytes, total + tail_.size()) + kyte::protocol::UawRedo::kBytes;
+                      std::min<size_t>(plan_.packet_bytes, total + tail_.size()) + kyte::protocol::UawRedo::kBytes;
 }
 
 Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& result) {
@@ -346,8 +356,8 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
     while (!bytes.empty()) {
       auto s = CheckLease();
       if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
-      if (activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low ||
-          protect_partial_tail_ || !plan_.capacity_bytes || progress_.tail->confirmed_length == plan_.capacity_bytes) {
+      if (activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low || protect_partial_tail_ ||
+          !plan_.capacity_bytes || progress_.tail->confirmed_length == plan_.capacity_bytes) {
         s = Rotate();
         if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
       }
@@ -374,8 +384,8 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
   return {};
 }
 Status BlobIo::FinishSync() {
-  const uint64_t slots = progress_.tail && progress_.tail->confirmed_length
-      ? kyte::protocol::ReadSources::Mask(active_.size()) : 0;
+  const uint64_t slots =
+      progress_.tail && progress_.tail->confirmed_length ? kyte::protocol::ReadSources::Mask(active_.size()) : 0;
   DurableEnd result;
   auto s = dir_.Sync(progress_, end_, slots, sync_id_, result);
   if (s.ok() && (result.synced_end != end_ || result.map_version < progress_.position.map_version))
@@ -431,8 +441,7 @@ Status BlobIo::Close() {
     if (!s.ok()) return s;
     if (std::holds_alternative<Pending>(decision))
       return {KYTESTORE_OUTCOME_UNKNOWN, "writer close awaits fencing", failure_.cause_code};
-    if (std::get<AdoptedEnd>(decision).adopted_end != end_)
-      return {KYTESTORE_OUTCOME_UNKNOWN, "adopted end changed"};
+    if (std::get<AdoptedEnd>(decision).adopted_end != end_) return {KYTESTORE_OUTCOME_UNKNOWN, "adopted end changed"};
   }
   closed_ = true;
   read_map_ = {};
@@ -447,17 +456,9 @@ Status BlobIo::Close() {
 #else
 Status BlobIo::Sync(uint64_t&) { return {KYTESTORE_UNSUPPORTED, {}}; }
 bool BlobIo::CanBatch(bool, uint64_t, size_t, size_t) const { return false; }
-Status BlobIo::Open() {
-  return {KYTESTORE_UNSUPPORTED, "ChunkServer transport is disabled in this build"};
-}
-Status BlobIo::Append(std::string_view, kytestore_blob_append_result_t&) {
-  return {KYTESTORE_UNSUPPORTED, {}};
-}
-Status BlobIo::Read(uint64_t, char*, size_t, size_t&, bool) {
-  return {KYTESTORE_UNSUPPORTED, {}};
-}
-Status BlobIo::Close() {
-  return {};
-}
+Status BlobIo::Open() { return {KYTESTORE_UNSUPPORTED, "ChunkServer transport is disabled in this build"}; }
+Status BlobIo::Append(std::string_view, kytestore_blob_append_result_t&) { return {KYTESTORE_UNSUPPORTED, {}}; }
+Status BlobIo::Read(uint64_t, char*, size_t, size_t&, bool) { return {KYTESTORE_UNSUPPORTED, {}}; }
+Status BlobIo::Close() { return {}; }
 #endif
 }  // namespace kytestore::blob

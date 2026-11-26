@@ -1,11 +1,12 @@
 #pragma once
 
-#include "kytestore/c/io_limits.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+
+#include "kytestore/c/io_limits.h"
 
 namespace kyte {
 
@@ -37,8 +38,8 @@ struct AdmissionConfig {
 enum class AdmissionOutcome { Success, Failure, Neutral };
 
 enum class AdmissionDecision { Accepted, RateLimited, BandwidthLimited, InflightLimited, MemoryLimited, Invalid };
-inline constexpr std::array<std::string_view, 6> kAdmissionDecisionNames{
-    "accepted", "rate", "bandwidth", "inflight", "memory", "invalid"};
+inline constexpr std::array<std::string_view, 6> kAdmissionDecisionNames{"accepted", "rate",   "bandwidth",
+                                                                         "inflight", "memory", "invalid"};
 static_assert(kAdmissionDecisionNames.size() == static_cast<size_t>(AdmissionDecision::Invalid) + 1);
 
 class AdmissionController;
@@ -46,6 +47,7 @@ struct AdmissionTicket {
   AdmissionTicket() = default;
   AdmissionTicket(const AdmissionTicket&) = delete;
   AdmissionTicket& operator=(const AdmissionTicket&) = delete;
+
  private:
   friend class AdmissionController;
   AdmissionController* owner = nullptr;
@@ -69,7 +71,9 @@ struct AdmissionSnapshot {
   uint64_t p99_us = 0;
   double jitter_ratio = 0;
   uint64_t oldest_age_us = 0;
-  struct Throttled { uint64_t qps = 0, bandwidth = 0; };
+  struct Throttled {
+    uint64_t qps = 0, bandwidth = 0;
+  };
   std::array<Throttled, kAdmissionTrafficNames.size()> throttled{};
 };
 
@@ -90,6 +94,7 @@ class AdmissionController {
   bool Complete(AdmissionTicket*, uint64_t now_us, AdmissionOutcome);
   void Tick(uint64_t now_us);
   AdmissionSnapshot snapshot() const { return snapshot_; }
+
  private:
   struct Window {
     uint64_t count = 0;

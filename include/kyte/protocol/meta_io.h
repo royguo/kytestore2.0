@@ -44,7 +44,8 @@ class MetaIoWire {
   static constexpr size_t kMaxBody = meta::RecordFormat::kMaxBytes;
   static bool Mutation(Op op) {
     return op != Op::MaintenanceMetrics && op != Op::RepairTopology && op != Op::Checkin && op != Op::Renew &&
-           op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames && op != Op::QueryOperation;
+           op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames &&
+           op != Op::QueryOperation;
   }
   static bool Matches(const ControlFrame::Frame& frame);
   static void Encode(Header, std::string_view, ControlFrame::Frame&);
@@ -52,9 +53,10 @@ class MetaIoWire {
   static bool Receive(int fd, const Header&, std::string&, const v2::local::IoDeadline&);
   // One RPC transfers a committed snapshot. Block zero shares the status frame.
   static bool SendReadMap(int fd, const Header&, const meta::BlobReadMap&, const v2::local::IoDeadline&);
-  static kytestore::client::Result ReceiveReadMap(int fd, const Header&, meta::RowReader& first,
-      meta::BlobId expected, meta::BlobReadMap&, const v2::local::IoDeadline&,
-      kytestore::memory::InstanceBudget::Lease* retained = nullptr);
+  static kytestore::client::Result ReceiveReadMap(int fd, const Header&, meta::RowReader& first, meta::BlobId expected,
+                                                  meta::BlobReadMap&, const v2::local::IoDeadline&,
+                                                  kytestore::memory::InstanceBudget::Lease* retained = nullptr);
+
  private:
   static constexpr std::string_view kMagic = "KBI6";
 };

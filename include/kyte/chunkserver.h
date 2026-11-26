@@ -14,8 +14,9 @@ class ChunkServer {
   void Stop() noexcept;
   void Close() noexcept;
   ModuleState state() const noexcept;
+
  private:
   Lifecycle lifecycle_;
   ChunkServerOptions options_;
 };
-}
+}  // namespace kyte::v2

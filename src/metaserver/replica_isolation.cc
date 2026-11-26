@@ -1,19 +1,23 @@
-#include "kyte/meta/service.h"
+#include <algorithm>
+
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/replica_health.h"
-#include <algorithm>
+#include "kyte/meta/service.h"
 
 namespace kyte::meta {
 void Service::ScheduleCheck(Transaction& tx, GroupRecord& g, uint16_t slot, uint64_t first_failed_us) {
   if ((g.state != GroupState::Sealed && g.state != GroupState::Active) || !g.chunk.plan.replicas[slot].unique_id ||
-      std::ranges::find(g.incidents, slot, &SlotIncident::slot) != g.incidents.end()) return;
-  const auto id = Enqueue(tx, g, g.chunk.plan.replicas[slot], CheckChunkWork{g.chunk.plan.writer_epoch}, Next(tx, "decision"));
+      std::ranges::find(g.incidents, slot, &SlotIncident::slot) != g.incidents.end())
+    return;
+  const auto id =
+      Enqueue(tx, g, g.chunk.plan.replicas[slot], CheckChunkWork{g.chunk.plan.writer_epoch}, Next(tx, "decision"));
   g.incidents.push_back({slot, id, first_failed_us});
   Save(tx, g);
 }
 
 Status Service::RequestChunkCheck(const Call& c, const ChunkCheckHint& hint) {
-  if (hint.blob.high != c.namespace_id || !hint.blob.low || !hint.group_id || !hint.target.Valid() || !hint.unit_id || !hint.unique_id)
+  if (hint.blob.high != c.namespace_id || !hint.blob.low || !hint.group_id || !hint.target.Valid() || !hint.unit_id ||
+      !hint.unique_id)
     return {KYTESTORE_INVALID_ARGUMENT, "chunk inspection requires a bound instance"};
   return Transact(c, true, [&](Transaction& tx) -> Status {
     const auto* row = tx.Get<GroupRecord>({Table::Group, hint.group_id});
@@ -37,13 +41,14 @@ bool Service::VerifyReturned(const GroupRecord& g, const ReplicaWorkTarget& targ
   if (o.slot != i || o.creation_epoch != g.chunk.plan.writer_epoch ||
       o.placement_revision != g.chunk.plan.key.placement_revision || info.id != target.replica.unit_chunk_id ||
       info.unique_id != target.replica.unique_id || info.disposition.health != kytestore::ReplicaHealth::Healthy ||
-      info.readable_end > info.length) return false;
+      info.readable_end > info.length)
+    return false;
   if (g.state == GroupState::Sealed)
     return info.disposition.phase == kytestore::ChunkPhase::Sealed && info.seal_revision == g.chunk.seal_revision &&
            info.seal_time == g.chunk.seal_time && info.length == BlobValidation::SealedUnitEnd(g.chunk, i) &&
            info.readable_end == info.length;
-  const auto expected = g.chunk.uaw ? g.chunk.uaw->units.at(i).valid_end :
-                                     BlobValidation::FormalEnd(g.chunk.plan, g.confirmed);
+  const auto expected =
+      g.chunk.uaw ? g.chunk.uaw->units.at(i).valid_end : BlobValidation::FormalEnd(g.chunk.plan, g.confirmed);
   if (info.readable_end < expected) return false;
   if (g.freeze_operation_id)
     return info.disposition.phase == kytestore::ChunkPhase::Frozen &&
@@ -58,8 +63,8 @@ bool Service::ApplyProbe(Transaction& tx, BlobRecord& b, GroupRecord& g, TaskRec
   auto issue = std::ranges::find(g.incidents, i, &SlotIncident::slot);
   const auto bit = UINT64_C(1) << i;
   const bool visible = ReplicaHealthPolicy::CanReadSlot(g, i);
-  if (!g.RetiringBinding(i) && (g.state != GroupState::Sealed || (g.chunk.eligible_slots & bit)) &&
-      probe.observation && VerifyReturned(g, work.target, *probe.observation)) {
+  if (!g.RetiringBinding(i) && (g.state != GroupState::Sealed || (g.chunk.eligible_slots & bit)) && probe.observation &&
+      VerifyReturned(g, work.target, *probe.observation)) {
     g.observations[i] = *probe.observation;
     g.isolated_slots &= ~bit;
     g.incidents.erase(issue);
@@ -73,19 +78,23 @@ bool Service::ApplyProbe(Transaction& tx, BlobRecord& b, GroupRecord& g, TaskRec
   }
   g.isolated_slots |= bit;
   if (visible) PublishReplicaRoutes(tx, b, g);
-  if (!g.RetiringBinding(i) && probe.observation && probe.observation->info.unique_id == work.target.replica.unique_id &&
+  if (!g.RetiringBinding(i) && probe.observation &&
+      probe.observation->info.unique_id == work.target.replica.unique_id &&
       probe.observation->info.disposition.health != kytestore::ReplicaHealth::Healthy) {
     if (BindObservation(g, work.target.replica.target, *probe.observation).ok()) ScheduleRepair(tx, g, i);
   }
-  if (!placement || g.state != GroupState::Sealed || b.deleted || g.chunk.plan.blob_start < b.state.first_valid_offset ||
-      now < issue->first_failed_us || now - issue->first_failed_us < options_.missing_chunk_grace_us) return false;
+  if (!placement || g.state != GroupState::Sealed || b.deleted ||
+      g.chunk.plan.blob_start < b.state.first_valid_offset || now < issue->first_failed_us ||
+      now - issue->first_failed_us < options_.missing_chunk_grace_us)
+    return false;
   if (!ReplicaHealthPolicy::CanRebuild(g, i)) return false;
   std::vector<std::string_view> occupied;
   for (const auto& r : g.chunk.plan.replicas) occupied.emplace_back(r.target.node_id);
   for (const auto& incident : g.incidents)
     if (incident.spare) occupied.emplace_back(incident.spare->target.node_id);
   if (now < issue->avoid_until_us) occupied.emplace_back(issue->failed_spare_node);
-  const auto* disk = placement->Spare(occupied, PlacementPolicy::Seed(b.state.blob, {work.ticket.task_id, work.ticket.claim_generation}));
+  const auto* disk = placement->Spare(
+      occupied, PlacementPolicy::Seed(b.state.blob, {work.ticket.task_id, work.ticket.claim_generation}));
   if (!disk) return false;
   auto spare = work.target.replica;
   spare.target = {disk->node_id, disk->disk_id};
@@ -95,7 +104,8 @@ bool Service::ApplyProbe(Transaction& tx, BlobRecord& b, GroupRecord& g, TaskRec
   tx.Put({Table::Physical, spare.unit_chunk_id}, g.chunk.plan.key.chunk_id);
   issue->spare = spare;
   issue->authority = {g.chunk.seal_revision, g.binding_revision, g.chunk.trim.revision, g.source_revision};
-  issue->task_id = Enqueue(tx, g, spare, InstallWork{issue->authority, g.chunk.plan.writer_epoch}, Next(tx, "decision"));
+  issue->task_id =
+      Enqueue(tx, g, spare, InstallWork{issue->authority, g.chunk.plan.writer_epoch}, Next(tx, "decision"));
   return true;
 }
 
@@ -128,13 +138,12 @@ Status Service::AuthorizeInstall(const Call& c, uint64_t id, const kytestore::Ch
 
 void Service::CancelSpare(Transaction& tx, GroupRecord& g, SlotIncident& issue, bool recheck) {
   if (!issue.spare) return;
-  if (issue.spare->unique_id)
-    Enqueue(tx, g, *issue.spare, CleanupWork{}, Next(tx, "decision"));
+  if (issue.spare->unique_id) Enqueue(tx, g, *issue.spare, CleanupWork{}, Next(tx, "decision"));
   tx.Erase({Table::Physical, issue.spare->unit_chunk_id});
   issue.spare.reset();
   if (recheck && g.state == GroupState::Sealed)
     issue.task_id = Enqueue(tx, g, g.chunk.plan.replicas[issue.slot], CheckChunkWork{g.chunk.plan.writer_epoch},
-                           Next(tx, "decision"));
+                            Next(tx, "decision"));
 }
 
 void Service::CancelInstalls(Transaction& tx, GroupRecord& g) {
@@ -144,7 +153,8 @@ void Service::CancelInstalls(Transaction& tx, GroupRecord& g) {
 void Service::EnqueueBindingCleanup(Transaction& tx, const GroupRecord& g, size_t i, uint64_t revision) {
   CleanupWork cleanup;
   if (g.freeze_operation_id) {
-    cleanup.final_seal = SealWork{BlobValidation::SealedUnitEnd(g.chunk, i), g.chunk.seal_time,
+    cleanup.final_seal = SealWork{BlobValidation::SealedUnitEnd(g.chunk, i),
+                                  g.chunk.seal_time,
                                   {g.chunk.plan.writer_epoch, g.freeze_operation_id}};
     cleanup.seal_revision = g.chunk.seal_revision;
   }
@@ -176,8 +186,8 @@ Status Service::PublishInstall(Transaction& tx, BlobRecord& b, GroupRecord& g, c
                                const ReplicaObservation* observation) {
   const auto i = work.target.replica.slot;
   auto issue = std::ranges::find(g.incidents, i, &SlotIncident::slot);
-  if (!observation || issue == g.incidents.end() || !issue->spare || !issue->spare->unique_id ||
-      b.deleted || g.chunk.plan.blob_start < b.state.first_valid_offset ||
+  if (!observation || issue == g.incidents.end() || !issue->spare || !issue->spare->unique_id || b.deleted ||
+      g.chunk.plan.blob_start < b.state.first_valid_offset ||
       !(observation->info.recovery_flags & KYTESTORE_REPAIR_INSTALLED) ||
       !VerifyReturned(g, {work.target.chunk, *issue->spare}, *observation))
     return {KYTESTORE_CONFLICT, "replacement lacks its authorized verified sealed instance"};

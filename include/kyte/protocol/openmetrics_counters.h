@@ -33,7 +33,10 @@ class OpenMetricsCounters {
     text_.append(name).push_back(' ');
     text_.append(std::to_string(value)).push_back('\n');
   }
-  std::string Finish() { text_.append("# EOF\n"); return std::move(text_); }
+  std::string Finish() {
+    text_.append("# EOF\n");
+    return std::move(text_);
+  }
 
  private:
   std::string_view name_;

@@ -1,4 +1,5 @@
 #include "blob_connections.h"
+
 #include "blob_control_executor.h"
 #ifdef KYTE_BLOB_DATA_CLIENT
 #include <algorithm>
@@ -13,9 +14,7 @@ struct BlobDiskConnection : ChunkSdk {
   Status OpenBound(const ChunkSdkOptions& options, kytestore_io_pool* pool) {
     return OpenWith(options, [pool](auto... args) { return kytestore_client_open_pooled(pool, args...); });
   }
-  ~BlobDiskConnection() {
-    Close();
-  }
+  ~BlobDiskConnection() { Close(); }
 };
 std::shared_ptr<BlobConnections::Entry> BlobConnections::RetireIdle() {
   auto idle = std::find_if(clients_.begin(), clients_.end(), [](const auto& item) {
@@ -36,8 +35,9 @@ Status BlobConnections::Get(const ChunkServerTarget& target, const ChunkServerEn
     auto it = clients_.find(target.disk_id);
     if (it != clients_.end() && it->second->node_id == target.node_id) {
       entry = it->second;
-      if (entry->connecting && !entry->ready.wait_for(lock, std::chrono::microseconds(BlobDeadline::Current().Remaining()),
-                                                       [&] { return !entry->connecting; }))
+      if (entry->connecting &&
+          !entry->ready.wait_for(lock, std::chrono::microseconds(BlobDeadline::Current().Remaining()),
+                                 [&] { return !entry->connecting; }))
         return {KYTESTORE_DEADLINE_EXCEEDED, "waiting for a shared disk connection"};
       out = entry->client;
       return entry->status;
@@ -54,7 +54,8 @@ Status BlobConnections::Get(const ChunkServerTarget& target, const ChunkServerEn
     memory::InstanceBudget::Lease charge(memory_);
     if (!charge.TryGrow(sizeof(Entry) + target.node_id.size() + target.disk_id.size() + 192))
       return {KYTESTORE_OUT_OF_MEMORY, {}};
-    entry = std::make_shared<Entry>(target.node_id, kyte::protocol::ReadSources::Rank(affinity_, target.disk_id), std::move(charge));
+    entry = std::make_shared<Entry>(target.node_id, kyte::protocol::ReadSources::Rank(affinity_, target.disk_id),
+                                    std::move(charge));
     clients_.emplace(target.disk_id, entry);
   }
   retired.reset();
@@ -128,8 +129,8 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
   memory::InstanceBudget::Lease charge(memory_);
   auto started = EnsurePool();
   if (!started.ok()) return started;
-  constexpr uint64_t required = (256U << 10) + KYTESTORE_CHUNK_CLIENT_LANE_STACK_BYTES +
-                                KYTESTORE_CLIENT_DISPATCH_STACK_BYTES;
+  constexpr uint64_t required =
+      (256U << 10) + KYTESTORE_CHUNK_CLIENT_LANE_STACK_BYTES + KYTESTORE_CLIENT_DISPATCH_STACK_BYTES;
   while (!charge.TryGrow(required)) {
     if (required > memory_.Limit()) return {KYTESTORE_OUT_OF_MEMORY, "disk connection exceeds SDK limit"};
     std::shared_ptr<Entry> idle;
@@ -152,8 +153,8 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
   return {};
 }
 
-Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_t offset, char* output,
-                             size_t length, bool last_resort, bool& skipped) {
+Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_t offset, char* output, size_t length,
+                             bool last_resort, bool& skipped) {
   skipped = false;
   if (!source.uid) return {KYTESTORE_CONFLICT, "unbound Blob read source"};
   BlobDeadline attempt(BlobDeadline::Current().Capped(timeout_us_));
@@ -178,9 +179,10 @@ Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_
     // a failed RS lookup do not provide disk-health evidence.
     if (status.code == KYTESTORE_OUTCOME_UNKNOWN) {
       const auto cause = status.cause_code;
-      status.code = cause == KYTESTORE_IO_ERROR || cause == KYTESTORE_CLOSED ||
-                    cause == KYTESTORE_OK || cause == KYTESTORE_OUTCOME_UNKNOWN
-                        ? KYTESTORE_UNAVAILABLE : cause;
+      status.code = cause == KYTESTORE_IO_ERROR || cause == KYTESTORE_CLOSED || cause == KYTESTORE_OK ||
+                            cause == KYTESTORE_OUTCOME_UNKNOWN
+                        ? KYTESTORE_UNAVAILABLE
+                        : cause;
     }
     health_.Finish(probe, source, offset, length, disk || dialed ? status.code : KYTESTORE_BUSY);
     return status;

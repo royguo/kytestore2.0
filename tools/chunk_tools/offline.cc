@@ -1,14 +1,16 @@
-#include "tool.h"
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+
+#include <filesystem>
+
 #include "image_identity.h"
 #include "kyte/chunk_journal_reader.h"
 #include "kyte/photon_chunk_meta_checkpoint.h"
 #include "kyte/protocol/metadata_format.h"
 #include "kyte/protocol/spdk_mapping.h"
 #include "kyte/store_identity.h"
-#include <filesystem>
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
+#include "tool.h"
 
 namespace kytestore::tools {
 using namespace kyte::v2::local;
@@ -54,8 +56,7 @@ class OfflineDisk {
     reader_.active.value =
         openat(metadata_.fd(), "chunk_op_journal", O_RDONLY | O_DIRECT | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
     if (reader_.active.value < 0)
-      return errno == ENOENT ? IoUtil::Corrupt("active journal is missing")
-                             : IoUtil::Error("open active journal");
+      return errno == ENOENT ? IoUtil::Corrupt("active journal is missing") : IoUtil::Error("open active journal");
     result = ChunkJournalReader::Header(reader_.active.value, disk, reader_.segment);
     if (!result.ok()) return result;
     out.fields.emplace_back("active_base_sn", reader_.segment.base_chunk_journal_sn);
@@ -108,9 +109,8 @@ class OfflineDisk {
 
   Result Check(const Options& o, Report& out) const {
     // Startup validates the entire active segment, including records covered by the checkpoint.
-    auto result =
-        reader_.Visit(metadata_.disk_id(), reader_.segment.base_chunk_journal_sn,
-                      reader_.segment.last_chunk_journal_sn, [](const JournalRecord&) { return Result{}; });
+    auto result = reader_.Visit(metadata_.disk_id(), reader_.segment.base_chunk_journal_sn,
+                                reader_.segment.last_chunk_journal_sn, [](const JournalRecord&) { return Result{}; });
     if (!result.ok()) return result;
     auto& candidates = out.tables["recovery_paths"];
     auto check = [&](ChunkMetaCheckpointRef ref) {
@@ -120,16 +120,13 @@ class OfflineDisk {
       MemoryLocalKV kv(0, &budget);
       Result checked;
       if (ref.generation) {
-        const auto path =
-            std::filesystem::path(o.meta_dir) / ChunkMetaCheckpointFormat::FileName(ref.generation);
+        const auto path = std::filesystem::path(o.meta_dir) / ChunkMetaCheckpointFormat::FileName(ref.generation);
         ChunkMetaCheckpointInfo info;
         JournalAnchor anchor{ref.cutoff, ref.generation, reader_.segment.last_chunk_journal_sn};
         checked = PhotonChunkMetaCheckpoint::Load(path.string(), metadata_.disk_id(), kv, info, &anchor);
       }
       if (checked.ok()) checked = reader_.ReplayDirectory(metadata_.disk_id(), ref.cutoff, kv);
-      Row row{{"generation", ref.generation},
-              {"cutoff_sn", ref.cutoff},
-              {"code", client::CodeName(checked.code)}};
+      Row row{{"generation", ref.generation}, {"cutoff_sn", ref.cutoff}, {"code", client::CodeName(checked.code)}};
       if (checked.ok())
         row.emplace_back("records_after_replay", kv.Metadata().records);
       else
@@ -144,8 +141,7 @@ class OfflineDisk {
       out.fields.emplace_back("validated_generation",
                               current.ok() ? head_.current.generation : head_.previous.generation);
     if (!current.ok())
-      return current.code == Code::kNotFound ? IoUtil::Corrupt("referenced current checkpoint missing")
-                                             : current;
+      return current.code == Code::kNotFound ? IoUtil::Corrupt("referenced current checkpoint missing") : current;
     if (!previous.ok() && previous.code == Code::kNotFound)
       return IoUtil::Corrupt("referenced previous checkpoint missing");
     return previous;

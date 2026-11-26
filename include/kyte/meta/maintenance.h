@@ -1,9 +1,10 @@
 #pragma once
 
-#include "kyte/meta/types.h"
-#include "kytestore/client/types.h"
 #include <span>
 #include <string_view>
+
+#include "kyte/meta/types.h"
+#include "kytestore/client/types.h"
 
 namespace kyte::meta {
 struct DiskSession {
@@ -41,7 +42,7 @@ struct ReplicaWorkTarget {
 struct FenceWork {
   uint64_t writer_epoch = 0, freeze_operation_id = 0;
   kytestore::EcLayout layout{};
-  uint64_t redo_end = 0;  // Verify the record ending at this common frozen offset.
+  uint64_t redo_end = 0;                // Verify the record ending at this common frozen offset.
   std::optional<uint64_t> digest_from;  // Replicated writers already checked in the prefix before this byte.
 };
 struct FenceRequest {
@@ -112,7 +113,7 @@ struct CleanupWork {
   std::optional<SealWork> final_seal;
   uint64_t seal_revision = 0;
 };
-struct ResolutionFailed {};  // The control plane could not resolve the target.
+struct ResolutionFailed {};          // The control plane could not resolve the target.
 struct InstallTargetUnavailable {};  // Direct target failure, distinct from a source or an RS outage.
 struct ChunkProbe {
   // An empty observation means the named binding could not be reached or was absent.
@@ -123,11 +124,24 @@ struct WorkTicket {
   uint64_t task_id = 0, claim_generation = 0, decision_revision = 0;
 };
 struct ReplicaWork {
-  enum Kind : unsigned { Seal, Repair, Trim, Delete, Fence, InspectCreation, CheckChunk, Install, Cleanup, VerifyTail, Count };
-  static constexpr std::array<std::string_view, Count> kNames{"seal", "repair", "trim", "delete", "fence", "inspect_creation", "check_chunk", "install", "cleanup", "verify_tail"};
+  enum Kind : unsigned {
+    Seal,
+    Repair,
+    Trim,
+    Delete,
+    Fence,
+    InspectCreation,
+    CheckChunk,
+    Install,
+    Cleanup,
+    VerifyTail,
+    Count
+  };
+  static constexpr std::array<std::string_view, Count> kNames{"seal",    "repair",           "trim",        "delete",
+                                                              "fence",   "inspect_creation", "check_chunk", "install",
+                                                              "cleanup", "verify_tail"};
   Kind Operation() const {
-    if (const auto* del = std::get_if<DeleteWork>(&action))
-      return del->creation_tag ? InspectCreation : Delete;
+    if (const auto* del = std::get_if<DeleteWork>(&action)) return del->creation_tag ? InspectCreation : Delete;
     if (std::holds_alternative<RepairWork>(action)) return Repair;
     if (std::holds_alternative<SealWork>(action)) return Seal;
     if (std::holds_alternative<FenceWork>(action)) return Fence;
@@ -140,16 +154,19 @@ struct ReplicaWork {
   WorkTicket ticket;
   BlobId blob{};
   ReplicaWorkTarget target;
-  std::variant<SealWork, RepairWork, TrimDecision, DeleteWork, FenceWork, CheckChunkWork, InstallWork, CleanupWork, VerifyTailWork> action;
+  std::variant<SealWork, RepairWork, TrimDecision, DeleteWork, FenceWork, CheckChunkWork, InstallWork, CleanupWork,
+               VerifyTailWork>
+      action;
 };
 struct UnitWorkReceipt {
   ReplicaWorkTarget target;
   uint64_t decision_revision = 0, physical_end = 0;
   bool durable = false;
-  bool absent = false;  // Delete verified this planned instance is absent.
+  bool absent = false;        // Delete verified this planned instance is absent.
   uint64_t creation_tag = 0;  // Echoed only by successful conditional discovery.
 };
-using WorkEvidence = std::variant<std::monostate, ReplicaObservation, FenceReceipt, UnitWorkReceipt, ChunkProbe, InstallTargetUnavailable, ResolutionFailed, VerifiedTail>;
+using WorkEvidence = std::variant<std::monostate, ReplicaObservation, FenceReceipt, UnitWorkReceipt, ChunkProbe,
+                                  InstallTargetUnavailable, ResolutionFailed, VerifiedTail>;
 
 // Inbound MS calls from CS and maintenance workers. Liveness remains on the existing heartbeat.
 class MaintenanceClient {
@@ -158,7 +175,8 @@ class MaintenanceClient {
   virtual Status Heartbeat(const Call&, const DiskSession&) = 0;
   virtual Status ReportReplicaState(const Call&, const DiskSession&, uint64_t report_sn,
                                     std::span<const ReplicaObservation>, uint64_t& accepted_sn) = 0;
-  virtual Status GetDiskRepairTopology(const Call&, uint64_t unit_id, const kytestore::ChunkServerTarget&, RepairView&) = 0;
+  virtual Status GetDiskRepairTopology(const Call&, uint64_t unit_id, const kytestore::ChunkServerTarget&,
+                                       RepairView&) = 0;
   // Replays coalesce while the disk is staging against the same sealed instance.
   virtual Status WatchInstallation(const Call&, uint64_t unit_id, const kytestore::ChunkServerTarget&, uint64_t old_uid,
                                    const ReplicaRevisions&) = 0;

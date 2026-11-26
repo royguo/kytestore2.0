@@ -1,8 +1,9 @@
-#include "kytestore/sdk.h"
 #include <array>
 #include <chrono>
 #include <cstdio>
 #include <string>
+
+#include "kytestore/sdk.h"
 
 // Serial public SDK appends to a live 8+3 UAW group. Reopen and verify every byte.
 int main(int argc, char** argv) {
@@ -18,8 +19,9 @@ int main(int argc, char** argv) {
     c = static_cast<char>(state >> 24);
   }
   auto ok = [](const kytestore::Status& status) {
-    if (!status.ok()) std::fprintf(stderr, "%s (%s): %s\n", kytestore_status_label(status.code),
-        kytestore_status_label(status.cause_code), status.message.c_str());
+    if (!status.ok())
+      std::fprintf(stderr, "%s (%s): %s\n", kytestore_status_label(status.code),
+                   kytestore_status_label(status.cause_code), status.message.c_str());
     return status.ok();
   };
   kytestore::Sdk sdk;
@@ -27,7 +29,8 @@ int main(int argc, char** argv) {
   kytestore::BlobHandle writer;
   if (!ok(sdk.Initialize({argv[1]})) ||
       !ok(sdk.CreateBlob({input.size(), kytestore::ReplicaType::EcUaw, argv[2], {8, 3, stripe}}, id)) ||
-      !ok(sdk.OpenBlob(id, kytestore::BlobOpenMode::Append, writer))) return 1;
+      !ok(sdk.OpenBlob(id, kytestore::BlobOpenMode::Append, writer)))
+    return 1;
   using Clock = std::chrono::steady_clock;
   std::array<double, calls> latencies{};
   for (size_t i = 0; i < calls; ++i) {
@@ -43,7 +46,8 @@ int main(int argc, char** argv) {
   size_t read = 0;
   if (!ok(writer.Close()) || !ok(sdk.OpenBlob(id, kytestore::BlobOpenMode::ReadOnly, reader)) ||
       !ok(reader.PRead(0, data.data(), data.size(), read)) || read != input.size() || data != input ||
-      !ok(reader.Close())) return 1;
+      !ok(reader.Close()))
+    return 1;
   std::puts("offset,append_us");
   // The first stripe warms the connections, encoder, disk allocation and runtime.
   for (size_t i = stripe / block; i < calls; ++i) std::printf("%zu,%.3f\n", i * block, latencies[i]);

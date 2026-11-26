@@ -1,8 +1,9 @@
 #pragma once
 
+#include <span>
+
 #include "kyte/meta/types.h"
 #include "kyte/root/membership.h"
-#include <span>
 
 namespace kyte::meta {
 // An immutable index over a validated directory with one row per disk ID.
@@ -19,7 +20,8 @@ class PlacementPolicy {
   size_t NodeCount() const noexcept { return node_ends_.size(); }
 
  private:
-  void PreferAvailable(std::vector<root::LiveDisk>&, std::span<const kytestore::ChunkServerTarget>, uint64_t seed) const;
+  void PreferAvailable(std::vector<root::LiveDisk>&, std::span<const kytestore::ChunkServerTarget>,
+                       uint64_t seed) const;
   std::vector<root::LiveDisk> disks_;
   // Each half-open interval between successive ends belongs to one node.
   std::vector<size_t> node_ends_;

@@ -1,10 +1,13 @@
 #include "blob_directory.h"
-#include "blob_control_executor.h"
-#include "kyte/protocol/native_control.h"
-#include "kyte/protocol/control_socket.h"
-#include "kytestore/system_util.h"
-#include <chrono>
+
 #include <unistd.h>
+
+#include <chrono>
+
+#include "blob_control_executor.h"
+#include "kyte/protocol/control_socket.h"
+#include "kyte/protocol/native_control.h"
+#include "kytestore/system_util.h"
 
 namespace kytestore::blob {
 using client::Code;
@@ -37,8 +40,7 @@ Result BlobDirectory::Refresh(SnapshotPtr& view, control::RetryBudget& budget, b
     if (result.ok()) {
       for (const auto& endpoint : fresh->directory.metaservers)
         fresh->charge.Grow(3 * (sizeof(endpoint) + endpoint.ip.capacity() + 64));
-      fresh->expires_us =
-          SystemUtil::MonotonicMicros() + kyte::root::LeasePolicy::kDefaultIntervalSeconds * 1000000;
+      fresh->expires_us = SystemUtil::MonotonicMicros() + kyte::root::LeasePolicy::kDefaultIntervalSeconds * 1000000;
       metas_.ReplaceEndpoints(fresh->directory.metaservers);
     }
   } catch (const std::bad_alloc&) {
@@ -104,11 +106,9 @@ Result BlobDirectory::Catalog(CatalogWire::Op op, BlobCreateOptions blob, BlobId
           return CatalogWire::Decode(frame, reply);
         });
         if (!status.ok()) return control::AttemptResult::Transport(std::move(status), submitted);
-        if (reply.namespace_id != req.namespace_id &&
-            (reply.namespace_id || reply.status.code != Code::kUnavailable)) {
+        if (reply.namespace_id != req.namespace_id && (reply.namespace_id || reply.status.code != Code::kUnavailable)) {
           if (reply.status.code == Code::kNamespaceMismatch) return {std::move(reply.status)};
-          return control::AttemptResult::Transport({Code::kNamespaceMismatch, "foreign metadata reply"},
-                                                   submitted);
+          return control::AttemptResult::Transport({Code::kNamespaceMismatch, "foreign metadata reply"}, submitted);
         }
         if (reply.status.ok()) accepted = reply.id;
         return {std::move(reply.status)};
@@ -129,7 +129,8 @@ Status BlobDirectory::OpenRead(BlobId id, kyte::meta::BlobReadMap& map, Lease& r
 Status BlobDirectory::Exchange(Wire::Op op, BlobId blob, kyte::meta::OperationId& id, std::string& input,
                                std::string& output, Lease& encoded, kyte::meta::BlobReadMap* map, Lease* retained) {
 #ifdef KYTE_BLOB_DATA_CLIENT
-  if (kytestore_io_current()) return BlobControlExecutor::Call([&] { return Exchange(op, blob, id, input, output, encoded, map, retained); });
+  if (kytestore_io_current())
+    return BlobControlExecutor::Call([&] { return Exchange(op, blob, id, input, output, encoded, map, retained); });
 #endif
   const auto scope = blob.high;
   auto budget = metas_.Budget(BlobDeadline::Current().Capped(timeout_us_).Remaining());
@@ -167,7 +168,8 @@ Status BlobDirectory::Exchange(Wire::Op op, BlobId blob, kyte::meta::OperationId
                 try {
                   Lease frame_charge(memory_);
                   frame_charge.Grow(uint64_t(reply.size) + 32);
-                  if (!Wire::Receive(fd, reply, data, deadline)) return {Code::kUnavailable, "incomplete metadata response"};
+                  if (!Wire::Receive(fd, reply, data, deadline))
+                    return {Code::kUnavailable, "incomplete metadata response"};
                   kyte::meta::RowReader reader(data);
                   Status result;
                   uint32_t hint;

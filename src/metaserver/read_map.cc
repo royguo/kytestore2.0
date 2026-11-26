@@ -1,8 +1,9 @@
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/service.h"
-#include "kyte/meta/replica_health.h"
 #include <chrono>
 #include <map>
+
+#include "kyte/meta/blob_validation.h"
+#include "kyte/meta/replica_health.h"
+#include "kyte/meta/service.h"
 
 namespace kyte::meta {
 class ReadMapBuilder {
@@ -15,11 +16,9 @@ class ReadMapBuilder {
     if (group.state != state || group.blob.high != info.blob.high || group.blob.low != info.blob.low ||
         p.key.chunk_id != id || p.blob_start != info.eof || info.eof > limit || length > limit - info.eof ||
         length > p.capacity_bytes || p.replica_type != info.replica_type || p.replica_count != info.replica_count ||
-        !BlobValidation::SameLayout(p.ec, info.ec) ||
-        !BlobValidation::ValidatePlan(p).ok())
+        !BlobValidation::SameLayout(p.ec, info.ec) || !BlobValidation::ValidatePlan(p).ok())
       return {KYTESTORE_CORRUPTION, "inconsistent group in Blob read map"};
-    if (!length)
-      return state == GroupState::Active ? Status{} : Status{KYTESTORE_CORRUPTION, "empty sealed mapping"};
+    if (!length) return state == GroupState::Active ? Status{} : Status{KYTESTORE_CORRUPTION, "empty sealed mapping"};
     if (out_.blocks.empty() || out_.blocks.back().groups.size() == ReadMapBlock::kMaxGroups) {
       out_.blocks.emplace_back();
       disks_.clear();
@@ -65,17 +64,17 @@ Status Service::OpenRead(const Call& c, BlobId id, BlobReadMap& out) {
     auto s = Load(tx, id, blob);
     if (!s.ok()) return s;
     const auto& b = blob.state;
-    snapshot.info = {id, b.capacity_bytes, b.first_valid_offset, b.first_valid_offset, b.map_version,
-                     b.replica_type, b.ec, b.replica_count};
+    snapshot.info = {id,   b.capacity_bytes, b.first_valid_offset, b.first_valid_offset, b.map_version, b.replica_type,
+                     b.ec, b.replica_count};
     if (!snapshot.Valid(id) || b.sealed_prefix_end < b.first_valid_offset || b.sealed_prefix_end > b.CapacityEnd())
       return {KYTESTORE_CORRUPTION, "invalid Blob read boundaries"};
     ReadMapBuilder builder(snapshot);
     while (snapshot.info.eof < b.sealed_prefix_end) {
-      if (uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
-              std::chrono::steady_clock::now() - started).count()) >= c.timeout_us)
+      if (uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
+                       .count()) >= c.timeout_us)
         return {KYTESTORE_DEADLINE_EXCEEDED, "reading Blob mapping"};
-      auto rows = tx.Range({Table::Mapping, id.low, snapshot.info.eof}, {Table::Mapping, id.low, b.sealed_prefix_end - 1},
-                           ReadMapBlock::kMaxGroups);
+      auto rows = tx.Range({Table::Mapping, id.low, snapshot.info.eof},
+                           {Table::Mapping, id.low, b.sealed_prefix_end - 1}, ReadMapBlock::kMaxGroups);
       if (rows.empty()) return {KYTESTORE_CORRUPTION, "missing sealed mapping"};
       std::vector<uint64_t> ids;
       ids.reserve(rows.size());

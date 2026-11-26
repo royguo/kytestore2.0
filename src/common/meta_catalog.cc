@@ -1,17 +1,18 @@
 #include "kyte/protocol/meta_catalog.h"
-#include "kyte/meta/blob_validation.h"
-#include "kytestore/system_util.h"
+
+#include <endian.h>
+
 #include <algorithm>
 #include <cstring>
-#include <endian.h>
+
+#include "kyte/meta/blob_validation.h"
+#include "kytestore/system_util.h"
 
 namespace kyte::protocol {
 using root::Code;
 using root::Result;
 
-bool MetaCatalogWire::Matches(const Frame& frame) {
-  return std::string_view(frame.data(), kMagic.size()) == kMagic;
-}
+bool MetaCatalogWire::Matches(const Frame& frame) { return std::string_view(frame.data(), kMagic.size()) == kMagic; }
 std::span<char> MetaCatalogWire::NameBody(const Frame& frame, NameBuffer& buffer) {
   Header h;
   std::memcpy(&h, frame.data(), sizeof(h));
@@ -50,14 +51,21 @@ Result MetaCatalogWire::Decode(const Frame& frame, std::span<const char> body, R
   std::memcpy(&h, frame.data(), sizeof(h));
   const uint64_t size = be64toh(h.name_bytes);
   const bool external = size > kInlineNameBytes;
-  if (!Matches(frame) || !std::all_of(h.magic + kMagic.size(), h.magic + sizeof(h.magic), [](char c){return c == 0;}) ||
-      !size || size > KYTESTORE_BLOB_NAME_MAX_BYTES || body.size() != (external ? size : 0) || h.reserved ||
-      !std::all_of(frame.begin() + sizeof(h) + (external ? 0 : size), frame.end(), [](char c){return c == 0;}))
+  if (!Matches(frame) ||
+      !std::all_of(h.magic + kMagic.size(), h.magic + sizeof(h.magic), [](char c) { return c == 0; }) || !size ||
+      size > KYTESTORE_BLOB_NAME_MAX_BYTES || body.size() != (external ? size : 0) || h.reserved ||
+      !std::all_of(frame.begin() + sizeof(h) + (external ? 0 : size), frame.end(), [](char c) { return c == 0; }))
     return {Code::kProtocolError, "invalid metadata frame"};
-  Request req{static_cast<Op>(be64toh(h.op)), be64toh(h.scope), be64toh(h.timeout), be64toh(h.operation_high),
-              be64toh(h.operation_low), {be64toh(h.capacity), static_cast<kytestore::ReplicaType>(be16toh(h.replica_type)),
-              std::string_view(external ? body.data() : frame.data() + sizeof(h), size), {be16toh(h.data_units), be16toh(h.parity_units),
-              be32toh(h.stripe_size_bytes)}, be16toh(h.replica_count)}};
+  Request req{static_cast<Op>(be64toh(h.op)),
+              be64toh(h.scope),
+              be64toh(h.timeout),
+              be64toh(h.operation_high),
+              be64toh(h.operation_low),
+              {be64toh(h.capacity),
+               static_cast<kytestore::ReplicaType>(be16toh(h.replica_type)),
+               std::string_view(external ? body.data() : frame.data() + sizeof(h), size),
+               {be16toh(h.data_units), be16toh(h.parity_units), be32toh(h.stripe_size_bytes)},
+               be16toh(h.replica_count)}};
   if (!req.namespace_id || !req.timeout_us || !meta::BlobValidation::ValidName({req.blob.blob_name.data(), size}) ||
       (req.op != Op::Lookup && req.op != Op::Create) ||
       (req.op == Op::Create && !req.operation_high && !req.operation_low))
@@ -67,18 +75,20 @@ Result MetaCatalogWire::Decode(const Frame& frame, std::span<const char> body, R
 }
 void MetaCatalogWire::Encode(const Reply& r, Frame& frame) {
   Finish(std::string(kMagic) + "\tREPLY\t" + std::to_string(r.namespace_id) + '\t' +
-      std::to_string(static_cast<unsigned>(r.status.code)) + '\t' + std::to_string(static_cast<unsigned>(r.status.cause)) +
-      '\t' + std::to_string(r.id.high) + '\t' + std::to_string(r.id.low) + '\t' + std::to_string(EncodeHint(r.status)), frame);
+             std::to_string(static_cast<unsigned>(r.status.code)) + '\t' +
+             std::to_string(static_cast<unsigned>(r.status.cause)) + '\t' + std::to_string(r.id.high) + '\t' +
+             std::to_string(r.id.low) + '\t' + std::to_string(EncodeHint(r.status)),
+         frame);
 }
 Result MetaCatalogWire::Decode(const Frame& frame, Reply& out) {
   Fields f{};
   Reply r;
   uint64_t code, cause;
   if (Split(frame, f) != 8 || f[0] != kMagic || f[1] != "REPLY" ||
-      !kytestore::SystemUtil::ParseUnsigned(f[2], r.namespace_id) || !kytestore::SystemUtil::ParseUnsigned(f[3], code) ||
-      !kytestore::client::IsValidCode(code) || !kytestore::SystemUtil::ParseUnsigned(f[4], cause) ||
-      !kytestore::client::IsValidCode(cause) || !kytestore::SystemUtil::ParseUnsigned(f[5], r.id.high) ||
-      !kytestore::SystemUtil::ParseUnsigned(f[6], r.id.low) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[2], r.namespace_id) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[3], code) || !kytestore::client::IsValidCode(code) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[4], cause) || !kytestore::client::IsValidCode(cause) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[5], r.id.high) || !kytestore::SystemUtil::ParseUnsigned(f[6], r.id.low) ||
       (code ? (r.id.high || r.id.low) : (!r.namespace_id || r.id.high != r.namespace_id || !r.id.low)))
     return {Code::kProtocolError, "invalid metadata reply"};
   r.status.code = static_cast<Code>(code);
@@ -87,4 +97,4 @@ Result MetaCatalogWire::Decode(const Frame& frame, Reply& out) {
   out = std::move(r);
   return {};
 }
-}
+}  // namespace kyte::protocol

@@ -1,8 +1,8 @@
 #pragma once
-#include "blob_runtime.h"
 #include "blob_executor.h"
-#include "stripe_encoder.h"
+#include "blob_runtime.h"
 #include "kyte/protocol/read_sources.h"
+#include "stripe_encoder.h"
 
 namespace kytestore::blob {
 class BlobIo {
@@ -12,7 +12,8 @@ class BlobIo {
         dir_(runtime_->directory),
         disks_(runtime_->disks),
         sessions_(runtime_->sessions),
-        view_charge_(runtime_->memory), writer_charge_(runtime_->memory),
+        view_charge_(runtime_->memory),
+        writer_charge_(runtime_->memory),
         history_charge_(runtime_->memory),
         id_(id),
         writer_(writer),
@@ -67,7 +68,8 @@ class BlobIo {
   Status ReadMapped(ReadAttempt&, uint64_t, char*, size_t, size_t&);
   Status LocateSlice(uint64_t, size_t, kyte::meta::ReadSlice&, bool fetch);
   Status ReadRange(ReadAttempt&, uint64_t, char*, size_t, kyte::meta::ReadSlice);
-  Status ReadSliceData(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, size_t slots, uint64_t local, char*);
+  Status ReadSliceData(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, size_t slots, uint64_t local,
+                       char*);
   Status Recover(ReadAttempt&, const kyte::meta::ReadSlice&, EcLayout, uint64_t local, uint64_t eligible, char*);
 
   Status CheckLease() const;

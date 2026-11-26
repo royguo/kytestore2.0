@@ -1,10 +1,11 @@
-#include "tool.h"
-#include "kyte/internal_chunk_client.h"
+#include <photon/photon.h>
+
 #include "kyte/chunk_types.h"
+#include "kyte/internal_chunk_client.h"
 #include "kyte/photon_log.h"
 #include "kytestore/log.h"
 #include "kytestore/request_context.h"
-#include <photon/photon.h>
+#include "tool.h"
 
 namespace kytestore::tools {
 using namespace kyte::v2::local;
@@ -18,13 +19,13 @@ class LiveChunk {
         {{"unique_id", info.unique_id},
          {"state", kChunkStatusNames[info.Status()]},
          {"phase", phases[static_cast<size_t>(info.disposition.phase)]},
-         {"health",
-          info.disposition.health == ReplicaHealth::Healthy ? "healthy" : kChunkStatusNames[info.Status()]},
+         {"health", info.disposition.health == ReplicaHealth::Healthy ? "healthy" : kChunkStatusNames[info.Status()]},
          {"observed_eof", info.length},
          {"readable_eof", info.readable_end},
          {"capacity", info.capacity},
          {"chunk_journal_sn", info.chunk_journal_sn},
-         {"writer_epoch",info.freeze.writer_epoch}, {"freeze_operation_id",info.freeze.freeze_operation_id},
+         {"writer_epoch", info.freeze.writer_epoch},
+         {"freeze_operation_id", info.freeze.freeze_operation_id},
          {"seal_revision", info.seal_revision},
          {"seal_time", info.seal_time},
          {"decided_seal_size", info.seal_revision ? Value(info.final_size) : Value(nullptr)},
@@ -33,14 +34,12 @@ class LiveChunk {
          {"damage_reasons", uint64_t(info.damage_reasons)}});
     auto& ranges = out.tables["damaged_pages"];
     for (size_t i = 0; i < info.damage_range_count; ++i)
-      ranges.push_back(
-          {{"first_page", info.damaged_pages[i].first}, {"page_count", info.damaged_pages[i].count}});
+      ranges.push_back({{"first_page", info.damaged_pages[i].first}, {"page_count", info.damaged_pages[i].count}});
     auto& reasons = out.tables["damage"];
-    for (auto [bit, name] :
-         {std::pair{PageChecksum, "page_crc"}, std::pair{SequenceRegression, "sequence_regression"},
-          std::pair{InvalidFooter, "invalid_footer"}, std::pair{MissingSuffix, "missing_suffix"},
-          std::pair{StorageFailure, "storage_failure"}, std::pair{ReplicaExcluded, "replica_excluded"},
-          std::pair{UnknownRange, "unknown_range"}})
+    for (auto [bit, name] : {std::pair{PageChecksum, "page_crc"}, std::pair{SequenceRegression, "sequence_regression"},
+                             std::pair{InvalidFooter, "invalid_footer"}, std::pair{MissingSuffix, "missing_suffix"},
+                             std::pair{StorageFailure, "storage_failure"},
+                             std::pair{ReplicaExcluded, "replica_excluded"}, std::pair{UnknownRange, "unknown_range"}})
       if (info.damage_reasons & bit) reasons.push_back({{"reason", name}});
   }
   static Result Verify(InternalChunkClient& rpc, const Options& o, const ChunkInfo& info, Report& out) {
@@ -49,15 +48,13 @@ class LiveChunk {
       client::ReplicaDescriptor view;
       auto result = rpc.OpenReplica(o.chunk, view);
       if (!result.ok()) return result;
-      if (view.unique_id != info.unique_id || view.seal_revision != info.seal_revision ||
-          view.length != info.length)
+      if (view.unique_id != info.unique_id || view.seal_revision != info.seal_revision || view.length != info.length)
         return {Code::kConflict, "replica changed while opening the sealed view"};
     }
     out.fields.emplace_back("view", pinned ? "pinned_sealed" : "point_in_time");
     if (info.disposition == ChunkStatus::BrokenNotAvailable)
       return {Code::kChunkBroken, "local replica is unavailable"};
-    if (info.disposition == ChunkStatus::LogicalDeleted)
-      return {Code::kChunkDeleted, "replica is logically deleted"};
+    if (info.disposition == ChunkStatus::LogicalDeleted) return {Code::kChunkDeleted, "replica is logically deleted"};
     const auto begin = o.offset.value_or(0);
     if (begin > info.readable_end) return {Code::kOutOfRange, "offset exceeds readable EOF"};
     const auto length = o.length.value_or(info.readable_end - begin);
@@ -96,12 +93,9 @@ class LiveChunk {
 Result ChunkTools::Online(const Options& o, Report& out) {
   logging::SetLevel(logging::Level::WARNING);
   logging::PhotonLog::Install();
-  if (photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) < 0)
-    return {Code::kIoError, "initialize Photon"};
+  if (photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) < 0) return {Code::kIoError, "initialize Photon"};
   struct Runtime {
-    ~Runtime() {
-      photon::fini();
-    }
+    ~Runtime() { photon::fini(); }
   } runtime;
   tracing::Context::ExchangeCallerTrace({o.trace_id, 0, 0});
   if (o.trace_id) out.fields.emplace_back("trace_id", o.trace_id);

@@ -1,12 +1,16 @@
 #pragma once
-#include "kyte/status.h"
-#include "kyte/metastore/options.h"
 #include <cstdint>
 #include <string>
 #include <vector>
+
+#include "kyte/metastore/options.h"
+#include "kyte/status.h"
 namespace kyte::v2 {
 using ControlPlaneOptions = metastore::MetaStoreOptions;
-struct DiskOptions { std::string id; std::string directory; };
+struct DiskOptions {
+  std::string id;
+  std::string directory;
+};
 struct ChunkServerOptions {
   std::string node_id;
   // One process owns exactly one disk. The vector is retained for source
@@ -19,4 +23,4 @@ inline Status Validate(const ControlPlaneOptions& options) {
   return result.ok() ? Status{} : Status::InvalidConfig(std::move(result.message));
 }
 Status Validate(const ChunkServerOptions& options);
-}
+}  // namespace kyte::v2

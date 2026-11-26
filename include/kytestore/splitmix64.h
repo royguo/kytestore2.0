@@ -22,7 +22,8 @@ class SplitMix64 {
     } while (value < threshold);
     return value % bound;
   }
+
  private:
   uint64_t state_;
 };
-}
+}  // namespace kytestore

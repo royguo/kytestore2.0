@@ -1,8 +1,8 @@
 #pragma once
 
+#include "kyte/meta/maintenance.h"
 #include "kyte/repair_client.h"
 #include "kyte/root/client.h"
-#include "kyte/meta/maintenance.h"
 
 namespace kyte::v2::local {
 class MetaRepairTopologyClient final : public RepairTopologyClient {

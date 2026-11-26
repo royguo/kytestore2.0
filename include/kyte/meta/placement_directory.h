@@ -1,9 +1,10 @@
 #pragma once
 
-#include "kyte/meta/placement.h"
 #include <condition_variable>
 #include <memory>
 #include <mutex>
+
+#include "kyte/meta/placement.h"
 
 namespace kyte::meta {
 // Owns RS pagination, lease expiry and single-flight publication. Readers share

@@ -1,5 +1,6 @@
-#include "kyte/meta/replica_health.h"
 #include <cassert>
+
+#include "kyte/meta/replica_health.h"
 
 namespace kytestore::tests::metaserver_replica_health {
 using namespace kyte::meta;
@@ -69,8 +70,8 @@ int Entry(int, char**) {
 
   group.state = GroupState::Sealed;
   const auto pages = ReplicaHealthPolicy::RepairScope(group, last);
-  assert(pages && pages->chunk_id == info.id && pages->kind == client::RepairKind::Pages &&
-         pages->first_page == 7 && pages->page_count == 2);
+  assert(pages && pages->chunk_id == info.id && pages->kind == client::RepairKind::Pages && pages->first_page == 7 &&
+         pages->page_count == 2);
   info.damage_range_count = 2;
   assert(ReplicaHealthPolicy::RepairScope(group, last)->kind == client::RepairKind::WholeChunk);
   info.damage_reasons = KYTESTORE_DAMAGE_MISSING_SUFFIX;

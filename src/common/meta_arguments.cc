@@ -1,7 +1,9 @@
-#include "kyte/meta/arguments.h"
 #include <openssl/sha.h>
-#include "kyte/meta/blob_validation.h"
+
 #include <cstring>
+
+#include "kyte/meta/arguments.h"
+#include "kyte/meta/blob_validation.h"
 
 namespace kyte::meta {
 Arguments Arguments::Removal(BlobId id, std::optional<std::string_view> name) {
@@ -23,14 +25,19 @@ Arguments& Arguments::Add(const Digest& value) {
   return Add(std::string_view(reinterpret_cast<const char*>(value.data()), value.size()));
 }
 Arguments& Arguments::Add(const kytestore::BlobCreateOptions& o) {
-  const auto ec = BlobValidation::Layout(o.replica_type,o.ec);
-  return Add(o.blob_name).Add(o.capacity_bytes).Add(static_cast<uint64_t>(o.replica_type))
+  const auto ec = BlobValidation::Layout(o.replica_type, o.ec);
+  return Add(o.blob_name)
+      .Add(o.capacity_bytes)
+      .Add(static_cast<uint64_t>(o.replica_type))
       .Add(BlobValidation::ResolveReplicaCount(o.replica_type, o.replica_count))
-      .Add(ec.data_units).Add(ec.parity_units).Add(ec.stripe_size_bytes);
+      .Add(ec.data_units)
+      .Add(ec.parity_units)
+      .Add(ec.stripe_size_bytes);
 }
 Arguments& Arguments::Add(const CommitChunkRequest& r) {
   Add(r.writer).Add(r.candidate).Add(r.predecessor).Add(r.staged.index());
-  if (const auto* proof = std::get_if<UawProgress>(&r.staged)) Add(*proof);
+  if (const auto* proof = std::get_if<UawProgress>(&r.staged))
+    Add(*proof);
   else {
     const auto& bindings = std::get<std::vector<uint64_t>>(r.staged);
     Add(bindings.size());
@@ -38,12 +45,8 @@ Arguments& Arguments::Add(const CommitChunkRequest& r) {
   }
   return Add(r.keep_sealed_tail);
 }
-Arguments& Arguments::Add(BlobId id) {
-  return Add(id.high).Add(id.low);
-}
-Arguments& Arguments::Add(const ChunkKey& k) {
-  return Add(k.chunk_id).Add(k.index).Add(k.placement_revision);
-}
+Arguments& Arguments::Add(BlobId id) { return Add(id.high).Add(id.low); }
+Arguments& Arguments::Add(const ChunkKey& k) { return Add(k.chunk_id).Add(k.index).Add(k.placement_revision); }
 Arguments& Arguments::Add(const std::optional<ChunkKey>& k) {
   Add(k.has_value());
   return k ? Add(*k) : *this;
@@ -52,7 +55,12 @@ Arguments& Arguments::Add(const WriterPosition& p) {
   return Add(p.owner.blob).Add(p.owner.session_id).Add(p.owner.epoch).Add(p.map_version).Add(p.sealed_prefix_end);
 }
 Arguments& Arguments::Add(const UawProgress& p) {
-  Add(p.version).Add(p.protected_length).Add(p.parity_prefix).Add(p.tail_digest).Add(p.redo_window_start).Add(p.units.size());
+  Add(p.version)
+      .Add(p.protected_length)
+      .Add(p.parity_prefix)
+      .Add(p.tail_digest)
+      .Add(p.redo_window_start)
+      .Add(p.units.size());
   for (const auto& r : p.units) {
     Add(r.group)
         .Add(r.unit.slot)
@@ -72,8 +80,7 @@ Arguments& Arguments::Add(const UawProgress& p) {
 }
 Arguments& Arguments::Add(const WriterProgress& p) {
   Add(p.position).Add(p.outcome_unknown).Add(p.tail.has_value());
-  if (!p.tail)
-    return *this;
+  if (!p.tail) return *this;
   const auto& t = *p.tail;
   Add(t.key).Add(t.confirmed_length).Add(t.receipts.size());
   for (const auto& r : t.receipts) {

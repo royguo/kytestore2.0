@@ -1,4 +1,3 @@
-#include "kyte/admission.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -7,6 +6,8 @@
 #include <memory>
 #include <queue>
 #include <vector>
+
+#include "kyte/admission.h"
 
 struct Pending {
   kyte::AdmissionTicket ticket;
@@ -29,7 +30,8 @@ void RunSimulation(Mode mode) {
   uint64_t next_tick = 0;
   for (uint64_t now = 0; now < 30000000; now += 50) {
     while (!pending.empty() && pending.top()->done <= now) {
-      Pending* p = pending.top(); pending.pop();
+      Pending* p = pending.top();
+      pending.pop();
       if (controlled) admission.Complete(&p->ticket, p->done);
       latencies.push_back(p->done - p->start);
       delete p;
@@ -42,7 +44,9 @@ void RunSimulation(Mode mode) {
     p->start = now;
     if ((mode == Mode::Fixed64 && pending.size() >= 64) ||
         (controlled && admission.TryAcquire(now, 4096, &p->ticket) != kyte::AdmissionDecision::Accepted)) {
-      ++rejected; delete p; continue;
+      ++rejected;
+      delete p;
+      continue;
     }
     // An OPEN arrival stream: 20k/s, 16 service slots at 1ms then 4ms then 1ms.
     // This is a deterministic resource slowdown model, not an actual CPU/disk test.
@@ -50,24 +54,29 @@ void RunSimulation(Mode mode) {
     uint64_t duration = now >= 10000000 && now < 20000000 ? 4000 : 1000;
     p->done = std::max(now, *worker) + duration;
     *worker = p->done;
-    pending.push(p); ++accepted;
+    pending.push(p);
+    ++accepted;
     peak = std::max<uint64_t>(peak, pending.size());
   }
   while (!pending.empty()) {
-    Pending* p = pending.top(); pending.pop();
+    Pending* p = pending.top();
+    pending.pop();
     if (controlled) admission.Complete(&p->ticket, p->done);
-    latencies.push_back(p->done - p->start); delete p;
+    latencies.push_back(p->done - p->start);
+    delete p;
   }
   std::sort(latencies.begin(), latencies.end());
   double sum = 0;
   for (auto v : latencies) sum += v;
-  std::cout << (controlled ? "qps12000" : mode == Mode::Fixed64 ? "fixed64" : "unlimited") << ",accepted=" << accepted
-            << ",rejected=" << rejected << ",avg_us=" << sum / latencies.size()
-            << ",p99_us=" << latencies[latencies.size() * 99 / 100]
-            << ",peak_inflight=" << peak << '\n';
+  std::cout << (controlled              ? "qps12000"
+                : mode == Mode::Fixed64 ? "fixed64"
+                                        : "unlimited")
+            << ",accepted=" << accepted << ",rejected=" << rejected << ",avg_us=" << sum / latencies.size()
+            << ",p99_us=" << latencies[latencies.size() * 99 / 100] << ",peak_inflight=" << peak << '\n';
 }
 void HotPath() {
-  kyte::AdmissionConfig config; config.control.max_qps = 1000000000;
+  kyte::AdmissionConfig config;
+  config.control.max_qps = 1000000000;
   kyte::AdmissionController a(config);
   constexpr uint64_t count = 5000000;
   auto start = std::chrono::steady_clock::now();
@@ -79,4 +88,9 @@ void HotPath() {
   auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count();
   std::cout << "hot_path,iterations=" << count << ",ns_per_admit_complete=" << static_cast<double>(ns) / count << '\n';
 }
-int main() { RunSimulation(Mode::Unlimited); RunSimulation(Mode::Fixed64); RunSimulation(Mode::FixedQps); HotPath(); }
+int main() {
+  RunSimulation(Mode::Unlimited);
+  RunSimulation(Mode::Fixed64);
+  RunSimulation(Mode::FixedQps);
+  HotPath();
+}

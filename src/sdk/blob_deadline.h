@@ -14,8 +14,10 @@ class BlobDeadline {
   using Deadline = kyte::v2::local::IoDeadline;
   explicit BlobDeadline(Deadline d) : previous_(Current()) {
 #ifdef KYTE_BLOB_DATA_CLIENT
-    if (auto* task = kytestore_io_current()) task->blob_deadline_us = d.ExpiresUs();
-    else current_ = d;
+    if (auto* task = kytestore_io_current())
+      task->blob_deadline_us = d.ExpiresUs();
+    else
+      current_ = d;
     previous_client_ = kytestore_client_exchange_deadline(d.ExpiresUs() == UINT64_MAX ? 0 : d.ExpiresUs());
 #else
     current_ = d;
@@ -24,7 +26,10 @@ class BlobDeadline {
   ~BlobDeadline() {
 #ifdef KYTE_BLOB_DATA_CLIENT
     kytestore_client_exchange_deadline(previous_client_);
-    if (auto* task = kytestore_io_current()) { task->blob_deadline_us = previous_.ExpiresUs(); return; }
+    if (auto* task = kytestore_io_current()) {
+      task->blob_deadline_us = previous_.ExpiresUs();
+      return;
+    }
 #endif
     current_ = previous_;
   }

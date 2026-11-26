@@ -1,7 +1,8 @@
 #pragma once
 
-#include "kytestore/c/status.h"
 #include <string>
+
+#include "kytestore/c/status.h"
 
 namespace kytestore {
 struct Status {

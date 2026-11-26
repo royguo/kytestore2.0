@@ -1,9 +1,10 @@
 #pragma once
 
-#include "kytestore/client/result.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+
+#include "kytestore/client/result.h"
 
 namespace kytestore::protocol {
 // The data page stores CRC32C, payload length and write sequence before its payload.
@@ -17,9 +18,7 @@ struct DiscardedPages {
   bool operator==(const DiscardedPages&) const = default;
 
   // The last data page anchors the sealed extent, even when its payload is full.
-  static constexpr uint64_t InteriorPages(uint64_t eof) noexcept {
-    return eof ? (eof - 1) / kPayloadBytes : 0;
-  }
+  static constexpr uint64_t InteriorPages(uint64_t eof) noexcept { return eof ? (eof - 1) / kPayloadBytes : 0; }
 
   // Accept logical bytes. Check the original range before dropping its partial pages.
   static client::Result FromBytes(uint64_t offset, uint64_t length, uint64_t eof, DiscardedPages& pages) {

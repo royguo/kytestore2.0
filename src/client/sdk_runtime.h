@@ -1,7 +1,8 @@
 #pragma once
 
-#include "kytestore/c/client.h"
 #include <stddef.h>
+
+#include "kytestore/c/client.h"
 
 // Private ABI between the Blob SDK and the Chunk Client. Photon types and
 // coroutine stacks stay in the Client DSO.
@@ -23,12 +24,15 @@ KYTESTORE_CLIENT_API void kytestore_io_pool_destroy(kytestore_io_pool*);
 KYTESTORE_CLIENT_API kytestore_io_stats kytestore_io_pool_stats(const kytestore_io_pool*);
 // On acceptance the job runs exactly once. A false argument means its stack
 // could not be allocated, so the job must deliver its failure without doing I/O.
-KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_post(kytestore_io_pool*, size_t stack_size, kytestore_io_job, void*);
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_post(kytestore_io_pool*, size_t stack_size, kytestore_io_job,
+                                                          void*);
 KYTESTORE_CLIENT_API kytestore_io_context* kytestore_io_current();
 KYTESTORE_CLIENT_API void kytestore_io_park(kytestore_io_context*, uint64_t timeout_us);
 KYTESTORE_CLIENT_API void kytestore_io_wake(kytestore_io_context*);
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_pooled(kytestore_io_pool*,
-    const kytestore_client_options_v2_t*, const kytestore_client_target_options_t*, kytestore_client_t**, kytestore_error_t*);
+                                                                     const kytestore_client_options_v2_t*,
+                                                                     const kytestore_client_target_options_t*,
+                                                                     kytestore_client_t**, kytestore_error_t*);
 }
 
 namespace kytestore::client {
@@ -38,8 +42,9 @@ class IoSlot {
   IoSlot(kytestore_io_pool*, uint64_t remaining_us);
   ~IoSlot();
   explicit operator bool() const { return acquired_; }
+
  private:
   kytestore_io_pool* pool_;
   bool acquired_;
 };
-}
+}  // namespace kytestore::client

@@ -1,10 +1,11 @@
+#include <map>
+#include <set>
+
 #include "kyte/meta/mysql_store.h"
 #include "kyte/meta/record_format.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
 #include "row_codec.h"
-#include <map>
-#include <set>
 
 namespace kyte::meta {
 using metastore::MysqlBytes;
@@ -21,8 +22,7 @@ class MysqlTransaction final : public Transaction {
       r.cause = r.code;
       r.code = metastore::Code::kUnavailable;
     }
-    return {static_cast<kytestore_status_t>(r.code), std::move(r.message),
-            static_cast<kytestore_status_t>(r.cause)};
+    return {static_cast<kytestore_status_t>(r.code), std::move(r.message), static_cast<kytestore_status_t>(r.cause)};
   }
   static void Require(metastore::Result result) {
     if (!result.ok()) throw StoreFailure{Storage(std::move(result))};
@@ -58,9 +58,8 @@ class MysqlTransaction final : public Transaction {
     if (cached != cache_.end()) return cached->second ? &*cached->second : nullptr;
     const auto encoded = RowCodec::Key(key);
     MysqlRows rows;
-    Require(db_.Query(writable_
-                          ? "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR UPDATE"
-                          : "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR SHARE",
+    Require(db_.Query(writable_ ? "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR UPDATE"
+                                : "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR SHARE",
                       {ns_, MysqlBytes{encoded}}, rows));
     auto& value = cache_[key];
     if (rows.empty()) return nullptr;
@@ -128,8 +127,7 @@ class MysqlTransaction final : public Transaction {
   void Erase(const StoreKey& key) override {
     BeforeWrite(key);
     auto encoded = RowCodec::Key(key);
-    Require(db_.Write("DELETE FROM ms_records WHERE namespace_id=? AND record_key=?",
-                      {ns_, MysqlBytes{encoded}}));
+    Require(db_.Write("DELETE FROM ms_records WHERE namespace_id=? AND record_key=?", {ns_, MysqlBytes{encoded}}));
     cache_.insert_or_assign(key, std::nullopt);
   }
   void DiscardWrites() override {
@@ -173,8 +171,7 @@ MysqlMetadataStore::MysqlMetadataStore(metastore::MetaStoreOptions options, uint
       pool_(std::move(options), metastore::MysqlPool::Isolation::Serializable),
       namespace_id_(ns) {}
 
-void MysqlMetadataStore::LogFailure(const Call& call, bool writable, const char* stage,
-                                    const StoreFailure& f) {
+void MysqlMetadataStore::LogFailure(const Call& call, bool writable, const char* stage, const StoreFailure& f) {
   if (!kytestore::logging::Enabled(kytestore::logging::Level::WARNING)) return;
   // Keep corruption and ambiguous decisions visible during a sustained connectivity incident.
   const auto code = f.status.code;
@@ -189,10 +186,9 @@ void MysqlMetadataStore::LogFailure(const Call& call, bool writable, const char*
   LOG(WARNING,
       "MS MySQL endpoint=%s namespace=%llu trace_id=%llu stage=%s writable=%u code=%s cause=%s "
       "table=%d owner=%llu index=%llu reason=%s",
-      endpoint_.c_str(), static_cast<unsigned long long>(namespace_id_),
-      static_cast<unsigned long long>(call.trace_id), stage, unsigned(writable), kytestore_status_label(code),
-      kytestore_status_label(f.status.cause_code), f.table, static_cast<unsigned long long>(f.owner),
-      static_cast<unsigned long long>(f.index), reason);
+      endpoint_.c_str(), static_cast<unsigned long long>(namespace_id_), static_cast<unsigned long long>(call.trace_id),
+      stage, unsigned(writable), kytestore_status_label(code), kytestore_status_label(f.status.cause_code), f.table,
+      static_cast<unsigned long long>(f.owner), static_cast<unsigned long long>(f.index), reason);
 }
 
 Status MysqlMetadataStore::Schema(bool apply) {
@@ -234,9 +230,14 @@ Status MysqlMetadataStore::Schema(bool apply) {
       return db->Admin("ALTER TABLE ms_records MODIFY COLUMN record_key VARBINARY(1041) NOT NULL");
     };
     const SchemaStep steps[] = {{[&] { return backend.EnsureTable(records); }, verify},
-                                {require_empty, verify}, {require_empty, verify},
-                                {require_empty, verify}, {require_empty, verify}, {require_empty, verify},
-                                {require_empty, verify}, {require_empty, verify}, {widen, verify_wide}};
+                                {require_empty, verify},
+                                {require_empty, verify},
+                                {require_empty, verify},
+                                {require_empty, verify},
+                                {require_empty, verify},
+                                {require_empty, verify},
+                                {require_empty, verify},
+                                {widen, verify_wide}};
     static_assert(std::size(steps) == kSchemaVersion);
     const SchemaPlan plan{"metaserver", steps};
     MysqlTransaction::Require(apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan));
@@ -249,14 +250,12 @@ Status MysqlMetadataStore::Schema(bool apply) {
 Status MysqlMetadataStore::ApplySchema() { return Schema(true); }
 Status MysqlMetadataStore::CheckSchema() { return Schema(false); }
 
-Status MysqlMetadataStore::Run(const Call& call, bool writable,
-                               const std::function<Status(Transaction&)>& action) {
+Status MysqlMetadataStore::Run(const Call& call, bool writable, const std::function<Status(Transaction&)>& action) {
   if (!namespace_id_ || call.namespace_id != namespace_id_)
     return {KYTESTORE_NAMESPACE_MISMATCH, "wrong MS store namespace"};
   const auto started = std::chrono::steady_clock::now();
   const auto expired = [&] {
-    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
-                                                                          started)
+    return uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
                         .count()) >= call.timeout_us;
   };
   const auto timeout = Status{KYTESTORE_DEADLINE_EXCEEDED, "MS deadline expired before commit"};

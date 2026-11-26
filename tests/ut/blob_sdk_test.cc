@@ -1,10 +1,11 @@
-#include "kytestore/sdk.h"
-#include "../../src/sdk/blob_completion.h"
-#include "../../src/sdk/blob_read_health.h"
 #include <cassert>
 #include <string>
 #include <thread>
 #include <type_traits>
+
+#include "../../src/sdk/blob_completion.h"
+#include "../../src/sdk/blob_read_health.h"
+#include "kytestore/sdk.h"
 
 namespace kytestore::tests::blob_sdk {
 class Recorder final : public BlobCompletion {
@@ -69,9 +70,7 @@ void CompletionSemantics() {
   using blob::CompletionWait;
   std::thread backend;
   const auto final = CompletionWait::Run({}, [&](kytestore_blob_completion_t done) {
-    backend = std::thread([done] {
-      done.done(done.context, {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_IO_TIMEOUT});
-    });
+    backend = std::thread([done] { done.done(done.context, {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_IO_TIMEOUT}); });
     return kytestore_blob_status_t{};
   });
   backend.join();
@@ -83,10 +82,11 @@ void CompletionSemantics() {
     kytestore_blob_status_t status{};
   } observed;
   const kytestore_blob_completion_t callback{[](void* ptr, kytestore_blob_status_t status) {
-    auto& result = *static_cast<Observation*>(ptr);
-    result.status = status;
-    ++result.calls;
-  }, &observed};
+                                               auto& result = *static_cast<Observation*>(ptr);
+                                               result.status = status;
+                                               ++result.calls;
+                                             },
+                                             &observed};
   auto admitted = CompletionWait::Run(callback, [&](kytestore_blob_completion_t done) {
     pending = done;
     return kytestore_blob_status_t{};
@@ -101,9 +101,7 @@ void CompletionSemantics() {
   });
   assert(inline_result.code == KYTESTORE_OK && observed.calls == 2);
   assert(observed.status.code == KYTESTORE_CRC_FAILED && observed.status.cause_code == KYTESTORE_OK);
-  const auto reject = [](kytestore_blob_completion_t) {
-    return kytestore_blob_status_t{KYTESTORE_BUSY, KYTESTORE_OK};
-  };
+  const auto reject = [](kytestore_blob_completion_t) { return kytestore_blob_status_t{KYTESTORE_BUSY, KYTESTORE_OK}; };
   assert(CompletionWait::Run({}, reject).code == KYTESTORE_BUSY);
   assert(CompletionWait::Run(callback, reject).code == KYTESTORE_BUSY && observed.calls == 2);
 }
@@ -145,8 +143,7 @@ void BlobNames() {
     assert(sdk.RenameBlob(original, "log/current", invalid).code == KYTESTORE_INVALID_ARGUMENT);
     assert(sdk.HardLinkBlob(original, invalid).code == KYTESTORE_INVALID_ARGUMENT);
     assert(sdk.UnlinkBlob(original, invalid).code == KYTESTORE_INVALID_ARGUMENT);
-    if (!invalid.empty())
-      assert(sdk.ListBlobNames(original, invalid, 1, page).code == KYTESTORE_INVALID_ARGUMENT);
+    if (!invalid.empty()) assert(sdk.ListBlobNames(original, invalid, 1, page).code == KYTESTORE_INVALID_ARGUMENT);
   }
   assert(sdk.RenameBlob({}, "log/current", "log/old").code == KYTESTORE_INVALID_ARGUMENT);
   assert(sdk.RenameBlob(original, "log/current", "log/current").code == KYTESTORE_UNAVAILABLE);
@@ -178,8 +175,8 @@ void BlobIds() {
 int Entry(int, char**) {
   static_assert(!std::is_copy_constructible_v<BlobHandle>);
   static_assert(std::is_nothrow_move_constructible_v<BlobHandle>);
-  static_assert(std::is_same_v<decltype(&BlobHandle::Append),
-                               Status (BlobHandle::*)(std::string_view, BlobAppendResult&)>);
+  static_assert(
+      std::is_same_v<decltype(&BlobHandle::Append), Status (BlobHandle::*)(std::string_view, BlobAppendResult&)>);
   static_assert(std::is_same_v<decltype(&BlobHandle::AppendAsync),
                                Status (BlobHandle::*)(std::string_view, BlobAppendResult&, BlobCompletion&)>);
   static_assert(std::is_same_v<decltype(&Sdk::CreateBlob), Status (Sdk::*)(const BlobCreateOptions&, BlobId&) const>);
@@ -222,8 +219,9 @@ int Entry(int, char**) {
   assert(sdk.TruncateBlob(id, 17).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.TruncateBlob(id, UINT64_MAX).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.DeleteBlob(id).code == KYTESTORE_UNAVAILABLE);
-  assert(sdk.CreateBlob({BlobCreateOptions::kMaxCapacityBytes + 1, ReplicaType::Replica, "too-large", {}, 1}, created).code ==
-         KYTESTORE_OUT_OF_RANGE && !created.low);
+  assert(sdk.CreateBlob({BlobCreateOptions::kMaxCapacityBytes + 1, ReplicaType::Replica, "too-large", {}, 1}, created)
+                 .code == KYTESTORE_OUT_OF_RANGE &&
+         !created.low);
   assert(sdk.CreateBlob({0, ReplicaType::Replica, "logs/test"}, created).code == KYTESTORE_INVALID_ARGUMENT);
   assert(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, handle).code == open_failure);
   assert(sdk.StatBlob({}, stat).code == KYTESTORE_INVALID_ARGUMENT);

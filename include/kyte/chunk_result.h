@@ -7,4 +7,4 @@ using Code = kytestore::client::Code;
 using ChunkInfo = kytestore::client::ChunkInfo;
 using Result = kytestore::client::Result;
 using RpcRequestSource = kytestore::client::RequestOrigin;
-}
+}  // namespace kyte::v2::local

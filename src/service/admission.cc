@@ -56,13 +56,16 @@ AdmissionDecision AdmissionController::RateBucket::Admit(const AdmissionRate& li
 
 bool AdmissionController::ValidateConfig(const AdmissionConfig& c, std::string* reason) {
   const char* error = nullptr;
-  if (c.sample_window_us < 10000 || c.sample_window_us > 3600000000ULL) error = "sample_window_us must be 10000..3600000000";
+  if (c.sample_window_us < 10000 || c.sample_window_us > 3600000000ULL)
+    error = "sample_window_us must be 10000..3600000000";
   else if (c.read.max_qps > 1000000000 || c.write.max_qps > 1000000000 || c.control.max_qps > 1000000000)
     error = "QPS limit exceeds 1000000000";
   else if (c.read.mib_per_second > UINT32_MAX || c.write.mib_per_second > UINT32_MAX || c.control.mib_per_second)
     error = "invalid foreground bandwidth limit";
-  else if (c.max_inflight == 0 || c.max_inflight > 10000000) error = "max_inflight must be 1..10000000";
-  else if (c.max_inflight_bytes == 0) error = "max_inflight_bytes must be positive";
+  else if (c.max_inflight == 0 || c.max_inflight > 10000000)
+    error = "max_inflight must be 1..10000000";
+  else if (c.max_inflight_bytes == 0)
+    error = "max_inflight_bytes must be positive";
   if (reason) *reason = error ? error : "";
   return error == nullptr;
 }
@@ -140,7 +143,8 @@ void AdmissionController::RefreshStats() {
   }
   snapshot_.samples = all.count;
   snapshot_.avg_us = all.count ? all.sum / all.count : 0;
-  snapshot_.variance_us2 = all.count ? std::max(0.0, all.sum_squares / all.count - snapshot_.avg_us * snapshot_.avg_us) : 0;
+  snapshot_.variance_us2 =
+      all.count ? std::max(0.0, all.sum_squares / all.count - snapshot_.avg_us * snapshot_.avg_us) : 0;
   snapshot_.p99_us = Percentile99(all);
   snapshot_.jitter_ratio = snapshot_.avg_us > 0 ? snapshot_.p99_us / snapshot_.avg_us : 0;
 }
@@ -168,8 +172,9 @@ AdmissionDecision AdmissionController::Reject(AdmissionDecision decision) {
   return decision;
 }
 AdmissionDecision AdmissionController::TryAcquire(uint64_t now_us, uint64_t bytes, AdmissionTicket* ticket,
-                                                   AdmissionTraffic traffic, uint64_t payload) {
-  if (!ticket || ticket->owner || now_us < last_now_us_ || size_t(traffic) >= rates_.size()) return Reject(AdmissionDecision::Invalid);
+                                                  AdmissionTraffic traffic, uint64_t payload) {
+  if (!ticket || ticket->owner || now_us < last_now_us_ || size_t(traffic) >= rates_.size())
+    return Reject(AdmissionDecision::Invalid);
   Tick(now_us);
   if (snapshot_.inflight >= config_.max_inflight) return Reject(AdmissionDecision::InflightLimited);
   if (bytes > config_.max_inflight_bytes || snapshot_.inflight_bytes > config_.max_inflight_bytes - bytes)
@@ -177,8 +182,10 @@ AdmissionDecision AdmissionController::TryAcquire(uint64_t now_us, uint64_t byte
   const auto decision = rates_[size_t(traffic)].Admit(config_.Rate(traffic), now_us, payload);
   if (decision != AdmissionDecision::Accepted) {
     auto& rejected = snapshot_.throttled[size_t(traffic)];
-    if (decision == AdmissionDecision::RateLimited) ++rejected.qps;
-    else ++rejected.bandwidth;
+    if (decision == AdmissionDecision::RateLimited)
+      ++rejected.qps;
+    else
+      ++rejected.bandwidth;
     return Reject(decision);
   }
   ticket->owner = this;
@@ -186,8 +193,10 @@ AdmissionDecision AdmissionController::TryAcquire(uint64_t now_us, uint64_t byte
   ticket->bytes = bytes;
   ticket->previous = tail_;
   ticket->next = nullptr;
-  if (tail_) tail_->next = ticket;
-  else head_ = ticket;
+  if (tail_)
+    tail_->next = ticket;
+  else
+    head_ = ticket;
   tail_ = ticket;
   ++snapshot_.accepted;
   ++snapshot_.inflight;
@@ -200,10 +209,14 @@ bool AdmissionController::Complete(AdmissionTicket* ticket, uint64_t now_us, boo
 bool AdmissionController::Complete(AdmissionTicket* ticket, uint64_t now_us, AdmissionOutcome outcome) {
   if (!ticket || ticket->owner != this || now_us < last_now_us_ || now_us < ticket->started_us) return false;
   Tick(now_us);
-  if (ticket->previous) ticket->previous->next = ticket->next;
-  else head_ = ticket->next;
-  if (ticket->next) ticket->next->previous = ticket->previous;
-  else tail_ = ticket->previous;
+  if (ticket->previous)
+    ticket->previous->next = ticket->next;
+  else
+    head_ = ticket->next;
+  if (ticket->next)
+    ticket->next->previous = ticket->previous;
+  else
+    tail_ = ticket->previous;
   --snapshot_.inflight;
   snapshot_.inflight_bytes -= ticket->bytes;
   ++snapshot_.completed;

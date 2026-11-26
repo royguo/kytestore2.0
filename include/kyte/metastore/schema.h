@@ -1,9 +1,10 @@
 #pragma once
 
-#include "kytestore/client/result.h"
 #include <functional>
 #include <span>
 #include <string_view>
+
+#include "kytestore/client/result.h"
 
 namespace kyte::metastore {
 using kytestore::client::Code;
@@ -33,6 +34,7 @@ class SchemaManager {
  public:
   static Result Check(SchemaBackend&, const SchemaPlan&);
   static Result Apply(SchemaBackend&, const SchemaPlan&);
+
  private:
   static Result Run(SchemaBackend&, const SchemaPlan&, bool migrate);
 };

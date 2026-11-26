@@ -1,11 +1,12 @@
 #pragma once
 
-#include "kytestore/client/result.h"
-#include "kytestore/client/metrics.h"
 #include <cstddef>
 #include <memory>
 #include <optional>
 #include <string_view>
+
+#include "kytestore/client/metrics.h"
+#include "kytestore/client/result.h"
 
 struct kytestore_io_pool;
 namespace kytestore::client {
@@ -16,28 +17,31 @@ namespace kytestore::client {
 // callers to have returned and must not race any other member call.
 class ClientCore {
  public:
-  static Result Open(const ClientOptions& options, std::unique_ptr<ClientCore>& output, kytestore_io_pool* pool = nullptr);
+  static Result Open(const ClientOptions& options, std::unique_ptr<ClientCore>& output,
+                     kytestore_io_pool* pool = nullptr);
   static uint64_t ExchangeCallerDeadline(uint64_t monotonic_us) noexcept;
   ~ClientCore();
   ClientCore(const ClientCore&) = delete;
   ClientCore& operator=(const ClientCore&) = delete;
-  Result Create(std::uint64_t id,ChunkCreateProfile options = {},uint64_t* created_uid=nullptr);
+  Result Create(std::uint64_t id, ChunkCreateProfile options = {}, uint64_t* created_uid = nullptr);
   Result Append(std::uint64_t id, uint64_t unique_id, std::uint64_t expect_offset, std::string_view data);
-  Result AppendWithResult(uint64_t id,uint64_t unique_id, uint64_t expect_offset,std::string_view data,kytestore_append_info_t& info);
-  Result MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t observed_eof);
-  Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag=0);
-  using ReadAllocator=void* (*)(void*,uint64_t);
-  Result ReadAllocated(std::uint64_t id,std::uint64_t offset,std::size_t length,ReadAllocator,void* context);
-  Result ReadInto(std::uint64_t id, std::uint64_t offset, std::size_t length, void* output, uint64_t uid=0);
+  Result AppendWithResult(uint64_t id, uint64_t unique_id, uint64_t expect_offset, std::string_view data,
+                          kytestore_append_info_t& info);
+  Result MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t observed_eof);
+  Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0);
+  using ReadAllocator = void* (*)(void*, uint64_t);
+  Result ReadAllocated(std::uint64_t id, std::uint64_t offset, std::size_t length, ReadAllocator, void* context);
+  Result ReadInto(std::uint64_t id, std::uint64_t offset, std::size_t length, void* output, uint64_t uid = 0);
   Result Read(std::uint64_t id, std::uint64_t offset, std::size_t length, std::string& output);
   Result Trim(std::uint64_t id, std::uint64_t unique_id, std::uint64_t offset, std::uint64_t length);
-  Result SyncChunk(uint64_t id,uint64_t uid,uint64_t end);
-  Result FreezeChunk(uint64_t id,uint64_t uid,ChunkFreezeToken token,ChunkInfo& observation);
-  Result Seal(uint64_t id,kytestore_seal_info_t& decision,ChunkFreezeToken token={});
+  Result SyncChunk(uint64_t id, uint64_t uid, uint64_t end);
+  Result FreezeChunk(uint64_t id, uint64_t uid, ChunkFreezeToken token, ChunkInfo& observation);
+  Result Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreezeToken token = {});
   Result Delete(std::uint64_t id, std::uint64_t unique_id);
   ClientStats GetStats() const;
   ClientMetricsSnapshot GetMetrics() const;
   void Shutdown();
+
  private:
   struct Impl;
   explicit ClientCore(const ClientOptions& options);

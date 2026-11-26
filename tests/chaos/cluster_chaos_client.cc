@@ -1,7 +1,8 @@
-#include "blob_chaos.h"
-#include "kytestore/client/chunk_profile.h"
 #include <iostream>
 #include <thread>
+
+#include "blob_chaos.h"
+#include "kytestore/client/chunk_profile.h"
 
 namespace kytestore::chaos {
 class ClusterClient {
@@ -10,9 +11,12 @@ class ClusterClient {
       : address_(address), name_(name), seed_(seed) {
     constexpr size_t stripe = 8192;
     options_ = {2U << 20, ReplicaType::Replica, name_, {}, 4};
-    if (layout == "aw") options_ = {2U << 20, ReplicaType::EcAw, name_, {2, 2, stripe}};
-    else if (layout == "uaw") options_ = {2U << 20, ReplicaType::EcUaw, name_, {2, 2, stripe}};
-    else Require(layout == "replica", "unknown Blob layout");
+    if (layout == "aw")
+      options_ = {2U << 20, ReplicaType::EcAw, name_, {2, 2, stripe}};
+    else if (layout == "uaw")
+      options_ = {2U << 20, ReplicaType::EcUaw, name_, {2, 2, stripe}};
+    else
+      Require(layout == "replica", "unknown Blob layout");
     const bool aligned = options_.replica_type == ReplicaType::EcAw;
     base_ = Payload(seed, 2 * stripe + (aligned ? 0 : 1 + seed % 3000));
     step_ = Payload(seed ^ 0xc513e7, aligned ? stripe : 37 + seed % 1543);
@@ -32,7 +36,9 @@ class ClusterClient {
     if (action == "control-outage") {
       auto s = sdk_.LookupBlobId(name_, id_);
       Require((s.code == KYTESTORE_UNAVAILABLE || s.code == KYTESTORE_DEADLINE_EXCEEDED ||
-               s.code == KYTESTORE_IO_TIMEOUT) && !id_.high && !id_.low, "fresh lookup during control outage");
+               s.code == KYTESTORE_IO_TIMEOUT) &&
+                  !id_.high && !id_.low,
+              "fresh lookup during control outage");
       return;
     }
     if (action == "create") {
@@ -44,7 +50,8 @@ class ClusterClient {
       auto writer = Writer(true);
       BlobAppendResult rejected{};
       Require(writer.Append(std::string(options_.capacity_bytes + 1, 'x'), rejected).code == KYTESTORE_OUT_OF_RANGE &&
-              !rejected.length, "Append crossing capacity");
+                  !rejected.length,
+              "Append crossing capacity");
       if (options_.replica_type == ReplicaType::EcAw)
         Require(writer.Append("x", rejected).code == KYTESTORE_INVALID_ARGUMENT && !rejected.length,
                 "unaligned AW Append");
@@ -98,7 +105,8 @@ class ClusterClient {
                 "expected a degraded read on the selected disk");
         ReadExactly(h, 0, base_, true);
         std::cout << "ROUTE " << route << std::endl;
-      } else if (action == "readable") ReadExactly(h, 0, base_, true);
+      } else if (action == "readable")
+        ReadExactly(h, 0, base_, true);
       else {
         Completion done;
         std::string bytes(base_.size(), '?');
@@ -106,7 +114,8 @@ class ClusterClient {
         Check(h.PReadAsync(0, bytes.data(), bytes.size(), got, done), "queue read with no online disks");
         const auto s = done.Wait();
         Require((s.code == KYTESTORE_UNAVAILABLE || s.code == KYTESTORE_IO_TIMEOUT ||
-                 s.code == KYTESTORE_DEADLINE_EXCEEDED) && got == 0,
+                 s.code == KYTESTORE_DEADLINE_EXCEEDED) &&
+                    got == 0,
                 "read across unavailable disks did not fail cleanly");
         std::cout << "READ_ERROR " << kytestore_status_label(s.code) << std::endl;
       }
@@ -166,7 +175,8 @@ class ClusterClient {
     } else if (action == "verify") {
       Require(adopted <= step_.size(), "invalid recorded suffix");
       Verify(base_ + step_.substr(0, adopted) + marker_);
-    } else throw std::runtime_error("unknown workload operation");
+    } else
+      throw std::runtime_error("unknown workload operation");
   }
 
  private:
@@ -194,11 +204,13 @@ class ClusterClient {
     BlobId found{};
     BlobStat stat;
     Require(sdk_.StatBlob(retired, stat).code == KYTESTORE_NOT_FOUND &&
-            sdk_.LookupBlobId(name_, found).code == KYTESTORE_NOT_FOUND, "retired object visible in new metadata reads");
+                sdk_.LookupBlobId(name_, found).code == KYTESTORE_NOT_FOUND,
+            "retired object visible in new metadata reads");
     Check(sdk_.CreateBlob(options_, id_), "reuse name during pending fence");
     Require(id_.high == retired.high && id_.low != retired.low, "recycled Blob ID");
     Require(sdk_.UnlinkBlob(retired, name_).code == KYTESTORE_NOT_FOUND &&
-            sdk_.DeleteBlob(retired).code == KYTESTORE_NOT_FOUND, "stale removal reached replacement");
+                sdk_.DeleteBlob(retired).code == KYTESTORE_NOT_FOUND,
+            "stale removal reached replacement");
     Signal("REBOUND");
     auto replacement = Writer(true);
     Require(Write(replacement, marker_, false) == 0, "replacement inherited old data");
@@ -207,8 +219,10 @@ class ClusterClient {
     char prefix[16]{};
     size_t got = 0;
     const auto stale = reader.PRead(0, prefix, sizeof(prefix), got);
-    Require(stale.ok() ? got <= sizeof(prefix) && std::string_view(prefix, got) == std::string_view(base_).substr(0, got)
-                       : got == 0, "old read handle returned bytes from the replacement");
+    Require(stale.ok()
+                ? got <= sizeof(prefix) && std::string_view(prefix, got) == std::string_view(base_).substr(0, got)
+                : got == 0,
+            "old read handle returned bytes from the replacement");
 
     // A confirmed delete must have fenced even a still-open writer on another SDK.
     Sdk remover;
@@ -280,26 +294,32 @@ class ClusterClient {
       Check(successor.Sync(synced), "sync replacement suffix");
       Require(synced == cut + marker_.size(), "wrong replacement durable end");
       Check(successor.Close(), "close successor");
-    } else Check(sdk_.LookupBlobId(name_, id_), "resolve resized Blob after restart");
+    } else
+      Check(sdk_.LookupBlobId(name_, id_), "resolve resized Blob after restart");
 
     BlobStat stat{};
     Check(sdk_.StatBlob(id_, stat), "stat resized Blob");
-    Require(stat.first_valid_offset == 2 * part && stat.used_size_bytes == cut + marker_.size(), "resized bounds changed");
+    Require(stat.first_valid_offset == 2 * part && stat.used_size_bytes == cut + marker_.size(),
+            "resized bounds changed");
     BlobHandle reader;
     Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "open retained interval");
     uint64_t rejected = 7;
-    Require(reader.Sync(rejected).code == KYTESTORE_INVALID_ARGUMENT && !rejected, "reader accepted a durability barrier");
+    Require(reader.Sync(rejected).code == KYTESTORE_INVALID_ARGUMENT && !rejected,
+            "reader accepted a durability barrier");
     char byte = 0;
     size_t got = 1;
     Require(reader.PRead(stat.first_valid_offset - 1, &byte, 1, got).code == KYTESTORE_OUT_OF_RANGE && !got,
             "fresh reader exposed discarded prefix");
-    ReadExactly(reader, stat.first_valid_offset, bytes.substr(stat.first_valid_offset, cut - stat.first_valid_offset), true);
+    ReadExactly(reader, stat.first_valid_offset, bytes.substr(stat.first_valid_offset, cut - stat.first_valid_offset),
+                true);
     ReadExactly(reader, cut, marker_, false);
     Check(reader.Close(), "close retained reader");
     std::string formatted;
     Check(FormatBlobId(id_, formatted), "format resized ID");
-    if (create) std::cout << "ID " << formatted << ' ' << stat.used_size_bytes << std::endl;
-    else Require(formatted == identity, "resized Blob changed identity");
+    if (create)
+      std::cout << "ID " << formatted << ' ' << stat.used_size_bytes << std::endl;
+    else
+      Require(formatted == identity, "resized Blob changed identity");
   }
 
   void DefaultCapacityBoundary() {
@@ -339,7 +359,8 @@ class ClusterClient {
       if (status.ok()) return h;
       // An MS can still hold its pre-registration placement view on the first
       // open. Subsequent takeover probes must observe failures directly.
-      const bool waiting = status.code == KYTESTORE_BUSY ||
+      const bool waiting =
+          status.code == KYTESTORE_BUSY ||
           (initial_placement && status.code == KYTESTORE_UNAVAILABLE && status.cause_code == KYTESTORE_OK);
       if (!waiting || std::chrono::steady_clock::now() >= until) Check(status, "acquire writer");
       std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -351,7 +372,8 @@ class ClusterClient {
       Completion done;
       Check(h.AppendAsync(data, out, done), "queue Append");
       Check(done.Wait(), "complete Append");
-    } else Check(h.Append(data, out), "Append");
+    } else
+      Check(h.Append(data, out), "Append");
     Require(out.length == data.size(), "incomplete Append reported success");
     return out.offset;
   }
@@ -359,7 +381,8 @@ class ClusterClient {
     BlobStat stat;
     Check(sdk_.StatBlob(id_, stat), "stat");
     Require(stat.used_size_bytes == expected.size() && stat.capacity_bytes == options_.capacity_bytes &&
-            stat.replica_type == options_.replica_type, "persisted Blob size or layout differs");
+                stat.replica_type == options_.replica_type,
+            "persisted Blob size or layout differs");
     BlobHandle reader;
     Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "open reader");
     ReadExactly(reader, 0, expected, false);

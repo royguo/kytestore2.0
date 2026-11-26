@@ -1,8 +1,9 @@
 #pragma once
 
+#include <memory>
+
 #include "kyte/metastore/options.h"
 #include "kyte/root/membership.h"
-#include <memory>
 
 namespace kyte::root {
 // The service owns the membership contract. Each adapter owns its physical schema.
@@ -11,9 +12,11 @@ class RootStore : public Membership {
   enum class SchemaAction { Check, Apply };
   virtual Result Schema(SchemaAction) = 0;
   virtual Result PublishMeta(const MetaServerReport&) = 0;
-  virtual Result ListMeta(const ChunkServerEndpoint& after, uint64_t limit, std::vector<ChunkServerEndpoint>&) const = 0;
+  virtual Result ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
+                          std::vector<ChunkServerEndpoint>&) const = 0;
   uint64_t namespace_id() const noexcept { return namespace_id_; }
   static Result Open(const metastore::MetaStoreOptions&, uint64_t cluster_id, std::unique_ptr<RootStore>&);
+
  protected:
   uint64_t namespace_id_ = 0;
 };

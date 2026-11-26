@@ -2,12 +2,15 @@
 
 #include <stdint.h>
 
-enum { KYTESTORE_REPLICA=1, KYTESTORE_EC_AW=3, KYTESTORE_EC_UAW=4, KYTESTORE_NO_EC_SHARD=0xffff };
+enum { KYTESTORE_REPLICA = 1, KYTESTORE_EC_AW = 3, KYTESTORE_EC_UAW = 4, KYTESTORE_NO_EC_SHARD = 0xffff };
 
 // EC modes accept D >= 2 and 1 <= P <= D. AW uses D+P slots and UAW uses D+2P, up to 64.
 // The logical stripe is divisible by D and at most 16 MiB. A zero stripe selects D * 64 KiB.
 // Omitting both counts selects 8+3. Replication takes an empty EC layout.
-typedef struct { uint16_t data_units, parity_units; uint32_t stripe_size_bytes; } kytestore_ec_layout_t;
+typedef struct {
+  uint16_t data_units, parity_units;
+  uint32_t stripe_size_bytes;
+} kytestore_ec_layout_t;
 
 #ifdef __cplusplus
 namespace kytestore {

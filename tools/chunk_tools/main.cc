@@ -1,12 +1,14 @@
-#include "tool.h"
-#include "spdk/json.h"
-#include "kytestore/system_util.h"
-#include <algorithm>
 #include <arpa/inet.h>
+
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <iostream>
 #include <set>
+
+#include "kytestore/system_util.h"
+#include "spdk/json.h"
+#include "tool.h"
 
 namespace kytestore::tools {
 static constexpr std::string_view usage = R"(Usage: chunk_tools COMMAND [options] [--json]
@@ -35,9 +37,7 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
     o.command = Command::Status;
     allowed = {"--admin"};
   } else if (name == "chunk info" || name == "chunk verify" || name == "chunk repair") {
-    o.command = name == "chunk info"     ? Command::Info
-                : name == "chunk verify" ? Command::Verify
-                                         : Command::Repair;
+    o.command = name == "chunk info" ? Command::Info : name == "chunk verify" ? Command::Verify : Command::Repair;
     allowed = {"--rpc", "--chunk", "--node-id", "--disk-id", "--trace-id"};
     if (o.command == Command::Verify) allowed.insert({"--offset", "--length"});
     if (o.command == Command::Repair) allowed.insert({"--kind", "--first-page", "--page-count"});
@@ -70,8 +70,7 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
   if (o.command == Command::MetaCheck || o.command == Command::JournalInspect) {
     o.data_dir = values["--disk-data-dir"];
     o.meta_dir = values["--disk-meta-dir"];
-    if (o.data_dir.empty() || o.meta_dir.empty())
-      return {Code::kInvalidArgument, "both disk directories are required"};
+    if (o.data_dir.empty() || o.meta_dir.empty()) return {Code::kInvalidArgument, "both disk directories are required"};
     if (values.contains("--from-sn")) {
       uint64_t sn;
       if (!SystemUtil::ParseUnsigned(values["--from-sn"], sn) || !sn)
@@ -82,8 +81,8 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
         (!SystemUtil::ParseUnsigned(values["--limit"], o.limit) || !o.limit || o.limit > 1024))
       return {Code::kInvalidArgument, "--limit must be 1..1024"};
     if (values.contains("--metadata-memory-mib") &&
-        (!SystemUtil::ParseUnsigned(values["--metadata-memory-mib"], o.metadata_memory_mib) ||
-         !o.metadata_memory_mib || o.metadata_memory_mib > SIZE_MAX / (1ULL << 20)))
+        (!SystemUtil::ParseUnsigned(values["--metadata-memory-mib"], o.metadata_memory_mib) || !o.metadata_memory_mib ||
+         o.metadata_memory_mib > SIZE_MAX / (1ULL << 20)))
       return {Code::kInvalidArgument, "invalid metadata memory budget"};
     return {};
   }
@@ -104,14 +103,12 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
   o.expected = {std::string(values["--node-id"]), std::string(values["--disk-id"])};
   if ((o.command == Command::Repair || !o.expected.Empty()) && !o.expected.Valid())
     return {Code::kInvalidArgument, "supply both --node-id and --disk-id"};
-  if (values.contains("--trace-id") &&
-      (!SystemUtil::ParseUnsigned(values["--trace-id"], o.trace_id) || !o.trace_id))
+  if (values.contains("--trace-id") && (!SystemUtil::ParseUnsigned(values["--trace-id"], o.trace_id) || !o.trace_id))
     return {Code::kInvalidArgument, "--trace-id must be positive"};
   for (auto [key, field] : {std::pair{"--offset", &o.offset}, std::pair{"--length", &o.length}}) {
     if (!values.contains(key)) continue;
     uint64_t n;
-    if (!SystemUtil::ParseUnsigned(values[key], n))
-      return {Code::kInvalidArgument, "invalid logical byte range"};
+    if (!SystemUtil::ParseUnsigned(values[key], n)) return {Code::kInvalidArgument, "invalid logical byte range"};
     *field = n;
   }
   if (o.command != Command::Repair) return {};
@@ -231,9 +228,8 @@ int main(int argc, char** argv) try {
   auto result = ChunkTools::Parse(argc, argv, options);
   Report report;
   if (!result.ok()) {
-    const bool json = std::find_if(argv + 1, argv + argc, [](const char* a) {
-                        return std::string_view(a) == "--json";
-                      }) != argv + argc;
+    const bool json = std::find_if(argv + 1, argv + argc,
+                                   [](const char* a) { return std::string_view(a) == "--json"; }) != argv + argc;
     report.Print(result, json);
     if (!json) std::cerr << usage;
     return 2;

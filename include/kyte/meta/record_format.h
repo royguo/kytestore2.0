@@ -1,10 +1,11 @@
 #pragma once
-#include "kyte/meta/store.h"
-#include "kyte/meta/blob_validation.h"
-#include "kyte/crc32c.h"
-#include "kytestore/memory/instance_budget.h"
 #include <algorithm>
 #include <type_traits>
+
+#include "kyte/crc32c.h"
+#include "kyte/meta/blob_validation.h"
+#include "kyte/meta/store.h"
+#include "kytestore/memory/instance_budget.h"
 
 namespace kyte::meta {
 // Control messages and persisted metadata share the same explicit field definitions. Variant alternatives and
@@ -14,9 +15,7 @@ class RecordFormat {
  public:
   static constexpr uint8_t kVersion = 8;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
-  [[noreturn]] static void Invalid() {
-    throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}};
-  }
+  [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
     throw StoreFailure{{KYTESTORE_METADATA_LIMIT_EXCEEDED, "MS metadata record exceeds MEDIUMBLOB capacity"}};
   }
@@ -39,9 +38,10 @@ class RecordFormat {
       io(v.state, v.owner, v.epoch, v.next_index, v.active, v.prepared, v.deleted, v.recovering, v.pending,
          v.requested_end, v.last_frozen_group);
     else if constexpr (std::is_same_v<U, GroupRecord>)
-      io(v.blob, v.state, v.chunk, v.confirmed, v.last_request_sn, v.source_revision, v.durable, v.freeze_operation_id, v.previous_redo_end, v.fence_tasks, v.fences,
-         v.observations, v.installation_watches, v.repair_revisions, v.delete_revisions, v.creation_tag,
-         v.isolated_slots, v.binding_revision, v.incidents, v.verify_task, v.seal_digest, v.verified_tail);
+      io(v.blob, v.state, v.chunk, v.confirmed, v.last_request_sn, v.source_revision, v.durable, v.freeze_operation_id,
+         v.previous_redo_end, v.fence_tasks, v.fences, v.observations, v.installation_watches, v.repair_revisions,
+         v.delete_revisions, v.creation_tag, v.isolated_slots, v.binding_revision, v.incidents, v.verify_task,
+         v.seal_digest, v.verified_tail);
     else if constexpr (std::is_same_v<U, SlotIncident>)
       io(v.slot, v.task_id, v.first_failed_us, v.spare, v.authority, v.failed_spare_node, v.avoid_until_us);
     else if constexpr (std::is_same_v<U, CheckChunkWork>)
@@ -61,8 +61,8 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, WriterPosition>)
       io(v.owner, v.map_version, v.sealed_prefix_end);
     else if constexpr (std::is_same_v<U, kytestore_append_info_t>)
-      io(v.chunk_id, v.expect_offset, v.request_length, v.assigned_offset, v.observed_eof, v.unique_id,
-         v.request_tag, v.rpc_expect_offset, v.rpc_length, v.server_replied, v.cause_code, v.node_id, v.disk_id);
+      io(v.chunk_id, v.expect_offset, v.request_length, v.assigned_offset, v.observed_eof, v.unique_id, v.request_tag,
+         v.rpc_expect_offset, v.rpc_length, v.server_replied, v.cause_code, v.node_id, v.disk_id);
     else if constexpr (std::is_same_v<U, SlotReceipt>)
       io(v.append, v.writer_epoch, v.placement_revision, v.request_sn, v.slot);
     else if constexpr (std::is_same_v<U, TailProgress>)
@@ -110,7 +110,8 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, ReadGroup>)
       io(v.start, v.group_id, v.eligible_slots);
     else if constexpr (std::is_same_v<U, ReadTail>)
-      io(v.group_index, v.placement, v.epoch, v.version, v.parity_prefix, v.protected_end, v.redo_start, v.redo_end, v.digest);
+      io(v.group_index, v.placement, v.epoch, v.version, v.parity_prefix, v.protected_end, v.redo_start, v.redo_end,
+         v.digest);
     else if constexpr (std::is_same_v<U, ReadTarget>)
       io(v.target, v.endpoint.ip, v.endpoint.port);
     else if constexpr (std::is_same_v<U, ReadMapBlock>)
@@ -146,9 +147,9 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, ReplicaObservation>)
       io(v.creation_epoch, v.placement_revision, v.slot, v.info);
     else if constexpr (std::is_same_v<U, kytestore::client::ChunkInfo>)
-      io(v.id, v.length, v.capacity, v.seal_time, v.chunk_journal_sn, v.disposition, v.recovery_flags,
-         v.preallocate, v.readable_end, v.seal_revision, v.final_size, v.target_seal_time, v.unique_id,
-         v.damage_reasons, v.damage_range_count, v.damaged_pages, v.freeze);
+      io(v.id, v.length, v.capacity, v.seal_time, v.chunk_journal_sn, v.disposition, v.recovery_flags, v.preallocate,
+         v.readable_end, v.seal_revision, v.final_size, v.target_seal_time, v.unique_id, v.damage_reasons,
+         v.damage_range_count, v.damaged_pages, v.freeze);
     else if constexpr (std::is_same_v<U, kytestore_page_range_t>)
       io(v.first, v.count);
     else if constexpr (std::is_same_v<U, kytestore::ChunkDisposition>)
@@ -351,8 +352,8 @@ class RowReader {
     for (uint32_t i = 0; i < count; ++i) {
       std::string_view name;
       Read(name);
-      if (!BlobValidation::ValidName({name.data(), name.size()}) ||
-          (i && name <= page.names.back())) RecordFormat::Invalid();
+      if (!BlobValidation::ValidName({name.data(), name.size()}) || (i && name <= page.names.back()))
+        RecordFormat::Invalid();
       Charge(name.size() + 1);
       page.names.emplace_back(name);
     }

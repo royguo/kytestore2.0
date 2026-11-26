@@ -1,16 +1,17 @@
-#include "kyte/meta/mysql_store.h"
-#include "kyte/metaserver.h"
-#include "kyte/rootserver.h"
-#include "kyte/protocol/meta_heartbeat.h"
-#include "kyte/protocol/native_control.h"
-#include "kyte/protocol/control_socket.h"
-#include "kytestore/sdk.h"
-#include "metaserver_fixture.h"
 #include <barrier>
 #include <cassert>
 #include <cstring>
 #include <iostream>
 #include <thread>
+
+#include "kyte/meta/mysql_store.h"
+#include "kyte/metaserver.h"
+#include "kyte/protocol/control_socket.h"
+#include "kyte/protocol/meta_heartbeat.h"
+#include "kyte/protocol/native_control.h"
+#include "kyte/rootserver.h"
+#include "kytestore/sdk.h"
+#include "metaserver_fixture.h"
 
 struct st_mysql;
 extern "C" int __real_mysql_query(st_mysql*, const char*);
@@ -39,15 +40,11 @@ class Driver {
   static constexpr Mutation create{call, {940, 1}};
   static constexpr BlobCreateOptions options{16384, ReplicaType::Replica, "receipt"};
   static OperationQuery Receipt() {
-    return {create.operation_id,
-            MutationMethod::CreateBlob,
-            {},
-            Arguments().Add(options)
-                .Hash()};
+    return {create.operation_id, MutationMethod::CreateBlob, {}, Arguments().Add(options).Hash()};
   }
   static void Transactions(MysqlMetadataStore& first, MysqlMetadataStore& second) {
-    const StoreKey preserved{Table::Sequence, 0, 0, "preserved"},
-        tentative{Table::Sequence, 0, 0, "tentative"}, terminal{Table::Sequence, 0, 0, "terminal"};
+    const StoreKey preserved{Table::Sequence, 0, 0, "preserved"}, tentative{Table::Sequence, 0, 0, "tentative"},
+        terminal{Table::Sequence, 0, 0, "terminal"};
     Ok(first.Run(call, true, [&](Transaction& tx) -> Status {
       tx.Put(preserved, uint64_t(42));
       return {};
@@ -212,7 +209,7 @@ class Driver {
       assert(slots[i].data[slots[i].size] == 0 && std::string_view(slots[i].data, slots[i].size) == aliases[i]);
     const std::string source = prefix + "name", link = prefix + "link", target = prefix + "move";
     const kytestore_blob_string_view_t first{source.data(), source.size()}, alias{link.data(), link.size()},
-                                       moved{target.data(), target.size()};
+        moved{target.data(), target.size()};
     kytestore_blob_create_options_t create{};
     create.capacity_bytes = 4096;
     create.replica_type = KYTESTORE_REPLICA;
@@ -222,8 +219,8 @@ class Driver {
     assert(kytestore_blob_hard_link(client, object, alias).code == KYTESTORE_OK);
     assert(kytestore_blob_rename(client, object, alias, moved).code == KYTESTORE_OK);
     kytestore_blob_id_t found{};
-    assert(kytestore_blob_lookup_id(client, moved, &found).code == KYTESTORE_OK &&
-           found.high == object.high && found.low == object.low);
+    assert(kytestore_blob_lookup_id(client, moved, &found).code == KYTESTORE_OK && found.high == object.high &&
+           found.low == object.low);
     assert(kytestore_blob_lookup_id(client, alias, &found).code == KYTESTORE_NOT_FOUND);
     assert(kytestore_blob_delete(client, object).code == KYTESTORE_CONFLICT);
     assert(kytestore_blob_unlink(client, object, first).code == KYTESTORE_OK);
@@ -281,9 +278,11 @@ class Driver {
         std::this_thread::sleep_for(std::chrono::milliseconds(25));
       }
     };
-    wait([&]{ return roots_a.Discover(da).ok() && roots_b.Discover(dbview).ok(); });
-    assert(da.namespace_id == a && dbview.namespace_id == scope_b && da.metaservers.empty() && dbview.metaservers.empty());
-    ChunkServerReport report{std::string(32, 'a'), {"127.0.0.1", 32122}, {std::string(32, 'b')}, 60, std::string(32, 'c')};
+    wait([&] { return roots_a.Discover(da).ok() && roots_b.Discover(dbview).ok(); });
+    assert(da.namespace_id == a && dbview.namespace_id == scope_b && da.metaservers.empty() &&
+           dbview.metaservers.empty());
+    ChunkServerReport report{
+        std::string(32, 'a'), {"127.0.0.1", 32122}, {std::string(32, 'b')}, 60, std::string(32, 'c')};
     auto first = roots_a.Report(report, 0);
     Ok(first.status);
     ChunkServerEndpoint route;
@@ -309,8 +308,10 @@ class Driver {
     Ok(msa.Start());
     Ok(peer.Start());
     Ok(msb.Start());
-    wait([&]{ return roots_a.Discover(da).ok() && da.metaservers.size() == 2 &&
-                     roots_b.Discover(dbview).ok() && dbview.metaservers.size() == 1; });
+    wait([&] {
+      return roots_a.Discover(da).ok() && da.metaservers.size() == 2 && roots_b.Discover(dbview).ok() &&
+             dbview.metaservers.size() == 1;
+    });
     const auto beat = [&](uint64_t ns, uint64_t token) {
       kyte::protocol::MetaHeartbeatWire::Frame frame;
       Ok(kyte::protocol::MetaHeartbeatWire::Encode({report.node_id, report.disk_ids[0], token, ns}, frame));
@@ -329,7 +330,9 @@ class Driver {
     Ok(sdk_a.Initialize({addr(ep_a)}));
     Ok(sdk_b.Initialize({addr(ep_b)}));
     std::string name(KYTESTORE_BLOB_NAME_MAX_BYTES, 'z');
-    name[1] = '\t'; name[2] = '\n'; name[3] = char(0xff);
+    name[1] = '\t';
+    name[2] = '\n';
+    name[3] = char(0xff);
     BlobCreateOptions spec{4096, ReplicaType::Replica, name, {}, 1};
     BlobId left{}, right{}, found{};
     Ok(sdk_a.CreateBlob(spec, left));
@@ -358,7 +361,7 @@ class Driver {
     assert(msa.Api()->CreateSession({{0, 1000000}, {42, 1}}, "client", lease).code == KYTESTORE_NAMESPACE_MISMATCH);
     assert(msa.Api()->CreateBlob({{scope_b, 1000000}, {42, 2}}, spec, found).code == KYTESTORE_NAMESPACE_MISMATCH);
     msa.Stop();
-    wait([&]{ return roots_a.Discover(da).ok() && da.metaservers.size() == 1; });
+    wait([&] { return roots_a.Discover(da).ok() && da.metaservers.size() == 1; });
     Ok(sdk_a.LookupBlobId(name, found));
     assert(found.high == left.high && found.low == left.low);
     // The warm catalog still works through the peer MS when RS is down.
@@ -374,9 +377,9 @@ class Driver {
     v2::RootServer moved;
     Ok(moved.Initialize(opts));
     Ok(moved.Start());
-    wait([&]{ return roots_a.Discover(da).code == Code::kNamespaceMismatch; });
+    wait([&] { return roots_a.Discover(da).code == Code::kNamespaceMismatch; });
     assert(roots_a.Report(report, 0).status.code == Code::kNamespaceMismatch);
-    wait([&]{ return late.Api() != nullptr; });
+    wait([&] { return late.Api() != nullptr; });
     net.rootserver_endpoints = {ep_b};
     // A stale directory may lead to a live address now serving another namespace.
     auto old_ms_port = peer.port();
@@ -385,7 +388,7 @@ class Driver {
     net.port = old_ms_port;
     Ok(foreign.Initialize(db, net, chunks));
     Ok(foreign.Start());
-    wait([&]{ return foreign.Api() != nullptr; });
+    wait([&] { return foreign.Api() != nullptr; });
     spec.blob_name = "never-create-abroad";
     assert(sdk_a.CreateBlob(spec, found).code == KYTESTORE_NAMESPACE_MISMATCH && !found.low);
     assert(sdk_b.LookupBlobId(spec.blob_name, found).code == KYTESTORE_NOT_FOUND);
@@ -411,8 +414,7 @@ class Driver {
       BlobId id{99, 99};
       stop_at_commit = true;
       auto result = f.a->CreateBlob(create, options, id);
-      assert(result.code == KYTESTORE_OUTCOME_UNKNOWN && result.cause_code == KYTESTORE_UNAVAILABLE &&
-             !id.low);
+      assert(result.code == KYTESTORE_OUTCOME_UNKNOWN && result.cause_code == KYTESTORE_UNAVAILABLE && !id.low);
     } else if (mode == "partial") {
       auto r = store.Run(call, true, [](Transaction& tx) -> Status {
         tx.Put({Table::Sequence, 0, 0, "partial"}, uint64_t(16));

@@ -1,14 +1,17 @@
-#include "root_call.h"
-#include "kyte/protocol/native_control.h"
-#include "kyte/protocol/control_socket.h"
 #include <curl/curl.h>
+
 #include <memory>
+
+#include "kyte/protocol/control_socket.h"
+#include "kyte/protocol/native_control.h"
+#include "root_call.h"
 
 namespace kyte::protocol {
 using root::Code;
 using root::Result;
 Result NativeControl::Send(const root::ChunkServerEndpoint& target, const ControlFrame::Frame& request,
-                           const v2::local::IoDeadline& deadline, bool& submitted, const std::function<Result(int)>& receive) {
+                           const v2::local::IoDeadline& deadline, bool& submitted,
+                           const std::function<Result(int)>& receive) {
   // Connect-only uses libcurl's bounded asynchronous resolver. The stream carries control frames.
   static const auto initialized = curl_global_init(CURL_GLOBAL_DEFAULT);
   if (initialized != CURLE_OK || !(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_ASYNCHDNS))
@@ -20,7 +23,8 @@ Result NativeControl::Send(const root::ChunkServerEndpoint& target, const Contro
   if (!timeout) return {Code::kDeadlineExceeded, "control connection deadline expired"};
   auto* c = conn.get();
   if (curl_easy_setopt(c, CURLOPT_URL, url.c_str()) != CURLE_OK || curl_easy_setopt(c, CURLOPT_PROXY, "") != CURLE_OK ||
-      curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 1L) != CURLE_OK || curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
+      curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 1L) != CURLE_OK ||
+      curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
       curl_easy_setopt(c, CURLOPT_TIMEOUT_MS, timeout) != CURLE_OK || curl_easy_perform(c) != CURLE_OK)
     return {Code::kUnavailable, "control connection failed"};
   curl_socket_t fd = CURL_SOCKET_BAD;

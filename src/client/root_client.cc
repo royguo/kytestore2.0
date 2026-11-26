@@ -1,5 +1,6 @@
-#include "root_call.h"
 #include <functional>
+
+#include "root_call.h"
 
 namespace kyte::root {
 struct RootServerClient::Exchange {
@@ -10,7 +11,8 @@ struct RootServerClient::Exchange {
 };
 RootServerClient::RootServerClient(std::vector<ChunkServerEndpoint> endpoints, RootTransport transport,
                                    control::RetryOptions options)
-    : peers_(control::Service::Root, options), transport_(transport),
+    : peers_(control::Service::Root, options),
+      transport_(transport),
       configuration_(transport ? MembershipPolicy::ValidateEndpoints(endpoints)
                                : Result{Code::kInvalidArgument, "missing RootServer transport"}) {
   peers_.ReplaceEndpoints(endpoints);
@@ -18,7 +20,10 @@ RootServerClient::RootServerClient(std::vector<ChunkServerEndpoint> endpoints, R
 
 void RootServerClient::Run(Exchange& op, control::RetryBudget& budget) const {
   RootWire::Frame frame;
-  if (!configuration_.ok()) { op.reply.heartbeat.status = configuration_; return; }
+  if (!configuration_.ok()) {
+    op.reply.heartbeat.status = configuration_;
+    return;
+  }
   if (!namespace_id_.load() && op.request.op != RootWire::Request::Discover) {
     Exchange identity;
     identity.request.op = RootWire::Request::Discover;
@@ -31,7 +36,10 @@ void RootServerClient::Run(Exchange& op, control::RetryBudget& budget) const {
   }
   op.request.namespace_id = namespace_id_.load();
   auto encoded = RootWire::Encode(op.request, frame);
-  if (!encoded.ok()) { op.reply.heartbeat.status = std::move(encoded); return; }
+  if (!encoded.ok()) {
+    op.reply.heartbeat.status = std::move(encoded);
+    return;
+  }
   const bool registration = op.request.op == RootWire::Request::Report && !op.request.session;
   const bool write = op.request.op == RootWire::Request::Report || op.request.op == RootWire::Request::PublishMeta;
   control::EndpointPreference preference;
@@ -39,7 +47,8 @@ void RootServerClient::Run(Exchange& op, control::RetryBudget& budget) const {
     preference.affinity = std::hash<std::string>{}(op.request.report.attempt_id);
     preference.observer = op.request.report.observer;
   }
-  auto result = peers_.Call(budget, write ? control::Replay::IdempotentMutation : control::Replay::ReadOnly,
+  auto result = peers_.Call(
+      budget, write ? control::Replay::IdempotentMutation : control::Replay::ReadOnly,
       [&](const ChunkServerEndpoint& endpoint, const control::Deadline& deadline) -> control::AttemptResult {
         RootCall call{op.request, frame, deadline};
         auto sent = transport_(endpoint, call);
@@ -47,7 +56,8 @@ void RootServerClient::Run(Exchange& op, control::RetryBudget& budget) const {
         auto& h = call.reply.heartbeat;
         if (h.status.ok() && !op.request.namespace_id) {
           uint64_t pinned = 0;
-          if (!namespace_id_.compare_exchange_strong(pinned, call.reply.namespace_id) && pinned != call.reply.namespace_id)
+          if (!namespace_id_.compare_exchange_strong(pinned, call.reply.namespace_id) &&
+              pinned != call.reply.namespace_id)
             return {{Code::kNamespaceMismatch, "discovery raced with a different namespace"}};
         }
         if (registration && h.status.code == Code::kBusy && h.retry_after_us) h.observer = endpoint;
@@ -56,7 +66,8 @@ void RootServerClient::Run(Exchange& op, control::RetryBudget& budget) const {
         op.metas = std::move(call.metas);
         op.disks = std::move(call.disks);
         return {std::move(status)};
-      }, registration ? &preference : nullptr);
+      },
+      registration ? &preference : nullptr);
   if (!result.ok()) {
     op.reply.heartbeat.session = op.reply.heartbeat.remaining_lease_us = 0;
     if (result.code != Code::kBusy) {
@@ -102,7 +113,8 @@ RootHeartbeatReply RootServerClient::Report(const ChunkServerReport& r, uint64_t
   Run(op, budget);
   return std::move(op.reply.heartbeat);
 }
-Result RootServerClient::Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint& endpoint, uint64_t timeout_us, uint64_t* session) const {
+Result RootServerClient::Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint& endpoint,
+                                 uint64_t timeout_us, uint64_t* session) const {
   Exchange op;
   op.request.op = RootWire::Request::Resolve;
   op.request.report.node_id = node;

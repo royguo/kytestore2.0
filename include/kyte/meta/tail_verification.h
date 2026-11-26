@@ -1,8 +1,9 @@
 #pragma once
 
-#include "kyte/meta/maintenance.h"
-#include "kyte/io_deadline.h"
 #include <functional>
+
+#include "kyte/io_deadline.h"
+#include "kyte/meta/maintenance.h"
 
 namespace kyte::meta {
 class TailVerification {

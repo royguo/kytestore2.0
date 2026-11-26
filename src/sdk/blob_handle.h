@@ -1,11 +1,12 @@
 #pragma once
+#include <array>
+#include <cstring>
+#include <deque>
+
+#include "blob_completion.h"
 #include "blob_condition.h"
 #include "blob_io.h"
-#include "blob_completion.h"
 #include "kytestore/c/io_limits.h"
-#include <array>
-#include <deque>
-#include <cstring>
 
 namespace kytestore::blob {
 
@@ -105,8 +106,9 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     }
   }
   bool Compatible(const Job& first, const Job& next, size_t total) const {
-    if (!first.async || !next.async || !first.op.bytes || !next.op.bytes || bool(first.op.append) != bool(next.op.append) ||
-        total >= KYTESTORE_APPEND_BATCH_TARGET || next.op.bytes > KYTESTORE_APPEND_BATCH_TARGET - total)
+    if (!first.async || !next.async || !first.op.bytes || !next.op.bytes ||
+        bool(first.op.append) != bool(next.op.append) || total >= KYTESTORE_APPEND_BATCH_TARGET ||
+        next.op.bytes > KYTESTORE_APPEND_BATCH_TARGET - total)
       return false;
     if (!first.op.append && next.op.offset != first.op.offset + total) return false;
     return io_.CanBatch(first.op.append != nullptr, first.op.offset, total, total + next.op.bytes);
@@ -119,8 +121,11 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     Lease scratch(runtime_->memory);
     if (deadline.Expired() || !scratch.TryGrow(bytes + 64)) return false;
     std::unique_ptr<char[]> buffer;
-    try { buffer.reset(new char[bytes]); }
-    catch (const std::bad_alloc&) { return false; }
+    try {
+      buffer.reset(new char[bytes]);
+    } catch (const std::bad_alloc&) {
+      return false;
+    }
     kytestore_blob_append_result_t range{};
     size_t read = 0, pos = 0;
     auto op = first.op;
@@ -148,7 +153,8 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     for (auto& job : jobs) {
       job.status = status;
       if (status.code == KYTESTORE_OK) {
-        if (op.append) *job.op.append = {range.offset + pos, job.op.bytes};
+        if (op.append)
+          *job.op.append = {range.offset + pos, job.op.bytes};
         else {
           std::memcpy(job.op.output, buffer.get() + pos, job.op.bytes);
           *job.op.read = job.op.bytes;
@@ -159,9 +165,8 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     return true;
   }
   kytestore_status_t Schedule() {
-    return BlobExecutor::Requests().Post(runtime_, [self = shared_from_this()](bool started) {
-      self->Drain(false, started);
-    });
+    return BlobExecutor::Requests().Post(runtime_,
+                                         [self = shared_from_this()](bool started) { self->Drain(false, started); });
   }
   void Drain(bool caller = false, bool started = true) {
     for (;;) {
@@ -182,8 +187,10 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
       }
       const bool combined = started && count > 1 && RunBatch(std::span(batch).first(count), bytes);
       for (auto& job : std::span(batch).first(count)) {
-        if (!started) job.status = {KYTESTORE_OUT_OF_MEMORY, 0};
-        else if (!combined) job.status = Execute(job.op, job.deadline);
+        if (!started)
+          job.status = {KYTESTORE_OUT_OF_MEMORY, 0};
+        else if (!combined)
+          job.status = Execute(job.op, job.deadline);
         const bool outer = InCallback();
         InCallback() = true;
         job.done.done(job.done.context, job.status);
@@ -198,7 +205,8 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
         if (!jobs_.empty()) {
           try {
             if (!Schedule()) return;
-          } catch (const std::exception&) { /* Keep FIFO ownership if dispatch cannot allocate. */ }
+          } catch (const std::exception&) { /* Keep FIFO ownership if dispatch cannot allocate. */
+          }
         }
       }
     }

@@ -14,8 +14,12 @@ class NativeControlWorkers {
     bool done = false;
   };
   NativeControlWorkers() {
-    try { for (auto& thread : threads_) thread = std::thread(&NativeControlWorkers::Work, this); }
-    catch (...) { Stop(); throw; }
+    try {
+      for (auto& thread : threads_) thread = std::thread(&NativeControlWorkers::Work, this);
+    } catch (...) {
+      Stop();
+      throw;
+    }
   }
   ~NativeControlWorkers() { Stop(); }
   int Call(Task& task) {
@@ -26,11 +30,16 @@ class NativeControlWorkers {
     task.finished.wait(lock, [&] { return task.done; });
     return KYTESTORE_OK;
   }
+
  private:
   void Stop() {
-    { std::lock_guard lock(mutex_); stopping_ = true; }
+    {
+      std::lock_guard lock(mutex_);
+      stopping_ = true;
+    }
     ready_.notify_all();
-    for (auto& thread : threads_) if (thread.joinable()) thread.join();
+    for (auto& thread : threads_)
+      if (thread.joinable()) thread.join();
   }
   void Work() {
     std::unique_lock lock(mutex_);
@@ -57,5 +66,5 @@ int BlobControlExecutor::Run(void (*run)(void*), void* arg) {
   NativeControlWorkers::Task task{run, arg};
   return workers.Call(task);
 }
-}
+}  // namespace kytestore::blob
 #endif

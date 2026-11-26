@@ -1,14 +1,15 @@
 #pragma once
 
-#include "kyte/config.h"
-#include "kyte/protocol/control_listener.h"
-#include "kyte/lifecycle.h"
-#include "kyte/root/store.h"
 #include <atomic>
 #include <condition_variable>
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include "kyte/config.h"
+#include "kyte/lifecycle.h"
+#include "kyte/protocol/control_listener.h"
+#include "kyte/root/store.h"
 
 namespace kyte::v2 {
 struct RootServerOptions {
@@ -34,6 +35,7 @@ class RootServer {
   void Close() noexcept;
   ModuleState state() const noexcept { return lifecycle_.state(); }
   uint16_t port() const noexcept { return listener_.port(); }
+
  private:
   void AwaitStore();
   void Handle(int fd);

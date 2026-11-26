@@ -1,8 +1,9 @@
-#include "kyte/control/endpoint_pool.h"
 #include <atomic>
 #include <cassert>
 #include <latch>
 #include <thread>
+
+#include "kyte/control/endpoint_pool.h"
 
 namespace kytestore::tests::control_endpoint_pool {
 using namespace kyte::control;
@@ -59,12 +60,19 @@ class Fixture {
     assert(confirmed.code == Code::kAlreadyExists);
     sends = 0;
     budget = pool.Budget(3'000'000);
-    const auto shared = pool.Call(budget, Replay::ReadOnly, [&](const Endpoint&, const Deadline&) {
-      ++sends;
-      Result r{Code::kUnavailable};
-      r.control_hint.scope = FailureScope::Dependency;
-      return AttemptResult{r};
-    }, nullptr, [](RetryBudget&) -> Result { assert(false); return {}; });
+    const auto shared = pool.Call(
+        budget, Replay::ReadOnly,
+        [&](const Endpoint&, const Deadline&) {
+          ++sends;
+          Result r{Code::kUnavailable};
+          r.control_hint.scope = FailureScope::Dependency;
+          return AttemptResult{r};
+        },
+        nullptr,
+        [](RetryBudget&) -> Result {
+          assert(false);
+          return {};
+        });
     assert(shared.code == Code::kUnavailable && sends == 2 && pool.Stats().opened == 0);
   }
   void Probe() {
@@ -75,18 +83,26 @@ class Fixture {
     std::latch old_started(1), finish_old(1);
     std::thread late([&] {
       auto budget = isolated.Budget(3'000'000);
-      assert(isolated.Call(budget, Replay::ReadOnly, [&](const Endpoint&, const Deadline&) {
-        old_started.count_down(); finish_old.wait(); return AttemptResult{};
-      }).ok());
+      assert(isolated
+                 .Call(budget, Replay::ReadOnly,
+                       [&](const Endpoint&, const Deadline&) {
+                         old_started.count_down();
+                         finish_old.wait();
+                         return AttemptResult{};
+                       })
+                 .ok());
     });
     old_started.wait();
     auto budget = isolated.Budget(3'000'000);
-    assert(!isolated.Call(budget, Replay::ReadOnly, [](const Endpoint&, const Deadline&) { return Disconnect(); }).ok());
-    finish_old.count_down(); late.join();
+    assert(
+        !isolated.Call(budget, Replay::ReadOnly, [](const Endpoint&, const Deadline&) { return Disconnect(); }).ok());
+    finish_old.count_down();
+    late.join();
     const auto should_skip = [&] {
       auto separate = isolated.Budget(3'000'000);
       auto r = isolated.Call(separate, Replay::ReadOnly, [](const Endpoint&, const Deadline&) -> AttemptResult {
-        assert(false); return {};
+        assert(false);
+        return {};
       });
       assert(r.code == Code::kUnavailable);
     };
@@ -95,37 +111,48 @@ class Fixture {
     std::latch probing(1), release(1);
     std::thread first([&] {
       auto separate = isolated.Budget(3'000'000);
-      assert(isolated.Call(separate, Replay::ReadOnly, [&](const Endpoint&, const Deadline&) {
-        probing.count_down(); release.wait(); return AttemptResult{};
-      }).ok());
+      assert(isolated
+                 .Call(separate, Replay::ReadOnly,
+                       [&](const Endpoint&, const Deadline&) {
+                         probing.count_down();
+                         release.wait();
+                         return AttemptResult{};
+                       })
+                 .ok());
     });
     probing.wait();
     std::vector<std::thread> callers;
     for (int i = 0; i < 100; ++i) callers.emplace_back(should_skip);
     for (auto& c : callers) c.join();
-    release.count_down(); first.join();
+    release.count_down();
+    first.join();
     assert(isolated.Stats().probes == 1 && isolated.Stats().recovered == 1);
   }
   void BudgetAndRefresh() {
     pool.ReplaceEndpoints(std::span(peers).first(1));
     unsigned sends = 0, refreshes = 0;
     auto budget = pool.Budget(3'000'000);
-    auto r = pool.Call(budget, Replay::IdempotentMutation, [&](const Endpoint& e, const Deadline&) {
-      ++sends;
-      return e.port == 1 ? Disconnect(true) : AttemptResult{};
-    }, nullptr, [&](RetryBudget& remaining) {
-      ++refreshes;
-      assert(remaining.extra_attempts_left == 4);
-      pool.ReplaceEndpoints(peers);
-      return Result{};
-    });
+    auto r = pool.Call(
+        budget, Replay::IdempotentMutation,
+        [&](const Endpoint& e, const Deadline&) {
+          ++sends;
+          return e.port == 1 ? Disconnect(true) : AttemptResult{};
+        },
+        nullptr,
+        [&](RetryBudget& remaining) {
+          ++refreshes;
+          assert(remaining.extra_attempts_left == 4);
+          pool.ReplaceEndpoints(peers);
+          return Result{};
+        });
     assert(r.ok() && sends == 3 && refreshes == 1 && budget.extra_attempts_left == 3);
     std::vector<Endpoint> many;
     for (uint16_t i = 10; i < 18; ++i) many.push_back({"127.0.0.1", i});
     pool.ReplaceEndpoints(many);
     sends = 0;
     const auto fail = [&](const Endpoint& e, const Deadline&) {
-      ++sends; return e.port == 17 ? AttemptResult{} : Disconnect();
+      ++sends;
+      return e.port == 17 ? AttemptResult{} : Disconnect();
     };
     for (int i = 0; i < 3; ++i) {
       budget = pool.Budget(3'000'000);
@@ -143,4 +170,4 @@ int Entry(int, char**) {
   Fixture{}.BudgetAndRefresh();
   return 0;
 }
-}
+}  // namespace kytestore::tests::control_endpoint_pool

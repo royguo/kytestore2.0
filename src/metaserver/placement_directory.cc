@@ -1,13 +1,16 @@
 #include "kyte/meta/placement_directory.h"
-#include "kytestore/system_util.h"
+
 #include <algorithm>
 #include <chrono>
 #include <new>
 
+#include "kytestore/system_util.h"
+
 namespace kyte::meta {
 using kytestore::SystemUtil;
 
-Status PlacementDirectory::Fetch(uint64_t deadline, std::shared_ptr<const PlacementPolicy>& view, uint64_t& valid_until) {
+Status PlacementDirectory::Fetch(uint64_t deadline, std::shared_ptr<const PlacementPolicy>& view,
+                                 uint64_t& valid_until) {
   const auto as_of = SystemUtil::MonotonicMicros();
   root::DiskPage page;
   page.limit = root::DiskPage::kMaxEntries;
@@ -28,8 +31,7 @@ Status PlacementDirectory::Fetch(uint64_t deadline, std::shared_ptr<const Placem
           !root::MembershipPolicy::ValidEndpoint(disk.endpoint))
         return {KYTESTORE_PROTOCOL_ERROR, "invalid RS disk identity, endpoint or page order"};
       page.after_disk_id = disk.disk_id;
-      if (disk.accepts_new_groups && disk.remaining_lease_us)
-        disks.push_back(std::move(disk));
+      if (disk.accepts_new_groups && disk.remaining_lease_us) disks.push_back(std::move(disk));
     }
     if (batch.size() < page.limit) break;
   }
@@ -68,8 +70,10 @@ Status PlacementDirectory::Get(const Call& call, size_t required, std::shared_pt
     }
     if (!fetching_) break;
     if (!required) return {};
-    if (deadline == UINT64_MAX) ready_.wait(lock);
-    else ready_.wait_for(lock, std::chrono::microseconds(std::min<uint64_t>(deadline - now, INT64_MAX / 1000)));
+    if (deadline == UINT64_MAX)
+      ready_.wait(lock);
+    else
+      ready_.wait_for(lock, std::chrono::microseconds(std::min<uint64_t>(deadline - now, INT64_MAX / 1000)));
   }
   fetching_ = true;
   lock.unlock();

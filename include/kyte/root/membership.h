@@ -1,12 +1,15 @@
 #pragma once
 
-#include "kytestore/chunk_options.h"
-#include "kytestore/client/result.h"
 #include <array>
 #include <optional>
 #include <vector>
 
-namespace kyte::control { struct RetryBudget; }
+#include "kytestore/chunk_options.h"
+#include "kytestore/client/result.h"
+
+namespace kyte::control {
+struct RetryBudget;
+}
 
 namespace kyte::root {
 using kytestore::ChunkServerEndpoint;

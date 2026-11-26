@@ -16,4 +16,4 @@ struct ReplyHint {
     return true;
   }
 };
-}
+}  // namespace kyte::control

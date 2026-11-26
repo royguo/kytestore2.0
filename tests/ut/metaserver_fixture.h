@@ -1,11 +1,12 @@
 #pragma once
 
-#include "kyte/meta/service.h"
-#include "kytestore/fault_injection.h"
 #include <atomic>
 #include <map>
 #include <mutex>
 #include <set>
+
+#include "kyte/meta/service.h"
+#include "kytestore/fault_injection.h"
 
 namespace kytestore::tests::meta_fixture {
 using namespace kyte::meta;
@@ -36,11 +37,13 @@ class RootClient final : public kyte::root::RootService {
   explicit RootClient(Faults&);
   uint64_t namespace_id = 7;
   kyte::root::Result Discover(kyte::root::ServiceDirectory& out, uint64_t) const override {
-    out = {namespace_id, {}}; return {};
+    out = {namespace_id, {}};
+    return {};
   }
   kyte::root::Result PublishMeta(const kyte::root::MetaServerReport&) override { return {}; }
   kyte::root::RootHeartbeatReply Report(const kyte::root::ChunkServerReport&, uint64_t) override;
-  kyte::root::Result Resolve(std::string_view, std::string_view, ChunkServerEndpoint&, uint64_t, uint64_t* session = nullptr) const override;
+  kyte::root::Result Resolve(std::string_view, std::string_view, ChunkServerEndpoint&, uint64_t,
+                             uint64_t* session = nullptr) const override;
   kyte::root::Result ListDisks(const kyte::root::DiskPage&, std::vector<kyte::root::LiveDisk>&,
                                uint64_t) const override;
   DiskSession SessionFor(const ChunkServerTarget&) const;
@@ -105,4 +108,4 @@ namespace kytestore::tests::metaserver_service {
 void ReplicaContract(meta_fixture::Fixture&);
 void UawContract(meta_fixture::Fixture&, const std::function<void()>& lose_reply);
 void ContentionContract(meta_fixture::Fixture&);
-}
+}  // namespace kytestore::tests::metaserver_service

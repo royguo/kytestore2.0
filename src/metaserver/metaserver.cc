@@ -1,4 +1,5 @@
 #include "kyte/metaserver.h"
+
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
 #ifdef KYTE_META_MYSQL
@@ -19,8 +20,9 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, std::vector<ro
   lifecycle_.MarkInitialized();
   return {};
 }
-Status MetaServer::Configure(const ControlPlaneOptions& options, root::RootService& roots, meta::ChunkControlClient& chunks,
-                             meta::ServiceOptions settings, meta::MetadataStore* store) {
+Status MetaServer::Configure(const ControlPlaneOptions& options, root::RootService& roots,
+                             meta::ChunkControlClient& chunks, meta::ServiceOptions settings,
+                             meta::MetadataStore* store) {
   auto status = lifecycle_.CheckCanInitialize();
   if (!status.ok()) return status;
   status = Validate(options);
@@ -53,8 +55,8 @@ root::Result MetaServer::Bind() {
   LOG(INFO, "MetaServer bound namespace_id=%llu", static_cast<unsigned long long>(namespace_id_));
   return {};
 }
-Status MetaServer::Initialize(const ControlPlaneOptions& options, meta::MetadataStore& store,
-                              root::RootService& roots, meta::ChunkControlClient& chunks, meta::ServiceOptions settings) {
+Status MetaServer::Initialize(const ControlPlaneOptions& options, meta::MetadataStore& store, root::RootService& roots,
+                              meta::ChunkControlClient& chunks, meta::ServiceOptions settings) {
   auto status = Configure(options, roots, chunks, settings, &store);
   if (!status.ok()) return status;
   auto bound = Bind();
@@ -74,10 +76,12 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, root::RootServ
 }
 #endif
 Status MetaServer::Initialize(const ControlPlaneOptions& options, const MetaServerNetworkOptions& network,
-                              meta::ChunkControlClient& chunks, meta::ServiceOptions settings, meta::MetadataStore* store) {
+                              meta::ChunkControlClient& chunks, meta::ServiceOptions settings,
+                              meta::MetadataStore* store) {
   auto valid = root::MembershipPolicy::ValidateEndpoints(network.rootserver_endpoints);
   if (!valid.ok() || network.rootserver_endpoints.empty() || !network.workers || network.workers > 128 ||
-      !network.heartbeat_interval_seconds || network.heartbeat_interval_seconds > root::LeasePolicy::kMaxIntervalSeconds ||
+      !network.heartbeat_interval_seconds ||
+      network.heartbeat_interval_seconds > root::LeasePolicy::kMaxIntervalSeconds ||
       !root::MembershipPolicy::ValidEndpoint({network.address, 1}))
     return Status::InvalidConfig("invalid MetaServer discovery or listener settings");
 #ifndef KYTE_META_MYSQL
@@ -132,29 +136,34 @@ void MetaServer::RunMembershipLoop() {
           ready_.store(nullptr);
         }
       }
-    } catch (const std::exception& e) { status = {root::Code::kInternal, e.what()}; }
-    if (!status.ok()) LOG_EVERY_N_SECONDS(WARNING, 5, "MetaServer discovery or lease failed code=%s detail=%s",
-                                         kytestore::client::CodeName(status.code), status.message.c_str());
-    const auto wait = status.ok() ? std::chrono::milliseconds(1000 * report_.interval_seconds)
-                                  : std::chrono::milliseconds(delay_ms);
+    } catch (const std::exception& e) {
+      status = {root::Code::kInternal, e.what()};
+    }
+    if (!status.ok())
+      LOG_EVERY_N_SECONDS(WARNING, 5, "MetaServer discovery or lease failed code=%s detail=%s",
+                          kytestore::client::CodeName(status.code), status.message.c_str());
+    const auto wait =
+        status.ok() ? std::chrono::milliseconds(1000 * report_.interval_seconds) : std::chrono::milliseconds(delay_ms);
     delay_ms = status.ok() ? 100 : std::min(3000u, 2 * delay_ms);
     // Refresh placement on the discovery thread, independently of lease closer and physical work.
     const auto next_heartbeat = std::chrono::steady_clock::now() + wait;
     do {
-      const auto remaining = std::chrono::duration_cast<std::chrono::microseconds>(
-          next_heartbeat - std::chrono::steady_clock::now()).count();
+      const auto remaining =
+          std::chrono::duration_cast<std::chrono::microseconds>(next_heartbeat - std::chrono::steady_clock::now())
+              .count();
       if (auto* service = Api(); service && remaining > 0) {
         // A directory walk can span many independently bounded RS calls. Leave
         // the next heartbeat on schedule even if a large namespace is slow.
         const auto budget = std::min<uint64_t>(remaining, settings_.PlacementWalkBudgetUs());
         const auto s = service->RefreshPlacement({namespace_id_, budget});
-        if (!s.ok()) LOG_EVERY_N_SECONDS(WARNING, 10, "MS placement discovery code=%s detail=%s",
-                                         kytestore_status_label(s.code), s.message.c_str());
+        if (!s.ok())
+          LOG_EVERY_N_SECONDS(WARNING, 10, "MS placement discovery code=%s detail=%s", kytestore_status_label(s.code),
+                              s.message.c_str());
       }
-      const auto wake = std::min(next_heartbeat, std::chrono::steady_clock::now() +
-                                                 std::chrono::microseconds(settings_.placement_refresh_us));
+      const auto wake = std::min(
+          next_heartbeat, std::chrono::steady_clock::now() + std::chrono::microseconds(settings_.placement_refresh_us));
       std::unique_lock lock(stop_mutex_);
-      if (stop_cv_.wait_until(lock, wake, [this]{ return stopping_; })) return;
+      if (stop_cv_.wait_until(lock, wake, [this] { return stopping_; })) return;
     } while (std::chrono::steady_clock::now() < next_heartbeat);
   }
 }
@@ -168,24 +177,29 @@ void MetaServer::RunMaintenanceLoop(bool physical) {
       try {
         auto s = physical ? service->ProcessReplicaWork(call, report_.instance_id, 1, processed)
                           : service->Maintain(call, batch);
-        if (!s.ok() && (!physical || !processed)) LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s code=%s detail=%s",
-            physical ? "physical" : "scheduler", kytestore_status_label(s.code), s.message.c_str());
+        if (!s.ok() && (!physical || !processed))
+          LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s code=%s detail=%s",
+                              physical ? "physical" : "scheduler", kytestore_status_label(s.code), s.message.c_str());
       } catch (const std::exception& e) {
-        LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s error=%s", physical ? "physical" : "scheduler", e.what());
+        LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s error=%s", physical ? "physical" : "scheduler",
+                            e.what());
       }
     }
     std::unique_lock lock(stop_mutex_);
-    if (stop_cv_.wait_for(lock, std::chrono::milliseconds(processed ? 0 : 1000),
-                          [this] { return stopping_; })) return;
+    if (stop_cv_.wait_for(lock, std::chrono::milliseconds(processed ? 0 : 1000), [this] { return stopping_; })) return;
   }
 }
 meta::Service* MetaServer::Api() noexcept { return ready_.load(); }
-root::Result MetaServer::ListLiveDisks(const root::DiskPage& page, std::vector<root::LiveDisk>& disks, uint64_t timeout_us) const {
+root::Result MetaServer::ListLiveDisks(const root::DiskPage& page, std::vector<root::LiveDisk>& disks,
+                                       uint64_t timeout_us) const {
   if (state() != ModuleState::kRunning) return {root::Code::kUnavailable, "MetaServer is not running"};
   return membership_->ListDisks(page, disks, timeout_us);
 }
 void MetaServer::Stop() noexcept {
-  { std::lock_guard lock(stop_mutex_); stopping_ = true; }
+  {
+    std::lock_guard lock(stop_mutex_);
+    stopping_ = true;
+  }
   stop_cv_.notify_all();
   for (auto* t : {&membership_thread_, &scheduler_, &physical_worker_})
     if (t->joinable()) t->join();
@@ -193,6 +207,9 @@ void MetaServer::Stop() noexcept {
   ready_.store(nullptr);
   lifecycle_.Stop();
 }
-void MetaServer::Close() noexcept { Stop(); lifecycle_.Close(); }
-ModuleState MetaServer::state() const noexcept { return lifecycle_.state(); }
+void MetaServer::Close() noexcept {
+  Stop();
+  lifecycle_.Close();
 }
+ModuleState MetaServer::state() const noexcept { return lifecycle_.state(); }
+}  // namespace kyte::v2

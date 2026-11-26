@@ -1,7 +1,8 @@
 #pragma once
 
-#include "kytestore/replica_type.h"
 #include <cstdint>
+
+#include "kytestore/replica_type.h"
 
 namespace kytestore::client {
 struct ChunkCreateProfile {
@@ -35,4 +36,4 @@ struct ChunkCreateProfile {
     return true;
   }
 };
-}
+}  // namespace kytestore::client

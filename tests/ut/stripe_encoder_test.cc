@@ -1,6 +1,8 @@
 #include "../../src/sdk/stripe_encoder.h"
-#include "kyte/protocol/uaw_redo.h"
+
 #include <cassert>
+
+#include "kyte/protocol/uaw_redo.h"
 
 namespace kytestore::tests::stripe_encoder {
 using kyte::meta::Digest;

@@ -1,19 +1,18 @@
 #include "kyte/meta/placement.h"
-#include "kytestore/splitmix64.h"
+
 #include <algorithm>
 #include <tuple>
 
+#include "kytestore/splitmix64.h"
+
 namespace kyte::meta {
 PlacementPolicy::PlacementPolicy(std::vector<root::LiveDisk> disks) : disks_(std::move(disks)) {
-  std::erase_if(disks_, [](const auto& d) {
-    return !d.accepts_new_groups || !d.session || !d.remaining_lease_us;
-  });
+  std::erase_if(disks_, [](const auto& d) { return !d.accepts_new_groups || !d.session || !d.remaining_lease_us; });
   std::sort(disks_.begin(), disks_.end(), [](const auto& a, const auto& b) {
     return std::tie(a.node_id, a.disk_id) < std::tie(b.node_id, b.disk_id);
   });
   for (size_t i = 0; i < disks_.size(); ++i) {
-    if (i + 1 == disks_.size() || disks_[i].node_id != disks_[i + 1].node_id)
-      node_ends_.push_back(i + 1);
+    if (i + 1 == disks_.size() || disks_[i].node_id != disks_[i + 1].node_id) node_ends_.push_back(i + 1);
   }
 }
 
@@ -29,8 +28,9 @@ Status PlacementPolicy::Select(size_t width, uint64_t seed, std::vector<root::Li
   if (!width || width > ReadMapInfo::kMaxSlots)
     return {KYTESTORE_INVALID_ARGUMENT, "group width is outside the supported slot range"};
   if (width > NodeCount())
-    return {KYTESTORE_UNAVAILABLE, "placement requires " + std::to_string(width) + " distinct nodes, available nodes=" +
-        std::to_string(NodeCount()) + ", eligible disks=" + std::to_string(disks_.size())};
+    return {KYTESTORE_UNAVAILABLE, "placement requires " + std::to_string(width) +
+                                       " distinct nodes, available nodes=" + std::to_string(NodeCount()) +
+                                       ", eligible disks=" + std::to_string(disks_.size())};
 
   // Draw a rank among the remaining disks. Map it back to the original index by
   // skipping whole previously selected nodes. Scratch space depends only on group width.
@@ -41,8 +41,7 @@ Status PlacementPolicy::Select(size_t width, uint64_t seed, std::vector<root::Li
   out.reserve(width);
   for (size_t slot = 0; slot < width; ++slot) {
     size_t index = random.Below(remaining);
-    for (auto it = excluded.begin(); it != last && it->first <= index; ++it)
-      index += it->second;
+    for (auto it = excluded.begin(); it != last && it->first <= index; ++it) index += it->second;
     const auto node = std::upper_bound(node_ends_.begin(), node_ends_.end(), index);
     const size_t begin = node == node_ends_.begin() ? 0 : node[-1];
     const std::pair interval{begin, *node - begin};
@@ -64,7 +63,8 @@ void PlacementPolicy::PreferAvailable(std::vector<root::LiveDisk>& out,
   // This group may have outlived an RS disk lease. Prefer a sibling SSD or a spare
   // node before retrying a target absent from the predecessor's read route.
   auto avoided = [&](const auto& disk) {
-    return std::ranges::any_of(avoid, [&](const auto& a) { return a.node_id == disk.node_id && a.disk_id == disk.disk_id; });
+    return std::ranges::any_of(avoid,
+                               [&](const auto& a) { return a.node_id == disk.node_id && a.disk_id == disk.disk_id; });
   };
   std::vector<std::string_view> occupied;
   occupied.reserve(width + avoid.size());
@@ -74,8 +74,10 @@ void PlacementPolicy::PreferAvailable(std::vector<root::LiveDisk>& out,
     if (!avoided(out[i])) continue;
     const auto siblings = std::ranges::equal_range(disks_, out[i].node_id, {}, &root::LiveDisk::node_id);
     const auto sibling = std::ranges::find_if_not(siblings, avoided);
-    if (sibling != siblings.end()) out[i] = *sibling;
-    else if (const auto* spare = Spare(occupied, random.Below(UINT64_MAX))) out[i] = *spare;
+    if (sibling != siblings.end())
+      out[i] = *sibling;
+    else if (const auto* spare = Spare(occupied, random.Below(UINT64_MAX)))
+      out[i] = *spare;
     occupied[i] = out[i].node_id;
   }
 }

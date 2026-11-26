@@ -1,8 +1,7 @@
-#include "kyte/protocol/metadata_encoding.h"
 #include "kyte/chunkserver_config.h"
+
 #include <arpa/inet.h>
-#include "kyte/chunk_types.h"
-#include "kytestore/system_util.h"
+
 #include <algorithm>
 #include <array>
 #include <cstdlib>
@@ -10,506 +9,892 @@
 #include <limits>
 #include <sstream>
 
+#include "kyte/chunk_types.h"
+#include "kyte/protocol/metadata_encoding.h"
+#include "kytestore/system_util.h"
+
 namespace kyte::v2::local {
 enum class ChunkServerConfigLoader::Key {
-  NodeConfigDir, AdvertiseAddress, RootEndpoints, Heartbeat, RepairWindow, RepairRate, ScrubInterval, ScrubPages, RepairRetry, RepairSourceAttempts, RepairTopology, ListenAddress, AdminPort, ChunkMetaCheckpointInterval, ChunkMetaCheckpointBatch, JournalRecords,
-  MetadataRecords, MetadataMemory, Memory, RuntimeReserve, WorkingHeadroom, RssHeadroom, DeploymentMemory,
-  TailCache, StopWritingCapacityRate, Connections, RequestTimeout, DrainTimeout,
-  AdminConnections, Inflight, InflightBytes, ControlQps, ReadQps, WriteQps, ReadRate, WriteRate, Window,
-  FiberStack, OpenHandles, FdReserve, Cpu, Helpers, Numa, DiskDataDir, DiskMetaDir, Format,
-  BatchPages, IoDepth, RequestDmaMemory, NoDmaCache, Hugepages, SpdkMemory,
-  SpdkChunkSize, IoEngine, AioInterrupts, IdlePoll, RecoveryIoTimeout, CheckOnly, MetricsInterval, MetricsUrl, MetricsCluster,
-  MetricsNode, MetricsToken, MetricsCa, MetricsTimeout, MetricsSample
+  NodeConfigDir,
+  AdvertiseAddress,
+  RootEndpoints,
+  Heartbeat,
+  RepairWindow,
+  RepairRate,
+  ScrubInterval,
+  ScrubPages,
+  RepairRetry,
+  RepairSourceAttempts,
+  RepairTopology,
+  ListenAddress,
+  AdminPort,
+  ChunkMetaCheckpointInterval,
+  ChunkMetaCheckpointBatch,
+  JournalRecords,
+  MetadataRecords,
+  MetadataMemory,
+  Memory,
+  RuntimeReserve,
+  WorkingHeadroom,
+  RssHeadroom,
+  DeploymentMemory,
+  TailCache,
+  StopWritingCapacityRate,
+  Connections,
+  RequestTimeout,
+  DrainTimeout,
+  AdminConnections,
+  Inflight,
+  InflightBytes,
+  ControlQps,
+  ReadQps,
+  WriteQps,
+  ReadRate,
+  WriteRate,
+  Window,
+  FiberStack,
+  OpenHandles,
+  FdReserve,
+  Cpu,
+  Helpers,
+  Numa,
+  DiskDataDir,
+  DiskMetaDir,
+  Format,
+  BatchPages,
+  IoDepth,
+  RequestDmaMemory,
+  NoDmaCache,
+  Hugepages,
+  SpdkMemory,
+  SpdkChunkSize,
+  IoEngine,
+  AioInterrupts,
+  IdlePoll,
+  RecoveryIoTimeout,
+  CheckOnly,
+  MetricsInterval,
+  MetricsUrl,
+  MetricsCluster,
+  MetricsNode,
+  MetricsToken,
+  MetricsCa,
+  MetricsTimeout,
+  MetricsSample
 };
 struct ChunkServerConfigLoader::Option {
   Key key;
   const char* name;
-  bool flag=false;
+  bool flag = false;
 };
 std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Options() {
-  static constexpr Option options[]={
-    {Key::ControlQps,"max-control-qps"},{Key::Window,"sample-window-us"},{Key::Inflight,"max-inflight"},{Key::InflightBytes,"max-inflight-bytes"},
-    {Key::ReadQps,"max-read-qps"},{Key::WriteQps,"max-write-qps"},
-    {Key::ReadRate,"read-mib-per-second"},{Key::WriteRate,"write-mib-per-second"},
-    {Key::RepairWindow,"repair-window-pages"},
-    {Key::RepairRate,"repair-io-mib-per-second"},{Key::ScrubInterval,"scrub-interval-us"},
-    {Key::ScrubPages,"scrub-pages"},{Key::RepairRetry,"repair-retry-interval-us"},
-    {Key::RepairSourceAttempts,"repair-source-attempts"},{Key::RepairTopology,"mock-repair-topology"},{Key::ListenAddress,"listen-address"},{Key::AdminPort,"admin-port"},
-    {Key::ChunkMetaCheckpointInterval,"chunk-meta-checkpoint-interval-us"},{Key::ChunkMetaCheckpointBatch,"chunk-meta-checkpoint-batch-records"},
-    {Key::JournalRecords,"journal-segment-records"},{Key::Memory,"memory-limit-mib"},
-    {Key::MetadataRecords,"metadata-max-records"},{Key::MetadataMemory,"metadata-memory-mib"},
-    {Key::RuntimeReserve,"runtime-reserve-mib"},{Key::WorkingHeadroom,"working-headroom-mib"},
-    {Key::RssHeadroom,"rss-headroom-mib"},{Key::DeploymentMemory,"deployment-memory-mib"},
-    {Key::TailCache,"tail-cache-mib"},{Key::StopWritingCapacityRate,"stop-writing-capacity-rate"},
-    {Key::Connections,"max-connections"},{Key::RequestTimeout,"request-timeout-us"},
-    {Key::DrainTimeout,"rejected-drain-timeout-us"},{Key::AdminConnections,"admin-max-connections"},
-    {Key::FiberStack,"fiber-stack-kib"},
-    {Key::OpenHandles,"max-open-handles"},{Key::FdReserve,"fd-reserve"},{Key::Cpu,"cpu"},{Key::Helpers,"helper-cpus"},{Key::Numa,"numa-node"},
-    {Key::DiskDataDir,"disk-data-dir"},{Key::DiskMetaDir,"disk-meta-dir"},{Key::Format,"format-spdk",true},
-    {Key::BatchPages,"batch-pages"},{Key::IoDepth,"io-depth"},
-    {Key::RequestDmaMemory,"request-dma-mib"},
-    {Key::NoDmaCache,"no-dma-cache",true},{Key::Hugepages,"hugepages",true},
-    {Key::SpdkMemory,"spdk-memory-mib"},
-    {Key::SpdkChunkSize,"spdk-chunk-mib"},{Key::IoEngine,"io-engine"},
-    {Key::AioInterrupts,"spdk-aio-interrupts",true},
-    {Key::IdlePoll,"idle-poll-us"},{Key::RecoveryIoTimeout,"recovery-io-timeout-us"},
-    {Key::CheckOnly,"check-config",true},
-    {Key::MetricsInterval,"metrics-interval-seconds"},{Key::MetricsUrl,"metrics-remote-write-url"},
-    {Key::MetricsCluster,"metrics-cluster"},{Key::MetricsNode,"metrics-node"},
-    {Key::MetricsToken,"metrics-bearer-token-file"},{Key::MetricsCa,"metrics-ca-file"},
-    {Key::MetricsTimeout,"metrics-timeout-ms"},{Key::MetricsSample,"metrics-sample-every"},
-    {Key::RootEndpoints,"rootserver-endpoints"},{Key::NodeConfigDir,"node-config-dir"},{Key::AdvertiseAddress,"advertise-address"},{Key::Heartbeat,"heartbeat-interval-seconds"}
-  };
+  static constexpr Option options[] = {{Key::ControlQps, "max-control-qps"},
+                                       {Key::Window, "sample-window-us"},
+                                       {Key::Inflight, "max-inflight"},
+                                       {Key::InflightBytes, "max-inflight-bytes"},
+                                       {Key::ReadQps, "max-read-qps"},
+                                       {Key::WriteQps, "max-write-qps"},
+                                       {Key::ReadRate, "read-mib-per-second"},
+                                       {Key::WriteRate, "write-mib-per-second"},
+                                       {Key::RepairWindow, "repair-window-pages"},
+                                       {Key::RepairRate, "repair-io-mib-per-second"},
+                                       {Key::ScrubInterval, "scrub-interval-us"},
+                                       {Key::ScrubPages, "scrub-pages"},
+                                       {Key::RepairRetry, "repair-retry-interval-us"},
+                                       {Key::RepairSourceAttempts, "repair-source-attempts"},
+                                       {Key::RepairTopology, "mock-repair-topology"},
+                                       {Key::ListenAddress, "listen-address"},
+                                       {Key::AdminPort, "admin-port"},
+                                       {Key::ChunkMetaCheckpointInterval, "chunk-meta-checkpoint-interval-us"},
+                                       {Key::ChunkMetaCheckpointBatch, "chunk-meta-checkpoint-batch-records"},
+                                       {Key::JournalRecords, "journal-segment-records"},
+                                       {Key::Memory, "memory-limit-mib"},
+                                       {Key::MetadataRecords, "metadata-max-records"},
+                                       {Key::MetadataMemory, "metadata-memory-mib"},
+                                       {Key::RuntimeReserve, "runtime-reserve-mib"},
+                                       {Key::WorkingHeadroom, "working-headroom-mib"},
+                                       {Key::RssHeadroom, "rss-headroom-mib"},
+                                       {Key::DeploymentMemory, "deployment-memory-mib"},
+                                       {Key::TailCache, "tail-cache-mib"},
+                                       {Key::StopWritingCapacityRate, "stop-writing-capacity-rate"},
+                                       {Key::Connections, "max-connections"},
+                                       {Key::RequestTimeout, "request-timeout-us"},
+                                       {Key::DrainTimeout, "rejected-drain-timeout-us"},
+                                       {Key::AdminConnections, "admin-max-connections"},
+                                       {Key::FiberStack, "fiber-stack-kib"},
+                                       {Key::OpenHandles, "max-open-handles"},
+                                       {Key::FdReserve, "fd-reserve"},
+                                       {Key::Cpu, "cpu"},
+                                       {Key::Helpers, "helper-cpus"},
+                                       {Key::Numa, "numa-node"},
+                                       {Key::DiskDataDir, "disk-data-dir"},
+                                       {Key::DiskMetaDir, "disk-meta-dir"},
+                                       {Key::Format, "format-spdk", true},
+                                       {Key::BatchPages, "batch-pages"},
+                                       {Key::IoDepth, "io-depth"},
+                                       {Key::RequestDmaMemory, "request-dma-mib"},
+                                       {Key::NoDmaCache, "no-dma-cache", true},
+                                       {Key::Hugepages, "hugepages", true},
+                                       {Key::SpdkMemory, "spdk-memory-mib"},
+                                       {Key::SpdkChunkSize, "spdk-chunk-mib"},
+                                       {Key::IoEngine, "io-engine"},
+                                       {Key::AioInterrupts, "spdk-aio-interrupts", true},
+                                       {Key::IdlePoll, "idle-poll-us"},
+                                       {Key::RecoveryIoTimeout, "recovery-io-timeout-us"},
+                                       {Key::CheckOnly, "check-config", true},
+                                       {Key::MetricsInterval, "metrics-interval-seconds"},
+                                       {Key::MetricsUrl, "metrics-remote-write-url"},
+                                       {Key::MetricsCluster, "metrics-cluster"},
+                                       {Key::MetricsNode, "metrics-node"},
+                                       {Key::MetricsToken, "metrics-bearer-token-file"},
+                                       {Key::MetricsCa, "metrics-ca-file"},
+                                       {Key::MetricsTimeout, "metrics-timeout-ms"},
+                                       {Key::MetricsSample, "metrics-sample-every"},
+                                       {Key::RootEndpoints, "rootserver-endpoints"},
+                                       {Key::NodeConfigDir, "node-config-dir"},
+                                       {Key::AdvertiseAddress, "advertise-address"},
+                                       {Key::Heartbeat, "heartbeat-interval-seconds"}};
   return options;
 }
 std::optional<std::string> ChunkServerConfigLoader::ReadEnvironment(std::string_view name) {
-  const auto* value=std::getenv(std::string(name).c_str());
-  return value?std::optional<std::string>(value):std::nullopt;
+  const auto* value = std::getenv(std::string(name).c_str());
+  return value ? std::optional<std::string>(value) : std::nullopt;
 }
-Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c,Key key,std::string_view text) {
-  if(key==Key::IoEngine) {
-    for(const auto& [engine,name]:kIoEngines) {
-      if(text==name) { c.io_engine=engine; return {}; }
+Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::string_view text) {
+  if (key == Key::IoEngine) {
+    for (const auto& [engine, name] : kIoEngines) {
+      if (text == name) {
+        c.io_engine = engine;
+        return {};
+      }
     }
-    return {Code::kInvalidArgument,"io-engine must be auto, spdk-aio, spdk-uring or photon-uring"};
+    return {Code::kInvalidArgument, "io-engine must be auto, spdk-aio, spdk-uring or photon-uring"};
   }
-  if(key==Key::RootEndpoints) return root::MembershipPolicy::ParseEndpoints(text,c.membership.rootserver_endpoints);
+  if (key == Key::RootEndpoints) return root::MembershipPolicy::ParseEndpoints(text, c.membership.rootserver_endpoints);
   using kytestore::SystemUtil;
-  if(key==Key::MetricsUrl) {c.metrics.remote_write_url=text;return {};}
-  if(key==Key::RepairTopology) { c.mock_repair_topology=text; return {}; }
-  if(key==Key::NodeConfigDir) {
-    if(text.empty() || text.find('\0')!=text.npos) return {Code::kInvalidArgument,"invalid node-config-dir"};
-    c.membership.node_config_dir=text; return {};
+  if (key == Key::MetricsUrl) {
+    c.metrics.remote_write_url = text;
+    return {};
   }
-  if(key==Key::ListenAddress || key==Key::AdvertiseAddress) {
+  if (key == Key::RepairTopology) {
+    c.mock_repair_topology = text;
+    return {};
+  }
+  if (key == Key::NodeConfigDir) {
+    if (text.empty() || text.find('\0') != text.npos) return {Code::kInvalidArgument, "invalid node-config-dir"};
+    c.membership.node_config_dir = text;
+    return {};
+  }
+  if (key == Key::ListenAddress || key == Key::AdvertiseAddress) {
     in_addr ip{};
     std::string address(text);
-    if(address.find('\0')!=address.npos || ::inet_pton(AF_INET,address.c_str(),&ip)!=1)
-      return {Code::kInvalidArgument,"requires an IPv4 address"};
-    if(key==Key::AdvertiseAddress) {
-      if(ip.s_addr==INADDR_ANY) return {Code::kInvalidArgument,"cannot advertise wildcard IP"};
-      c.membership.advertise_address=std::move(address);
-    } else c.rpc.listen_address=std::move(address);
+    if (address.find('\0') != address.npos || ::inet_pton(AF_INET, address.c_str(), &ip) != 1)
+      return {Code::kInvalidArgument, "requires an IPv4 address"};
+    if (key == Key::AdvertiseAddress) {
+      if (ip.s_addr == INADDR_ANY) return {Code::kInvalidArgument, "cannot advertise wildcard IP"};
+      c.membership.advertise_address = std::move(address);
+    } else
+      c.rpc.listen_address = std::move(address);
     return {};
   }
-  if(key==Key::MetricsCluster) {c.metrics.cluster=text;return {};}
-  if(key==Key::MetricsNode) {
-    if(text.size()>KYTESTORE_NODE_ID_MAX || text.find('\0')!=text.npos) return {Code::kInvalidArgument,"invalid node identity"};
-    c.metrics.node=text;return {};
+  if (key == Key::MetricsCluster) {
+    c.metrics.cluster = text;
+    return {};
   }
-  if(key==Key::MetricsToken) {c.metrics.bearer_token_file=text;return {};}
-  if(key==Key::MetricsCa) {c.metrics.ca_file=text;return {};}
-  if(key==Key::DiskDataDir) { c.disk_data_dir=text; return {}; }
-  if(key==Key::DiskMetaDir) { c.disk_meta_dir=text; return {}; }
-  if(key==Key::Helpers) {
-    if(text.empty()) return {Code::kInvalidArgument,"empty helper CPU list"};
+  if (key == Key::MetricsNode) {
+    if (text.size() > KYTESTORE_NODE_ID_MAX || text.find('\0') != text.npos)
+      return {Code::kInvalidArgument, "invalid node identity"};
+    c.metrics.node = text;
+    return {};
+  }
+  if (key == Key::MetricsToken) {
+    c.metrics.bearer_token_file = text;
+    return {};
+  }
+  if (key == Key::MetricsCa) {
+    c.metrics.ca_file = text;
+    return {};
+  }
+  if (key == Key::DiskDataDir) {
+    c.disk_data_dir = text;
+    return {};
+  }
+  if (key == Key::DiskMetaDir) {
+    c.disk_meta_dir = text;
+    return {};
+  }
+  if (key == Key::Helpers) {
+    if (text.empty()) return {Code::kInvalidArgument, "empty helper CPU list"};
     c.placement.helper_cpus.clear();
-    while(!text.empty()) {
-      const auto end=text.find(','); const auto token=text.substr(0,end); uint64_t cpu=0;
-      if(!SystemUtil::ParseUnsigned(token,cpu) || cpu>=1024 ||
-         std::find(c.placement.helper_cpus.begin(),c.placement.helper_cpus.end(),cpu)!=c.placement.helper_cpus.end())
-        return {Code::kInvalidArgument,"helper-cpus requires distinct comma-separated CPU numbers"};
+    while (!text.empty()) {
+      const auto end = text.find(',');
+      const auto token = text.substr(0, end);
+      uint64_t cpu = 0;
+      if (!SystemUtil::ParseUnsigned(token, cpu) || cpu >= 1024 ||
+          std::find(c.placement.helper_cpus.begin(), c.placement.helper_cpus.end(), cpu) !=
+              c.placement.helper_cpus.end())
+        return {Code::kInvalidArgument, "helper-cpus requires distinct comma-separated CPU numbers"};
       c.placement.helper_cpus.push_back(cpu);
-      if(end==text.npos) break;
-      text.remove_prefix(end+1); if(text.empty()) return {Code::kInvalidArgument,"trailing helper CPU separator"};
+      if (end == text.npos) break;
+      text.remove_prefix(end + 1);
+      if (text.empty()) return {Code::kInvalidArgument, "trailing helper CPU separator"};
     }
     return {};
   }
-  if(key==Key::Format || key==Key::Hugepages || key==Key::NoDmaCache || key==Key::AioInterrupts || key==Key::CheckOnly) {
-    if(text!="true" && text!="false" && text!="1" && text!="0") return {Code::kInvalidArgument,"boolean requires true/false or 1/0"};
-    const bool value=text=="true" || text=="1";
-    if(key==Key::Format) c.spdk.format=value;
-    if(key==Key::Hugepages) c.spdk.no_huge=!value;
-    if(key==Key::NoDmaCache) c.spdk.cache_dma_buffers=!value;
-    if(key==Key::AioInterrupts) c.spdk.aio_interrupts=value;
-    if(key==Key::CheckOnly) c.check_only=value;
+  if (key == Key::Format || key == Key::Hugepages || key == Key::NoDmaCache || key == Key::AioInterrupts ||
+      key == Key::CheckOnly) {
+    if (text != "true" && text != "false" && text != "1" && text != "0")
+      return {Code::kInvalidArgument, "boolean requires true/false or 1/0"};
+    const bool value = text == "true" || text == "1";
+    if (key == Key::Format) c.spdk.format = value;
+    if (key == Key::Hugepages) c.spdk.no_huge = !value;
+    if (key == Key::NoDmaCache) c.spdk.cache_dma_buffers = !value;
+    if (key == Key::AioInterrupts) c.spdk.aio_interrupts = value;
+    if (key == Key::CheckOnly) c.check_only = value;
     return {};
   }
-  const bool foreground_rate = key==Key::ControlQps || key==Key::ReadQps || key==Key::WriteQps ||
-                               key==Key::ReadRate || key==Key::WriteRate;
-  if (foreground_rate && text=="-1") text="0";
-  uint64_t n=0;
-  if(!SystemUtil::ParseUnsigned(text,n)) return {Code::kInvalidArgument,"invalid unsigned integer"};
-  if(key==Key::AdminPort && n>65535) return {Code::kInvalidArgument,"admin port exceeds 65535"};
-  if((key==Key::Cpu || key==Key::Numa) && n>=1024) return {Code::kInvalidArgument,"CPU/NUMA index must be below 1024"};
-  if((key==Key::BatchPages || key==Key::IoDepth || key==Key::RequestDmaMemory || key==Key::SpdkMemory || key==Key::IdlePoll) && n>UINT32_MAX)
-    return {Code::kInvalidArgument,"32-bit option overflow"};
-  const auto scaled=[&](uint64_t& field,unsigned shift)->Result {
-    if(n>(uint64_t(INT64_MAX)>>shift)) return {Code::kInvalidArgument,"byte size overflow"};
-    field=n<<shift; return {};
+  const bool foreground_rate = key == Key::ControlQps || key == Key::ReadQps || key == Key::WriteQps ||
+                               key == Key::ReadRate || key == Key::WriteRate;
+  if (foreground_rate && text == "-1") text = "0";
+  uint64_t n = 0;
+  if (!SystemUtil::ParseUnsigned(text, n)) return {Code::kInvalidArgument, "invalid unsigned integer"};
+  if (key == Key::AdminPort && n > 65535) return {Code::kInvalidArgument, "admin port exceeds 65535"};
+  if ((key == Key::Cpu || key == Key::Numa) && n >= 1024)
+    return {Code::kInvalidArgument, "CPU/NUMA index must be below 1024"};
+  if ((key == Key::BatchPages || key == Key::IoDepth || key == Key::RequestDmaMemory || key == Key::SpdkMemory ||
+       key == Key::IdlePoll) &&
+      n > UINT32_MAX)
+    return {Code::kInvalidArgument, "32-bit option overflow"};
+  const auto scaled = [&](uint64_t& field, unsigned shift) -> Result {
+    if (n > (uint64_t(INT64_MAX) >> shift)) return {Code::kInvalidArgument, "byte size overflow"};
+    field = n << shift;
+    return {};
   };
-  switch(key) {
-    case Key::Heartbeat: c.membership.interval_seconds=n;break;
-    case Key::MetricsSample: c.rpc.metrics_sample_every=n;break;
-    case Key::MetricsInterval: c.metrics.interval_seconds=n;break;
-    case Key::MetricsTimeout: c.metrics.timeout_ms=n;break;
-    case Key::AdminPort: c.admin_port=n; break;
-    case Key::ChunkMetaCheckpointInterval: c.chunk_meta_checkpoint.interval_us=n; break;
-    case Key::ChunkMetaCheckpointBatch: c.chunk_meta_checkpoint.batch_records=n; break;
-    case Key::JournalRecords: c.journal.max_segment_records=n; break;
-    case Key::MetadataRecords: c.metadata.max_records=n;break;
-    case Key::MetadataMemory: return scaled(c.metadata.max_bytes,20);
-    case Key::Memory: return scaled(c.memory.limit_bytes,20);
-    case Key::RuntimeReserve: return scaled(c.memory.runtime_reserve_bytes,20);
-    case Key::WorkingHeadroom: return scaled(c.memory.working_headroom_bytes,20);
-    case Key::RssHeadroom: return scaled(c.memory.rss_headroom_bytes,20);
-    case Key::DeploymentMemory: return scaled(c.memory.deployment_limit_bytes,20);
-    case Key::TailCache: return scaled(c.store.tail_cache_bytes,20);
+  switch (key) {
+    case Key::Heartbeat:
+      c.membership.interval_seconds = n;
+      break;
+    case Key::MetricsSample:
+      c.rpc.metrics_sample_every = n;
+      break;
+    case Key::MetricsInterval:
+      c.metrics.interval_seconds = n;
+      break;
+    case Key::MetricsTimeout:
+      c.metrics.timeout_ms = n;
+      break;
+    case Key::AdminPort:
+      c.admin_port = n;
+      break;
+    case Key::ChunkMetaCheckpointInterval:
+      c.chunk_meta_checkpoint.interval_us = n;
+      break;
+    case Key::ChunkMetaCheckpointBatch:
+      c.chunk_meta_checkpoint.batch_records = n;
+      break;
+    case Key::JournalRecords:
+      c.journal.max_segment_records = n;
+      break;
+    case Key::MetadataRecords:
+      c.metadata.max_records = n;
+      break;
+    case Key::MetadataMemory:
+      return scaled(c.metadata.max_bytes, 20);
+    case Key::Memory:
+      return scaled(c.memory.limit_bytes, 20);
+    case Key::RuntimeReserve:
+      return scaled(c.memory.runtime_reserve_bytes, 20);
+    case Key::WorkingHeadroom:
+      return scaled(c.memory.working_headroom_bytes, 20);
+    case Key::RssHeadroom:
+      return scaled(c.memory.rss_headroom_bytes, 20);
+    case Key::DeploymentMemory:
+      return scaled(c.memory.deployment_limit_bytes, 20);
+    case Key::TailCache:
+      return scaled(c.store.tail_cache_bytes, 20);
     case Key::StopWritingCapacityRate:
-      if(!ChunkStoreOptions::ValidStopWritingCapacityRate(n)) return {Code::kInvalidArgument,"stop-writing-capacity-rate must be 1..100 percent"};
-      c.store.stop_writing_capacity_rate=n; break;
-    case Key::Connections: c.rpc.max_connections=n; break;
-    case Key::RequestTimeout: c.rpc.request_timeout_us=n; break;
-    case Key::DrainTimeout: c.rpc.rejected_drain_timeout_us=n; break;
-    case Key::AdminConnections: c.admin.max_connections=n; break;
-    case Key::Inflight: c.rpc.admission.max_inflight=n; break;
-    case Key::InflightBytes: c.rpc.admission.max_inflight_bytes=n; break;
-    case Key::ControlQps: c.rpc.admission.control.max_qps=n; break;
-    case Key::ReadQps: c.rpc.admission.read.max_qps=n; break;
-    case Key::WriteQps: c.rpc.admission.write.max_qps=n; break;
-    case Key::ReadRate: c.rpc.admission.read.mib_per_second=n; break;
-    case Key::WriteRate: c.rpc.admission.write.mib_per_second=n; break;
-    case Key::Window: c.rpc.admission.sample_window_us=n; break;
-    case Key::FiberStack: return scaled(c.fiber_stack_bytes,10);
-    case Key::OpenHandles: if(n>HandleCacheOptions::kMaxOpenHandles) return {Code::kInvalidArgument,"open handle limit too large"}; c.handles.max_open_handles=n; break;
-    case Key::FdReserve: c.fd_reserve=n; break;
-    case Key::Cpu: c.placement.owner_cpu=n; break;
-    case Key::Numa: c.placement.numa_node=n; break;
+      if (!ChunkStoreOptions::ValidStopWritingCapacityRate(n))
+        return {Code::kInvalidArgument, "stop-writing-capacity-rate must be 1..100 percent"};
+      c.store.stop_writing_capacity_rate = n;
+      break;
+    case Key::Connections:
+      c.rpc.max_connections = n;
+      break;
+    case Key::RequestTimeout:
+      c.rpc.request_timeout_us = n;
+      break;
+    case Key::DrainTimeout:
+      c.rpc.rejected_drain_timeout_us = n;
+      break;
+    case Key::AdminConnections:
+      c.admin.max_connections = n;
+      break;
+    case Key::Inflight:
+      c.rpc.admission.max_inflight = n;
+      break;
+    case Key::InflightBytes:
+      c.rpc.admission.max_inflight_bytes = n;
+      break;
+    case Key::ControlQps:
+      c.rpc.admission.control.max_qps = n;
+      break;
+    case Key::ReadQps:
+      c.rpc.admission.read.max_qps = n;
+      break;
+    case Key::WriteQps:
+      c.rpc.admission.write.max_qps = n;
+      break;
+    case Key::ReadRate:
+      c.rpc.admission.read.mib_per_second = n;
+      break;
+    case Key::WriteRate:
+      c.rpc.admission.write.mib_per_second = n;
+      break;
+    case Key::Window:
+      c.rpc.admission.sample_window_us = n;
+      break;
+    case Key::FiberStack:
+      return scaled(c.fiber_stack_bytes, 10);
+    case Key::OpenHandles:
+      if (n > HandleCacheOptions::kMaxOpenHandles) return {Code::kInvalidArgument, "open handle limit too large"};
+      c.handles.max_open_handles = n;
+      break;
+    case Key::FdReserve:
+      c.fd_reserve = n;
+      break;
+    case Key::Cpu:
+      c.placement.owner_cpu = n;
+      break;
+    case Key::Numa:
+      c.placement.numa_node = n;
+      break;
     case Key::RepairRate:
-      if(n>UINT32_MAX) return {Code::kInvalidArgument,"repair-io-mib-per-second out of range"};
-      c.repair.io_mib_per_second=n; break;
-    case Key::ScrubInterval: c.repair.scrub_interval_us=n;break;
-    case Key::ScrubPages: c.repair.scrub_pages=n;break;
-    case Key::RepairRetry: c.repair.retry_interval_us=n;break;
-    case Key::RepairSourceAttempts: c.repair.attempts_per_source_set=n;break;
+      if (n > UINT32_MAX) return {Code::kInvalidArgument, "repair-io-mib-per-second out of range"};
+      c.repair.io_mib_per_second = n;
+      break;
+    case Key::ScrubInterval:
+      c.repair.scrub_interval_us = n;
+      break;
+    case Key::ScrubPages:
+      c.repair.scrub_pages = n;
+      break;
+    case Key::RepairRetry:
+      c.repair.retry_interval_us = n;
+      break;
+    case Key::RepairSourceAttempts:
+      c.repair.attempts_per_source_set = n;
+      break;
     case Key::RepairWindow:
-      if(!n || n>ChunkRepairOptions::kMaxWindowPages) return {Code::kInvalidArgument,"repair-window-pages out of range"};
-      c.repair.window_pages=n; break;
-    case Key::BatchPages: c.spdk.batch_pages=n; break;
-    case Key::IoDepth: c.spdk.max_inflight_io=n; break;
-    case Key::RequestDmaMemory: c.spdk.request_dma_mib=n; break;
-    case Key::SpdkMemory: c.spdk.memory_mib=n; break;
-    case Key::SpdkChunkSize: return scaled(c.spdk.chunk_bytes,20);
-    case Key::IdlePoll: c.spdk.idle_poll_us=n; break;
-    case Key::RecoveryIoTimeout: c.recovery_io_timeout_us=n; break;
-    default: return {Code::kInternal,"unhandled configuration key"};
+      if (!n || n > ChunkRepairOptions::kMaxWindowPages)
+        return {Code::kInvalidArgument, "repair-window-pages out of range"};
+      c.repair.window_pages = n;
+      break;
+    case Key::BatchPages:
+      c.spdk.batch_pages = n;
+      break;
+    case Key::IoDepth:
+      c.spdk.max_inflight_io = n;
+      break;
+    case Key::RequestDmaMemory:
+      c.spdk.request_dma_mib = n;
+      break;
+    case Key::SpdkMemory:
+      c.spdk.memory_mib = n;
+      break;
+    case Key::SpdkChunkSize:
+      return scaled(c.spdk.chunk_bytes, 20);
+    case Key::IdlePoll:
+      c.spdk.idle_poll_us = n;
+      break;
+    case Key::RecoveryIoTimeout:
+      c.recovery_io_timeout_us = n;
+      break;
+    default:
+      return {Code::kInternal, "unhandled configuration key"};
   }
   return {};
 }
-Result ChunkServerConfigLoader::Parse(std::span<const std::string_view> args,
-                                     ChunkServerConfig& output,const Environment& environment) try {
+Result ChunkServerConfigLoader::Parse(std::span<const std::string_view> args, ChunkServerConfig& output,
+                                      const Environment& environment) try {
   ChunkServerConfig c;
-  bool have_port=false;
-  std::map<std::string,std::string,std::less<>> cli;
-  for(auto arg:args) {
-    if(!arg.starts_with("--")) {
-      if(arg.starts_with("nvme://")) return {Code::kUnsupported,"raw NVMe targets are disabled"};
-      uint64_t port=0;
-      if(have_port || !kytestore::SystemUtil::ParseUnsigned(arg,port) || port>65535)
-        return {Code::kInvalidArgument,"expected one numeric service port and --name=value options"};
-      c.port=static_cast<uint16_t>(port);
-      have_port=true;
+  bool have_port = false;
+  std::map<std::string, std::string, std::less<>> cli;
+  for (auto arg : args) {
+    if (!arg.starts_with("--")) {
+      if (arg.starts_with("nvme://")) return {Code::kUnsupported, "raw NVMe targets are disabled"};
+      uint64_t port = 0;
+      if (have_port || !kytestore::SystemUtil::ParseUnsigned(arg, port) || port > 65535)
+        return {Code::kInvalidArgument, "expected one numeric service port and --name=value options"};
+      c.port = static_cast<uint16_t>(port);
+      have_port = true;
       continue;
     }
-    arg.remove_prefix(2); const auto separator=arg.find('='); const auto name=arg.substr(0,separator);
-    const auto options=Options(); const auto option=std::find_if(options.begin(),options.end(),[&](const auto& v){return name==v.name;});
-    if(option==options.end()) return {Code::kInvalidArgument,"unknown option: "+std::string(name)};
-    if(separator==arg.npos && !option->flag) return {Code::kInvalidArgument,"missing value: "+std::string(name)};
-    const auto value=separator==arg.npos?std::string_view("true"):arg.substr(separator+1);
-    if(!cli.emplace(name,value).second) return {Code::kInvalidArgument,"duplicate option: "+std::string(name)};
+    arg.remove_prefix(2);
+    const auto separator = arg.find('=');
+    const auto name = arg.substr(0, separator);
+    const auto options = Options();
+    const auto option = std::find_if(options.begin(), options.end(), [&](const auto& v) { return name == v.name; });
+    if (option == options.end()) return {Code::kInvalidArgument, "unknown option: " + std::string(name)};
+    if (separator == arg.npos && !option->flag) return {Code::kInvalidArgument, "missing value: " + std::string(name)};
+    const auto value = separator == arg.npos ? std::string_view("true") : arg.substr(separator + 1);
+    if (!cli.emplace(name, value).second) return {Code::kInvalidArgument, "duplicate option: " + std::string(name)};
   }
-  if(!have_port) return {Code::kInvalidArgument,"missing service port"};
-  for(const auto& option:Options()) {
-    std::optional<std::string> value; ConfigOrigin origin=ConfigOrigin::Default;
-    if(auto found=cli.find(option.name); found!=cli.end()) { value=found->second; origin=ConfigOrigin::CommandLine; }
-    else {
-      std::string name="KYTE_";
-      for(char ch:std::string_view(option.name)) name+=ch=='-'?'_':char(ch>='a'&&ch<='z'?ch-'a'+'A':ch);
-      value=environment(name); if(value) origin=ConfigOrigin::Environment;
+  if (!have_port) return {Code::kInvalidArgument, "missing service port"};
+  for (const auto& option : Options()) {
+    std::optional<std::string> value;
+    ConfigOrigin origin = ConfigOrigin::Default;
+    if (auto found = cli.find(option.name); found != cli.end()) {
+      value = found->second;
+      origin = ConfigOrigin::CommandLine;
+    } else {
+      std::string name = "KYTE_";
+      for (char ch : std::string_view(option.name))
+        name += ch == '-' ? '_' : char(ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch);
+      value = environment(name);
+      if (value) origin = ConfigOrigin::Environment;
     }
-    if(value) {
-      auto result=Assign(c,option.key,*value);
-      if(!result.ok()) { result.message=std::string(option.name)+": "+result.message; return result; }
-      c.origins[option.name]=origin;
+    if (value) {
+      auto result = Assign(c, option.key, *value);
+      if (!result.ok()) {
+        result.message = std::string(option.name) + ": " + result.message;
+        return result;
+      }
+      c.origins[option.name] = origin;
     }
   }
-  if(environment("KYTE_BACKEND") || environment("KYTE_NAMESPACE") || environment("KYTE_META_DIR"))
-    return {Code::kInvalidArgument,"use KYTE_DISK_DATA_DIR and KYTE_DISK_META_DIR for disk storage"};
-  auto result=Validate(c); if(!result.ok()) return result;
-  output=std::move(c); return {};
-} catch(const std::bad_alloc&) { return {Code::kOutOfMemory,{}}; }
+  if (environment("KYTE_BACKEND") || environment("KYTE_NAMESPACE") || environment("KYTE_META_DIR"))
+    return {Code::kInvalidArgument, "use KYTE_DISK_DATA_DIR and KYTE_DISK_META_DIR for disk storage"};
+  auto result = Validate(c);
+  if (!result.ok()) return result;
+  output = std::move(c);
+  return {};
+} catch (const std::bad_alloc&) {
+  return {Code::kOutOfMemory, {}};
+}
 
-Result SpdkOptionsValidator::Validate(const SpdkChunkOptions& o,bool require_identity) {
-  if(o.device==SpdkChunkOptions::Device::Nvme) return {Code::kUnsupported,"raw NVMe targets are disabled"};
-  if(o.aio_interrupts && o.device!=SpdkChunkOptions::Device::Aio)
-    return {Code::kInvalidArgument,"spdk-aio-interrupts requires the SPDK AIO backend"};
-  if((!o.node_id.empty() && !MetadataEncoding::ValidStorageId(o.node_id)) || (!o.disk_id.empty() && !MetadataEncoding::ValidStorageId(o.disk_id)) ||
-     (o.device!=SpdkChunkOptions::Device::Malloc && o.device!=SpdkChunkOptions::Device::Aio) ||
-     (o.device==SpdkChunkOptions::Device::Malloc && (o.device_bytes<16*RuntimeDefaults::kSpdkClusterBytes ||
-      o.device_bytes%kPageBytes || o.chunk_bytes>o.device_bytes)) ||
-     o.chunk_bytes>(1ULL<<30) || !o.batch_pages || o.batch_pages>ChunkStoreOptions::kMaxIoBatchPages ||
-     !o.handles.max_open_handles || o.handles.max_open_handles>HandleCacheOptions::kMaxOpenHandles ||
-     !o.max_inflight_io || o.max_inflight_io>SpdkChunkOptions::kMaxIoDepth || o.idle_poll_us>100000 ||
-     !o.request_dma_mib || o.request_dma_mib>o.memory_mib ||
-     o.memory_mib<128 || o.memory_mib>4096 || o.numa_node < -1 || o.numa_node>=1024 ||
-     (o.device!=SpdkChunkOptions::Device::Malloc && (o.address.empty() || (require_identity && o.disk_id.size()!=32))))
-    return {Code::kInvalidArgument,"invalid SPDK device/chunk/memory/NUMA options"};
+Result SpdkOptionsValidator::Validate(const SpdkChunkOptions& o, bool require_identity) {
+  if (o.device == SpdkChunkOptions::Device::Nvme) return {Code::kUnsupported, "raw NVMe targets are disabled"};
+  if (o.aio_interrupts && o.device != SpdkChunkOptions::Device::Aio)
+    return {Code::kInvalidArgument, "spdk-aio-interrupts requires the SPDK AIO backend"};
+  if ((!o.node_id.empty() && !MetadataEncoding::ValidStorageId(o.node_id)) ||
+      (!o.disk_id.empty() && !MetadataEncoding::ValidStorageId(o.disk_id)) ||
+      (o.device != SpdkChunkOptions::Device::Malloc && o.device != SpdkChunkOptions::Device::Aio) ||
+      (o.device == SpdkChunkOptions::Device::Malloc &&
+       (o.device_bytes < 16 * RuntimeDefaults::kSpdkClusterBytes || o.device_bytes % kPageBytes ||
+        o.chunk_bytes > o.device_bytes)) ||
+      o.chunk_bytes > (1ULL << 30) || !o.batch_pages || o.batch_pages > ChunkStoreOptions::kMaxIoBatchPages ||
+      !o.handles.max_open_handles || o.handles.max_open_handles > HandleCacheOptions::kMaxOpenHandles ||
+      !o.max_inflight_io || o.max_inflight_io > SpdkChunkOptions::kMaxIoDepth || o.idle_poll_us > 100000 ||
+      !o.request_dma_mib || o.request_dma_mib > o.memory_mib || o.memory_mib < 128 || o.memory_mib > 4096 ||
+      o.numa_node < -1 || o.numa_node >= 1024 ||
+      (o.device != SpdkChunkOptions::Device::Malloc &&
+       (o.address.empty() || (require_identity && o.disk_id.size() != 32))))
+    return {Code::kInvalidArgument, "invalid SPDK device/chunk/memory/NUMA options"};
   // Append may cross the default chunk capacity and explicit Create may choose a larger one.
-  constexpr auto max_request_pages=ChunkBuffer::Pages(kPayloadBytes-1,KYTESTORE_IO_HARD_LIMIT);
-  const auto request_bytes=ChunkBuffer::Blocks(max_request_pages,o.batch_pages)*o.batch_pages*kPageBytes;
-  if(request_bytes>(uint64_t(o.request_dma_mib)<<20)) {
-    constexpr uint64_t mib=1ULL<<20;
-    return {Code::kInvalidArgument,"request-dma-mib cannot hold one maximum-size IO including page/block overhead: configured="+
-        std::to_string(o.request_dma_mib)+" MiB, minimum="+std::to_string((request_bytes+mib-1)/mib)+
-        " MiB, batch-pages="+std::to_string(o.batch_pages)};
+  constexpr auto max_request_pages = ChunkBuffer::Pages(kPayloadBytes - 1, KYTESTORE_IO_HARD_LIMIT);
+  const auto request_bytes = ChunkBuffer::Blocks(max_request_pages, o.batch_pages) * o.batch_pages * kPageBytes;
+  if (request_bytes > (uint64_t(o.request_dma_mib) << 20)) {
+    constexpr uint64_t mib = 1ULL << 20;
+    return {Code::kInvalidArgument,
+            "request-dma-mib cannot hold one maximum-size IO including page/block overhead: configured=" +
+                std::to_string(o.request_dma_mib) + " MiB, minimum=" + std::to_string((request_bytes + mib - 1) / mib) +
+                " MiB, batch-pages=" + std::to_string(o.batch_pages)};
   }
-  const uint64_t fixed=(uint64_t(o.memory_mib+o.request_dma_mib)<<20)+uint64_t(o.batch_pages)*o.max_inflight_io*kPageBytes;
-  if(o.device==SpdkChunkOptions::Device::Malloc && o.device_bytes>uint64_t(INT64_MAX)-fixed)
-    return {Code::kInvalidArgument,"SPDK reservation overflow"};
+  const uint64_t fixed =
+      (uint64_t(o.memory_mib + o.request_dma_mib) << 20) + uint64_t(o.batch_pages) * o.max_inflight_io * kPageBytes;
+  if (o.device == SpdkChunkOptions::Device::Malloc && o.device_bytes > uint64_t(INT64_MAX) - fixed)
+    return {Code::kInvalidArgument, "SPDK reservation overflow"};
   return {};
 }
 uint64_t SpdkOptionsValidator::ReservationBytes(const SpdkChunkOptions& o) {
-  return (uint64_t(o.memory_mib+o.request_dma_mib)<<20)+uint64_t(o.batch_pages)*o.max_inflight_io*kPageBytes+
-         (o.device==SpdkChunkOptions::Device::Malloc?o.device_bytes:0);
+  return (uint64_t(o.memory_mib + o.request_dma_mib) << 20) + uint64_t(o.batch_pages) * o.max_inflight_io * kPageBytes +
+         (o.device == SpdkChunkOptions::Device::Malloc ? o.device_bytes : 0);
 }
 uint64_t SpdkOptionsValidator::LogicalCapacity(const SpdkChunkOptions& o) {
   if (!o.chunk_bytes) return kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;
-  const auto cluster=RuntimeDefaults::kSpdkClusterBytes;
-  return (((o.chunk_bytes+cluster-1)/cluster*cluster)/kPageBytes-2)*kPayloadBytes;
+  const auto cluster = RuntimeDefaults::kSpdkClusterBytes;
+  return (((o.chunk_bytes + cluster - 1) / cluster * cluster) / kPageBytes - 2) * kPayloadBytes;
 }
-bool ChunkServerConfigLoader::IsOnline(Key key,bool host,bool metrics) {
-  switch(key) {
-    case Key::ControlQps: case Key::ReadQps: case Key::WriteQps: case Key::ReadRate: case Key::WriteRate:
-    case Key::Window: case Key::Inflight: case Key::InflightBytes:
-    case Key::MetricsSample: case Key::RequestTimeout: case Key::DrainTimeout: return true;
-    case Key::MetricsInterval: case Key::MetricsTimeout: return metrics;
-    case Key::Heartbeat: return host;
-    case Key::IdlePoll: case Key::StopWritingCapacityRate: return host;
-    case Key::ChunkMetaCheckpointInterval: case Key::ChunkMetaCheckpointBatch: case Key::JournalRecords:
-    case Key::ScrubPages: case Key::ScrubInterval: case Key::RepairRetry: case Key::RepairSourceAttempts: case Key::RepairRate: case Key::RepairWindow: return host;
-    default: return false;
+bool ChunkServerConfigLoader::IsOnline(Key key, bool host, bool metrics) {
+  switch (key) {
+    case Key::ControlQps:
+    case Key::ReadQps:
+    case Key::WriteQps:
+    case Key::ReadRate:
+    case Key::WriteRate:
+    case Key::Window:
+    case Key::Inflight:
+    case Key::InflightBytes:
+    case Key::MetricsSample:
+    case Key::RequestTimeout:
+    case Key::DrainTimeout:
+      return true;
+    case Key::MetricsInterval:
+    case Key::MetricsTimeout:
+      return metrics;
+    case Key::Heartbeat:
+      return host;
+    case Key::IdlePoll:
+    case Key::StopWritingCapacityRate:
+      return host;
+    case Key::ChunkMetaCheckpointInterval:
+    case Key::ChunkMetaCheckpointBatch:
+    case Key::JournalRecords:
+    case Key::ScrubPages:
+    case Key::ScrubInterval:
+    case Key::RepairRetry:
+    case Key::RepairSourceAttempts:
+    case Key::RepairRate:
+    case Key::RepairWindow:
+      return host;
+    default:
+      return false;
   }
 }
-Result ChunkServerConfigLoader::AssignOnline(ChunkServerConfig& c,std::string_view key,std::string_view value,bool host,bool metrics) {
+Result ChunkServerConfigLoader::AssignOnline(ChunkServerConfig& c, std::string_view key, std::string_view value,
+                                             bool host, bool metrics) {
   std::string name(key);
-  if(name.find('-')!=name.npos) return {Code::kInvalidArgument,"use underscore names for online parameters"};
-  std::replace(name.begin(),name.end(),'_','-');
-  for(const auto& option:Options()) {
-    if(name==option.name && IsOnline(option.key,host,metrics)) return Assign(c,option.key,value);
+  if (name.find('-') != name.npos) return {Code::kInvalidArgument, "use underscore names for online parameters"};
+  std::replace(name.begin(), name.end(), '_', '-');
+  for (const auto& option : Options()) {
+    if (name == option.name && IsOnline(option.key, host, metrics)) return Assign(c, option.key, value);
   }
-  return {Code::kInvalidArgument,"unknown or startup-only parameter"};
+  return {Code::kInvalidArgument, "unknown or startup-only parameter"};
 }
-std::string ChunkServerConfigLoader::OnlineText(const ChunkServerConfig& c,bool host,bool metrics) {
-  std::string text="OK";
-  for(const auto& option:Options()) if(IsOnline(option.key,host,metrics)) {
-    std::string name=option.name;
-    std::replace(name.begin(),name.end(),'-','_');
-    text+=" "+name+"="+Value(c,option.key);
-  }
-  return text+"\n";
+std::string ChunkServerConfigLoader::OnlineText(const ChunkServerConfig& c, bool host, bool metrics) {
+  std::string text = "OK";
+  for (const auto& option : Options())
+    if (IsOnline(option.key, host, metrics)) {
+      std::string name = option.name;
+      std::replace(name.begin(), name.end(), '-', '_');
+      text += " " + name + "=" + Value(c, option.key);
+    }
+  return text + "\n";
 }
 Result ChunkServerConfigLoader::ValidateOnline(const ChunkServerConfig& c) {
-  if(!ChunkStoreOptions::ValidStopWritingCapacityRate(c.store.stop_writing_capacity_rate))
-    return {Code::kInvalidArgument,"stop-writing-capacity-rate must be 1..100 percent"};
-  if(!c.membership.interval_seconds || c.membership.interval_seconds>MembershipOptions::kMaxIntervalSeconds)
-    return {Code::kInvalidArgument,"heartbeat interval must be 1..86400 seconds"};
-  const auto& r=c.repair;
-  if(!r.ValidSourceAttempts()) return {Code::kInvalidArgument,"repair-source-attempts out of range"};
-  if(!r.io_mib_per_second) return {Code::kInvalidArgument,"repair-io-mib-per-second must be positive"};
-  if(!r.window_pages || r.window_pages>ChunkRepairOptions::kMaxWindowPages ||
-     !r.scrub_pages || r.scrub_pages>ChunkRepairOptions::kMaxScrubPages ||
-     (r.scrub_interval_us && r.scrub_interval_us<1000) || r.scrub_interval_us>RuntimeDefaults::kMaxMaintenanceIntervalUs ||
-     r.retry_interval_us<1000000 || r.retry_interval_us>RuntimeDefaults::kMaxMaintenanceIntervalUs)
-    return {Code::kInvalidArgument,"invalid repair window, scrub batch, scrub interval (0 or >=1ms), or retry interval (>=1s)"};
-  if(!c.recovery_io_timeout_us || c.recovery_io_timeout_us>RuntimeDefaults::kMaxTimeoutUs)
-    return {Code::kInvalidArgument,"invalid recovery IO timeout"};
-  if(!c.rpc.request_timeout_us || c.rpc.request_timeout_us>RuntimeDefaults::kMaxTimeoutUs ||
-     !c.rpc.rejected_drain_timeout_us || c.rpc.rejected_drain_timeout_us>RuntimeDefaults::kMaxTimeoutUs ||
-     c.rpc.metrics_sample_every>PhotonChunkServerOptions::kMaxMetricsSampleEvery)
-    return {Code::kInvalidArgument,"invalid RPC deadline or metrics sample interval"};
-  if(!c.chunk_meta_checkpoint.batch_records || c.chunk_meta_checkpoint.batch_records>ChunkMetaCheckpointOptions::kMaxBatchRecords ||
-     c.chunk_meta_checkpoint.interval_us>RuntimeDefaults::kMaxMaintenanceIntervalUs ||
-     !c.journal.max_segment_records || c.journal.max_segment_records>JournalOptions::kMaxRecords || c.spdk.idle_poll_us>100000)
-    return {Code::kInvalidArgument,"invalid checkpoint, journal segment or poll interval"};
+  if (!ChunkStoreOptions::ValidStopWritingCapacityRate(c.store.stop_writing_capacity_rate))
+    return {Code::kInvalidArgument, "stop-writing-capacity-rate must be 1..100 percent"};
+  if (!c.membership.interval_seconds || c.membership.interval_seconds > MembershipOptions::kMaxIntervalSeconds)
+    return {Code::kInvalidArgument, "heartbeat interval must be 1..86400 seconds"};
+  const auto& r = c.repair;
+  if (!r.ValidSourceAttempts()) return {Code::kInvalidArgument, "repair-source-attempts out of range"};
+  if (!r.io_mib_per_second) return {Code::kInvalidArgument, "repair-io-mib-per-second must be positive"};
+  if (!r.window_pages || r.window_pages > ChunkRepairOptions::kMaxWindowPages || !r.scrub_pages ||
+      r.scrub_pages > ChunkRepairOptions::kMaxScrubPages || (r.scrub_interval_us && r.scrub_interval_us < 1000) ||
+      r.scrub_interval_us > RuntimeDefaults::kMaxMaintenanceIntervalUs || r.retry_interval_us < 1000000 ||
+      r.retry_interval_us > RuntimeDefaults::kMaxMaintenanceIntervalUs)
+    return {Code::kInvalidArgument,
+            "invalid repair window, scrub batch, scrub interval (0 or >=1ms), or retry interval (>=1s)"};
+  if (!c.recovery_io_timeout_us || c.recovery_io_timeout_us > RuntimeDefaults::kMaxTimeoutUs)
+    return {Code::kInvalidArgument, "invalid recovery IO timeout"};
+  if (!c.rpc.request_timeout_us || c.rpc.request_timeout_us > RuntimeDefaults::kMaxTimeoutUs ||
+      !c.rpc.rejected_drain_timeout_us || c.rpc.rejected_drain_timeout_us > RuntimeDefaults::kMaxTimeoutUs ||
+      c.rpc.metrics_sample_every > PhotonChunkServerOptions::kMaxMetricsSampleEvery)
+    return {Code::kInvalidArgument, "invalid RPC deadline or metrics sample interval"};
+  if (!c.chunk_meta_checkpoint.batch_records ||
+      c.chunk_meta_checkpoint.batch_records > ChunkMetaCheckpointOptions::kMaxBatchRecords ||
+      c.chunk_meta_checkpoint.interval_us > RuntimeDefaults::kMaxMaintenanceIntervalUs ||
+      !c.journal.max_segment_records || c.journal.max_segment_records > JournalOptions::kMaxRecords ||
+      c.spdk.idle_poll_us > 100000)
+    return {Code::kInvalidArgument, "invalid checkpoint, journal segment or poll interval"};
   std::string reason;
-  if(!kyte::AdmissionController::ValidateConfig(c.rpc.admission,&reason)) return {Code::kInvalidArgument,reason};
+  if (!kyte::AdmissionController::ValidateConfig(c.rpc.admission, &reason)) return {Code::kInvalidArgument, reason};
   return MetricsConfig::Validate(c.metrics);
 }
 Result ChunkServerConfigLoader::ResolveStorage(ChunkServerConfig& c) {
-  if(c.disk_data_dir.empty() || c.disk_meta_dir.empty())
-    return {Code::kInvalidArgument,"disk-data-dir and disk-meta-dir are both required"};
-  for(const std::string_view path:{std::string_view(c.disk_data_dir),std::string_view(c.disk_meta_dir)}) {
-    if(path.starts_with("nvme://")) return {Code::kUnsupported,"raw NVMe targets are disabled"};
-    if(path.find('\0')!=path.npos || path.find("://")<path.find('/'))
-      return {Code::kInvalidArgument,"disk-data-dir and disk-meta-dir require filesystem paths"};
+  if (c.disk_data_dir.empty() || c.disk_meta_dir.empty())
+    return {Code::kInvalidArgument, "disk-data-dir and disk-meta-dir are both required"};
+  for (const std::string_view path : {std::string_view(c.disk_data_dir), std::string_view(c.disk_meta_dir)}) {
+    if (path.starts_with("nvme://")) return {Code::kUnsupported, "raw NVMe targets are disabled"};
+    if (path.find('\0') != path.npos || path.find("://") < path.find('/'))
+      return {Code::kInvalidArgument, "disk-data-dir and disk-meta-dir require filesystem paths"};
   }
-  const bool ring=c.StoresChunksInFiles() || c.io_engine==ChunkIoEngine::SpdkUring;
+  const bool ring = c.StoresChunksInFiles() || c.io_engine == ChunkIoEngine::SpdkUring;
 #ifndef KYTE_IO_ENGINE_EXPERIMENTS
-  if(ring) return {Code::kUnsupported,"io_uring engines require KYTE_ENABLE_IO_ENGINE_EXPERIMENTS"};
+  if (ring) return {Code::kUnsupported, "io_uring engines require KYTE_ENABLE_IO_ENGINE_EXPERIMENTS"};
 #endif
-  if(ring && c.spdk.aio_interrupts)
-    return {Code::kInvalidArgument,"spdk-aio-interrupts requires the Linux AIO driver"};
-  c.spdk.device=SpdkChunkOptions::Device::Aio;
-  c.spdk.address=(std::filesystem::path(c.disk_data_dir)/ChunkServerConfig::kAioImageName).string();
-  c.spdk.handles=c.handles;
-  c.spdk.numa_node=c.placement.numa_node;
-  return SpdkOptionsValidator::Validate(c.spdk,false);
+  if (ring && c.spdk.aio_interrupts)
+    return {Code::kInvalidArgument, "spdk-aio-interrupts requires the Linux AIO driver"};
+  c.spdk.device = SpdkChunkOptions::Device::Aio;
+  c.spdk.address = (std::filesystem::path(c.disk_data_dir) / ChunkServerConfig::kAioImageName).string();
+  c.spdk.handles = c.handles;
+  c.spdk.numa_node = c.placement.numa_node;
+  return SpdkOptionsValidator::Validate(c.spdk, false);
 }
 Result ChunkServerConfigLoader::Validate(ChunkServerConfig& c) {
-  if(c.membership.advertise_address.empty()) {
-    if(c.rpc.listen_address=="0.0.0.0") return {Code::kInvalidArgument,"advertise-address required with wildcard listen-address"};
-    c.membership.advertise_address=c.rpc.listen_address;
-    c.origins["advertise-address"]=ConfigOrigin::Derived;
+  if (c.membership.advertise_address.empty()) {
+    if (c.rpc.listen_address == "0.0.0.0")
+      return {Code::kInvalidArgument, "advertise-address required with wildcard listen-address"};
+    c.membership.advertise_address = c.rpc.listen_address;
+    c.origins["advertise-address"] = ConfigOrigin::Derived;
   }
-  auto online=ValidateOnline(c); if(!online.ok()) return online;
-  if(!c.handles.max_open_handles || c.handles.max_open_handles>HandleCacheOptions::kMaxOpenHandles) return {Code::kInvalidArgument,"invalid max-open-handles"};
-  if(!c.metadata.max_records || c.metadata.max_records>MetadataOptions::kMaxRecords || c.metadata.max_bytes<(1ULL<<20))
-    return {Code::kInvalidArgument,"invalid metadata record or byte limit"};
+  auto online = ValidateOnline(c);
+  if (!online.ok()) return online;
+  if (!c.handles.max_open_handles || c.handles.max_open_handles > HandleCacheOptions::kMaxOpenHandles)
+    return {Code::kInvalidArgument, "invalid max-open-handles"};
+  if (!c.metadata.max_records || c.metadata.max_records > MetadataOptions::kMaxRecords ||
+      c.metadata.max_bytes < (1ULL << 20))
+    return {Code::kInvalidArgument, "invalid metadata record or byte limit"};
 
-  if(c.port && c.port==c.admin_port) return {Code::kInvalidArgument,"conflicting service/admin ports"};
-  if(c.placement.owner_cpu < -1 || c.placement.owner_cpu>=1024 || c.placement.numa_node < -1 || c.placement.numa_node>=1024)
-    return {Code::kInvalidArgument,"invalid CPU/NUMA index"};
-  auto storage=ResolveStorage(c); if(!storage.ok()) return storage;
-  if(!c.rpc.max_connections || c.rpc.max_connections>PhotonChunkServerOptions::kMaxConnections || !c.admin.max_connections || c.admin.max_connections>ChunkServerAdminOptions::kMaxConnections ||
-     c.fiber_stack_bytes<(256ULL<<10) || c.fiber_stack_bytes>RuntimeDefaults::kFiberStackBytes || c.fiber_stack_bytes%4096 ||
-     !c.store.max_chunk_bytes || c.store.max_chunk_bytes>uint64_t(INT64_MAX) ||
-     c.fd_reserve<16 || c.fd_reserve>10000000)
-    return {Code::kInvalidArgument,"invalid connection, deadline, stack, chunk_meta_checkpoint, journal, capacity or FD limit"};
-  if(c.memory.limit_bytes<(128ULL<<20) || c.memory.limit_bytes>uint64_t(INT64_MAX) ||
-     c.memory.runtime_reserve_bytes<(16ULL<<20) || c.memory.working_headroom_bytes<(16ULL<<20) ||
-     c.memory.rss_headroom_bytes<(16ULL<<20)) return {Code::kInvalidArgument,"invalid memory limit/headroom"};
-  auto& plan=c.memory_plan; plan={};
-  plan.external_bytes=c.memory.runtime_reserve_bytes+MetricsOptions::kExternalReserveBytes;
-  plan.external_bytes+=SpdkOptionsValidator::ReservationBytes(c.spdk);
-  const uint64_t fibers=3+c.admin.max_connections;
-  plan.control_stack_bytes=RuntimeDefaults::kSchedulerStackBytes+RuntimeDefaults::kRetentionStackBytes+RuntimeDefaults::kNativePhotonStacks*RuntimeDefaults::kFiberStackBytes+fibers*c.fiber_stack_bytes+
-      c.Maintenance().Enabled()*RuntimeDefaults::MaintenanceFiberStack(c.fiber_stack_bytes);
+  if (c.port && c.port == c.admin_port) return {Code::kInvalidArgument, "conflicting service/admin ports"};
+  if (c.placement.owner_cpu < -1 || c.placement.owner_cpu >= 1024 || c.placement.numa_node < -1 ||
+      c.placement.numa_node >= 1024)
+    return {Code::kInvalidArgument, "invalid CPU/NUMA index"};
+  auto storage = ResolveStorage(c);
+  if (!storage.ok()) return storage;
+  if (!c.rpc.max_connections || c.rpc.max_connections > PhotonChunkServerOptions::kMaxConnections ||
+      !c.admin.max_connections || c.admin.max_connections > ChunkServerAdminOptions::kMaxConnections ||
+      c.fiber_stack_bytes < (256ULL << 10) || c.fiber_stack_bytes > RuntimeDefaults::kFiberStackBytes ||
+      c.fiber_stack_bytes % 4096 || !c.store.max_chunk_bytes || c.store.max_chunk_bytes > uint64_t(INT64_MAX) ||
+      c.fd_reserve < 16 || c.fd_reserve > 10000000)
+    return {Code::kInvalidArgument,
+            "invalid connection, deadline, stack, chunk_meta_checkpoint, journal, capacity or FD limit"};
+  if (c.memory.limit_bytes < (128ULL << 20) || c.memory.limit_bytes > uint64_t(INT64_MAX) ||
+      c.memory.runtime_reserve_bytes < (16ULL << 20) || c.memory.working_headroom_bytes < (16ULL << 20) ||
+      c.memory.rss_headroom_bytes < (16ULL << 20))
+    return {Code::kInvalidArgument, "invalid memory limit/headroom"};
+  auto& plan = c.memory_plan;
+  plan = {};
+  plan.external_bytes = c.memory.runtime_reserve_bytes + MetricsOptions::kExternalReserveBytes;
+  plan.external_bytes += SpdkOptionsValidator::ReservationBytes(c.spdk);
+  const uint64_t fibers = 3 + c.admin.max_connections;
+  plan.control_stack_bytes = RuntimeDefaults::kSchedulerStackBytes + RuntimeDefaults::kRetentionStackBytes +
+                             RuntimeDefaults::kNativePhotonStacks * RuntimeDefaults::kFiberStackBytes +
+                             fibers * c.fiber_stack_bytes +
+                             c.Maintenance().Enabled() * RuntimeDefaults::MaintenanceFiberStack(c.fiber_stack_bytes);
   // SPDK payloads now live in the externally reserved request pool, replacing
   // heap request/response buffers. Plan max(admission, DMA capacity), not their
   // sum; fixed request descriptors/error messages use working headroom.
-  const uint64_t dma_requests=uint64_t(c.spdk.request_dma_mib)<<20;
-  const uint64_t request_workspace=c.rpc.admission.max_inflight_bytes>dma_requests
-      ?c.rpc.admission.max_inflight_bytes-dma_requests:0;
-  uint64_t fixed=0;
-  for(const auto bytes:{plan.external_bytes,plan.control_stack_bytes,c.memory.working_headroom_bytes,
-                       c.store.tail_cache_bytes,request_workspace,c.metadata.max_bytes}) {
-    if(bytes>c.memory.limit_bytes-fixed) return {Code::kInvalidArgument,"memory plan exceeds memory-limit-mib; reduce budgets or increase limit"};
-    fixed+=bytes;
+  const uint64_t dma_requests = uint64_t(c.spdk.request_dma_mib) << 20;
+  const uint64_t request_workspace =
+      c.rpc.admission.max_inflight_bytes > dma_requests ? c.rpc.admission.max_inflight_bytes - dma_requests : 0;
+  uint64_t fixed = 0;
+  for (const auto bytes : {plan.external_bytes, plan.control_stack_bytes, c.memory.working_headroom_bytes,
+                           c.store.tail_cache_bytes, request_workspace, c.metadata.max_bytes}) {
+    if (bytes > c.memory.limit_bytes - fixed)
+      return {Code::kInvalidArgument, "memory plan exceeds memory-limit-mib; reduce budgets or increase limit"};
+    fixed += bytes;
   }
-  const auto available=(c.memory.limit_bytes-fixed)/c.fiber_stack_bytes;
-  if(!available) return {Code::kInvalidArgument,"memory plan leaves no RPC connection stack"};
-  if(!c.origins.contains("max-connections") || c.origins.at("max-connections")==ConfigOrigin::Derived) {
-    c.rpc.max_connections=std::min<uint64_t>(PhotonChunkServerOptions{}.max_connections,available);
-    c.origins["max-connections"]=ConfigOrigin::Derived;
-  } else if(c.rpc.max_connections>available) return {Code::kInvalidArgument,"max-connections exceeds stack budget"};
-  if(!c.origins.contains("max-inflight") || c.origins.at("max-inflight")==ConfigOrigin::Derived) {
-    c.rpc.admission.max_inflight=std::min<uint64_t>(kyte::AdmissionConfig{}.max_inflight,c.rpc.max_connections);
-    c.origins["max-inflight"]=ConfigOrigin::Derived;
-  } else if(c.rpc.admission.max_inflight>c.rpc.max_connections) return {Code::kInvalidArgument,"max-inflight exceeds max-connections"};
-  c.rpc.admission_byte_ceiling=c.rpc.admission.max_inflight_bytes;
-  c.rpc.admission_request_ceiling=c.rpc.max_connections;
-  plan.connection_stack_bytes=c.rpc.max_connections*c.fiber_stack_bytes;
-  plan.planned_bytes=fixed+plan.connection_stack_bytes;
-  if(c.memory.rss_headroom_bytes>uint64_t(INT64_MAX)-c.memory.limit_bytes) return {Code::kInvalidArgument,"deployment envelope overflow"};
-  plan.required_deployment_bytes=c.memory.limit_bytes+c.memory.rss_headroom_bytes;
-  if(c.memory.deployment_limit_bytes && c.memory.deployment_limit_bytes<plan.required_deployment_bytes)
-    return {Code::kInvalidArgument,"deployment-memory-mib must cover managed budget plus RSS headroom"};
+  const auto available = (c.memory.limit_bytes - fixed) / c.fiber_stack_bytes;
+  if (!available) return {Code::kInvalidArgument, "memory plan leaves no RPC connection stack"};
+  if (!c.origins.contains("max-connections") || c.origins.at("max-connections") == ConfigOrigin::Derived) {
+    c.rpc.max_connections = std::min<uint64_t>(PhotonChunkServerOptions{}.max_connections, available);
+    c.origins["max-connections"] = ConfigOrigin::Derived;
+  } else if (c.rpc.max_connections > available)
+    return {Code::kInvalidArgument, "max-connections exceeds stack budget"};
+  if (!c.origins.contains("max-inflight") || c.origins.at("max-inflight") == ConfigOrigin::Derived) {
+    c.rpc.admission.max_inflight = std::min<uint64_t>(kyte::AdmissionConfig{}.max_inflight, c.rpc.max_connections);
+    c.origins["max-inflight"] = ConfigOrigin::Derived;
+  } else if (c.rpc.admission.max_inflight > c.rpc.max_connections)
+    return {Code::kInvalidArgument, "max-inflight exceeds max-connections"};
+  c.rpc.admission_byte_ceiling = c.rpc.admission.max_inflight_bytes;
+  c.rpc.admission_request_ceiling = c.rpc.max_connections;
+  plan.connection_stack_bytes = c.rpc.max_connections * c.fiber_stack_bytes;
+  plan.planned_bytes = fixed + plan.connection_stack_bytes;
+  if (c.memory.rss_headroom_bytes > uint64_t(INT64_MAX) - c.memory.limit_bytes)
+    return {Code::kInvalidArgument, "deployment envelope overflow"};
+  plan.required_deployment_bytes = c.memory.limit_bytes + c.memory.rss_headroom_bytes;
+  if (c.memory.deployment_limit_bytes && c.memory.deployment_limit_bytes < plan.required_deployment_bytes)
+    return {Code::kInvalidArgument, "deployment-memory-mib must cover managed budget plus RSS headroom"};
   return {};
 }
 std::string_view ChunkServerConfigLoader::IoEngineName(ChunkIoEngine engine) {
-  for(const auto& [value,name]:kIoEngines) if(value==engine) return name;
+  for (const auto& [value, name] : kIoEngines)
+    if (value == engine) return name;
   return "invalid";
 }
 std::string_view ChunkServerConfigLoader::BackendName(const ChunkServerConfig& c) {
-  if(c.io_engine!=ChunkIoEngine::Automatic) return IoEngineName(c.io_engine);
+  if (c.io_engine != ChunkIoEngine::Automatic) return IoEngineName(c.io_engine);
   return IoEngineName(ChunkIoEngine::SpdkAio);
 }
-std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c,Key k) {
-  const auto number=[](uint64_t n){return std::to_string(n);};
-  switch(k) {
+std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c, Key k) {
+  const auto number = [](uint64_t n) { return std::to_string(n); };
+  switch (k) {
     case Key::RootEndpoints: {
       std::string value;
-      for (const auto& e:c.membership.rootserver_endpoints) {
-        if (!value.empty()) value+=',';
-        value+=e.ip+':'+std::to_string(e.port);
+      for (const auto& e : c.membership.rootserver_endpoints) {
+        if (!value.empty()) value += ',';
+        value += e.ip + ':' + std::to_string(e.port);
       }
-      return value.empty()?"standalone":value;
+      return value.empty() ? "standalone" : value;
     }
-    case Key::NodeConfigDir:return c.membership.node_config_dir;
-    case Key::Heartbeat:return number(c.membership.interval_seconds);
-    case Key::AdvertiseAddress:return c.membership.advertise_address;
-    case Key::MetadataRecords:return number(c.metadata.max_records);
-    case Key::MetadataMemory:return number(c.metadata.max_bytes>>20);
-    case Key::MetricsSample:return number(c.rpc.metrics_sample_every);
-    case Key::MetricsInterval:return number(c.metrics.interval_seconds);
-    case Key::MetricsTimeout:return number(c.metrics.timeout_ms);
-    case Key::MetricsUrl:return c.metrics.remote_write_url.empty()?"disabled":"configured (URL redacted)";
-    case Key::MetricsCluster:return c.metrics.cluster;
-    case Key::MetricsNode:return c.metrics.node.empty()?"hostname (derived at startup)":c.metrics.node;
-    case Key::MetricsToken:return c.metrics.bearer_token_file.empty()?"disabled":"configured (path redacted)";
-    case Key::MetricsCa:return c.metrics.ca_file.empty()?"system trust store":"configured (path redacted)";
-    case Key::IoEngine:return std::string(IoEngineName(c.io_engine));
-    case Key::ListenAddress:return c.rpc.listen_address; case Key::AdminPort:return number(c.admin_port);
-    case Key::ChunkMetaCheckpointInterval:return number(c.chunk_meta_checkpoint.interval_us); case Key::ChunkMetaCheckpointBatch:return number(c.chunk_meta_checkpoint.batch_records);
-    case Key::JournalRecords:return number(c.journal.max_segment_records); case Key::Memory:return number(c.memory.limit_bytes>>20);
-    case Key::RuntimeReserve:return number(c.memory.runtime_reserve_bytes>>20); case Key::WorkingHeadroom:return number(c.memory.working_headroom_bytes>>20);
-    case Key::RssHeadroom:return number(c.memory.rss_headroom_bytes>>20); case Key::DeploymentMemory:return number(c.memory.deployment_limit_bytes>>20);
-    case Key::TailCache:return number(c.store.tail_cache_bytes>>20);
-    case Key::StopWritingCapacityRate:return number(c.store.stop_writing_capacity_rate);
-    case Key::Connections:return number(c.rpc.max_connections); case Key::RequestTimeout:return number(c.rpc.request_timeout_us);
-    case Key::DrainTimeout:return number(c.rpc.rejected_drain_timeout_us); case Key::AdminConnections:return number(c.admin.max_connections);
-    case Key::Inflight:return number(c.rpc.admission.max_inflight); case Key::InflightBytes:return number(c.rpc.admission.max_inflight_bytes);
-    case Key::ControlQps:return number(c.rpc.admission.control.max_qps);
-    case Key::ReadQps:return number(c.rpc.admission.read.max_qps);
-    case Key::WriteQps:return number(c.rpc.admission.write.max_qps);
-    case Key::ReadRate:return number(c.rpc.admission.read.mib_per_second);
-    case Key::WriteRate:return number(c.rpc.admission.write.mib_per_second);
-    case Key::Window:return number(c.rpc.admission.sample_window_us);
-    case Key::FiberStack:return number(c.fiber_stack_bytes>>10); case Key::OpenHandles:return number(c.handles.max_open_handles); case Key::FdReserve:return number(c.fd_reserve);
-    case Key::Cpu:return c.placement.owner_cpu<0?"auto":number(c.placement.owner_cpu);
-    case Key::Numa:return c.placement.numa_node<0?"auto":number(c.placement.numa_node);
-    case Key::Helpers: { std::string out; for(auto cpu:c.placement.helper_cpus) {if(!out.empty()) out+=','; out+=number(cpu);} return out.empty()?"auto":out; }
-    case Key::DiskDataDir:return c.disk_data_dir; case Key::DiskMetaDir:return c.disk_meta_dir; case Key::Format:return c.spdk.format?"true":"false";
-    case Key::RepairTopology:return c.mock_repair_topology.empty()?"disabled":c.mock_repair_topology;
-    case Key::ScrubInterval:return number(c.repair.scrub_interval_us);
-    case Key::ScrubPages:return number(c.repair.scrub_pages);
-    case Key::RepairRetry:return number(c.repair.retry_interval_us);
-    case Key::RepairSourceAttempts:return number(c.repair.attempts_per_source_set);
-    case Key::RepairRate:return number(c.repair.io_mib_per_second);
-    case Key::RepairWindow:return number(c.repair.window_pages);
-    case Key::BatchPages:return number(c.spdk.batch_pages); case Key::IoDepth:return number(c.spdk.max_inflight_io);
-    case Key::RequestDmaMemory:return number(c.spdk.request_dma_mib);
-    case Key::NoDmaCache:return c.spdk.cache_dma_buffers?"false":"true"; case Key::Hugepages:return c.spdk.no_huge?"false":"true";
-    case Key::SpdkMemory:return number(c.spdk.memory_mib);
-    case Key::SpdkChunkSize:return number(c.spdk.chunk_bytes>>20);
-    case Key::IdlePoll:return number(c.spdk.idle_poll_us);
-    case Key::AioInterrupts:return c.spdk.aio_interrupts?"true":"false";
-    case Key::RecoveryIoTimeout:return number(c.recovery_io_timeout_us);
-    case Key::CheckOnly:return c.check_only?"true":"false";
+    case Key::NodeConfigDir:
+      return c.membership.node_config_dir;
+    case Key::Heartbeat:
+      return number(c.membership.interval_seconds);
+    case Key::AdvertiseAddress:
+      return c.membership.advertise_address;
+    case Key::MetadataRecords:
+      return number(c.metadata.max_records);
+    case Key::MetadataMemory:
+      return number(c.metadata.max_bytes >> 20);
+    case Key::MetricsSample:
+      return number(c.rpc.metrics_sample_every);
+    case Key::MetricsInterval:
+      return number(c.metrics.interval_seconds);
+    case Key::MetricsTimeout:
+      return number(c.metrics.timeout_ms);
+    case Key::MetricsUrl:
+      return c.metrics.remote_write_url.empty() ? "disabled" : "configured (URL redacted)";
+    case Key::MetricsCluster:
+      return c.metrics.cluster;
+    case Key::MetricsNode:
+      return c.metrics.node.empty() ? "hostname (derived at startup)" : c.metrics.node;
+    case Key::MetricsToken:
+      return c.metrics.bearer_token_file.empty() ? "disabled" : "configured (path redacted)";
+    case Key::MetricsCa:
+      return c.metrics.ca_file.empty() ? "system trust store" : "configured (path redacted)";
+    case Key::IoEngine:
+      return std::string(IoEngineName(c.io_engine));
+    case Key::ListenAddress:
+      return c.rpc.listen_address;
+    case Key::AdminPort:
+      return number(c.admin_port);
+    case Key::ChunkMetaCheckpointInterval:
+      return number(c.chunk_meta_checkpoint.interval_us);
+    case Key::ChunkMetaCheckpointBatch:
+      return number(c.chunk_meta_checkpoint.batch_records);
+    case Key::JournalRecords:
+      return number(c.journal.max_segment_records);
+    case Key::Memory:
+      return number(c.memory.limit_bytes >> 20);
+    case Key::RuntimeReserve:
+      return number(c.memory.runtime_reserve_bytes >> 20);
+    case Key::WorkingHeadroom:
+      return number(c.memory.working_headroom_bytes >> 20);
+    case Key::RssHeadroom:
+      return number(c.memory.rss_headroom_bytes >> 20);
+    case Key::DeploymentMemory:
+      return number(c.memory.deployment_limit_bytes >> 20);
+    case Key::TailCache:
+      return number(c.store.tail_cache_bytes >> 20);
+    case Key::StopWritingCapacityRate:
+      return number(c.store.stop_writing_capacity_rate);
+    case Key::Connections:
+      return number(c.rpc.max_connections);
+    case Key::RequestTimeout:
+      return number(c.rpc.request_timeout_us);
+    case Key::DrainTimeout:
+      return number(c.rpc.rejected_drain_timeout_us);
+    case Key::AdminConnections:
+      return number(c.admin.max_connections);
+    case Key::Inflight:
+      return number(c.rpc.admission.max_inflight);
+    case Key::InflightBytes:
+      return number(c.rpc.admission.max_inflight_bytes);
+    case Key::ControlQps:
+      return number(c.rpc.admission.control.max_qps);
+    case Key::ReadQps:
+      return number(c.rpc.admission.read.max_qps);
+    case Key::WriteQps:
+      return number(c.rpc.admission.write.max_qps);
+    case Key::ReadRate:
+      return number(c.rpc.admission.read.mib_per_second);
+    case Key::WriteRate:
+      return number(c.rpc.admission.write.mib_per_second);
+    case Key::Window:
+      return number(c.rpc.admission.sample_window_us);
+    case Key::FiberStack:
+      return number(c.fiber_stack_bytes >> 10);
+    case Key::OpenHandles:
+      return number(c.handles.max_open_handles);
+    case Key::FdReserve:
+      return number(c.fd_reserve);
+    case Key::Cpu:
+      return c.placement.owner_cpu < 0 ? "auto" : number(c.placement.owner_cpu);
+    case Key::Numa:
+      return c.placement.numa_node < 0 ? "auto" : number(c.placement.numa_node);
+    case Key::Helpers: {
+      std::string out;
+      for (auto cpu : c.placement.helper_cpus) {
+        if (!out.empty()) out += ',';
+        out += number(cpu);
+      }
+      return out.empty() ? "auto" : out;
+    }
+    case Key::DiskDataDir:
+      return c.disk_data_dir;
+    case Key::DiskMetaDir:
+      return c.disk_meta_dir;
+    case Key::Format:
+      return c.spdk.format ? "true" : "false";
+    case Key::RepairTopology:
+      return c.mock_repair_topology.empty() ? "disabled" : c.mock_repair_topology;
+    case Key::ScrubInterval:
+      return number(c.repair.scrub_interval_us);
+    case Key::ScrubPages:
+      return number(c.repair.scrub_pages);
+    case Key::RepairRetry:
+      return number(c.repair.retry_interval_us);
+    case Key::RepairSourceAttempts:
+      return number(c.repair.attempts_per_source_set);
+    case Key::RepairRate:
+      return number(c.repair.io_mib_per_second);
+    case Key::RepairWindow:
+      return number(c.repair.window_pages);
+    case Key::BatchPages:
+      return number(c.spdk.batch_pages);
+    case Key::IoDepth:
+      return number(c.spdk.max_inflight_io);
+    case Key::RequestDmaMemory:
+      return number(c.spdk.request_dma_mib);
+    case Key::NoDmaCache:
+      return c.spdk.cache_dma_buffers ? "false" : "true";
+    case Key::Hugepages:
+      return c.spdk.no_huge ? "false" : "true";
+    case Key::SpdkMemory:
+      return number(c.spdk.memory_mib);
+    case Key::SpdkChunkSize:
+      return number(c.spdk.chunk_bytes >> 20);
+    case Key::IdlePoll:
+      return number(c.spdk.idle_poll_us);
+    case Key::AioInterrupts:
+      return c.spdk.aio_interrupts ? "true" : "false";
+    case Key::RecoveryIoTimeout:
+      return number(c.recovery_io_timeout_us);
+    case Key::CheckOnly:
+      return c.check_only ? "true" : "false";
   }
   return {};
 }
 std::string ChunkServerConfigLoader::Describe(const ChunkServerConfig& c) {
-  std::ostringstream out; out<<"config port="<<c.port<<" source=command-line\n";
-  out<<"config backend="<<BackendName(c)<<" source=derived mode=static\n";
-  if(c.origins.contains("device-mib"))
-    out<<"config device-mib="<<(c.spdk.device_bytes>>20)<<" source=derived mode=static\n";
-  for(const auto& option:Options()) {
-    const auto found=c.origins.find(option.name); const auto origin=found==c.origins.end()?ConfigOrigin::Default:found->second;
-    out<<"config "<<option.name<<'='<<Value(c,option.key)<<" source=";
-    switch(origin) { case ConfigOrigin::Default:out<<"default";break; case ConfigOrigin::Environment:out<<"environment";break;
-      case ConfigOrigin::CommandLine:out<<"command-line";break; case ConfigOrigin::Derived:out<<"derived";break; }
-    out<<" mode="<<(IsOnline(option.key,true,true)?"dynamic":"static")<<'\n';
+  std::ostringstream out;
+  out << "config port=" << c.port << " source=command-line\n";
+  out << "config backend=" << BackendName(c) << " source=derived mode=static\n";
+  if (c.origins.contains("device-mib"))
+    out << "config device-mib=" << (c.spdk.device_bytes >> 20) << " source=derived mode=static\n";
+  for (const auto& option : Options()) {
+    const auto found = c.origins.find(option.name);
+    const auto origin = found == c.origins.end() ? ConfigOrigin::Default : found->second;
+    out << "config " << option.name << '=' << Value(c, option.key) << " source=";
+    switch (origin) {
+      case ConfigOrigin::Default:
+        out << "default";
+        break;
+      case ConfigOrigin::Environment:
+        out << "environment";
+        break;
+      case ConfigOrigin::CommandLine:
+        out << "command-line";
+        break;
+      case ConfigOrigin::Derived:
+        out << "derived";
+        break;
+    }
+    out << " mode=" << (IsOnline(option.key, true, true) ? "dynamic" : "static") << '\n';
   }
-  out<<"memory_plan external="<<c.memory_plan.external_bytes<<" control_stacks="<<c.memory_plan.control_stack_bytes
-     <<" connection_stacks="<<c.memory_plan.connection_stack_bytes<<" planned="<<c.memory_plan.planned_bytes
-     <<" deployment_required="<<c.memory_plan.required_deployment_bytes<<'\n';
+  out << "memory_plan external=" << c.memory_plan.external_bytes
+      << " control_stacks=" << c.memory_plan.control_stack_bytes
+      << " connection_stacks=" << c.memory_plan.connection_stack_bytes << " planned=" << c.memory_plan.planned_bytes
+      << " deployment_required=" << c.memory_plan.required_deployment_bytes << '\n';
   return out.str();
 }
 std::string ChunkServerConfigLoader::Usage() {
-  std::string result="usage: kytestore_chunkserver PORT --disk-data-dir=DIR --disk-meta-dir=DIR [options]\n"
-                     "SPDK AIO opens device.img in the data directory. CLI overrides KYTE_UPPER_CASE environment.\n";
-  for(const auto& option:Options()) result+="  --"+std::string(option.name)+(option.flag?"[=true|false]":"=VALUE")+'\n';
+  std::string result =
+      "usage: kytestore_chunkserver PORT --disk-data-dir=DIR --disk-meta-dir=DIR [options]\n"
+      "SPDK AIO opens device.img in the data directory. CLI overrides KYTE_UPPER_CASE environment.\n";
+  for (const auto& option : Options())
+    result += "  --" + std::string(option.name) + (option.flag ? "[=true|false]" : "=VALUE") + '\n';
   return result;
 }
-}
+}  // namespace kyte::v2::local

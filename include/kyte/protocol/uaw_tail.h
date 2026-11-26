@@ -1,7 +1,7 @@
 #pragma once
 #include "kyte/io_deadline.h"
-#include "kyte/protocol/uaw_redo.h"
 #include "kyte/protocol/rs_codec.h"
+#include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::protocol {
 // Turn one versioned redo window into an ordinary parity equation over the padded tail.
@@ -12,8 +12,8 @@ class UawTail {
   // The prefix contains implied zero rows. Each new reply adds exactly the
   // previously untried subsets containing that reply to the search.
   static meta::Status RestoreWithNewest(const meta::ReadTail&, kytestore::EcLayout, std::span<const std::string> pieces,
-                                        std::span<const uint16_t> rows, size_t zero_rows,
-                                        const v2::local::IoDeadline&, std::string& verified);
+                                        std::span<const uint16_t> rows, size_t zero_rows, const v2::local::IoDeadline&,
+                                        std::string& verified);
   static bool Parity(std::string_view window, const meta::ReadTail& cut, uint64_t group, kytestore::EcLayout ec,
                      uint16_t ordinal, std::string& parity) {
     UawRedo last;

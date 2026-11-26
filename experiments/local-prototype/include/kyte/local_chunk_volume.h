@@ -1,6 +1,7 @@
 #pragma once
-#include "kyte/local_protected_io.h"
 #include <thread>
+
+#include "kyte/local_protected_io.h"
 namespace kyte::v2 {
 enum class LocalCrashPoint { kNone, kAfterFragments, kAfterRename };
 // Durable one-chunk local integration prototype. Locks metadata directory for its
@@ -15,8 +16,12 @@ class LocalChunkVolume {
   uint64_t Write(uint64_t offset, const std::vector<uint8_t>& bytes, const Protection& protection,
                  uint64_t expected_generation, LocalCrashPoint crash = LocalCrashPoint::kNone);
   std::vector<uint8_t> Read(uint64_t offset, uint64_t size);
+
  private:
-  struct Page { uint64_t receipt; uint64_t offset; };
+  struct Page {
+    uint64_t receipt;
+    uint64_t offset;
+  };
   void CheckThread() const;
   void Load();
   void Save(LocalCrashPoint crash);
@@ -30,4 +35,4 @@ class LocalChunkVolume {
   int lock_fd_ = -1;
   bool poisoned_ = false;
 };
-}
+}  // namespace kyte::v2

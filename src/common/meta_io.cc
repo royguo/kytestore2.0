@@ -1,11 +1,10 @@
 #include "kyte/protocol/meta_io.h"
+
 #include <cstring>
 
 namespace kyte::protocol {
 using v2::local::Crc32c;
-bool MetaIoWire::Matches(const ControlFrame::Frame& f) {
-  return std::string_view(f.data(), kMagic.size()) == kMagic;
-}
+bool MetaIoWire::Matches(const ControlFrame::Frame& f) { return std::string_view(f.data(), kMagic.size()) == kMagic; }
 void MetaIoWire::Encode(Header h, std::string_view body, ControlFrame::Frame& f) {
   if (body.size() > kMaxBody) meta::RecordFormat::TooLarge();
   meta::RowWriter w;
@@ -34,19 +33,22 @@ bool MetaIoWire::SendReadMap(int fd, const Header& h, const meta::BlobReadMap& m
   const auto count = static_cast<uint32_t>(map.blocks.size());
   for (uint32_t i = 0;; ++i) {
     meta::RowWriter body;
-    if (!i) body(meta::Status{}, uint32_t{0}, map.info, count);
-    else body(i);
+    if (!i)
+      body(meta::Status{}, uint32_t{0}, map.info, count);
+    else
+      body(i);
     if (count) body(map.blocks[i]);
     ControlFrame::Frame frame;
     Encode(h, body.data, frame);
-    if (!ControlSocket::Transfer(fd, frame, true, deadline) ||
-        !ControlSocket::Transfer(fd, body.data, true, deadline)) return false;
+    if (!ControlSocket::Transfer(fd, frame, true, deadline) || !ControlSocket::Transfer(fd, body.data, true, deadline))
+      return false;
     if (i + 1 >= count) return true;
   }
 }
 kytestore::client::Result MetaIoWire::ReceiveReadMap(int fd, const Header& h, meta::RowReader& first,
-    meta::BlobId expected, meta::BlobReadMap& out, const v2::local::IoDeadline& deadline,
-    kytestore::memory::InstanceBudget::Lease* retained) {
+                                                     meta::BlobId expected, meta::BlobReadMap& out,
+                                                     const v2::local::IoDeadline& deadline,
+                                                     kytestore::memory::InstanceBudget::Lease* retained) {
   using kytestore::client::Code;
   meta::BlobReadMap map;
   uint32_t count;
@@ -66,8 +68,8 @@ kytestore::client::Result MetaIoWire::ReceiveReadMap(int fd, const Header& h, me
   for (uint32_t i = 1; i < count; ++i) {
     ControlFrame::Frame frame;
     Header reply;
-    if (!ControlSocket::Transfer(fd, frame, false, deadline) || !Decode(frame, reply) ||
-        reply.op != h.op || reply.scope != h.scope || reply.id != h.id)
+    if (!ControlSocket::Transfer(fd, frame, false, deadline) || !Decode(frame, reply) || reply.op != h.op ||
+        reply.scope != h.scope || reply.id != h.id)
       return {Code::kUnavailable, "incomplete Blob read map"};
     auto frame_charge = charge.Sibling();
     frame_charge.Grow(uint64_t(reply.size) + 32);

@@ -1,4 +1,5 @@
 #include "blob_read_maps.h"
+
 #include <chrono>
 
 namespace kytestore::blob {
@@ -31,7 +32,8 @@ Status BlobReadMaps::Refresh(BlobId id, BlobMetrics::Refresh reason, View& view)
     if (active != pending_.end()) {
       request = active->second;
       metrics_.JoinedRefresh();
-      const auto remaining = std::chrono::microseconds(BlobDeadline::Current().Capped(directory_.TimeoutUs()).Remaining());
+      const auto remaining =
+          std::chrono::microseconds(BlobDeadline::Current().Capped(directory_.TimeoutUs()).Remaining());
       if (!request->ready.wait_for(lock, remaining, [&] { return request->done; }))
         return {KYTESTORE_DEADLINE_EXCEEDED, "waiting for a shared Blob map refresh"};
       lock.unlock();  // Releasing a handle's old map can destroy many groups.

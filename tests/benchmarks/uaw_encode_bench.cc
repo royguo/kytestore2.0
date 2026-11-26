@@ -1,8 +1,9 @@
-#include "stripe_encoder.h"
-#include "kyte/crc32c.h"
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+
+#include "kyte/crc32c.h"
+#include "stripe_encoder.h"
 
 int main(int argc, char** argv) {
   constexpr size_t stripe = 512U << 10;
@@ -36,8 +37,7 @@ int main(int argc, char** argv) {
       const auto bytes = std::string_view(input).substr(i, append_size);
       auto step = encoder.Encode(plan, &proof, tail, bytes, window);
       if (verify) {
-        for (const auto& unit : step.protection)
-          checksum = kyte::v2::local::ExtendCrc32c(checksum, unit);
+        for (const auto& unit : step.protection) checksum = kyte::v2::local::ExtendCrc32c(checksum, unit);
       }
       encoder.Acknowledge(step);
       ++proof.version;
@@ -53,6 +53,6 @@ int main(int argc, char** argv) {
   const auto start = std::chrono::steady_clock::now();
   for (size_t i = 0; i < rounds; ++i) encode_stripe(false);
   const auto elapsed = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
-  std::printf("append_bytes,stripes,us_per_stripe,checksum\n%zu,%zu,%.3f,%u\n", append_size, rounds,
-              elapsed / rounds, checksum);
+  std::printf("append_bytes,stripes,us_per_stripe,checksum\n%zu,%zu,%.3f,%u\n", append_size, rounds, elapsed / rounds,
+              checksum);
 }

@@ -1,21 +1,28 @@
+#include <unistd.h>
+
+#include <algorithm>
+
 #include "kyte/control/endpoint_pool.h"
 #include "kytestore/log.h"
-#include <algorithm>
-#include <unistd.h>
 
 namespace kyte::control {
 AttemptResult AttemptResult::Transport(Result status, bool submitted) {
   if (status.code == Code::kUnsupported || status.code == Code::kInvalidArgument || status.code == Code::kOutOfMemory)
     return {std::move(status), AttemptSource::Local};
-  status.control_hint = {FailureScope::Endpoint, submitted ? Execution::MayHaveApplied : Execution::NoEffectThisAttempt};
+  status.control_hint = {FailureScope::Endpoint,
+                         submitted ? Execution::MayHaveApplied : Execution::NoEffectThisAttempt};
   return {std::move(status), AttemptSource::Transport};
 }
 ControlEndpointPool::ControlEndpointPool(Service service, RetryOptions options, Clock clock)
-    : service_(service), options_(options), clock_(clock), jitter_(clock() ^ reinterpret_cast<uintptr_t>(this) ^ getpid()) {}
+    : service_(service),
+      options_(options),
+      clock_(clock),
+      jitter_(clock() ^ reinterpret_cast<uintptr_t>(this) ^ getpid()) {}
 void ControlEndpointPool::ReplaceEndpoints(std::span<const Endpoint> addresses) {
   std::lock_guard guard(mutex_);
   if (std::equal(addresses.begin(), addresses.end(), peers_.begin(), peers_.end(),
-                 [](const auto& a, const auto& p) { return a == p->address; })) return;
+                 [](const auto& a, const auto& p) { return a == p->address; }))
+    return;
   std::vector<PeerPtr> fresh;
   fresh.reserve(addresses.size());
   for (const auto& address : addresses) {
@@ -32,7 +39,7 @@ RetryStats ControlEndpointPool::Stats() const {
   return stats_;
 }
 ControlEndpointPool::Ticket ControlEndpointPool::Acquire(const std::vector<PeerPtr>& visited, const PeerPtr& same,
-                                                        const EndpointPreference* preference) {
+                                                         const EndpointPreference* preference) {
   std::lock_guard guard(mutex_);
   Ticket ticket;
   const auto now = clock_();
@@ -42,8 +49,12 @@ ControlEndpointPool::Ticket ControlEndpointPool::Acquire(const std::vector<PeerP
     auto& p = peers_[i];
     ticket.foreign |= p->foreign;
     if (p->probing || p->until > now ||
-        std::any_of(visited.begin(), visited.end(), [&](const auto& old) { return old->address == p->address; })) return false;
-    if (p->until) { p->probing = true; ++stats_.probes; }
+        std::any_of(visited.begin(), visited.end(), [&](const auto& old) { return old->address == p->address; }))
+      return false;
+    if (p->until) {
+      p->probing = true;
+      ++stats_.probes;
+    }
     ticket.peer = p;
     ticket.generation = p->generation;
     ticket.slots = count - std::min(count - 1, visited.size());
@@ -58,7 +69,8 @@ ControlEndpointPool::Ticket ControlEndpointPool::Acquire(const std::vector<PeerP
   if (preference) {
     size_t start = preference->affinity % count;
     if (preference->observer) {
-      auto it = std::find_if(peers_.begin(), peers_.end(), [&](const auto& p) { return p->address == *preference->observer; });
+      auto it = std::find_if(peers_.begin(), peers_.end(),
+                             [&](const auto& p) { return p->address == *preference->observer; });
       if (it != peers_.end()) start = it - peers_.begin();
     }
     if (take(start, false)) return ticket;
@@ -83,16 +95,21 @@ void ControlEndpointPool::Complete(const Ticket& ticket, const AttemptResult& at
   if (peer.generation != ticket.generation) return;
   const auto& result = attempt.status;
   const bool was_probe = peer.probing;
-  if (local_timeout || attempt.source == AttemptSource::Local || result.control_hint.scope == FailureScope::Dependency) {
+  if (local_timeout || attempt.source == AttemptSource::Local ||
+      result.control_hint.scope == FailureScope::Dependency) {
     if (peer.probing) Cool(peer, options_.initial_cooldown_us, clock_());
   } else if (result.control_hint.scope == FailureScope::Endpoint || result.code == Code::kNamespaceMismatch) {
     peer.foreign |= result.code == Code::kNamespaceMismatch;
     if (peer.probing || peer.foreign || ++peer.failures >= options_.failures_to_open) {
-      const auto base = peer.probing ? peer.backoff + std::min(peer.backoff, UINT64_MAX - peer.backoff) : options_.initial_cooldown_us;
+      const auto base = peer.probing ? peer.backoff + std::min(peer.backoff, UINT64_MAX - peer.backoff)
+                                     : options_.initial_cooldown_us;
       Cool(peer, base, clock_());
     }
   } else {
-    if (peer.probing) { ++stats_.recovered; ++peer.generation; }
+    if (peer.probing) {
+      ++stats_.recovered;
+      ++peer.generation;
+    }
     peer.probing = peer.foreign = false;
     peer.until = peer.backoff = peer.failures = 0;
   }
@@ -102,15 +119,16 @@ void ControlEndpointPool::Complete(const Ticket& ticket, const AttemptResult& at
   guard.unlock();
   if (opened) {
     LOG_EVERY_N_SECONDS(WARNING, 5, "control_endpoint_cooling service=%s endpoint=%s:%u code=%s until_us=%llu probe=%u",
-        service_ == Service::Root ? "RS" : "MS", peer.address.ip.c_str(), peer.address.port,
-        kytestore::client::CodeName(result.code), static_cast<unsigned long long>(until), unsigned(was_probe));
+                        service_ == Service::Root ? "RS" : "MS", peer.address.ip.c_str(), peer.address.port,
+                        kytestore::client::CodeName(result.code), static_cast<unsigned long long>(until),
+                        unsigned(was_probe));
   } else {
     LOG_EVERY_N_SECONDS(INFO, 5, "control_endpoint_recovered service=%s endpoint=%s:%u",
-        service_ == Service::Root ? "RS" : "MS", peer.address.ip.c_str(), peer.address.port);
+                        service_ == Service::Root ? "RS" : "MS", peer.address.ip.c_str(), peer.address.port);
   }
 }
 Result ControlEndpointPool::Run(RetryBudget& budget, Replay replay, const Send& send,
-                                 const EndpointPreference* preferred, const Refresh& refresh) {
+                                const EndpointPreference* preferred, const Refresh& refresh) {
   std::vector<PeerPtr> visited;
   PeerPtr same;
   unsigned same_retries = 0;
@@ -127,11 +145,18 @@ Result ControlEndpointPool::Run(RetryBudget& budget, Replay replay, const Send& 
     auto ticket = Acquire(visited, same, !sent ? preferred : nullptr);
     if (!ticket.peer) {
       foreign |= ticket.foreign;
-      if (same) { visited.push_back(std::move(same)); same_retries = 0; continue; }
+      if (same) {
+        visited.push_back(std::move(same));
+        same_retries = 0;
+        continue;
+      }
       if (!refresh || refreshed || dependency) break;
       refreshed = true;
       auto discovery = refresh(budget);
-      if (!discovery.ok()) { last = std::move(discovery); break; }
+      if (!discovery.ok()) {
+        last = std::move(discovery);
+        break;
+      }
       continue;
     }
     const auto remaining = budget.deadline.Remaining();
@@ -157,13 +182,14 @@ Result ControlEndpointPool::Run(RetryBudget& budget, Replay replay, const Send& 
       throw;
     }
     const bool transport_failure = outcome.source == AttemptSource::Transport;
-    const bool expired = attempt_deadline.Expired() &&
-                         (budget.deadline.Expired() || allowance < RetryOptions::kMinTimeoutSampleUs);
+    const bool expired =
+        attempt_deadline.Expired() && (budget.deadline.Expired() || allowance < RetryOptions::kMinTimeoutSampleUs);
     Complete(ticket, outcome, expired && transport_failure);
     last = std::move(outcome.status);
     const auto hint = last.control_hint;
     if (last.ok() || hint.execution == Execution::OperationDecided) return last;
-    if (replay != Replay::ReadOnly && (hint.execution == Execution::MayHaveApplied || last.code == Code::kOutcomeUnknown)) {
+    if (replay != Replay::ReadOnly &&
+        (hint.execution == Execution::MayHaveApplied || last.code == Code::kOutcomeUnknown)) {
       if (!unknown) unknown = kytestore::client::UnknownMutation(last);
       if (replay == Replay::ConfirmedNoEffectOnly) break;
     }
@@ -187,4 +213,4 @@ Result ControlEndpointPool::Run(RetryBudget& budget, Replay replay, const Send& 
   if (budget.deadline.Expired()) return {Code::kDeadlineExceeded, "control request deadline expired"};
   return last;
 }
-}
+}  // namespace kyte::control

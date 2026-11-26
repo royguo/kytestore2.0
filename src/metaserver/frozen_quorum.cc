@@ -1,13 +1,16 @@
 #include "kyte/meta/frozen_quorum.h"
+
 #include <algorithm>
 #include <bit>
+
 #include "kyte/protocol/read_sources.h"
 
 namespace kyte::meta {
 bool FrozenQuorum::Healthy(const GroupRecord& g, size_t i) {
   if (!g.fences[i] || (g.isolated_slots & (UINT64_C(1) << i))) return false;
   if (i < g.observations.size() && g.observations[i] &&
-      g.observations[i]->info.disposition.health != kytestore::ReplicaHealth::Healthy) return false;
+      g.observations[i]->info.disposition.health != kytestore::ReplicaHealth::Healthy)
+    return false;
   const auto& f = *g.fences[i];
   return !f.absent && f.stable.unique_id && f.stable.unique_id == g.chunk.plan.replicas[i].unique_id &&
          f.stable.disposition.phase == kytestore::ChunkPhase::Frozen &&
@@ -35,8 +38,10 @@ bool FrozenQuorum::Replicas(const GroupRecord& g, uint64_t& end, uint64_t& eligi
       end = g.fences[i]->stable.length;
       digest = g.fences[i]->content_digest;
     }
-    if (agrees(i)) ++votes;
-    else --votes;
+    if (agrees(i))
+      ++votes;
+    else
+      --votes;
   }
   votes = 0;
   eligible = 0;
@@ -51,8 +56,9 @@ bool FrozenQuorum::Replicas(const GroupRecord& g, uint64_t& end, uint64_t& eligi
 bool FrozenQuorum::Stripes(const GroupRecord& g, uint64_t& stripes, uint64_t& eligible) {
   const auto& p = g.chunk.plan;
   const size_t k = p.ec.data_units, formal = k + p.ec.parity_units;
-  if (!k || !p.packet_bytes || !p.ec.stripe_size_bytes || formal > ReadMapInfo::kMaxSlots ||
-      g.fences.size() < formal || g.fences.size() != p.replicas.size()) return false;
+  if (!k || !p.packet_bytes || !p.ec.stripe_size_bytes || formal > ReadMapInfo::kMaxSlots || g.fences.size() < formal ||
+      g.fences.size() != p.replicas.size())
+    return false;
   std::array<uint64_t, ReadMapInfo::kMaxSlots> lengths{};
   size_t n = 0;
   for (size_t i = 0; i < formal; ++i)
@@ -65,7 +71,8 @@ bool FrozenQuorum::Stripes(const GroupRecord& g, uint64_t& stripes, uint64_t& el
   eligible = 0;
   for (size_t i = 0; i < formal; ++i) {
     if (Healthy(g, i) && g.fences[i]->stable.length <= p.unit_capacity_bytes &&
-        g.fences[i]->stable.length / p.packet_bytes >= stripes) eligible |= UINT64_C(1) << i;
+        g.fences[i]->stable.length / p.packet_bytes >= stripes)
+      eligible |= UINT64_C(1) << i;
   }
   return true;
 }
@@ -107,9 +114,15 @@ FrozenTailPlan FrozenQuorum::Uaw(const GroupRecord& g) {
   for (size_t i = formal; i < g.fences.size(); ++i) {
     if (!Healthy(g, i) || g.fences[i]->stable.length < plan.redo_end) continue;
     const auto bit = UINT64_C(1) << i;
-    if (!plan.redo_end) { plan.eligible |= bit; continue; }
+    if (!plan.redo_end) {
+      plan.eligible |= bit;
+      continue;
+    }
     const auto& f = *g.fences[i];
-    if (f.fence.writer.redo_end != plan.redo_end || !f.redo) { plan.probe_slots |= bit; continue; }
+    if (f.fence.writer.redo_end != plan.redo_end || !f.redo) {
+      plan.probe_slots |= bit;
+      continue;
+    }
     if (tail && *tail != *f.redo) return plan;
     tail = &*f.redo;
     plan.eligible |= bit;
@@ -122,21 +135,25 @@ FrozenTailPlan FrozenQuorum::Uaw(const GroupRecord& g) {
   }
   if (tail->visible > p.capacity_bytes - plan.prefix || tail->window_start < progress.redo_window_start) return plan;
   plan.end += tail->visible;
-  if (plan.end < g.confirmed || (plan.end == g.confirmed ?
-      progress.tail_digest != tail->digest || progress.version != tail->version : tail->version <= progress.version)) return plan;
-  plan.proof = ReadTail{0, p.key.placement_revision, p.writer_epoch, tail->version, plan.prefix,
-                        plan.end, tail->window_start, plan.redo_end, tail->digest};
+  if (plan.end < g.confirmed ||
+      (plan.end == g.confirmed ? progress.tail_digest != tail->digest || progress.version != tail->version
+                               : tail->version <= progress.version))
+    return plan;
+  plan.proof = ReadTail{0,        p.key.placement_revision, p.writer_epoch, tail->version, plan.prefix,
+                        plan.end, tail->window_start,       plan.redo_end,  tail->digest};
   const auto used = (tail->visible + p.packet_bytes - 1) / p.packet_bytes;
   bool short_data = false, all_touched_frozen = true;
   for (size_t i = 0; i < g.fences.size(); ++i) {
     if (i >= used && i < formal) continue;
-    if (!Healthy(g, i)) all_touched_frozen = false;
+    if (!Healthy(g, i))
+      all_touched_frozen = false;
     else if (i < used && g.fences[i]->stable.length < plan.DataEnd(p, i)) {
       plan.eligible &= ~(UINT64_C(1) << i);
       short_data = true;
     }
   }
-  if (CoversTail(p, *plan.proof, plan.eligible)) plan.step = FrozenTailPlan::Step::Verify;
+  if (CoversTail(p, *plan.proof, plan.eligible))
+    plan.step = FrozenTailPlan::Step::Verify;
   else if (all_touched_frozen && short_data && !g.previous_redo_end && tail->previous_end >= floor) {
     // A missing receipt cannot disprove an ACK. All participants in this fanout
     // are frozen and its data is physically incomplete. Try exactly one predecessor.

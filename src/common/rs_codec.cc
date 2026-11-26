@@ -1,4 +1,5 @@
 #include "kyte/protocol/rs_codec.h"
+
 #include <algorithm>
 
 namespace kyte::protocol {

@@ -1,8 +1,8 @@
 #pragma once
-#include "kyte/control/endpoint_pool.h"
-
-#include "kyte/root/membership.h"
 #include <atomic>
+
+#include "kyte/control/endpoint_pool.h"
+#include "kyte/root/membership.h"
 
 namespace kyte::root {
 struct RootCall;
@@ -20,9 +20,11 @@ class RootServerClient final : public RootService {
   Result Discover(ServiceDirectory&, control::RetryBudget&) const override;
   Result PublishMeta(const MetaServerReport&) override;
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t session) override;
-  Result Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint&, uint64_t timeout_us = UINT64_MAX, uint64_t* session = nullptr) const override;
+  Result Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint&, uint64_t timeout_us = UINT64_MAX,
+                 uint64_t* session = nullptr) const override;
   Result ListDisks(const DiskPage&, std::vector<LiveDisk>&, uint64_t timeout_us = UINT64_MAX) const override;
   control::RetryStats Stats() const { return peers_.Stats(); }
+
  private:
   struct Exchange;
   void Run(Exchange&, control::RetryBudget&) const;

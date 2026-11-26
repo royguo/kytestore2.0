@@ -1,11 +1,12 @@
 #include "blob_io.h"
 #include "blob_read_batch.h"
 #ifdef KYTE_BLOB_DATA_CLIENT
+#include <bit>
+#include <cstring>
+
 #include "kyte/meta/blob_validation.h"
 #include "kyte/protocol/read_sources.h"
 #include "kyte/protocol/uaw_tail.h"
-#include <bit>
-#include <cstring>
 
 namespace kytestore::blob {
 using namespace kyte::meta;
@@ -50,8 +51,9 @@ uint64_t BlobIo::ReadAttempt::Eligible(const ReadSlice& slice, unsigned count, E
       if (f.disk != source.target) continue;
       const bool same_unit = f.chunk == source.id && f.uid == source.uid;
       const bool overlaps = start < f.offset + f.length && f.offset < end;
-      if (f.scope == ReadSources::FaultScope::Disk ? (!refreshed || same_unit) :
-          same_unit && (f.scope == ReadSources::FaultScope::Instance || overlaps)) {
+      if (f.scope == ReadSources::FaultScope::Disk
+              ? (!refreshed || same_unit)
+              : same_unit && (f.scope == ReadSources::FaultScope::Instance || overlaps)) {
         mask &= ~ReadSources::Bit(slot);
         break;
       }
@@ -60,28 +62,31 @@ uint64_t BlobIo::ReadAttempt::Eligible(const ReadSlice& slice, unsigned count, E
   return mask;
 }
 
-void BlobIo::ReadAttempt::Observe(const ReadSlice::Unit& unit, uint64_t offset, uint64_t length,
-                                   const Status& s, bool cooling) {
+void BlobIo::ReadAttempt::Observe(const ReadSlice::Unit& unit, uint64_t offset, uint64_t length, const Status& s,
+                                  bool cooling) {
   if (!ReadSources::SourceFailure(s.code)) {
     // The SDK could not try this route, so a different map cannot explain the failure.
     refresh_reason.reset();
     return;
   }
   if (refresh_reason && ReadSources::Stale(s.code)) refresh_reason = BlobMetrics::StaleSource;
-  if (cooling) { skipped = true; return; }
+  if (cooling) {
+    skipped = true;
+    return;
+  }
   const auto scope = ReadSources::Scope(s.code);
   if (faults.size() < ReadMapInfo::kMaxSlots && ReserveFaults())
     faults.push_back({unit.target, unit.id, unit.uid, offset, length, scope});
 }
 
-Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, ReplicaType type, EcLayout ec,
-                             size_t count, uint64_t local, char* out) {
+Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, ReplicaType type, EcLayout ec, size_t count,
+                             uint64_t local, char* out) {
   const auto deadline = BlobDeadline::Current();
   const uint64_t eligible_slots = request.Eligible(slice, count, ec);
   if (!eligible_slots) return {KYTESTORE_UNAVAILABLE, "no eligible source for the requested extent"};
   auto eligible = [&](size_t i) { return (eligible_slots & (UINT64_C(1) << i)) != 0; };
-  const unsigned primary = !BlobValidation::IsEc(type) && eligible_slots
-                               ? disks_.Prefer(slice, eligible_slots) : slice.slot;
+  const unsigned primary =
+      !BlobValidation::IsEc(type) && eligible_slots ? disks_.Prefer(slice, eligible_slots) : slice.slot;
   uint64_t alternatives = eligible_slots & ~ReadSources::Bit(primary);
   bool cooling = false;
   Status first{KYTESTORE_UNAVAILABLE, "primary does not cover the adopted extent"};
@@ -120,19 +125,20 @@ Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, Repli
   BlobDeadline recovery(request.refreshed ? deadline : deadline.Capped(remaining - remaining / 4));
   auto recovered = Recover(request, slice, ec, local, eligible_slots & ~ReadSources::Bit(slice.slot), out);
   if (recovered.code == KYTESTORE_UNAVAILABLE && !first.ok() && eligible(slice.slot)) return first;
-  if (recovered.ok()) runtime_->metrics.Served(slice.tail && local >= slice.tail->parity_prefix
-                                              ? BlobMetrics::EcTail : BlobMetrics::EcFull);
+  if (recovered.ok())
+    runtime_->metrics.Served(slice.tail && local >= slice.tail->parity_prefix ? BlobMetrics::EcTail
+                                                                              : BlobMetrics::EcFull);
   return recovered;
 }
 
-Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec, uint64_t local,
-                       uint64_t eligible, char* out) {
+Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec, uint64_t local, uint64_t eligible,
+                       char* out) {
   const size_t k = ec.data_units, p = ec.parity_units, packet = ec.stripe_size_bytes / k;
   const auto* cut = slice.tail && local >= slice.tail->parity_prefix ? &*slice.tail : nullptr;
   uint64_t used = 0, window = 0;
   if (cut) {
-    if (cut->protected_end <= cut->parity_prefix || cut->redo_end <= cut->redo_start ||
-        local > cut->protected_end || slice.length > cut->protected_end - local)
+    if (cut->protected_end <= cut->parity_prefix || cut->redo_end <= cut->redo_start || local > cut->protected_end ||
+        slice.length > cut->protected_end - local)
       return request.InvalidMapping("invalid published UAW extent");
     used = cut->protected_end - cut->parity_prefix;
     window = cut->redo_end - cut->redo_start;
@@ -143,8 +149,8 @@ Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec
   const auto zero_bytes = cut ? (k - (used + packet - 1) / packet) * packet : 0;
   if (!charge.TryGrow(sizeof(BlobReadBatch) + (k + p) * 1280 + used + zero_bytes + 4096))
     return {KYTESTORE_OUT_OF_MEMORY, "EC read workspace reservation exhausted"};
-  auto batch = std::make_shared<BlobReadBatch>(runtime_, id_, slice, ec, cut != nullptr, request.probe,
-                                               std::move(charge));
+  auto batch =
+      std::make_shared<BlobReadBatch>(runtime_, id_, slice, ec, cut != nullptr, request.probe, std::move(charge));
   std::vector<std::string> pieces(k + p);
   std::vector<uint16_t> rows;
   rows.reserve(k + p);
@@ -195,7 +201,8 @@ Status BlobIo::Recover(ReadAttempt& request, const ReadSlice& slice, EcLayout ec
     if (!reply.status.ok()) {
       request.Observe(slice.Source(input.slot), input.offset, input.length, reply.status, reply.cooling);
       if (failure.code == KYTESTORE_UNAVAILABLE || ReadSources::Stale(reply.status.code) ||
-          ReadSources::IntegrityError(reply.status.code)) failure = std::move(reply.status);
+          ReadSources::IntegrityError(reply.status.code))
+        failure = std::move(reply.status);
       continue;
     }
     rows.push_back(input.row);

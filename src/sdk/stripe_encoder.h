@@ -1,7 +1,9 @@
 #pragma once
-#include "kyte/meta/types.h"
-#include <memory>
 #include <openssl/evp.h>
+
+#include <memory>
+
+#include "kyte/meta/types.h"
 
 namespace kytestore::blob {
 // One step ends at or before the next stripe boundary. Data spans borrow the

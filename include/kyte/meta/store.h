@@ -1,10 +1,11 @@
 #pragma once
 
-#include "kyte/meta/maintenance.h"
 #include <compare>
 #include <functional>
 #include <span>
 #include <string>
+
+#include "kyte/meta/maintenance.h"
 
 namespace kyte::meta {
 // The numeric tag is the first byte of a version 1 MS storage key.
@@ -120,8 +121,7 @@ class Transaction {
   virtual uint64_t NowMicros() const = 0;
   virtual const StoreRow* Find(const StoreKey&) const = 0;
   // Both keys are inclusive. Reverse selects the last matching keys first.
-  virtual StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit,
-                          bool reverse = false) const = 0;
+  virtual StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse = false) const = 0;
   // Read one bounded batch in caller order. The SQL backend fetches all bodies in one query.
   virtual std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const {
     std::vector<GroupRecord> groups;

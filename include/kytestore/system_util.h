@@ -1,14 +1,15 @@
 #pragma once
-#include <charconv>
-#include <array>
-#include <string>
-#include <cstdint>
-#include <string_view>
-#include <chrono>
-#include <time.h>
 #include <pthread.h>
 #include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
+
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace kytestore {
 class SystemUtil {
@@ -22,8 +23,8 @@ class SystemUtil {
     constexpr char digits[] = "0123456789abcdef";
     out.resize(2 * bytes.size());
     for (size_t i = 0; i < bytes.size(); ++i) {
-      out[2*i] = digits[bytes[i] >> 4];
-      out[2*i+1] = digits[bytes[i] & 15];
+      out[2 * i] = digits[bytes[i] >> 4];
+      out[2 * i + 1] = digits[bytes[i] & 15];
     }
     return true;
   }
@@ -38,31 +39,31 @@ class SystemUtil {
   static long ThreadId() noexcept { return ::syscall(SYS_gettid); }
   static uint64_t UnixNanos() noexcept {
     timespec now{};
-    if(::clock_gettime(CLOCK_REALTIME,&now)!=0 || now.tv_sec<0) return 0;
-    constexpr uint64_t per_second=1000000000;
-    const auto seconds=static_cast<uint64_t>(now.tv_sec);
-    const auto nanos=static_cast<uint64_t>(now.tv_nsec);
-    return seconds>(UINT64_MAX-nanos)/per_second ? UINT64_MAX : seconds*per_second+nanos;
+    if (::clock_gettime(CLOCK_REALTIME, &now) != 0 || now.tv_sec < 0) return 0;
+    constexpr uint64_t per_second = 1000000000;
+    const auto seconds = static_cast<uint64_t>(now.tv_sec);
+    const auto nanos = static_cast<uint64_t>(now.tv_nsec);
+    return seconds > (UINT64_MAX - nanos) / per_second ? UINT64_MAX : seconds * per_second + nanos;
   }
-  static uint64_t UnixMicros() noexcept { return UnixNanos()/1000; }
-  static uint64_t UnixMillis() noexcept { return UnixNanos()/1000000; }
+  static uint64_t UnixMicros() noexcept { return UnixNanos() / 1000; }
+  static uint64_t UnixMillis() noexcept { return UnixNanos() / 1000000; }
   // ChunkServer captures this before preflight. Embedded stores capture it on first use.
   static uint64_t ProcessStartUnixNanos() noexcept {
-    static const uint64_t start=UnixNanos();
+    static const uint64_t start = UnixNanos();
     return start;
   }
   static uint64_t MonotonicNanos() noexcept {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
   }
-  static uint64_t MonotonicMicros() noexcept { return MonotonicNanos()/1000; }
-  static bool ParseUnsigned(std::string_view text,uint64_t& value) noexcept {
-    if(text.empty()) return false;
-    const auto result=std::from_chars(text.data(),text.data()+text.size(),value);
-    return result.ec==std::errc{} && result.ptr==text.data()+text.size();
+  static uint64_t MonotonicMicros() noexcept { return MonotonicNanos() / 1000; }
+  static bool ParseUnsigned(std::string_view text, uint64_t& value) noexcept {
+    if (text.empty()) return false;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), value);
+    return result.ec == std::errc{} && result.ptr == text.data() + text.size();
   }
-  static bool ParseCanonicalUnsigned(std::string_view text,uint64_t& value) noexcept {
-    return (text.size()<=1 || text.front()!='0') && ParseUnsigned(text,value);
+  static bool ParseCanonicalUnsigned(std::string_view text, uint64_t& value) noexcept {
+    return (text.size() <= 1 || text.front() != '0') && ParseUnsigned(text, value);
   }
 };
-}
+}  // namespace kytestore

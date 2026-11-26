@@ -1,8 +1,9 @@
 #include "meta_repair_topology.h"
-#include "photon_control_stream.h"
+
 #include "kyte/meta/blob_validation.h"
 #include "kyte/protocol/meta_io.h"
 #include "kyte/protocol/read_sources.h"
+#include "photon_control_stream.h"
 
 namespace kyte::v2::local {
 Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& view, RepairTopology& out) const {
@@ -11,9 +12,10 @@ Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& 
   const bool ec = meta::BlobValidation::IsEc(p.replica_type);
   const auto unit = std::find_if(p.replicas.begin(), p.replicas.end(),
                                  [&](const auto& r) { return r.target == target_ && r.unit_chunk_id == id; });
-  if (!meta::BlobValidation::ValidatePlan(p).ok() || unit == p.replicas.end() || (view.install_missing == bool(unit->unique_id)) ||
-      !chunk.seal_revision || view.revisions.seal != chunk.seal_revision ||
-      !view.revisions.placement || view.revisions.trim != chunk.trim.revision ||
+  if (!meta::BlobValidation::ValidatePlan(p).ok() || unit == p.replicas.end() ||
+      (view.install_missing == bool(unit->unique_id)) || !chunk.seal_revision ||
+      view.revisions.seal != chunk.seal_revision || !view.revisions.placement ||
+      view.revisions.trim != chunk.trim.revision ||
       (p.replica_type == meta::ReplicaType::EcUaw) != chunk.uaw.has_value() ||
       (chunk.uaw && chunk.uaw->units.size() != p.replicas.size()))
     return {Code::kConflict, "invalid sealed MS repair decision"};
@@ -44,7 +46,8 @@ Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& 
     const auto& r = source.replica;
     if (r.slot >= p.replicas.size()) return {Code::kProtocolError, "invalid repair source slot"};
     const auto bit = protocol::ReadSources::Bit(r.slot);
-    if ((seen & bit) || !(chunk.eligible_slots & bit)) return {Code::kConflict, "duplicate or ineligible repair source"};
+    if ((seen & bit) || !(chunk.eligible_slots & bit))
+      return {Code::kConflict, "duplicate or ineligible repair source"};
     seen |= bit;
     const auto& bound = p.replicas[r.slot];
     if (bound.target != r.target || r.slot == unit->slot || bound.unique_id != r.unique_id || !r.unique_id ||
@@ -54,8 +57,8 @@ Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& 
                             r.unit_chunk_id, r.target, r.unique_id, unit_end(r.slot)});
   }
   if (plan.sources.size() > 1) {
-    const auto start = protocol::ReadSources::Select(protocol::ReadSources::Mask(plan.sources.size()),
-                                                      protocol::ReadSources::Start());
+    const auto start =
+        protocol::ReadSources::Select(protocol::ReadSources::Mask(plan.sources.size()), protocol::ReadSources::Start());
     std::rotate(plan.sources.begin(), plan.sources.begin() + start, plan.sources.end());
   }
   out = std::move(plan);
@@ -69,7 +72,7 @@ Result MetaRepairTopologyClient::CheckInstallation(uint64_t id, const RepairTopo
   return Request(id, nullptr, &expected, limit);
 }
 Result MetaRepairTopologyClient::AuthorizeInstall(uint64_t id, const RepairTopology& expected, uint64_t uid,
-                                                 IoDeadline limit) {
+                                                  IoDeadline limit) {
   return Request(id, nullptr, &expected, limit, uid);
 }
 Result MetaRepairTopologyClient::Request(uint64_t id, RepairTopology* out, const RepairTopology* expected,
@@ -84,20 +87,25 @@ Result MetaRepairTopologyClient::Request(uint64_t id, RepairTopology* out, const
   body(id, target_);
   if (expected)
     body(staged_uid ? staged_uid : expected->target_uid,
-         meta::ReplicaRevisions{expected->revision, expected->placement_revision, expected->trim_revision, expected->source_revision});
+         meta::ReplicaRevisions{expected->revision, expected->placement_revision, expected->trim_revision,
+                                expected->source_revision});
   return peers_.Call(
       budget, expected ? control::Replay::IdempotentMutation : control::Replay::ReadOnly,
       [&](const kytestore::ChunkServerEndpoint& peer, const IoDeadline& deadline) -> control::AttemptResult {
         protocol::PhotonControlStream conn(deadline);
-        Wire::Header request{staged_uid ? Wire::Op::AuthorizeInstall : expected ? Wire::Op::WatchInstallation : Wire::Op::RepairTopology,
+        Wire::Header request{staged_uid ? Wire::Op::AuthorizeInstall
+                             : expected ? Wire::Op::WatchInstallation
+                                        : Wire::Op::RepairTopology,
                              directory.namespace_id,
                              deadline.Remaining(),
                              {0, id}};
         protocol::ControlFrame::Frame frame;
         Wire::Encode(request, body.data, frame);
-        if (!conn.Connect(peer)) return control::AttemptResult::Transport({Code::kUnavailable, "MS repair connection failed"}, false);
+        if (!conn.Connect(peer))
+          return control::AttemptResult::Transport({Code::kUnavailable, "MS repair connection failed"}, false);
         if (!conn.Send(frame) || !conn.Send(body.data) || !conn.Receive(frame))
-          return control::AttemptResult::Transport({Code::kUnavailable, "MS repair exchange failed"}, expected != nullptr);
+          return control::AttemptResult::Transport({Code::kUnavailable, "MS repair exchange failed"},
+                                                   expected != nullptr);
         Wire::Header reply;
         if (!Wire::Decode(frame, reply) || reply.op != request.op || reply.id != request.id ||
             reply.scope != request.scope)

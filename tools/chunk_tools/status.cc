@@ -1,10 +1,12 @@
-#include "tool.h"
-#include "kytestore/system_util.h"
 #include <curl/curl.h>
+
 #include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <sstream>
+
+#include "kytestore/system_util.h"
+#include "tool.h"
 
 namespace kytestore::tools {
 class AdminStatus {
@@ -45,8 +47,8 @@ class AdminStatus {
     return name.starts_with("disk_") || name == "queue_depth" || name == "chunk_meta_checkpoint_generation" ||
            name == "chunk_journal_sn" || name == "scrub_repair_attempts_total" ||
            name == "scrub_repair_completed_total" || name == "replica_repair_attempts_total" ||
-           name == "replica_repair_completed_total" || name == "store_fenced" ||
-           name == "metadata_state_records" || name == "reclaim_pending_chunks";
+           name == "replica_repair_completed_total" || name == "store_fenced" || name == "metadata_state_records" ||
+           name == "reclaim_pending_chunks";
   }
   static Value Sample(std::string value) {
     uint64_t integer;
@@ -61,9 +63,7 @@ class AdminStatus {
 Result ChunkTools::Status(const Options& o, Report& out) {
   if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) return {Code::kInternal, "initialize HTTP client"};
   struct CurlRuntime {
-    ~CurlRuntime() {
-      curl_global_cleanup();
-    }
+    ~CurlRuntime() { curl_global_cleanup(); }
   } runtime;
   std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> connection(curl_easy_init(), curl_easy_cleanup);
   if (!connection) return {Code::kOutOfMemory, "create HTTP client"};

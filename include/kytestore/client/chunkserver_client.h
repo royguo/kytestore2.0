@@ -1,12 +1,13 @@
 #pragma once
-#include <optional>
+#include <sys/uio.h>
 
-#include "kytestore/client/result.h"
 #include <cstddef>
 #include <memory>
-#include <string_view>
+#include <optional>
 #include <span>
-#include <sys/uio.h>
+#include <string_view>
+
+#include "kytestore/client/result.h"
 
 namespace kytestore::client {
 struct ClientGroupTrace;
@@ -20,33 +21,35 @@ class ChunkServerClient {
   ChunkServerClient(const ChunkServerClient&) = delete;
   ChunkServerClient& operator=(const ChunkServerClient&) = delete;
   Result Connect(const std::string& host, std::uint16_t port,
-                 std::uint64_t timeout_us = ClientOptions::kDefaultTimeoutUs,
-                 const ChunkServerTarget& expected={}, ChunkServerTarget* observed=nullptr);
+                 std::uint64_t timeout_us = ClientOptions::kDefaultTimeoutUs, const ChunkServerTarget& expected = {},
+                 ChunkServerTarget* observed = nullptr);
   Result SetTimeout(std::uint64_t timeout_us);
-  Result Create(std::uint64_t id,ChunkCreateProfile options = {},uint64_t* created_uid=nullptr);
+  Result Create(std::uint64_t id, ChunkCreateProfile options = {}, uint64_t* created_uid = nullptr);
   Result Append(std::uint64_t id, uint64_t unique_id, std::uint64_t expect_offset, std::string_view data);
-  Result AppendV(std::uint64_t id, uint64_t unique_id, uint64_t expect_offset,
-                 std::span<const std::string_view> parts, ClientGroupTrace* trace = nullptr,
-                 bool grouped = false, uint64_t* assigned_offset = nullptr,kytestore_append_info_t* info=nullptr);
-  Result MarkReadOnly(uint64_t id,uint64_t unique_id,uint64_t observed_eof);
+  Result AppendV(std::uint64_t id, uint64_t unique_id, uint64_t expect_offset, std::span<const std::string_view> parts,
+                 ClientGroupTrace* trace = nullptr, bool grouped = false, uint64_t* assigned_offset = nullptr,
+                 kytestore_append_info_t* info = nullptr);
+  Result MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t observed_eof);
   // Requires an explicitly bound node and disk. Only OK supplies a frozen
   // observation. Retry an uncertain outcome with the same UID and token.
-  Result SyncChunk(uint64_t id,uint64_t uid,uint64_t end);
-  Result FreezeChunk(uint64_t id,uint64_t unique_id,ChunkFreezeToken token,ChunkInfo& observation);
-  Result Seal(uint64_t id,kytestore_seal_info_t& decision,ChunkFreezeToken token={});
+  Result SyncChunk(uint64_t id, uint64_t uid, uint64_t end);
+  Result FreezeChunk(uint64_t id, uint64_t unique_id, ChunkFreezeToken token, ChunkInfo& observation);
+  Result Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreezeToken token = {});
   Result ScheduleInstall(uint64_t id);
-  Result Quarantine(uint64_t id,uint64_t logical_revision,uint64_t observed_journal_sn);
-  Result GetReplicaInfo(uint64_t id,ReplicaDescriptor& descriptor);
-  Result Repair(const ChunkRepairRequest&,ChunkRepairResult&);
-  Result OpenReplica(uint64_t id,ReplicaDescriptor& descriptor);
-  Result ReadIntoV(uint64_t id,uint64_t offset,std::span<const iovec> buffers);
-  Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag=0);
+  Result Quarantine(uint64_t id, uint64_t logical_revision, uint64_t observed_journal_sn);
+  Result GetReplicaInfo(uint64_t id, ReplicaDescriptor& descriptor);
+  Result Repair(const ChunkRepairRequest&, ChunkRepairResult&);
+  Result OpenReplica(uint64_t id, ReplicaDescriptor& descriptor);
+  Result ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers);
+  Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0);
   // Buffer may contain partial bytes on failure; caller must discard them.
-  Result ReadInto(std::uint64_t id, std::uint64_t offset, std::size_t length, void* output, ClientGroupTrace* trace = nullptr, uint64_t uid=0);
+  Result ReadInto(std::uint64_t id, std::uint64_t offset, std::size_t length, void* output,
+                  ClientGroupTrace* trace = nullptr, uint64_t uid = 0);
   Result Read(std::uint64_t id, std::uint64_t offset, std::size_t length, std::string& output);
   Result Trim(std::uint64_t id, std::uint64_t unique_id, std::uint64_t offset, std::uint64_t length);
   Result Delete(std::uint64_t id, std::uint64_t unique_id);
   void Close();
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

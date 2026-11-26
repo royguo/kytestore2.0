@@ -1,9 +1,12 @@
 #include "kyte/meta/tail_verification.h"
-#include "kyte/meta/blob_validation.h"
-#include "kyte/protocol/uaw_tail.h"
+
 #include <openssl/sha.h>
+
 #include <algorithm>
+
+#include "kyte/meta/blob_validation.h"
 #include "kyte/meta/frozen_quorum.h"
+#include "kyte/protocol/uaw_tail.h"
 
 namespace kyte::meta {
 Digest TailVerification::Hash(std::string_view bytes) {
@@ -20,8 +23,8 @@ std::string TailVerification::Parity(std::string_view bytes, uint32_t packet, ui
   }
   return equation;
 }
-Status TailVerification::Verify(const VerifyTailWork& w, const v2::local::IoDeadline& deadline,
-                                const Read& read, VerifiedTail& out) {
+Status TailVerification::Verify(const VerifyTailWork& w, const v2::local::IoDeadline& deadline, const Read& read,
+                                VerifiedTail& out) {
   const auto& p = w.plan;
   const auto& cut = w.cut;
   const size_t k = p.ec.data_units, formal = k + p.ec.parity_units;

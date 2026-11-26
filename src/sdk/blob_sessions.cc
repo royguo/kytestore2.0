@@ -1,6 +1,8 @@
 #include "blob_sessions.h"
-#include "kytestore/system_util.h"
+
 #include <algorithm>
+
+#include "kytestore/system_util.h"
 
 namespace kytestore::blob {
 using Op = BlobDirectory::Wire::Op;
@@ -17,7 +19,8 @@ Status BlobSessions::Start(BlobId id, const std::shared_ptr<BlobWriterLease>& wr
     std::lock_guard lock(mutex_);
     if (!worker_.joinable()) {
       auto charge = stack_.Sibling();
-      if (!charge.TryGrow(SystemUtil::NativeThreadStackBytes())) return {KYTESTORE_OUT_OF_MEMORY, "writer scheduler stack"};
+      if (!charge.TryGrow(SystemUtil::NativeThreadStackBytes()))
+        return {KYTESTORE_OUT_OF_MEMORY, "writer scheduler stack"};
       worker_ = std::thread(&BlobSessions::Run, this);
       stack_ = std::move(charge);
     }

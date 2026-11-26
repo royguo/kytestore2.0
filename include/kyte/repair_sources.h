@@ -1,7 +1,7 @@
 #pragma once
-#include "kyte/repair_client.h"
-#include "kyte/repair_bandwidth.h"
 #include "kyte/protocol/rs_codec.h"
+#include "kyte/repair_bandwidth.h"
+#include "kyte/repair_client.h"
 
 namespace kyte::v2::local {
 // Resolves a verified stream of target bytes from the distributed repair decision.

@@ -1,11 +1,12 @@
 #pragma once
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "kyte/chunk_types.h"
 #include "kyte/chunkserver_options.h"
 #include "kyte/local_chunk.h"
-#include <memory>
-#include <functional>
-#include <string>
-#include <vector>
 namespace kyte::v2::local {
 class PhotonChunkMetaCheckpoint;
 // Lifecycle-only journal. Each acknowledged Append is O_DIRECT + fdatasync.
@@ -23,25 +24,26 @@ class PhotonChunkJournal final : public ChunkLifecycle {
   Result Ready() const;
   Result Append(JournalRecord& record);
   Result Persist(std::uint64_t id, ChunkState& state) override;
-  Result Install(uint64_t id,ChunkState& state) override;
-  Result Replace(uint64_t id,uint64_t old_uid,ChunkState& state) override;
-  Result PhysicalDelete(uint64_t id,uint64_t delete_chunk_journal_sn) override;
-  void OnMaintenance(std::function<void()> segment_full,std::function<void()> checkpoint_published);
+  Result Install(uint64_t id, ChunkState& state) override;
+  Result Replace(uint64_t id, uint64_t old_uid, ChunkState& state) override;
+  Result PhysicalDelete(uint64_t id, uint64_t delete_chunk_journal_sn) override;
+  void OnMaintenance(std::function<void()> segment_full, std::function<void()> checkpoint_published);
   Result AdmitChange() const override;
   void SetSegmentRecords(uint64_t records);
   bool NeedsCheckpoint() const;
-  Result RecoverDirectory(MemoryLocalKV&,uint64_t& generation);
+  Result RecoverDirectory(MemoryLocalKV&, uint64_t& generation);
   Result PruneObsolete(const std::atomic<bool>& stopping);
   const JournalMaintenanceStats& Maintenance() const;
   Result Replay(std::uint64_t after_chunk_journal_sn, std::vector<JournalRecord>& records);
   JournalAnchor Anchor() const;
-  Result PublishChunkMetaCheckpoint(MemoryLocalKV& kv, PhotonChunkMetaCheckpoint& snapshot,
-                                    std::uint64_t generation, std::size_t batch_records=ChunkMetaCheckpointOptions{}.batch_records);
+  Result PublishChunkMetaCheckpoint(MemoryLocalKV& kv, PhotonChunkMetaCheckpoint& snapshot, std::uint64_t generation,
+                                    std::size_t batch_records = ChunkMetaCheckpointOptions{}.batch_records);
   void BindChunkMetaCheckpoint(MemoryLocalKV* kv, PhotonChunkMetaCheckpoint* chunk_meta_checkpoint);
   std::uint64_t LastChunkJournalSn() const override;
+
  private:
-  Result PublishInstance(uint64_t id,ChunkState& state,uint64_t replaces,bool install);
+  Result PublishInstance(uint64_t id, ChunkState& state, uint64_t replaces, bool install);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
-}
+}  // namespace kyte::v2::local

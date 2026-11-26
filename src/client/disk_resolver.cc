@@ -1,10 +1,10 @@
-#include "kyte/root/client.h"
-#include "kytestore/c/client.h"
 #include <cstring>
 
-kytestore_status_t kytestore_client_resolve_disk(void* context, const char* node, const char* disk,
-                                                 uint64_t timeout, kytestore_target_endpoint_t* out,
-                                                 kytestore_error_t* error) {
+#include "kyte/root/client.h"
+#include "kytestore/c/client.h"
+
+kytestore_status_t kytestore_client_resolve_disk(void* context, const char* node, const char* disk, uint64_t timeout,
+                                                 kytestore_target_endpoint_t* out, kytestore_error_t* error) {
   if (!context || !node || !disk || !out || !timeout) return KYTESTORE_INVALID_ARGUMENT;
   const auto& config = *static_cast<const kytestore_resolver_config_t*>(context);
   if (!config.rootserver_seeds || !config.namespace_id) return KYTESTORE_INVALID_ARGUMENT;

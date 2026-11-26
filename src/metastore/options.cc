@@ -1,4 +1,5 @@
 #include "kyte/metastore/options.h"
+
 #include <charconv>
 #include <cstdlib>
 
@@ -7,8 +8,8 @@ Result MetaStoreOptions::Validate() const {
   if (backend != "mysql") return {Code::kUnsupported, "unsupported metastore backend"};
   for (const auto* value : {&host, &database, &user, &password, &tls_ca})
     if (value->find('\0') != std::string::npos) return {Code::kInvalidArgument, "NUL in MySQL connection option"};
-  if (host.empty() || database.empty() || user.empty() || !port || !pool_size ||
-      pool_wait.count() <= 0 || !io_timeout_seconds)
+  if (host.empty() || database.empty() || user.empty() || !port || !pool_size || pool_wait.count() <= 0 ||
+      !io_timeout_seconds)
     return {Code::kInvalidArgument, "MySQL requires an endpoint, database, user, positive pool size and timeouts"};
   return {};
 }

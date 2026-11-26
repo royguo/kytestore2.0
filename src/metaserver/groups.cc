@@ -1,9 +1,11 @@
-#include "kyte/meta/service.h"
-#include "kyte/meta/blob_validation.h"
-#include "kyte/protocol/uaw_redo.h"
+#include <unistd.h>
+
 #include <algorithm>
 #include <cstring>
-#include <unistd.h>
+
+#include "kyte/meta/blob_validation.h"
+#include "kyte/meta/service.h"
+#include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
 Status Service::Placement(const Mutation& m, BlobId id, Targets& disks, std::optional<uint64_t> opening_session,
@@ -36,15 +38,15 @@ Status Service::Placement(const Mutation& m, BlobId id, Targets& disks, std::opt
     }
     return status;
   });
-  if (!s.ok() || !needed || b.state.sealed_prefix_end == b.state.CapacityEnd())
-    return s;
+  if (!s.ok() || !needed || b.state.sealed_prefix_end == b.state.CapacityEnd()) return s;
   const auto slots = BlobValidation::Slots(b.state.replica_type, b.state.ec, b.state.replica_count);
   if (!slots || slots > ReadMapInfo::kMaxSlots) return {KYTESTORE_CORRUPTION, "invalid stored placement width"};
   std::shared_ptr<const PlacementPolicy> policy;
   s = placement_.Get(m.call, slots, policy);
   return s.ok() ? policy->Select(slots, PlacementPolicy::Seed(id, m.operation_id), disks, avoid, failed) : s;
 }
-PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& targets, std::optional<ChunkKey> predecessor) {
+PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& targets,
+                                std::optional<ChunkKey> predecessor) {
   ChunkPlan p;
   p.key = {Next(tx, "chunk"), b.next_index++, 1};
   p.writer_epoch = b.epoch;
@@ -76,8 +78,7 @@ PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& t
       slot.ordinal = static_cast<uint16_t>(i < parity ? i : i < redo ? i - parity : i - redo);
     }
     // Replicas share a physical chunk ID across disks. EC units have individual IDs.
-    if (i == 0 || slot.unit_chunk_id != p.key.chunk_id)
-      tx.Put({Table::Physical, slot.unit_chunk_id}, p.key.chunk_id);
+    if (i == 0 || slot.unit_chunk_id != p.key.chunk_id) tx.Put({Table::Physical, slot.unit_chunk_id}, p.key.chunk_id);
     p.replicas.push_back(std::move(slot));
   }
   GroupRecord g;
@@ -95,26 +96,21 @@ PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& t
   return {std::move(p), predecessor, g.creation_tag};
 }
 std::optional<ChunkKey> Service::Predecessor(Transaction& tx, const BlobRecord& b) {
-  if (b.active)
-    return Group(tx, b.active).chunk.plan.key;
-  auto last =
-      tx.Range({Table::Mapping, b.state.blob.low}, {Table::Mapping, b.state.blob.low, UINT64_MAX}, 1, true);
-  if (last.empty())
-    return std::nullopt;
+  if (b.active) return Group(tx, b.active).chunk.plan.key;
+  auto last = tx.Range({Table::Mapping, b.state.blob.low}, {Table::Mapping, b.state.blob.low, UINT64_MAX}, 1, true);
+  if (last.empty()) return std::nullopt;
   return Group(tx, std::get<uint64_t>(last.front().second)).chunk.plan.key;
 }
 Status Service::WriterCheck(Transaction& tx, const WriterPosition& p, BlobRecord& b) const {
   auto s = Load(tx, p.owner.blob, b);
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   // Sealed replica repair can advance the reader's map during this lease.
   // Each caller separately checks its active ChunkKey or transition predecessor.
   if (!p.owner.session_id || !Live(tx, p.owner.session_id) || b.owner != p.owner.session_id ||
       b.epoch != p.owner.epoch || !p.map_version || p.map_version > b.state.map_version ||
       b.state.sealed_prefix_end != p.sealed_prefix_end)
     return {KYTESTORE_CONFLICT, "writer session, epoch or sealed prefix changed"};
-  if (b.recovering || b.pending)
-    return {KYTESTORE_BUSY, "writer is fenced by a pending operation"};
+  if (b.recovering || b.pending) return {KYTESTORE_BUSY, "writer is fenced by a pending operation"};
   return {};
 }
 bool Service::SameUnit(const ReplicaSlot& a, const ReplicaSlot& b, bool allow_unbound) {
@@ -125,8 +121,8 @@ Status Service::ValidateUaw(const ChunkPlan& p, const UawProgress& proof, bool d
   const auto length = proof.protected_length;
   const uint64_t stripe = p.ec.stripe_size_bytes;
   const size_t k = p.ec.data_units, formal = k + p.ec.parity_units, count = formal + p.ec.parity_units;
-  if (p.replica_type != ReplicaType::EcUaw || p.layout_version != 1 || !stripe || length > p.capacity_bytes ||
-      !k || !p.ec.parity_units || stripe != k * p.packet_bytes || proof.units.size() != count || p.replicas.size() != count)
+  if (p.replica_type != ReplicaType::EcUaw || p.layout_version != 1 || !stripe || length > p.capacity_bytes || !k ||
+      !p.ec.parity_units || stripe != k * p.packet_bytes || proof.units.size() != count || p.replicas.size() != count)
     return {KYTESTORE_CONFLICT, "UAW proof has the wrong layout or extent"};
   const auto tail = length % stripe;
   if (proof.parity_prefix != length - tail || (!proof.version && length) ||
@@ -140,16 +136,16 @@ Status Service::ValidateUaw(const ChunkPlan& p, const UawProgress& proof, bool d
     uint64_t end = proof.parity_prefix / k;
     if (i < k) {
       const uint64_t begin = i * uint64_t(p.packet_bytes);
-      if (tail > begin)
-        end += std::min<uint64_t>(tail - begin, p.packet_bytes);
+      if (tail > begin) end += std::min<uint64_t>(tail - begin, p.packet_bytes);
     }
     if (i < formal && (r.valid_end != end || (end && !r.version)))
       return {KYTESTORE_CONFLICT, "formal unit end is inconsistent"};
     // Physical redo ends remain monotonic when a completed stripe retires its logical window.
     if (i >= formal && (r.valid_end > p.redo_capacity_bytes || r.valid_end != proof.units[formal].valid_end ||
-        proof.redo_window_start > r.valid_end || (!tail && proof.redo_window_start != r.valid_end) ||
-        (tail && (r.tail_digest != proof.tail_digest || r.version != proof.version ||
-         r.valid_end - proof.redo_window_start < std::min<uint64_t>(tail, p.packet_bytes) + protocol::UawRedo::kBytes))))
+                        proof.redo_window_start > r.valid_end || (!tail && proof.redo_window_start != r.valid_end) ||
+                        (tail && (r.tail_digest != proof.tail_digest || r.version != proof.version ||
+                                  r.valid_end - proof.redo_window_start <
+                                      std::min<uint64_t>(tail, p.packet_bytes) + protocol::UawRedo::kBytes))))
       return {KYTESTORE_CONFLICT, "redo units do not protect the same unfinished stripe"};
   }
   return {};
@@ -157,26 +153,26 @@ Status Service::ValidateUaw(const ChunkPlan& p, const UawProgress& proof, bool d
 Status Service::Progress(GroupRecord& g, const TailProgress& t) {
   auto& p = g.chunk.plan;
   const auto n = t.confirmed_length;
-  if (t.key != p.key || n < g.confirmed || n > p.capacity_bytes)
-    return {KYTESTORE_CONFLICT, "invalid continuous end"};
+  if (t.key != p.key || n < g.confirmed || n > p.capacity_bytes) return {KYTESTORE_CONFLICT, "invalid continuous end"};
   if (p.replica_type == ReplicaType::EcUaw) {
     if (!t.uaw || !t.receipts.empty() || t.uaw->protected_length != n)
       return {KYTESTORE_CONFLICT, "missing UAW tail evidence"};
     auto s = ValidateUaw(p, *t.uaw, false);
-    if (!s.ok())
-      return s;
+    if (!s.ok()) return s;
     const auto& old = g.chunk.uaw;
     if (old && (t.uaw->version < old->version || (n > g.confirmed && t.uaw->version == old->version) ||
                 (n == g.confirmed && (t.uaw->version != old->version || t.uaw->tail_digest != old->tail_digest))))
       return {KYTESTORE_CONFLICT, "conflicting UAW tail version"};
-    if (old) for (size_t i=0;i<old->units.size();++i) {
-      const auto& before=old->units[i];
-      const auto& after=t.uaw->units[i];
-      if (after.version<before.version || after.valid_end<before.valid_end ||
-          (after.version==before.version && (after.valid_end!=before.valid_end || after.tail_digest!=before.tail_digest)) ||
-          t.uaw->redo_window_start<old->redo_window_start)
-        return {KYTESTORE_CONFLICT,"physical receipt regressed or changed within one version"};
-    }
+    if (old)
+      for (size_t i = 0; i < old->units.size(); ++i) {
+        const auto& before = old->units[i];
+        const auto& after = t.uaw->units[i];
+        if (after.version < before.version || after.valid_end < before.valid_end ||
+            (after.version == before.version &&
+             (after.valid_end != before.valid_end || after.tail_digest != before.tail_digest)) ||
+            t.uaw->redo_window_start < old->redo_window_start)
+          return {KYTESTORE_CONFLICT, "physical receipt regressed or changed within one version"};
+      }
     g.chunk.uaw = *t.uaw;
     for (size_t i = 0; i < p.replicas.size(); ++i) p.replicas[i].unique_id = t.uaw->units[i].unit.unique_id;
   } else {
@@ -192,8 +188,7 @@ Status Service::Progress(GroupRecord& g, const TailProgress& t) {
       if (r.request_sn != first.request_sn || a.expect_offset != first.append.expect_offset ||
           a.request_length != first.append.request_length)
         return {KYTESTORE_CONFLICT, "replicas confirmed different terminal writes"};
-      if (r.slot >= seen.size() || seen[r.slot])
-        return {KYTESTORE_CONFLICT, "duplicate or unknown receipt slot"};
+      if (r.slot >= seen.size() || seen[r.slot]) return {KYTESTORE_CONFLICT, "duplicate or unknown receipt slot"};
       seen[r.slot] = true;
       auto& slot = p.replicas[r.slot];
       if (r.writer_epoch != p.writer_epoch || r.placement_revision != p.key.placement_revision || !r.request_sn ||
@@ -207,23 +202,18 @@ Status Service::Progress(GroupRecord& g, const TailProgress& t) {
         return {KYTESTORE_CONFLICT, "receipt does not confirm this extent on the planned instance"};
       slot.unique_id = a.unique_id;
     }
-    if (!t.receipts.empty())
-      g.last_request_sn = t.receipts.front().request_sn;
+    if (!t.receipts.empty()) g.last_request_sn = t.receipts.front().request_sn;
   }
   g.confirmed = n;
   return {};
 }
 Status Service::SetProgress(Transaction& tx, BlobRecord& b, const WriterProgress& w) {
-  if (w.outcome_unknown)
-    return {KYTESTORE_OUTCOME_UNKNOWN, "writer has an unresolved append"};
-  if (!b.active && !w.tail)
-    return {};
-  if (!b.active || !w.tail)
-    return {KYTESTORE_CONFLICT, "tail plan is missing or stale"};
+  if (w.outcome_unknown) return {KYTESTORE_OUTCOME_UNKNOWN, "writer has an unresolved append"};
+  if (!b.active && !w.tail) return {};
+  if (!b.active || !w.tail) return {KYTESTORE_CONFLICT, "tail plan is missing or stale"};
   auto g = Group(tx, b.active);
   auto s = Progress(g, *w.tail);
-  if (s.ok())
-    Save(tx, g);
+  if (s.ok()) Save(tx, g);
   return s;
 }
 Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decision<WriteView>& out) {
@@ -233,15 +223,11 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
       [&](Transaction& tx, Change& change) -> Status {
         BlobRecord b;
         auto s = Load(tx, id, b);
-        if (!s.ok())
-          return s;
-        if (!Live(tx, session))
-          return {KYTESTORE_CONFLICT, "writer session is inactive"};
-        if (b.pending)
-          return {KYTESTORE_BUSY, "blob has a pending control decision"};
+        if (!s.ok()) return s;
+        if (!Live(tx, session)) return {KYTESTORE_CONFLICT, "writer session is inactive"};
+        if (b.pending) return {KYTESTORE_BUSY, "blob has a pending control decision"};
         if (b.owner) {
-          if (!b.recovering && Live(tx, b.owner))
-            return {KYTESTORE_BUSY, "blob already has a writer"};
+          if (!b.recovering && Live(tx, b.owner)) return {KYTESTORE_BUSY, "blob already has a writer"};
           BeginFence(tx, b);
           if (b.owner) {
             change.pending = true;
@@ -256,16 +242,14 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         view.owner = {id, session, b.epoch};
         view.append_offset = b.state.sealed_prefix_end;
         if (view.append_offset < b.state.CapacityEnd()) {
-          if (disks.empty())
-            return {KYTESTORE_BUSY, "placement must be refreshed"};
+          if (disks.empty()) return {KYTESTORE_BUSY, "placement must be refreshed"};
           auto prior = Predecessor(tx, b);
           view.candidate = Allocate(tx, b, disks, prior);
         }
         Save(tx, b);
         const auto start = b.state.first_valid_offset;
         s = ReadMap(tx, b, ChunkRange{start, b.state.CapacityEnd() - start}, view.view);
-        if (s.ok())
-          change.value = std::move(view);
+        if (s.ok()) change.value = std::move(view);
         return s;
       },
       [&] { return Placement(m, id, disks, session); });
@@ -276,10 +260,8 @@ Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailP
   auto s = Transact(c, true, [&](Transaction& tx) -> Status {
     BlobRecord b;
     auto status = WriterCheck(tx, p, b);
-    if (!status.ok())
-      return status;
-    if (!b.active)
-      return {KYTESTORE_CONFLICT, "no active group"};
+    if (!status.ok()) return status;
+    if (!b.active) return {KYTESTORE_CONFLICT, "no active group"};
     auto g = Group(tx, b.active);
     status = Progress(g, t);
     if (status.ok()) {
@@ -288,8 +270,7 @@ Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailP
     }
     return status;
   });
-  if (s.ok())
-    out = end;
+  if (s.ok()) out = end;
   return s;
 }
 Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, PreparedChunk& out) {
@@ -303,10 +284,8 @@ Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, Pr
       [&](Transaction& tx, Change& change) -> Status {
         BlobRecord b;
         auto s = WriterCheck(tx, r.position, b);
-        if (!s.ok())
-          return s;
-        if (Predecessor(tx, b) != r.predecessor)
-          return {KYTESTORE_CONFLICT, "predecessor changed"};
+        if (!s.ok()) return s;
+        if (Predecessor(tx, b) != r.predecessor) return {KYTESTORE_CONFLICT, "predecessor changed"};
         if (b.prepared) {
           auto old = Group(tx, b.prepared);
           if (!r.replace_candidate) {
@@ -315,15 +294,13 @@ Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, Pr
           }
           if (old.chunk.plan.replicas.size() < 64 && (r.failed_create_slots >> old.chunk.plan.replicas.size()))
             return {KYTESTORE_INVALID_ARGUMENT, "failed Create slot outside private placement"};
-          if (*r.replace_candidate != old.chunk.plan.key)
-            return {KYTESTORE_CONFLICT, "candidate already changed"};
+          if (*r.replace_candidate != old.chunk.plan.key) return {KYTESTORE_CONFLICT, "candidate already changed"};
           DropCandidate(tx, b);
         } else if (r.replace_candidate)
           return {KYTESTORE_CONFLICT, "candidate already committed or retired"};
         if (b.state.sealed_prefix_end == b.state.CapacityEnd())
           return {KYTESTORE_OUT_OF_RANGE, "blob capacity reached"};
-        if (disks.empty())
-          return {KYTESTORE_BUSY, "placement must be refreshed"};
+        if (disks.empty()) return {KYTESTORE_BUSY, "placement must be refreshed"};
         change.value = Allocate(tx, b, disks, r.predecessor);
         Save(tx, b);
         return {};
@@ -332,21 +309,17 @@ Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, Pr
 }
 Status Service::CommitChunk(const Mutation& m, const CommitChunkRequest& r, CommittedChunk& out) {
   const auto id = r.writer.position.owner.blob;
-  return Decide(m, MutationMethod::CommitChunk, id.low,
-                Arguments().Add(r), out,
+  return Decide(m, MutationMethod::CommitChunk, id.low, Arguments().Add(r), out,
                 [&](Transaction& tx, Change& change) -> Status {
                   BlobRecord b;
                   auto s = WriterCheck(tx, r.writer.position, b);
-                  if (!s.ok())
-                    return s;
+                  if (!s.ok()) return s;
                   if (!b.prepared || b.prepared != r.candidate.chunk_id || Predecessor(tx, b) != r.predecessor)
                     return {KYTESTORE_CONFLICT, "candidate or predecessor is stale"};
                   auto g = Group(tx, b.prepared);
-                  if (g.chunk.plan.key != r.candidate)
-                    return {KYTESTORE_CONFLICT, "candidate placement changed"};
+                  if (g.chunk.plan.key != r.candidate) return {KYTESTORE_CONFLICT, "candidate placement changed"};
                   s = SetProgress(tx, b, r.writer);
-                  if (!s.ok())
-                    return s;
+                  if (!s.ok()) return s;
                   uint64_t cut = b.state.sealed_prefix_end, end = cut;
                   Digest digest{};
                   if (b.active) {
@@ -376,11 +349,9 @@ Status Service::CommitChunk(const Mutation& m, const CommitChunkRequest& r, Comm
                       return {KYTESTORE_CONFLICT, "each candidate unit needs its Create UID"};
                     for (size_t i = 0; i < uids.size(); ++i) plan.replicas[i].unique_id = uids[i];
                   }
-                  if (b.active)
-                    Seal(tx, b, cut - b.state.sealed_prefix_end);
+                  if (b.active) Seal(tx, b, cut - b.state.sealed_prefix_end);
                   g.chunk.plan.blob_start = cut;
-                  g.chunk.plan.capacity_bytes =
-                      std::min(g.chunk.plan.capacity_bytes, b.state.CapacityEnd() - cut);
+                  g.chunk.plan.capacity_bytes = std::min(g.chunk.plan.capacity_bytes, b.state.CapacityEnd() - cut);
                   g.confirmed = end - cut;
                   g.state = GroupState::Active;
                   b.active = b.prepared;

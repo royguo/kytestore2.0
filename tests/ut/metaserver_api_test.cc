@@ -1,8 +1,9 @@
+#include <cassert>
+#include <type_traits>
+
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/client.h"
 #include "kyte/meta/maintenance.h"
-#include <cassert>
-#include <type_traits>
 
 namespace kytestore::tests::metaserver_api {
 using namespace kyte::meta;
@@ -38,35 +39,35 @@ int Entry(int, char**) {
   options.replica_count = 0;
   options.replica_type = ReplicaType::EcUaw;
   assert(BlobValidation::ValidateCreate(options) == KYTESTORE_OK);
-  assert(BlobValidation::ValidateCreate(options,false) == KYTESTORE_UNSUPPORTED);
-  options.ec={4,2,262144};
+  assert(BlobValidation::ValidateCreate(options, false) == KYTESTORE_UNSUPPORTED);
+  options.ec = {4, 2, 262144};
   assert(BlobValidation::ValidateCreate(options) == KYTESTORE_OK);
   options.ec.stripe_size_bytes++;
   assert(BlobValidation::ValidateCreate(options) == KYTESTORE_INVALID_ARGUMENT);
-  options.ec={0,3,0};
+  options.ec = {0, 3, 0};
   assert(BlobValidation::ValidateCreate(options) == KYTESTORE_INVALID_ARGUMENT);
-  options.ec={};
-  options.replica_type=ReplicaType::EcAw;
+  options.ec = {};
+  options.replica_type = ReplicaType::EcAw;
   assert(BlobValidation::ValidateCreate(options) == KYTESTORE_OK);
   for (auto type : {ReplicaType::EcAw, ReplicaType::EcUaw}) {
-    options.replica_type=type;
+    options.replica_type = type;
     options.replica_count = 1;
     assert(BlobValidation::ValidateCreate(options) == KYTESTORE_INVALID_ARGUMENT);
     options.replica_count = 0;
-    for (auto dims : {EcLayout{3,1,0}, EcLayout{5,3,15000}, EcLayout{2,2,4096}}) {
-      options.ec=dims;
-      assert(BlobValidation::ValidateCreate(options)==KYTESTORE_OK);
+    for (auto dims : {EcLayout{3, 1, 0}, EcLayout{5, 3, 15000}, EcLayout{2, 2, 4096}}) {
+      options.ec = dims;
+      assert(BlobValidation::ValidateCreate(options) == KYTESTORE_OK);
     }
-    for (auto dims : {EcLayout{1,8,0}, EcLayout{3,4,0}, EcLayout{64,1,0}, EcLayout{4,0,0}}) {
-      options.ec=dims;
-      assert(BlobValidation::ValidateCreate(options)==KYTESTORE_INVALID_ARGUMENT);
+    for (auto dims : {EcLayout{1, 8, 0}, EcLayout{3, 4, 0}, EcLayout{64, 1, 0}, EcLayout{4, 0, 0}}) {
+      options.ec = dims;
+      assert(BlobValidation::ValidateCreate(options) == KYTESTORE_INVALID_ARGUMENT);
     }
   }
-  options.ec={48,16,0};
-  assert(BlobValidation::ValidateCreate(options)==KYTESTORE_INVALID_ARGUMENT);
-  options.replica_type=ReplicaType::EcAw;
-  assert(BlobValidation::ValidateCreate(options)==KYTESTORE_OK);
-  options.ec={};
+  options.ec = {48, 16, 0};
+  assert(BlobValidation::ValidateCreate(options) == KYTESTORE_INVALID_ARGUMENT);
+  options.replica_type = ReplicaType::EcAw;
+  assert(BlobValidation::ValidateCreate(options) == KYTESTORE_OK);
+  options.ec = {};
   options.replica_type = static_cast<ReplicaType>(UINT16_MAX);
   assert(BlobValidation::ValidateCreate(options) == KYTESTORE_INVALID_ARGUMENT);
   options.replica_type = ReplicaType::Replica;

@@ -1,3 +1,13 @@
 # Repository conventions
 
 Follow the [contribution guide](CONTRIBUTING.md) when changing code, comments, documentation or commit messages. The [documentation rules](docs/AGENTS.md) describe where to publish interface contracts, design discussions and benchmark results.
+
+## C and C++ code
+
+- Use Google C++ style and the repository's `.clang-format` with clang-format 16. The line limit is 120 columns. Keep long protocol strings and other indivisible literals byte-exact. Build and test with Clang and libc++. Keep implementation code compatible with libstdc++.
+- Give each operation one owning module. Put implementation helpers on the class that owns the invariant. Share reusable helpers in a named module or namespace. Avoid anonymous namespaces. Give translation-unit-only helpers internal linkage.
+- Prefer stateless policies with explicit inputs and results for placement, quorum decisions, validation and range arithmetic. Keep I/O, time, scheduling and persistence at their boundaries so policies can be tested independently.
+- Define shared structures, protocol encodings and configuration defaults once in their owning headers. Use a versioned envelope or an explicit version for durable and wire formats. Keep in-memory implementation details out of those formats. An incompatible change must update the owning version, validation, encoders, decoders and their tests together.
+- Document every struct field in English where it is declared. Explain its meaning to the consumer. Include units, coordinate space, identity scope, ownership, lifetime, default or sentinel when relevant. For collections and bitmasks, identify the element or bit index. Shared option and protocol fields need enough information to interpret them without inspecting a producer.
+- At multi-step entry points, explain the ordering that makes the operation correct, including admission, ownership, when results become visible or durable, and how failure or retry is handled. Put a comment at the decision it explains. Keep comments current when changing behavior.
+- Preserve resource ownership across async callbacks and documented ABI and wire layouts during readability changes. Verify formatting, the complete unit suite and the cases that exercise the edited paths before publishing.

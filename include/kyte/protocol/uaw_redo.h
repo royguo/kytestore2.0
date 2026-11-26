@@ -18,9 +18,8 @@ struct UawRedo {
 
   template <class Archive, class Self>
   static void Fields(Archive& io, Self& r, uint8_t& tag) {
-    io(tag, r.layout.data_units, r.layout.parity_units, r.ordinal, r.layout.stripe_size_bytes, r.group,
-       r.placement, r.epoch, r.version, r.stripe_begin, r.from, r.visible, r.payload_size, r.previous_end,
-       r.window_start, r.digest);
+    io(tag, r.layout.data_units, r.layout.parity_units, r.ordinal, r.layout.stripe_size_bytes, r.group, r.placement,
+       r.epoch, r.version, r.stripe_begin, r.from, r.visible, r.payload_size, r.previous_end, r.window_start, r.digest);
   }
   void AppendTo(std::string& payload) const {
     meta::RowWriter trailer;
@@ -42,12 +41,11 @@ struct UawRedo {
     Fields(r, v, tag);
     r(crc);
     v.kind = static_cast<Kind>(tag);
-    if (!r.bytes.empty() || crc != v2::local::Crc32c(record.substr(0, record.size() - 4)) || !v.group ||
-        !v.epoch || !v.placement || !v.version || v.ordinal >= v.layout.parity_units || !v.layout.data_units ||
+    if (!r.bytes.empty() || crc != v2::local::Crc32c(record.substr(0, record.size() - 4)) || !v.group || !v.epoch ||
+        !v.placement || !v.version || v.ordinal >= v.layout.parity_units || !v.layout.data_units ||
         !v.layout.stripe_size_bytes || v.layout.stripe_size_bytes % v.layout.data_units ||
-        v.stripe_begin % v.layout.stripe_size_bytes || v.from >= v.visible ||
-        v.visible >= v.layout.stripe_size_bytes || v.payload_size != data.size() ||
-        v.window_start > v.previous_end)
+        v.stripe_begin % v.layout.stripe_size_bytes || v.from >= v.visible || v.visible >= v.layout.stripe_size_bytes ||
+        v.payload_size != data.size() || v.window_start > v.previous_end)
       return false;
     const auto packet = v.layout.stripe_size_bytes / v.layout.data_units;
     if (v.kind == Kind::Delta) {
@@ -76,12 +74,14 @@ struct UawRedo {
       if (size > bytes.size() || size > end || !Decode(bytes.substr(bytes.size() - size), record) ||
           record.previous_end != end - size || record.group != group.chunk_id ||
           record.placement != group.placement_revision || record.epoch != epoch ||
-          !meta::BlobValidation::SameLayout(record.layout, layout) || record.ordinal != ordinal) return false;
+          !meta::BlobValidation::SameLayout(record.layout, layout) || record.ordinal != ordinal)
+        return false;
       if (first) {
         last = record;
         first = false;
       } else if (record.stripe_begin != last.stripe_begin || record.window_start != last.window_start ||
-                 record.visible != preceding_visible || record.version != preceding_version - 1) return false;
+                 record.visible != preceding_visible || record.version != preceding_version - 1)
+        return false;
       if (record.previous_end == last.window_start) return record.from == 0;
       if (record.kind != Kind::Delta || !record.from || record.previous_end < last.window_start) return false;
       preceding_visible = record.from;
@@ -91,6 +91,5 @@ struct UawRedo {
     }
     return false;
   }
-
 };
 }  // namespace kyte::protocol

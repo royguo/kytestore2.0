@@ -14,7 +14,7 @@ struct RootCall {
   std::vector<ChunkServerEndpoint> metas;
   bool submitted = false;
 
-  template<class Reader>
+  template <class Reader>
   Result Receive(Reader read) {
     RootWire::Frame data;
     if (!read(data)) return {Code::kUnavailable, "incomplete RootServer reply"};
@@ -29,7 +29,8 @@ struct RootCall {
     if (reply.count && ((request.op != RootWire::Request::List && request.op != RootWire::Request::Discover) ||
                         reply.count > request.page.limit))
       return {Code::kProtocolError, "unexpected directory record count"};
-    if (request.op == RootWire::Request::Resolve && (!MembershipPolicy::ValidEndpoint(reply.endpoint) || !reply.heartbeat.session))
+    if (request.op == RootWire::Request::Resolve &&
+        (!MembershipPolicy::ValidEndpoint(reply.endpoint) || !reply.heartbeat.session))
       return {Code::kProtocolError, "invalid RootServer route"};
     if (request.op == RootWire::Request::Report &&
         (!reply.heartbeat.session || (request.session && request.session != reply.heartbeat.session) ||

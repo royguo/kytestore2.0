@@ -7,7 +7,7 @@ packages=(ca-certificates curl git clang-16 libc++-16-dev libc++abi-16-dev cmake
     libmariadb-dev libjemalloc-dev libcurl4-openssl-dev protobuf-compiler libsnappy-dev)
 case "$*" in
     '') ;;
-    --with-tests) packages+=(default-mysql-client prometheus) ;;
+    --with-tests) packages+=(clang-format-16 default-mysql-client prometheus) ;;
     *) echo 'Usage: install-ubuntu-deps.sh [--with-tests]' >&2; exit 2 ;;
 esac
 apt-get update -q

@@ -1,12 +1,13 @@
-#include "blob_handle.h"
+#include <charconv>
+#include <new>
+#include <stdexcept>
+
 #include "blob_directory.h"
+#include "blob_handle.h"
 #include "kyte/meta/blob_validation.h"
 #include "kyte/root/membership.h"
 #include "kytestore/c/io_limits.h"
 #include "kytestore/system_util.h"
-#include <charconv>
-#include <new>
-#include <stdexcept>
 
 struct kytestore_blob_client {
   std::shared_ptr<kytestore::blob::BlobRuntime> runtime;
@@ -34,9 +35,7 @@ class BlobClient {
       return {KYTESTORE_INTERNAL, 0};
     }
   }
-  static kytestore_blob_status_t Public(const Status& s) noexcept {
-    return {s.code, s.cause_code};
-  }
+  static kytestore_blob_status_t Public(const Status& s) noexcept { return {s.code, s.cause_code}; }
 
   static kytestore_blob_status_t Catalog(kytestore_blob_client_t* client, kyte::protocol::MetaCatalogWire::Op op,
                                          BlobCreateOptions options, BlobId& id) noexcept {
@@ -47,14 +46,14 @@ class BlobClient {
       return {KYTESTORE_OUT_OF_MEMORY, KYTESTORE_OK};
     }
   }
-  template<class Action>
+  template <class Action>
   static kytestore_blob_status_t Metadata(kytestore_blob_client_t* client, BlobId id, Action&& action) {
     if (!client) return Closed;
     if (!kyte::meta::BlobValidation::ValidId(id)) return Invalid;
     if (!client->runtime->directory.Matches(id)) return {KYTESTORE_NAMESPACE_MISMATCH, KYTESTORE_OK};
     return Guard([&] { return Public(action(client->runtime->directory)); });
   }
-  template<class... Names>
+  template <class... Names>
   static kytestore_blob_status_t Bind(kytestore_blob_client_t* client, BlobId id, BlobDirectory::Wire::Op op,
                                       Names... names) {
     return Metadata(client, id, [&](BlobDirectory& directory) {
@@ -103,7 +102,8 @@ kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blob_string_view_t tex
 
 kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t options,
                                                    kytestore_blob_client_t** client) {
-  if (options.io_threads > KYTESTORE_BLOB_MAX_IO_THREADS || options.max_inflight_rpcs > KYTESTORE_BLOB_MAX_INFLIGHT_RPCS)
+  if (options.io_threads > KYTESTORE_BLOB_MAX_IO_THREADS ||
+      options.max_inflight_rpcs > KYTESTORE_BLOB_MAX_INFLIGHT_RPCS)
     return BlobClient::Invalid;
   auto endpoints = options.rootserver_endpoints;
   if (!client || *client || !endpoints.data || !endpoints.size) return BlobClient::Invalid;
@@ -120,8 +120,8 @@ kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t 
   }
 }
 
-kytestore_blob_status_t kytestore_blob_metrics_text(kytestore_blob_client_t* client, char* output,
-                                                       size_t capacity, size_t* required) {
+kytestore_blob_status_t kytestore_blob_metrics_text(kytestore_blob_client_t* client, char* output, size_t capacity,
+                                                    size_t* required) {
   if (required) *required = 0;
   if (!client) return BlobClient::Closed;
   if (!required || (!output && capacity)) return BlobClient::Invalid;
@@ -135,15 +135,11 @@ kytestore_blob_status_t kytestore_blob_metrics_text(kytestore_blob_client_t* cli
     return BlobClient::Ok;
   });
 }
-void kytestore_blob_client_release(kytestore_blob_client_t* client) {
-  delete client;
-}
-void kytestore_blob_handle_release(kytestore_blob_handle_t* handle) {
-  delete handle;
-}
+void kytestore_blob_client_release(kytestore_blob_client_t* client) { delete client; }
+void kytestore_blob_handle_release(kytestore_blob_handle_t* handle) { delete handle; }
 
-kytestore_blob_status_t kytestore_blob_create(kytestore_blob_client_t* client,
-                                              kytestore_blob_create_options_t options, kytestore_blob_id_t* id) {
+kytestore_blob_status_t kytestore_blob_create(kytestore_blob_client_t* client, kytestore_blob_create_options_t options,
+                                              kytestore_blob_id_t* id) {
   if (!id) return BlobClient::Invalid;
   *id = {};
   if (!client) return BlobClient::Closed;
@@ -153,7 +149,8 @@ kytestore_blob_status_t kytestore_blob_create(kytestore_blob_client_t* client,
                              {options.capacity_bytes,
                               static_cast<kytestore::ReplicaType>(options.replica_type),
                               {options.blob_name.data, options.blob_name.size},
-                              options.ec, options.replica_count},
+                              options.ec,
+                              options.replica_count},
                              *id);
 }
 
@@ -185,9 +182,8 @@ kytestore_blob_status_t kytestore_blob_hard_link(kytestore_blob_client_t* client
 kytestore_blob_status_t kytestore_blob_unlink(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                               kytestore_blob_string_view_t name) {
   if (!BlobValidation::ValidName(name)) return BlobClient::Invalid;
-  return BlobClient::Metadata(client, id, [&](auto& directory) {
-    return directory.Remove(id, std::string_view(name.data, name.size));
-  });
+  return BlobClient::Metadata(
+      client, id, [&](auto& directory) { return directory.Remove(id, std::string_view(name.data, name.size)); });
 }
 
 kytestore_blob_status_t kytestore_blob_list_names(kytestore_blob_client_t* client, kytestore_blob_id_t id,
@@ -203,7 +199,8 @@ kytestore_blob_status_t kytestore_blob_list_names(kytestore_blob_client_t* clien
     const auto cursor = after_name.size ? std::string_view(after_name.data, after_name.size) : std::string_view{};
     kytestore::BlobNamePage page;
     kytestore::memory::InstanceBudget::Lease retained(client->runtime->memory);
-    auto s = directory.RequestRetained(retained, kyte::protocol::MetaIoWire::Op::ListNames, id, page, id, cursor, limit);
+    auto s =
+        directory.RequestRetained(retained, kyte::protocol::MetaIoWire::Op::ListNames, id, page, id, cursor, limit);
     if (!s.ok()) return s;
     if (page.names.size() > limit || (page.has_more && page.names.size() != limit) ||
         (!page.names.empty() && page.names.front() <= cursor))
@@ -229,8 +226,8 @@ kytestore_blob_status_t kytestore_blob_open(kytestore_blob_client_t* client, kyt
     kytestore::memory::InstanceBudget::Lease charge(client->runtime->memory);
     charge.Grow(sizeof(kytestore::blob::BlobHandleState) + sizeof(kytestore::blob::BlobWriterLease) + 4096);
     auto h = std::make_unique<kytestore_blob_handle>();
-    h->state =
-        std::make_shared<kytestore::blob::BlobHandleState>(client->runtime, id, mode == KYTESTORE_BLOB_APPEND, std::move(charge));
+    h->state = std::make_shared<kytestore::blob::BlobHandleState>(client->runtime, id, mode == KYTESTORE_BLOB_APPEND,
+                                                                  std::move(charge));
     auto s = h->state->Open();
     if (s.ok()) *output = h.release();
     // Admission of the local handle is definite. Preserve uncertainty about a
@@ -256,21 +253,22 @@ kytestore_blob_status_t kytestore_blob_stat(kytestore_blob_client_t* client, kyt
                v.first_valid_offset,
                v.link_count,
                static_cast<uint16_t>(v.replica_type),
-               v.ec, v.replica_count};
+               v.ec,
+               v.replica_count};
     return BlobClient::Public(s);
   });
 }
 
-kytestore_blob_status_t kytestore_blob_truncate(kytestore_blob_client_t* client, kytestore_blob_id_t id,
-                                                uint64_t end) {
+kytestore_blob_status_t kytestore_blob_truncate(kytestore_blob_client_t* client, kytestore_blob_id_t id, uint64_t end) {
   return BlobClient::Metadata(client, id, [&](auto& directory) { return directory.Truncate(id, end); });
 }
 
-kytestore_blob_status_t kytestore_blob_ftruncate(kytestore_blob_client_t* client, kytestore_blob_id_t id, uint64_t before,
-                                                 uint64_t* first_valid_offset) {
+kytestore_blob_status_t kytestore_blob_ftruncate(kytestore_blob_client_t* client, kytestore_blob_id_t id,
+                                                 uint64_t before, uint64_t* first_valid_offset) {
   if (!first_valid_offset) return BlobClient::Invalid;
   *first_valid_offset = 0;
-  return BlobClient::Metadata(client, id, [&](auto& directory) { return directory.FTruncate(id, before, *first_valid_offset); });
+  return BlobClient::Metadata(client, id,
+                              [&](auto& directory) { return directory.FTruncate(id, before, *first_valid_offset); });
 }
 
 kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_client_t* client, kytestore_blob_id_t id) {
@@ -288,7 +286,8 @@ kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t* handle, c
   return BlobClient::Guard([&] {
     auto state = std::atomic_load(&handle->state);
     if (!state) return BlobClient::Closed;
-    return state->Submit({length ? static_cast<const char*>(data) : "", nullptr, result, nullptr, 0, length}, completion);
+    return state->Submit({length ? static_cast<const char*>(data) : "", nullptr, result, nullptr, 0, length},
+                         completion);
   });
 }
 

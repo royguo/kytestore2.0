@@ -14,6 +14,7 @@ class MetaHeartbeatWire : public ControlFrame {
   static root::Result Decode(const Frame&, MetaHeartbeat&);
   static void Reply(uint64_t namespace_id, uint64_t session, const root::Result&, Frame&);
   static root::Result CheckReply(uint64_t namespace_id, uint64_t session, const Frame&, bool* verified = nullptr);
+
  private:
   static constexpr std::string_view kPrefix = "KMS3";
 };

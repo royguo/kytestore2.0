@@ -1,7 +1,8 @@
 #pragma once
 
-#include "kyte/meta/types.h"
 #include <cstring>
+
+#include "kyte/meta/types.h"
 
 namespace kyte::meta {
 class BlobValidation {
@@ -20,10 +21,10 @@ class BlobValidation {
   }
   // Only Create accepts an omitted replication factor. Published routes carry the resolved count.
   static constexpr unsigned Slots(ReplicaType type, kytestore::EcLayout e, uint16_t replica_count) noexcept {
-    if (IsEc(type) && !replica_count)
-      return e.data_units + e.parity_units * (type == ReplicaType::EcUaw ? 2U : 1U);
+    if (IsEc(type) && !replica_count) return e.data_units + e.parity_units * (type == ReplicaType::EcUaw ? 2U : 1U);
     if (type == ReplicaType::Replica && !e.data_units && !e.parity_units && !e.stripe_size_bytes &&
-        replica_count <= ReadMapInfo::kMaxSlots) return replica_count;
+        replica_count <= ReadMapInfo::kMaxSlots)
+      return replica_count;
     return 0;
   }
   // Group-relative logical EOF translated to a replicated or full-stripe unit EOF.
@@ -55,7 +56,8 @@ class BlobValidation {
   static Status ValidatePlan(const ChunkPlan&);
   static Status ValidatePlan(const ChunkPlan& plan, const BlobState& blob) {
     if (plan.replica_type != blob.replica_type || plan.replica_count != blob.replica_count ||
-        !SameLayout(plan.ec, blob.ec)) return {KYTESTORE_PROTOCOL_ERROR, "group differs from Blob redundancy policy"};
+        !SameLayout(plan.ec, blob.ec))
+      return {KYTESTORE_PROTOCOL_ERROR, "group differs from Blob redundancy policy"};
     return ValidatePlan(plan);
   }
   // Both the caller and the catalog apply the same binary-name and placement policy.
@@ -65,7 +67,8 @@ class BlobValidation {
     switch (options.replica_type) {
       case KYTESTORE_REPLICA:
         return Slots(ReplicaType::Replica, options.ec, ResolveReplicaCount(ReplicaType::Replica, options.replica_count))
-                   ? KYTESTORE_OK : KYTESTORE_INVALID_ARGUMENT;
+                   ? KYTESTORE_OK
+                   : KYTESTORE_INVALID_ARGUMENT;
       case KYTESTORE_EC_AW:
       case KYTESTORE_EC_UAW: {
         const auto type = static_cast<ReplicaType>(options.replica_type);
@@ -81,7 +84,8 @@ class BlobValidation {
     return ValidateCreate(kytestore_blob_create_options_t{options.capacity_bytes,
                                                           static_cast<uint16_t>(options.replica_type),
                                                           {options.blob_name.data(), options.blob_name.size()},
-                                                          options.ec, options.replica_count},
+                                                          options.ec,
+                                                          options.replica_count},
                           uaw);
   }
 };

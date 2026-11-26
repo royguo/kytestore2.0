@@ -1,7 +1,8 @@
 #pragma once
-#include "blob_directory.h"
 #include <atomic>
 #include <thread>
+
+#include "blob_directory.h"
 
 namespace kytestore::blob {
 struct BlobWriterLease {
@@ -14,8 +15,14 @@ struct BlobWriterLease {
   // Foreground ownership is serialized by the handle. Publication skips a
   // transition until its writes become visible under the short snapshot lock.
   struct Updating {
-    explicit Updating(BlobWriterLease& w) : writer(w) { std::lock_guard lock(w.mutex); w.updating = true; }
-    ~Updating() { std::lock_guard lock(writer.mutex); writer.updating = false; }
+    explicit Updating(BlobWriterLease& w) : writer(w) {
+      std::lock_guard lock(w.mutex);
+      w.updating = true;
+    }
+    ~Updating() {
+      std::lock_guard lock(writer.mutex);
+      writer.updating = false;
+    }
     BlobWriterLease& writer;
   };
   bool updating = false, ready = false;

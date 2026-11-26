@@ -1,8 +1,9 @@
-#include "metaserver_fixture.h"
 #include <algorithm>
 #include <barrier>
 #include <cassert>
 #include <thread>
+
+#include "metaserver_fixture.h"
 
 namespace kytestore::tests::metaserver_placement {
 using namespace meta_fixture;
@@ -12,8 +13,7 @@ using Disks = std::vector<LiveDisk>;
 Disks Directory(unsigned nodes, unsigned per_node) {
   Disks disks;
   for (unsigned i = 0; i < nodes * per_node; ++i)
-    disks.push_back({std::to_string(i / per_node), std::to_string(1000 + i),
-                     {"127.0.0.1", uint16_t(2000 + i)}, i + 1});
+    disks.push_back({std::to_string(i / per_node), std::to_string(1000 + i), {"127.0.0.1", uint16_t(2000 + i)}, i + 1});
   return disks;
 }
 

@@ -1,6 +1,5 @@
 #pragma once
 
-#include "kyte/metastore/options.h"
 #include <initializer_list>
 #include <memory>
 #include <optional>
@@ -8,8 +7,12 @@
 #include <variant>
 #include <vector>
 
+#include "kyte/metastore/options.h"
+
 namespace kyte::metastore {
-struct MysqlBytes { std::string_view value; };
+struct MysqlBytes {
+  std::string_view value;
+};
 using MysqlParam = std::variant<std::nullptr_t, uint64_t, std::string_view, MysqlBytes>;
 using MysqlParams = std::initializer_list<MysqlParam>;
 using MysqlRows = std::vector<std::vector<std::optional<std::string>>>;
@@ -25,6 +28,7 @@ class MysqlPool {
   MysqlPool(const MysqlPool&) = delete;
   MysqlPool& operator=(const MysqlPool&) = delete;
   Result Acquire(std::unique_ptr<MysqlSession>&);
+
  private:
   std::shared_ptr<MysqlPoolState> state_;
 };
@@ -53,6 +57,7 @@ class MysqlSession {
   Result Commit();
   Result Rollback();
   void Discard() noexcept;
+
  private:
   friend class MysqlPool;
   struct Impl;
@@ -86,6 +91,7 @@ class MysqlSchemaBackend final : public SchemaBackend {
   Result Unlock() override;
   Result Version(std::string_view component, uint32_t& version) override;
   Result Publish(std::string_view component, uint32_t previous) override;
+
  private:
   MysqlSession& session_;
   std::string lock_;

@@ -1,15 +1,15 @@
 #pragma once
-#include "kytestore/client/control_hint.h"
-
-#include "kytestore/blob_types.h"
-#include "kytestore/chunk_options.h"
-#include "kytestore/protocol/chunk_pages.h"
-#include "kytestore/sdk_status.h"
 #include <array>
 #include <cstdint>
 #include <optional>
 #include <variant>
 #include <vector>
+
+#include "kytestore/blob_types.h"
+#include "kytestore/chunk_options.h"
+#include "kytestore/client/control_hint.h"
+#include "kytestore/protocol/chunk_pages.h"
+#include "kytestore/sdk_status.h"
 
 namespace kyte::meta {
 using kytestore::BlobId;
@@ -175,8 +175,15 @@ struct ReadTail {
   Digest digest{};
   bool operator==(const ReadTail&) const = default;
   static ReadTail From(uint16_t index, const ChunkPlan& plan, const UawProgress& proof) {
-    return {index, plan.key.placement_revision, plan.writer_epoch, proof.version, proof.parity_prefix,
-            proof.protected_length, proof.redo_window_start, proof.units.back().valid_end, proof.tail_digest};
+    return {index,
+            plan.key.placement_revision,
+            plan.writer_epoch,
+            proof.version,
+            proof.parity_prefix,
+            proof.protected_length,
+            proof.redo_window_start,
+            proof.units.back().valid_end,
+            proof.tail_digest};
   }
 };
 struct ReadGroup {
@@ -201,7 +208,11 @@ struct ReadSlice {
   const ReadMapBlock* block = nullptr;
   const ChunkPlan* plan = nullptr;
   std::optional<ReadTail> tail;
-  struct Unit { const kytestore::ChunkServerTarget& target; const kytestore::ChunkServerEndpoint& endpoint; uint64_t id, uid; };
+  struct Unit {
+    const kytestore::ChunkServerTarget& target;
+    const kytestore::ChunkServerEndpoint& endpoint;
+    uint64_t id, uid;
+  };
   Unit Source(size_t index) const {
     if (plan) {
       const auto& unit = plan->replicas[index];
@@ -252,10 +263,12 @@ struct WriterPosition {
 struct WriterProgress {
   WriterPosition position;
   std::optional<TailProgress> tail;  // Present while a group is active on this writer.
-  bool outcome_unknown = false;  // Some issued bytes have no definitive completion.
+  bool outcome_unknown = false;      // Some issued bytes have no definitive completion.
 };
 
-struct AdoptedEnd { uint64_t adopted_end = 0, map_version = 0; };
+struct AdoptedEnd {
+  uint64_t adopted_end = 0, map_version = 0;
+};
 struct PrepareChunkRequest {
   WriterPosition position;
   std::optional<ChunkKey> predecessor, replace_candidate;
@@ -273,32 +286,52 @@ struct CommittedChunk {
   ChunkPlan active;
   uint64_t old_adopted_end = 0, append_offset = 0, map_version = 0;
 };
-struct DurableEnd { uint64_t synced_end = 0, map_version = 0; };
-struct RetainedStart { uint64_t first_valid_offset = 0, map_version = 0; };
+struct DurableEnd {
+  uint64_t synced_end = 0, map_version = 0;
+};
+struct RetainedStart {
+  uint64_t first_valid_offset = 0, map_version = 0;
+};
 
 // An OK internal RPC can report that the durable operation is still running.
 // Only a completed decision can satisfy the corresponding public SDK call.
-struct Pending { uint64_t retry_after_us = 0; };
-template<class T>
+struct Pending {
+  uint64_t retry_after_us = 0;
+};
+template <class T>
 using Decision = std::variant<Pending, T>;
 
 enum class MutationMethod {
-  Unknown, CreateSession, CloseSession, CreateBlob, HardLinkBlob, RenameBlob, UnlinkBlob, DeleteBlob,
-  OpenWrite, SyncWriter, CloseWriter, TruncateBlob, FTruncateBlob, RecordChunkTrim,
-  PrepareChunk, CommitChunk
+  Unknown,
+  CreateSession,
+  CloseSession,
+  CreateBlob,
+  HardLinkBlob,
+  RenameBlob,
+  UnlinkBlob,
+  DeleteBlob,
+  OpenWrite,
+  SyncWriter,
+  CloseWriter,
+  TruncateBlob,
+  FTruncateBlob,
+  RecordChunkTrim,
+  PrepareChunk,
+  CommitChunk
 };
 
 struct OperationQuery {
   OperationId operation_id;
   MutationMethod method = MutationMethod::Unknown;
-  std::optional<BlobId> blob;  // Absent for cluster-scoped decisions, including CreateBlob.
+  std::optional<BlobId> blob;                  // Absent for cluster-scoped decisions, including CreateBlob.
   std::array<uint8_t, 32> arguments_digest{};  // Same canonical business arguments as the original mutation.
 };
 
 struct CompletedOperation {
   Status status;  // The original business status, even when QueryOperation itself succeeds.
-  std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd,
-               DurableEnd, RetainedStart, TrimDecision, PreparedChunk, CommittedChunk> value;
+  std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd, DurableEnd, RetainedStart, TrimDecision,
+               PreparedChunk, CommittedChunk>
+      value;
 };
 using OperationValue = decltype(CompletedOperation::value);
 struct OperationNotRecorded {};

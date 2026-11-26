@@ -1,5 +1,3 @@
-#include "kyte/metastore/mysql.h"
-#include "kytestore/c/status.h"
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -7,6 +5,9 @@
 #include <future>
 #include <iostream>
 #include <stdexcept>
+
+#include "kyte/metastore/mysql.h"
+#include "kytestore/c/status.h"
 
 namespace kytestore::experiments::blob_create {
 using namespace kyte::metastore;
@@ -25,19 +26,24 @@ std::unique_ptr<MysqlSession> Connect(MysqlPool& pool) {
 }
 void Setup(MysqlSession& db) {
   MysqlRows settings;
-  Check(db.Query("SELECT VERSION(),@@innodb_page_size,@@innodb_flush_log_at_trx_commit,@@log_bin,@@sync_binlog", {}, settings));
+  Check(db.Query("SELECT VERSION(),@@innodb_page_size,@@innodb_flush_log_at_trx_commit,@@log_bin,@@sync_binlog", {},
+                 settings));
   std::cout << "version page_bytes flush_at_commit binlog sync_binlog:";
   for (const auto& field : settings.at(0)) std::cout << ' ' << field.value();
   std::cout << '\n';
-  Check(db.Admin("CREATE TABLE probe_operations (scope BIGINT UNSIGNED, op BINARY(16), method SMALLINT UNSIGNED,"
-    "digest BINARY(32), code INT, result_id BIGINT UNSIGNED, expires BIGINT UNSIGNED, "
-    "PRIMARY KEY(scope,op), KEY(expires,scope,op)) ENGINE=InnoDB"));
-  Check(db.Admin("CREATE TABLE probe_blobs (id BIGINT UNSIGNED PRIMARY KEY, capacity BIGINT UNSIGNED, policy SMALLINT,"
-    "link_count INT UNSIGNED, writer_session BIGINT UNSIGNED NULL, epoch BIGINT UNSIGNED DEFAULT 0,"
-    "first_valid BIGINT UNSIGNED DEFAULT 0, sealed_end BIGINT UNSIGNED DEFAULT 0, synced_end BIGINT UNSIGNED DEFAULT 0,"
-    "tail BIGINT UNSIGNED NULL, next_chunk BIGINT UNSIGNED DEFAULT 0, version BIGINT UNSIGNED DEFAULT 1,"
-    "KEY(writer_session,id)) ENGINE=InnoDB"));
-  Check(db.Admin("CREATE TABLE probe_names (name VARBINARY(255) PRIMARY KEY, id BIGINT UNSIGNED, KEY(id,name)) ENGINE=InnoDB"));
+  Check(
+      db.Admin("CREATE TABLE probe_operations (scope BIGINT UNSIGNED, op BINARY(16), method SMALLINT UNSIGNED,"
+               "digest BINARY(32), code INT, result_id BIGINT UNSIGNED, expires BIGINT UNSIGNED, "
+               "PRIMARY KEY(scope,op), KEY(expires,scope,op)) ENGINE=InnoDB"));
+  Check(
+      db.Admin("CREATE TABLE probe_blobs (id BIGINT UNSIGNED PRIMARY KEY, capacity BIGINT UNSIGNED, policy SMALLINT,"
+               "link_count INT UNSIGNED, writer_session BIGINT UNSIGNED NULL, epoch BIGINT UNSIGNED DEFAULT 0,"
+               "first_valid BIGINT UNSIGNED DEFAULT 0, sealed_end BIGINT UNSIGNED DEFAULT 0, synced_end BIGINT "
+               "UNSIGNED DEFAULT 0,"
+               "tail BIGINT UNSIGNED NULL, next_chunk BIGINT UNSIGNED DEFAULT 0, version BIGINT UNSIGNED DEFAULT 1,"
+               "KEY(writer_session,id)) ENGINE=InnoDB"));
+  Check(db.Admin(
+      "CREATE TABLE probe_names (name VARBINARY(255) PRIMARY KEY, id BIGINT UNSIGNED, KEY(id,name)) ENGINE=InnoDB"));
 }
 
 struct Outcome {
@@ -50,12 +56,16 @@ struct Outcome {
 Outcome Create(MysqlSession& db, uint64_t operation, uint64_t candidate, std::string_view name) {
   Check(db.Begin());
   uint64_t affected = 0;
-  Check(db.Write("INSERT INTO probe_operations VALUES(1,UNHEX(LPAD(HEX(?),32,'0')),1,UNHEX(SHA2(?,256)),0,?,1000000) "
-                 "ON DUPLICATE KEY UPDATE op=probe_operations.op", {operation,name,candidate}, &affected));
+  Check(
+      db.Write("INSERT INTO probe_operations VALUES(1,UNHEX(LPAD(HEX(?),32,'0')),1,UNHEX(SHA2(?,256)),0,?,1000000) "
+               "ON DUPLICATE KEY UPDATE op=probe_operations.op",
+               {operation, name, candidate}, &affected));
   if (!affected) {
     MysqlRows result;
-    Check(db.Query("SELECT code,result_id FROM probe_operations WHERE scope=1 AND op=UNHEX(LPAD(HEX(?),32,'0')) "
-                   "AND method=1 AND digest=UNHEX(SHA2(?,256))", {operation,name}, result));
+    Check(
+        db.Query("SELECT code,result_id FROM probe_operations WHERE scope=1 AND op=UNHEX(LPAD(HEX(?),32,'0')) "
+                 "AND method=1 AND digest=UNHEX(SHA2(?,256))",
+                 {operation, name}, result));
     Check(db.Commit());
     if (result.empty()) return {KYTESTORE_CONFLICT, 0};
     const auto& row = result.at(0);
@@ -63,12 +73,12 @@ Outcome Create(MysqlSession& db, uint64_t operation, uint64_t candidate, std::st
   }
   Require(affected == 1, "unexpected operation claim count");
   Check(db.Write("INSERT INTO probe_blobs(id,capacity,policy,link_count) VALUES(?,134217728,2,1)", {candidate}));
-  Check(db.Write("INSERT INTO probe_names VALUES(?,?) ON DUPLICATE KEY UPDATE id=probe_names.id",
-                 {name,candidate}, &affected));
+  Check(db.Write("INSERT INTO probe_names VALUES(?,?) ON DUPLICATE KEY UPDATE id=probe_names.id", {name, candidate},
+                 &affected));
   if (!affected) {
     Check(db.Write("DELETE FROM probe_blobs WHERE id=?", {candidate}));
     Check(db.Write("UPDATE probe_operations SET code=?,result_id=NULL WHERE scope=1 AND op=UNHEX(LPAD(HEX(?),32,'0'))",
-                   {uint64_t(KYTESTORE_ALREADY_EXISTS),operation}));
+                   {uint64_t(KYTESTORE_ALREADY_EXISTS), operation}));
     Check(db.Commit());
     return {KYTESTORE_ALREADY_EXISTS, 0};
   }
@@ -94,7 +104,10 @@ std::vector<int64_t> Batch(MysqlPool& pool, uint64_t first, unsigned count) {
 
 void Run(MysqlPool& pool) {
   constexpr unsigned samples = 512;
-  { auto db = Connect(pool); Setup(*db); }
+  {
+    auto db = Connect(pool);
+    Setup(*db);
+  }
   Batch(pool, 1, 32);
   uint64_t next = 33;
   for (unsigned round = 1; round <= 3; ++round) {
@@ -120,9 +133,11 @@ void Run(MysqlPool& pool) {
 
   auto db = Connect(pool);
   MysqlRows counts;
-  Check(db->Query("SELECT (SELECT COUNT(*) FROM probe_blobs),(SELECT COUNT(*) FROM probe_names),"
-    "(SELECT COUNT(*) FROM probe_operations),COUNT(*) FROM probe_operations o JOIN probe_blobs b ON b.id=o.result_id "
-    "JOIN probe_names n ON n.id=b.id WHERE o.code=0 AND b.link_count=1 AND b.tail IS NULL AND b.sealed_end=0", {}, counts));
+  Check(db->Query(
+      "SELECT (SELECT COUNT(*) FROM probe_blobs),(SELECT COUNT(*) FROM probe_names),"
+      "(SELECT COUNT(*) FROM probe_operations),COUNT(*) FROM probe_operations o JOIN probe_blobs b ON b.id=o.result_id "
+      "JOIN probe_names n ON n.id=b.id WHERE o.code=0 AND b.link_count=1 AND b.tail IS NULL AND b.sealed_end=0",
+      {}, counts));
   Require(counts == MysqlRows{std::vector<std::optional<std::string>>(4, std::to_string(next - 1))},
           "object, name and outcome counts differ");
 
@@ -147,7 +162,8 @@ void Run(MysqlPool& pool) {
   auto second = std::async(std::launch::async, contender, next + 3, next + 3, binary_name);
   const auto a = first.get(), b = second.get();
   Require((a == Outcome{KYTESTORE_OK, next + 2} && b == Outcome{KYTESTORE_ALREADY_EXISTS, 0}) ||
-          (b == Outcome{KYTESTORE_OK, next + 3} && a == Outcome{KYTESTORE_ALREADY_EXISTS, 0}), "two name claimants won");
+              (b == Outcome{KYTESTORE_OK, next + 3} && a == Outcome{KYTESTORE_ALREADY_EXISTS, 0}),
+          "two name claimants won");
   Check(db->Query("SELECT HEX(name) FROM probe_names WHERE name=?", {binary_name}, counts));
   Require(counts == MysqlRows{{"6C6F67732FFF0920"}}, "binary name changed in storage");
   first = std::async(std::launch::async, contender, next + 4, next + 4, "replayed");
@@ -156,7 +172,8 @@ void Run(MysqlPool& pool) {
   Require(original == second.get() && original.code == KYTESTORE_OK, "same operation returned two decisions");
   Check(db->Query("SELECT COUNT(*) FROM probe_blobs WHERE id>=?", {next}, counts));
   Require(counts == MysqlRows{{"2"}}, "contending creates left an orphan object");
-  std::cout << "verified " << next - 1 << " empty Blobs, name/operation contention, binary names and replay after rebinding\n";
+  std::cout << "verified " << next - 1
+            << " empty Blobs, name/operation contention, binary names and replay after rebinding\n";
 }
 }  // namespace kytestore::experiments::blob_create
 

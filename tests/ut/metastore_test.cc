@@ -1,5 +1,6 @@
-#include "kyte/metastore/options.h"
 #include <cassert>
+
+#include "kyte/metastore/options.h"
 
 namespace kytestore::tests::metastore {
 using namespace kyte::metastore;
@@ -11,8 +12,14 @@ class MemorySchema final : public SchemaBackend {
     locked = true;
     return {};
   }
-  Result Unlock() override { locked = false; return {}; }
-  Result Version(std::string_view, uint32_t& out) override { out = version; return {}; }
+  Result Unlock() override {
+    locked = false;
+    return {};
+  }
+  Result Version(std::string_view, uint32_t& out) override {
+    out = version;
+    return {};
+  }
   Result Publish(std::string_view, uint32_t old) override {
     assert(locked && old == version);
     ++version;
@@ -32,9 +39,18 @@ int Entry(int, char**) {
   assert(options.Validate().code == Code::kUnsupported);
   MemorySchema backend;
   bool installed = false, interrupt = true;
-  const SchemaStep steps[] = {
-      {[&] { installed = true; return Result{}; }, [&] { assert(installed); return Result{}; }},
-      {[&] { return interrupt ? Result{Code::kIoError, "interrupted"} : Result{}; }, [] { return Result{}; }}};
+  const SchemaStep steps[] = {{[&] {
+                                 installed = true;
+                                 return Result{};
+                               },
+                               [&] {
+                                 assert(installed);
+                                 return Result{};
+                               }},
+                              {[&] {
+                                 return interrupt ? Result{Code::kIoError, "interrupted"} : Result{};
+                               },
+                               [] { return Result{}; }}};
   const SchemaPlan plan{"unit", steps};
   assert(SchemaManager::Check(backend, plan).code == Code::kConflict && !backend.locked);
   assert(SchemaManager::Apply(backend, plan).code == Code::kIoError && backend.version == 1 && !backend.locked);

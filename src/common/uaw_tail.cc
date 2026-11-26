@@ -1,12 +1,16 @@
 #include "kyte/protocol/uaw_tail.h"
-#include "kyte/meta/blob_validation.h"
+
 #include <openssl/sha.h>
+
 #include <cstring>
+
+#include "kyte/meta/blob_validation.h"
 
 namespace kyte::protocol {
 meta::Status UawTail::RestoreWithNewest(const meta::ReadTail& cut, kytestore::EcLayout ec,
                                         std::span<const std::string> pieces, std::span<const uint16_t> rows,
-                                        size_t zero_rows, const v2::local::IoDeadline& deadline, std::string& verified) {
+                                        size_t zero_rows, const v2::local::IoDeadline& deadline,
+                                        std::string& verified) {
   constexpr auto limit = meta::ReadMapInfo::kMaxSlots;
   if (pieces.size() > limit || rows.size() > pieces.size() || rows.size() < ec.data_units || zero_rows >= ec.data_units)
     return {KYTESTORE_CORRUPTION, "invalid UAW source set"};

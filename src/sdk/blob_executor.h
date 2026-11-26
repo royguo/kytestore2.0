@@ -16,7 +16,7 @@ class BlobExecutor {
     return pool;
   }
 
-  template<class Action>
+  template <class Action>
   kytestore_status_t Post(const std::shared_ptr<BlobRuntime>& runtime, Action run) {
 #ifdef KYTE_BLOB_DATA_CLIENT
     if (startup_) return startup_;
@@ -28,12 +28,15 @@ class BlobExecutor {
     };
     auto charge = memory::InstanceBudget::Lease(runtime->memory);
     if (!charge.TryGrow(stack + sizeof(Job) + 256)) return KYTESTORE_OUT_OF_MEMORY;
-    auto* job = new(std::nothrow) Job{runtime, std::move(run), std::move(charge)};
+    auto* job = new (std::nothrow) Job{runtime, std::move(run), std::move(charge)};
     if (!job) return KYTESTORE_OUT_OF_MEMORY;
-    auto code = kytestore_io_post(pool_, stack, [](void* arg, bool started) {
-      std::unique_ptr<Job> job(static_cast<Job*>(arg));
-      job->run(started);
-    }, job);
+    auto code = kytestore_io_post(
+        pool_, stack,
+        [](void* arg, bool started) {
+          std::unique_ptr<Job> job(static_cast<Job*>(arg));
+          job->run(started);
+        },
+        job);
     if (code) delete job;
     return code;
 #else
@@ -41,7 +44,7 @@ class BlobExecutor {
 #endif
   }
 
-  template<class F>
+  template <class F>
   static Status Parallel(const std::shared_ptr<BlobRuntime>& runtime, size_t count, F&& fn) {
     if (!count) return {};
     if (count == 1) return fn(0);
@@ -55,11 +58,17 @@ class BlobExecutor {
       auto run = [&, i](bool started) {
         BlobDeadline scope(deadline);
         try {
-          if (!started) results[i].code = KYTESTORE_OUT_OF_MEMORY;
-          else if (deadline.Expired()) results[i].code = KYTESTORE_DEADLINE_EXCEEDED;
-          else results[i] = fn(i);
-        } catch (const std::bad_alloc&) { results[i].code = KYTESTORE_OUT_OF_MEMORY; }
-        catch (...) { results[i].code = KYTESTORE_INTERNAL; }
+          if (!started)
+            results[i].code = KYTESTORE_OUT_OF_MEMORY;
+          else if (deadline.Expired())
+            results[i].code = KYTESTORE_DEADLINE_EXCEEDED;
+          else
+            results[i] = fn(i);
+        } catch (const std::bad_alloc&) {
+          results[i].code = KYTESTORE_OUT_OF_MEMORY;
+        } catch (...) {
+          results[i].code = KYTESTORE_INTERNAL;
+        }
         std::lock_guard lock(mutex);
         if (!--pending) ready.notify_all();
       };
@@ -69,9 +78,11 @@ class BlobExecutor {
     }
     std::unique_lock lock(mutex);
     ready.wait(lock, [&] { return pending == 0; });
-    for (auto& status : results) if (!status.ok()) return std::move(status);
+    for (auto& status : results)
+      if (!status.ok()) return std::move(status);
     return {};
   }
+
  private:
   explicit BlobExecutor(unsigned count) {
 #ifdef KYTE_BLOB_DATA_CLIENT
@@ -88,4 +99,4 @@ class BlobExecutor {
   kytestore_status_t startup_ = KYTESTORE_OK;
 #endif
 };
-}
+}  // namespace kytestore::blob

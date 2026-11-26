@@ -32,7 +32,8 @@ Status BlobIo::WriterSlice(uint64_t at, uint64_t length, ReadSlice& slice, bool 
       if (!fetch) return {KYTESTORE_NOT_FOUND, {}};
       ReadView page;
       BlobDirectory::Lease page_charge(runtime_->memory);
-      auto s = dir_.RequestRetained(page_charge, Op::GetChunks, id_, page, id_, ChunkRange{at, length, view_.state.map_version});
+      auto s = dir_.RequestRetained(page_charge, Op::GetChunks, id_, page, id_,
+                                    ChunkRange{at, length, view_.state.map_version});
       if (!s.ok()) return s;
       if (page.state.map_version != view_.state.map_version || page.chunks.empty())
         return {KYTESTORE_CONFLICT, "writer read mapping changed"};
@@ -56,7 +57,7 @@ Status BlobIo::WriterSlice(uint64_t at, uint64_t length, ReadSlice& slice, bool 
   slice.group_id = plan->key.chunk_id;
   slice.slot = slice.Position(plan->ec, local, std::min(length, mapped - local));
   if (tail_proof && tail_proof->protected_length > tail_proof->parity_prefix && !tail_proof->units.empty())
-    slice.tail = ReadTail::From(0,*plan,*tail_proof);
+    slice.tail = ReadTail::From(0, *plan, *tail_proof);
   const auto& slot = plan->replicas[slice.slot];
   slice.chunk_id = slot.unit_chunk_id;
   slice.target = &slot.target;
@@ -77,22 +78,21 @@ Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bo
   attempt.refreshed = speculative;
   Status s;
   // Public admission has checked the exclusive end for overflow. A discarded prefix stays out of range.
-  if (!speculative && !writer_ && offset + length > read_map_->map.info.eof &&
-      offset >= read_map_->map.info.first) {
+  if (!speculative && !writer_ && offset + length > read_map_->map.info.eof && offset >= read_map_->map.info.first) {
     attempt.refreshed = true;
     s = runtime_->read_maps.Refresh(id_, BlobMetrics::EndOfFile, read_map_);
   }
   if (s.ok()) s = ReadMapped(attempt, offset, data, length, read);
-  if (attempt.refresh_reason && kyte::protocol::ReadSources::SourceFailure(s.code) &&
-      !attempt.refreshed && !BlobDeadline::Current().Expired()) {
+  if (attempt.refresh_reason && kyte::protocol::ReadSources::SourceFailure(s.code) && !attempt.refreshed &&
+      !BlobDeadline::Current().Expired()) {
     const auto reason = *attempt.refresh_reason;
     const auto previous = read_map_ ? read_map_->map.info : ReadMapInfo{};
     attempt.refreshed = true;
     auto refresh = runtime_->read_maps.Refresh(id_, reason, read_map_);
     if (!refresh.ok()) {
       s.cause_code = refresh.code;
-    } else if (reason == BlobMetrics::StaleSource || !previous.map_version || previous.map_version != read_map_->map.info.map_version ||
-               previous.eof != read_map_->map.info.eof) {
+    } else if (reason == BlobMetrics::StaleSource || !previous.map_version ||
+               previous.map_version != read_map_->map.info.map_version || previous.eof != read_map_->map.info.eof) {
       // A writer still owns its local active tail. Identical exhausted routes cannot add a source.
       auto retried = ReadMapped(attempt, offset, data, length, read);
       if (retried.code == KYTESTORE_UNAVAILABLE && !retried.cause_code) retried.cause_code = s.code;
@@ -103,7 +103,8 @@ Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bo
     runtime_->metrics.Failed();
     if (!attempt.faults.empty()) {
       const auto& last = attempt.faults.back();
-      LOG_EVERY_N_SECONDS(WARNING, 10, (logging::Fields{last.uid, last.disk.node_id, last.disk.disk_id}),
+      LOG_EVERY_N_SECONDS(
+          WARNING, 10, (logging::Fields{last.uid, last.disk.node_id, last.disk.disk_id}),
           "blob read failed namespace=%llu blob=%llu chunk=%llu offset=%llu length=%zu code=%s cause=%s",
           (unsigned long long)id_.high, (unsigned long long)id_.low, (unsigned long long)last.chunk,
           (unsigned long long)offset, length, kytestore_status_label(s.code), kytestore_status_label(s.cause_code));
@@ -113,8 +114,7 @@ Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bo
 }
 Status BlobIo::ReadMapped(ReadAttempt& attempt, uint64_t offset, char* data, size_t length, size_t& read) {
   const auto [first, visible] = ReadableRange();
-  if (offset < first || offset > visible)
-    return {KYTESTORE_OUT_OF_RANGE, "read offset outside published Blob range"};
+  if (offset < first || offset > visible) return {KYTESTORE_OUT_OF_RANGE, "read offset outside published Blob range"};
   const size_t wanted = std::min<uint64_t>(length, visible - offset);
   size_t done = 0;
   while (done < wanted) {
@@ -158,7 +158,8 @@ Status BlobIo::ReadMapped(ReadAttempt& attempt, uint64_t offset, char* data, siz
     for (size_t i = 0; i < groups; ++i) attempts[i].Fork(attempt);
     runtime_->metrics.ReadGroups(groups);
     status = BlobExecutor::Parallel(runtime_, groups, [&](size_t i) {
-      return ReadRange(attempts[i], at + boundaries[i], data + done + boundaries[i], boundaries[i + 1] - boundaries[i], slices[i]);
+      return ReadRange(attempts[i], at + boundaries[i], data + done + boundaries[i], boundaries[i + 1] - boundaries[i],
+                       slices[i]);
     });
     for (size_t i = 0; i < groups; ++i) attempt.Merge(attempts[i]);
     if (!status.ok()) return status;

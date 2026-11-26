@@ -1,7 +1,8 @@
-#include "kyte/meta/service.h"
+#include <algorithm>
+
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/replica_health.h"
-#include <algorithm>
+#include "kyte/meta/service.h"
 
 namespace kyte::meta {
 Status Service::ValidateDiskSession(const Call& c, const DiskSession& disk) {
@@ -25,15 +26,12 @@ Status Service::ValidateDiskSession(const Call& c, const DiskSession& disk) {
 }
 Status Service::Heartbeat(const Call& c, const DiskSession& d) {
   auto s = ValidateDiskSession(c, d);
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   return Transact(c, true, [&](Transaction& tx) -> Status {
     StoreKey key{Table::Disk, 0, 0, d.target.disk_id};
     auto* old = tx.Get<DiskRecord>(key);
-    if (old && old->session > d.session_id)
-      return {KYTESTORE_CONFLICT, "stale disk incarnation"};
-    if (!old || old->session != d.session_id)
-      tx.Put(key, DiskRecord{d.session_id});
+    if (old && old->session > d.session_id) return {KYTESTORE_CONFLICT, "stale disk incarnation"};
+    if (!old || old->session != d.session_id) tx.Put(key, DiskRecord{d.session_id});
     return {};
   });
 }
@@ -45,19 +43,16 @@ Status Service::BindObservation(GroupRecord& g, const kytestore::ChunkServerTarg
       i.damage_range_count > i.damaged_pages.size())
     return {KYTESTORE_CONFLICT, "invalid replica observation"};
   auto& slot = g.chunk.plan.replicas[o.slot];
-  if (slot.target != disk || slot.unit_chunk_id != i.id ||
-      (slot.unique_id && slot.unique_id != i.unique_id))
+  if (slot.target != disk || slot.unit_chunk_id != i.id || (slot.unique_id && slot.unique_id != i.unique_id))
     return {KYTESTORE_CONFLICT, "observed physical instance differs from placement"};
   if (g.repair_revisions[o.slot] && g.observations[o.slot]) {
     const auto& prior = g.observations[o.slot]->info;
-    const bool same_damage = prior.disposition == i.disposition && prior.damage_reasons == i.damage_reasons &&
-                             prior.damage_range_count == i.damage_range_count &&
-                             prior.seal_revision == i.seal_revision &&
-                             std::equal(i.damaged_pages.begin(), i.damaged_pages.begin() + i.damage_range_count,
-                                        prior.damaged_pages.begin(),
-                                        [](auto a, auto b) { return a.first == b.first && a.count == b.count; });
-    if (!same_damage)
-      g.repair_revisions[o.slot] = 0;
+    const bool same_damage =
+        prior.disposition == i.disposition && prior.damage_reasons == i.damage_reasons &&
+        prior.damage_range_count == i.damage_range_count && prior.seal_revision == i.seal_revision &&
+        std::equal(i.damaged_pages.begin(), i.damaged_pages.begin() + i.damage_range_count, prior.damaged_pages.begin(),
+                   [](auto a, auto b) { return a.first == b.first && a.count == b.count; });
+    if (!same_damage) g.repair_revisions[o.slot] = 0;
   }
   slot.unique_id = i.unique_id;
   g.observations[o.slot] = o;
@@ -80,34 +75,30 @@ void Service::PublishReplicaRoutes(Transaction& tx, BlobRecord& owner, GroupReco
 Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint64_t sn,
                                    std::span<const ReplicaObservation> observations, uint64_t& accepted) {
   accepted = 0;
-  if (!sn || observations.size() > 1024)
-    return {KYTESTORE_INVALID_ARGUMENT, "invalid inventory batch"};
+  if (!sn || observations.size() > 1024) return {KYTESTORE_INVALID_ARGUMENT, "invalid inventory batch"};
   auto s = ValidateDiskSession(c, disk);
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   Arguments args;
   for (const auto& o : observations) args.Add(o);
   const auto digest = args.Hash();
   s = Transact(c, true, [&](Transaction& tx) -> Status {
     StoreKey key{Table::Disk, 0, 0, disk.target.disk_id};
     auto* previous = tx.Get<DiskRecord>(key);
-    if (previous && previous->session > disk.session_id)
-      return {KYTESTORE_CONFLICT, "old disk session"};
+    if (previous && previous->session > disk.session_id) return {KYTESTORE_CONFLICT, "old disk session"};
     if (previous && previous->session == disk.session_id) {
       if (previous->report_sn > sn || (previous->report_sn == sn && previous->report_digest != digest))
         return {KYTESTORE_CONFLICT, "stale or conflicting report sequence"};
-      if (previous->report_sn == sn)
-        return {};
+      if (previous->report_sn == sn) return {};
     }
     for (const auto& o : observations) {
       auto* id = tx.Get<uint64_t>({Table::Physical, o.info.id});
-      if (!id)
-        continue;  // An unexpected inventory entry cannot authorize placement or deletion.
+      if (!id) continue;  // An unexpected inventory entry cannot authorize placement or deletion.
       auto g = Group(tx, *id);
       // Only the conditional creation probe may bind an unpublished instance.
       // A generic inventory entry can describe an unrelated reuse of the ID.
       if (o.slot < g.chunk.plan.replicas.size() && !g.chunk.plan.replicas[o.slot].unique_id &&
-          (g.state == GroupState::Prepared || g.state == GroupState::Retired)) continue;
+          (g.state == GroupState::Prepared || g.state == GroupState::Retired))
+        continue;
       const bool was_readable = ReplicaHealthPolicy::CanReadSlot(g, o.slot);
       auto status = BindObservation(g, disk.target, o);
       if (!status.ok()) return status;
@@ -127,28 +118,23 @@ Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint6
     tx.Put(key, DiskRecord{disk.session_id, sn, digest});
     return {};
   });
-  if (s.ok())
-    accepted = sn;
+  if (s.ok()) accepted = sn;
   return s;
 }
 Status Service::InspectInventory(const Call& c, const DiskSession& disk, uint64_t generation,
                                  std::optional<uint64_t> after, uint32_t limit, InventoryPage& out) {
   out = {};
-  if (!generation || !limit || limit > 1024)
-    return {KYTESTORE_INVALID_ARGUMENT, "invalid inventory cursor"};
+  if (!generation || !limit || limit > 1024) return {KYTESTORE_INVALID_ARGUMENT, "invalid inventory cursor"};
   auto s = ValidateDiskSession(c, disk);
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   InventoryPage page;
   s = chunks_.ListReplicaInventory(c, disk, generation, after, limit, page);
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   if (page.scan_generation != generation || page.replicas.size() > limit)
     return {KYTESTORE_PROTOCOL_ERROR, "invalid inventory generation or size"};
   uint64_t last = after.value_or(0);
   for (const auto& r : page.replicas) {
-    if (r.info.id <= last)
-      return {KYTESTORE_PROTOCOL_ERROR, "inventory is not ordered"};
+    if (r.info.id <= last) return {KYTESTORE_PROTOCOL_ERROR, "inventory is not ordered"};
     last = r.info.id;
   }
   if (page.next_after_chunk_id && (page.replicas.empty() || *page.next_after_chunk_id != last))
@@ -172,8 +158,7 @@ Status Service::WatchInstallation(const Call& c, uint64_t id, const kytestore::C
   return Transact(c, true, [&](Transaction& tx) -> Status {
     const auto* mapped = tx.Get<uint64_t>({Table::Physical, id});
     const auto* row = tx.Get<GroupRecord>({Table::Group, mapped ? *mapped : id});
-    if (!row || row->state != GroupState::Sealed)
-      return {KYTESTORE_CONFLICT, "repair target is no longer sealed"};
+    if (!row || row->state != GroupState::Sealed) return {KYTESTORE_CONFLICT, "repair target is no longer sealed"};
     auto g = *row;
     const auto& plan = g.chunk.plan;
     const auto unit = std::find_if(plan.replicas.begin(), plan.replicas.end(), [&](const auto& r) {
@@ -181,8 +166,8 @@ Status Service::WatchInstallation(const Call& c, uint64_t id, const kytestore::C
     });
     const auto* b = tx.Get<BlobRecord>({Table::Blob, g.blob.low});
     if (!b || b->deleted || plan.blob_start < b->state.first_valid_offset || unit == plan.replicas.end() ||
-        g.RetiringBinding(unit->slot) || g.binding_revision != revisions.placement || g.chunk.seal_revision != revisions.seal ||
-        g.chunk.trim.revision != revisions.trim)
+        g.RetiringBinding(unit->slot) || g.binding_revision != revisions.placement ||
+        g.chunk.seal_revision != revisions.seal || g.chunk.trim.revision != revisions.trim)
       return {KYTESTORE_CONFLICT, "repair decision changed during staging"};
     const auto bit = UINT64_C(1) << unit->slot;
     if (!(g.installation_watches & bit)) {
@@ -201,10 +186,8 @@ Status Service::RepairDecision(const Call& c, uint64_t id, uint16_t slot, const 
   auto s = Transact(c, false, [&](Transaction& tx) -> Status {
     auto* group = tx.Get<uint64_t>({Table::Physical, id});
     auto* g = tx.Get<GroupRecord>({Table::Group, group ? *group : id});
-    if (!g || g->state == GroupState::Retired)
-      return {KYTESTORE_NOT_FOUND, "no retained group"};
-    if (g->state != GroupState::Sealed)
-      return {KYTESTORE_CONFLICT, "repair requires a sealed group"};
+    if (!g || g->state == GroupState::Retired) return {KYTESTORE_NOT_FOUND, "no retained group"};
+    if (g->state != GroupState::Sealed) return {KYTESTORE_CONFLICT, "repair requires a sealed group"};
     const auto& p = g->chunk.plan;
     const ReplicaSlot* spare = nullptr;
     if (target) {
@@ -223,8 +206,7 @@ Status Service::RepairDecision(const Call& c, uint64_t id, uint16_t slot, const 
     }
     if (slot >= p.replicas.size() || (!spare && id != p.key.chunk_id && id != p.replicas[slot].unit_chunk_id))
       return {KYTESTORE_INVALID_ARGUMENT, "invalid repair target"};
-    if (!spare && g->RetiringBinding(slot))
-      return {KYTESTORE_CONFLICT, "superseded writer binding is pending cleanup"};
+    if (!spare && g->RetiringBinding(slot)) return {KYTESTORE_CONFLICT, "superseded writer binding is pending cleanup"};
     auto* b = tx.Get<BlobRecord>({Table::Blob, g->blob.low});
     if (!b || b->deleted || p.blob_start < b->state.first_valid_offset)
       return {KYTESTORE_NOT_FOUND, "group is outside the retained blob"};
@@ -235,8 +217,7 @@ Status Service::RepairDecision(const Call& c, uint64_t id, uint16_t slot, const 
       view.install_missing = true;
     }
     view.chunk.eligible_slots = ReplicaHealthPolicy::ReadableSlots(*g);
-    view.revisions = {g->chunk.seal_revision, g->binding_revision, g->chunk.trim.revision,
-                      g->source_revision};
+    view.revisions = {g->chunk.seal_revision, g->binding_revision, g->chunk.trim.revision, g->source_revision};
     view.unchanged = known && *known == view.revisions;
     for (const auto& r : p.replicas) {
       if (r.slot != slot && (view.chunk.eligible_slots & (uint64_t{1} << r.slot)) && r.unique_id && g->durable[r.slot])
@@ -244,14 +225,12 @@ Status Service::RepairDecision(const Call& c, uint64_t id, uint16_t slot, const 
     }
     return {};
   });
-  if (s.ok())
-    out = std::move(view);
+  if (s.ok()) out = std::move(view);
   return s;
 }
 
-Status Service::AdoptRepair(Transaction& tx, BlobRecord& owner, GroupRecord& g,
-                            const ReplicaWorkTarget& target, const RepairWork& repair,
-                            const ReplicaObservation* o) {
+Status Service::AdoptRepair(Transaction& tx, BlobRecord& owner, GroupRecord& g, const ReplicaWorkTarget& target,
+                            const RepairWork& repair, const ReplicaObservation* o) {
   const auto i = target.replica.slot;
   auto& bound = g.chunk.plan.replicas[i];
   if (!o || o->slot != i || o->info.disposition != kytestore::ChunkStatus::Sealed ||
@@ -264,14 +243,13 @@ Status Service::AdoptRepair(Transaction& tx, BlobRecord& owner, GroupRecord& g,
       (repair.request.kind == kytestore::client::RepairKind::Pages && o->info.unique_id != bound.unique_id))
     return {KYTESTORE_CONFLICT, "repair target changed"};
   const bool replaced = o->info.unique_id != bound.unique_id;
-  if (repair.observe_installation && (!replaced || !(o->info.recovery_flags & KYTESTORE_REPAIR_INSTALLED) ||
-                                     o->info.seal_time != g.chunk.seal_time))
+  if (repair.observe_installation &&
+      (!replaced || !(o->info.recovery_flags & KYTESTORE_REPAIR_INSTALLED) || o->info.seal_time != g.chunk.seal_time))
     return {KYTESTORE_CONFLICT, "replacement observation lacks the verified sealed instance"};
   const bool was_readable = ReplicaHealthPolicy::CanReadSlot(g, i);
   bound.unique_id = 0;
   auto status = BindObservation(g, target.replica.target, *o);
-  if (!status.ok())
-    return status;
+  if (!status.ok()) return status;
   const auto bit = UINT64_C(1) << i;
   g.chunk.eligible_slots |= bit;
   if (replaced) g.installation_watches &= ~bit;
@@ -288,8 +266,7 @@ Status Service::AdoptRepair(Transaction& tx, BlobRecord& owner, GroupRecord& g,
   else  // An in-place installation can change donor data under the same UID.
     g.source_revision = Next(tx, "decision");
   g.durable[i] = true;
-  if (g.chunk.uaw)
-    g.chunk.uaw->units[i].unit.unique_id = bound.unique_id;
+  if (g.chunk.uaw) g.chunk.uaw->units[i].unit.unique_id = bound.unique_id;
   return {};
 }
 }  // namespace kyte::meta

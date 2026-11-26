@@ -1,15 +1,16 @@
 #pragma once
+#include <atomic>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <thread>
+
 #include "kyte/config.h"
 #include "kyte/lifecycle.h"
 #include "kyte/meta/service.h"
 #include "kyte/protocol/control_listener.h"
 #include "kyte/root/client.h"
-#include <atomic>
-#include <condition_variable>
-#include <memory>
-#include <optional>
-#include <mutex>
-#include <thread>
 
 namespace kyte::v2 {
 struct MetaServerNetworkOptions {
@@ -28,8 +29,8 @@ class MetaServer {
   MetaServer(const MetaServer&) = delete;
   MetaServer& operator=(const MetaServer&) = delete;
   Status Initialize(const ControlPlaneOptions&, std::vector<root::ChunkServerEndpoint> roots = {});
-  Status Initialize(const ControlPlaneOptions&, meta::MetadataStore&, root::RootService&,
-                    meta::ChunkControlClient&, meta::ServiceOptions);
+  Status Initialize(const ControlPlaneOptions&, meta::MetadataStore&, root::RootService&, meta::ChunkControlClient&,
+                    meta::ServiceOptions);
 #ifdef KYTE_META_MYSQL
   Status Initialize(const ControlPlaneOptions&, root::RootService&, meta::ChunkControlClient&, meta::ServiceOptions);
 #endif
@@ -38,13 +39,16 @@ class MetaServer {
                     meta::ServiceOptions = {}, meta::MetadataStore* store = nullptr);
   meta::Service* Api() noexcept;
   uint16_t port() const noexcept { return listener_.port(); }
-  root::Result ListLiveDisks(const root::DiskPage&, std::vector<root::LiveDisk>&, uint64_t timeout_us = UINT64_MAX) const;
+  root::Result ListLiveDisks(const root::DiskPage&, std::vector<root::LiveDisk>&,
+                             uint64_t timeout_us = UINT64_MAX) const;
   Status Start();
   void Stop() noexcept;
   void Close() noexcept;
   ModuleState state() const noexcept;
+
  private:
-  Status Configure(const ControlPlaneOptions&, root::RootService&, meta::ChunkControlClient&, meta::ServiceOptions, meta::MetadataStore*);
+  Status Configure(const ControlPlaneOptions&, root::RootService&, meta::ChunkControlClient&, meta::ServiceOptions,
+                   meta::MetadataStore*);
   root::Result Bind();
   void RunMembershipLoop();
   void RunMaintenanceLoop(bool physical);
@@ -68,4 +72,4 @@ class MetaServer {
   std::condition_variable stop_cv_;
   bool stopping_ = false;
 };
-}
+}  // namespace kyte::v2

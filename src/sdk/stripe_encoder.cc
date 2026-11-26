@@ -1,7 +1,9 @@
 #include "stripe_encoder.h"
-#include "kyte/protocol/uaw_redo.h"
-#include "kyte/protocol/rs_field.h"
+
 #include <stdexcept>
+
+#include "kyte/protocol/rs_field.h"
+#include "kyte/protocol/uaw_redo.h"
 
 namespace kytestore::blob {
 using kyte::protocol::RsField;
@@ -14,7 +16,8 @@ kyte::meta::Digest StripeEncoder::ExtendDigest(std::string_view bytes, bool firs
                                  : accepted_ && EVP_MD_CTX_copy_ex(candidate_.get(), accepted_.get());
   kyte::meta::Digest digest{};
   if (!initialized || !EVP_DigestUpdate(candidate_.get(), bytes.data(), bytes.size()) ||
-      !EVP_MD_CTX_copy_ex(snapshot_.get(), candidate_.get()) || !EVP_DigestFinal_ex(snapshot_.get(), digest.data(), nullptr))
+      !EVP_MD_CTX_copy_ex(snapshot_.get(), candidate_.get()) ||
+      !EVP_DigestFinal_ex(snapshot_.get(), digest.data(), nullptr))
     throw std::runtime_error("cannot hash UAW tail");
   return digest;
 }

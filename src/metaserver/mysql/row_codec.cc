@@ -1,4 +1,5 @@
 #include "row_codec.h"
+
 #include "kyte/meta/record_format.h"
 
 namespace kyte::meta::mysql {

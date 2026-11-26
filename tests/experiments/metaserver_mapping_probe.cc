@@ -1,11 +1,3 @@
-#include "blob_directory.h"
-#include "chunk_control.h"
-#include "kyte/meta/mysql_store.h"
-#include "kyte/meta/record_format.h"
-#include "kyte/meta/replica_health.h"
-#include "kyte/metaserver.h"
-#include "kyte/rootserver.h"
-
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -16,6 +8,14 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+
+#include "blob_directory.h"
+#include "chunk_control.h"
+#include "kyte/meta/mysql_store.h"
+#include "kyte/meta/record_format.h"
+#include "kyte/meta/replica_health.h"
+#include "kyte/metaserver.h"
+#include "kyte/rootserver.h"
 
 namespace kytestore::experiments::mapping {
 using namespace kyte::meta;
@@ -35,9 +35,7 @@ std::string Scalar(MysqlSession& db, std::string_view sql) {
   Check(db.Query(sql, {}, rows));
   return rows.at(0).back().value();
 }
-uint64_t GroupId(uint64_t blob, uint64_t index) {
-  return 1 + ((blob - 1) * kGroups + index) * (kUnits + 1);
-}
+uint64_t GroupId(uint64_t blob, uint64_t index) { return 1 + ((blob - 1) * kGroups + index) * (kUnits + 1); }
 GroupRecord Sealed(BlobId id, uint64_t index) {
   GroupRecord g;
   g.blob = id;
@@ -124,9 +122,11 @@ struct Scenario {
   unsigned groups, calls;
   bool open;
 };
-constexpr Scenario kScenarios[] = {{"get1", 1, 2048, false}, {"get8", 8, 1024, false}, {"open256", kGroups, 1024, true}};
+constexpr Scenario kScenarios[] = {
+    {"get1", 1, 2048, false}, {"get8", 8, 1024, false}, {"open256", kGroups, 1024, true}};
 
-void Request(Directory& directory, Service* local, Scenario s, std::mt19937_64& random, ReadView& view, size_t* reply_bytes = nullptr) {
+void Request(Directory& directory, Service* local, Scenario s, std::mt19937_64& random, ReadView& view,
+             size_t* reply_bytes = nullptr) {
   const uint64_t blob = 1 + random() % kBlobs;
   const uint64_t first = s.open ? 0 : random() % (kGroups - s.groups + 1);
   const BlobId id{kNamespace, blob};
@@ -140,19 +140,23 @@ void Request(Directory& directory, Service* local, Scenario s, std::mt19937_64& 
       Check(directory.OpenRead(id, map, retained));
     }
     if (!map.Valid(id) || map.info.map_version != kMapVersion || map.info.eof != kGroups * kGroupBytes ||
-        map.blocks.size() != kGroups / ReadMapBlock::kMaxGroups) throw std::runtime_error("incomplete read map");
+        map.blocks.size() != kGroups / ReadMapBlock::kMaxGroups)
+      throw std::runtime_error("incomplete read map");
     size_t index = 0, bytes = 0;
     for (const auto& block : map.blocks) {
       for (const auto& group : block.groups) {
         const auto slice = map.Locate(group.start, 4096);
         if (group.start != index * kGroupBytes || group.group_id != GroupId(blob, index) ||
-            slice.chunk_id != group.group_id + 1 || slice.length != 4096) throw std::runtime_error("incorrect route");
+            slice.chunk_id != group.group_id + 1 || slice.length != 4096)
+          throw std::runtime_error("incorrect route");
         ++index;
       }
       if (reply_bytes) {
         RowWriter frame;
-        if (!bytes) frame(Status{}, uint32_t{0}, map.info, uint32_t(map.blocks.size()));
-        else frame(uint32_t{1});
+        if (!bytes)
+          frame(Status{}, uint32_t{0}, map.info, uint32_t(map.blocks.size()));
+        else
+          frame(uint32_t{1});
         frame(block);
         bytes += frame.data.size();
       }
@@ -162,8 +166,7 @@ void Request(Directory& directory, Service* local, Scenario s, std::mt19937_64& 
     return;
   } else {
     const uint64_t inside = s.groups == 1 ? random() % (kGroupBytes - 4096) : 0;
-    const ChunkRange range{first * kGroupBytes + inside, s.groups == 1 ? 4096 : s.groups * kGroupBytes,
-                           kMapVersion};
+    const ChunkRange range{first * kGroupBytes + inside, s.groups == 1 ? 4096 : s.groups * kGroupBytes, kMapVersion};
     if (local)
       Check(local->GetChunks({kNamespace, 5'000'000}, id, range, view));
     else
@@ -179,8 +182,7 @@ void Request(Directory& directory, Service* local, Scenario s, std::mt19937_64& 
   for (size_t i = 0; i < view.chunks.size(); ++i) {
     const auto& g = view.chunks[i];
     if (g.plan.key.chunk_id != GroupId(blob, first + i) || g.plan.blob_start != (first + i) * kGroupBytes ||
-        g.mapped_length != kGroupBytes || g.plan.replicas.size() != kUnits || !g.uaw ||
-        g.uaw->units.size() != kUnits)
+        g.mapped_length != kGroupBytes || g.plan.replicas.size() != kUnits || !g.uaw || g.uaw->units.size() != kUnits)
       throw std::runtime_error("incorrect group");
   }
 }
@@ -227,9 +229,9 @@ void Measure(Directory& directory, Service* local, MysqlSession& monitor, Scenar
   const double seconds = std::chrono::duration<double>(Clock::now() - begin).count();
   std::sort(samples.begin(), samples.end());
   const auto percentile = [&](size_t p) { return samples.at((samples.size() * p + 99) / 100 - 1); };
-  std::cout << (local ? "service" : "rpc") << ',' << s.name << ',' << round << ',' << clients << ','
-            << samples.size() << ',' << samples.size() / seconds << ',' << percentile(50) << ',' << percentile(95)
-            << ',' << percentile(99) << ',' << pool_reads() - before << std::endl;
+  std::cout << (local ? "service" : "rpc") << ',' << s.name << ',' << round << ',' << clients << ',' << samples.size()
+            << ',' << samples.size() / seconds << ',' << percentile(50) << ',' << percentile(95) << ','
+            << percentile(99) << ',' << pool_reads() - before << std::endl;
 }
 
 // Compare just the group-body portion of GetChunks within the same serializable transaction.
@@ -256,11 +258,15 @@ void CompareGroupFetch() {
     return {};
   }));
   ReportFixture(*db);
-  std::cerr << "MySQL " << Scalar(*db,"SELECT VERSION()") << std::endl;
+  std::cerr << "MySQL " << Scalar(*db, "SELECT VERSION()") << std::endl;
   std::cout << "round,mode,group_selects,calls,p50_ms,p99_ms,writer_commits,innodb_row_lock_waits" << std::endl;
   for (unsigned round = 1; round <= 3; ++round) {
     for (bool batch : {round % 2 == 1, round % 2 == 0}) {
-      auto waits = [&] { return std::stoull(Scalar(*db, "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Innodb_row_lock_waits'")); };
+      auto waits = [&] {
+        return std::stoull(Scalar(
+            *db,
+            "SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Innodb_row_lock_waits'"));
+      };
       const auto before = waits();
       std::atomic<bool> stop{false};
       unsigned writes = 0;
@@ -286,7 +292,8 @@ void CompareGroupFetch() {
         const auto start = Clock::now();
         Check(store.Run(call, false, [&](Transaction& tx) -> Status {
           std::vector<GroupRecord> rows;
-          if (batch) rows = tx.ReadGroups(ids);
+          if (batch)
+            rows = tx.ReadGroups(ids);
           else {
             rows.reserve(ids.size());
             for (auto id : ids) rows.push_back(tx.Required<GroupRecord>({Table::Group, id}));
@@ -303,9 +310,9 @@ void CompareGroupFetch() {
       stop.store(true, std::memory_order_relaxed);
       writer.get();
       std::sort(durations.begin(), durations.end());
-      std::cout << round << ',' << (batch ? "batch" : "point") << ',' << (batch ? 1 : ids.size())
-                << ',' << durations.size() << ',' << durations[63] << ',' << durations[126]
-                << ',' << writes << ',' << waits() - before << std::endl;
+      std::cout << round << ',' << (batch ? "batch" : "point") << ',' << (batch ? 1 : ids.size()) << ','
+                << durations.size() << ',' << durations[63] << ',' << durations[126] << ',' << writes << ','
+                << waits() - before << std::endl;
     }
   }
 }
@@ -356,7 +363,8 @@ void Run(bool check_only) {
     ReadView view;
     size_t bytes = 0;
     const unsigned warmups = check_only ? 1 : 32;
-    for (unsigned i = 0; i < warmups; ++i) Request(directory, nullptr, s, random, view, i + 1 == warmups ? &bytes : nullptr);
+    for (unsigned i = 0; i < warmups; ++i)
+      Request(directory, nullptr, s, random, view, i + 1 == warmups ? &bytes : nullptr);
     std::cerr << s.name << " reply_body_bytes=" << bytes << '\n';
   }
   if (check_only) return;

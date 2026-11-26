@@ -1,7 +1,5 @@
 #pragma once
 
-#include "kytestore/blob_types.h"
-#include "kytestore/sdk_status.h"
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -9,6 +7,9 @@
 #include <string>
 #include <string_view>
 #include <utility>
+
+#include "kytestore/blob_types.h"
+#include "kytestore/sdk_status.h"
 
 namespace kytestore {
 using BlobAppendResult = kytestore_blob_append_result_t;
@@ -45,9 +46,7 @@ inline Status BlobStatus(kytestore_blob_status_t result) noexcept {
   }
   return status;
 }
-inline kytestore_blob_string_view_t BlobView(std::string_view value) noexcept {
-  return {value.data(), value.size()};
-}
+inline kytestore_blob_string_view_t BlobView(std::string_view value) noexcept { return {value.data(), value.size()}; }
 }  // namespace detail
 
 inline Status FormatBlobId(BlobId id, std::string& text) {
@@ -78,8 +77,9 @@ class BlobCompletion {
   friend class BlobHandle;
   kytestore_blob_completion_t Native() noexcept {
     return {[](void* self, kytestore_blob_status_t status) {
-      static_cast<BlobCompletion*>(self)->Done(detail::BlobStatus(status));
-    }, this};
+              static_cast<BlobCompletion*>(self)->Done(detail::BlobStatus(status));
+            },
+            this};
   }
 };
 
@@ -132,8 +132,9 @@ class Sdk {
   // Initializes local configuration without waiting for a reachable server.
   Status Initialize(const SdkOptions& options) {
     return detail::BlobStatus(kytestore_blob_client_init(
-        {detail::BlobView(options.rootserver_endpoints), options.request_timeout_ms,
-         options.read_source_timeout_ms, options.read_source_cooldown_ms, options.max_memory_bytes, options.io_threads, options.max_inflight_rpcs}, &client_));
+        {detail::BlobView(options.rootserver_endpoints), options.request_timeout_ms, options.read_source_timeout_ms,
+         options.read_source_cooldown_ms, options.max_memory_bytes, options.io_threads, options.max_inflight_rpcs},
+        &client_));
   }
   Status GetMetricsText(std::string& text) const {
     char buffer[KYTESTORE_BLOB_METRICS_TEXT_CAPACITY];
@@ -141,15 +142,20 @@ class Sdk {
     auto status = detail::BlobStatus(kytestore_blob_metrics_text(client_, buffer, sizeof(buffer), &size));
     text.clear();
     if (status.ok()) {
-      try { text.assign(buffer, size - 1); }
-      catch (const std::bad_alloc&) { return {KYTESTORE_OUT_OF_MEMORY, {}}; }
+      try {
+        text.assign(buffer, size - 1);
+      } catch (const std::bad_alloc&) {
+        return {KYTESTORE_OUT_OF_MEMORY, {}};
+      }
     }
     return status;
   }
   Status CreateBlob(const BlobCreateOptions& options, BlobId& id) const {
-    return detail::BlobStatus(kytestore_blob_create(client_,
-        {options.capacity_bytes, static_cast<uint16_t>(options.replica_type), detail::BlobView(options.blob_name),
-         options.ec, options.replica_count}, &id));
+    return detail::BlobStatus(
+        kytestore_blob_create(client_,
+                              {options.capacity_bytes, static_cast<uint16_t>(options.replica_type),
+                               detail::BlobView(options.blob_name), options.ec, options.replica_count},
+                              &id));
   }
   Status LookupBlobId(std::string_view blob_name, BlobId& id) const {
     return detail::BlobStatus(kytestore_blob_lookup_id(client_, detail::BlobView(blob_name), &id));
@@ -158,7 +164,8 @@ class Sdk {
     return detail::BlobStatus(kytestore_blob_hard_link(client_, id, detail::BlobView(new_name)));
   }
   Status RenameBlob(BlobId id, std::string_view old_name, std::string_view new_name) const {
-    return detail::BlobStatus(kytestore_blob_rename(client_, id, detail::BlobView(old_name), detail::BlobView(new_name)));
+    return detail::BlobStatus(
+        kytestore_blob_rename(client_, id, detail::BlobView(old_name), detail::BlobView(new_name)));
   }
   Status UnlinkBlob(BlobId id, std::string_view name) const {
     return detail::BlobStatus(kytestore_blob_unlink(client_, id, detail::BlobView(name)));
@@ -172,7 +179,8 @@ class Sdk {
       std::unique_ptr<kytestore_blob_name_entry_t[]> slots(new kytestore_blob_name_entry_t[limit]);
       uint32_t count = 0;
       uint8_t more = 0;
-      auto status = kytestore_blob_list_names(client_, id, detail::BlobView(after_name), limit, slots.get(), &count, &more);
+      auto status =
+          kytestore_blob_list_names(client_, id, detail::BlobView(after_name), limit, slots.get(), &count, &more);
       // after_name may borrow the last name from the caller's previous page.
       page.names.clear();
       page.has_more = false;
@@ -193,8 +201,10 @@ class Sdk {
   Status StatBlob(BlobId id, BlobStat& out) const {
     kytestore_blob_stat_t stat{};
     auto status = kytestore_blob_stat(client_, id, &stat);
-    out = {stat.capacity_bytes, stat.used_size_bytes, stat.first_valid_offset,
-           static_cast<ReplicaType>(stat.replica_type), stat.link_count, stat.ec, stat.replica_count};
+    out = {stat.capacity_bytes,     stat.used_size_bytes,
+           stat.first_valid_offset, static_cast<ReplicaType>(stat.replica_type),
+           stat.link_count,         stat.ec,
+           stat.replica_count};
     return detail::BlobStatus(status);
   }
   // Shorten the tail to an absolute offset at or above first_valid_offset.

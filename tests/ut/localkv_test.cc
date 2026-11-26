@@ -1,7 +1,8 @@
-#include "kyte/local_chunk.h"
 #include <cassert>
-#include <thread>
 #include <iostream>
+#include <thread>
+
+#include "kyte/local_chunk.h"
 namespace kytestore::tests::localkv {
 using namespace kyte::v2::local;
 static void WrongOwner(MemoryLocalKV* kv) {
@@ -21,8 +22,7 @@ int Entry(int, char**) {
   ChunkState state;
   assert(kv.Get(1, state).ok() && state.length == 9);
   const auto limit = kv.SnapshotLimit();
-  for (std::uint64_t i = 2; i < 100000; ++i)
-    assert(kv.Put(i, {i * 3, ChunkStatus::Writable}).ok());
+  for (std::uint64_t i = 2; i < 100000; ++i) assert(kv.Put(i, {i * 3, ChunkStatus::Writable}).ok());
   std::size_t cursor = 0;
   std::vector<KVRecord> batch;
   assert(kv.CopyBatch(cursor, limit, 256, batch).ok());

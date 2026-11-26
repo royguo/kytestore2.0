@@ -1,12 +1,13 @@
 #pragma once
 
-#include "kyte/protocol/openmetrics_counters.h"
-#include "kytestore/memory/instance_budget.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
+
+#include "kyte/protocol/openmetrics_counters.h"
+#include "kytestore/memory/instance_budget.h"
 
 namespace kytestore::blob {
 // Per-instance counters. Read routes count extents; batching counts original application requests.
@@ -27,7 +28,7 @@ class BlobMetrics {
   void ReadGroups(size_t count) noexcept { groups_.fetch_add(count, std::memory_order_relaxed); }
   void Batched(bool append, size_t count) noexcept { batched_[append].fetch_add(count, std::memory_order_relaxed); }
 
-  template<class NetworkStats>
+  template <class NetworkStats>
   std::string OpenMetrics(const memory::InstanceBudget& memory, NetworkStats network) const {
     kyte::protocol::OpenMetricsCounters out;
     out.Gauge("kytestore_sdk_blob_io_threads", network.threads);

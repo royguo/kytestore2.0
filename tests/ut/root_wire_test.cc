@@ -1,14 +1,16 @@
-#include "kyte/protocol/root_rpc.h"
-#include "kyte/protocol/meta_heartbeat.h"
-#include "kyte/protocol/meta_catalog.h"
 #include <cassert>
 #include <cstring>
+
+#include "kyte/protocol/meta_catalog.h"
+#include "kyte/protocol/meta_heartbeat.h"
+#include "kyte/protocol/root_rpc.h"
 
 namespace kytestore::tests::root_wire {
 using namespace kyte::root;
 int Entry(int, char**) {
   RootWire::Request request{RootWire::Request::Report,
-      {std::string(32,'a'), {"127.0.0.1", 12}, {std::string(32,'b')}, 1, std::string(32,'c')}, 0};
+                            {std::string(32, 'a'), {"127.0.0.1", 12}, {std::string(32, 'b')}, 1, std::string(32, 'c')},
+                            0};
   request.namespace_id = 7;
   request.report.accepts_new_groups = false;
   RootWire::Request decoded{};
@@ -30,11 +32,12 @@ int Entry(int, char**) {
   request.report.attempt_id.clear();
   assert(RootWire::Encode(request, frame).code == Code::kInvalidArgument);
   request.session = UINT64_MAX;
-  assert(RootWire::Encode(request, frame).ok() && RootWire::Decode(frame, decoded).ok() && decoded.session == UINT64_MAX);
+  assert(RootWire::Encode(request, frame).ok() && RootWire::Decode(frame, decoded).ok() &&
+         decoded.session == UINT64_MAX);
   request.report.endpoint.ip = "0.0.0.0";
   assert(RootWire::Encode(request, frame).code == Code::kInvalidArgument);
 
-  RootWire::Reply reply{{{Code::kBusy, std::string(500,'x') + "\t\n"},0,123},{}}, parsed{};
+  RootWire::Reply reply{{{Code::kBusy, std::string(500, 'x') + "\t\n"}, 0, 123}, {}}, parsed{};
   RootWire::Encode(reply, frame);
   assert(RootWire::Decode(frame, parsed).ok() && parsed.heartbeat.status.code == Code::kBusy);
   assert(parsed.heartbeat.retry_after_us == 123 && !parsed.heartbeat.status.message.empty());
@@ -43,27 +46,28 @@ int Entry(int, char**) {
   std::memcpy(frame.data(), invalid, sizeof(invalid));
   assert(RootWire::Decode(frame, parsed).code == Code::kProtocolError);
   request.op = RootWire::Request::List;
-  request.page = {std::string(32,'f'), DiskPage::kMaxEntries};
+  request.page = {std::string(32, 'f'), DiskPage::kMaxEntries};
   assert(RootWire::Encode(request, frame).ok() && RootWire::Decode(frame, decoded).ok());
   assert(decoded.page.after_disk_id == request.page.after_disk_id && decoded.page.limit == DiskPage::kMaxEntries);
   request.page.limit++;
   assert(!RootWire::Encode(request, frame).ok());
-  LiveDisk disk{std::string(32,'a'),std::string(32,'b'),{"127.0.0.1",65535},UINT64_MAX}, unpacked;
-  RootWire::Encode(disk,frame);
-  assert(RootWire::Decode(frame,unpacked).ok() && unpacked.disk_id == disk.disk_id && unpacked.session == disk.session);
+  LiveDisk disk{std::string(32, 'a'), std::string(32, 'b'), {"127.0.0.1", 65535}, UINT64_MAX}, unpacked;
+  RootWire::Encode(disk, frame);
+  assert(RootWire::Decode(frame, unpacked).ok() && unpacked.disk_id == disk.disk_id &&
+         unpacked.session == disk.session);
   std::vector<ChunkServerEndpoint> endpoints;
   assert(MembershipPolicy::ParseEndpoints("rs-a:10,127.0.0.1:65535", endpoints).ok() && endpoints.size() == 2);
   for (auto value : {"x", "x:0", ":1", "x:65536", "x:5,", "x:2,,y:3", "x!:1"})
     assert(MembershipPolicy::ParseEndpoints(value, endpoints).code == Code::kInvalidArgument && endpoints.size() == 2);
   assert(MembershipPolicy::ParseEndpoints("", endpoints).ok() && endpoints.empty());
   using kyte::protocol::MetaHeartbeatWire;
-  kyte::protocol::MetaHeartbeat beat{disk.node_id,disk.disk_id,23,7}, received;
-  assert(MetaHeartbeatWire::Encode(beat,frame).ok() && MetaHeartbeatWire::Decode(frame,received).ok());
-  assert(received.session==beat.session && received.disk_id==beat.disk_id);
-  MetaHeartbeatWire::Reply(7,23,{},frame);
-  assert(MetaHeartbeatWire::CheckReply(7,23,frame).ok() && !MetaHeartbeatWire::CheckReply(7,42,frame).ok());
-  MetaHeartbeatWire::Reply(7,23,{Code::kUnavailable},frame);
-  assert(MetaHeartbeatWire::CheckReply(7,23,frame).code==Code::kUnavailable);
+  kyte::protocol::MetaHeartbeat beat{disk.node_id, disk.disk_id, 23, 7}, received;
+  assert(MetaHeartbeatWire::Encode(beat, frame).ok() && MetaHeartbeatWire::Decode(frame, received).ok());
+  assert(received.session == beat.session && received.disk_id == beat.disk_id);
+  MetaHeartbeatWire::Reply(7, 23, {}, frame);
+  assert(MetaHeartbeatWire::CheckReply(7, 23, frame).ok() && !MetaHeartbeatWire::CheckReply(7, 42, frame).ok());
+  MetaHeartbeatWire::Reply(7, 23, {Code::kUnavailable}, frame);
+  assert(MetaHeartbeatWire::CheckReply(7, 23, frame).code == Code::kUnavailable);
   using kyte::control::Execution;
   using kyte::control::FailureScope;
   Result db_error{Code::kOutcomeUnknown, "commit reply lost"};

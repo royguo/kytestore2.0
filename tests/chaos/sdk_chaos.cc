@@ -1,3 +1,10 @@
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <iostream>
+#include <mutex>
+#include <numeric>
+
 #include "blob_chaos.h"
 #include "kyte/meta/arguments.h"
 #include "kyte/protocol/control_listener.h"
@@ -5,12 +12,6 @@
 #include "kyte/protocol/meta_io.h"
 #include "kyte/protocol/root_rpc.h"
 #include "kytestore/protocol/chunk_rpc.h"
-#include <algorithm>
-#include <atomic>
-#include <condition_variable>
-#include <mutex>
-#include <iostream>
-#include <numeric>
 
 namespace kytestore::chaos {
 using Catalog = kyte::protocol::MetaCatalogWire;
@@ -20,12 +21,22 @@ using Socket = kyte::protocol::ControlSocket;
 using Deadline = kyte::v2::local::IoDeadline;
 
 enum class Fault {
-  Discovery, CreateReply, MapReply, ReadCrc, AllReadCrc, HandleBudget, AppendReply, CrcAndBusy, SlowDisk,
-  PendingRemoval, NamePage, SyncReply
+  Discovery,
+  CreateReply,
+  MapReply,
+  ReadCrc,
+  AllReadCrc,
+  HandleBudget,
+  AppendReply,
+  CrcAndBusy,
+  SlowDisk,
+  PendingRemoval,
+  NamePage,
+  SyncReply
 };
-constexpr std::array kFaultNames{"drop_discovery", "drop_create_ack", "drop_read_map", "bad_replica_crc",
-                                 "all_replica_crc", "handle_budget", "drop_append_ack", "crc_and_busy", "slow_disk_isolation",
-                                 "pending_removal", "invalid_name_page", "drop_sync_ack"};
+constexpr std::array kFaultNames{"drop_discovery",      "drop_create_ack", "drop_read_map",     "bad_replica_crc",
+                                 "all_replica_crc",     "handle_budget",   "drop_append_ack",   "crc_and_busy",
+                                 "slow_disk_isolation", "pending_removal", "invalid_name_page", "drop_sync_ack"};
 
 // Script only the peer responses used by the SDK. No service or database runs in this suite.
 class Peers {
@@ -53,22 +64,26 @@ class Peers {
     auto status = sdk.CreateBlob({65536, ReplicaType::Replica, "seeded", {}, 2}, id);
     if (fault_ == Fault::Discovery || fault_ == Fault::CreateReply) {
       if (fault_ == Fault::CreateReply) {
-        Require(status.code == KYTESTORE_OUTCOME_UNKNOWN && !id.low && !id.high, "lost create ACK reported definite outcome");
+        Require(status.code == KYTESTORE_OUTCOME_UNKNOWN && !id.low && !id.high,
+                "lost create ACK reported definite outcome");
       } else {
-        Require((status.code == KYTESTORE_UNAVAILABLE || status.code == KYTESTORE_DEADLINE_EXCEEDED) &&
-                !id.high && !id.low, "discovery outage exposed a created ID");
+        Require(
+            (status.code == KYTESTORE_UNAVAILABLE || status.code == KYTESTORE_DEADLINE_EXCEEDED) && !id.high && !id.low,
+            "discovery outage exposed a created ID");
       }
       enabled_ = false;
       // A fresh caller can distinguish a discovery failure from a lost creation receipt.
       Sdk fresh;
       Check(fresh.Initialize({addr}), "fresh SDK");
-      if (fault_ == Fault::Discovery) Check(fresh.CreateBlob({65536, ReplicaType::Replica, "seeded", {}, 2}, id), "create after recovery");
+      if (fault_ == Fault::Discovery)
+        Check(fresh.CreateBlob({65536, ReplicaType::Replica, "seeded", {}, 2}, id), "create after recovery");
       Check(fresh.LookupBlobId("seeded", id), "lookup after acknowledgement loss");
       Require(id.high == kId.high && id.low == kId.low && !operation_changed_, "create replay changed identity");
     } else {
       Check(status, "create");
       Require(id.high == kId.high && id.low == kId.low, "wrong blob ID");
-      if (fault_ == Fault::AppendReply) WriteWithoutReceipt(sdk, id);
+      if (fault_ == Fault::AppendReply)
+        WriteWithoutReceipt(sdk, id);
       else if (fault_ == Fault::SyncReply) {
         BlobHandle writer;
         Check(sdk.OpenBlob(id, BlobOpenMode::Append, writer), "open barrier writer");
@@ -93,7 +108,8 @@ class Peers {
           Require(s.code == KYTESTORE_PROTOCOL_ERROR && page.names.empty() && !page.has_more,
                   "invalid name page returned partial results");
         }
-      } else ReaderTrial(sdk, id, addr, seed);
+      } else
+        ReaderTrial(sdk, id, addr, seed);
     }
     Require(hits_ > 0, "selected fault did not fire");
   }
@@ -163,10 +179,11 @@ class Peers {
     }
     std::string metrics;
     Check(sdk.GetMetricsText(metrics), "isolation limits");
-    Require(slow && healthy == (depth > 1) &&
-            metrics.find("kytestore_sdk_blob_io_threads 1\n") != std::string::npos &&
-            metrics.find("kytestore_sdk_blob_inflight_rpcs_peak " + std::to_string(depth) + "\n") != std::string::npos &&
-            metrics.find("kytestore_sdk_blob_inflight_rpcs 0\n") != std::string::npos, "network depth or disk isolation");
+    Require(slow && healthy == (depth > 1) && metrics.find("kytestore_sdk_blob_io_threads 1\n") != std::string::npos &&
+                metrics.find("kytestore_sdk_blob_inflight_rpcs_peak " + std::to_string(depth) + "\n") !=
+                    std::string::npos &&
+                metrics.find("kytestore_sdk_blob_inflight_rpcs 0\n") != std::string::npos,
+            "network depth or disk isolation");
     ++hits_;
   }
   void ReaderTrial(Sdk& sdk, BlobId id, const std::string& addr, uint64_t seed) {
@@ -229,8 +246,9 @@ class Peers {
         std::string out(length, '?');
         size_t got = 123;
         auto s = h.PRead(at, out.data(), length, got);
-        Require((s.code == KYTESTORE_CRC_FAILED || s.code == KYTESTORE_BUSY) && !got &&
-                hits_ >= 2 && map_reads_ == before, "admission on a remaining route triggered a map lookup");
+        Require(
+            (s.code == KYTESTORE_CRC_FAILED || s.code == KYTESTORE_BUSY) && !got && hits_ >= 2 && map_reads_ == before,
+            "admission on a remaining route triggered a map lookup");
       } else {
         ReadExactly(h, at, expected, true);
         ReadExactly(h, at + 1, expected.substr(1), false);
@@ -245,8 +263,12 @@ class Peers {
     Root::Frame frame;
     Root::Request request;
     if (!Socket::Transfer(fd, frame, false, deadline) || !Root::Decode(frame, request).ok() ||
-        request.op != Root::Request::Discover) return;
-    if (enabled_ && fault_ == Fault::Discovery) { ++hits_; return; }
+        request.op != Root::Request::Discover)
+      return;
+    if (enabled_ && fault_ == Fault::Discovery) {
+      ++hits_;
+      return;
+    }
     Root::Reply reply{};
     reply.count = 1;
     reply.namespace_id = kId.high;
@@ -271,8 +293,12 @@ class Peers {
         if (created_ && operation_ != id) operation_changed_ = true;
         operation_ = id;
         created_ = true;
-        if (enabled_ && fault_ == Fault::CreateReply) { ++hits_; return; }
-      } else if (!created_) reply.status.code = client::Code::kNotFound;
+        if (enabled_ && fault_ == Fault::CreateReply) {
+          ++hits_;
+          return;
+        }
+      } else if (!created_)
+        reply.status.code = client::Code::kNotFound;
       Catalog::Encode(reply, frame);
       Socket::Transfer(fd, frame, true, deadline);
       return;
@@ -332,10 +358,18 @@ class Peers {
     reply(Status{}, uint32_t{0});
     if (h.op == Op::ListNames) {
       switch (hits_++) {
-        case 0: reply(BlobNamePage{{"d", "c"}, false}); break;
-        case 1: reply(BlobNamePage{{"b"}, false}); break;
-        case 2: reply(BlobNamePage{{"c"}, true}); break;
-        default: reply(uint32_t{KYTESTORE_BLOB_NAME_PAGE_MAX + 1}); break;
+        case 0:
+          reply(BlobNamePage{{"d", "c"}, false});
+          break;
+        case 1:
+          reply(BlobNamePage{{"b"}, false});
+          break;
+        case 2:
+          reply(BlobNamePage{{"c"}, true});
+          break;
+        default:
+          reply(uint32_t{KYTESTORE_BLOB_NAME_PAGE_MAX + 1});
+          break;
       }
     } else if (h.op == Op::HardLink) {
       reply(uint8_t{1});  // A successful HardLink has no result body.
@@ -349,13 +383,18 @@ class Peers {
       RowReader reader(input);
       reader(q);
       const auto method = removing_name_ ? MutationMethod::UnlinkBlob : MutationMethod::DeleteBlob;
-      const std::optional<std::string_view> name = removing_name_ ? std::optional<std::string_view>("seeded") : std::nullopt;
+      const std::optional<std::string_view> name =
+          removing_name_ ? std::optional<std::string_view>("seeded") : std::nullopt;
       if (!reader.bytes.empty() || removal_id_ == OperationId{} || q.operation_id != removal_id_ ||
           q.method != method || !q.blob || q.blob->high != kId.high || q.blob->low != kId.low ||
-          q.arguments_digest != Arguments::Removal(kId, name).Hash()) operation_changed_ = true;
-      if (++hits_ >= 2 && removing_name_) reply(OperationState{CompletedOperation{}});
-      else reply(OperationState{Pending{removing_name_ ? uint64_t{1000} : UINT64_MAX}});
-    } else return;
+          q.arguments_digest != Arguments::Removal(kId, name).Hash())
+        operation_changed_ = true;
+      if (++hits_ >= 2 && removing_name_)
+        reply(OperationState{CompletedOperation{}});
+      else
+        reply(OperationState{Pending{removing_name_ ? uint64_t{1000} : UINT64_MAX}});
+    } else
+      return;
     Catalog::Frame frame;
     MapWire::Encode(h, reply.data, frame);
     if (Socket::Transfer(fd, frame, true, deadline)) Socket::Transfer(fd, reply.data, true, deadline);
@@ -376,8 +415,13 @@ class Peers {
       plan.capacity_bytes = plan.unit_capacity_bytes = 65536;
       plan.replica_count = 2;
       for (uint16_t i = 0; i < disks_.size(); ++i)
-        plan.replicas.push_back({i, Target(i), h.op == Op::Commit ? uint64_t(i + 1) : 0,
-                                 UnitRole::Replica, i, 1, {"127.0.0.1", disks_[i].port()}});
+        plan.replicas.push_back({i,
+                                 Target(i),
+                                 h.op == Op::Commit ? uint64_t(i + 1) : 0,
+                                 UnitRole::Replica,
+                                 i,
+                                 1,
+                                 {"127.0.0.1", disks_[i].port()}});
       if (h.op == Op::OpenWrite) {
         WriteView view;
         view.owner = {kId, 1, 1};
@@ -388,20 +432,28 @@ class Peers {
         state.replica_count = 2;
         view.candidate = PreparedChunk{std::move(plan), {}, 5};
         body(Decision<WriteView>{std::move(view)});
-      } else body(CommittedChunk{std::move(plan), 0, 0, 2});
+      } else
+        body(CommittedChunk{std::move(plan), 0, 0, 2});
     } else if (h.op == Op::Sync) {
       WriterProgress w;
       uint64_t end, slots;
       RowReader reader(input);
       reader(w, end, slots);
       if (!reader.bytes.empty() || end || slots || !w.tail || w.tail->confirmed_length ||
-          (sync_operation_ != OperationId{} && sync_operation_ != h.id)) operation_changed_ = true;
+          (sync_operation_ != OperationId{} && sync_operation_ != h.id))
+        operation_changed_ = true;
       sync_operation_ = h.id;
-      if (enabled_ && fault_ == Fault::SyncReply) { ++hits_; return; }
+      if (enabled_ && fault_ == Fault::SyncReply) {
+        ++hits_;
+        return;
+      }
       body(Decision<DurableEnd>{DurableEnd{end, 2}});
-    } else if (h.op == Op::Close) body(Decision<AdoptedEnd>{Pending{1000}});
-    else if (h.op == Op::EndSession) body(std::monostate{});
-    else return;
+    } else if (h.op == Op::Close)
+      body(Decision<AdoptedEnd>{Pending{1000}});
+    else if (h.op == Op::EndSession)
+      body(std::monostate{});
+    else
+      return;
     Catalog::Frame frame;
     MapWire::Encode(h, body.data, frame);
     if (Socket::Transfer(fd, frame, true, deadline)) Socket::Transfer(fd, body.data, true, deadline);
@@ -413,7 +465,9 @@ class Peers {
     for (;;) {
       Deadline deadline(2'000'000);
       wire::Header h;
-      auto bytes = [](wire::Header& header) { return std::span(reinterpret_cast<char*>(header.data()), header.size()); };
+      auto bytes = [](wire::Header& header) {
+        return std::span(reinterpret_cast<char*>(header.data()), header.size());
+      };
       if (!Socket::Transfer(fd, bytes(h), false, deadline)) return;
       const auto op = Codec::GetOperation(Codec::Decode(h, Slot::OperationOrStatus));
       const auto len = Codec::Decode(h, Slot::Length);
@@ -429,16 +483,17 @@ class Peers {
         Codec::Encode(reply, Slot::CreatedUid, i + 1);
       } else if (op == wire::Operation::Append) {
         ++append_calls_[i];
-        if (len != data_.size() || Codec::Decode(h, Slot::Offset) != 0 ||
-            Codec::Decode(h, Slot::UniqueId) != i + 1) return;
+        if (len != data_.size() || Codec::Decode(h, Slot::Offset) != 0 || Codec::Decode(h, Slot::UniqueId) != i + 1)
+          return;
         body.resize(len);
         if (!Socket::Transfer(fd, body, false, deadline) || body != data_) return;
         ++hits_;
         return;  // Each peer accepted exactly these bytes before disconnecting.
       } else if (op == wire::Operation::Read) {
         const auto at = Codec::Decode(h, Slot::Offset);
-        if (Codec::Decode(h, Slot::ChunkId) != 1 || Codec::Decode(h, Slot::UniqueId) != i + 1 ||
-            at > data_.size() || len > data_.size() - at) return;
+        if (Codec::Decode(h, Slot::ChunkId) != 1 || Codec::Decode(h, Slot::UniqueId) != i + 1 || at > data_.size() ||
+            len > data_.size() - at)
+          return;
         if (fault_ == Fault::SlowDisk) {
           std::unique_lock lock(gate_mutex_);
           if (hold_disk_) {
@@ -455,12 +510,13 @@ class Peers {
           ++hits_;
           Codec::Encode(reply, Slot::OperationOrStatus, static_cast<uint64_t>(client::Code::kBusy));
           body.clear();
-        } else if (enabled_ && (fault_ == Fault::AllReadCrc || fault_ == Fault::CrcAndBusy ||
-                                bad_disk_ == static_cast<int>(i))) {
+        } else if (enabled_ &&
+                   (fault_ == Fault::AllReadCrc || fault_ == Fault::CrcAndBusy || bad_disk_ == static_cast<int>(i))) {
           ++hits_;
           corrupt = true;
         }
-      } else return;
+      } else
+        return;
       Codec::Encode(reply, Slot::Length, body.size());
       Codec::Encode(reply, Slot::Crc, kyte::v2::local::ExtendCrc32c(Codec::HeaderCrc(reply), body));
       if (corrupt && !body.empty()) body.front() ^= 1;

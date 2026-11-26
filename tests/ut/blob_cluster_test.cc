@@ -1,26 +1,26 @@
-#include "kytestore/sdk.h"
-#include "kytestore/system_util.h"
-#include "kytestore/chunk_sdk.h"
-#include "kyte/meta/mysql_store.h"
-#include "kyte/root/client.h"
-#include "kyte/internal_chunk_client.h"
-#include <photon/photon.h>
 #include <photon/common/alog.h>
+#include <photon/photon.h>
 #include <photon/thread/thread.h>
-#include "kyte/protocol/uaw_redo.h"
-#include <thread>
+
 #include <cassert>
 #include <future>
 #include <iostream>
 #include <set>
+#include <thread>
+
+#include "kyte/internal_chunk_client.h"
+#include "kyte/meta/mysql_store.h"
+#include "kyte/protocol/uaw_redo.h"
+#include "kyte/root/client.h"
+#include "kytestore/chunk_sdk.h"
+#include "kytestore/sdk.h"
+#include "kytestore/system_util.h"
 
 namespace kytestore::tests::blob_cluster_driver {
 using namespace kyte::meta;
 class Cluster {
  public:
-  Cluster(std::string address) : address_(std::move(address)) {
-    Ok(sdk_.Initialize({address_, 3000}));
-  }
+  Cluster(std::string address) : address_(std::move(address)) { Ok(sdk_.Initialize({address_, 3000})); }
   static void Ok(const auto& s, unsigned line = __builtin_LINE()) {
     if (!s.ok()) {
       std::cerr << "unexpected status at line " << line << " code=" << int(s.code) << " " << s.message;
@@ -56,9 +56,7 @@ class Cluster {
   }
   class Completion final : public BlobCompletion {
    public:
-    void Done(Status s) noexcept override {
-      promise.set_value(std::move(s));
-    }
+    void Done(Status s) noexcept override { promise.set_value(std::move(s)); }
     std::promise<Status> promise;
   };
   static constexpr uint64_t kScaleChunkCount = (UINT64_C(1) << 60) / client::ChunkCreateProfile::kDefaultCapacityBytes;
@@ -231,47 +229,47 @@ class Cluster {
     Ok(retry.Close());
     FreshRead(interrupted, "first");
     degraded(id, 0, {0, 1, 2}, 17, payload.substr(17, 97));
-    degraded(id, 1, {0, 1, 2}, 2*stripe+17, payload.substr(2*stripe+17, 97));
-    for (auto geometry : {EcLayout{3,1,3*32768}, EcLayout{8,3,8*65536}}) {
+    degraded(id, 1, {0, 1, 2}, 2 * stripe + 17, payload.substr(2 * stripe + 17, 97));
+    for (auto geometry : {EcLayout{3, 1, 3 * 32768}, EcLayout{8, 3, 8 * 65536}}) {
       BlobId aw;
-      const std::string name="aligned-"+std::to_string(geometry.data_units);
-      const size_t n=geometry.stripe_size_bytes;
-      Ok(sdk_.CreateBlob({4*n+31,ReplicaType::EcAw,name,geometry},aw));
+      const std::string name = "aligned-" + std::to_string(geometry.data_units);
+      const size_t n = geometry.stripe_size_bytes;
+      Ok(sdk_.CreateBlob({4 * n + 31, ReplicaType::EcAw, name, geometry}, aw));
       BlobHandle aligned;
-      Ok(sdk_.OpenBlob(aw,BlobOpenMode::Append,aligned));
+      Ok(sdk_.OpenBlob(aw, BlobOpenMode::Append, aligned));
       BlobAppendResult bad{};
-      assert(aligned.Append("unaligned",bad).code==KYTESTORE_INVALID_ARGUMENT && !bad.length);
-      Write(aligned,payload.substr(0,3*n),0);
-      Read(aligned,n-17,payload.substr(n-17,97));
+      assert(aligned.Append("unaligned", bad).code == KYTESTORE_INVALID_ARGUMENT && !bad.length);
+      Write(aligned, payload.substr(0, 3 * n), 0);
+      Read(aligned, n - 17, payload.substr(n - 17, 97));
       Ok(aligned.Close());
-      FreshRead(aw,payload.substr(0,3*n));
-      const auto group=Groups(aw).front();
-      assert(group.plan.replicas.size()==size_t(geometry.data_units+geometry.parity_units));
-      VerifyParity(aw,payload.substr(0,group.mapped_length));
-      degraded(aw, 0, {0}, 17, payload.substr(17,97));
+      FreshRead(aw, payload.substr(0, 3 * n));
+      const auto group = Groups(aw).front();
+      assert(group.plan.replicas.size() == size_t(geometry.data_units + geometry.parity_units));
+      VerifyParity(aw, payload.substr(0, group.mapped_length));
+      degraded(aw, 0, {0}, 17, payload.substr(17, 97));
       if (geometry.parity_units == 1) {
-        degraded(aw, 0, {0,1}, 17, payload.substr(17,97), false);
-        VerifyReplacement(aw, payload.substr(0,3*n));
+        degraded(aw, 0, {0, 1}, 17, payload.substr(17, 97), false);
+        VerifyReplacement(aw, payload.substr(0, 3 * n));
       }
     }
     BlobId stalled;
-    Ok(sdk_.CreateBlob({1U<<20, ReplicaType::EcAw, "stalled-ec-range", {4,2,16384}}, stalled));
+    Ok(sdk_.CreateBlob({1U << 20, ReplicaType::EcAw, "stalled-ec-range", {4, 2, 16384}}, stalled));
     BlobHandle extent;
     Ok(sdk_.OpenBlob(stalled, BlobOpenMode::Append, extent));
-    Write(extent, payload.substr(0, 256U<<10), 0);
+    Write(extent, payload.substr(0, 256U << 10), 0);
     Ok(extent.Close());
     VerifySharedCooldown(stalled, payload.substr(0, 4096));
-    degraded(stalled, 0, {0, 1}, 0, payload.substr(0, 256U<<10));
+    degraded(stalled, 0, {0, 1}, 0, payload.substr(0, 256U << 10));
     BlobId snapshot;
-    Ok(sdk_.CreateBlob({2*stripe,ReplicaType::EcUaw,"snapshot-tail",{5,2,5*32768}},snapshot));
+    Ok(sdk_.CreateBlob({2 * stripe, ReplicaType::EcUaw, "snapshot-tail", {5, 2, 5 * 32768}}, snapshot));
     BlobHandle partial;
-    Ok(sdk_.OpenBlob(snapshot,BlobOpenMode::Append,partial));
-    constexpr size_t tail_start = 5*32768;
-    Write(partial,payload.substr(0,tail_start+65539),0);
-    Write(partial,payload.substr(tail_start+65539,17),tail_start+65539);
+    Ok(sdk_.OpenBlob(snapshot, BlobOpenMode::Append, partial));
+    constexpr size_t tail_start = 5 * 32768;
+    Write(partial, payload.substr(0, tail_start + 65539), 0);
+    Write(partial, payload.substr(tail_start + 65539, 17), tail_start + 65539);
     Ok(partial.Close());
-    degraded(snapshot, 0, {0,1}, tail_start+17, payload.substr(tail_start+17,97));
-    VerifyReplacement(snapshot, payload.substr(0,tail_start+65556));
+    degraded(snapshot, 0, {0, 1}, tail_start + 17, payload.substr(tail_start + 17, 97));
+    VerifyReplacement(snapshot, payload.substr(0, tail_start + 65556));
 
     VerifyPartialFailure({2U << 20, ReplicaType::EcUaw, "lost-parity"}, 7 * packet, 10, packet, payload);
     VerifyPartialFailure({2U << 20, ReplicaType::EcUaw, "lost-data"}, 7 * packet, 7, 31, payload);
@@ -309,7 +307,7 @@ class Cluster {
       Sdk sdk;
       Ok(sdk.Initialize({address_, 1200}));
       BlobId id;
-      Ok(sdk.CreateBlob({3*group, ReplicaType::Replica, partial ? "partial-rotation" : "clean-rotation", {}, 2}, id));
+      Ok(sdk.CreateBlob({3 * group, ReplicaType::Replica, partial ? "partial-rotation" : "clean-rotation", {}, 2}, id));
       BlobHandle writer;
       Ok(sdk.OpenBlob(id, BlobOpenMode::Append, writer));
       Write(writer, bytes.substr(0, group - size_t(partial)), 0);
@@ -336,7 +334,7 @@ class Cluster {
         } while (true);
         assert(result.offset == group && result.length == 2);
         Ok(writer.Close());
-        FreshRead(id, std::string(bytes.substr(0,group)) + "xy");
+        FreshRead(id, std::string(bytes.substr(0, group)) + "xy");
       }
     }
   }
@@ -344,7 +342,7 @@ class Cluster {
   void VerifyPrivateUnits() {
     using Clock = std::chrono::steady_clock;
     BlobId id;
-    Ok(sdk_.CreateBlob({1U<<20, ReplicaType::Replica, "private-orphan", {}, 3}, id));
+    Ok(sdk_.CreateBlob({1U << 20, ReplicaType::Replica, "private-orphan", {}, 3}, id));
     Pause("STOP_ALL_UNITS");
     Pause("START_CREATING");
     kyte::metastore::MetaStoreOptions options;
@@ -359,9 +357,9 @@ class Cluster {
       }
     };
     wait([&] {
-      Ok(store.Run({id.high,1000000}, false, [&](Transaction& tx) -> Status {
-        auto b = tx.Required<BlobRecord>({Table::Blob,id.low});
-        if (b.prepared) g = tx.Required<GroupRecord>({Table::Group,b.prepared});
+      Ok(store.Run({id.high, 1000000}, false, [&](Transaction& tx) -> Status {
+        auto b = tx.Required<BlobRecord>({Table::Blob, id.low});
+        if (b.prepared) g = tx.Required<GroupRecord>({Table::Group, b.prepared});
         return {};
       }));
       return g.creation_tag != 0;
@@ -369,9 +367,9 @@ class Cluster {
     assert(g.chunk.plan.replicas.size() == 3);
     // The candidate is now durable. Hold only its third unit, independent of other groups.
     Pause("RESUME_EXCEPT " + g.chunk.plan.replicas.back().target.disk_id);
-    std::array<ChunkSdk,2> disks;
+    std::array<ChunkSdk, 2> disks;
     const auto chunk = g.chunk.plan.key.chunk_id;
-    std::array<ChunkInfo,2> receipts{};
+    std::array<ChunkInfo, 2> receipts{};
     for (size_t i = 0; i < disks.size(); ++i) {
       const auto& slot = g.chunk.plan.replicas[i];
       assert(!slot.unique_id);
@@ -393,7 +391,7 @@ class Cluster {
     Ok(disks[1].DeleteChunk(chunk, receipts[1].unique_id));
     until = Clock::now() + std::chrono::seconds(20);
     wait([&] {
-      auto s = disks[1].CreateChunk(chunk, {131072,false});
+      auto s = disks[1].CreateChunk(chunk, {131072, false});
       if (s.code == KYTESTORE_BUSY || s.code == KYTESTORE_ALREADY_EXISTS) return false;
       Ok(s);
       return true;
@@ -453,13 +451,16 @@ class Cluster {
         bool ready = false;
         auto status = db.Run({id.high, 1000000}, false, [&](Transaction& tx) -> Status {
           const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
-          if (final) ready = !b.owner && !b.active && b.state.sealed_prefix_end == kLostEnd;
-          else if (!b.active) ready = !b.owner && b.state.sealed_prefix_end == kLostEnd;
+          if (final)
+            ready = !b.owner && !b.active && b.state.sealed_prefix_end == kLostEnd;
+          else if (!b.active)
+            ready = !b.owner && b.state.sealed_prefix_end == kLostEnd;
           else {
             assert(b.owner && b.active);
             auto g = tx.Required<GroupRecord>({Table::Group, b.active});
             assert(!g.confirmed);
-            ready = g.freeze_operation_id && std::any_of(g.fences.begin(), g.fences.end(), [](const auto& f) { return bool(f); });
+            ready = g.freeze_operation_id &&
+                    std::any_of(g.fences.begin(), g.fences.end(), [](const auto& f) { return bool(f); });
           }
           return {};
         });
@@ -791,8 +792,8 @@ class Cluster {
     Ok(reader.Close());
   }
 
-  void VerifyPartialFailure(const BlobCreateOptions& options, size_t prefix, size_t stopped_slot,
-                            size_t length, std::string_view payload) {
+  void VerifyPartialFailure(const BlobCreateOptions& options, size_t prefix, size_t stopped_slot, size_t length,
+                            std::string_view payload) {
     BlobId fault;
     Ok(sdk_.CreateBlob(options, fault));
     BlobHandle f;
@@ -900,8 +901,10 @@ class Cluster {
     BlobId id;
     const auto payload = Payload(size);
     BlobCreateOptions options{16384, type, name};
-    if (type == ReplicaType::Replica) options.replica_count = 3;
-    else options.ec = {2, 1, 8192};
+    if (type == ReplicaType::Replica)
+      options.replica_count = 3;
+    else
+      options.ec = {2, 1, 8192};
     Ok(sdk_.CreateBlob(options, id));
     assert(id.low >= kScaleChunkCount);
     BlobHandle writer;
@@ -984,7 +987,8 @@ class Cluster {
     for (;;) {
       const auto status = retired.GetChunkInfo(old.unit_chunk_id, info);
       if (status.code == KYTESTORE_NOT_FOUND || status.code == KYTESTORE_CHUNK_DELETED ||
-          (status.ok() && info.phase == KYTESTORE_PHASE_LOGICAL_DELETED)) break;
+          (status.ok() && info.phase == KYTESTORE_PHASE_LOGICAL_DELETED))
+        break;
       assert(std::chrono::steady_clock::now() < cleanup_deadline);
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -1021,7 +1025,8 @@ class Cluster {
         Ok(disk.Quarantine(slot.unit_chunk_id, group.seal_revision, info.chunk_journal_sn));
         kytestore::client::ChunkRepairResult receipt;
         auto repair = disk.Repair({slot.unit_chunk_id, kytestore::client::RepairKind::WholeChunk}, receipt);
-        if (!repair.ok() && repair.code != kytestore::client::Code::kBusy && repair.code != kytestore::client::Code::kConflict)
+        if (!repair.ok() && repair.code != kytestore::client::Code::kBusy &&
+            repair.code != kytestore::client::Code::kConflict)
           Ok(repair);
         do {
           Ok(disk.GetInfo(slot.unit_chunk_id, info));
@@ -1067,8 +1072,7 @@ class Cluster {
         uint8_t table[256];
         for (unsigned i = 0; i < 256; ++i) table[i] = Product(inverse, i);
         for (size_t j = 0; j < expected.size(); ++j) {
-          size_t index =
-              (j / p.packet_bytes) * p.ec.stripe_size_bytes + column * p.packet_bytes + j % p.packet_bytes;
+          size_t index = (j / p.packet_bytes) * p.ec.stripe_size_bytes + column * p.packet_bytes + j % p.packet_bytes;
           expected[j] ^= table[uint8_t(content[index])];
         }
       }
@@ -1105,15 +1109,13 @@ class Cluster {
         assert(Redo::Decode(records.substr(0, first + Redo::kBytes), a));
         assert(Redo::Decode(records.substr(first + Redo::kBytes), b));
         assert(a.kind == Redo::Kind::Delta && a.ordinal == slot.ordinal && !a.previous_end &&
-               a.group == g.plan.key.chunk_id &&
-               raw.compare(0, first, input.substr(g.plan.blob_start, first)) == 0);
+               a.group == g.plan.key.chunk_id && raw.compare(0, first, input.substr(g.plan.blob_start, first)) == 0);
         assert(b.previous_end == first + Redo::kBytes && b.version > a.version);
         if (g.plan.blob_start) {
           assert(b.kind == Redo::Kind::Delta && !proof.redo_window_start && b.digest == proof.tail_digest);
           assert(raw.compare(b.previous_end, 3, input.substr(g.plan.blob_start + first, 3)) == 0);
         } else {
-          assert(b.kind == Redo::Kind::Snapshot && b.window_start == b.previous_end &&
-                 proof.redo_window_start == end);
+          assert(b.kind == Redo::Kind::Snapshot && b.window_start == b.previous_end && proof.redo_window_start == end);
           std::string expected(second, 0);
           for (unsigned column = 0; column < 7; ++column) {
             unsigned factor = 1;
@@ -1125,8 +1127,9 @@ class Cluster {
           assert(raw.compare(b.previous_end, second, expected) == 0);
         }
         Redo last;
-        const auto decode = [&] { return Redo::DecodeWindow(records, end, g.plan.key, g.plan.writer_epoch,
-                                                              g.plan.ec, slot.ordinal, last); };
+        const auto decode = [&] {
+          return Redo::DecodeWindow(records, end, g.plan.key, g.plan.writer_epoch, g.plan.ec, slot.ordinal, last);
+        };
         assert(decode() && last.version == b.version);
         assert(!Redo::DecodeWindow(records, end, g.plan.key, g.plan.writer_epoch + 1, g.plan.ec, slot.ordinal, last));
         raw.front() ^= 1;
@@ -1155,9 +1158,13 @@ int Entry(int argc, char** argv) {
   assert(argc == 2 || argc == 3);
   log_output = log_output_stderr;  // The fixture uses stdout exclusively for process control.
   Cluster cluster(argv[1]);
-  if (argc == 3 && std::string_view(argv[2]) == "creating-writer") cluster.CreatingWriter();
-  else if (argc == 3) { assert(std::string_view(argv[2]) == "lost-writer"); cluster.LostWriter(); }
-  else cluster.Run();
+  if (argc == 3 && std::string_view(argv[2]) == "creating-writer")
+    cluster.CreatingWriter();
+  else if (argc == 3) {
+    assert(std::string_view(argv[2]) == "lost-writer");
+    cluster.LostWriter();
+  } else
+    cluster.Run();
   return 0;
 }
 }  // namespace kytestore::tests::blob_cluster_driver

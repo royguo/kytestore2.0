@@ -12,5 +12,5 @@ namespace crc32c {
 std::uint32_t PortableExtend(std::uint32_t initial, std::string_view bytes) noexcept;
 bool HardwareAvailable() noexcept;
 std::uint32_t HardwareExtend(std::uint32_t initial, std::string_view bytes) noexcept;
-}
-}
+}  // namespace crc32c
+}  // namespace kyte::v2::local

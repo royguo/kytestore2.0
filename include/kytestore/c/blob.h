@@ -1,9 +1,10 @@
 #pragma once
 
-#include "kytestore/c/status.h"
-#include "kytestore/replica_type.h"
 #include <stddef.h>
 #include <stdint.h>
+
+#include "kytestore/c/status.h"
+#include "kytestore/replica_type.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -17,9 +18,16 @@ extern "C" {
 
 typedef struct kytestore_blob_client kytestore_blob_client_t;
 typedef struct kytestore_blob_handle kytestore_blob_handle_t;
-typedef struct { uint64_t high, low; } kytestore_blob_id_t;
-typedef struct { const char* data; size_t size; } kytestore_blob_string_view_t;
-typedef struct { kytestore_status_t code, cause_code; } kytestore_blob_status_t;
+typedef struct {
+  uint64_t high, low;
+} kytestore_blob_id_t;
+typedef struct {
+  const char* data;
+  size_t size;
+} kytestore_blob_string_view_t;
+typedef struct {
+  kytestore_status_t code, cause_code;
+} kytestore_blob_status_t;
 
 enum {
   KYTESTORE_BLOB_NAME_MAX_BYTES = 1024,  // Bytes in the full name, excluding the terminating NUL.
@@ -41,12 +49,12 @@ enum { KYTESTORE_BLOB_READ_ONLY = 0, KYTESTORE_BLOB_APPEND = 1 };
 
 typedef struct {
   kytestore_blob_string_view_t rootserver_endpoints;  // Comma-separated RootServer seeds for discovery.
-  uint32_t request_timeout_ms;  // Zero selects the default for a complete foreground call.
-  uint32_t read_source_timeout_ms;  // Maximum time for one physical read attempt, including connection setup.
+  uint32_t request_timeout_ms;                        // Zero selects the default for a complete foreground call.
+  uint32_t read_source_timeout_ms;   // Maximum time for one physical read attempt, including connection setup.
   uint32_t read_source_cooldown_ms;  // Temporary avoidance shared by this SDK's handles. Zero selects the default.
-  uint64_t max_memory_bytes;  // Per-instance managed reservations in bytes. Zero selects the default.
-  uint32_t io_threads;         // Per-instance CS network threads. Zero selects the default.
-  uint32_t max_inflight_rpcs;  // Physical CS RPCs across every disk. Zero selects the default.
+  uint64_t max_memory_bytes;         // Per-instance managed reservations in bytes. Zero selects the default.
+  uint32_t io_threads;               // Per-instance CS network threads. Zero selects the default.
+  uint32_t max_inflight_rpcs;        // Physical CS RPCs across every disk. Zero selects the default.
 } kytestore_blob_sdk_options_t;
 typedef struct {
   uint64_t capacity_bytes;  // Inclusive range: 1 through KYTESTORE_BLOB_MAX_CAPACITY_BYTES.
@@ -66,7 +74,9 @@ typedef struct {
   uint16_t size;
   char data[KYTESTORE_BLOB_NAME_MAX_BYTES + 1];  // Owned bytes followed by NUL.
 } kytestore_blob_name_entry_t;
-typedef struct { uint64_t offset, length; } kytestore_blob_append_result_t;
+typedef struct {
+  uint64_t offset, length;
+} kytestore_blob_append_result_t;
 typedef struct {
   void (*done)(void* context, kytestore_blob_status_t status);
   void* context;
@@ -75,18 +85,18 @@ typedef struct {
 // A Blob ID has two nonzero words. The canonical text has 32 lowercase hex
 // digits, namespace first, with leading zeros. Conversion works before init.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_format(kytestore_blob_id_t id,
-    char text[KYTESTORE_BLOB_ID_TEXT_SIZE + 1]);
+                                                                    char text[KYTESTORE_BLOB_ID_TEXT_SIZE + 1]);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blob_string_view_t text,
-    kytestore_blob_id_t* id);
+                                                                   kytestore_blob_id_t* id);
 
 // Initialize an empty client slot. The client owns its copy of the RootServer seeds
 // and must outlive its handles. Initialize each output handle slot to NULL.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t options,
-    kytestore_blob_client_t** client);
+                                                                      kytestore_blob_client_t** client);
 // OpenMetrics text for this client. Required size includes the terminating NUL.
 #define KYTESTORE_BLOB_METRICS_TEXT_CAPACITY 4096U
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_metrics_text(kytestore_blob_client_t*, char* buffer,
-    size_t capacity, size_t* required);
+                                                                       size_t capacity, size_t* required);
 KYTESTORE_BLOB_API void kytestore_blob_client_release(kytestore_blob_client_t* client);
 KYTESTORE_BLOB_API void kytestore_blob_handle_release(kytestore_blob_handle_t* handle);
 
@@ -96,32 +106,37 @@ KYTESTORE_BLOB_API void kytestore_blob_handle_release(kytestore_blob_handle_t* h
 // Success on final removal confirms that any active writer was fenced. An
 // expired wait returns OutcomeUnknown. Physical reclamation runs asynchronously.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_create(kytestore_blob_client_t*,
-    kytestore_blob_create_options_t options, kytestore_blob_id_t* id);
+                                                                 kytestore_blob_create_options_t options,
+                                                                 kytestore_blob_id_t* id);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_lookup_id(kytestore_blob_client_t*,
-    kytestore_blob_string_view_t name, kytestore_blob_id_t* id);
+                                                                    kytestore_blob_string_view_t name,
+                                                                    kytestore_blob_id_t* id);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_hard_link(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    kytestore_blob_string_view_t new_name);
+                                                                    kytestore_blob_string_view_t new_name);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_rename(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    kytestore_blob_string_view_t old_name, kytestore_blob_string_view_t new_name);
+                                                                 kytestore_blob_string_view_t old_name,
+                                                                 kytestore_blob_string_view_t new_name);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_unlink(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    kytestore_blob_string_view_t name);
+                                                                 kytestore_blob_string_view_t name);
 // Supply limit name slots (1..256). An empty cursor starts enumeration. Each
 // page is in byte order, strictly after the cursor. On error count and has_more are zero.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_list_names(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    kytestore_blob_string_view_t after_name, uint32_t limit, kytestore_blob_name_entry_t* names,
-    uint32_t* count, uint8_t* has_more);
+                                                                     kytestore_blob_string_view_t after_name,
+                                                                     uint32_t limit, kytestore_blob_name_entry_t* names,
+                                                                     uint32_t* count, uint8_t* has_more);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_open(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    uint32_t mode, kytestore_blob_handle_t** empty_handle);
+                                                               uint32_t mode, kytestore_blob_handle_t** empty_handle);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_stat(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    kytestore_blob_stat_t* stat);
+                                                               kytestore_blob_stat_t* stat);
 // Shorten EOF within [first_valid_offset, EOF]. EC_AW requires a stripe boundary.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_truncate(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    uint64_t new_length);
+                                                                   uint64_t new_length);
 // Release whole Chunks before the target and its predecessor. On success the
 // output is the actual retained start. Released bytes replenish logical capacity.
 // EOF and the writer's cursor keep their original absolute positions.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_ftruncate(kytestore_blob_client_t*, kytestore_blob_id_t id,
-    uint64_t before_offset, uint64_t* first_valid_offset);
+                                                                    uint64_t before_offset,
+                                                                    uint64_t* first_valid_offset);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_client_t*, kytestore_blob_id_t id);
 
 // A null callback waits for the final status. Otherwise OK admits the request
@@ -130,13 +145,15 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_
 // long-running callback work so the next request can proceed.
 // Keep buffers, outputs and context alive through completion. On failure Append
 // sets {UINT64_MAX, 0} and PRead reports zero valid bytes.
-KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t*, const void* data, size_t length,
-    kytestore_blob_append_result_t* result, kytestore_blob_completion_t);
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_append(kytestore_blob_handle_t*, const void* data,
+                                                                 size_t length, kytestore_blob_append_result_t* result,
+                                                                 kytestore_blob_completion_t);
 // A read handle refreshes its map once when the requested range extends past cached EOF.
 // It returns the available prefix up to the published EOF, zero bytes at EOF, or OutOfRange
 // for a start outside the retained range. An empty read beyond EOF also checks its offset.
-KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_pread(kytestore_blob_handle_t*, uint64_t offset,
-    void* buffer, size_t length, size_t* bytes_read, kytestore_blob_completion_t);
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_pread(kytestore_blob_handle_t*, uint64_t offset, void* buffer,
+                                                                size_t length, size_t* bytes_read,
+                                                                kytestore_blob_completion_t);
 // Ordered after admitted handle I/O. Return the writer's absolute durable end,
 // or zero on failure. An unresolved Append returns OUTCOME_UNKNOWN.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_sync(kytestore_blob_handle_t*, uint64_t* synced_end);

@@ -1,9 +1,11 @@
 #include "kyte/protocol/chunk_header.h"
-#include "kyte/io_util.h"
-#include "kytestore/system_util.h"
+
+#include <sys/random.h>
 
 #include <cerrno>
-#include <sys/random.h>
+
+#include "kyte/io_util.h"
+#include "kytestore/system_util.h"
 
 namespace kyte::v2::local {
 
@@ -29,4 +31,4 @@ Result ChunkHeader::Initialize(uint64_t chunk_id, uint64_t instance, ChunkCreate
   return unique_id ? Result{} : NewUniqueId(unique_id);
 }
 
-}
+}  // namespace kyte::v2::local

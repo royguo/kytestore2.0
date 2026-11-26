@@ -1,7 +1,9 @@
 #include "kyte/root/membership.h"
+
+#include <arpa/inet.h>
+
 #include "kyte/control/endpoint_pool.h"
 #include "kytestore/system_util.h"
-#include <arpa/inet.h>
 
 namespace kyte::root {
 Result RootService::Discover(ServiceDirectory& view, control::RetryBudget& budget) const {
@@ -9,14 +11,16 @@ Result RootService::Discover(ServiceDirectory& view, control::RetryBudget& budge
 }
 Result MembershipPolicy::CheckHeartbeat(const ChunkServerReport& report, uint64_t previous_sn, uint64_t previous_period,
                                         bool previous_accepts_new_groups) {
-  if (report.heartbeat_sn < previous_sn || (report.heartbeat_sn == previous_sn &&
-      (report.interval_seconds != previous_period || report.accepts_new_groups != previous_accepts_new_groups)))
+  if (report.heartbeat_sn < previous_sn ||
+      (report.heartbeat_sn == previous_sn &&
+       (report.interval_seconds != previous_period || report.accepts_new_groups != previous_accepts_new_groups)))
     return {Code::kConflict, "stale heartbeat or changed fields in a retry"};
   return {};
 }
 bool MembershipPolicy::ValidEndpoint(const ChunkServerEndpoint& ep) {
   in_addr addr{};
-  return ep.port && ep.ip.find('\0') == std::string::npos && inet_pton(AF_INET, ep.ip.c_str(), &addr) == 1 && addr.s_addr != INADDR_ANY;
+  return ep.port && ep.ip.find('\0') == std::string::npos && inet_pton(AF_INET, ep.ip.c_str(), &addr) == 1 &&
+         addr.s_addr != INADDR_ANY;
 }
 Result MembershipPolicy::Validate(const MetaServerReport& report) {
   if (!ValidEndpoint(report.endpoint) || !kytestore::SystemUtil::ValidStorageId(report.instance_id) ||
@@ -25,14 +29,14 @@ Result MembershipPolicy::Validate(const MetaServerReport& report) {
   return {};
 }
 Result MembershipPolicy::Validate(const DiskPage& page) {
-  if ((!page.after_disk_id.empty() && !kytestore::SystemUtil::ValidStorageId(page.after_disk_id)) ||
-      !page.limit || page.limit > DiskPage::kMaxEntries)
+  if ((!page.after_disk_id.empty() && !kytestore::SystemUtil::ValidStorageId(page.after_disk_id)) || !page.limit ||
+      page.limit > DiskPage::kMaxEntries)
     return {Code::kInvalidArgument, "invalid disk cursor or page size"};
   return {};
 }
 Result MembershipPolicy::Validate(const ChunkServerReport& r) {
-  if (!kytestore::SystemUtil::ValidStorageId(r.node_id) || !kytestore::SystemUtil::ValidStorageId(r.disk_ids.front()) || (!r.attempt_id.empty() && !kytestore::SystemUtil::ValidStorageId(r.attempt_id)) ||
-      !ValidEndpoint(r.endpoint) ||
+  if (!kytestore::SystemUtil::ValidStorageId(r.node_id) || !kytestore::SystemUtil::ValidStorageId(r.disk_ids.front()) ||
+      (!r.attempt_id.empty() && !kytestore::SystemUtil::ValidStorageId(r.attempt_id)) || !ValidEndpoint(r.endpoint) ||
       !r.heartbeat_sn || !r.interval_seconds || r.interval_seconds > LeasePolicy::kMaxIntervalSeconds)
     return {Code::kInvalidArgument, "invalid membership report"};
   return {};
@@ -45,11 +49,12 @@ Result MembershipPolicy::CheckSession(uint64_t requested, uint64_t current, bool
   return {};
 }
 Result MembershipPolicy::ValidateEndpoints(const std::vector<ChunkServerEndpoint>& endpoints) {
-  if (endpoints.size() > 32) return {Code::kInvalidArgument,"endpoint list exceeds 32 entries"};
+  if (endpoints.size() > 32) return {Code::kInvalidArgument, "endpoint list exceeds 32 entries"};
   for (const auto& ep : endpoints) {
-    if (!ep.port || ep.ip.empty() || ep.ip.size()>ChunkServerEndpoint::kMaxHostBytes ||
-        ep.ip.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") != std::string::npos)
-      return {Code::kInvalidArgument,"invalid service hostname or port"};
+    if (!ep.port || ep.ip.empty() || ep.ip.size() > ChunkServerEndpoint::kMaxHostBytes ||
+        ep.ip.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") !=
+            std::string::npos)
+      return {Code::kInvalidArgument, "invalid service hostname or port"};
   }
   return {};
 }
@@ -61,9 +66,8 @@ Result MembershipPolicy::ParseEndpoints(std::string_view list, std::vector<Chunk
     auto colon = entry.find(':');
     uint64_t port = 0;
     auto host = entry.substr(0, colon);
-    if (colon == entry.npos ||
-        !kytestore::SystemUtil::ParseUnsigned(entry.substr(colon + 1), port) || !port || port > UINT16_MAX ||
-        (comma != list.npos && comma + 1 == list.size()) || parsed.size() >= 32)
+    if (colon == entry.npos || !kytestore::SystemUtil::ParseUnsigned(entry.substr(colon + 1), port) || !port ||
+        port > UINT16_MAX || (comma != list.npos && comma + 1 == list.size()) || parsed.size() >= 32)
       return {Code::kInvalidArgument, "endpoint list requires up to 32 comma-separated host:port entries"};
     parsed.push_back({std::string(host), static_cast<uint16_t>(port)});
     if (comma == list.npos) break;

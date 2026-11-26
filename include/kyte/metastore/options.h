@@ -1,8 +1,9 @@
 #pragma once
 
-#include "kyte/metastore/schema.h"
 #include <chrono>
 #include <string>
+
+#include "kyte/metastore/schema.h"
 
 namespace kyte::metastore {
 // Each pool connects to one writable endpoint and one database namespace.

@@ -1,10 +1,12 @@
 #include "frozen_placement_chaos.h"
-#include "kyte/meta/frozen_quorum.h"
-#include "kyte/meta/placement.h"
-#include "kytestore/splitmix64.h"
+
 #include <algorithm>
 #include <cassert>
 #include <set>
+
+#include "kyte/meta/frozen_quorum.h"
+#include "kyte/meta/placement.h"
+#include "kytestore/splitmix64.h"
 
 namespace kytestore::tests::meta_chaos {
 using namespace kyte::meta;
@@ -62,8 +64,14 @@ void ExerciseFrozenPlacement(uint64_t seed, uint32_t cases) {
       const unsigned extent = kind ? generation : unsigned(generation == 1);
       receipt.stable.readable_end = receipt.stable.length = (1 + extent) * 4096 + (kind ? rng.Below(4096) : 0);
       receipt.content_digest[0] = generation + 1;
-      if (rng.Below(20) == 0) { ++receipt.stable.unique_id; continue; }
-      if (rng.Below(20) == 0) { g.isolated_slots |= UINT64_C(1) << i; continue; }
+      if (rng.Below(20) == 0) {
+        ++receipt.stable.unique_id;
+        continue;
+      }
+      if (rng.Below(20) == 0) {
+        g.isolated_slots |= UINT64_C(1) << i;
+        continue;
+      }
       if (kind && i >= formal) continue;
       ++counts[generation];
       for (unsigned j = 0; j <= extent; ++j) ++enough[j];

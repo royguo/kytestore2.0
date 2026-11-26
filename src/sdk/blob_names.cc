@@ -1,14 +1,15 @@
-#include "blob_directory.h"
-#include "kyte/meta/arguments.h"
 #include <chrono>
 #include <thread>
+
+#include "blob_directory.h"
+#include "kyte/meta/arguments.h"
 
 namespace kytestore::blob {
 Status BlobDirectory::Remove(BlobId blob, std::optional<std::string_view> name) {
   using namespace kyte::meta;
   BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));
-  OperationQuery query{{}, name ? MutationMethod::UnlinkBlob : MutationMethod::DeleteBlob, blob,
-                       Arguments::Removal(blob, name).Hash()};
+  OperationQuery query{
+      {}, name ? MutationMethod::UnlinkBlob : MutationMethod::DeleteBlob, blob, Arguments::Removal(blob, name).Hash()};
   Decision<std::monostate> decision;
   auto s = name ? RequestWithId(query.operation_id, Wire::Op::Unlink, blob, decision, blob, *name)
                 : RequestWithId(query.operation_id, Wire::Op::DeleteBlob, blob, decision, blob);
@@ -58,7 +59,8 @@ bool BlobDirectory::WaitForDecision(uint64_t& backoff, uint64_t hint) {
   const auto delay = std::min(remaining, std::max(backoff, hint));
   backoff = std::min<uint64_t>(backoff * 2, 250'000);
 #ifdef KYTE_BLOB_DATA_CLIENT
-  if (auto* task = kytestore_io_current()) kytestore_io_park(task, delay);
+  if (auto* task = kytestore_io_current())
+    kytestore_io_park(task, delay);
   else
 #endif
     std::this_thread::sleep_for(std::chrono::microseconds(delay));
@@ -82,10 +84,11 @@ Status BlobDirectory::Await(const kyte::meta::OperationQuery& query, kyte::meta:
         return std::move(done->status);
       }
       const auto* pending = std::get_if<Pending>(&state);
-      if (!pending) return {KYTESTORE_OUTCOME_UNKNOWN, "accepted operation has no decision record", KYTESTORE_NOT_FOUND};
+      if (!pending)
+        return {KYTESTORE_OUTCOME_UNKNOWN, "accepted operation has no decision record", KYTESTORE_NOT_FOUND};
       hint = pending->retry_after_us;
-    } else if (s.code != KYTESTORE_UNAVAILABLE && s.code != KYTESTORE_BUSY &&
-               s.code != KYTESTORE_IO_TIMEOUT && s.code != KYTESTORE_DEADLINE_EXCEEDED) {
+    } else if (s.code != KYTESTORE_UNAVAILABLE && s.code != KYTESTORE_BUSY && s.code != KYTESTORE_IO_TIMEOUT &&
+               s.code != KYTESTORE_DEADLINE_EXCEEDED) {
       return {KYTESTORE_OUTCOME_UNKNOWN, std::move(s.message), s.cause_code ? s.cause_code : s.code};
     }
   }

@@ -1,15 +1,15 @@
 #pragma once
-#include "blob_condition.h"
-
-#include "kytestore/c/blob.h"
 #include <condition_variable>
 #include <mutex>
+
+#include "blob_condition.h"
+#include "kytestore/c/blob.h"
 
 namespace kytestore::blob {
 class CompletionWait {
  public:
   // A submitter returning an error has not retained the callback or accepted the request.
-  template<class Submit>
+  template <class Submit>
   static kytestore_blob_status_t Run(kytestore_blob_completion_t completion, Submit submit) {
     if (completion.done) return submit(completion);
     CompletionWait waiter;

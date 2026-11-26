@@ -1,7 +1,7 @@
 #pragma once
 #include <array>
-#include <cstdint>
 #include <cstddef>
+#include <cstdint>
 
 namespace kyte::protocol {
 // GF(256) with the primitive polynomial 0x11d. Cauchy rows match gf_gen_cauchy1_matrix.

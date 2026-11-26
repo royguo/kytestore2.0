@@ -1,14 +1,15 @@
 #pragma once
-#include "kyte/rtc_events.h"
-#include "kyte/chunk_types.h"
-#include "kyte/chunkserver_options.h"
-#include "kyte/local_chunk.h"
-#include "kyte/admission.h"
-#include "kyte/metrics_types.h"
-#include "kytestore/client/chunkserver_client.h"
 #include <memory>
 #include <string>
 #include <vector>
+
+#include "kyte/admission.h"
+#include "kyte/chunk_types.h"
+#include "kyte/chunkserver_options.h"
+#include "kyte/local_chunk.h"
+#include "kyte/metrics_types.h"
+#include "kyte/rtc_events.h"
+#include "kytestore/client/chunkserver_client.h"
 namespace kyte::v2::local {
 // Bounded, versioned Chunk RPC over Photon TCP.
 class PhotonChunkServer {
@@ -18,7 +19,7 @@ class PhotonChunkServer {
   void SetRepairer(class ChunkRepairer* repairer);
   void SetMembership(const class ChunkServerMembership* membership);
   Result Start(uint16_t port = 0);
-  Result StartListener(uint16_t port = 0); // Host registers InspectRequests with its scheduler.
+  Result StartListener(uint16_t port = 0);  // Host registers InspectRequests with its scheduler.
   Result InspectRequests();
   // Stop listening and disconnect clients before waiting for storage completions.
   void CloseConnections();
@@ -33,12 +34,13 @@ class PhotonChunkServer {
   RpcAdmissionStats GetRpcAdmissionStats() const;
   RpcMetricsSnapshot GetMetricsSnapshot() const;
   const std::vector<RtcEvent>& CaptureRtcEvents();
+
  private:
-  Result StartImpl(uint16_t port,bool embedded_watchdog);
+  Result StartImpl(uint16_t port, bool embedded_watchdog);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
 // Source compatibility for existing demos/tests; new internal code uses the
 // independent ChunkServerClient header, and user applications use kytestore::Sdk.
 using PhotonChunkClient = kytestore::client::ChunkServerClient;
-}
+}  // namespace kyte::v2::local

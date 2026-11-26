@@ -1,7 +1,5 @@
 #pragma once
 
-#include "kyte/io_deadline.h"
-#include "kytestore/chunk_options.h"
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -9,6 +7,9 @@
 #include <span>
 #include <type_traits>
 #include <vector>
+
+#include "kyte/io_deadline.h"
+#include "kytestore/chunk_options.h"
 
 namespace kyte::control {
 using Endpoint = kytestore::ChunkServerEndpoint;
@@ -46,12 +47,13 @@ struct RetryStats {
 class ControlEndpointPool {
  public:
   using Clock = uint64_t (*)();
-  explicit ControlEndpointPool(Service service, RetryOptions options = {}, Clock clock = kytestore::SystemUtil::MonotonicMicros);
+  explicit ControlEndpointPool(Service service, RetryOptions options = {},
+                               Clock clock = kytestore::SystemUtil::MonotonicMicros);
   void ReplaceEndpoints(std::span<const Endpoint>);
   // Borrow the adapters for this synchronous call, including cooperative Photon waits.
-  template<class SendOnce, class RefreshOnce = std::nullptr_t>
-  Result Call(RetryBudget& budget, Replay replay, SendOnce&& send,
-              const EndpointPreference* preferred = nullptr, RefreshOnce&& refresh = nullptr) {
+  template <class SendOnce, class RefreshOnce = std::nullptr_t>
+  Result Call(RetryBudget& budget, Replay replay, SendOnce&& send, const EndpointPreference* preferred = nullptr,
+              RefreshOnce&& refresh = nullptr) {
     if constexpr (std::is_same_v<std::remove_cvref_t<RefreshOnce>, std::nullptr_t>)
       return Run(budget, replay, std::ref(send), preferred, {});
     else
@@ -71,7 +73,12 @@ class ControlEndpointPool {
     bool probing = false, foreign = false;
   };
   using PeerPtr = std::shared_ptr<Peer>;
-  struct Ticket { PeerPtr peer; uint64_t generation = 0; size_t slots = 1; bool foreign = false; };
+  struct Ticket {
+    PeerPtr peer;
+    uint64_t generation = 0;
+    size_t slots = 1;
+    bool foreign = false;
+  };
   Ticket Acquire(const std::vector<PeerPtr>& visited, const PeerPtr& same, const EndpointPreference*);
   void Complete(const Ticket&, const AttemptResult&, bool local_timeout);
   void Cool(Peer&, uint64_t delay, uint64_t now);
@@ -84,4 +91,4 @@ class ControlEndpointPool {
   uint64_t jitter_;
   RetryStats stats_;
 };
-}
+}  // namespace kyte::control

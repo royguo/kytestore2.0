@@ -1,5 +1,7 @@
 #include "blob_rpc.h"
+
 #include <tuple>
+
 #include "kyte/protocol/native_control.h"
 #include "kytestore/fault_injection.h"
 
@@ -48,17 +50,17 @@ Status InvokeBlobMethod(RowReader& r, RowWriter& w, Fn&& fn) {
   if (status.ok()) w(out);
   return status;
 }
-void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Service* service,
-                    uint64_t scope, const v2::local::IoDeadline& header_deadline) {
+void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Service* service, uint64_t scope,
+                    const v2::local::IoDeadline& header_deadline) {
   Wire::Header h;
   if (!Wire::Decode(request, h)) return;
   std::string input;
-  if ((h.op == Wire::Op::OpenRead && h.size != 2 * sizeof(uint64_t)) ||
-      !Wire::Receive(fd, h, input, header_deadline)) return;
+  if ((h.op == Wire::Op::OpenRead && h.size != 2 * sizeof(uint64_t)) || !Wire::Receive(fd, h, input, header_deadline))
+    return;
   // Large committed maps can span many blocks. The caller's foreground budget
   // covers this snapshot, while the initial header and request body stay bounded.
-  const auto deadline = h.op == Wire::Op::OpenRead ? v2::local::IoDeadline(h.timeout_us)
-                                                   : header_deadline.Capped(h.timeout_us);
+  const auto deadline =
+      h.op == Wire::Op::OpenRead ? v2::local::IoDeadline(h.timeout_us) : header_deadline.Capped(h.timeout_us);
   RowReader r(input);
   RowWriter output;
   Status s;
@@ -82,8 +84,8 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               r, output, [&](auto id, auto sn, auto& out) { return service->RenewSession(call, id, sn, out); });
           break;
         case Wire::Op::EndSession:
-          s = InvokeBlobMethod<std::monostate, uint64_t>(
-              r, output, [&](auto id, auto&) { return service->CloseSession(m, id); });
+          s = InvokeBlobMethod<std::monostate, uint64_t>(r, output,
+                                                         [&](auto id, auto&) { return service->CloseSession(m, id); });
           break;
         case Wire::Op::OpenRead: {
           BlobId id{};
@@ -102,8 +104,8 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           output(service->WorkMetricsText());
           break;
         case Wire::Op::Stat:
-          s = InvokeBlobMethod<BlobState, BlobId>(
-              r, output, [&](auto id, auto& out) { return service->StatBlob(call, id, out); });
+          s = InvokeBlobMethod<BlobState, BlobId>(r, output,
+                                                  [&](auto id, auto& out) { return service->StatBlob(call, id, out); });
           break;
         case Wire::Op::ListNames:
           s = InvokeBlobMethod<kytestore::BlobNamePage, BlobId, std::string_view, uint32_t>(
@@ -146,14 +148,12 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               r, output, [&](const auto& query, auto& out) { return service->QueryOperation(call, query, out); });
           break;
         case Wire::Op::GetChunks:
-          s = InvokeBlobMethod<ReadView, BlobId, ChunkRange>(r, output, [&](auto id, auto& range, auto& out) {
-            return service->GetChunks(call, id, range, out);
-          });
+          s = InvokeBlobMethod<ReadView, BlobId, ChunkRange>(
+              r, output, [&](auto id, auto& range, auto& out) { return service->GetChunks(call, id, range, out); });
           break;
         case Wire::Op::OpenWrite:
           s = InvokeBlobMethod<Decision<WriteView>, BlobId, uint64_t>(
-              r, output,
-              [&](auto id, auto session, auto& out) { return service->OpenWrite(m, id, session, out); });
+              r, output, [&](auto id, auto session, auto& out) { return service->OpenWrite(m, id, session, out); });
           break;
         case Wire::Op::Prepare:
           s = InvokeBlobMethod<PreparedChunk, PrepareChunkRequest>(
@@ -170,9 +170,8 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               });
           break;
         case Wire::Op::RequestChunkCheck:
-          s = InvokeBlobMethod<std::monostate, ChunkCheckHint>(r, output, [&](const auto& target, auto&) {
-            return service->RequestChunkCheck(call, target);
-          });
+          s = InvokeBlobMethod<std::monostate, ChunkCheckHint>(
+              r, output, [&](const auto& target, auto&) { return service->RequestChunkCheck(call, target); });
           break;
         case Wire::Op::AuthorizeInstall:
           s = InvokeBlobMethod<std::monostate, uint64_t, kytestore::ChunkServerTarget, uint64_t, ReplicaRevisions>(
@@ -188,8 +187,7 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           break;
         case Wire::Op::Checkin:
           s = InvokeBlobMethod<uint64_t, WriterPosition, TailProgress>(
-              r, output,
-              [&](auto& pos, auto& tail, auto& out) { return service->CheckinChunk(call, pos, tail, out); });
+              r, output, [&](auto& pos, auto& tail, auto& out) { return service->CheckinChunk(call, pos, tail, out); });
           break;
         case Wire::Op::Close:
           s = InvokeBlobMethod<Decision<AdoptedEnd>, WriterProgress>(
@@ -203,11 +201,14 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
   }
 #ifdef KYTE_ENABLE_FAULT_INJECTION
   kytestore::client::Code injected;
-  if (s.ok() && (h.op == Wire::Op::HardLink || h.op == Wire::Op::Rename ||
-                 h.op == Wire::Op::Unlink || h.op == Wire::Op::DeleteBlob) &&
-      kytestore::fault::Inject("ms.names.drop_reply", injected)) return;
+  if (s.ok() &&
+      (h.op == Wire::Op::HardLink || h.op == Wire::Op::Rename || h.op == Wire::Op::Unlink ||
+       h.op == Wire::Op::DeleteBlob) &&
+      kytestore::fault::Inject("ms.names.drop_reply", injected))
+    return;
   if (s.ok() && (h.op == Wire::Op::Sync || h.op == Wire::Op::Truncate || h.op == Wire::Op::FTruncate) &&
-      kytestore::fault::Inject("ms.extent.drop_reply", injected)) return;
+      kytestore::fault::Inject("ms.extent.drop_reply", injected))
+    return;
 #endif
   RowWriter reply;
   reply(s, uint32_t(hint.Encode()));

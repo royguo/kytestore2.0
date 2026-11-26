@@ -1,19 +1,21 @@
-#include "sdk_io_slots.h"
-#include "kyte/photon_log.h"
-#include <photon/photon.h>
 #include <photon/io/fd-events.h>
+#include <photon/photon.h>
 #include <photon/thread/thread-key.h>
 #include <photon/thread/thread.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <cerrno>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <system_error>
-#include <sys/eventfd.h>
 #include <thread>
-#include <unistd.h>
 #include <vector>
+
+#include "kyte/photon_log.h"
+#include "sdk_io_slots.h"
 
 namespace kytestore::client {
 class IoWorker {
@@ -28,6 +30,7 @@ class IoWorker {
     photon::semaphore signal;
     kytestore_io_context context{&signal, UINT64_MAX, 0, false};
   };
+
  public:
   static photon::thread_key_t Key() {
     static const auto key = [] {
@@ -41,7 +44,10 @@ class IoWorker {
     if (fd_ < 0) throw std::system_error(errno, std::generic_category());
     try {
       thread_ = std::thread([this] { Run(); });
-    } catch (...) { close(fd_); throw; }
+    } catch (...) {
+      close(fd_);
+      throw;
+    }
     std::unique_lock lock(mutex_);
     ready_.wait(lock, [&] { return initialized_; });
     if (!healthy_) {
@@ -52,7 +58,10 @@ class IoWorker {
     }
   }
   ~IoWorker() {
-    { std::lock_guard guard(mutex_); stopping_ = true; }
+    {
+      std::lock_guard guard(mutex_);
+      stopping_ = true;
+    }
     Notify();
     thread_.join();
     close(fd_);
@@ -61,17 +70,19 @@ class IoWorker {
     std::lock_guard guard(mutex_);
     if (stopping_) return KYTESTORE_CLOSED;
     if (queued_ >= 1024) return KYTESTORE_BUSY;
-    auto* job = new(std::nothrow) Job{*this, stack, run, arg};
+    auto* job = new (std::nothrow) Job{*this, stack, run, arg};
     if (!job) return KYTESTORE_OUT_OF_MEMORY;
     *tail_ = job;
     tail_ = &job->next;
     if (queued_++ == 0) Notify();
     return KYTESTORE_OK;
   }
+
  private:
   void Notify() noexcept {
     uint64_t one = 1;
-    while (write(fd_, &one, sizeof(one)) < 0 && errno == EINTR) {}
+    while (write(fd_, &one, sizeof(one)) < 0 && errno == EINTR) {
+    }
   }
   static void* Execute(void* ptr) {
     std::unique_ptr<Job> job(static_cast<Job*>(ptr));
@@ -92,26 +103,32 @@ class IoWorker {
       ready_.notify_one();
     }
     if (!initialized) return;
-    if (healthy_) for (;;) {
-      uint64_t counter;
-      while (read(fd_, &counter, sizeof(counter)) < 0 && errno == EINTR) {}
-      Job* jobs;
-      {
-        std::lock_guard lock(mutex_);
-        jobs = head_;
-        head_ = nullptr;
-        tail_ = &head_;
-        queued_ = 0;
-        if (!jobs && stopping_ && !running_) break;
+    if (healthy_)
+      for (;;) {
+        uint64_t counter;
+        while (read(fd_, &counter, sizeof(counter)) < 0 && errno == EINTR) {
+        }
+        Job* jobs;
+        {
+          std::lock_guard lock(mutex_);
+          jobs = head_;
+          head_ = nullptr;
+          tail_ = &head_;
+          queued_ = 0;
+          if (!jobs && stopping_ && !running_) break;
+        }
+        while (jobs) {
+          auto* job = jobs;
+          jobs = jobs->next;
+          if (photon::thread_create(Execute, job, job->stack))
+            ++running_;
+          else {
+            job->run(job->arg, false);
+            delete job;
+          }
+        }
+        photon::wait_for_fd_readable(fd_);
       }
-      while (jobs) {
-        auto* job = jobs;
-        jobs = jobs->next;
-        if (photon::thread_create(Execute, job, job->stack)) ++running_;
-        else { job->run(job->arg, false); delete job; }
-      }
-      photon::wait_for_fd_readable(fd_);
-    }
     photon::fini();
   }
 
@@ -125,7 +142,7 @@ class IoWorker {
   bool initialized_ = false, healthy_ = false;
   std::atomic<bool> stopping_{false};
 };
-}
+}  // namespace kytestore::client
 
 kytestore_io_pool::kytestore_io_pool(uint32_t depth) : slots(depth) {}
 kytestore_io_pool::~kytestore_io_pool() = default;
@@ -139,8 +156,11 @@ kytestore_status_t kytestore_io_pool_create(uint32_t threads, uint32_t depth, ky
     for (uint32_t i = 0; i != threads; ++i) pool->workers.push_back(std::make_unique<kytestore::client::IoWorker>());
     *out = pool.release();
     return KYTESTORE_OK;
-  } catch (const std::bad_alloc&) { return KYTESTORE_OUT_OF_MEMORY; }
-  catch (...) { return KYTESTORE_UNAVAILABLE; }
+  } catch (const std::bad_alloc&) {
+    return KYTESTORE_OUT_OF_MEMORY;
+  } catch (...) {
+    return KYTESTORE_UNAVAILABLE;
+  }
 }
 void kytestore_io_pool_destroy(kytestore_io_pool* pool) { delete pool; }
 kytestore_io_stats kytestore_io_pool_stats(const kytestore_io_pool* pool) {
@@ -160,6 +180,4 @@ kytestore_io_context* kytestore_io_current() {
 void kytestore_io_park(kytestore_io_context* ctx, uint64_t us) {
   static_cast<photon::semaphore*>(ctx->waiter)->wait(1, us);
 }
-void kytestore_io_wake(kytestore_io_context* ctx) {
-  static_cast<photon::semaphore*>(ctx->waiter)->signal(1);
-}
+void kytestore_io_wake(kytestore_io_context* ctx) { static_cast<photon::semaphore*>(ctx->waiter)->signal(1); }

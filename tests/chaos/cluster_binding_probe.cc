@@ -1,7 +1,8 @@
-#include "blob_chaos.h"
-#include "../../src/sdk/blob_directory.h"
-#include "kytestore/chunk_sdk.h"
 #include <iostream>
+
+#include "../../src/sdk/blob_directory.h"
+#include "blob_chaos.h"
+#include "kytestore/chunk_sdk.h"
 
 namespace kytestore::chaos {
 class BindingProbe {
@@ -26,9 +27,10 @@ class BindingProbe {
     if (hint) {
       const auto& slot = plan.replicas.at(std::stoul(argv[5]));
       std::monostate out;
-      Check(ms.Request(Wire::Op::RequestChunkCheck, id, out,
-            ChunkCheckHint{id, plan.key.chunk_id, slot.slot, slot.target, slot.unit_chunk_id, slot.unique_id}),
-            "request MS inspection");
+      Check(
+          ms.Request(Wire::Op::RequestChunkCheck, id, out,
+                     ChunkCheckHint{id, plan.key.chunk_id, slot.slot, slot.target, slot.unit_chunk_id, slot.unique_id}),
+          "request MS inspection");
       return;
     }
     for (const auto& slot : plan.replicas) {
@@ -64,10 +66,14 @@ class BindingProbe {
 int main(int argc, char** argv) {
   using kytestore::chaos::BindingProbe;
   try {
-    if (argc == 5 && std::string_view(argv[1]) == "routes") BindingProbe::Routes(argv, false);
-    else if (argc == 6 && std::string_view(argv[1]) == "hint") BindingProbe::Routes(argv, true);
-    else if (argc == 7 && std::string_view(argv[1]) == "physical") BindingProbe::Physical(argv);
-    else return 2;
+    if (argc == 5 && std::string_view(argv[1]) == "routes")
+      BindingProbe::Routes(argv, false);
+    else if (argc == 6 && std::string_view(argv[1]) == "hint")
+      BindingProbe::Routes(argv, true);
+    else if (argc == 7 && std::string_view(argv[1]) == "physical")
+      BindingProbe::Physical(argv);
+    else
+      return 2;
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

@@ -1,11 +1,12 @@
 #pragma once
 
-#include "kytestore/sdk.h"
 #include <chrono>
 #include <cstdlib>
 #include <future>
 #include <random>
 #include <stdexcept>
+
+#include "kytestore/sdk.h"
 
 namespace kytestore::chaos {
 inline void Require(bool condition, std::string_view message) {

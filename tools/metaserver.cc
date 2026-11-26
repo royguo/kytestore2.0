@@ -1,10 +1,12 @@
 #include "kyte/metaserver.h"
-#include "kyte/meta/mysql_store.h"
-#include "kytestore/log.h"
-#include "../src/metaserver/chunk_control.h"
-#include "../src/metaserver/blob_rpc.h"
+
 #include <csignal>
 #include <iostream>
+
+#include "../src/metaserver/blob_rpc.h"
+#include "../src/metaserver/chunk_control.h"
+#include "kyte/meta/mysql_store.h"
+#include "kytestore/log.h"
 
 int main(int argc, char** argv) {
   using namespace kyte;
@@ -12,7 +14,8 @@ int main(int argc, char** argv) {
   if (command != "serve" && command != "schema" && command != "metrics") {
     std::cout << "Usage: kytestore_metaserver schema {apply|check} | serve --rootserver-endpoints=IPv4:port[,..] "
                  "[--listen=IPv4] [--port=N] [--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
-                 "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N]\n       kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n";
+                 "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N]\n       "
+                 "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n";
     return command == "--help" ? 0 : 2;
   }
   v2::MetaServerNetworkOptions network;
@@ -28,7 +31,8 @@ int main(int argc, char** argv) {
         root::MembershipPolicy::ParseEndpoints(value, network.rootserver_endpoints).ok())
       continue;
     if (command == "metrics" && key == "--endpoint" &&
-        root::MembershipPolicy::ParseEndpoints(value, metric_targets).ok() && metric_targets.size() == 1) continue;
+        root::MembershipPolicy::ParseEndpoints(value, metric_targets).ok() && metric_targets.size() == 1)
+      continue;
     if (command != "serve") return 2;
     if (key == "--listen")
       network.address = value;
@@ -54,12 +58,21 @@ int main(int argc, char** argv) {
   if (command == "metrics") {
     root::ServiceDirectory view;
     auto discovery = roots.Discover(view);
-    if (!discovery.ok()) { std::cerr << discovery.message << '\n'; return 1; }
+    if (!discovery.ok()) {
+      std::cerr << discovery.message << '\n';
+      return 1;
+    }
     if (metric_targets.empty()) metric_targets = view.metaservers;
-    if (metric_targets.size() != 1) { std::cerr << "Select one registered MS with --endpoint\n"; return 2; }
+    if (metric_targets.size() != 1) {
+      std::cerr << "Select one registered MS with --endpoint\n";
+      return 2;
+    }
     std::string text;
     auto status = meta::BlobRpc::ReadWorkMetrics(view.namespace_id, metric_targets.front(), text);
-    if (!status.ok()) { std::cerr << status.message << '\n'; return 1; }
+    if (!status.ok()) {
+      std::cerr << status.message << '\n';
+      return 1;
+    }
     std::cout << text;
     return 0;
   }

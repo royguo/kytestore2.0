@@ -1,12 +1,16 @@
 #include "kyte/protocol/control_listener.h"
-#include "kytestore/log.h"
+
 #include <arpa/inet.h>
-#include <cerrno>
-#include <cstring>
 #include <unistd.h>
 
+#include <cerrno>
+#include <cstring>
+
+#include "kytestore/log.h"
+
 namespace kyte::protocol {
-v2::Status ControlListener::Start(const std::string& address, uint16_t port, unsigned workers, std::function<void(int)> handler) {
+v2::Status ControlListener::Start(const std::string& address, uint16_t port, unsigned workers,
+                                  std::function<void(int)> handler) {
   sockaddr_in bind_address{};
   bind_address.sin_family = AF_INET;
   bind_address.sin_port = htons(port);
@@ -43,8 +47,11 @@ void ControlListener::Serve() {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
       continue;
     }
-    try { handler_(client); }
-    catch (const std::exception& e) { LOG_EVERY_N_SECONDS(ERROR, 5, "control request failed detail=%s", e.what()); }
+    try {
+      handler_(client);
+    } catch (const std::exception& e) {
+      LOG_EVERY_N_SECONDS(ERROR, 5, "control request failed detail=%s", e.what());
+    }
     ::close(client);
   }
 }
@@ -56,4 +63,4 @@ void ControlListener::Stop() noexcept {
   fd_ = -1;
   port_ = 0;
 }
-}
+}  // namespace kyte::protocol

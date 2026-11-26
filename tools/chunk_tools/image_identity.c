@@ -1,9 +1,11 @@
 #include "image_identity.h"
-#include "lib/blob/blobstore.h"
-#include "spdk/crc32.h"
+
 #include <errno.h>
 #include <string.h>
 #include <unistd.h>
+
+#include "lib/blob/blobstore.h"
+#include "spdk/crc32.h"
 
 /* Loading and unloading a blobstore can write allocation metadata. Use the
  * pinned SPDK on-disk definitions to read just the two identity pages. */
@@ -25,8 +27,7 @@ int kyte_read_image_identity(int fd, uint64_t bytes, const char *store_type, con
   struct spdk_bs_super_block super;
   int rc = read_page(fd, 0, &super);
   if (rc) return rc;
-  if (memcmp(super.signature, SPDK_BS_SUPER_BLOCK_SIG, sizeof(super.signature)) ||
-      page_crc(&super) != super.crc)
+  if (memcmp(super.signature, SPDK_BS_SUPER_BLOCK_SIG, sizeof(super.signature)) || page_crc(&super) != super.crc)
     return -EILSEQ;
   if (super.version != SPDK_BS_VERSION || super.md_page_size != SPDK_BS_PAGE_SIZE ||
       strncmp(super.bstype.bstype, store_type, sizeof(super.bstype.bstype)))

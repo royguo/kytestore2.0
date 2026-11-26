@@ -1,10 +1,12 @@
-#include "kyte/meta/tail_verification.h"
-#include "kyte/protocol/uaw_redo.h"
 #include "metaserver_fixture.h"
-#include <thread>
+
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <thread>
+
+#include "kyte/meta/tail_verification.h"
+#include "kyte/protocol/uaw_redo.h"
 
 namespace kytestore::tests::meta_fixture {
 void Faults::Once(std::string site, kytestore_status_t code) {
@@ -20,22 +22,17 @@ Status Faults::Check(const char* site) {
   }
 #ifdef KYTE_ENABLE_FAULT_INJECTION
   client::Code code;
-  if (fault::Inject(site, code))
-    return {static_cast<kytestore_status_t>(code), site};
+  if (fault::Inject(site, code)) return {static_cast<kytestore_status_t>(code), site};
 #endif
   return {};
 }
 class MemoryStore::Batch final : public Transaction {
  public:
   Batch(std::map<StoreKey, StoreRow>& rows, bool write, uint64_t now) : rows_(rows), write_(write), now_(now) {}
-  uint64_t NowMicros() const override {
-    return now_;
-  }
+  uint64_t NowMicros() const override { return now_; }
   const StoreRow* Find(const StoreKey& k) const override {
-    if (auto i = updates_.find(k); i != updates_.end())
-      return &i->second;
-    if (removed_.contains(k))
-      return nullptr;
+    if (auto i = updates_.find(k); i != updates_.end()) return &i->second;
+    if (removed_.contains(k)) return nullptr;
     auto i = rows_.find(k);
     return i == rows_.end() ? nullptr : &i->second;
   }
@@ -43,8 +40,7 @@ class MemoryStore::Batch final : public Transaction {
     std::map<StoreKey, const StoreRow*> ordered;
     for (auto* source : {static_cast<const std::map<StoreKey, StoreRow>*>(&rows_), &updates_}) {
       for (auto i = source->lower_bound(first); i != source->end() && i->first <= last; ++i)
-        if (!removed_.contains(i->first))
-          ordered[i->first] = &i->second;
+        if (!removed_.contains(i->first)) ordered[i->first] = &i->second;
     }
     StorePage page;
     auto append = [&](auto begin, auto end) {
@@ -85,16 +81,13 @@ class MemoryStore::Batch final : public Transaction {
 };
 Status MemoryStore::Run(const Call&, bool write, const std::function<Status(Transaction&)>& fn) {
   auto s = faults_.Check(write ? "ms.store.begin" : "ms.store.read");
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   std::lock_guard lock(mutex_);
   Batch tx(rows_, write, now.load());
   s = fn(tx);
-  if (!s.ok() || !write)
-    return s;
+  if (!s.ok() || !write) return s;
   s = faults_.Check("ms.store.before_commit");
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   tx.Commit();
   return faults_.Check("ms.store.after_commit");
 }
@@ -105,17 +98,16 @@ RootClient::RootClient(Faults& faults) : faults_(faults) {
   }
 }
 DiskSession RootClient::SessionFor(const ChunkServerTarget& target) const {
-  auto it = std::find_if(disks.begin(), disks.end(), [&](const auto& d) {
-    return d.node_id == target.node_id && d.disk_id == target.disk_id;
-  });
+  auto it = std::find_if(disks.begin(), disks.end(),
+                         [&](const auto& d) { return d.node_id == target.node_id && d.disk_id == target.disk_id; });
   assert(it != disks.end());
   return {target, it->session};
 }
 kyte::root::RootHeartbeatReply RootClient::Report(const kyte::root::ChunkServerReport&, uint64_t) {
   return {{client::Code::kUnsupported, "MS does not register disks"}};
 }
-kyte::root::Result RootClient::Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint& ep,
-                                       uint64_t, uint64_t* session) const {
+kyte::root::Result RootClient::Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint& ep, uint64_t,
+                                       uint64_t* session) const {
   auto result = faults_.Check("ms.rs.resolve");
   if (!result.ok()) return {static_cast<client::Code>(result.code), result.message};
   for (const auto& d : disks)
@@ -131,21 +123,19 @@ kyte::root::Result RootClient::ListDisks(const kyte::root::DiskPage& page, std::
   ++list_calls;
   auto s = faults_.Check("ms.rs.list");
   if (s.ok() && !page.after_disk_id.empty()) s = faults_.Check("ms.rs.list_next");
-  if (!s.ok())
-    return {static_cast<client::Code>(s.code), s.message};
+  if (!s.ok()) return {static_cast<client::Code>(s.code), s.message};
   out.clear();
   for (const auto& d : disks)
-    if (d.disk_id > page.after_disk_id && out.size() < page.limit)
-      out.push_back(d);
+    if (d.disk_id > page.after_disk_id && out.size() < page.limit) out.push_back(d);
   return {};
 }
 decltype(CommitChunkRequest::staged) ChunkClient::CreateUnits(const PreparedChunk& prepared) {
   const auto& plan = prepared.plan;
   auto empty = Write(plan, "", 0);
-  for (const auto& slot : plan.replicas) units.at({slot.unit_chunk_id,slot.slot}).creation_tag = prepared.creation_tag;
+  for (const auto& slot : plan.replicas) units.at({slot.unit_chunk_id, slot.slot}).creation_tag = prepared.creation_tag;
   if (empty.uaw) return std::move(*empty.uaw);
   std::vector<uint64_t> bindings;
-  for (const auto& unit : plan.replicas) bindings.push_back(units.at({unit.unit_chunk_id,unit.slot}).slot.unique_id);
+  for (const auto& unit : plan.replicas) bindings.push_back(units.at({unit.unit_chunk_id, unit.slot}).slot.unique_id);
   return bindings;
 }
 TailProgress ChunkClient::Write(const ChunkPlan& p, std::string_view bytes, uint64_t version, bool durable) {
@@ -155,24 +145,21 @@ TailProgress ChunkClient::Write(const ChunkPlan& p, std::string_view bytes, uint
   if (p.replica_type == ReplicaType::EcUaw) {
     tail = bytes.size() % (p.ec.stripe_size_bytes);
     t.uaw = UawProgress{version, bytes.size(), bytes.size() - tail};
-    if (auto prev=proofs.find(p.key.chunk_id); prev!=proofs.end() && prev->second.uaw)
-      t.uaw->redo_window_start=prev->second.uaw->units.back().valid_end;
-    if (tail)
-      t.uaw->tail_digest = TailVerification::Hash(bytes.substr(bytes.size() - tail));
+    if (auto prev = proofs.find(p.key.chunk_id); prev != proofs.end() && prev->second.uaw)
+      t.uaw->redo_window_start = prev->second.uaw->units.back().valid_end;
+    if (tail) t.uaw->tail_digest = TailVerification::Hash(bytes.substr(bytes.size() - tail));
   }
   for (auto slot : p.replicas) {
     slot.unique_id = slot.unique_id ? slot.unique_id : slot.unit_chunk_id * 16 + slot.slot + 1;
-    uint64_t length = p.replica_type == ReplicaType::EcAw ? bytes.size()/p.ec.data_units : bytes.size();
+    uint64_t length = p.replica_type == ReplicaType::EcAw ? bytes.size() / p.ec.data_units : bytes.size();
     if (t.uaw) {
       uint64_t begin = uint64_t(slot.ordinal) * p.packet_bytes;
       length = t.uaw->parity_prefix / p.ec.data_units;
-      if (slot.role == UnitRole::Data && tail > begin)
-        length += std::min<uint64_t>(tail - begin, p.packet_bytes);
+      if (slot.role == UnitRole::Data && tail > begin) length += std::min<uint64_t>(tail - begin, p.packet_bytes);
       if (slot.role == UnitRole::Redo)
         length = t.uaw->redo_window_start + (tail ? tail + kyte::protocol::UawRedo::kBytes : 0);
       UnitReceipt r{p.key, slot, p.writer_epoch, version, length, {}, durable};
-      if (slot.role == UnitRole::Redo)
-        r.tail_digest = t.uaw->tail_digest;
+      if (slot.role == UnitRole::Redo) r.tail_digest = t.uaw->tail_digest;
       t.uaw->units.push_back(r);
     } else if (!bytes.empty()) {
       auto info = client::AppendInfo(slot.unit_chunk_id, 0, length);
@@ -194,8 +181,8 @@ TailProgress ChunkClient::Write(const ChunkPlan& p, std::string_view bytes, uint
     unit.redo_records = std::move(redo_records);
     unit.creation_tag = tag;
     if (slot.role == UnitRole::Redo && tail)
-      unit.redo_records[length] = FrozenRedo{t.uaw->parity_prefix, version, t.uaw->redo_window_start, t.uaw->redo_window_start,
-                                            uint32_t(tail), t.uaw->tail_digest};
+      unit.redo_records[length] = FrozenRedo{t.uaw->parity_prefix,     version,        t.uaw->redo_window_start,
+                                             t.uaw->redo_window_start, uint32_t(tail), t.uaw->tail_digest};
     if (slot.role == UnitRole::Replica)
       unit.data = bytes;
     else if (slot.role == UnitRole::Data) {
@@ -204,8 +191,8 @@ TailProgress ChunkClient::Write(const ChunkPlan& p, std::string_view bytes, uint
         unit.data.append(bytes.substr(offset, p.packet_bytes));
     } else if (slot.role == UnitRole::Parity) {
       for (size_t at = 0; bytes.size() - at >= p.ec.stripe_size_bytes; at += p.ec.stripe_size_bytes)
-        unit.data += TailVerification::Parity(bytes.substr(at, p.ec.stripe_size_bytes), p.packet_bytes,
-                                              p.ec.data_units, slot.ordinal);
+        unit.data += TailVerification::Parity(bytes.substr(at, p.ec.stripe_size_bytes), p.packet_bytes, p.ec.data_units,
+                                              slot.ordinal);
     } else if (slot.role == UnitRole::Redo && tail)
       unit.data = bytes.substr(bytes.size() - tail);
   }
@@ -214,22 +201,18 @@ TailProgress ChunkClient::Write(const ChunkPlan& p, std::string_view bytes, uint
 }
 Status ChunkClient::InspectTail(const Call&, const ChunkPlan& p, uint64_t& out) {
   auto s = faults_.Check("ms.cs.inspect");
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   auto i = proofs.find(p.key.chunk_id);
-  if (i == proofs.end())
-    return {KYTESTORE_NOT_FOUND, "no physical instance for the planned tail"};
+  if (i == proofs.end()) return {KYTESTORE_NOT_FOUND, "no physical instance for the planned tail"};
   out = i->second.confirmed_length;
   return {};
 }
 Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& out) {
   auto s = faults_.Check("ms.cs.fence");
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   auto i = units.find({r.target.replica.unit_chunk_id, r.target.replica.slot});
   if (i == units.end()) {
-    if (r.target.replica.unique_id)
-      return {KYTESTORE_UNAVAILABLE, "bound instance unavailable"};
+    if (r.target.replica.unique_id) return {KYTESTORE_UNAVAILABLE, "bound instance unavailable"};
     fenced_creates.emplace(r.target.replica.unit_chunk_id, r.target.replica.slot);
     out = {};
     out.fence = r;
@@ -251,8 +234,9 @@ Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& 
   out.stable.unique_id = unit.slot.unique_id;
   out.stable.length = unit.length;
   if (r.writer.digest_from && unit.length > *r.writer.digest_from)
-    out.content_digest = *r.writer.digest_from == 0 ? unit.digest :
-        TailVerification::Hash(std::string_view(unit.data).substr(*r.writer.digest_from, unit.length - *r.writer.digest_from));
+    out.content_digest = *r.writer.digest_from == 0 ? unit.digest
+                                                    : TailVerification::Hash(std::string_view(unit.data).substr(
+                                                          *r.writer.digest_from, unit.length - *r.writer.digest_from));
   out.stable.disposition = ChunkStatus::Frozen;
   out.stable.readable_end = unit.length;
   if (r.writer.redo_end) {
@@ -264,8 +248,7 @@ Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& 
 }
 Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& out) {
   auto s = faults_.Check("ms.cs.apply");
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   if (const auto* verify = std::get_if<VerifyTailWork>(&w.action)) {
     VerifiedTail result;
     auto read = [&](const ReplicaSlot& slot, uint64_t offset, size_t n, std::string& bytes) -> Status {
@@ -279,7 +262,7 @@ Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& o
         if (record == u.redo_records.end() || record->second.digest != verify->cut.digest || u.data.size() < visible)
           return {KYTESTORE_CRC_FAILED, "wrong fixture redo"};
         bytes = TailVerification::Parity(std::string_view(u.data).substr(0, visible), verify->plan.packet_bytes,
-                                        verify->plan.ec.data_units, slot.ordinal);
+                                         verify->plan.ec.data_units, slot.ordinal);
       } else {
         if (offset + n > u.length || offset + n > u.data.size()) return {KYTESTORE_UNAVAILABLE, "short fixture source"};
         bytes = u.data.substr(offset, n);
@@ -304,13 +287,16 @@ Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& o
       o.info.seal_revision = unit.seal_revision;
       o.info.seal_time = unit.seal_time;
       o.info.freeze = unit.freeze;
-      o.info.disposition = unit.seal_revision ? ChunkStatus::Sealed : unit.fenced ? ChunkStatus::Frozen : ChunkStatus::Writable;
+      o.info.disposition = unit.seal_revision ? ChunkStatus::Sealed
+                           : unit.fenced      ? ChunkStatus::Frozen
+                                              : ChunkStatus::Writable;
     }
     out = std::move(probe);
     return {};
   }
   if (std::holds_alternative<CleanupWork>(w.action)) {
-    if (i == units.end() || i->second.slot.target != w.target.replica.target || i->second.slot.unique_id != w.target.replica.unique_id)
+    if (i == units.end() || i->second.slot.target != w.target.replica.target ||
+        i->second.slot.unique_id != w.target.replica.unique_id)
       r.absent = true;
     else
       units.erase(i);
@@ -327,8 +313,7 @@ Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& o
     return faults_.Check("ms.cs.after_apply");
   }
   if (i == units.end()) {
-    if (!std::holds_alternative<DeleteWork>(w.action))
-      return {KYTESTORE_UNAVAILABLE, "unit absent"};
+    if (!std::holds_alternative<DeleteWork>(w.action)) return {KYTESTORE_UNAVAILABLE, "unit absent"};
     r.absent = true;
   } else {
     auto& unit = i->second;
@@ -338,12 +323,15 @@ Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& o
     r.target.replica = unit.slot;
     if (auto* seal = std::get_if<SealWork>(&w.action)) {
       if (unit.fenced && unit.freeze != seal->freeze) return {KYTESTORE_CONFLICT, "final seal requires freeze token"};
-      if (!seal->freeze.Empty()) { unit.fenced = true; unit.freeze = seal->freeze; }
+      if (!seal->freeze.Empty()) {
+        unit.fenced = true;
+        unit.freeze = seal->freeze;
+      }
       if (seal->proof && !seal->redo && unit.length >= seal->seal_length &&
-          TailVerification::Hash(std::string_view(unit.data).substr(seal->proof->begin, seal->seal_length - seal->proof->begin)) != seal->proof->digest)
+          TailVerification::Hash(std::string_view(unit.data).substr(
+              seal->proof->begin, seal->seal_length - seal->proof->begin)) != seal->proof->digest)
         return {KYTESTORE_CRC_FAILED, "returning fixture source differs from adopted bytes"};
-      if (unit.length < seal->seal_length)
-        return {KYTESTORE_SEAL_NEEDS_REPAIR, "short unit"};
+      if (unit.length < seal->seal_length) return {KYTESTORE_SEAL_NEEDS_REPAIR, "short unit"};
       unit.length = seal->seal_length;
       unit.seal_revision = w.ticket.decision_revision;
       unit.seal_time = seal->seal_time;
@@ -370,12 +358,10 @@ Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& o
 Status ChunkClient::ListReplicaInventory(const Call&, const DiskSession& disk, uint64_t generation,
                                          std::optional<uint64_t> after, uint32_t limit, InventoryPage& out) {
   auto s = faults_.Check("ms.cs.inventory");
-  if (!s.ok())
-    return s;
+  if (!s.ok()) return s;
   out = {generation};
   for (const auto& [key, unit] : units) {
-    if (unit.slot.target != disk.target || key.first <= after.value_or(0))
-      continue;
+    if (unit.slot.target != disk.target || key.first <= after.value_or(0)) continue;
     if (out.replicas.size() == limit) {
       out.next_after_chunk_id = out.replicas.back().info.id;
       break;
@@ -386,8 +372,7 @@ Status ChunkClient::ListReplicaInventory(const Call&, const DiskSession& disk, u
     o.info.length = unit.length;
     o.info.readable_end = unit.length;
     o.info.seal_revision = unit.seal_revision;
-    if (unit.seal_revision)
-      o.info.disposition = ChunkStatus::Sealed;
+    if (unit.seal_revision) o.info.disposition = ChunkStatus::Sealed;
     out.replicas.push_back(o);
   }
   return {};
@@ -401,9 +386,7 @@ ServiceOptions Fixture::Options() {
   options.enable_uaw = true;
   return options;
 }
-Fixture::Fixture() : store(faults), root(faults), chunks(faults), options(Options()) {
-  Restart();
-}
+Fixture::Fixture() : store(faults), root(faults), chunks(faults), options(Options()) { Restart(); }
 Fixture::Fixture(MetadataStore& primary, MetadataStore& peer, uint64_t ns) : Fixture() {
   primary_ = &primary;
   peer_ = &peer;
@@ -416,12 +399,12 @@ void Fixture::Restart() {
   a = std::make_unique<Service>(call.namespace_id, primary_ ? *primary_ : store, root, chunks, options);
   b = std::make_unique<Service>(call.namespace_id, peer_ ? *peer_ : store, root, chunks, options);
 }
-Mutation Fixture::Mut() {
-  return {call, {1, ++sequence}};
-}
+Mutation Fixture::Mut() { return {call, {1, ++sequence}}; }
 void Fixture::ExpireClaims() {
-  if (primary_) std::this_thread::sleep_for(std::chrono::microseconds(options.claim_lease_us + 1000));
-  else store.now += options.claim_lease_us + 1;
+  if (primary_)
+    std::this_thread::sleep_for(std::chrono::microseconds(options.claim_lease_us + 1000));
+  else
+    store.now += options.claim_lease_us + 1;
 }
 Status Fixture::Pump() {
   ExpireClaims();

@@ -1,3 +1,7 @@
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -7,42 +11,58 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <fcntl.h>
-#include <sys/wait.h>
-#include <unistd.h>
 #ifdef KYTE_HAS_PHOTON
 #include "kyte/photon_memory.h"
 #endif
 
-namespace fs=std::filesystem;
+namespace fs = std::filesystem;
 namespace kytestore::tests {
 enum class Kind { Basic, Directory, Helper };
-#define UT_CASE(name, kind) namespace name { int Entry(int, char**); }
+#define UT_CASE(name, kind) \
+  namespace name {          \
+  int Entry(int, char**);   \
+  }
 #include "cases.inc"
 #undef UT_CASE
-struct Case { const char* name; int (*entry)(int,char**); Kind kind; };
-const Case cases[]={
+struct Case {
+  const char* name;
+  int (*entry)(int, char**);
+  Kind kind;
+};
+const Case cases[] = {
 #define UT_CASE(name, kind) {#name, name::Entry, Kind::kind},
 #include "cases.inc"
 #undef UT_CASE
 };
 std::string self;
 int Command(std::vector<std::string> args) {
-  std::vector<char*> argv; for(auto& s:args) argv.push_back(s.data()); argv.push_back(nullptr);
-  const pid_t pid=fork(); if(pid<0) return 1;
-  if(pid==0) { execvp(argv[0],argv.data()); perror("execvp"); _exit(127); }
-  int status=0; while(waitpid(pid,&status,0)<0) if(errno!=EINTR) return 1;
-  return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
+  std::vector<char*> argv;
+  for (auto& s : args) argv.push_back(s.data());
+  argv.push_back(nullptr);
+  const pid_t pid = fork();
+  if (pid < 0) return 1;
+  if (pid == 0) {
+    execvp(argv[0], argv.data());
+    perror("execvp");
+    _exit(127);
+  }
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0)
+    if (errno != EINTR) return 1;
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 #ifdef KYTE_TEST_MYSQL_INTEGRATION
 #ifdef KYTE_HAS_SPDK
-namespace blob_cluster { int Entry(int,char**) {
-  const auto path=std::string(KYTE_TEST_SOURCE_DIR)+"/tests/ut/";
-  return Command({KYTE_TEST_PYTHON,path+"mysql_fixture.py",KYTE_TEST_PYTHON,path+"run_blob_cluster.py",
-                  self,KYTE_TEST_ROOTSERVER,KYTE_TEST_METASERVER,KYTE_TEST_SERVER});
-} }
+namespace blob_cluster {
+int Entry(int, char**) {
+  const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";
+  return Command({KYTE_TEST_PYTHON, path + "mysql_fixture.py", KYTE_TEST_PYTHON, path + "run_blob_cluster.py", self,
+                  KYTE_TEST_ROOTSERVER, KYTE_TEST_METASERVER, KYTE_TEST_SERVER});
+}
+}  // namespace blob_cluster
 #endif
-namespace rootserver_process { int Entry(int,char**) {
+namespace rootserver_process {
+int Entry(int, char**) {
   const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";
   std::vector<std::string> args{KYTE_TEST_PYTHON, path + "mysql_fixture.py", KYTE_TEST_PYTHON,
                                 path + "run_rootserver.py", KYTE_TEST_ROOTSERVER};
@@ -50,116 +70,172 @@ namespace rootserver_process { int Entry(int,char**) {
   args.insert(args.end(), {KYTE_TEST_SERVER, self});
 #endif
   return Command(std::move(args));
-} }
-namespace mysql_metastore { int Entry(int,char**) {
-  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/mysql_fixture.py",
-                  self, "--case", "mysql_metastore_driver"});
-} }
-namespace mysql_ms { int Entry(int,char**) {
+}
+}  // namespace rootserver_process
+namespace mysql_metastore {
+int Entry(int, char**) {
+  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/mysql_fixture.py", self, "--case",
+                  "mysql_metastore_driver"});
+}
+}  // namespace mysql_metastore
+namespace mysql_ms {
+int Entry(int, char**) {
   return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/run_mysql_ms.py", self});
-} }
+}
+}  // namespace mysql_ms
 #endif
 #ifdef KYTE_HAS_PHOTON
-extern "C" int kytestore_test_client_c(int,char**);
-namespace client_c { int Entry(int n,char** a) {return kytestore_test_client_c(n,a);} }
+extern "C" int kytestore_test_client_c(int, char**);
+namespace client_c {
+int Entry(int n, char** a) { return kytestore_test_client_c(n, a); }
+}  // namespace client_c
 #ifdef KYTE_HAS_SPDK
 int Process(const char* script) {
-  return Command({KYTE_TEST_PYTHON,std::string(KYTE_TEST_SOURCE_DIR)+"/tests/ut/"+script,
-                  KYTE_TEST_SERVER,self,KYTE_TEST_BUILD_DIR});
+  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/" + script, KYTE_TEST_SERVER, self,
+                  KYTE_TEST_BUILD_DIR});
 }
-namespace client_process { int Entry(int,char**) {return Process("run_client_process.py");} }
-namespace metrics_process { int Entry(int,char**) {return Process("run_metrics_process.py");} }
-namespace startup_process { int Entry(int,char**) {
-  return Process("run_startup_process.py");
-} }
+namespace client_process {
+int Entry(int, char**) { return Process("run_client_process.py"); }
+}  // namespace client_process
+namespace metrics_process {
+int Entry(int, char**) { return Process("run_metrics_process.py"); }
+}  // namespace metrics_process
+namespace startup_process {
+int Entry(int, char**) { return Process("run_startup_process.py"); }
+}  // namespace startup_process
 #ifdef KYTE_HAS_IO_ENGINES
-namespace io_engine_process { int Entry(int,char**) {return Process("run_io_engine_process.py");} }
+namespace io_engine_process {
+int Entry(int, char**) { return Process("run_io_engine_process.py"); }
+}  // namespace io_engine_process
 #endif
-namespace spdk_client_process { int Entry(int,char**) {return Process("run_spdk_process.py");} }
-namespace chunk_tools_process { int Entry(int,char**) {return Process("run_chunk_tools.py");} }
-namespace aio_demo_process { int Entry(int,char**) {
-  return Command({"bash",std::string(KYTE_TEST_SOURCE_DIR)+"/tests/ut/run_aio_demo.sh",KYTE_TEST_SERVER,KYTE_TEST_DEMO,KYTE_TEST_BUILD_DIR});
-} }
-namespace module_boundaries { int Entry(int,char**) {
-  return Command({"cmake",std::string("-DNM=")+KYTE_TEST_NM,std::string("-DCLIENT=")+KYTE_TEST_CLIENT,
-    std::string("-DSERVER=")+KYTE_TEST_SERVER,"-DBLOB_SDK=" KYTE_TEST_BLOB_SDK,"-DIO_ENGINES=" KYTE_TEST_IO_ENGINES,"-P",std::string(KYTE_TEST_SOURCE_DIR)+"/scripts/check-client-modules.cmake"});
-} }
-namespace replica_repair_process { int Entry(int argc,char** argv) {
-  if(argc!=2) return 2;
-  std::vector<std::string> args{KYTE_TEST_PYTHON,std::string(KYTE_TEST_SOURCE_DIR)+"/tests/benchmarks/replica_repair.py",
-      "--build-dir",KYTE_TEST_BUILD_DIR,"--data-dir",argv[1],"--output",std::string(argv[1])+"/repair.json","--mib","1","--rounds","1","--ec-mib","1"};
+namespace spdk_client_process {
+int Entry(int, char**) { return Process("run_spdk_process.py"); }
+}  // namespace spdk_client_process
+namespace chunk_tools_process {
+int Entry(int, char**) { return Process("run_chunk_tools.py"); }
+}  // namespace chunk_tools_process
+namespace aio_demo_process {
+int Entry(int, char**) {
+  return Command({"bash", std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/run_aio_demo.sh", KYTE_TEST_SERVER,
+                  KYTE_TEST_DEMO, KYTE_TEST_BUILD_DIR});
+}
+}  // namespace aio_demo_process
+namespace module_boundaries {
+int Entry(int, char**) {
+  return Command({"cmake", std::string("-DNM=") + KYTE_TEST_NM, std::string("-DCLIENT=") + KYTE_TEST_CLIENT,
+                  std::string("-DSERVER=") + KYTE_TEST_SERVER, "-DBLOB_SDK=" KYTE_TEST_BLOB_SDK,
+                  "-DIO_ENGINES=" KYTE_TEST_IO_ENGINES, "-P",
+                  std::string(KYTE_TEST_SOURCE_DIR) + "/scripts/check-client-modules.cmake"});
+}
+}  // namespace module_boundaries
+namespace replica_repair_process {
+int Entry(int argc, char** argv) {
+  if (argc != 2) return 2;
+  std::vector<std::string> args{
+      KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/benchmarks/replica_repair.py",
+      "--build-dir",    KYTE_TEST_BUILD_DIR,
+      "--data-dir",     argv[1],
+      "--output",       std::string(argv[1]) + "/repair.json",
+      "--mib",          "1",
+      "--rounds",       "1",
+      "--ec-mib",       "1"};
 #ifdef KYTE_ENABLE_FAULT_INJECTION
   args.emplace_back("--crash-points");
 #endif
   return Command(std::move(args));
-} }
-namespace spdk_recovery_process { int Entry(int,char**) {
-  return Command({KYTE_TEST_PYTHON,std::string(KYTE_TEST_SOURCE_DIR)+"/tests/ut/run_spdk_recovery.py",self,KYTE_TEST_BUILD_DIR});
-} }
+}
+}  // namespace replica_repair_process
+namespace spdk_recovery_process {
+int Entry(int, char**) {
+  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/run_spdk_recovery.py", self,
+                  KYTE_TEST_BUILD_DIR});
+}
+}  // namespace spdk_recovery_process
 #endif
 #endif
-int Run(const Case& test,const fs::path& directory) {
+int Run(const Case& test, const fs::path& directory) {
   fs::create_directories(directory);
-  fs::create_directory(directory/"data");
-  std::string path=(directory/"data").string();
-  const pid_t pid=fork(); if(pid<0) return 1;
-  if(pid==0) {
-    setpgid(0,0);
-    setenv("KYTE_NODE_CONFIG_DIR",(directory/"node").c_str(),1);
-    int log=open((directory/"output.log").c_str(),O_CREAT|O_WRONLY|O_TRUNC,0600);
-    if(log<0) _exit(127);
-    dup2(log,STDOUT_FILENO); dup2(log,STDERR_FILENO); close(log);
-    if(test.kind==Kind::Directory) execl(self.c_str(),self.c_str(),"--case",test.name,path.c_str(),nullptr);
-    else execl(self.c_str(),self.c_str(),"--case",test.name,nullptr);
+  fs::create_directory(directory / "data");
+  std::string path = (directory / "data").string();
+  const pid_t pid = fork();
+  if (pid < 0) return 1;
+  if (pid == 0) {
+    setpgid(0, 0);
+    setenv("KYTE_NODE_CONFIG_DIR", (directory / "node").c_str(), 1);
+    int log = open((directory / "output.log").c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    if (log < 0) _exit(127);
+    dup2(log, STDOUT_FILENO);
+    dup2(log, STDERR_FILENO);
+    close(log);
+    if (test.kind == Kind::Directory)
+      execl(self.c_str(), self.c_str(), "--case", test.name, path.c_str(), nullptr);
+    else
+      execl(self.c_str(), self.c_str(), "--case", test.name, nullptr);
     _exit(127);
   }
-  setpgid(pid,pid);
-  int status=0; const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(180);
-  for(;;) {
-    auto done=waitpid(pid,&status,WNOHANG);
-    if(done==pid) break;
-    if(done<0 && errno!=EINTR) return 1;
-    if(std::chrono::steady_clock::now()>=until) {
-      kill(-pid,SIGKILL); waitpid(pid,&status,0); return 124;
+  setpgid(pid, pid);
+  int status = 0;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(180);
+  for (;;) {
+    auto done = waitpid(pid, &status, WNOHANG);
+    if (done == pid) break;
+    if (done < 0 && errno != EINTR) return 1;
+    if (std::chrono::steady_clock::now() >= until) {
+      kill(-pid, SIGKILL);
+      waitpid(pid, &status, 0);
+      return 124;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   // A failing case must not leave child server processes running.
-  kill(-pid,SIGKILL);
-  return WIFEXITED(status)?WEXITSTATUS(status):128+WTERMSIG(status);
+  kill(-pid, SIGKILL);
+  return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
-} // namespace kytestore::tests
-int main(int argc,char** argv) {
+}  // namespace kytestore::tests
+int main(int argc, char** argv) {
 #ifdef KYTE_HAS_PHOTON
   kyte::v2::local::PhotonMemory::Install();
 #endif
   using namespace kytestore::tests;
-  self=fs::canonical("/proc/self/exe").string();
-  if(argc>=3 && std::string(argv[1])=="--case") {
-    for(const auto& test:cases) if(test.name==std::string(argv[2])) return test.entry(argc-2,argv+2);
-    std::cerr<<"Unknown case: "<<argv[2]<<'\n'; return 2;
+  self = fs::canonical("/proc/self/exe").string();
+  if (argc >= 3 && std::string(argv[1]) == "--case") {
+    for (const auto& test : cases)
+      if (test.name == std::string(argv[2])) return test.entry(argc - 2, argv + 2);
+    std::cerr << "Unknown case: " << argv[2] << '\n';
+    return 2;
   }
-  if(argc==2 && std::string(argv[1])=="--list") {
-    for(const auto& test:cases) std::cout<<test.name<<(test.kind==Kind::Helper?" (process role)":"")<<'\n';
+  if (argc == 2 && std::string(argv[1]) == "--list") {
+    for (const auto& test : cases)
+      std::cout << test.name << (test.kind == Kind::Helper ? " (process role)" : "") << '\n';
     return 0;
   }
   std::string filter;
-  if(argc==3 && std::string(argv[1])=="--filter") filter=argv[2];
-  else if(argc!=1) {std::cerr<<"Usage: kytestore_ut [--list | --filter substring | --case name args...]\n"; return 2;}
-  const auto root=fs::path(KYTE_TEST_BUILD_DIR)/("ut-results-"+std::to_string(getpid()));
-  fs::create_directories(root);
-  unsigned passed=0,failed=0;
-  std::ofstream report(root/"results.csv"); report<<"case,status,seconds\n";
-  for(const auto& test:cases) {
-    if(test.kind==Kind::Helper || std::string(test.name).find(filter)==std::string::npos) continue;
-    const auto start=std::chrono::steady_clock::now();
-    const auto code=Run(test,root/test.name);
-    const auto seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
-    report<<test.name<<','<<code<<','<<seconds<<'\n'; report.flush();
-    std::cout<<(code?"FAIL ":"PASS ")<<test.name<<" ("<<seconds<<"s)"<<std::endl;
-    if(code) {++failed; std::ifstream log(root/test.name/"output.log"); std::cerr<<log.rdbuf();}
-    else ++passed;
+  if (argc == 3 && std::string(argv[1]) == "--filter")
+    filter = argv[2];
+  else if (argc != 1) {
+    std::cerr << "Usage: kytestore_ut [--list | --filter substring | --case name args...]\n";
+    return 2;
   }
-  std::cout<<passed<<" passed, "<<failed<<" failed; evidence="<<root<<'\n';
-  return (failed || !passed)?1:0;
+  const auto root = fs::path(KYTE_TEST_BUILD_DIR) / ("ut-results-" + std::to_string(getpid()));
+  fs::create_directories(root);
+  unsigned passed = 0, failed = 0;
+  std::ofstream report(root / "results.csv");
+  report << "case,status,seconds\n";
+  for (const auto& test : cases) {
+    if (test.kind == Kind::Helper || std::string(test.name).find(filter) == std::string::npos) continue;
+    const auto start = std::chrono::steady_clock::now();
+    const auto code = Run(test, root / test.name);
+    const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    report << test.name << ',' << code << ',' << seconds << '\n';
+    report.flush();
+    std::cout << (code ? "FAIL " : "PASS ") << test.name << " (" << seconds << "s)" << std::endl;
+    if (code) {
+      ++failed;
+      std::ifstream log(root / test.name / "output.log");
+      std::cerr << log.rdbuf();
+    } else
+      ++passed;
+  }
+  std::cout << passed << " passed, " << failed << " failed; evidence=" << root << '\n';
+  return (failed || !passed) ? 1 : 0;
 }

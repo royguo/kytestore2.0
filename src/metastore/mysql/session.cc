@@ -1,14 +1,17 @@
-#include "kyte/metastore/mysql.h"
-#include "kytestore/log.h"
-#include <mysql.h>
 #include <errmsg.h>
+#include <mysql.h>
 #include <mysqld_error.h>
-#include <array>
+
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <condition_variable>
+
+#include "kyte/metastore/mysql.h"
+#include "kytestore/log.h"
 #ifdef KYTE_BUNDLED_MYSQL_AUTH
 #include <dlfcn.h>
+
 #include <filesystem>
 #endif
 #include <mutex>
@@ -22,7 +25,7 @@ class MysqlDriver {
   }
   static bool Is(std::string_view verb, std::string_view keyword) {
     return verb.size() == keyword.size() && std::equal(verb.begin(), verb.end(), keyword.begin(),
-      [](unsigned char a, char b) { return std::toupper(a) == b; });
+                                                       [](unsigned char a, char b) { return std::toupper(a) == b; });
   }
   static bool Ready() {
     static const int initialized = mysql_library_init(0, nullptr, nullptr);
@@ -48,22 +51,30 @@ class MysqlDriver {
   }
   static Result Error(unsigned error, std::string message, bool uncertain = false) {
     Code code = Code::kIoError;
-    if (Disconnected(error)) code = Code::kUnavailable;
-    else if (error == ER_LOCK_DEADLOCK || error == ER_LOCK_WAIT_TIMEOUT) code = Code::kBusy;
-    else if (error == ER_DUP_ENTRY) code = Code::kAlreadyExists;
-    else if (error == ER_NO_SUCH_TABLE) code = Code::kNotFound;
-    else if (error == ER_ACCESS_DENIED_ERROR || error == ER_BAD_DB_ERROR ||
-             error == ER_DATA_TOO_LONG || error == ER_WARN_DATA_OUT_OF_RANGE ||
-             error == ER_TRUNCATED_WRONG_VALUE || error == ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)
+    if (Disconnected(error))
+      code = Code::kUnavailable;
+    else if (error == ER_LOCK_DEADLOCK || error == ER_LOCK_WAIT_TIMEOUT)
+      code = Code::kBusy;
+    else if (error == ER_DUP_ENTRY)
+      code = Code::kAlreadyExists;
+    else if (error == ER_NO_SUCH_TABLE)
+      code = Code::kNotFound;
+    else if (error == ER_ACCESS_DENIED_ERROR || error == ER_BAD_DB_ERROR || error == ER_DATA_TOO_LONG ||
+             error == ER_WARN_DATA_OUT_OF_RANGE || error == ER_TRUNCATED_WRONG_VALUE ||
+             error == ER_TRUNCATED_WRONG_VALUE_FOR_FIELD)
       code = Code::kInvalidArgument;
     Result result{code, "MySQL " + std::to_string(error) + ": " + message};
     return uncertain && (Disconnected(error) || code == Code::kIoError)
-        ? kytestore::client::UnknownMutation(std::move(result)) : result;
+               ? kytestore::client::UnknownMutation(std::move(result))
+               : result;
   }
+
  private:
   struct Thread {
     bool ready = mysql_thread_init() == 0;
-    ~Thread() { if (ready) mysql_thread_end(); }
+    ~Thread() {
+      if (ready) mysql_thread_end();
+    }
   };
 };
 
@@ -77,20 +88,7 @@ struct MysqlPoolState {
   std::vector<MysqlHandle> idle;
   unsigned open = 0;
   bool closed = false;
-  enum Stage {
-    Connect,
-    Reset,
-    PoolWait,
-    Begin,
-    Query,
-    Write,
-    Admin,
-    Savepoint,
-    Commit,
-    Rollback,
-    Authority,
-    Count
-  };
+  enum Stage { Connect, Reset, PoolWait, Begin, Query, Write, Admin, Savepoint, Commit, Rollback, Authority, Count };
   struct FailureLog {
     kytestore::logging::RateLimit limit;
     kytestore::logging::RateLimit recovery_limit;
@@ -98,21 +96,18 @@ struct MysqlPoolState {
     std::atomic<bool> failing{false};
   };
   std::array<FailureLog, Count> failures;
-  static constexpr const char* stage_names[]{"connect", "reset",    "acquire",  "begin",
-                                             "query",   "write",    "admin",    "savepoint",
-                                             "commit",  "rollback", "authority"};
+  static constexpr const char* stage_names[]{"connect", "reset",     "acquire", "begin",    "query",    "write",
+                                             "admin",   "savepoint", "commit",  "rollback", "authority"};
   void Recovered(Stage stage) {
     auto& log = failures[stage];
-    if (log.failing.load(std::memory_order_relaxed) &&
-        log.failing.exchange(false, std::memory_order_relaxed) &&
+    if (log.failing.load(std::memory_order_relaxed) && log.failing.exchange(false, std::memory_order_relaxed) &&
         log.recovery_limit.Allow(kytestore::logging::MonotonicNs(), 30000000000ULL)) {
       LOG(INFO, "mysql event=success_after_failure stage=%s host=%s port=%u database=%s suppressed=%llu",
           stage_names[stage], options.host.c_str(), unsigned(options.port), options.database.c_str(),
           static_cast<unsigned long long>(log.occurrences.exchange(0, std::memory_order_relaxed)));
     }
   }
-  void Failed(Stage stage, Code code, unsigned native, unsigned long connection,
-              const char* reason = "driver") {
+  void Failed(Stage stage, Code code, unsigned native, unsigned long connection, const char* reason = "driver") {
     if (!kytestore::logging::Enabled(kytestore::logging::Level::WARNING)) return;
     auto& log = failures[stage];
     log.failing.store(true, std::memory_order_relaxed);
@@ -122,9 +117,8 @@ struct MysqlPoolState {
       LOG(WARNING,
           "mysql stage=%s host=%s port=%u database=%s connection=%lu code=%s mysql_errno=%u occurrences=%llu "
           "reason=%s",
-          stage_names[stage], options.host.c_str(), unsigned(options.port), options.database.c_str(),
-          connection, kytestore::client::CodeName(code), native, static_cast<unsigned long long>(count),
-          reason);
+          stage_names[stage], options.host.c_str(), unsigned(options.port), options.database.c_str(), connection,
+          kytestore::client::CodeName(code), native, static_cast<unsigned long long>(count), reason);
     }
   }
 };
@@ -145,8 +139,7 @@ struct MysqlSession::Impl {
     return result;
   }
   Result Control(const char* sql, bool committing = false) {
-    if (mysql_query(handle.get(), sql))
-      return Error(mysql_errno(handle.get()), mysql_error(handle.get()), committing);
+    if (mysql_query(handle.get(), sql)) return Error(mysql_errno(handle.get()), mysql_error(handle.get()), committing);
     return {};
   }
   Result Connect() {
@@ -190,7 +183,7 @@ struct MysqlSession::Impl {
 };
 
 MysqlPool::MysqlPool(MetaStoreOptions options, Isolation isolation)
-    : state_(std::make_shared<MysqlPoolState>(std::move(options),isolation)) {}
+    : state_(std::make_shared<MysqlPoolState>(std::move(options), isolation)) {}
 MysqlPool::~MysqlPool() {
   std::lock_guard lock(state_->mutex);
   state_->closed = true;
@@ -248,10 +241,14 @@ MysqlSession::~MysqlSession() {
                  mysql_thread_id(impl_->handle.get()));
   }
   std::lock_guard lock(state.mutex);
-  if (impl_->discard || state.closed) --state.open;
+  if (impl_->discard || state.closed)
+    --state.open;
   else {
-    try { state.idle.push_back(std::move(impl_->handle)); }
-    catch (const std::bad_alloc&) { --state.open; }
+    try {
+      state.idle.push_back(std::move(impl_->handle));
+    } catch (const std::bad_alloc&) {
+      --state.open;
+    }
   }
   state.available.notify_one();
 }
@@ -271,9 +268,12 @@ Result MysqlSession::CheckAuthority(const MysqlRows& rows) {
   const char* reason = "invalid_primary_state";
   if (!rows.empty() && !rows.front().empty()) {
     const auto& value = rows.front()[0];
-    if (value == "read_only") reason = "read_only";
-    else if (value == "redo_not_durable") reason = "redo_not_durable";
-    else if (value == "binlog_not_durable") reason = "binlog_not_durable";
+    if (value == "read_only")
+      reason = "read_only";
+    else if (value == "redo_not_durable")
+      reason = "redo_not_durable";
+    else if (value == "binlog_not_durable")
+      reason = "binlog_not_durable";
   }
   impl_->pool->Failed(MysqlPoolState::Authority, Code::kUnavailable, 0, mysql_thread_id(impl_->handle.get()), reason);
   if (InTransaction()) impl_->failed = true;
@@ -297,7 +297,8 @@ Result MysqlSession::Begin() {
   return result;
 }
 Result MysqlSession::Commit() {
-  if (!impl_->transaction || impl_->failed || impl_->discard) return {Code::kConflict, "MySQL transaction cannot commit"};
+  if (!impl_->transaction || impl_->failed || impl_->discard)
+    return {Code::kConflict, "MySQL transaction cannot commit"};
   impl_->stage = MysqlPoolState::Commit;
   auto result = impl_->Control("COMMIT", true);
   if (result.ok()) {
@@ -311,8 +312,10 @@ Result MysqlSession::Rollback() {
   if (impl_->discard) return {Code::kUnavailable, "MySQL connection lost"};
   impl_->stage = MysqlPoolState::Rollback;
   auto result = impl_->Control("ROLLBACK");
-  if (result.ok()) impl_->transaction = impl_->failed = false;
-  else impl_->discard = true;
+  if (result.ok())
+    impl_->transaction = impl_->failed = false;
+  else
+    impl_->discard = true;
   return result;
 }
 Result MysqlSession::Query(std::string_view sql, MysqlParams params, MysqlRows& rows) {
@@ -324,8 +327,10 @@ Result MysqlSession::QueryBound(std::string_view sql, std::span<const MysqlParam
   impl_->stage = MysqlPoolState::Query;
   MysqlRows result;
   auto status = Execute(sql, params, &result, nullptr);
-  if (status.ok()) rows = std::move(result);
-  else if (impl_->transaction) impl_->failed = true;
+  if (status.ok())
+    rows = std::move(result);
+  else if (impl_->transaction)
+    impl_->failed = true;
   return status;
 }
 Result MysqlSession::Write(std::string_view sql, MysqlParams params, uint64_t* affected) {
@@ -346,13 +351,16 @@ Result MysqlSession::Admin(std::string_view sql) {
   impl_->stage = MysqlPoolState::Admin;
   return Execute(sql, {}, nullptr, nullptr);
 }
-Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> params, MysqlRows* output, uint64_t* affected) {
+Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> params, MysqlRows* output,
+                             uint64_t* affected) {
   if (impl_->discard || impl_->failed) return {Code::kUnavailable, "MySQL session requires rollback or replacement"};
   auto* conn = impl_->handle.get();
   std::unique_ptr<MYSQL_STMT, decltype(&mysql_stmt_close)> stmt(mysql_stmt_init(conn), mysql_stmt_close);
   if (!stmt) return impl_->Error(mysql_errno(conn), mysql_error(conn));
   auto* s = stmt.get();
-  const auto error = [&](bool uncertain = false) { return impl_->Error(mysql_stmt_errno(s), mysql_stmt_error(s), uncertain); };
+  const auto error = [&](bool uncertain = false) {
+    return impl_->Error(mysql_stmt_errno(s), mysql_stmt_error(s), uncertain);
+  };
   if (mysql_stmt_prepare(s, sql.data(), sql.size())) return error();
   if (mysql_stmt_param_count(s) != params.size()) return {Code::kInvalidArgument, "MySQL parameter count mismatch"};
   std::vector<MYSQL_BIND> input(params.size());
@@ -371,7 +379,8 @@ Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> p
       b.buffer_type = MYSQL_TYPE_BLOB;
       b.buffer = const_cast<char*>(bytes->value.empty() ? "" : bytes->value.data());
       b.buffer_length = bytes->value.size();
-    } else b.buffer_type = MYSQL_TYPE_NULL;
+    } else
+      b.buffer_type = MYSQL_TYPE_NULL;
   }
   if (!input.empty() && mysql_stmt_bind_param(s, input.data())) return error();
   if ((mysql_stmt_field_count(s) != 0) != (output != nullptr))
@@ -381,7 +390,11 @@ Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> p
     if (affected) *affected = mysql_stmt_affected_rows(s);
     return {};
   }
-  struct Field { std::array<char,128> bytes; unsigned long length = 0; my_bool null = 0; };
+  struct Field {
+    std::array<char, 128> bytes;
+    unsigned long length = 0;
+    my_bool null = 0;
+  };
   std::vector<Field> fields(mysql_stmt_field_count(s));
   std::vector<MYSQL_BIND> bindings(fields.size());
   for (i = 0; i < fields.size(); ++i) {
@@ -401,7 +414,8 @@ Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> p
     for (i = 0; i < fields.size(); ++i) {
       const auto& field = fields[i];
       if (field.null) continue;
-      if (field.length <= field.bytes.size()) row[i].emplace(field.bytes.data(), field.length);
+      if (field.length <= field.bytes.size())
+        row[i].emplace(field.bytes.data(), field.length);
       else {
         auto& value = row[i].emplace(field.length, '\0');
         MYSQL_BIND large = bindings[i];

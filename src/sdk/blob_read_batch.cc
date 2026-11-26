@@ -3,10 +3,11 @@
 #include "kyte/protocol/uaw_tail.h"
 
 namespace kytestore::blob {
-void BlobReadBatch::Add(const kyte::meta::ReadSlice& slice, size_t row, size_t slot, uint64_t offset,
-                        size_t length, bool redo) {
+void BlobReadBatch::Add(const kyte::meta::ReadSlice& slice, size_t row, size_t slot, uint64_t offset, size_t length,
+                        bool redo) {
   const auto source = slice.Source(slot);
-  inputs_.push_back({row, slot, source.target, source.endpoint, source.id, source.uid, offset, length, redo, charge_.Sibling()});
+  inputs_.push_back(
+      {row, slot, source.target, source.endpoint, source.id, source.uid, offset, length, redo, charge_.Sibling()});
 }
 void BlobReadBatch::Submit(size_t i) {
   auto& input = inputs_[i];
@@ -16,8 +17,10 @@ void BlobReadBatch::Submit(size_t i) {
     return;
   }
   auto code = BlobExecutor::Units().Post(runtime_, [self = shared_from_this(), i](bool started) {
-    if (started) self->Run(i);
-    else self->Complete({i, {KYTESTORE_OUT_OF_MEMORY, {}}, {}});
+    if (started)
+      self->Run(i);
+    else
+      self->Complete({i, {KYTESTORE_OUT_OF_MEMORY, {}}, {}});
   });
   if (code) Complete({i, {code, "cannot schedule shard read"}, {}});
 }
@@ -42,8 +45,7 @@ Status BlobReadBatch::Fetch(const Input& input, std::string& bytes, bool& coolin
   if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, {}};
   bytes.resize(input.length);
   const kyte::meta::ReadSlice::Unit source{input.target, input.endpoint, input.chunk, input.uid};
-  auto status = runtime_->disks.Read(blob_, source,
-                                     input.offset, bytes.data(), bytes.size(), probe_, cooling);
+  auto status = runtime_->disks.Read(blob_, source, input.offset, bytes.data(), bytes.size(), probe_, cooling);
   if (!status.ok()) return status;
   if (input.redo) {
     std::string parity;

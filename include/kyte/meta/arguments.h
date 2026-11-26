@@ -1,7 +1,8 @@
 #pragma once
 
-#include "kyte/meta/maintenance.h"
 #include <string_view>
+
+#include "kyte/meta/maintenance.h"
 
 namespace kyte::meta {
 // Canonical length-prefixed business arguments. Transport budgets and tracing are excluded.

@@ -1,5 +1,5 @@
-#include "store.h"
 #include "kytestore/system_util.h"
+#include "store.h"
 
 namespace kyte::root {
 using metastore::MysqlRows;
@@ -14,39 +14,50 @@ Result MysqlRootStore::PublishMeta(const MetaServerReport& m) {
   if (status.ok()) status = db->CheckAuthority();
   const auto port = uint64_t(m.endpoint.port);
   // Serialize claims for an address across RS processes. A replay never extends its lease.
-  if (status.ok()) status = db->Write("INSERT INTO rs_metaservers(cluster_id,ip,port,instance_id,heartbeat_sn,period_s,expires_us) "
-      "VALUES(?,?,?,UNHEX(?),0,0,0) ON DUPLICATE KEY UPDATE ip=rs_metaservers.ip",
-      {cluster_id_, m.endpoint.ip, port, m.instance_id});
+  if (status.ok())
+    status = db->Write(
+        "INSERT INTO rs_metaservers(cluster_id,ip,port,instance_id,heartbeat_sn,period_s,expires_us) "
+        "VALUES(?,?,?,UNHEX(?),0,0,0) ON DUPLICATE KEY UPDATE ip=rs_metaservers.ip",
+        {cluster_id_, m.endpoint.ip, port, m.instance_id});
   MysqlRows rows;
-  if (status.ok()) status = db->Query("SELECT LOWER(HEX(instance_id)),heartbeat_sn,period_s,expires_us FROM rs_metaservers "
-      "WHERE cluster_id=? AND ip=? AND port=? FOR UPDATE", {cluster_id_, m.endpoint.ip, port}, rows);
+  if (status.ok())
+    status = db->Query(
+        "SELECT LOWER(HEX(instance_id)),heartbeat_sn,period_s,expires_us FROM rs_metaservers "
+        "WHERE cluster_id=? AND ip=? AND port=? FOR UPDATE",
+        {cluster_id_, m.endpoint.ip, port}, rows);
   if (!status.ok()) return StorageStatus(std::move(status));
   uint64_t sn, period, expiry, now;
   if (rows.size() != 1 || !rows[0][0] || !rows[0][1] || !rows[0][2] || !rows[0][3] ||
-      !kytestore::SystemUtil::ParseUnsigned(*rows[0][1], sn) || !kytestore::SystemUtil::ParseUnsigned(*rows[0][2], period) ||
-      !kytestore::SystemUtil::ParseUnsigned(*rows[0][3], expiry)) return {Code::kCorruption, "invalid stored MetaServer lease"};
+      !kytestore::SystemUtil::ParseUnsigned(*rows[0][1], sn) ||
+      !kytestore::SystemUtil::ParseUnsigned(*rows[0][2], period) ||
+      !kytestore::SystemUtil::ParseUnsigned(*rows[0][3], expiry))
+    return {Code::kCorruption, "invalid stored MetaServer lease"};
   status = ReadClock(*db, now);
   if (!status.ok()) return status;
   if (rows[0][0] == m.instance_id) {
     if (sn > m.heartbeat_sn || (sn == m.heartbeat_sn && period != m.interval_seconds))
       return {Code::kConflict, "stale MetaServer heartbeat"};
-    if (sn == m.heartbeat_sn)
-      return expiry >= now ? Result{} : Result{Code::kNotFound, "MetaServer lease expired"};
-  } else if (expiry >= now) return {Code::kBusy, "another MetaServer instance holds this endpoint"};
-  status = db->Write("UPDATE rs_metaservers SET instance_id=UNHEX(?),heartbeat_sn=?,period_s=?,expires_us=? "
-      "WHERE cluster_id=? AND ip=? AND port=?", {m.instance_id, m.heartbeat_sn, m.interval_seconds,
-      now + LeasePolicy::LeaseMicros(m.interval_seconds), cluster_id_, m.endpoint.ip, port});
+    if (sn == m.heartbeat_sn) return expiry >= now ? Result{} : Result{Code::kNotFound, "MetaServer lease expired"};
+  } else if (expiry >= now)
+    return {Code::kBusy, "another MetaServer instance holds this endpoint"};
+  status = db->Write(
+      "UPDATE rs_metaservers SET instance_id=UNHEX(?),heartbeat_sn=?,period_s=?,expires_us=? "
+      "WHERE cluster_id=? AND ip=? AND port=?",
+      {m.instance_id, m.heartbeat_sn, m.interval_seconds, now + LeasePolicy::LeaseMicros(m.interval_seconds),
+       cluster_id_, m.endpoint.ip, port});
   if (status.ok()) status = db->CheckAuthority();
   if (status.ok()) status = db->Commit();
   return StorageStatus(std::move(status));
 }
 
-Result MysqlRootStore::ListMeta(const ChunkServerEndpoint& after, uint64_t limit, std::vector<ChunkServerEndpoint>& out) const {
+Result MysqlRootStore::ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
+                                std::vector<ChunkServerEndpoint>& out) const {
   std::unique_ptr<MysqlSession> db;
   auto result = pool_.Acquire(db);
   if (!result.ok()) return StorageStatus(std::move(result));
   // Include an authority row even for an empty directory. The binary IP collation matches the wire cursor.
-  static const std::string sql = "SELECT " + std::string(MysqlSession::kAuthoritySql) +
+  static const std::string sql =
+      "SELECT " + std::string(MysqlSession::kAuthoritySql) +
       ",m.ip,m.port FROM (SELECT 1) p LEFT JOIN (SELECT ip,port FROM rs_metaservers WHERE cluster_id=? AND "
       "(ip>? OR (ip=? AND port>?)) AND expires_us>=CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED) "
       "ORDER BY ip,port LIMIT ?) m ON TRUE ORDER BY m.ip,m.port";

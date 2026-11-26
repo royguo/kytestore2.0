@@ -1,7 +1,8 @@
 #pragma once
-#include "kyte/protocol/rs_field.h"
 #include <span>
 #include <vector>
+
+#include "kyte/protocol/rs_field.h"
 
 namespace kyte::protocol {
 // One reconstruction row of the systematic Cauchy matrix for the supplied geometry.

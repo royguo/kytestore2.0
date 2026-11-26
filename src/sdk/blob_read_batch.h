@@ -1,8 +1,9 @@
 #pragma once
-#include "blob_condition.h"
-#include "blob_runtime.h"
-#include "blob_executor.h"
 #include <array>
+
+#include "blob_condition.h"
+#include "blob_executor.h"
+#include "blob_runtime.h"
 
 namespace kytestore::blob {
 // All data reachable by a late donor reply belongs to this batch or its runtime.
@@ -23,10 +24,16 @@ class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
     std::string bytes;
     bool cooling = false;
   };
-  BlobReadBatch(std::shared_ptr<BlobRuntime> runtime, BlobId blob, const kyte::meta::ReadSlice& slice,
-                EcLayout ec, bool tail, bool probe, memory::InstanceBudget::Lease charge)
-      : runtime_(std::move(runtime)), charge_(std::move(charge)), blob_(blob), group_(slice.group_id), ec_(ec),
-        tail_(tail ? slice.tail : std::nullopt), deadline_(BlobDeadline::Current()), probe_(probe) {}
+  BlobReadBatch(std::shared_ptr<BlobRuntime> runtime, BlobId blob, const kyte::meta::ReadSlice& slice, EcLayout ec,
+                bool tail, bool probe, memory::InstanceBudget::Lease charge)
+      : runtime_(std::move(runtime)),
+        charge_(std::move(charge)),
+        blob_(blob),
+        group_(slice.group_id),
+        ec_(ec),
+        tail_(tail ? slice.tail : std::nullopt),
+        deadline_(BlobDeadline::Current()),
+        probe_(probe) {}
   void Add(const kyte::meta::ReadSlice&, size_t row, size_t slot, uint64_t offset, size_t length, bool redo);
   const Input& Source(size_t i) const { return inputs_[i]; }
   size_t Size() const { return inputs_.size(); }

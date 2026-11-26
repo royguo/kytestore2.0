@@ -1,9 +1,10 @@
 #pragma once
 
+#include <span>
+
 #include "kyte/protocol/control_frame.h"
 #include "kyte/root/membership.h"
 #include "kytestore/blob_types.h"
-#include <span>
 
 namespace kyte::protocol {
 // Catalog names are byte strings, so only the reply uses delimited text fields.
@@ -28,6 +29,7 @@ class MetaCatalogWire : public ControlFrame {
   static root::Result Decode(const Frame&, std::span<const char> body, Request&);
   static void Encode(const Reply&, Frame&);
   static root::Result Decode(const Frame&, Reply&);
+
  private:
   struct Header {
     char magic[8];
@@ -40,4 +42,4 @@ class MetaCatalogWire : public ControlFrame {
   static constexpr size_t kInlineNameBytes = kBytes - sizeof(Header);
   static constexpr std::string_view kMagic = "KMC5";
 };
-}
+}  // namespace kyte::protocol

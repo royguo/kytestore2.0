@@ -1,7 +1,8 @@
-#include "kyte/meta/service.h"
+#include <algorithm>
+
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/frozen_quorum.h"
-#include <algorithm>
+#include "kyte/meta/service.h"
 
 namespace kyte::meta {
 void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
@@ -26,8 +27,7 @@ void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
       // A pending Sync rechecks its owner's lease when it finishes.
       if (blob.owner == id && !blob.pending) BeginFence(tx, blob);
     }
-    if (owners.size() == per_session)
-      tx.Put({Table::SessionExpiry, now, id}, owners.back().first.index);
+    if (owners.size() == per_session) tx.Put({Table::SessionExpiry, now, id}, owners.back().first.index);
   }
 }
 
@@ -77,13 +77,16 @@ bool Service::RecoverUaw(Transaction& tx, GroupRecord& g) {
     if (g.verify_task) {
       const auto& task = tx.Required<TaskRecord>({Table::Work, g.verify_task});
       const auto& verify = std::get<VerifyTailWork>(task.work.action);
-      const bool covered = g.verified_tail && FrozenQuorum::CoversTail(p, *tail, decision.eligible & g.verified_tail->matching);
-      schedule = verify.cut != *tail || ((task.failures || task.complete) && (decision.eligible & ~verify.sources) && !covered);
+      const bool covered =
+          g.verified_tail && FrozenQuorum::CoversTail(p, *tail, decision.eligible & g.verified_tail->matching);
+      schedule = verify.cut != *tail ||
+                 ((task.failures || task.complete) && (decision.eligible & ~verify.sources) && !covered);
       if (!schedule && !covered) return false;
     }
     if (schedule) {
       g.verified_tail.reset();
-      g.verify_task = Enqueue(tx, g, p.replicas.front(), VerifyTailWork{p, *tail, decision.eligible}, g.freeze_operation_id);
+      g.verify_task =
+          Enqueue(tx, g, p.replicas.front(), VerifyTailWork{p, *tail, decision.eligible}, g.freeze_operation_id);
       Save(tx, g);
       return false;
     }

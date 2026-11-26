@@ -1,8 +1,9 @@
-#include "kyte/meta/service.h"
-#include "kyte/meta/blob_validation.h"
-#include "kytestore/log.h"
-#include "kyte/protocol/openmetrics_counters.h"
 #include <algorithm>
+
+#include "kyte/meta/blob_validation.h"
+#include "kyte/meta/service.h"
+#include "kyte/protocol/openmetrics_counters.h"
+#include "kytestore/log.h"
 
 namespace kyte::meta {
 uint64_t Service::Enqueue(Transaction& tx, const GroupRecord& g, const ReplicaSlot& slot,
@@ -21,17 +22,16 @@ bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
            w.ticket.decision_revision == g.freeze_operation_id;
   if (std::holds_alternative<CleanupWork>(w.action))
     return w.target.replica.unique_id && (!SameUnit(w.target.replica, g.chunk.plan.replicas[slot]) ||
-           ((g.state == GroupState::Sealed || g.state == GroupState::Retired) &&
-            g.delete_revisions[slot] == w.ticket.decision_revision));
+                                          ((g.state == GroupState::Sealed || g.state == GroupState::Retired) &&
+                                           g.delete_revisions[slot] == w.ticket.decision_revision));
   if (auto* install = std::get_if<InstallWork>(&w.action)) {
     const auto it = std::ranges::find(g.incidents, slot, &SlotIncident::slot);
-    return g.state == GroupState::Sealed && it != g.incidents.end() && it->task_id == w.ticket.task_id &&
-           it->spare && SameUnit(w.target.replica, *it->spare, true) && it->authority == install->authority &&
+    return g.state == GroupState::Sealed && it != g.incidents.end() && it->task_id == w.ticket.task_id && it->spare &&
+           SameUnit(w.target.replica, *it->spare, true) && it->authority == install->authority &&
            g.binding_revision == install->authority.placement && g.chunk.seal_revision == install->authority.seal &&
            g.chunk.trim.revision == install->authority.trim;
   }
-  if (!SameUnit(w.target.replica, g.chunk.plan.replicas[slot], true))
-    return false;
+  if (!SameUnit(w.target.replica, g.chunk.plan.replicas[slot], true)) return false;
   if (std::holds_alternative<CheckChunkWork>(w.action)) {
     const auto it = std::ranges::find(g.incidents, slot, &SlotIncident::slot);
     return (g.state == GroupState::Active || g.state == GroupState::Sealed) && it != g.incidents.end() &&
@@ -42,12 +42,9 @@ bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
   if (auto* fence = std::get_if<FenceWork>(&w.action))
     return g.state == GroupState::Active && g.freeze_operation_id == fence->freeze_operation_id &&
            g.chunk.plan.writer_epoch == fence->writer_epoch && w.ticket.decision_revision == g.freeze_operation_id;
-  if (g.state != GroupState::Sealed || g.RetiringBinding(slot))
-    return false;
-  if (std::holds_alternative<SealWork>(w.action))
-    return w.ticket.decision_revision == g.chunk.seal_revision;
-  if (std::holds_alternative<TrimDecision>(w.action))
-    return w.ticket.decision_revision == g.chunk.trim.revision;
+  if (g.state != GroupState::Sealed || g.RetiringBinding(slot)) return false;
+  if (std::holds_alternative<SealWork>(w.action)) return w.ticket.decision_revision == g.chunk.seal_revision;
+  if (std::holds_alternative<TrimDecision>(w.action)) return w.ticket.decision_revision == g.chunk.trim.revision;
   const auto* repair = std::get_if<RepairWork>(&w.action);
   if (repair && repair->observe_installation)
     return (g.installation_watches & (UINT64_C(1) << slot)) && w.ticket.decision_revision == g.chunk.seal_revision;
@@ -58,15 +55,13 @@ Status Service::ClaimWork(const Call& c, std::string_view worker, uint32_t limit
   return ClaimReady(c, worker, limit, out, advanced);
 }
 Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>& out,
-                          bool& advanced) {
+                           bool& advanced) {
   out.clear();
   advanced = false;
-  if (worker.empty() || !limit || limit > 256)
-    return {KYTESTORE_INVALID_ARGUMENT, "invalid work request"};
+  if (worker.empty() || !limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid work request"};
   std::vector<ReplicaWork> batch;
   auto s = Transact(c, true, [&](Transaction& tx) -> Status {
-    if (options_.claim_lease_us > UINT64_MAX - tx.NowMicros())
-      return {KYTESTORE_INTERNAL, "claim expiry overflow"};
+    if (options_.claim_lease_us > UINT64_MAX - tx.NowMicros()) return {KYTESTORE_INTERNAL, "claim expiry overflow"};
     for (const auto& [key, row] : tx.Range({Table::Ready}, {Table::Ready, tx.NowMicros(), UINT64_MAX}, limit)) {
       advanced = true;
       const auto id = std::get<uint64_t>(row);
@@ -86,7 +81,8 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
           const auto issue = std::ranges::find(g.incidents, task.work.target.replica.slot, &SlotIncident::slot);
           const auto now = tx.NowMicros();
           check->consider_spare = g.state == GroupState::Sealed && issue->first_failed_us &&
-              now >= issue->first_failed_us && now - issue->first_failed_us >= options_.missing_chunk_grace_us;
+                                  now >= issue->first_failed_us &&
+                                  now - issue->first_failed_us >= options_.missing_chunk_grace_us;
         }
         ++task.work.ticket.claim_generation;
         task.expires = tx.NowMicros() + options_.claim_lease_us;
@@ -97,23 +93,25 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
     }
     return {};
   });
-  if (s.ok())
-    out = std::move(batch);
+  if (s.ok()) out = std::move(batch);
   return s;
 }
 bool Service::ValidFence(const FenceReceipt& receipt, const ReplicaWorkTarget& target, const FenceWork& work) {
   const auto& observed = receipt.fence.writer;
-  if (!receipt.fence_revision || observed.freeze_operation_id != work.freeze_operation_id || observed.writer_epoch != work.writer_epoch ||
-      observed.redo_end != work.redo_end || observed.digest_from != work.digest_from ||
-      !BlobValidation::SameLayout(observed.layout, work.layout) ||
-      receipt.fence.target.chunk != target.chunk || !SameUnit(target.replica, receipt.fence.target.replica)) return false;
+  if (!receipt.fence_revision || observed.freeze_operation_id != work.freeze_operation_id ||
+      observed.writer_epoch != work.writer_epoch || observed.redo_end != work.redo_end ||
+      observed.digest_from != work.digest_from || !BlobValidation::SameLayout(observed.layout, work.layout) ||
+      receipt.fence.target.chunk != target.chunk || !SameUnit(target.replica, receipt.fence.target.replica))
+    return false;
   const auto& unit = receipt.stable;
-  if (receipt.absent) return !target.replica.unique_id && !unit.unique_id && !unit.length && !receipt.redo && !work.redo_end;
+  if (receipt.absent)
+    return !target.replica.unique_id && !unit.unique_id && !unit.length && !receipt.redo && !work.redo_end;
   if (!unit.unique_id || (target.replica.unique_id && target.replica.unique_id != unit.unique_id) ||
       !unit.disposition.Valid() || unit.disposition.phase != kytestore::ChunkPhase::Frozen ||
-      unit.readable_end > unit.length || bool(work.redo_end) != bool(receipt.redo)) return false;
-  return !receipt.redo || (target.replica.role == UnitRole::Redo && work.redo_end <= unit.readable_end &&
-                           receipt.redo->Valid(work));
+      unit.readable_end > unit.length || bool(work.redo_end) != bool(receipt.redo))
+    return false;
+  return !receipt.redo ||
+         (target.replica.role == UnitRole::Redo && work.redo_end <= unit.readable_end && receipt.redo->Valid(work));
 }
 
 Status Service::ReportWork(const Call& c, const WorkTicket& ticket, const ReplicaWorkTarget& target,
@@ -132,29 +130,27 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
   auto recorded = Transact(c, true, [&](Transaction& tx) -> Status {
     const StoreKey key{Table::Work, ticket.task_id};
     auto* original = tx.Get<TaskRecord>(key);
-    if (!original)
-      return {KYTESTORE_NOT_FOUND, "unknown work ticket"};
+    if (!original) return {KYTESTORE_NOT_FOUND, "unknown work ticket"};
     auto task = *original;
     auto& w = task.work;
     if (!ticket.claim_generation || ticket.claim_generation != w.ticket.claim_generation ||
         ticket.decision_revision != w.ticket.decision_revision || target.chunk != w.target.chunk ||
         !SameUnit(w.target.replica, target.replica))
       return {KYTESTORE_CONFLICT, "superseded work ticket or target"};
-    if (task.complete)
-      return {};
+    if (task.complete) return {};
     BlobRecord b;
-    if (execution.ok() || w.Operation() == ReplicaWork::VerifyTail) b = tx.Required<BlobRecord>({Table::Blob, w.blob.low});
+    if (execution.ok() || w.Operation() == ReplicaWork::VerifyTail)
+      b = tx.Required<BlobRecord>({Table::Blob, w.blob.low});
     auto g = Group(tx, target.chunk.chunk_id);
-    if (!TaskCurrent(g, w))
-      return {KYTESTORE_CONFLICT, "work decision changed"};
+    if (!TaskCurrent(g, w)) return {KYTESTORE_CONFLICT, "work decision changed"};
     bool repeat_check = false;
     if (execution.ok() && w.Operation() == ReplicaWork::CheckChunk) {
       const auto* probe = std::get_if<ChunkProbe>(&evidence);
       if (!probe) return {KYTESTORE_CONFLICT, "missing direct inspection result"};
-      if (const auto& o = probe->observation; o &&
-          (o->slot != target.replica.slot || o->info.id != target.replica.unit_chunk_id || !o->info.unique_id ||
-           !o->info.disposition.Valid() || o->placement_revision != target.chunk.placement_revision ||
-           o->creation_epoch != g.chunk.plan.writer_epoch))
+      if (const auto& o = probe->observation;
+          o && (o->slot != target.replica.slot || o->info.id != target.replica.unit_chunk_id || !o->info.unique_id ||
+                !o->info.disposition.Valid() || o->placement_revision != target.chunk.placement_revision ||
+                o->creation_epoch != g.chunk.plan.writer_epoch))
         return {KYTESTORE_CONFLICT, "inspection observation does not identify the requested unit"};
       const auto before = g.isolated_slots;
       repeat_check = !ApplyProbe(tx, b, g, task, *probe, placement);
@@ -162,12 +158,14 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (repeat_check) Save(tx, g);
     }
     if (!execution.ok() || repeat_check) {
-      if (!std::holds_alternative<ResolutionFailed>(evidence) && (w.Operation() == ReplicaWork::Fence || w.Operation() == ReplicaWork::Seal ||
+      if (!std::holds_alternative<ResolutionFailed>(evidence) &&
+          (w.Operation() == ReplicaWork::Fence || w.Operation() == ReplicaWork::Seal ||
            w.Operation() == ReplicaWork::Repair || w.Operation() == ReplicaWork::Trim) &&
           (execution.code == KYTESTORE_OUTCOME_UNKNOWN || execution.code == KYTESTORE_UNAVAILABLE ||
            execution.code == KYTESTORE_IO_TIMEOUT || execution.code == KYTESTORE_DEADLINE_EXCEEDED ||
            execution.code == KYTESTORE_CRC_FAILED || execution.code == KYTESTORE_SEAL_NEEDS_REPAIR ||
-           execution.code == KYTESTORE_IO_ERROR || execution.code == KYTESTORE_NOT_FOUND || execution.code == KYTESTORE_CONFLICT)) {
+           execution.code == KYTESTORE_IO_ERROR || execution.code == KYTESTORE_NOT_FOUND ||
+           execution.code == KYTESTORE_CONFLICT)) {
         if (task.target_failed_since_us)
           ScheduleCheck(tx, g, target.replica.slot, task.target_failed_since_us);
         else
@@ -177,8 +175,9 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
         if (std::holds_alternative<InstallTargetUnavailable>(evidence)) {
           const auto now = tx.NowMicros();
           const bool lost_staging = target.replica.unique_id && execution.code == KYTESTORE_NOT_FOUND;
-          if (lost_staging || execution.code == KYTESTORE_NO_SPACE || (task.target_failed_since_us && now >= task.target_failed_since_us &&
-              now - task.target_failed_since_us >= options_.missing_chunk_grace_us)) {
+          if (lost_staging || execution.code == KYTESTORE_NO_SPACE ||
+              (task.target_failed_since_us && now >= task.target_failed_since_us &&
+               now - task.target_failed_since_us >= options_.missing_chunk_grace_us)) {
             auto issue = std::ranges::find(g.incidents, target.replica.slot, &SlotIncident::slot);
             issue->failed_spare_node = target.replica.target.node_id;
             issue->avoid_until_us = now + std::min(options_.missing_chunk_grace_us, UINT64_MAX - now);
@@ -197,10 +196,10 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       // An uncertain physical result is retried with the same decision, a new claim and the same target.
       tx.Erase({Table::Ready, task.expires, ticket.task_id});
       const bool unbound = w.Operation() == ReplicaWork::InspectCreation &&
-          (execution.code == KYTESTORE_NOT_FOUND || execution.code == KYTESTORE_CONFLICT);
+                           (execution.code == KYTESTORE_NOT_FOUND || execution.code == KYTESTORE_CONFLICT);
       task.expires = RetryAt(tx.NowMicros(), ticket.task_id, task.failures,
-          std::min<uint64_t>(options_.claim_lease_us / 2 + 1, 250000),
-          unbound ? ServiceOptions::kUnboundProbeRetryMaxUs : ServiceOptions::kWorkRetryMaxUs);
+                             std::min<uint64_t>(options_.claim_lease_us / 2 + 1, 250000),
+                             unbound ? ServiceOptions::kUnboundProbeRetryMaxUs : ServiceOptions::kWorkRetryMaxUs);
       if (task.failures < 32) ++task.failures;
       task.last_error = execution.code;
       ++w.ticket.claim_generation;
@@ -221,8 +220,8 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       observed_uid = g.chunk.plan.replicas[target.replica.slot].unique_id;
     } else if (w.Operation() == ReplicaWork::Cleanup) {
       const auto* r = std::get_if<UnitWorkReceipt>(&evidence);
-      if (!r || !r->durable || r->decision_revision != ticket.decision_revision ||
-          r->target.chunk != target.chunk || !SameUnit(r->target.replica, target.replica))
+      if (!r || !r->durable || r->decision_revision != ticket.decision_revision || r->target.chunk != target.chunk ||
+          !SameUnit(r->target.replica, target.replica))
         return {KYTESTORE_CONFLICT, "missing conditional cleanup receipt"};
     } else if (auto* verify = std::get_if<VerifyTailWork>(&w.action)) {
       auto* proof = std::get_if<VerifiedTail>(&evidence);
@@ -236,8 +235,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (!f || !b.recovering || b.active != target.chunk.chunk_id || b.epoch != fence->writer_epoch ||
           !ValidFence(*f, target, *fence))
         return {KYTESTORE_CONFLICT, "invalid durable fence evidence"};
-      if (!f->absent)
-        bound.unique_id = f->stable.unique_id;
+      if (!f->absent) bound.unique_id = f->stable.unique_id;
       g.fences[i] = *f;
     } else if (auto* repair = std::get_if<RepairWork>(&w.action)) {
       auto status = AdoptRepair(tx, b, g, target, *repair, std::get_if<ReplicaObservation>(&evidence));
@@ -253,8 +251,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
           (!deletion->creation_tag || deletion->creation_tag != g.creation_tag ||
            receipt->creation_tag != g.creation_tag || receipt->absent))
         return {KYTESTORE_CONFLICT, "missing private creation evidence"};
-      if (!receipt->absent)
-        bound.unique_id = receipt->target.replica.unique_id;
+      if (!receipt->absent) bound.unique_id = receipt->target.replica.unique_id;
       if (deletion) {
         if (deletion->creation_tag) {
           // Persist the observed local UID before a subsequent task can remove it.
@@ -265,10 +262,8 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
         }
       }
       if (auto* seal = std::get_if<SealWork>(&w.action)) {
-        if (receipt->physical_end != seal->seal_length)
-          return {KYTESTORE_CONFLICT, "wrong durable unit end"};
-        if (!g.durable[i] && !seal->admit)
-          g.source_revision = Next(tx, "decision");
+        if (receipt->physical_end != seal->seal_length) return {KYTESTORE_CONFLICT, "wrong durable unit end"};
+        if (!g.durable[i] && !seal->admit) g.source_revision = Next(tx, "decision");
         g.durable[i] = true;
         if (seal->admit && g.state == GroupState::Sealed) {
           const auto bit = UINT64_C(1) << i;
@@ -299,9 +294,10 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
     route_changes_[transition].fetch_add(1, std::memory_order_relaxed);
     const auto name = kRouteChanges[transition];
     LOG(INFO, (kytestore::logging::Fields{observed_uid, target.replica.target.node_id, target.replica.target.disk_id}),
-        "MS replica route change=%.*s namespace=%llu group=%llu slot=%u unit=%llu task=%llu",
-        int(name.size()), name.data(), (unsigned long long)c.namespace_id, (unsigned long long)target.chunk.chunk_id,
-        unsigned(target.replica.slot), (unsigned long long)target.replica.unit_chunk_id, (unsigned long long)ticket.task_id);
+        "MS replica route change=%.*s namespace=%llu group=%llu slot=%u unit=%llu task=%llu", int(name.size()),
+        name.data(), (unsigned long long)c.namespace_id, (unsigned long long)target.chunk.chunk_id,
+        unsigned(target.replica.slot), (unsigned long long)target.replica.unit_chunk_id,
+        (unsigned long long)ticket.task_id);
   }
   return recorded;
 }
@@ -334,8 +330,7 @@ Status Service::ProcessReplicaWork(const Call& c, std::string_view worker, uint3
     if (auto* fence = std::get_if<FenceWork>(&w.action)) {
       FenceReceipt receipt;
       executed = chunks_.FenceTail(physical, {w.target, *fence}, receipt);
-      if (executed.ok())
-        evidence = std::move(receipt);
+      if (executed.ok()) evidence = std::move(receipt);
     } else
       executed = chunks_.ApplyWork(physical, w, evidence);
     if (!executed.ok() && hint.scope == control::FailureScope::Dependency) evidence = ResolutionFailed{};
@@ -346,8 +341,10 @@ Status Service::ProcessReplicaWork(const Call& c, std::string_view worker, uint3
     auto reported = ReportWork(c, w.ticket, w.target, executed, evidence);
     const auto& failure = reported.ok() ? executed : reported;
     if (!failure.ok())
-      LOG_EVERY_N_SECONDS(WARNING, 10, (kytestore::logging::Fields{slot.unique_id, slot.target.node_id, slot.target.disk_id}),
-          "MS physical work op=%.*s phase=%s task=%llu namespace=%llu blob=%llu group=%llu chunk=%llu decision=%llu code=%s cause=%s detail=%s",
+      LOG_EVERY_N_SECONDS(
+          WARNING, 10, (kytestore::logging::Fields{slot.unique_id, slot.target.node_id, slot.target.disk_id}),
+          "MS physical work op=%.*s phase=%s task=%llu namespace=%llu blob=%llu group=%llu chunk=%llu decision=%llu "
+          "code=%s cause=%s detail=%s",
           int(ReplicaWork::kNames[kind].size()), ReplicaWork::kNames[kind].data(), reported.ok() ? "execute" : "record",
           (unsigned long long)w.ticket.task_id, (unsigned long long)w.blob.high, (unsigned long long)w.blob.low,
           (unsigned long long)w.target.chunk.chunk_id, (unsigned long long)slot.unit_chunk_id,
@@ -355,10 +352,8 @@ Status Service::ProcessReplicaWork(const Call& c, std::string_view worker, uint3
           kytestore_status_label(failure.cause_code), failure.message.c_str());
     const auto outcome = !reported.ok() ? Unconfirmed : executed.ok() ? Complete : Retry;
     work_attempts_[kind][outcome].fetch_add(1, std::memory_order_relaxed);
-    if (result.ok() && !reported.ok())
-      result = reported;
-    if (result.ok() && !executed.ok())
-      result = executed;
+    if (result.ok() && !reported.ok()) result = reported;
+    if (result.ok() && !executed.ok()) result = executed;
   }
   return result;
 }
