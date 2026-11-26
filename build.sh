@@ -32,7 +32,7 @@ deps=()
 for var in PHOTON_ROOT SPDK_ROOT LIBAIO_LIBRARY; do
     if [[ -n ${!var:-} ]]; then deps+=("-D$var=${!var}"); fi
 done
-cmake -S "$root" -B "$build" "${deps[@]}" "$@" \
+cmake -S "$root" -B "$build" -DKYTE_ENABLE_MYSQL=ON "${deps[@]}" "$@" \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_BINDIR=bin -DCMAKE_INSTALL_LIBDIR=lib \
     -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=OFF \
     -DKYTE_ENABLE_FAULT_INJECTION=OFF -DKYTE_ENABLE_COVERAGE=OFF -DBUILD_TESTING=OFF \

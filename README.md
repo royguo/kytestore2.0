@@ -4,6 +4,8 @@
 
 KyteStore is a general-purpose distributed BLOB storage system that can power your database, object store, and more.
 
+The first release of the KyteStore 2.0 architecture provides a basic Blob read/write demo. The Linux x86-64 bundle includes the three servers, the C and C++ SDKs and operator tools. Supply a MySQL instance for metadata. [Download v2.0.1](https://github.com/royguo/kytestore2.0/releases/tag/v2.0.1) · [Installation](docs/publish/build.md#relocatable-linux-bundle)
+
 ## Blob API
 
 A Blob is a named, append-only byte address space with a stable ID and capacity of up to **128 GiB**. Initialize one SDK with RootServer seed addresses and share it across handles. C applications include `<kytestore/c/blob.h>`. The header-only C++17 wrapper in `<kytestore/sdk.h>` uses the same C ABI. Both link `KyteStore::sdk`.
@@ -193,7 +195,7 @@ ctest --test-dir build --output-on-failure
 
 Find module contracts and design discussions in the [documentation index](docs/README.md). For test runners, benchmarks and contribution conventions, see the [test guide](tests/README.md) and [contribution guide](CONTRIBUTING.md).
 
-Run `./build.sh` to package the single-node server, Client library and operator tools in `output/`. Use `chunk_tools` for live replica diagnostics, manual repair and offline metadata inspection. [Release bundle](docs/publish/build.md#relocatable-linux-bundle) · [Operator guide](docs/publish/chunk-tools.md)
+Run `./build.sh` to package RootServer, MetaServer, ChunkServer, the SDK and operator tools in `output/`. Use `chunk_tools` for live replica diagnostics, manual repair and offline metadata inspection. [Release bundle](docs/publish/build.md#relocatable-linux-bundle) · [Operator guide](docs/publish/chunk-tools.md)
 
 ## Contributing
 

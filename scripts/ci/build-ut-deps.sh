@@ -24,6 +24,8 @@ fetch_source() {
 
 # The Photon wrapper requires io_uring_prep_uring_cmd, which older distro headers lack.
 fetch_source axboe/liburing d41bf9220ec39277ff235379e9089d9e0fd6c2a5 "$work/uring"
+mkdir -p "$deps/licenses"/{liburing.so.2,protobuf,snappy}
+cp "$work/uring"/{LICENSE,COPYING,COPYING.GPL,README} "$deps/licenses/liburing.so.2/"
 (
     cd "$work/uring"
     ./configure --prefix="$prefix" --libdir="$prefix/lib" --libdevdir="$prefix/lib"
@@ -36,12 +38,14 @@ cpp=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-16 -DCMAKE_CXX
 install=(-DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib)
 
 fetch_source protocolbuffers/protobuf f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c "$work/protobuf"
+cp "$work/protobuf/LICENSE" "$deps/licenses/protobuf/"
 cmake -S "$work/protobuf" -B "$work/protobuf-build" "${cpp[@]}" "${install[@]}" \
     -Dprotobuf_BUILD_TESTS=OFF -Dprotobuf_BUILD_PROTOC_BINARIES=OFF -Dprotobuf_BUILD_SHARED_LIBS=OFF
 cmake --build "$work/protobuf-build" --parallel "$jobs"
 cmake --install "$work/protobuf-build"
 
 fetch_source google/snappy 2b63814b15a2aaae54b7943f0cd935892fae628f "$work/snappy"
+cp "$work/snappy/COPYING" "$deps/licenses/snappy/"
 cmake -S "$work/snappy" -B "$work/snappy-build" "${cpp[@]}" "${install[@]}" \
     -DSNAPPY_BUILD_TESTS=OFF -DSNAPPY_BUILD_BENCHMARKS=OFF -DBUILD_SHARED_LIBS=OFF
 cmake --build "$work/snappy-build" --parallel "$jobs"
@@ -57,6 +61,7 @@ cmake --build "$work/photon-build" --parallel "$jobs" --target copy_includes _ph
 mkdir -p "$deps/photon/output"
 cp -RL "$work/photon-build/include" "$deps/photon/include"
 cp "$work/photon-build/output/libphoton.a" "$deps/photon/output/"
+cp "$work/photon/LICENSE" "$deps/photon/"
 
 # SPDK's generated pkg-config files and DPDK linker paths refer to this checkout.
 spdk="$deps/spdk"

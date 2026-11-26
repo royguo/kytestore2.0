@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main, 'ci/**']
+    branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -39,7 +40,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends \
             clang-16 libc++-16-dev libc++abi-16-dev cmake ninja-build build-essential pkg-config \
-            meson python3-pyelftools autoconf automake libtool nasm help2man patch \
+            patchelf meson python3-pyelftools autoconf automake libtool nasm help2man patch \
             libaio-dev libnuma-dev uuid-dev libssl-dev zlib1g-dev libkeyutils-dev \
             libmariadb-dev default-mysql-client libjemalloc-dev libcurl4-openssl-dev protobuf-compiler libsnappy-dev prometheus
 
@@ -69,24 +70,7 @@ jobs:
           df -h build-ci
 
       - name: Build unit tests and independent chaos runners
-        run: |
-          deps="$HOME/.cache/kytestore-full-ut"
-          prefix="$deps/prefix"
-          multiarch=$(gcc -print-multiarch)
-          export PKG_CONFIG_PATH="$deps/spdk/dpdk/build/lib/pkgconfig"
-          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
-            -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/ClangLibcxx.cmake" -DKYTE_CLANGXX=/usr/bin/clang++-16 \
-            -DKYTE_ENABLE_MYSQL=ON \
-            -DKYTE_ENABLE_PHOTON=ON -DPHOTON_ROOT="$deps/photon" -DKYTE_ENABLE_SPDK=ON -DSPDK_ROOT="$deps/spdk" \
-            -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON -DKYTE_BUILD_BENCHMARKS=OFF \
-            -DKYTE_URING_INCLUDE="$prefix/include" -DKYTE_URING_LIBRARY="$prefix/lib/liburing.so" \
-            -DLIBAIO_LIBRARY="/usr/lib/$multiarch/libaio.so" -DCURL_LIBRARY_RELEASE="/usr/lib/$multiarch/libcurl.so" \
-            -DProtobuf_INCLUDE_DIR="$prefix/include" -DProtobuf_LIBRARY="$prefix/lib/libprotobuf.a" \
-            -DProtobuf_LITE_LIBRARY="$prefix/lib/libprotobuf-lite.a" -DProtobuf_PROTOC_EXECUTABLE=/usr/bin/protoc \
-            -DSNAPPY_INCLUDE_DIR="$prefix/include" -DSNAPPY_LIBRARY="$prefix/lib/libsnappy.a"
-          cmake --build build-ci --parallel "$(nproc)" --target sdk_chaos metaserver_chaos rootserver_chaos chunkserver_chaos cluster_chaos
-          cmake -S . -B build-ci -DBUILD_TESTING=ON -DKYTE_TEST_MYSQL_INTEGRATION=ON
-          cmake --build build-ci --parallel "$(nproc)" --target kytestore_ut
+        run: bash scripts/ci/build-linux.sh tests "$HOME/.cache/kytestore-full-ut" build-ci
 
       - name: Run the complete unit-test suite
         env:
@@ -137,6 +121,45 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+      - name: Build the production release bundle
+        run: bash scripts/ci/build-linux.sh bundle "$HOME/.cache/kytestore-full-ut" "$RUNNER_TEMP/release-build" "$RUNNER_TEMP/bundles"
+
+      - name: Verify the archive and exercise the installed C and C++ Blob SDKs
+        env:
+          KYTE_TEST_MYSQL_USER: root
+          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
+          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports[3306] }}
+        run: |
+          shopt -s nullglob
+          archives=("$RUNNER_TEMP"/bundles/*.tar.gz)
+          [[ ${#archives[@]} == 1 ]]
+          prefix="$RUNNER_TEMP/relocated release"
+          assets="$RUNNER_TEMP/release-assets"
+          mkdir "$prefix" "$assets"
+          tar -xzf "${archives[0]}" -C "$prefix" --strip-components=1
+          (cd "$prefix" && sha256sum --quiet -c SHA256SUMS)
+          version=$(jq -er '.version' "$prefix/manifest.json")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          jq -e --arg sha "$GITHUB_SHA" '.git_commit == $sha and .working_tree_changes_sha256 == null and .architecture == "x86_64"' "$prefix/manifest.json"
+          [[ "$("$prefix/bin/chunk_tools" --version)" == "chunk_tools $version" ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            [[ "$GITHUB_REF_NAME" == "v$version" ]]
+            test -s "docs/publish/releases/$GITHUB_REF_NAME.md"
+          fi
+          python3 tests/ut/run_release_examples.py "$prefix"
+          archive="kytestore-v$version-linux-x86_64.tar.gz"
+          mv "${archives[0]}" "$assets/$archive"
+          (cd "$assets" && sha256sum "$archive" > SHA256SUMS)
+
+      - name: Upload the verified Linux bundle
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: linux-x86_64-bundle
+          path: ${{ runner.temp }}/release-assets/
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
+
       - name: Report test disk usage and release the volume
         if: ${{ always() && steps.test_disk.outcome == 'success' }}
         run: |
@@ -144,3 +167,34 @@ jobs:
           echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
           sudo umount build-ci
           rm "$RUNNER_TEMP/kytestore-ci.ext4"
+
+  publish-release:
+    name: Publish the tagged GitHub Release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: full-ut
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish the verified archive and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name linux-x86_64-bundle --dir "$RUNNER_TEMP/assets"
+          (cd "$RUNNER_TEMP/assets" && sha256sum -c SHA256SUMS)
+          tag="$GITHUB_REF_NAME"
+          files=("$RUNNER_TEMP/assets/kytestore-$tag-linux-x86_64.tar.gz" "$RUNNER_TEMP/assets/SHA256SUMS")
+          notes=(--title "KyteStore $tag" --notes-file "docs/publish/releases/$tag.md")
+          if [[ "$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)" == true ]]; then
+            gh release upload "$tag" "${files[@]}" --clobber
+            gh release edit "$tag" "${notes[@]}" --draft=false
+          else
+            gh release create "$tag" "${files[@]}" "${notes[@]}" --verify-tag
+          fi

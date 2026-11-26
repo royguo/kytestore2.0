@@ -19,7 +19,7 @@ Build Photon, protobuf and Snappy with the server's C++ standard library. Applic
 
 ## RootServer
 
-Install the MariaDB Connector/C development package and enable `-DKYTE_ENABLE_MYSQL=ON` to build `kytestore_rootserver`. RootServer can be built on its own. Pass the same option to `./build.sh -- -DKYTE_ENABLE_MYSQL=ON` to include it and the connector in the release bundle. For connectors with a loadable MySQL 8 authentication plugin, CMake locates `caching_sha2_password.so` beside the connector installation. Set `KYTE_MARIADB_AUTH_PLUGIN` to its file path for a custom layout. [RootServer deployment](rootserver.md)
+Install the MariaDB Connector/C development package and enable `-DKYTE_ENABLE_MYSQL=ON` for a direct CMake build of the MySQL backend. The root `build.sh` script enables it by default and packages RootServer and MetaServer alongside ChunkServer. Use `./build.sh -- -DKYTE_ENABLE_MYSQL=OFF` for a ChunkServer-only deployment. For connectors with a loadable MySQL 8 authentication plugin, CMake locates `caching_sha2_password.so` beside the connector installation. Set `KYTE_MARIADB_AUTH_PLUGIN` to its file path for a custom layout. [RootServer deployment](rootserver.md)
 
 ## Relocatable Linux bundle
 
@@ -30,7 +30,7 @@ After configuring the dependency prefixes described on this page, run the root b
 ./build.sh --output "$ARTIFACTS" --jobs 8 -- -DCMAKE_PREFIX_PATH="$DEPS_PREFIX"
 ```
 
-The default output is an unpacked directory and a matching tar.gz in `output/`. The directory name includes the Git revision and a digest of the contents. A dirty build records its working-tree fingerprint. Deploy the entire directory. `bin/` contains the ChunkServer, operator toolkit, graceful shutdown script and two example programs. `lib/` contains the Client, its CMake package and runtime libraries. `include/` contains the SDK headers. Documentation, component licenses, `manifest.json` and `SHA256SUMS` travel with the bundle.
+The default output is an unpacked directory and a matching tar.gz in `output/`. The directory name includes the Git revision and a digest of the contents. A dirty build records its working-tree fingerprint. Deploy the entire directory. `bin/` contains RootServer, MetaServer, ChunkServer, the operator toolkit, a graceful shutdown script and two Chunk examples. `lib/` contains the SDK, Client, CMake package and runtime libraries. `include/` contains the SDK headers. Documentation, component licenses, `manifest.json` and `SHA256SUMS` travel with the bundle.
 
 The manifest records the architecture and minimum glibc symbol version. Use a compatible Linux host with the required CPU instructions, a filesystem supporting direct IO and host CA certificates when using HTTPS metrics. The shutdown script requires Python 3. Bundling follows the ELF dependency closure and checks resolution after installing relative library search paths. Install the distribution's copyright files on Debian-based builders. For privately built runtime libraries, supply their notices under `KYTE_LICENSE_DIR/<SONAME>/`. Static component notices can be supplied under the corresponding component name. Use `sha256sum -c SHA256SUMS` from the unpacked directory. [Operator commands](chunk-tools.md)
 
@@ -56,6 +56,8 @@ cmake -S "$PHOTON_SRC" -B "$PHOTON_ROOT" -DCMAKE_BUILD_TYPE=Release \
   -DPHOTON_BUILD_TESTING=OFF
 cmake --build "$PHOTON_ROOT" -j4
 ```
+
+If your prebuilt Photon archive enables io_uring, pass `-DKYTE_URING_LIBRARY=/path/to/liburing.so` when building KyteStore, including the production SPDK AIO bundle.
 
 The verification build used protobuf 3.21.12 and Snappy 1.1.9 built with those same compiler settings. For static dependencies set `CMAKE_POSITION_INDEPENDENT_CODE=ON`. Use a matching `protoc` executable from either toolchain. With the ABI-matched libraries installed under `$DEPS`, append the following arguments to the KyteStore configuration command below. Adjust `lib` to the install prefix's library directory.
 

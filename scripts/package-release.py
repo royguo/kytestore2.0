@@ -33,6 +33,13 @@ def digest(path):
     return h.hexdigest()
 
 
+def archive_member(info):
+    # A portable installation does not depend on the build account's identity.
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
 def cache_values(build):
     pairs = re.findall(r"^(\w+):\w+=(.*)$", (build / "CMakeCache.txt").read_text(), re.M)
     return dict(pairs)
@@ -226,7 +233,8 @@ def package(root, build, out):
             "architecture": platform.machine(), "required_glibc": minimum,
             "compiler": output(cache.get("CMAKE_CXX_COMPILER") or cache["KYTE_CLANGXX"], "--version").splitlines()[0],
             "backend": "spdk-aio", "tools": ["chunk_tools", "stop-chunkserver.py"],
-            "servers": [name for name in ("kytestore_chunkserver", "kytestore_rootserver") if (stage / "bin" / name).is_file()],
+            "servers": [name for name in ("kytestore_chunkserver", "kytestore_metaserver", "kytestore_rootserver")
+                        if (stage / "bin" / name).is_file()],
             "demos": ["kyte_chunk_demo", "kyte_spdk_demo"],
             "static_components": static_inputs(cache),
             "runtime_data": {"openssl_config_for_minimal_hosts": "share/kytestore/openssl.cnf",
@@ -241,7 +249,7 @@ def package(root, build, out):
         name = f"kytestore-{commit[:12]}{'-dirty' if changes else ''}-linux-{platform.machine()}-{digest(listing)[:12]}"
         archive = Path(tmp) / "release.tar.gz"
         with tarfile.open(archive, "w:gz", compresslevel=5) as tar:
-            tar.add(stage, arcname=name)
+            tar.add(stage, arcname=name, filter=archive_member)
         with (out / ".package.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             target = out / name

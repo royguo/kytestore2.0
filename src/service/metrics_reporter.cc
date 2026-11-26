@@ -51,7 +51,7 @@ class RemoteWriteTransport {
     curl_easy_setopt(easy_,CURLOPT_FOLLOWLOCATION,0L);
     curl_easy_setopt(easy_,CURLOPT_PROXY,"");
     curl_easy_setopt(easy_,CURLOPT_NOSIGNAL,1L);
-    curl_easy_setopt(easy_,CURLOPT_USERAGENT,"kytestore-metrics/0.0.1");
+    curl_easy_setopt(easy_,CURLOPT_USERAGENT,"kytestore-metrics/" KYTE_VERSION);
     curl_easy_setopt(easy_,CURLOPT_HTTPHEADER,headers_);
     curl_easy_setopt(easy_,CURLOPT_POST,1L);
     curl_easy_setopt(easy_,CURLOPT_WRITEFUNCTION,&Discard);

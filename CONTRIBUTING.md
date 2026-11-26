@@ -20,13 +20,15 @@ Review the repository README when a public Blob API, service dependency or suppo
 
 ## Commits and pull requests
 
-Run the complete GitHub Actions CI before updating `main`. Open a pull request or push the candidate commit to a branch named `ci/<topic>`. The required job is `Full UT (Clang, libc++, SPDK)`, including the five chaos suites. For a direct fast-forward, wait for the candidate's exact commit SHA to pass, then push that same SHA to `main`. Recheck any new commit produced by rebasing or resolving a conflict. Confirm the resulting `main` run before reporting the change as verified. [CI runs](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml)
+`main` is the development branch. Run the affected tests before pushing and check the complete CI result for the pushed commit. The workflow runs all unit tests and five chaos suites, then builds a production bundle and exercises the public C and C++ Blob examples against the packaged servers. [CI runs](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml)
 
 Use a short English subject that describes the change in the imperative mood, for example `Reject stale replica IDs before appending`. Follow the existing subject style. For changes to persistence, public interfaces or performance, use the body to explain the previous behavior, the reason for the change and the relevant test results. A public issue or discussion link can supply additional context.
 
 Keep each commit focused enough to review and revert independently. Preserve contributor attribution, upstream notices and patch provenance. Choose a Git author address you intend to publish. Review the staged diff, commit message and trailers before sharing them.
 
 ## Preparing a public release
+
+Set the product version in the top-level `project()` declaration and write the release notes in `docs/publish/releases/vX.Y.Z.md`. Once CI passes on that commit on `main`, push an annotated `vX.Y.Z` tag pointing to it. Tag CI checks that the manifest, executable and tag versions agree and publishes the tested Linux archive and its SHA-256 checksum to GitHub Releases. SDK ABI and wire protocol versions have their own compatibility rules.
 
 Check the branches and tags intended for release, including earlier versions of tracked files. Review commit authors and committers, messages, and the contents and member metadata of compressed test evidence. Identify published benchmark bundles by their digest. If a public copy requires redaction, give it its own digest and keep its relationship to the original clear.
 
