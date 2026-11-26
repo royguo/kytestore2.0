@@ -13,11 +13,14 @@ cleanup() {
   rm -rf "$dir"
 }
 trap cleanup EXIT
-truncate -s 1G "$dir/device.img"
+# Smoke and restart verification create three default-size 64 MiB Chunks in total.
+truncate -s 256M "$dir/device.img"
 KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US=10000 "$1" 0 --disk-data-dir="$dir" --disk-meta-dir="$dir/meta" --format-spdk >"$dir/server.log" 2>&1 &
 server=$!
 port=""
-for ((attempt=0; attempt<200; ++attempt)); do
+# First boot includes SPDK format. Reopening below has a separate readiness budget.
+deadline=$((SECONDS + 60))
+while ((SECONDS < deadline)); do
   port="$(sed -n 's/^.*listening 127\.0\.0\.1:\([0-9]*\).*/\1/p' "$dir/server.log")"
   [[ -z "$port" ]] || break
   if ! kill -0 "$server" 2>/dev/null; then cat "$dir/server.log"; exit 1; fi

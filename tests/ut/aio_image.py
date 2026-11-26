@@ -3,6 +3,8 @@
 # These SDK fixtures assert immediate operation results while bursting large reads and writes.
 # The admission suite exercises bandwidth rejection and refill against a controlled clock.
 SDK_CONTRACT_RATES = ("--read-mib-per-second=0", "--write-mib-per-second=0")
+# Formatting initializes the backing image before CS can publish either listener.
+FRESH_DISK_START_SECONDS = 60
 
 
 def create_image(data_dir, mib=1024):

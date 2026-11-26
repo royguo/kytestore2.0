@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
+from aio_image import FRESH_DISK_START_SECONDS, SDK_CONTRACT_RATES, create_image, disk_args
 import mmap
 import struct
 import subprocess
@@ -25,7 +25,7 @@ def start(fresh=False):
     env = dict(os.environ, KYTE_CHUNK_META_CHECKPOINT_INTERVAL_US="0", KYTE_ADMIN_PORT="0")
     server = subprocess.Popen([server_binary, *disk_args(image.parent), *SDK_CONTRACT_RATES, *(["--format-spdk"] if fresh else []), f"--node-config-dir={directory / 'node'}"],
                               stdout=log, stderr=subprocess.STDOUT, env=env)
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + (FRESH_DISK_START_SECONDS if fresh else 10)
     while time.monotonic() < deadline:
         text = (directory / "server.log").read_text()
         match = re.search(r"listening 127\.0\.0\.1:(\d+)", text)

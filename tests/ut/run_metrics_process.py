@@ -13,7 +13,7 @@ import ssl
 import struct
 import subprocess
 import sys
-from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
+from aio_image import FRESH_DISK_START_SECONDS, SDK_CONTRACT_RATES, create_image, disk_args
 import tempfile
 import threading
 import time
@@ -152,7 +152,8 @@ class MetricsProcess:
     def start(self, url="", extra=()):
         self.counter += 1
         disk = self.root / f"disk-{self.counter}"
-        self.image = create_image(disk)
+        # The C client exercise creates four 64 MiB Chunks and three small units.
+        self.image = create_image(disk, mib=384)
         self.log = self.root / f"server-{self.counter}.log"
         args = [self.server_binary, *disk_args(disk), *SDK_CONTRACT_RATES, "--format-spdk", "--metrics-interval-seconds=1", "--metrics-node=test-node",
                 "--metrics-cluster=test-cluster", "--metrics-timeout-ms=200", "--chunk-meta-checkpoint-interval-us=0", *extra]
@@ -169,7 +170,10 @@ class MetricsProcess:
             if port and admin:
                 self.port, self.admin = port[1], int(admin[1])
                 return True
-        self.wait(ready)
+        try:
+            self.wait(ready, FRESH_DISK_START_SECONDS)
+        except AssertionError as exc:
+            raise AssertionError(f"CS did not become ready during format\n{self.log.read_text()[-4096:]}") from exc
         self.wait(self.snapshot_ready)
 
     def snapshot_ready(self):
