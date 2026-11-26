@@ -33,6 +33,18 @@ At 19:38, two separate reruns of the checked-in `blob_read_bench` with the recei
 
 The second run counted 19,030 native context switches, 784 migrations and 584 ms of task CPU for the benchmark application and its SDK threads over 5.23 seconds. The scope includes three Creates, writes, warm-up, reads, verification, Close and Delete. Native context switches do not count Photon coroutine transfers. Request-level queue and wake timestamps are needed to attribute a specific RPC's wall time. A separate earlier tracing run correlated CS submission, kernel block completion and callback arrival. [CS latency attribution](../2026-11-22/server-io.md)
 
+## One busy disk
+
+At 19:40–19:41 the production-built `chunkserver_bench` isolated the number of persistent TCP lanes between one Chunk Client and one CS owner. Eight synchronous producers each used an independent Chunk, with 256 appends of 4 KiB followed by 256 verified reads per producer. Each trial formatted a new SPDK AIO image on the same device. This harness embeds the client and server in one process and uses an in-memory lifecycle fixture. It exercises the real TCP, RTC and SPDK data path. The owner was pinned to CPU 12 and the client side to CPUs 13–16. Four rounds varied the order of the 1, 2 and 4 lane configurations. Batching was disabled and both latency samplers used 1 in 16. The benchmark binary SHA-256 was `587fae97bc1071c80958904c744462c52858b54d57422463b37fa8f8a2d0c0bd`. [Per-trial results](../../../tests/benchmarks/results/2026-11-26-blob-foreground/connection-lanes.csv) · [Queue and DMA counters](../../../tests/benchmarks/results/2026-11-26-blob-foreground/lane-queues.csv)
+
+| Lanes | Read / Append MiB/s | Read / Append P99, µs | Read / Append mean client queue wait, µs | Peak request DMA |
+|---:|---:|---:|---:|---:|
+| 1 | 17.0 / 11.5 | 3,332 / 3,964 | 1,566 / 2,208 | 256 KiB |
+| 2 | 21.4 / 12.4 | 2,716 / 3,887 | 1,000 / 1,843 | 512 KiB |
+| 4 | 36.0 / 22.8 | 1,727 / 2,309 | 407 / 745 | 1 MiB |
+
+Throughput and P99 are medians of the four trials. Queue means are weighted by the number of sampled requests. Each operation generated one data submission and the device reached one, two or four pending I/Os respectively. Every trial retained 8 MiB of warm request DMA and reported zero rejected DMA acquisitions. This measures the cost of a single lane under contention and the buffer cost of allowing overlap. It does not establish a default lane count for every Blob SDK or deployment.
+
 ## Append allocations
 
 A 4 KiB UAW Append in this workload touched four slots. The original SDK allocated four 408-byte receipts together, validated each reply and then used only the confirmed EOF in the UAW proof. The change keeps every reply check and advances the verified ends only after the entire fan-out succeeds. Two pairs of runs counted allocations of exactly 1,632 bytes at the application's C++ allocation boundary. Each run included 512 appends and a complete readback. The count fell from 512 to zero in both pairs. [Allocation counts](../../../tests/benchmarks/results/2026-11-26-blob-foreground/receipt-allocations.csv) · [Write path](../../../src/sdk/blob_io.cc)
@@ -64,9 +76,12 @@ For the 1 MiB text case, the bytes saved represent approximately 83 µs of ideal
 Build the benchmark targets with `KYTE_BUILD_BENCHMARKS=ON` and `KYTE_ENABLE_FAULT_INJECTION=OFF`. Use a disposable cluster with at least fourteen independently eligible disks and fresh Blob names. The original read driver used the public SDK as an external application. The checked-in benchmark repeats its geometry, sampling and byte checks and deletes its three Blobs after a successful run. The append benchmark retains its named Blob. The optional compression probe only requires development headers and the LZ4 library on the benchmark host.
 
 ```sh
-cmake --build "$BUILD" --target blob_read_bench blob_append_bench uaw_encode_bench
+cmake --build "$BUILD" --target blob_read_bench blob_append_bench chunkserver_bench uaw_encode_bench
 "$BUILD/blob_read_bench" "$RS_HOST_PORT" "$NEW_PREFIX"
 "$BUILD/blob_append_bench" "$RS_HOST_PORT" "$NEW_BLOB_NAME"
+taskset -c "$BENCH_CPUS" "$BUILD/chunkserver_bench" --backend spdk-aio --directory "$EMPTY_DIR" \
+  --mode chunks --channels 4 --batch 1 --threads 8 --bytes 4096 --iterations 256 \
+  --sample-every 16 --client-sample-every 16 --metrics-output "$METRICS_CSV"
 taskset -c "$BENCH_CPU" "$BUILD/uaw_encode_bench" 524288 36
 cc -O3 tests/experiments/blob_rpc_lz4_probe.c -llz4 -o "$BUILD/blob_rpc_lz4_probe"
 git show 2b3c58c:README.md > "$BUILD/blob-rpc-seed"
