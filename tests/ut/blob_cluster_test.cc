@@ -706,6 +706,10 @@ class Cluster {
     Read(b, 0, data);
     concurrent.get();
     assert(Metric(reader, "kytestore_sdk_blob_disk_connections_total") == 1);
+    // Measure two synchronous readers on a warm connection. Async completions can wake the caller
+    // before the worker releases its temporary stack reservation.
+    constexpr std::string_view reserved_bytes = "kytestore_sdk_blob_memory_reserved_bytes";
+    const auto warm_reader_bytes = Metric(reader, reserved_bytes);
     Gate read_gate;
     size_t zero = 1;
     Ok(a.PReadAsync(0, nullptr, 0, zero, read_gate));
@@ -762,12 +766,13 @@ class Cluster {
 
     Sdk limited;
     SdkOptions options{address_};
-    options.max_memory_bytes = Metric(reader, "kytestore_sdk_blob_memory_reserved_bytes") + (64U << 10);
+    options.max_memory_bytes = warm_reader_bytes + (64U << 10);
     Ok(limited.Initialize(options));
     BlobHandle anchor;
     Ok(limited.OpenBlob(id, BlobOpenMode::ReadOnly, anchor));
     Read(anchor, 0, data);
     std::vector<BlobHandle> opened;
+    auto reserved = Metric(limited, reserved_bytes);
     for (;;) {
       BlobHandle next;
       auto s = limited.OpenBlob(id, BlobOpenMode::ReadOnly, next);
@@ -776,14 +781,17 @@ class Cluster {
         break;
       }
       opened.push_back(std::move(next));
-      assert(opened.size() < 32);
+      const auto current = Metric(limited, reserved_bytes);
+      assert(current > reserved && current <= options.max_memory_bytes);
+      reserved = current;
     }
     assert(opened.size() >= 2);
+    assert(Metric(limited, reserved_bytes) == reserved);
     Read(anchor, 0, data);
-    auto reserved = Metric(limited, "kytestore_sdk_blob_memory_reserved_bytes");
+    reserved = Metric(limited, reserved_bytes);
     assert(reserved <= options.max_memory_bytes && Metric(limited, "kytestore_sdk_blob_memory_rejections_total") > 0);
     Ok(opened.back().Close());
-    assert(Metric(limited, "kytestore_sdk_blob_memory_reserved_bytes") < reserved);
+    assert(Metric(limited, reserved_bytes) < reserved);
     BlobHandle replacement;
     Ok(limited.OpenBlob(id, BlobOpenMode::ReadOnly, replacement));
     Ok(replacement.Close());
