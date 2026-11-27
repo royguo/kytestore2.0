@@ -24,7 +24,7 @@ from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
-          "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk")
+          "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk", "single_disk_append_retry")
 LAYOUTS = ("replica", "aw", "uaw")
 
 
@@ -209,8 +209,11 @@ class Workload:
 
     def command(self, action):
         row, c = self.row, self.cluster
-        return [c.build / "cluster_chaos_client", c.address, action, row["layout"], row["name"],
+        args = [c.build / "cluster_chaos_client", c.address, action, row["layout"], row["name"],
                 str(row["data_seed"]), row.get("id", "-"), str(row.get("adopted_suffix_bytes", 0))]
+        if action == "retrying-writer":
+            args.append(str(row["retry_seconds"]))
+        return args
 
     def log_path(self, action):
         self.cluster.client_calls += 1
@@ -239,14 +242,19 @@ class Workload:
             proc.stdout.close()
         stack.callback(cleanup)
 
-        def event(expected):
-            if not select.select([proc.stdout], [], [], 25)[0]:
+        def event(expected, timeout=25):
+            if not select.select([proc.stdout], [], [], timeout)[0]:
                 raise TimeoutError(f"waiting for {expected}; see {path}")
             line = proc.stdout.readline()
             log.write(line)
             log.flush()
-            if line.strip() != expected:
-                raise RuntimeError(f"{action} expected {expected!r}, received {line!r}; see {path}")
+            if isinstance(expected, re.Pattern):
+                match = expected.fullmatch(line.strip())
+                if match:
+                    return match
+            elif line.strip() == expected:
+                return
+            raise RuntimeError(f"{action} expected {expected!r}, received {line!r}; see {path}")
 
         event(b"READY")
         return proc, event, log
@@ -349,12 +357,19 @@ class Workload:
         row, c = self.row, self.cluster
         fault = row["fault"]
         action = {"kill_acknowledged_writer": "crash-writer", "kill_submitted_writer": "racing-writer",
-                  "stall_append": "stalled-writer", "takeover_missing_disk": "crash-writer"}[fault]
+                  "stall_append": "stalled-writer", "takeover_missing_disk": "crash-writer",
+                  "single_disk_append_retry": "retrying-writer"}[fault]
         with ExitStack() as stack:
             writer, event, log = self.barrier(stack, action)
-            if fault == "stall_append":
+            if fault in ("stall_append", "single_disk_append_retry"):
                 # Open/placement has completed. Keep established sockets and let the SDK deadline expire.
-                for disk in c.disks:
+                victims = c.disks
+                if fault == "single_disk_append_retry":
+                    # Slot zero receives the first logical packet of this fresh group in all three layouts.
+                    first = self.routes()[0]
+                    victims = [next(role for role, (_, disk) in c.ids.items() if disk == first.disk)]
+                row["victims"] = list(victims)
+                for disk in victims:
                     proc = c.live[disk]
                     proc.send_signal(signal.SIGSTOP)
                     stack.callback(proc.send_signal, signal.SIGCONT)
@@ -365,9 +380,30 @@ class Workload:
                 event(b"ACK")
                 if fault == "takeover_missing_disk":
                     self.stop_binding(rng)
-            elif fault == "stall_append":
+            elif fault in ("stall_append", "single_disk_append_retry"):
                 event(b"UNKNOWN")
                 row["append_status"] = "outcome_unknown"
+                if fault == "single_disk_append_retry":
+                    paths = {"sdk": Path(log.name), **{role: c.log_path(role) for role in c.roles}}
+                    offsets = {role: path.stat().st_size for role, path in paths.items()}
+                    started = time.monotonic()
+                    writer.stdin.write(b"continue\n")
+                    receipt = event(re.compile(rb"RETRIED (\d+)"), 25 + row["retry_seconds"])
+                    retries = int(receipt[1])
+                    if retries < 256:
+                        raise RuntimeError(f"retry burst completed only {retries} calls")
+                    row.update(application_retries=retries, writer_map_refreshes=1, retry_logs={},
+                               retry_elapsed_ms=round((time.monotonic() - started) * 1000))
+                    for role, path in paths.items():
+                        with path.open("rb") as stream:
+                            stream.seek(offsets[role])
+                            volume = stream.read()
+                        if role == "sdk":
+                            volume = volume.replace(receipt[0] + b"\n", b"", 1)
+                        warnings = len(re.findall(rb"(?im)^.*\b(?:WARN(?:ING)?|ERROR)\b", volume))
+                        row["retry_logs"][role] = {"bytes": len(volume), "warning_error_lines": warnings}
+                        if warnings >= 32:
+                            raise RuntimeError(f"{role} produced {warnings} warning/error lines in {retries} local retries")
             else:
                 row["inflight_delay_us"] = rng.randrange(0, 2200)
                 time.sleep(row["inflight_delay_us"] / 1_000_000)
@@ -379,6 +415,8 @@ class Workload:
             if tail not in (b"", b"ACK\n"):
                 raise RuntimeError(f"unexpected writer receipt: {tail!r}")
             row["append_ack_seen"] = ack or tail == b"ACK\n"
+        if fault == "single_disk_append_retry":
+            return "reconcile-retry"
         return "takeover" if row["append_ack_seen"] else "uncertain-takeover"
 
     def namespace_reuse(self, rng):
@@ -425,6 +463,25 @@ class Workload:
         self.run("verify-replacement")
         c.check_live()
 
+    def shared_disk_outage(self, rng):
+        c = self.cluster
+        with ExitStack() as stack:
+            writer, event, log = self.barrier(stack, "shared-disk-outage")
+            victim = rng.choice(c.disks)
+            proc = c.live[victim]
+            proc.send_signal(signal.SIGSTOP)
+            try:
+                writer.stdin.write(b"continue\n")
+                event(b"COOLED")
+            finally:
+                proc.send_signal(signal.SIGCONT)
+            tail, _ = writer.communicate(b"continue\n", timeout=20)
+            log.write(tail)
+            if writer.returncode or tail.strip() != b"READMITTED 4096":
+                raise RuntimeError(f"shared disk did not readmit the caller safely; see {log.name}")
+            self.row["shared_disk_outage"] = dict(victim=victim, unresolved_writers=3, local_retries=256,
+                                                  ms_checks=1, probes=1, verified_bytes=4096)
+
     def trial(self, rng):
         row, c = self.row, self.cluster
         fault = row["fault"]
@@ -437,7 +494,8 @@ class Workload:
             return self.namespace_reuse(rng)
         finish = "extend"
         result = None
-        if fault in ("kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "takeover_missing_disk"):
+        if fault in ("kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "takeover_missing_disk",
+                     "single_disk_append_retry"):
             finish = self.interrupt_writer(rng)
         elif fault == "sync_missing_disk":
             with ExitStack() as stack:
@@ -508,10 +566,19 @@ class Workload:
                     c.ready(role)
         if result is None:
             result = self.run(finish)
-        if len(result) != 1 or not re.fullmatch(r"ADOPTED \d+", result[0]):
+        if finish == "reconcile-retry":
+            match = re.fullmatch(r"RECONCILED (\d+) (\d+)", result[0]) if len(result) == 1 else None
+            if not match:
+                raise RuntimeError(f"missing reconciliation receipt: {result}")
+            row["adopted_before_retry_bytes"], row["retried_missing_bytes"] = map(int, match.groups())
+            row["adopted_suffix_bytes"] = row["adopted_before_retry_bytes"] + row["retried_missing_bytes"]
+        elif len(result) != 1 or not re.fullmatch(r"ADOPTED \d+", result[0]):
             raise RuntimeError(f"missing successor receipt: {result}")
-        row["adopted_suffix_bytes"] = int(result[0].split()[1])
-        self.run("verify")
+        else:
+            row["adopted_suffix_bytes"] = int(result[0].split()[1])
+        self.run("verify-retry" if finish == "reconcile-retry" else "verify")
+        if fault == "single_disk_append_retry":
+            self.shared_disk_outage(rng)
         if fault == "takeover_missing_disk":
             # Replay the metadata decision on a different MS process before returning the stale binding.
             c.crash("ms")
@@ -540,11 +607,15 @@ def main():
     parser.add_argument("--require-fault-coverage", action="store_true")
     parser.add_argument("--fault", choices=FAULTS, action="append", help="limit this campaign to the selected faults")
     parser.add_argument("--return-delay-seconds", type=int, default=0, help="minimum offline time in transient_disk")
+    parser.add_argument("--retry-storm-seconds", type=int, default=0,
+                        help="minimum time to retry an unresolved writer with one disk held offline (0 to 60 seconds)")
     args = parser.parse_args()
     if not args.data_dir.is_dir() or args.rounds < 1 or args.trials < 1 or not 0 <= args.seed < 2**64:
         parser.error("an existing scratch directory, positive rounds/trials and a uint64 seed are required")
     if not 0 <= args.return_delay_seconds < 60 or (args.fault and args.require_fault_coverage):
         parser.error("return delay must be below 60 seconds; full coverage requires all faults")
+    if not 0 <= args.retry_storm_seconds <= 60:
+        parser.error("retry storm duration must be between 0 and 60 seconds")
     faults = args.fault or FAULTS
     build = args.build_dir.resolve(strict=True)
     output = args.output.resolve()
@@ -584,6 +655,7 @@ def main():
                     row = dict(round=n, trial=i, seed=seed, fault=fault, layout=layout, data_seed=rng.getrandbits(64),
                                name=f"chaos-{i}", passed=False)
                     if fault == "transient_disk": row["return_delay_seconds"] = args.return_delay_seconds
+                    if fault == "single_disk_append_retry": row["retry_seconds"] = args.retry_storm_seconds
                     manifest["trials"].append(row)
                     evidence.write_text(json.dumps(manifest, indent=2) + "\n")
                     cluster.workload(row).trial(rng)
@@ -592,7 +664,8 @@ def main():
                 # Reopen every earlier Blob after subsequent independent faults.
                 for row in manifest["trials"]:
                     if row["round"] == n:
-                        action = {"namespace_reuse": "verify-replacement", "resize_restart": "verify-resize"}.get(row["fault"], "verify")
+                        action = {"namespace_reuse": "verify-replacement", "resize_restart": "verify-resize",
+                                  "single_disk_append_retry": "verify-retry"}.get(row["fault"], "verify")
                         cluster.workload(row).run(action)
                 cluster.check_live()
         passed = [row for row in manifest["trials"] if row["passed"]]

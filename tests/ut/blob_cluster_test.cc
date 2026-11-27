@@ -50,10 +50,10 @@ class Cluster {
     }
     return s;
   }
-  static void Read(BlobHandle& h, uint64_t at, std::string_view expected) {
+  static void Read(BlobHandle& h, uint64_t at, std::string_view expected, unsigned line = __builtin_LINE()) {
     std::string out(expected.size() + 1, '?');
     size_t got = 0;
-    Ok(h.PRead(at, out.data(), expected.size(), got));
+    Ok(h.PRead(at, out.data(), expected.size(), got), line);
     assert(got == expected.size() && std::string_view(out.data(), got) == expected);
   }
   static void Write(BlobHandle& h, std::string_view bytes, uint64_t at, unsigned line = __builtin_LINE()) {
@@ -191,19 +191,29 @@ class Cluster {
     }
     Ok(history.Close());
     FreshRead(small, payload.substr(0, cursor));
+    // The two mirror phases share affinity. Each other fault scenario starts with its own disk observations.
+    Sdk mirror_reader;
+    Ok(mirror_reader.Initialize(OutageOptions({address_, 3000})));
+    constexpr std::string_view routes[] = {"direct", "alternate", "ec_full", "ec_tail"};
+    std::set<std::string_view> observed_routes;
     auto degraded = [&](BlobId blob, size_t group, std::initializer_list<size_t> slots, uint64_t at,
-                        std::string_view expected, bool readable = true, unsigned calls = 1) {
+                        std::string_view expected, bool readable = true, unsigned calls = 1,
+                        unsigned line = __builtin_LINE()) {
+      Sdk independent;
+      const bool mirror_phase = blob.high == mirror.high && blob.low == mirror.low;
+      Sdk& readers = mirror_phase ? mirror_reader : independent;
+      if (!mirror_phase) Ok(readers.Initialize(OutageOptions({address_, 3000})));
       BlobHandle reader;
-      Ok(sdk_.OpenBlob(blob, BlobOpenMode::ReadOnly, reader));
+      Ok(readers.OpenBlob(blob, BlobOpenMode::ReadOnly, reader));
       const auto plan = Groups(blob).at(group).plan;
       std::string command = "STOP_UNITS";
       for (auto slot : slots) command += " " + plan.replicas.at(slot).target.disk_id;
       const std::string exhausted = "kytestore_sdk_blob_read_map_refreshes_total{reason=\"sources_exhausted\"}";
-      const auto refreshes = Metric(sdk_, exhausted);
+      const auto refreshes = Metric(readers, exhausted);
       Pause(command);
       if (readable) {
-        for (unsigned i = 0; i < calls; ++i) Read(reader, at, expected);
-        assert(Metric(sdk_, exhausted) == refreshes);
+        for (unsigned i = 0; i < calls; ++i) Read(reader, at, expected, line);
+        assert(Metric(readers, exhausted) == refreshes);
       } else {
         size_t got = 1;
         std::string buffer(expected.size(), '?');
@@ -211,6 +221,10 @@ class Cluster {
       }
       Pause("RESUME_UNIT");
       Ok(reader.Close());
+      for (auto path : routes) {
+        const auto metric = "kytestore_sdk_blob_read_extents_total{route=\"" + std::string(path) + "\"}";
+        if (Metric(readers, metric)) observed_routes.insert(path);
+      }
     };
     // The two outages partition the eligible set, so at least one forces failover.
     degraded(mirror, 0, {0, 1, 2, 3}, 0, "mirror", true, 2);
@@ -231,16 +245,22 @@ class Cluster {
     assert(!sdk_.OpenBlob(interrupted, BlobOpenMode::Append, retry).ok());
     assert(Groups(interrupted).empty());
     Pause("RESUME_UNIT");
-    const auto expiry = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    // Resuming sixteen stopped servers can finish earlier private Creates after their callers timed out.
+    // Opening a writer has sent no Blob payload. Retry transient admission or transport outcomes within the bound.
+    const auto expiry = std::chrono::steady_clock::now() + std::chrono::seconds(35);
     for (;;) {
       auto opened = sdk_.OpenBlob(interrupted, BlobOpenMode::Append, retry);
       if (opened.ok()) break;
-      assert(opened.code == KYTESTORE_BUSY && std::chrono::steady_clock::now() < expiry);
+      const bool transient = opened.code == KYTESTORE_BUSY || opened.code == KYTESTORE_UNAVAILABLE ||
+                             opened.code == KYTESTORE_IO_TIMEOUT || opened.code == KYTESTORE_DEADLINE_EXCEEDED ||
+                             opened.code == KYTESTORE_OUTCOME_UNKNOWN;
+      if (!transient || std::chrono::steady_clock::now() >= expiry) Ok(opened);
       std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     Write(retry, "first", 0);
     Ok(retry.Close());
     FreshRead(interrupted, "first");
+    assert(Groups(interrupted).size() == 1);
     degraded(id, 0, {0, 1, 2}, 17, payload.substr(17, 97));
     degraded(id, 1, {0, 1, 2}, 2 * stripe + 17, payload.substr(2 * stripe + 17, 97));
     for (auto geometry : {EcLayout{3, 1, 3 * 32768}, EcLayout{8, 3, 8 * 65536}}) {
@@ -295,10 +315,9 @@ class Cluster {
     std::string metrics;
     Ok(sdk_.GetMetricsText(metrics));
     assert(metrics.ends_with("# EOF\n"));
-    for (std::string_view path : {"direct", "alternate", "ec_full", "ec_tail"}) {
-      const auto metric = "kytestore_sdk_blob_read_extents_total{route=\"" + std::string(path) + "\"} ";
-      const auto pos = metrics.find(metric);
-      if (pos == std::string::npos || !std::stoull(metrics.substr(pos + metric.size()))) {
+    for (auto path : routes) {
+      const auto metric = "kytestore_sdk_blob_read_extents_total{route=\"" + std::string(path) + "\"}";
+      if (!observed_routes.contains(path) && !Metric(sdk_, metric)) {
         std::cerr << "missing read route " << path << '\n' << metrics;
         std::abort();
       }

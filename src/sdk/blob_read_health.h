@@ -26,7 +26,7 @@ class BlobReadHealth {
 
   Probe Begin(const Unit& unit, uint64_t at, uint64_t length, bool last_resort, uint64_t now = 0) {
     const auto disks = affected_disks_.load(std::memory_order_acquire);
-    if (!disks || !(disks & DiskBit(unit.target))) return {};
+    if (!disks || !(disks & kyte::protocol::ReadSources::DiskBit(unit.target.disk_id))) return {};
     std::lock_guard lock(mutex_);
     if (!now) now = SystemUtil::MonotonicMicros();
     Entry* candidate = nullptr;
@@ -83,7 +83,7 @@ class BlobReadHealth {
           entries_.reserve(next);
         }
         entries_.push_back(std::move(fresh));
-        affected_disks_.fetch_or(DiskBit(unit.target), std::memory_order_release);
+        affected_disks_.fetch_or(kyte::protocol::ReadSources::DiskBit(unit.target.disk_id), std::memory_order_release);
       } else {
         auto oldest = std::min_element(entries_.begin(), entries_.end(), [](const auto& a, const auto& b) {
           return a.probing != b.probing ? !a.probing : a.until < b.until;
@@ -117,12 +117,9 @@ class BlobReadHealth {
     }
   };
   // False positives only take the slow path. Full identities are checked under the mutex.
-  static uint64_t DiskBit(const ChunkServerTarget& disk) noexcept {
-    return uint64_t{1} << (std::hash<std::string_view>{}(disk.disk_id) % 64);
-  }
   void RefreshDisks() {
     uint64_t bits = 0;
-    for (const auto& e : entries_) bits |= DiskBit(e.target);
+    for (const auto& e : entries_) bits |= kyte::protocol::ReadSources::DiskBit(e.target.disk_id);
     affected_disks_.store(bits, std::memory_order_release);
   }
   const uint64_t cooldown_;

@@ -16,7 +16,7 @@ def main(server, client, scratch):
     mounts = {"spdk-aio": "spdk-uring", "spdk-uring": "spdk-aio", "photon-uring": "photon-uring"}
     for engine in ENGINES:
         # The exercise and recovery share an image only within this engine pair.
-        with tempfile.TemporaryDirectory(dir=scratch, prefix="engine-contract-") as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("KYTE_TEST_DATA") or scratch, prefix="engine-contract-") as tmp:
             root = Path(tmp)
             target = make_target(root, engine, 1024)
             for mode, mounted in (("exercise", engine), ("verify", mounts[engine])):

@@ -9,21 +9,25 @@
 
 #include "blob_condition.h"
 #include "blob_directory.h"
+#include "blob_disk_health.h"
 #include "blob_metrics.h"
 #include "blob_read_health.h"
 #include "blob_read_slots.h"
 #include "kytestore/chunk_sdk.h"
 
 namespace kytestore::blob {
+struct BlobRuntime;
 class BlobConnections {
  public:
-  BlobConnections(BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory, uint32_t timeout_ms,
-                  uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes = 1)
-      : directory_(directory),
+  BlobConnections(BlobRuntime& owner, BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory,
+                  uint32_t timeout_ms, uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes = 1)
+      : owner_(owner),
+        directory_(directory),
         metrics_(metrics),
         memory_(memory),
         timeout_us_(uint64_t(timeout_ms) * 1000),
         health_(uint64_t(cooldown_ms) * 1000, memory::InstanceBudget::Lease(memory)),
+        disk_health_(uint64_t(cooldown_ms) * 1000, memory),
         threads_(threads),
         depth_(depth),
         lanes_(std::min(depth, lanes)),
@@ -47,6 +51,10 @@ class BlobConnections {
               bool& skipped, BlobReadSlots* slots = nullptr);
   Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, std::span<const iovec> output, size_t length,
               bool probe, bool& skipped, BlobReadSlots* slots, bool localize_range_fault = false);
+  bool HasCoolingDisks() const noexcept { return disk_health_.Cooling(); }
+  using Unit = kyte::meta::ReadSlice::Unit;
+  Status CheckDisk(BlobId, const Unit&, const std::shared_ptr<ChunkSdk>& bound = {}, bool last_read_source = false);
+  void ObserveDiskFailure(BlobId, const Unit&, kytestore_status_t cause) noexcept;
   size_t RpcLimit() const { return depth_; }
   void RejectRedoRange(const kyte::meta::ReadSlice::Unit& source, uint64_t at, size_t length) {
     health_.Finish({}, source, at, length, KYTESTORE_CRC_FAILED);
@@ -69,11 +77,13 @@ class BlobConnections {
   };
   std::shared_ptr<Entry> RetireIdle();  // Caller holds mutex_; destroy the result outside the lock.
   Status Connect(const ChunkServerTarget&, ChunkServerEndpoint, BlobId, std::shared_ptr<ChunkSdk>&, bool*);
+  BlobRuntime& owner_;
   BlobDirectory& directory_;
   BlobMetrics& metrics_;
   memory::InstanceBudget& memory_;
   const uint64_t timeout_us_;
   BlobReadHealth health_;
+  BlobDiskHealth disk_health_;
   const uint32_t threads_, depth_, lanes_;
   memory::InstanceBudget::Lease pool_charge_;
 #ifdef KYTE_BLOB_DATA_CLIENT

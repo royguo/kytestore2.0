@@ -199,6 +199,7 @@ operation keeps one monotonic deadline through both queues, physical fan-out and
 | Observation | Public result | Next action |
 |---|---|---|
 | Append expires before any payload is sent, or every unit explicitly rejects it | `DeadlineExceeded` or the definite rejection, with an invalid output range | The SDK refreshes the active group. The application can submit a new Append after addressing the cause. |
+| A disk required for this step is already cooling and this Append has sent no earlier step | `Unavailable`, with an invalid output range | Back off before an explicit retry. Other writers whose steps use healthy disks can continue. |
 | All required units acknowledge the exact disk, incarnation, offset and length | `OK` and the actual Blob range | Continue from the returned end. |
 | A unit may have written, a receipt is missing, or an earlier part of this Append already advanced | `OutcomeUnknown` and its underlying cause, with an invalid range | The writer stops accepting payload. Reconcile against the MS-adopted prefix after fencing. |
 | A predecessor failed before this queued write was dispatched | `Cancelled`, with the predecessor's status in `cause_code` | This request sent zero bytes. Its caller decides what to submit once the predecessor is resolved. |
@@ -206,11 +207,26 @@ operation keeps one monotonic deadline through both queues, physical fan-out and
 After transmission, every unit in the Append shares the same receipt deadline, the original deadline plus the smaller of
 the original budget and 500 ms. For a 300 ms write this permits up to 600 ms from admission for receipts. A new stripe
 or group cannot start in that extra window. The parent joins its physical borrowers before releasing buffers.
-A synchronous failure attempts a bounded, read-only MS Stat before returning. For an asynchronous failure, the SDK
+A synchronous failure starts a bounded, read-only MS Stat before returning. For an asynchronous failure, the SDK
 marks queued dependent writes immediately and delivers their completions in FIFO order. The handle refreshes before
 fresh work resumes. Stat retrieves the active placement even for an empty tail. A new route or excluded unit requires
 the application to reopen the writer. A failed refresh preserves the original write result. Callback scheduling and
-this separate refresh can add time beyond the data deadline. [Reconciling a timed-out Append](../discussion/blob-sdk-completion.md#reconciling-a-timed-out-append)
+this separate refresh can add time beyond the data deadline. During repeated failures each writer refreshes at most
+once per second. Entering an unresolved state gets its own refresh. Once that refresh succeeds, further calls on the
+same terminal writer return the original outcome locally. [Reconciling a timed-out Append](../discussion/blob-sdk-completion.md#reconciling-a-timed-out-append)
+
+All handles in one SDK share a disk cooldown keyed by stable node and disk IDs. Three qualifying transport failures
+within 30 seconds open it. The interval is `read_source_cooldown_ms` (5 seconds by default). A local queue expiry,
+a CRC error or a confirmed `Busy` reply does not count toward this threshold. On opening, a bound unit supplies one
+best-effort inspection hint to MS with its Blob, group, slot, Chunk and incarnation. MS checks that binding before
+changing placement. The SDK retains at most 256 disk histories within its memory budget.
+
+PRead first selects other eligible sources. If it exhausts its readable quorum, one reader can probe a cooling disk
+early once per outage. A failed probe makes subsequent callers wait for expiry. Append checks every required unit before sending the step.
+MS can replace an empty private candidate once during allocation or rotation. For an active group, all required
+write receipts still apply. At expiry, one caller probes the bound disk with GetChunkInfo. A failed probe renews the
+cooldown. A successful probe allows a fresh request and leaves any earlier unresolved writer fenced locally.
+The SDK exposes cooldown, skip, probe, recovery and inspection counters in `kytestore_sdk_blob_disk_events_total`.
 
 The planner chooses units and splits ranges. The disk queue gives each ready Chunk one bounded dispatch and puts it
 behind other ready Chunks. Reads and mutations alternate when both are eligible. Each Chunk has one mutation in flight.

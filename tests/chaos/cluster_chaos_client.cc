@@ -24,11 +24,22 @@ class ClusterClient {
     marker_ = Payload(seed ^ 0x7aa1, aligned ? stripe : 201);
   }
 
-  void Run(std::string_view action, std::string_view identity, size_t adopted) {
+  void Run(std::string_view action, std::string_view identity, size_t adopted, unsigned retry_seconds) {
+    // A single EC request spans three stripes. Stalling its first unit leaves a real suffix for the application to
+    // retry.
+    if (action == "retrying-writer" || action == "reconcile-retry" || action == "verify-retry") {
+      const size_t bytes = 3 * 8192 + (options_.replica_type == ReplicaType::EcAw ? 0 : step_.size());
+      step_ = Payload(seed_ ^ 0xc513e7, bytes);
+    }
     // Cold allocation at the 64 MiB boundary exercises normal SDK semantics. Outage trials use shorter deadlines.
     auto settings = action == "capacity-boundary" ? SdkOptions{address_} : SdkOptions{address_, 2200, 180, 250};
     settings.read_timeout_ms = settings.write_timeout_ms = settings.request_timeout_ms;
+    if (action == "shared-disk-outage") {
+      settings.write_timeout_ms = 450;
+      settings.read_source_cooldown_ms = 1500;
+    }
     Check(sdk_.Initialize(settings), "initialize");
+    if (action == "shared-disk-outage") return SharedDiskOutage();
     if (action == "resize" || action == "verify-resize") {
       Resize(action == "resize", identity);
       return;
@@ -126,7 +137,7 @@ class ClusterClient {
       }
       Check(h.Close(), "close cached reader");
     } else if (action == "crash-writer" || action == "racing-writer" || action == "stalled-writer" ||
-               action == "returning-writer") {
+               action == "retrying-writer" || action == "returning-writer") {
       auto writer = Writer();
       BlobAppendResult out{};
       Completion done;
@@ -134,13 +145,36 @@ class ClusterClient {
       Check(writer.AppendAsync(step_, out, done), "submit suffix");
       std::cout << "SUBMITTED" << std::endl;
       auto final = done.Wait();
-      if (action == "stalled-writer") {
+      if (action == "stalled-writer" || action == "retrying-writer") {
         Require(final.code == KYTESTORE_OUTCOME_UNKNOWN && final.cause_code != KYTESTORE_OK && out.length == 0,
                 "missing disk receipts failed to report an uncertain Append");
         Require(writer.Append(step_, out).code == KYTESTORE_OUTCOME_UNKNOWN && out.length == 0,
                 "uncertain writer accepted a second Append");
         std::cerr << "unconfirmed Append cause=" << kytestore_status_label(final.cause_code) << std::endl;
         Signal("UNKNOWN");
+        if (action == "retrying-writer") {
+          const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(retry_seconds);
+          size_t retries = 0;
+          do {
+            Status status;
+            if (retries % 2) {
+              Completion retry;
+              Check(writer.AppendAsync(step_, out, retry), "submit application retry");
+              status = retry.Wait();
+            } else
+              status = writer.Append(step_, out);
+            Require(status.code == KYTESTORE_OUTCOME_UNKNOWN && out.offset == UINT64_MAX && !out.length,
+                    "unresolved application retry returned a usable range");
+            ++retries;
+          } while (retries < 256 || std::chrono::steady_clock::now() < until);
+          uint64_t end = 0;
+          Require(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && !end, "Sync certified an unresolved range");
+          std::string metrics;
+          Check(sdk_.GetMetricsText(metrics), "collect application retry metrics");
+          Require(metrics.find("kytestore_sdk_blob_append_failure_map_refreshes_total 1\n") != std::string::npos,
+                  "repeated writer retries refreshed MS more than once");
+          Signal("RETRIED " + std::to_string(retries));
+        }
         throw std::runtime_error("uncertain writer was expected to be stopped");
       }
       Check(final, "complete suffix");
@@ -168,6 +202,24 @@ class ClusterClient {
       throw std::runtime_error("writer was expected to be stopped by the harness");
     } else if (action == "verify-active") {
       Verify(base_ + step_);
+    } else if (action == "reconcile-retry") {
+      auto writer = Writer();
+      BlobStat stat;
+      Check(sdk_.StatBlob(id_, stat), "read EOF adopted by MS");
+      Require(stat.used_size_bytes >= base_.size() && stat.used_size_bytes <= base_.size() + step_.size(),
+              "adopted EOF outside the submitted range");
+      const size_t prefix = stat.used_size_bytes - base_.size();
+      if (options_.replica_type != ReplicaType::Replica)
+        Require(prefix <= options_.ec.stripe_size_bytes, "unissued EC stripes appeared in the adopted suffix");
+      // This test application knows the original bytes. Only the verified missing suffix may be reissued.
+      Verify(base_ + step_.substr(0, prefix));
+      if (prefix < step_.size())
+        Require(Write(writer, std::string_view(step_).substr(prefix), false) == stat.used_size_bytes,
+                "explicit retry did not start at the verified boundary");
+      Require(Write(writer, marker_, true) == base_.size() + step_.size(), "duplicate or missing retry bytes");
+      Check(writer.Close(), "publish reconciled retry");
+      Verify(base_ + step_ + marker_);
+      std::cout << "RECONCILED " << prefix << ' ' << step_.size() - prefix << std::endl;
     } else if (action == "takeover" || action == "uncertain-takeover" || action == "extend") {
       auto writer = Writer();
       if (action == "extend") Require(Write(writer, step_, true) == base_.size(), "resumed append offset");
@@ -177,7 +229,7 @@ class ClusterClient {
       Check(writer.Close(), "close successor");
       Verify(base_ + step_.substr(0, at - base_.size()) + marker_);
       std::cout << "ADOPTED " << at - base_.size() << std::endl;
-    } else if (action == "verify") {
+    } else if (action == "verify" || action == "verify-retry") {
       Require(adopted <= step_.size(), "invalid recorded suffix");
       Verify(base_ + step_.substr(0, adopted) + marker_);
     } else
@@ -185,6 +237,53 @@ class ClusterClient {
   }
 
  private:
+  void SharedDiskOutage() {
+    // Every placement includes the same seven real CS processes, regardless of their MS-selected slot order.
+    std::array<BlobHandle, 4> writers;
+    std::array<BlobId, 4> ids;
+    for (size_t i = 0; i < writers.size(); ++i) {
+      const auto name = name_ + "/outage-" + std::to_string(i);
+      Check(sdk_.CreateBlob({65536, ReplicaType::Replica, name, {}, 7}, ids[i]), "create shared-disk Blob");
+      Check(sdk_.OpenBlob(ids[i], BlobOpenMode::Append, writers[i]), "bind all seven disks");
+    }
+    const auto bytes = std::string_view(base_).substr(0, 4096);
+    Signal("READY");
+    BlobAppendResult result{};
+    for (size_t i = 0; i < writers.size() - 1; ++i) {
+      const auto s = writers[i].Append(bytes, result);
+      Require(s.code == KYTESTORE_OUTCOME_UNKNOWN && !result.length, "failed disk certified a partial seven-way write");
+    }
+    for (unsigned i = 0; i < 256; ++i) {
+      const auto s = writers.back().Append(bytes, result);
+      Require(s.code == KYTESTORE_UNAVAILABLE && result.offset == UINT64_MAX,
+              std::string("expected a local disk rejection, got ") + kytestore_status_label(s.code));
+    }
+    Signal("COOLED");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    for (;;) {
+      const auto s = writers.back().Append(bytes, result);
+      if (s.ok()) break;
+      if (s.code != KYTESTORE_UNAVAILABLE || std::chrono::steady_clock::now() >= until)
+        Check(s, "retry returning disk");
+      std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    }
+    Require(result.offset == 0 && result.length == bytes.size(), "recovered disk duplicated the application retry");
+    Check(writers.back().Close(), "close retried writer");
+    BlobHandle reader;
+    Check(sdk_.OpenBlob(ids.back(), BlobOpenMode::ReadOnly, reader), "open retried Blob");
+    ReadExactly(reader, 0, bytes, true);
+    BlobStat stat;
+    Check(sdk_.StatBlob(ids.back(), stat), "stat retried Blob");
+    Require(stat.used_size_bytes == bytes.size(), "retry published more than the submitted bytes");
+    std::string metrics;
+    Check(sdk_.GetMetricsText(metrics), "inspect shared disk circuit");
+    for (const char* event : {"cooldown_open", "probe", "recovered", "check_sent"}) {
+      const auto sample = std::string("kytestore_sdk_blob_disk_events_total{event=\"") + event + "\"} 1\n";
+      Require(metrics.find(sample) != metrics.npos, std::string("wrong disk event count: ") + event);
+    }
+    std::cout << "READMITTED " << stat.used_size_bytes << std::endl;
+  }
+
   void NamespaceReuse() {
     auto writer = Writer();
     BlobHandle reader;
@@ -356,7 +455,7 @@ class ClusterClient {
     std::cout << "BOUNDARY " << formatted << ' ' << capacity << std::endl;
   }
 
-  static void Signal(const char* message) {
+  static void Signal(std::string_view message) {
     std::cout << message << std::endl;
     std::string reply;
     Require(std::getline(std::cin, reply) && reply == "continue", "lost chaos controller");
@@ -437,10 +536,10 @@ class ClusterClient {
 }  // namespace kytestore::chaos
 
 int main(int argc, char** argv) {
-  if (argc != 8) return 2;
+  if (argc != 8 && argc != 9) return 2;
   try {
     kytestore::chaos::ClusterClient client(argv[1], argv[3], argv[4], std::stoull(argv[5]));
-    client.Run(argv[2], argv[6], std::stoull(argv[7]));
+    client.Run(argv[2], argv[6], std::stoull(argv[7]), argc == 9 ? std::stoul(argv[8]) : 0);
     return 0;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

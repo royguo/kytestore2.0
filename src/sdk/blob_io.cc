@@ -43,19 +43,9 @@ Status BlobIo::Open() {
     view_ = std::move(w.view);
     acknowledged_ = end_ = w.append_offset;
     progress_.position = {w.owner, view_.state.map_version, view_.state.sealed_prefix_end};
-    if (w.candidate) {
-      const auto prior = w.candidate->predecessor;
-      s = Install(std::move(*w.candidate), true);
-      if (!s.ok() && !activation_ && failed_create_slots_ && CheckLease().ok()) {
-        PreparedChunk replacement;
-        s = dir_.Request(Op::Prepare, id_, replacement,
-                         PrepareChunkRequest{progress_.position, prior, replace_candidate_, failed_create_slots_});
-        if (s.ok())
-          s = Install(std::move(replacement));
-        else
-          LogControlFailure("prepare_replacement", s);
-      }
-    } else if (view_.state.open_tail)
+    if (w.candidate)
+      s = InstallOrReplace(std::move(*w.candidate), true);
+    else if (view_.state.open_tail)
       s = {KYTESTORE_PROTOCOL_ERROR, "writer received an active group without a prepared candidate"};
     if (s.ok()) s = CheckLease();
   }
@@ -72,6 +62,14 @@ Status BlobIo::Open() {
 // private receipt prefix and writer epoch. A changed placement can be used only after opening a new writer.
 void BlobIo::RefreshAfterWriteFailure() noexcept {
   if (!writer_) return;
+  const bool terminal = progress_.outcome_unknown || write_route_stale_;
+  const auto now = SystemUtil::MonotonicMicros();
+  if (now < next_failure_refresh_us_ && (!terminal || refreshed_terminal_)) {
+    runtime_->metrics.SkipWriteRefresh();
+    return;
+  }
+  next_failure_refresh_us_ = now + kFailureRefreshIntervalUs;
+  refreshed_terminal_ = terminal;
   try {
     BlobDeadline scope(BlobDeadline::Deadline(std::min(dir_.TimeoutUs(), uint64_t(runtime_->write_timeout_ms) * 1000)),
                        0);
@@ -84,6 +82,7 @@ void BlobIo::RefreshAfterWriteFailure() noexcept {
       return;
     }
     if (state.blob.high != id_.high || state.blob.low != id_.low || state.map_version < view_.state.map_version) return;
+    if (terminal) next_failure_refresh_us_ = UINT64_MAX;
     view_.state.first_valid_offset = std::max(view_.state.first_valid_offset, state.first_valid_offset);
     if (!plan_.key.chunk_id || activation_) return;
     const auto& tail = state.open_tail;
@@ -107,7 +106,25 @@ void BlobIo::RefreshAfterWriteFailure() noexcept {
   }
 }
 
+// A private candidate has no published payload. Both initial placement and group rotation may ask MS
+// for one replacement before sending data. Once Commit was submitted, only its original decision can be resolved.
+Status BlobIo::InstallOrReplace(PreparedChunk candidate, bool opening_writer) {
+  const auto prior = candidate.predecessor;
+  auto status = Install(std::move(candidate), opening_writer);
+  if (status.ok() || activation_ || !failed_create_slots_ || !CheckLease().ok()) return status;
+  PreparedChunk replacement;
+  status = dir_.RequestWithId(prepare_id_, Op::Prepare, id_, replacement,
+                              PrepareChunkRequest{progress_.position, prior, replace_candidate_, failed_create_slots_});
+  if (!status.ok()) {
+    LogControlFailure("prepare_replacement", status);
+    return status;
+  }
+  prepare_id_ = {};
+  return Install(std::move(replacement));
+}
+
 Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
+  failed_create_slots_ = 0;
   auto& p = candidate.plan;
   auto s = BlobValidation::ValidatePlan(p, view_.state);
   if (!s.ok()) return s;
@@ -122,6 +139,18 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
     if (r.unique_id) return {KYTESTORE_CONFLICT, "new placement already bound"};
   // A failed physical fanout can be replaced using this exact candidate on the next attempt.
   replace_candidate_ = p.key;
+  if (disks_.HasCoolingDisks()) {
+    Status first;
+    for (const auto& unit : p.replicas) {
+      auto status = disks_.CheckDisk(id_, ReadSlice::Unit::From(unit, p.key.chunk_id));
+      if (!status.ok()) {
+        if (status.code == KYTESTORE_UNAVAILABLE || status.code == KYTESTORE_IO_TIMEOUT)
+          failed_create_slots_ |= UINT64_C(1) << unit.slot;
+        if (first.ok()) first = std::move(status);
+      }
+    }
+    if (!first.ok()) return first;
+  }
   std::vector<std::shared_ptr<ChunkSdk>> disks(p.replicas.size());
   std::atomic<uint64_t> failed{};
   s = BlobExecutor::Parallel(runtime_, disks.size(), [&](size_t i) -> Status {
@@ -129,7 +158,10 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
     BlobDeadline attempt(
         BlobDeadline::Current().Capped(reserve_retry ? std::max<uint64_t>(1, remaining / 2) : remaining));
     auto& slot = p.replicas[i];
-    auto result = disks_.Get(slot.target, slot.endpoint, id_, disks[i]);
+    bool dialed = false;
+    auto result = disks_.Get(slot.target, slot.endpoint, id_, disks[i], &dialed);
+    if (dialed && (result.code == KYTESTORE_UNAVAILABLE || result.code == KYTESTORE_IO_TIMEOUT))
+      disks_.ObserveDiskFailure(id_, ReadSlice::Unit::From(slot, p.key.chunk_id), result.code);
     if (result.ok()) {
       const auto capacity = slot.role == UnitRole::Redo ? p.redo_capacity_bytes : p.unit_capacity_bytes;
       const uint16_t shard = BlobValidation::IsEc(p.replica_type) ? slot.slot : KYTESTORE_NO_EC_SHARD;
@@ -240,7 +272,7 @@ Status BlobIo::Rotate() {
         PrepareChunkRequest{progress_.position, predecessor, replace_candidate_, failed_create_slots_});
     if (s.ok()) {
       prepare_id_ = {};
-      s = Install(std::move(candidate));
+      s = InstallOrReplace(std::move(candidate), false);
     }
   }
   if (!s.ok())
@@ -289,6 +321,12 @@ Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
   std::vector<size_t> touched;
   for (size_t i = 0; i < data.size(); ++i)
     if (!data[i].empty()) touched.push_back(i);
+  if (disks_.HasCoolingDisks()) {
+    for (const auto i : touched) {
+      auto status = disks_.CheckDisk(id_, ReadSlice::Unit::From(plan_.replicas[i], plan_.key.chunk_id), active_[i]);
+      if (!status.ok()) return status;
+    }
+  }
   // Replica and EC_AW publish full receipts. UAW keeps the verified per-unit ends in its tail proof.
   std::vector<SlotReceipt> receipts(t.uaw ? 0 : touched.size());
   std::vector<uint8_t> may_have_written(touched.size());
@@ -304,11 +342,11 @@ Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
     may_have_written[j] = 1;
     auto r = active_[i]->AppendChunk(slot.unit_chunk_id, slot.unique_id, offset, data[i]);
     if (!r.ok()) {
-      // ClientCore reports ambiguous transport completions as OutcomeUnknown.
-      // A local admission rejection or a queue deadline issued no mutation.
-      // After any request bytes may have reached the peer, the Chunk Client classifies transport, receipt
-      // and ambiguous storage failures as OutcomeUnknown. A failed bind or an explicit rejection sent no data
-      // to storage; a valid receipt on any sibling still makes the overall public failure ambiguous.
+      // A local deadline, explicit server refusal or media error cannot establish a transport outage.
+      if (!r.info.server_replied &&
+          (r.code == KYTESTORE_UNAVAILABLE || r.code == KYTESTORE_IO_TIMEOUT || r.code == KYTESTORE_OUTCOME_UNKNOWN))
+        disks_.ObserveDiskFailure(id_, ReadSlice::Unit::From(slot, plan_.key.chunk_id),
+                                  r.code == KYTESTORE_OUTCOME_UNKNOWN ? r.cause_code : r.code);
       if (r.code != KYTESTORE_OUTCOME_UNKNOWN) may_have_written[j] = 0;
       return r;
     }
@@ -431,6 +469,10 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
   } catch (...) {
     Status error{KYTESTORE_INTERNAL, {}};
     return progress_.outcome_unknown || end_ != start ? Fail(std::move(error)) : error;
+  }
+  if (length) {
+    next_failure_refresh_us_ = 0;
+    refreshed_terminal_ = false;
   }
   acknowledged_ = end_;
   result = {start, length};

@@ -85,6 +85,7 @@ class BlobIo {
     const char* Row(EcLayout, size_t row, uint64_t unit_offset, size_t bytes) const;
   };
   Status Install(kyte::meta::PreparedChunk, bool reserve_retry = false);
+  Status InstallOrReplace(kyte::meta::PreparedChunk, bool opening_writer);
   struct Activation {
     kyte::meta::ChunkPlan placement;               // Placement to install when the commit is confirmed.
     kyte::meta::CommitChunkRequest request;        // Metadata mutation arguments retained across retries.
@@ -121,6 +122,9 @@ class BlobIo {
   BlobDirectory::Lease view_charge_, writer_charge_, history_charge_;
   BlobId id_;
   bool writer_, closed_ = false;
+  static constexpr uint64_t kFailureRefreshIntervalUs = 1'000'000;
+  uint64_t next_failure_refresh_us_ = 0;     // Earliest repeat Stat on the same writer. A verified fence is terminal.
+  bool refreshed_terminal_ = false;          // Terminal state gets its own refresh after a prior definite failure.
   bool write_route_stale_ = false;           // MS retired or isolated this private writer placement.
   uint64_t writer_read_slots_ = UINT64_MAX;  // Latest MS eligibility for the bound active group.
   Status failure_;

@@ -4,7 +4,7 @@
 #include "blob_sessions.h"
 
 namespace kytestore::blob {
-struct BlobRuntime {
+struct BlobRuntime : std::enable_shared_from_this<BlobRuntime> {
   BlobRuntime(std::vector<ChunkServerEndpoint> roots, const kytestore_blob_sdk_options_t& options,
               kytestore_blob_io_options_t io = {})
       : memory(options.max_memory_bytes ? options.max_memory_bytes : KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES),
@@ -15,7 +15,7 @@ struct BlobRuntime {
         read_timeout_ms(io.read_timeout_ms ? io.read_timeout_ms : uint32_t{KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS}),
         write_timeout_ms(io.write_timeout_ms ? io.write_timeout_ms : uint32_t{KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS}),
         read_maps(directory, metrics, memory),
-        disks(directory, metrics, memory,
+        disks(*this, directory, metrics, memory,
               options.read_source_timeout_ms ? options.read_source_timeout_ms
                                              : uint32_t{KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS},
               options.read_source_cooldown_ms ? options.read_source_cooldown_ms

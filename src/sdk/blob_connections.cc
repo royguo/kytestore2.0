@@ -1,6 +1,8 @@
 #include "blob_connections.h"
 
 #include "blob_control_executor.h"
+#include "blob_executor.h"
+#include "kytestore/log.h"
 #ifdef KYTE_BLOB_DATA_CLIENT
 #include <algorithm>
 #include <bit>
@@ -153,6 +155,85 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
   return {};
 }
 
+// Inspect reachability without sending user data. A whole-step preflight prevents a known-offline
+// required disk from turning an otherwise unissued Append into a partial distributed write.
+Status BlobConnections::CheckDisk(BlobId blob, const Unit& unit, const std::shared_ptr<ChunkSdk>& bound,
+                                  bool last_read_source) {
+  if (!disk_health_.Cooling()) return {};
+  const auto admission = disk_health_.Begin(unit.target, SystemUtil::MonotonicMicros(), last_read_source);
+  if (admission == BlobDiskHealth::Admission::Allow) return {};
+  if (admission == BlobDiskHealth::Admission::Cooling) {
+    metrics_.Disk(BlobMetrics::Skip);
+    return {KYTESTORE_UNAVAILABLE, "ChunkServer disk is cooling"};
+  }
+  metrics_.Disk(BlobMetrics::ProbeStarted);
+  bool reachable = false;
+  Status result;
+  try {
+    std::shared_ptr<ChunkSdk> disk = bound;
+    if (!disk) result = Get(unit.target, unit.endpoint, blob, disk);
+    if (result.ok()) {
+      ChunkInfo info{};
+      result = disk->GetChunkInfo(unit.id, info);
+      // Private candidates normally have no instance yet. A bound CS returning NotFound proves reachability.
+      reachable = result.ok() || result.code == KYTESTORE_NOT_FOUND || result.code == KYTESTORE_CHUNK_DELETED;
+      if (result.ok() && unit.uid && info.unique_id != unit.uid)
+        result = {KYTESTORE_CONFLICT, "disk probe found a replaced Chunk instance"};
+      if (!unit.uid && result.code == KYTESTORE_NOT_FOUND) result = {};
+    }
+  } catch (...) {
+    disk_health_.FinishProbe(unit.target, false, SystemUtil::MonotonicMicros());
+    throw;
+  }
+  disk_health_.FinishProbe(unit.target, reachable, SystemUtil::MonotonicMicros());
+  if (reachable) metrics_.Disk(BlobMetrics::Recovered);
+  if (result.code == KYTESTORE_OUTCOME_UNKNOWN)
+    return {KYTESTORE_UNAVAILABLE, "disk reachability probe lost its reply", result.cause_code};
+  return result;
+}
+
+void BlobConnections::ObserveDiskFailure(BlobId blob, const Unit& unit, kytestore_status_t cause) noexcept {
+  if (cause != KYTESTORE_UNAVAILABLE && cause != KYTESTORE_IO_TIMEOUT && cause != KYTESTORE_IO_ERROR &&
+      cause != KYTESTORE_DEADLINE_EXCEEDED)
+    return;
+  try {
+    if (!disk_health_.Failed(unit.target, SystemUtil::MonotonicMicros())) return;
+    metrics_.Disk(BlobMetrics::Open);
+    LOG_EVERY_N_SECONDS(WARNING, 5, (logging::Fields{unit.uid, unit.target.node_id, unit.target.disk_id}),
+                        "SDK disk cooldown opened namespace=%llu blob=%llu group=%llu chunk=%llu cause=%s",
+                        (unsigned long long)blob.high, (unsigned long long)blob.low, (unsigned long long)unit.group_id,
+                        (unsigned long long)unit.id, kytestore_status_label(cause));
+    if (!unit.uid || !unit.group_id) return;
+    auto runtime = owner_.shared_from_this();
+    kyte::meta::ChunkCheckHint hint{blob, unit.group_id, unit.slot, unit.target, unit.id, unit.uid};
+    // One best-effort hint per outage. MS verifies the bound identity and owns every isolation decision.
+    const auto rejected = BlobExecutor::Requests().Post(runtime, [runtime, hint = std::move(hint)](bool started) {
+      kytestore_status_t status = KYTESTORE_OUT_OF_MEMORY;
+      if (started) {
+        try {
+          BlobDeadline scope(BlobDeadline::Deadline(
+                                 std::min(runtime->directory.TimeoutUs(), uint64_t(runtime->write_timeout_ms) * 1000)),
+                             0);
+          std::monostate reply;
+          status = runtime->directory.Request(BlobDirectory::Wire::Op::RequestChunkCheck, hint.blob, reply, hint).code;
+        } catch (...) {
+          status = KYTESTORE_INTERNAL;
+        }
+      }
+      runtime->metrics.Disk(status ? BlobMetrics::CheckFailed : BlobMetrics::CheckSent);
+      if (status)
+        LOG_EVERY_N_SECONDS(WARNING, 30, (logging::Fields{hint.unique_id, hint.target.node_id, hint.target.disk_id}),
+                            "SDK disk inspection request failed namespace=%llu blob=%llu group=%llu chunk=%llu code=%s",
+                            (unsigned long long)hint.blob.high, (unsigned long long)hint.blob.low,
+                            (unsigned long long)hint.group_id, (unsigned long long)hint.unit_id,
+                            kytestore_status_label(status));
+    });
+    if (rejected) metrics_.Disk(BlobMetrics::CheckFailed);
+  } catch (...) {
+    metrics_.Disk(BlobMetrics::CheckFailed);
+  }
+}
+
 Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_t offset, char* output, size_t length,
                              bool last_resort, bool& skipped, BlobReadSlots* slots) {
   const iovec segment{output, length};
@@ -167,6 +248,13 @@ Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_
   if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "read window deadline", KYTESTORE_BUSY};
   BlobDeadline attempt(BlobDeadline::Current().Capped(timeout_us_));
   if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, {}};
+  if (disk_health_.Cooling()) {
+    auto status = CheckDisk(blob, source, {}, last_resort);
+    if (!status.ok()) {
+      skipped = true;
+      return status;
+    }
+  }
   auto probe = health_.Begin(source, offset, length, last_resort);
   if (probe.skip) {
     skipped = true;
@@ -200,6 +288,8 @@ Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_
     using Sources = kyte::protocol::ReadSources;
     const bool ambiguous = localize_range_fault && Sources::SourceFailure(status.code) &&
                            Sources::Scope(status.code) == Sources::FaultScope::Range;
+    if ((disk || dialed) && (status.code == KYTESTORE_UNAVAILABLE || status.code == KYTESTORE_IO_TIMEOUT))
+      ObserveDiskFailure(blob, source, status.code);
     health_.Finish(probe, source, offset, length, (disk || dialed) && !ambiguous ? status.code : KYTESTORE_BUSY);
     return status;
   } catch (...) {

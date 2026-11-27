@@ -46,7 +46,8 @@ void BlobReadBatch::Run(size_t i) {
 Status BlobReadBatch::Fetch(const Input& input, std::string& bytes, bool& cooling) {
   if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, {}};
   bytes.resize(input.length);
-  const kyte::meta::ReadSlice::Unit source{input.target, input.endpoint, input.chunk, input.uid};
+  const kyte::meta::ReadSlice::Unit source{input.target, input.endpoint, input.chunk,
+                                           input.uid,    group_,         static_cast<uint16_t>(input.slot)};
   auto status = runtime_->disks.Read(blob_, source, input.offset, bytes.data(), bytes.size(), probe_, cooling);
   if (!status.ok()) return status;
   if (input.redo) {

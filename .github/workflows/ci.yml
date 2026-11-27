@@ -109,7 +109,7 @@ jobs:
 
       - name: Exercise SDK retries, response integrity and memory admission
         if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        run: build-ci/sdk_chaos --output build-ci/sdk-chaos-results --seed 17001 --rounds 2 --trials 14 --require-fault-coverage
+        run: build-ci/sdk_chaos --output build-ci/sdk-chaos-results --seed 17001 --rounds 2 --trials 20 --require-fault-coverage
 
       - name: Exercise single-disk faults, restarts and page repair
         if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}

@@ -24,7 +24,7 @@ struct SdkOptions {
   uint32_t read_source_timeout_ms =
       KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS;  // Deadline for one physical read source in milliseconds.
   uint32_t read_source_cooldown_ms =
-      KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS;  // Time to avoid a failed read source in milliseconds.
+      KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS;  // Read-source and shared disk retry interval in milliseconds.
   uint64_t max_memory_bytes =
       KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES;  // Managed memory budget shared by this SDK's handles in bytes.
   uint32_t io_threads = KYTESTORE_BLOB_DEFAULT_IO_THREADS;  // Number of CS network threads in this SDK.

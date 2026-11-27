@@ -55,7 +55,7 @@ typedef struct {
   kytestore_blob_string_view_t rootserver_endpoints;  // Comma-separated RootServer seeds for discovery.
   uint32_t request_timeout_ms;                        // Zero selects the default for a control-plane call.
   uint32_t read_source_timeout_ms;   // Maximum time for one physical read attempt, including connection setup.
-  uint32_t read_source_cooldown_ms;  // Temporary avoidance shared by this SDK's handles. Zero selects the default.
+  uint32_t read_source_cooldown_ms;  // Read-source and disk retry interval in ms across handles. Zero uses the default.
   uint64_t max_memory_bytes;         // Per-instance managed reservations in bytes. Zero selects the default.
   uint32_t io_threads;               // Per-instance CS network threads. Zero selects the default.
   uint32_t max_inflight_rpcs;        // Physical CS RPCs across every disk. Zero selects the default.

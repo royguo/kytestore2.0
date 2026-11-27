@@ -4,6 +4,7 @@
 #include <type_traits>
 
 #include "../../src/sdk/blob_completion.h"
+#include "../../src/sdk/blob_disk_health.h"
 #include "../../src/sdk/blob_read_health.h"
 #include "kytestore/sdk.h"
 
@@ -64,6 +65,50 @@ void ReadSourceHealth() {
     assert(ranges.Begin(first, 5000, 1, false, 2).skip == code);
     assert(!ranges.Begin(first, 0, 4096, false, 2).skip && !ranges.Begin(next, 5000, 1, false, 2).skip);
   }
+}
+
+void SharedDiskHealth() {
+  using Policy = blob::BlobDiskHealth;
+  using A = Policy::Admission;
+  memory::InstanceBudget memory(1U << 20);
+  Policy health(100, memory);
+  ChunkServerTarget target{"node1", "disk"}, other{"node2", "disk"};
+  const uint64_t t = Policy::kWindowUs + 30;
+  assert(!health.Failed(target, 1) && !health.Failed(target, t - 1) && !health.Failed(target, t));
+  assert(!health.Cooling() && health.Failed(target, t + 1));
+  assert(health.Begin(other, t + 2) == A::Allow && health.Begin(target, t + 100) == A::Cooling);
+  assert(!health.Failed(target, t + 99));
+  std::atomic<unsigned> probes{0};
+  std::array<std::thread, 16> threads;
+  for (auto& thread : threads) thread = std::thread([&] { probes += health.Begin(target, t + 101) == A::Probe; });
+  for (auto& thread : threads) thread.join();
+  assert(probes == 1 && health.Begin(target, t + 400) == A::Cooling);
+  health.FinishProbe(target, false, t + 450);
+  assert(health.Begin(target, t + 549) == A::Cooling && health.Begin(target, t + 550) == A::Probe);
+  health.FinishProbe(target, true, t + 551);
+  assert(!health.Cooling() && health.Begin(target, t + 552) == A::Allow && memory.Used() == 0);
+  // The last surviving read quorum gets one early probe. A persistent outage still bounds all later attempts.
+  for (unsigned i = 0; i < Policy::kThreshold; ++i) health.Failed(target, t + 560 + i);
+  assert(health.Begin(target, t + 563, true) == A::Probe && health.Begin(target, t + 563, true) == A::Cooling);
+  health.FinishProbe(target, false, t + 564);
+  assert(health.Begin(target, t + 663, true) == A::Cooling && health.Begin(target, t + 664) == A::Probe);
+  health.FinishProbe(target, true, t + 665);
+  // Evidence for unrelated disks cannot evict an active cooldown or grow beyond the SDK budget.
+  for (unsigned i = 0; i < Policy::kThreshold; ++i) health.Failed(target, t + 700 + i);
+  for (unsigned i = 0; i < Policy::kCapacity * 2; ++i) health.Failed({"n", std::to_string(i)}, t + 704);
+  assert(health.Begin(target, t + 705) == A::Cooling && memory.Used() < 128 * 1024);
+  memory::InstanceBudget small(1);
+  Policy uncharged(100, small);
+  for (unsigned i = 0; i < Policy::kThreshold + 1; ++i) assert(!uncharged.Failed(target, i));
+  assert(!uncharged.Cooling() && small.Used() == 0);
+  Policy rotated(100, memory);
+  for (size_t i = 0; i < Policy::kCapacity; ++i) {
+    ChunkServerTarget retired{"old", std::to_string(i)};
+    for (unsigned j = 0; j < Policy::kThreshold; ++j) rotated.Failed(retired, j);
+  }
+  for (unsigned i = 0; i < Policy::kThreshold; ++i) assert(!rotated.Failed(other, 30 + i));
+  for (unsigned i = 0; i < Policy::kThreshold; ++i) rotated.Failed(other, 200 + i);
+  assert(rotated.Begin(other, 205) == A::Cooling);
 }
 
 void CompletionSemantics() {
@@ -250,6 +295,7 @@ int Entry(int, char**) {
   assert(handle.Close().ok());
   InstanceAdmissionAndAffinity();
   ReadSourceHealth();
+  SharedDiskHealth();
   CompletionSemantics();
   BlobNames();
   BlobIds();

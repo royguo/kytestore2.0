@@ -254,14 +254,24 @@ struct ReadSlice {
     const kytestore::ChunkServerEndpoint& endpoint;  // Borrowed network endpoint.
     uint64_t id;                                     // Physical Chunk ID.
     uint64_t uid;                                    // Disk-local incarnation.
+    uint64_t group_id = 0;  // MS group to inspect after repeated transport faults, zero if unknown.
+    uint16_t slot = 0;      // Physical slot in that group.
+    static Unit From(const ReplicaSlot& unit, uint64_t group) {
+      return {unit.target, unit.endpoint, unit.unit_chunk_id, unit.unique_id, group, unit.slot};
+    }
   };
   Unit Source(size_t index) const {
     if (plan) {
       const auto& unit = plan->replicas[index];
-      return {unit.target, unit.endpoint, unit.unit_chunk_id, unit.unique_id};
+      return Unit::From(unit, group_id);
     }
     const auto& route = block->targets[block->target_indices[base + index]];
-    return {route.target, route.endpoint, block->chunk_ids[base + index], block->unique_ids[base + index]};
+    return {route.target,
+            route.endpoint,
+            block->chunk_ids[base + index],
+            block->unique_ids[base + index],
+            group_id,
+            static_cast<uint16_t>(index)};
   }
   size_t Position(kytestore::EcLayout, uint64_t group_offset, uint64_t available) noexcept;
 };

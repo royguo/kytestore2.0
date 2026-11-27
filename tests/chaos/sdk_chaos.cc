@@ -37,14 +37,17 @@ enum class Fault {
   MultiReadNewMap,
   LateWriteReceipt,
   PartialWriteReceipt,
-  RejectedWrite
+  RejectedWrite,
+  DiskRetryStorm,
+  CorruptWriteReceipt,
+  MixedWriteRejection
 };
 constexpr std::array kFaultNames{
-    "drop_discovery",          "drop_create_ack",    "drop_read_map",      "bad_replica_crc",
-    "all_replica_crc",         "handle_budget",      "drop_append_ack",    "crc_and_busy",
-    "slow_disk_isolation",     "pending_removal",    "invalid_name_page",  "drop_sync_ack",
-    "multipread_range_crc",    "multipread_new_map", "late_write_receipt", "partial_write_receipt",
-    "definite_write_rejection"};
+    "drop_discovery",           "drop_create_ack",         "drop_read_map",         "bad_replica_crc",
+    "all_replica_crc",          "handle_budget",           "drop_append_ack",       "crc_and_busy",
+    "slow_disk_isolation",      "pending_removal",         "invalid_name_page",     "drop_sync_ack",
+    "multipread_range_crc",     "multipread_new_map",      "late_write_receipt",    "partial_write_receipt",
+    "definite_write_rejection", "single_disk_retry_storm", "corrupt_write_receipt", "partial_write_rejection"};
 
 // Script only the peer responses used by the SDK. No service or database runs in this suite.
 class Peers {
@@ -67,6 +70,7 @@ class Peers {
     SdkOptions options{addr, 700, 150, 100};
     if (fault_ == Fault::HandleBudget) options.max_memory_bytes = 256U << 10;
     if (fault_ == Fault::PendingRemoval) options.request_timeout_ms = 250;
+    if (fault_ == Fault::DiskRetryStorm) options.read_source_cooldown_ms = kStormCooldownMs;
     Check(sdk.Initialize(options), "initialize");
     BlobId id{};
     auto status = sdk.CreateBlob({65536, ReplicaType::Replica, "seeded", {}, 2}, id);
@@ -92,8 +96,11 @@ class Peers {
       Require(id.high == kId.high && id.low == kId.low, "wrong blob ID");
       if (fault_ == Fault::AppendReply)
         WriteWithoutReceipt(sdk, id);
+      else if (fault_ == Fault::DiskRetryStorm)
+        DiskRetryStorm(sdk);
       else if (fault_ == Fault::LateWriteReceipt || fault_ == Fault::PartialWriteReceipt ||
-               fault_ == Fault::RejectedWrite)
+               fault_ == Fault::RejectedWrite || fault_ == Fault::CorruptWriteReceipt ||
+               fault_ == Fault::MixedWriteRejection)
         WriteReceiptTrial(sdk, id);
       else if (fault_ == Fault::SyncReply) {
         BlobHandle writer;
@@ -128,7 +135,12 @@ class Peers {
 
  private:
   static constexpr BlobId kId{7, 41};
-  ChunkServerTarget Target(size_t i) const { return {"node" + std::to_string(i), "disk" + std::to_string(i)}; }
+  static constexpr unsigned kStormCallers = 8;
+  static constexpr unsigned kHealthyBlob = 3 + kStormCallers;
+  static constexpr unsigned kStormCooldownMs = 700;
+  ChunkServerTarget Target(size_t i) const {
+    return {std::string(32, static_cast<char>('a' + i)), std::string(32, static_cast<char>('0' + i))};
+  }
 
   void WriteWithoutReceipt(Sdk& sdk, BlobId id) {
     BlobHandle writer;
@@ -137,11 +149,81 @@ class Peers {
     Completion done;
     Check(writer.AppendAsync(data_, out, done), "queue Append with a lost receipt");
     Require(done.Wait().code == KYTESTORE_OUTCOME_UNKNOWN && !out.length, "lost Append ACK reported a definite range");
-    Require(writer.Append("next", out).code == KYTESTORE_OUTCOME_UNKNOWN, "uncertain writer accepted another append");
+    constexpr unsigned retries = 256;
+    for (unsigned i = 0; i < retries; ++i)
+      Require(writer.Append("next", out).code == KYTESTORE_OUTCOME_UNKNOWN && out.offset == UINT64_MAX,
+              "uncertain writer accepted another append");
+    std::cerr << "retry_experiment attempts=" << retries << " ms_stat=" << map_reads_
+              << " disk_appends=" << append_calls_[0] + append_calls_[1] << '\n';
+    Require(map_reads_ == 1, "retries on a terminal writer repeatedly refreshed MS");
     uint64_t end = 21;
     Require(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && !end, "Sync certified an unresolved Append");
     for (const auto& count : append_calls_) Require(count.load() == 1, "missing or replayed unit Append");
     Require(hits_ == disks_.size(), "a disk observed unexpected append bytes, offset or UID");
+
+    BlobHandle second;
+    Check(sdk.OpenBlob({id.high, id.low + 1}, BlobOpenMode::Append, second), "open a second writer");
+    reject_stat_ = true;
+    for (unsigned i = 0; i <= retries; ++i)
+      Require(second.Append(data_, out).code == KYTESTORE_OUTCOME_UNKNOWN && out.offset == UINT64_MAX,
+              "a failed MS refresh hid an unresolved data write");
+    Require(map_reads_ == 2, "failed MS refresh was replayed on every application retry");
+    reject_stat_ = false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1020));
+    for (unsigned i = 0; i < 2; ++i)
+      Require(second.Append(data_, out).code == KYTESTORE_OUTCOME_UNKNOWN, "control recovery unfenced a writer");
+    Require(map_reads_ == 3 && append_calls_[0] == 2 && append_calls_[1] == 2,
+            "control recovery did not refresh once or replayed a payload");
+  }
+
+  void DiskRetryStorm(Sdk& sdk) {
+    std::array<BlobHandle, kHealthyBlob + 1> writers;
+    for (size_t i = 0; i < writers.size(); ++i)
+      Check(sdk.OpenBlob({kId.high, kId.low + i}, BlobOpenMode::Append, writers[i]), "open separate writer");
+    BlobAppendResult result;
+    for (size_t i = 0; i < 3; ++i)
+      Require(writers[i].Append(data_, result).code == KYTESTORE_OUTCOME_UNKNOWN && result.offset == UINT64_MAX,
+              "missing receipt certified a range");
+    constexpr unsigned retries = 256;
+    std::array<std::future<void>, kStormCallers> callers;
+    for (unsigned j = 0; j < callers.size(); ++j) {
+      callers[j] = std::async(std::launch::async, [&, j] {
+        BlobAppendResult range;
+        for (unsigned i = 0; i < retries / callers.size(); ++i) {
+          auto s = writers[3 + j].Append(data_, range);
+          Require(s.code == KYTESTORE_UNAVAILABLE && range.offset == UINT64_MAX, "known-offline disk admitted payload");
+        }
+      });
+    }
+    for (auto& caller : callers) caller.get();
+    Require(append_calls_[0] == 3 && append_calls_[1] == 3 && !disk_probes_,
+            "local rejection sent data or probed a cooling disk");
+    Require(map_reads_ == kHealthyBlob && !operation_changed_,
+            "retry storm amplified MS traffic or sent an unbound inspection hint");
+    Check(writers[kHealthyBlob].Append(data_, result), "unrelated single-disk writer during outage");
+    Require(result.offset == 0 && result.length == data_.size(), "unrelated writer returned a wrong range");
+    // Its first group is full. MS first offers the offline disk, then a healthy private placement.
+    Check(writers[kHealthyBlob].Append(data_, result), "rotate around a known-offline private unit");
+    Require(result.offset == data_.size() && result.length == data_.size() && replacements_ == 1 && !operation_changed_,
+            "rotation failed to replace the exact private candidate");
+    // A probe on the still-offline disk loses its reply. No data was issued and the writer remains reusable.
+    std::this_thread::sleep_for(std::chrono::milliseconds(kStormCooldownMs + 15));
+    auto s = writers[3].Append(data_, result);
+    Require(!s.ok() && s.code != KYTESTORE_OUTCOME_UNKNOWN && disk_probes_ == 1 && append_calls_[0] == 5 &&
+                append_calls_[1] == 3,
+            std::string("unreachable probe result=") + kytestore_status_label(s.code) + " detail=" + s.message +
+                " probes=" + std::to_string(disk_probes_) + " payloads=" + std::to_string(append_calls_[0]) + "/" +
+                std::to_string(append_calls_[1]));
+    enabled_ = false;
+    std::this_thread::sleep_for(std::chrono::milliseconds(kStormCooldownMs + 15));
+    Check(writers[3].Append(data_, result), "application retry when disk returns");
+    Require(result.offset == 0 && result.length == data_.size() && disk_probes_ == 2 && check_hints_ == 1 &&
+                append_calls_[0] == 6 && append_calls_[1] == 4,
+            "returning disk did not recover exactly once");
+    Require(writers[0].Append(data_, result).code == KYTESTORE_OUTCOME_UNKNOWN,
+            "disk recovery cleared an unresolved writer");
+    std::cerr << "disk_retry_storm local_retries=" << retries << " payloads_during_cooldown=0 probes=" << disk_probes_
+              << " ms_checks=" << check_hints_ << " ms_stat=" << map_reads_ << '\n';
   }
 
   void WriteReceiptTrial(Sdk& sdk, BlobId id) {
@@ -149,13 +231,15 @@ class Peers {
     Check(sdk.OpenBlob(id, BlobOpenMode::Append, writer), "open writer for receipt decision");
     BlobAppendResult first{}, second{};
     if (fault_ == Fault::RejectedWrite) {
-      auto rejected = writer.Append(data_, first, 150);
-      Require(rejected.code == KYTESTORE_BUSY && first.offset == UINT64_MAX && map_reads_ == 1,
-              "definite rejection must refresh MS before returning");
+      for (unsigned i = 0; i < 4; ++i) {
+        auto rejected = writer.Append(data_, first, 150);
+        Require(rejected.code == KYTESTORE_BUSY && first.offset == UINT64_MAX && map_reads_ == 1 && !check_hints_,
+                "explicit overload poisoned the writer or repeatedly refreshed MS");
+      }
       enabled_ = false;
       Check(writer.Append(data_, second, 150), "explicit application retry");
       Require(second.offset == 0 && second.length == data_.size(), "retry changed offset");
-      for (auto& count : append_calls_) Require(count == 2, "unexpected internal retry");
+      for (auto& count : append_calls_) Require(count == 5, "unexpected internal retry");
       return;
     }
     Completion a, b;
@@ -165,7 +249,7 @@ class Peers {
     auto status = a.Wait();
     if (fault_ == Fault::LateWriteReceipt) {
       Require(status.ok() && first.offset == 0 && first.length == data_.size(), "lost a verified late receipt");
-    } else {
+    } else if (fault_ == Fault::PartialWriteReceipt) {
       Require(status.code == KYTESTORE_OUTCOME_UNKNOWN && first.offset == UINT64_MAX,
               "a partial set of valid receipts cannot authorize success");
       auto cancelled = b.Wait();
@@ -175,6 +259,14 @@ class Peers {
       // A FIFO barrier observes completion of the asynchronous read-only refresh.
       uint64_t end = 0;
       Require(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && map_reads_ == 1, "unresolved writer not refreshed");
+    } else {
+      const auto cause = fault_ == Fault::CorruptWriteReceipt ? KYTESTORE_CRC_FAILED : KYTESTORE_BUSY;
+      Require(status.code == KYTESTORE_OUTCOME_UNKNOWN && status.cause_code == cause && first.offset == UINT64_MAX,
+              "lost integrity or mixed results produced a definite outcome");
+      auto retry = writer.Append(data_, second);
+      Require(retry.code == status.code && retry.cause_code == cause && second.offset == UINT64_MAX &&
+                  map_reads_ == 1 && !check_hints_,
+              "caller retry lost the cause or reported a disk outage");
     }
     for (auto& count : append_calls_) Require(count == 1, "issued an extra unit write");
   }
@@ -352,9 +444,22 @@ class Peers {
     Deadline deadline(1'000'000);
     Root::Frame frame;
     Root::Request request;
-    if (!Socket::Transfer(fd, frame, false, deadline) || !Root::Decode(frame, request).ok() ||
-        request.op != Root::Request::Discover)
+    if (!Socket::Transfer(fd, frame, false, deadline) || !Root::Decode(frame, request).ok()) return;
+    if (request.op == Root::Request::Resolve) {
+      for (size_t i = 0; i < disks_.size(); ++i) {
+        const auto target = Target(i);
+        if (request.report.node_id != target.node_id || request.report.disk_ids[0] != target.disk_id) continue;
+        Root::Reply reply{};
+        reply.namespace_id = kId.high;
+        reply.heartbeat.session = 1;
+        reply.endpoint = {"127.0.0.1", disks_[i].port()};
+        Root::Encode(reply, frame);
+        Socket::Transfer(fd, frame, true, deadline);
+        break;
+      }
       return;
+    }
+    if (request.op != Root::Request::Discover) return;
     if (enabled_ && fault_ == Fault::Discovery) {
       ++hits_;
       return;
@@ -493,49 +598,96 @@ class Peers {
     if (Socket::Transfer(fd, frame, true, deadline)) Socket::Transfer(fd, reply.data, true, deadline);
   }
 
-  // A single, empty two-replica placement is enough to exercise the public writer.
+  kyte::meta::ChunkPlan WritePlan(BlobId blob, kyte::meta::ChunkKey key, bool committed, bool offline = false) const {
+    using namespace kyte::meta;
+    const bool small = fault_ == Fault::DiskRetryStorm && blob.low == kId.low + kHealthyBlob;
+    ChunkPlan plan;
+    plan.key = key;
+    plan.writer_epoch = 1;
+    plan.capacity_bytes = plan.unit_capacity_bytes = small ? data_.size() : 65536;
+    plan.blob_start = key.index * plan.capacity_bytes;
+    plan.replica_count = small ? 1 : 2;
+    for (uint16_t i = 0; i < plan.replica_count; ++i) {
+      const unsigned disk = offline ? 1 : i;
+      plan.replicas.push_back({i,
+                               Target(disk),
+                               committed ? disk + 1U : 0U,
+                               UnitRole::Replica,
+                               i,
+                               key.chunk_id,
+                               {"127.0.0.1", disks_[disk].port()}});
+    }
+    return plan;
+  }
+
   void WriterReply(int fd, const MapWire::Header& h, std::string_view input, const Deadline& deadline) {
     using namespace kyte::meta;
     using Op = MapWire::Op;
     RowWriter body;
     body(kyte::meta::Status{}, uint32_t{0});
-    if (h.op == Op::Session || h.op == Op::Renew) {
+    if (h.op == Op::Stat && reject_stat_) {
+      ++map_reads_;
+      body.data.clear();
+      body(kyte::meta::Status{KYTESTORE_BUSY, "inspection temporarily busy"}, uint32_t{0});
+    } else if (h.op == Op::Session || h.op == Op::Renew) {
       body(SessionLease{kId.high, 1, 1, 60'000'000});
     } else if (h.op == Op::OpenWrite || h.op == Op::Commit || h.op == Op::Stat) {
-      ChunkPlan plan;
-      plan.key = {1, 0, 1};
-      plan.writer_epoch = 1;
-      plan.capacity_bytes = plan.unit_capacity_bytes = 65536;
-      plan.replica_count = 2;
-      for (uint16_t i = 0; i < disks_.size(); ++i)
-        plan.replicas.push_back({i,
-                                 Target(i),
-                                 h.op != Op::OpenWrite ? uint64_t(i + 1) : 0,
-                                 UnitRole::Replica,
-                                 i,
-                                 1,
-                                 {"127.0.0.1", disks_[i].port()}});
+      BlobId blob{};
+      ChunkKey key{};
+      RowReader reader(input);
+      if (h.op == Op::Commit) {
+        CommitChunkRequest request;
+        reader(request);
+        blob = request.writer.position.owner.blob;
+        key = request.candidate;
+      } else
+        reader(blob);
+      if (!key.chunk_id) key = {blob.low - kId.low + 1, 0, 1};
+      auto plan = WritePlan(blob, key, h.op != Op::OpenWrite);
       if (h.op == Op::Stat) {
         ++map_reads_;
         BlobState state;
-        state.blob = kId;
+        state.blob = blob;
         state.capacity_bytes = 65536;
-        state.replica_count = 2;
+        state.replica_count = plan.replica_count;
         state.map_version = 2;
         state.open_tail = OpenTail{std::move(plan)};
         body(state);
       } else if (h.op == Op::OpenWrite) {
         WriteView view;
-        view.owner = {kId, 1, 1};
+        view.owner = {blob, 1, 1};
         auto& state = view.view.state;
-        state.blob = kId;
+        state.blob = blob;
         state.capacity_bytes = 65536;
         state.map_version = 1;
-        state.replica_count = 2;
+        state.replica_count = plan.replica_count;
         view.candidate = PreparedChunk{std::move(plan), {}, 5};
         body(Decision<WriteView>{std::move(view)});
-      } else
-        body(CommittedChunk{std::move(plan), 0, 0, 2});
+      } else {
+        const auto end = plan.blob_start;
+        body(CommittedChunk{std::move(plan), end, end, 2 + key.index});
+      }
+    } else if (h.op == Op::Prepare && fault_ == Fault::DiskRetryStorm) {
+      PrepareChunkRequest request;
+      RowReader reader(input);
+      reader(request);
+      const auto blob = request.position.owner.blob;
+      const ChunkKey initial{kHealthyBlob + 1, 0, 1}, offline{kHealthyBlob + 2, 1, 1}, spare{kHealthyBlob + 3, 1, 1};
+      const bool replace = request.replace_candidate.has_value();
+      if (blob.low != kId.low + kHealthyBlob || request.predecessor != initial ||
+          (replace && (request.replace_candidate != offline || request.failed_create_slots != 1)))
+        operation_changed_ = true;
+      if (replace) ++replacements_;
+      body(PreparedChunk{WritePlan(blob, replace ? spare : offline, false, !replace), initial, 6});
+    } else if (h.op == Op::RequestChunkCheck) {
+      ChunkCheckHint hint;
+      RowReader reader(input);
+      reader(hint);
+      if (hint.blob.high != kId.high || hint.group_id != hint.blob.low - kId.low + 1 || hint.unit_id != hint.group_id ||
+          hint.slot != 1 || hint.target != Target(1) || hint.unique_id != 2 || !reader.bytes.empty())
+        operation_changed_ = true;
+      ++check_hints_;
+      body(std::monostate{});
     } else if (h.op == Op::Sync) {
       WriterProgress w;
       uint64_t end, slots;
@@ -583,6 +735,14 @@ class Peers {
         body = Codec::EncodeTarget(Target(i));
       } else if (op == wire::Operation::Create) {
         Codec::Encode(reply, Slot::CreatedUid, i + 1);
+      } else if (op == wire::Operation::Info && fault_ == Fault::DiskRetryStorm) {
+        ++disk_probes_;
+        if (i && enabled_) return;
+        client::ChunkInfo info{};
+        info.capacity = 65536;
+        info.unique_id = i + 1;
+        auto fields = Codec::EncodeInfo(info);
+        body.assign(reinterpret_cast<const char*>(fields.data()), fields.size());
       } else if (op == wire::Operation::Append) {
         ++append_calls_[i];
         if (len != data_.size() || Codec::Decode(h, Slot::Offset) != 0 || Codec::Decode(h, Slot::UniqueId) != i + 1)
@@ -590,10 +750,11 @@ class Peers {
         body.resize(len);
         if (!Socket::Transfer(fd, body, false, deadline) || body != data_) return;
         ++hits_;
-        if (fault_ == Fault::AppendReply) return;
+        if (fault_ == Fault::AppendReply || (fault_ == Fault::DiskRetryStorm && i && enabled_)) return;
         if (i && (fault_ == Fault::LateWriteReceipt || fault_ == Fault::PartialWriteReceipt))
           std::this_thread::sleep_for(std::chrono::milliseconds(fault_ == Fault::LateWriteReceipt ? 195 : 375));
-        const bool reject = fault_ == Fault::RejectedWrite && enabled_;
+        const bool reject = (fault_ == Fault::RejectedWrite && enabled_) || (fault_ == Fault::MixedWriteRejection && i);
+        corrupt = fault_ == Fault::CorruptWriteReceipt && i;
         const auto id = Codec::Decode(h, Slot::ChunkId);
         wire::AppendFields fields{};
         const auto target = Target(i);
@@ -662,6 +823,9 @@ class Peers {
   std::atomic<bool> enabled_{true}, operation_changed_{false};
   std::atomic<unsigned> hits_{0};
   std::atomic<unsigned> map_reads_{0};
+  std::atomic<bool> reject_stat_{false};
+  std::atomic<unsigned> disk_probes_{0}, check_hints_{0};
+  std::atomic<unsigned> replacements_{0};
   std::atomic<unsigned> merged_crc_{0};
   std::atomic<bool> publish_last_byte_{false};
   std::atomic<int> bad_disk_{-1};

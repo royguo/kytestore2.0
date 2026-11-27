@@ -18,6 +18,9 @@ class BlobMetrics {
   void Served(Route route) noexcept { routes_[route].fetch_add(1, std::memory_order_relaxed); }
   void Refreshed(Refresh reason) noexcept { refreshes_[reason].fetch_add(1, std::memory_order_relaxed); }
   void WriteRefresh() noexcept { write_refreshes_.fetch_add(1, std::memory_order_relaxed); }
+  void SkipWriteRefresh() noexcept { skipped_write_refreshes_.fetch_add(1, std::memory_order_relaxed); }
+  enum DiskEvent { Open, Skip, ProbeStarted, Recovered, CheckSent, CheckFailed };
+  void Disk(DiskEvent event) noexcept { disk_[event].fetch_add(1, std::memory_order_relaxed); }
   void JoinedRefresh() noexcept { refresh_joins_.fetch_add(1, std::memory_order_relaxed); }
   void Failed() noexcept { failures_.fetch_add(1, std::memory_order_relaxed); }
 
@@ -46,6 +49,12 @@ class BlobMetrics {
       out.Sample(refreshes_[i].load(std::memory_order_relaxed), {{"reason", reasons[i]}});
     out.Family("kytestore_sdk_blob_append_failure_map_refreshes");
     out.Sample(write_refreshes_.load(std::memory_order_relaxed));
+    out.Family("kytestore_sdk_blob_append_failure_map_refresh_skips");
+    out.Sample(skipped_write_refreshes_.load(std::memory_order_relaxed));
+    constexpr std::array disk_events{"cooldown_open", "skip", "probe", "recovered", "check_sent", "check_failed"};
+    out.Family("kytestore_sdk_blob_disk_events");
+    for (size_t i = 0; i < disk_events.size(); ++i)
+      out.Sample(disk_[i].load(std::memory_order_relaxed), {{"event", disk_events[i]}});
     out.Family("kytestore_sdk_blob_read_map_refresh_joins");
     out.Sample(refresh_joins_.load(std::memory_order_relaxed));
     out.Family("kytestore_sdk_blob_read_failures");
@@ -72,7 +81,8 @@ class BlobMetrics {
  private:
   std::array<std::atomic<uint64_t>, 4> routes_{};
   std::array<std::atomic<uint64_t>, 3> refreshes_{};
-  std::atomic<uint64_t> refresh_joins_{}, write_refreshes_{};
+  std::array<std::atomic<uint64_t>, CheckFailed + 1> disk_{};
+  std::atomic<uint64_t> refresh_joins_{}, write_refreshes_{}, skipped_write_refreshes_{};
   std::array<std::atomic<uint64_t>, 2> batched_{};
   std::atomic<uint64_t> connects_{}, groups_{}, digest_mismatches_{};
   std::atomic<uint64_t> failures_{}, skips_{}, probes_{};

@@ -21,6 +21,9 @@ struct ReadSources {
     // SplitMix64 finalization gives adjacent SDK seeds independent rendezvous rankings.
     return kytestore::SplitMix64::Mix(seed ^ uint64_t(std::hash<std::string_view>{}(disk)));
   }
+  static uint64_t DiskBit(std::string_view disk) noexcept {
+    return uint64_t{1} << (std::hash<std::string_view>{}(disk) % 64);
+  }
   static constexpr uint64_t Mask(unsigned count) { return count >= 64 ? UINT64_MAX : (uint64_t{1} << count) - 1; }
   static constexpr uint64_t Bit(unsigned slot) { return slot < 64 ? uint64_t{1} << slot : 0; }
   static constexpr unsigned Select(uint64_t eligible, uint64_t cursor) {
