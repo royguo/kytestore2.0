@@ -19,6 +19,11 @@ Build Photon, protobuf and Snappy with the server's C++ standard library. Applic
 - Set `PHOTON_ROOT` to the Photon build directory containing `include/` and `output/libphoton.a`. Set `LIBAIO_LIBRARY` to the full path of the Linux libaio library. The pinned dependency revisions are recorded in the [third-party inventory](../../THIRD_PARTY.md).
 - Install development files for OpenSSL, zlib, protobuf (including `protoc`), Snappy and libcurl 7.85 or newer. Executables use jemalloc by default. Set `-DKYTE_PROCESS_ALLOCATOR=system` to select the system allocator.
 
+The SDK uses Intel ISA-L for EC encoding when its headers and library are available. The standard Linux build uses
+the ISA-L archive built with SPDK. An SDK-only build can use a system ISA-L development package. CMake prints the
+selected backend at configure time. Set `-DKYTE_ENABLE_ISAL=OFF` to build the portable scalar encoder. Both encoders
+produce the same data, parity and UAW redo bytes. [Stripe encoder](../../src/sdk/stripe_encoder.cc)
+
 ## RootServer
 
 Install the MariaDB Connector/C development package and enable `-DKYTE_ENABLE_MYSQL=ON` for a direct CMake build of the MySQL backend. The root `build.sh` script enables it by default and packages RootServer and MetaServer alongside ChunkServer. Use `./build.sh -- -DKYTE_ENABLE_MYSQL=OFF` for a ChunkServer-only deployment. For connectors with a loadable MySQL 8 authentication plugin, CMake locates `caching_sha2_password.so` beside the connector installation. Set `KYTE_MARIADB_AUTH_PLUGIN` to its file path for a custom layout. [RootServer deployment](rootserver.md)
@@ -84,7 +89,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client --prefix "$PWD/sdk-install"
 ```
 
-The version 12 `KyteStoreClient` CMake package exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.12`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
+The version 13 `KyteStoreClient` CMake package exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.13`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## Build the ChunkServer
 
@@ -123,7 +128,7 @@ export KYTE_NODE_CONFIG_DIR="$disk_dir/node"
 ./build-spdk/kytestore_chunkserver 19000
 ```
 
-The disk owner polls outstanding SPDK operations by default. Once idle, it sleeps for up to `idle-poll-us` (50 µs by default), and a new submission wakes it immediately. On Linux SPDK AIO, the startup option `--spdk-aio-interrupts` selects completion events to reduce CPU consumption. With that option and a positive idle interval, the owner waits on SPDK's completion descriptor instead of repeatedly checking a pending IO. Setting `idle-poll-us=0` requests continuous polling. Both paths submit and complete on the same owner. [Disk owner implementation](../../src/chunkserver/spdk_chunk.cc) · [Measured latency and CPU](../benchmarks/2026-11-22/foreground-io.md)
+The disk owner polls outstanding SPDK operations by default. Once idle, it sleeps for up to `idle-poll-us` (50 µs by default), and a new submission wakes it immediately. On Linux SPDK AIO, the startup option `--spdk-aio-interrupts` selects completion events to reduce CPU consumption. With that option and a positive idle interval, the owner waits on SPDK's completion descriptor instead of repeatedly checking a pending IO. Setting `idle-poll-us=0` requests continuous polling. Both paths submit and complete on the same owner. [Disk owner implementation](../../src/chunkserver/spdk_chunk.cc) · [Measured latency and CPU](../benchmarks/chunkserver-io.md#foreground-io)
 
 ## Experimental storage engines
 
@@ -138,4 +143,4 @@ Configure Photon with `PHOTON_ENABLE_URING=ON` and install the liburing headers 
 
 For the experimental Photon file engine, supply an empty data directory on first format. It stores a disk identity and a `chunks/` subdirectory there. The journal and checkpoint use the configured disk metadata directory. Reopen both directories together. The two SPDK image drivers can reopen the same image and metadata without formatting. The Photon file engine uses individual Chunk files.
 
-The SDK benchmark runs an independent ChunkServer for each engine, compares payloads and reopens each store. Use `--owner-cpu`, `--helper-cpus` and `--sdk-cpus` to match the CPU placement of the test machine. [Measurement and reproduction](../benchmarks/2026-11-22/chunk-io-engines.md)
+The SDK benchmark runs an independent ChunkServer for each engine, compares payloads and reopens each store. Use `--owner-cpu`, `--helper-cpus` and `--sdk-cpus` to match the CPU placement of the test machine. [Measurement and reproduction](../benchmarks/storage-engines.md#chunk-io-engines)

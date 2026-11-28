@@ -29,6 +29,8 @@ class ClientCore {
   Result Append(std::uint64_t id, uint64_t unique_id, std::uint64_t expect_offset, std::string_view data);
   Result AppendWithResult(uint64_t id, uint64_t unique_id, uint64_t expect_offset, std::string_view data,
                           kytestore_append_info_t& info);
+  Result AppendVectorWithResult(uint64_t id, uint64_t uid, uint64_t offset, std::span<const iovec> buffers,
+                                kytestore_append_info_t& info);
   Result MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t observed_eof);
   Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0);
   using ReadAllocator = void* (*)(void*, uint64_t);

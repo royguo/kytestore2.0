@@ -30,8 +30,8 @@ Status TailVerification::Verify(const VerifyTailWork& w, const v2::local::IoDead
   const size_t k = p.ec.data_units, formal = k + p.ec.parity_units;
   if (!BlobValidation::ValidEc(p.ec) || p.packet_bytes != p.ec.stripe_size_bytes / k ||
       p.replicas.size() != formal + p.ec.parity_units || cut.protected_end <= cut.parity_prefix ||
-      cut.protected_end - cut.parity_prefix >= p.ec.stripe_size_bytes || cut.redo_end <= cut.redo_start ||
-      cut.redo_end - cut.redo_start > 2ULL * p.packet_bytes + protocol::UawRedo::kBytes)
+      cut.protected_end - cut.parity_prefix >= p.ec.stripe_size_bytes ||
+      !protocol::UawRedo::ValidWindow(p.ec, cut.redo_start, cut.redo_end))
     return {KYTESTORE_CORRUPTION, "invalid frozen tail verification extent"};
   const auto length = cut.protected_end - cut.parity_prefix;
   const auto used = (length + p.packet_bytes - 1) / p.packet_bytes;

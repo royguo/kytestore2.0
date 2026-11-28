@@ -60,6 +60,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  static constexpr std::string_view kMagic = "KBI6";
+  // Compact read maps omit per-group layout versions. Peers must agree on the UAW recovery-window semantics.
+  static constexpr std::string_view kMagic = "KBI7";
 };
 }  // namespace kyte::protocol

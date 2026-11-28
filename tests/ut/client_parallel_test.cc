@@ -2,6 +2,7 @@
 #include <netinet/tcp.h>
 #include <photon/thread/thread.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <array>
@@ -15,6 +16,7 @@
 #include <set>
 #include <thread>
 
+#include "../../src/client/sdk_runtime.h"
 #include "kyte/crc32c.h"
 #include "kytestore/blob/replica_append.h"
 #include "kytestore/c/client.h"
@@ -317,6 +319,91 @@ std::unique_ptr<ClientCore> Open(uint16_t port, unsigned channels = 1) {
   std::unique_ptr<ClientCore> client;
   Check(ClientCore::Open(options, client));
   return client;
+}
+// Two disk owners share one network thread and one physical RPC permit. The first disk holds its
+// response while a free connection on the second disk accumulates requests from native callers.
+static void BatchAfterSharedPermit() {
+  constexpr size_t page = 4096;
+  std::promise<void> received, release;
+  Peer gate([&](int listener) {
+    const int fd = Accept(listener, {"test-node", "gate-disk"});
+    const auto first = Read(fd);
+    received.set_value();
+    release.get_future().wait();
+    Reply(fd, first, Code::kOk, "g");
+    close(fd);
+  });
+  Peer peer([](int listener) {
+    const int fd = Accept(listener);
+    const auto read = Read(fd);
+    assert(Get(read.header, 2) == 10 && Get(read.header, 3) == 0 && Get(read.header, 4) == 2 * page);
+    Reply(fd, read, Code::kOk, std::string(page, 'a') + std::string(page, 'b'));
+    // The ready ring moves to the other Chunk before the sparse read on Chunk 10.
+    const auto write = Read(fd);
+    assert(Get(write.header, 2) == 20 && Get(write.header, 3) == 0 && write.body == "abcd");
+    Reply(fd, write);
+    const auto sparse = Read(fd);
+    assert(Get(sparse.header, 2) == 10 && Get(sparse.header, 3) == 3 * page && Get(sparse.header, 4) == 1);
+    Reply(fd, sparse, Code::kOk, "s");
+    close(fd);
+  });
+  kytestore_io_pool* raw = nullptr;
+  assert(kytestore_io_pool_create(1, 1, &raw) == KYTESTORE_OK);
+  const std::unique_ptr<kytestore_io_pool, decltype(&kytestore_io_pool_destroy)> pool(raw, kytestore_io_pool_destroy);
+  class PooledDisk : public ChunkSdk {
+   public:
+    PooledDisk(uint16_t port, const char* disk, kytestore_io_pool* runtime) {
+      ChunkSdkOptions options;
+      options.port = port;
+      options.target = {"test-node", disk};
+      options.max_connections = 1;
+      assert(
+          OpenWith(options, [runtime](auto... args) { return kytestore_client_open_pooled(runtime, args...); }).ok());
+    }
+  };
+  PooledDisk holding(gate.port, "gate-disk", raw), waiting(peer.port, "test-disk", raw);
+  auto metrics = [&] {
+    ChunkSdkMetrics snapshot;
+    assert(waiting.GetMetrics(snapshot).ok());
+    return snapshot;
+  };
+  auto read = [](ChunkSdk& disk, uint64_t id, uint64_t offset, char* data, size_t length) {
+    uint64_t count = 0;
+    const auto status = disk.ReadUnitInto(id, 7, offset, data, length, count);
+    assert(status.ok() && count == length);
+  };
+  char g{}, sparse{};
+  std::array<char, page> a{}, b{};
+  auto active = std::async(std::launch::async, [&] { read(holding, 1, 0, &g, 1); });
+  received.get_future().wait();
+
+  const auto previous = kytestore_client_exchange_deadline(SystemUtil::MonotonicMicros() + 30000);
+  const auto expired = waiting.AppendChunk(30, 7, 0, "expired");
+  kytestore_client_exchange_deadline(previous);
+  assert(expired.code == KYTESTORE_DEADLINE_EXCEEDED && metrics().queue_expired == 1);
+  size_t pending = 0;
+  auto enqueue = [&](auto fn) {
+    auto result = std::async(std::launch::async, fn);
+    ++pending;
+    Wait([&] { return metrics().queued == pending; });
+    return result;
+  };
+  auto left = enqueue([&] { read(waiting, 10, 0, a.data(), page); });
+  auto append = [&](size_t offset, std::string_view data) {
+    const auto result = waiting.AppendChunk(20, 7, offset, data);
+    assert(result.ok() && result.info.assigned_offset == offset);
+  };
+  auto w1 = enqueue([&] { append(0, "ab"); });
+  auto right = enqueue([&] { read(waiting, 10, page, b.data(), page); });
+  auto gap = enqueue([&] { read(waiting, 10, 3 * page, &sparse, 1); });
+  auto w2 = enqueue([&] { append(2, "cd"); });
+  assert(!metrics().executing && kytestore_io_pool_stats(raw).active == 1);
+  release.set_value();
+  for (auto* request : {&active, &left, &w1, &right, &gap, &w2}) request->get();
+  assert(g == 'g' && sparse == 's' && std::string_view(a.data(), page) == std::string(page, 'a') &&
+         std::string_view(b.data(), page) == std::string(page, 'b'));
+  const auto stats = kytestore_io_pool_stats(raw);
+  assert(!stats.active && stats.peak == 1 && !metrics().queued);
 }
 void ParallelChunks() {
   std::promise<void> first_received, release;
@@ -1048,7 +1135,32 @@ void ReplicaDecisions() {
     replicas[1].info.node_id[0] = replicas[0].info.node_id[0] == 'a' ? 'b' : 'a';
   }
 }
+static void VectoredAppend() {
+  Peer peer([](int listener) {
+    const int fd = Accept(listener);
+    auto request = Read(fd);
+    assert(request.body == "abcde" && Get(request.header, 3) == 9 && Get(request.header, 7) == 7);
+    Reply(fd, request);
+    close(fd);
+  });
+  ChunkSdk client;
+  ChunkSdkOptions options;
+  options.port = peer.port;
+  assert(client.Open(options).ok());
+  char head[] = "ab", tail[] = "cde";
+  const iovec parts[] = {{head, 2}, {tail, 3}};
+  assert(client.AppendChunkV(1, 7, 9, parts, 0).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(client.AppendChunkV(1, 7, 9, parts, ChunkSdkOptions::kMaxAppendBatch + 1).code == KYTESTORE_INVALID_ARGUMENT);
+  const iovec oversized{head, KYTESTORE_IO_HARD_LIMIT + 1u}, missing{nullptr, 1};
+  assert(client.AppendChunkV(1, 7, 9, &oversized, 1).code == KYTESTORE_REQUEST_TOO_LARGE);
+  assert(client.AppendChunkV(1, 7, 9, &missing, 1).code == KYTESTORE_INVALID_ARGUMENT);
+  const auto reply = client.AppendChunkV(1, 7, 9, parts, 2);
+  assert(reply.ok() && reply.info.server_replied && reply.info.chunk_id == 1 && reply.info.unique_id == 7 &&
+         reply.info.expect_offset == 9 && reply.info.assigned_offset == 9 && reply.info.observed_eof == 14 &&
+         reply.info.request_length == 5 && reply.info.rpc_length == 5);
+}
 int Entry(int, char**) {
+  VectoredAppend();
   ReplicaDecisions();
   TargetRefresh();
   SilentTargetRefresh();
@@ -1058,6 +1170,7 @@ int Entry(int, char**) {
   ExpireBeforeSend();
 #endif
   ParallelChunks();
+  BatchAfterSharedPermit();
   AggregationAndOffsets(false);
   AggregationAndOffsets(true);
   AggregationAndOffsets(false, true);

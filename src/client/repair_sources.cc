@@ -176,8 +176,8 @@ Result RepairSources::OpenTail(ReplicaClient& client, const RepairTopology& plan
   if (!plan.tail || target >= k) return {Code::kConflict, "missing sealed data tail decision"};
   const auto& cut = *plan.tail;
   const uint64_t used = cut.protected_end - cut.parity_prefix;
-  if (!used || used >= plan.ec.stripe_size_bytes || cut.redo_end <= cut.redo_start ||
-      cut.redo_end - cut.redo_start > 2 * packet + protocol::UawRedo::kBytes || target * packet >= used ||
+  if (!used || used >= plan.ec.stripe_size_bytes ||
+      !protocol::UawRedo::ValidWindow(plan.ec, cut.redo_start, cut.redo_end) || target * packet >= used ||
       plan.length - plan.formal_prefix != std::min<uint64_t>(packet, used - target * packet))
     return {Code::kConflict, "inconsistent target data or redo bounds"};
   std::vector<std::string> pieces(k + p);

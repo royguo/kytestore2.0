@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "kyte/metaserver.h"
+#include "kyte/protocol/uaw_redo.h"
 #include "metaserver_fixture.h"
 
 namespace kytestore::tests::metaserver_service {
@@ -1011,11 +1012,19 @@ struct Cases {
     CommittedChunk committed;
     Ok(f.a->CommitChunk(f.Mut(), initial, committed));
     const auto old = committed.active;
+    auto obsolete = old;
+    --obsolete.layout_version;
+    assert(!BlobValidation::ValidatePlan(obsolete).ok());
     pos.map_version = committed.map_version;
     std::string data(6144, 'a');
     data += "hello";
     auto tail = f.chunks.Write(old, data);
     uint64_t checked;
+    auto oversized = tail;
+    const auto limit = kyte::protocol::UawRedo::WindowLimit(old.ec);
+    for (auto& unit : oversized.uaw->units)
+      if (unit.unit.role == UnitRole::Redo) unit.valid_end = oversized.uaw->redo_window_start + limit + 1;
+    assert(f.a->CheckinChunk(f.call, pos, oversized, checked).code == KYTESTORE_CONFLICT);
     Ok(f.a->CheckinChunk(f.call, pos, tail, checked));
     assert(checked == 6149);
     PrepareChunkRequest req{pos, old.key, {}};
@@ -1031,6 +1040,9 @@ struct Cases {
     assert(before.Valid(id) && before.info.eof == 6149 &&
            before.blocks.back().groups.back().group_id == old.key.chunk_id &&
            before.info.map_version == pos.map_version);
+    auto& advertised = before.blocks.back().tails.back();
+    advertised.redo_end = advertised.redo_start + limit + 1;
+    assert(!before.Valid(id));
     auto stage = f.chunks.Write(p.plan, "hello", 1, true);
     CommitChunkRequest move{{pos, tail}, p.plan.key, old.key, *stage.uaw};
     auto forged = move;

@@ -11,6 +11,7 @@
 
 #include "blob_directory.h"
 #include "chunk_control.h"
+#include "kyte/meta/blob_validation.h"
 #include "kyte/meta/mysql_store.h"
 #include "kyte/meta/record_format.h"
 #include "kyte/meta/replica_health.h"
@@ -52,7 +53,7 @@ GroupRecord Sealed(BlobId id, uint64_t index) {
   p.ec = {8, 3, kStripe};
   p.packet_bytes = kStripe / p.ec.data_units;
   p.unit_capacity_bytes = p.redo_capacity_bytes = kUnitBytes;
-  p.layout_version = 1;
+  p.layout_version = BlobValidation::EcLayoutVersion(p.replica_type);
   auto& uaw = g.chunk.uaw.emplace();
   uaw.protected_length = uaw.parity_prefix = kGroupBytes;
   uaw.version = kGroupBytes / kStripe;

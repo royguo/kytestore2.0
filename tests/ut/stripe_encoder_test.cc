@@ -2,13 +2,187 @@
 
 #include <cassert>
 
-#include "kyte/protocol/uaw_redo.h"
+#include "../../src/sdk/blob_write_planner.h"
+#include "kyte/protocol/rs_codec.h"
+#include "kyte/protocol/uaw_tail.h"
+#include "kytestore/c/blob.h"
 
 namespace kytestore::tests::stripe_encoder {
 using kyte::meta::Digest;
 using kyte::protocol::UawRedo;
 
+// Scalar wire oracle: any unwritten byte after EOF contributes zero to the old Cauchy equation.
+static std::vector<std::string> Parity(EcLayout ec, std::string_view logical) {
+  const size_t packet = ec.stripe_size_bytes / ec.data_units;
+  std::vector<std::string> result(ec.parity_units, std::string(std::min(packet, logical.size()), 0));
+  for (size_t row = 0; row < result.size(); ++row)
+    for (size_t start = 0; start < logical.size(); start += packet) {
+      const auto& table = kyte::protocol::RsField::Products(
+          kyte::protocol::RsField::Coefficient(ec.data_units, ec.data_units + row, start / packet));
+      const auto fragment = logical.substr(start, packet);
+      for (size_t i = 0; i < fragment.size(); ++i) result[row][i] ^= table[uint8_t(fragment[i])];
+    }
+  return result;
+}
+
+static void CheckGeometry(blob::StripeEncoder& encoder, EcLayout ec) {
+  kyte::meta::ChunkPlan plan;
+  plan.ec = ec;
+  plan.packet_bytes = ec.stripe_size_bytes / ec.data_units;
+  plan.key = {.chunk_id = 1234, .placement_revision = 2};
+  plan.writer_epoch = 7;
+  const size_t k = ec.data_units, m = ec.parity_units, packet = plan.packet_bytes;
+  plan.replicas.resize(k + m);
+  std::string data(ec.stripe_size_bytes, 0);
+  uint32_t random = 123;
+  for (char& c : data) {
+    random = random * 1664525 + 1013904223;
+    c = char(random >> 24);
+  }
+  const auto expected = Parity(ec, data);
+  for (const size_t split : {size_t{0}, packet, packet - 1, data.size() - 1}) {
+    const auto tail = data.substr(0, split);
+    const auto input = data.substr(split);
+    auto step = encoder.Encode(plan, nullptr, tail, input, 0);
+    assert(step.full && step.protection == expected);
+    for (size_t i = 0; i < m; ++i) assert(step.payloads[k + i] == expected[i]);
+  }
+  if (k == 8 && m == 3 && packet == 65536) {
+    // Use the production decoder to read a stripe with three missing data disks.
+    const auto full = encoder.Encode(plan, nullptr, {}, data, 0);
+    constexpr std::array<uint16_t, 8> sources{8, 9, 10, 3, 4, 5, 6, 7};
+    for (uint16_t missing = 0; missing < m; ++missing) {
+      kyte::protocol::RsDecoder decoder;
+      assert(decoder.Prepare(k, m, sources, missing));
+      std::string recovered(packet, 0);
+      for (size_t i = 0; i < sources.size(); ++i)
+        decoder.Accumulate(i, reinterpret_cast<const uint8_t*>(full.payloads[sources[i]].data()),
+                           reinterpret_cast<uint8_t*>(recovered.data()), packet);
+      assert(recovered == std::string_view(data).substr(missing * packet, packet));
+    }
+  }
+  if (k + 2 * m > kyte::meta::ReadMapInfo::kMaxSlots || packet == 1) return;
+  plan.replicas.resize(k + 2 * m);
+  kyte::meta::UawProgress proof;
+  proof.units.resize(plan.replicas.size());
+  const std::string tail = data.substr(0, packet - 1);
+  auto first = encoder.Encode(plan, &proof, {}, tail, 0);
+  encoder.Acknowledge(first);
+  ++proof.version;
+  for (size_t i = 0; i < m; ++i) proof.units[k + m + i].valid_end = first.protection[i].size();
+  // Cross a packet boundary with distinct input storage. A snapshot carries the same padded parity as recovery.
+  const size_t end = data.size() - 1;
+  const auto input = data.substr(tail.size(), end - tail.size());
+  const auto visible = std::string_view(data).substr(0, end);
+  const auto snapshot = encoder.Encode(plan, &proof, tail, input, 0);
+  auto records = Parity(ec, visible);
+  Digest digest{};
+  assert(EVP_Digest(visible.data(), visible.size(), digest.data(), nullptr, EVP_sha256(), nullptr));
+  for (size_t row = 0; row < m; ++row) {
+    const auto previous = proof.units[k + m + row].valid_end;
+    UawRedo{UawRedo::Kind::Snapshot,
+            ec,
+            uint16_t(row),
+            plan.key.chunk_id,
+            plan.key.placement_revision,
+            plan.writer_epoch,
+            proof.version + 1,
+            0,
+            0,
+            uint32_t(end),
+            uint32_t(records[row].size()),
+            previous,
+            previous,
+            digest}
+        .AppendTo(records[row]);
+    assert(snapshot.protection[row] == records[row] && snapshot.payloads[k + m + row] == records[row]);
+  }
+}
+
+static void CheckSerialWindow(EcLayout ec, size_t expected_snapshots) {
+  constexpr size_t append = 4096;
+  kyte::meta::ChunkPlan plan;
+  plan.ec = ec;
+  plan.packet_bytes = ec.stripe_size_bytes / ec.data_units;
+  plan.key = {.chunk_id = 17, .placement_revision = 4};
+  plan.writer_epoch = 3;
+  const size_t formal = ec.data_units + ec.parity_units;
+  plan.replicas.resize(formal + ec.parity_units);
+  kyte::meta::UawProgress proof;
+  proof.units.resize(plan.replicas.size());
+  blob::StripeEncoder encoder;
+  std::string content(ec.stripe_size_bytes, 0);
+  for (size_t i = 0; i < content.size(); ++i) content[i] = char((i * 73 + (i >> 11)) & 255);
+  std::string stream;
+  size_t snapshots = 0, sent = 0;
+  for (size_t at = 0; at < content.size(); at += append) {
+    const auto data = std::string_view(content);
+    auto step = encoder.Encode(plan, &proof, data.substr(0, at), data.substr(at, append), proof.redo_window_start);
+    for (const auto unit : step.payloads) sent += unit.size();
+    encoder.Acknowledge(step);
+    ++proof.version;
+    if (step.full) {
+      assert(step.window_start == stream.size() && at + append == data.size());
+      continue;
+    }
+    UawRedo record;
+    assert(UawRedo::Decode(step.protection[0], record));
+    snapshots += record.kind == UawRedo::Kind::Snapshot;
+    stream += step.protection[0];
+    proof.redo_window_start = step.window_start;
+    for (size_t i = formal; i < proof.units.size(); ++i) proof.units[i].valid_end = stream.size();
+    assert(UawRedo::ValidWindow(ec, step.window_start, stream.size()));
+    if (at + 2 * append == data.size()) {
+      // Recover the last partial version including its oldest delta. An altered oldest byte invalidates the chain.
+      proof.tail_digest = step.digest;
+      proof.protected_length = at + append;
+      const auto cut = kyte::meta::ReadTail::From(0, plan, proof);
+      auto window = stream.substr(step.window_start);
+      std::string equation;
+      assert(kyte::protocol::UawTail::Parity(window, cut, plan.key.chunk_id, ec, 0, equation));
+      assert(equation == Parity(ec, data.substr(0, at + append))[0]);
+      window.front() ^= 1;
+      assert(!kyte::protocol::UawTail::Parity(window, cut, plan.key.chunk_id, ec, 0, equation));
+    }
+  }
+  assert(snapshots == expected_snapshots);
+  if (ec.data_units == 8) assert(sent == 2326811);
+}
+
 int Entry(int, char**) {
+  // Inputs are bytes ready inside the current group, including any final partial stripe.
+  using Planner = blob::BlobWritePlanner;
+  constexpr uint32_t kib = 1024;
+  constexpr uint32_t mib = KYTESTORE_BLOB_DEFAULT_EC_APPEND_BATCH_BYTES;
+  static_assert(mib == 1024 * kib);
+  static_assert(Planner::Stripes(4 * mib, 512 * kib, 64 * kib, mib, 0, 0) == 2);
+  static_assert(Planner::Stripes(4 * mib, 256 * kib, 64 * kib, mib, 0, 256 * kib) == 4);
+  static_assert(Planner::Stripes(4 * mib, 64 * kib, 32 * kib, mib, 0, 0) == 16);
+  static_assert(Planner::Stripes(4 * mib, 384 * kib, 64 * kib, mib, 0, 0) == 2);
+  static_assert(Planner::Stripes(4 * mib, 512 * kib, 64 * kib, 3 * mib / 2, 0, 0) == 3);
+  static_assert(Planner::Stripes(4 * mib, 512 * kib, 64 * kib, mib - 1, 0, 0) == 1);
+  static_assert(Planner::Stripes(4 * mib, 2 * mib, mib, mib, 0, 0) == 1);
+  static_assert(Planner::Stripes(mib - 1, 512 * kib, 64 * kib, 4 * mib, 0, 0) == 1);
+  static_assert(Planner::Stripes(3 * mib / 2 + 1, 512 * kib, 64 * kib, 4 * mib, 0, 0) == 3);
+  static_assert(Planner::Stripes(4 * mib, 512 * kib, 64 * kib, mib, 1, 1) == 1);
+  static_assert(Planner::Stripes(4 * mib, 512 * kib, 64 * kib, mib, 0, 1) == 1);
+  static_assert(Planner::Stripes(UINT64_MAX, 64 * kib, 32 * kib, UINT32_MAX, 0, 0) == ChunkSdkOptions::kMaxAppendBatch);
+  static_assert(Planner::Stripes(UINT64_MAX, 16 * mib, 8 * mib, UINT32_MAX, 0, 0) == 8);
+  constexpr EcLayout standard{8, 3, 512U << 10};
+  constexpr auto limit = UawRedo::WindowLimit(standard);
+  static_assert(limit == 539520 && UawRedo::WindowLimit({4, 2, 256U << 10}) == 269760);
+  static_assert(UawRedo::WindowLimit({16, 4, 1U << 20}) == 655479 && UawRedo::WindowLimit({}) == 0);
+  static_assert(UawRedo::WindowLimit({4, 2, 8U << 20}) >= (4U << 20) + UawRedo::kBytes);
+  static_assert(UawRedo::ValidWindow(standard, UINT64_MAX - limit, UINT64_MAX));
+  static_assert(!UawRedo::ValidWindow(standard, UINT64_MAX - limit - 1, UINT64_MAX));
+  static_assert(!UawRedo::ValidWindow(standard, limit, limit) && !UawRedo::ValidWindow(standard, limit, 0));
+  CheckSerialWindow(standard, 0);
+  CheckSerialWindow({16, 4, 1U << 20}, 1);
+  blob::StripeEncoder geometry_encoder;
+  constexpr uint16_t slots = kyte::meta::ReadMapInfo::kMaxSlots;
+  for (uint16_t k = 2; k < slots; ++k)
+    for (uint16_t m = 1; m <= k && k + m <= slots; ++m) CheckGeometry(geometry_encoder, {k, m, uint32_t(k) * 67});
+  for (uint32_t packet : {1U, 2U, 15U, 16U, 31U, 32U, 64U, 65536U}) CheckGeometry(geometry_encoder, {8, 3, 8 * packet});
   kyte::meta::ChunkPlan plan;
   plan.ec = {2, 1, 8192};
   plan.packet_bytes = 4096;

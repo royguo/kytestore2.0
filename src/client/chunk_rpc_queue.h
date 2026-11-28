@@ -41,70 +41,76 @@ class ChunkRpcQueue {
     Update(c);
   }
 
-  // Take exactly one physical batch per turn. Even a continuously replenished Chunk goes behind its peers.
-  // Expired members are detached before notification. The caller may immediately release them.
+  // Inspect the next dispatchable request without claiming its Chunk or changing the round-robin order.
+  // Expired heads leave the queue before notification. The caller may immediately release them.
+  template <class Time, class Expire>
+  Request* Ready(Time now, Expire expire) {
+    while (head_) {
+      auto& c = *head_;
+      Request* first = c.reads.first;
+      if (!c.writing && c.writes.first && (!first || c.prefer_write)) first = c.writes.first;
+      if (first->deadline > now) return first;
+      Unready(c);
+      Detach(first->link.write ? c.writes : c.reads, *first);
+      Update(c);
+      expire(*first);
+    }
+    return nullptr;
+  }
+
+  // Take one physical batch per turn. Even a continuously replenished Chunk goes behind its peers.
   template <class Time, class Compatible, class Expire>
   size_t Take(Time now, std::span<Request*> out, Compatible compatible, Expire expire) {
     if (out.empty()) return 0;
-    while (head_) {
-      auto& c = *head_;
-      Unready(c);
-      Request* first = c.reads.first;
-      if (!c.writing && c.writes.first && (!first || c.prefer_write)) first = c.writes.first;
-      auto& list = first->link.write ? c.writes : c.reads;
-      if (first->deadline <= now) {
-        Detach(list, *first);
-        Update(c);
-        expire(*first);
-        continue;
-      }
-      const bool write = first->link.write;
-      out[0] = first;
-      size_t n = 1;
-      if (list.first->link.next && out.size() > 1) {
-        size_t total = first->length;
-        if (write) {
-          for (auto* p = first->link.next; p && n < out.size() && p->link.run == first->link.run; p = p->link.next) {
-            if (p->deadline <= now || !Adjacent(first->offset, total, p->offset) || !compatible(*first, *p, total))
-              break;
-            out[n++] = p;
-            total += p->length;
-          }
-        } else {
-          std::array<Request*, kLookahead> nearby;
-          size_t used = 0;
-          for (auto* p = first; p && used < nearby.size() && p->link.run == first->link.run; p = p->link.next)
-            nearby[used++] = p;
-          std::sort(nearby.begin(), nearby.begin() + used, [](auto* a, auto* b) { return a->offset < b->offset; });
-          const size_t anchor = std::find(nearby.begin(), nearby.begin() + used, first) - nearby.begin();
-          size_t lo = anchor, hi = anchor + 1;
-          while (lo && hi - lo < out.size()) {
-            auto* p = nearby[lo - 1];
-            if (!Adjacent(p->offset, p->length, nearby[lo]->offset) || p->deadline <= now ||
-                !compatible(*first, *p, total))
-              break;
-            total += p->length;
-            --lo;
-          }
-          while (hi < used && hi - lo < out.size()) {
-            auto* p = nearby[hi];
-            if (!Adjacent(nearby[hi - 1]->offset, nearby[hi - 1]->length, p->offset) || p->deadline <= now ||
-                !compatible(*first, *p, total))
-              break;
-            total += p->length;
-            ++hi;
-          }
-          n = hi - lo;
-          std::copy_n(nearby.begin() + lo, n, out.begin());
+    auto* first = Ready(now, expire);
+    if (!first) return 0;
+    auto& c = *head_;
+    auto& list = first->link.write ? c.writes : c.reads;
+    Unready(c);
+    const bool write = first->link.write;
+    out[0] = first;
+    size_t n = 1;
+    if (list.first->link.next && out.size() > 1) {
+      size_t total = first->length;
+      if (write) {
+        for (auto* p = first->link.next; p && n < out.size() && p->link.run == first->link.run; p = p->link.next) {
+          if (p->deadline <= now || !Adjacent(first->offset, total, p->offset) || !compatible(*first, *p, total)) break;
+          out[n++] = p;
+          total += p->length;
         }
+      } else {
+        std::array<Request*, kLookahead> nearby;
+        size_t used = 0;
+        for (auto* p = first; p && used < nearby.size() && p->link.run == first->link.run; p = p->link.next)
+          nearby[used++] = p;
+        std::sort(nearby.begin(), nearby.begin() + used, [](auto* a, auto* b) { return a->offset < b->offset; });
+        const size_t anchor = std::find(nearby.begin(), nearby.begin() + used, first) - nearby.begin();
+        size_t lo = anchor, hi = anchor + 1;
+        while (lo && hi - lo < out.size()) {
+          auto* p = nearby[lo - 1];
+          if (!Adjacent(p->offset, p->length, nearby[lo]->offset) || p->deadline <= now ||
+              !compatible(*first, *p, total))
+            break;
+          total += p->length;
+          --lo;
+        }
+        while (hi < used && hi - lo < out.size()) {
+          auto* p = nearby[hi];
+          if (!Adjacent(nearby[hi - 1]->offset, nearby[hi - 1]->length, p->offset) || p->deadline <= now ||
+              !compatible(*first, *p, total))
+            break;
+          total += p->length;
+          ++hi;
+        }
+        n = hi - lo;
+        std::copy_n(nearby.begin() + lo, n, out.begin());
       }
-      for (auto* p : out.first(n)) Detach(list, *p);
-      c.writing |= write;
-      c.prefer_write = !write;
-      Update(c);
-      return n;
     }
-    return 0;
+    for (auto* p : out.first(n)) Detach(list, *p);
+    c.writing |= write;
+    c.prefer_write = !write;
+    Update(c);
+    return n;
   }
 
   void Cancel(Request& r) {

@@ -14,6 +14,9 @@ struct BlobRuntime : std::enable_shared_from_this<BlobRuntime> {
             options.request_timeout_ms ? options.request_timeout_ms : uint32_t{KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS}),
         read_timeout_ms(io.read_timeout_ms ? io.read_timeout_ms : uint32_t{KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS}),
         write_timeout_ms(io.write_timeout_ms ? io.write_timeout_ms : uint32_t{KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS}),
+        max_ec_append_batch_bytes(io.max_ec_append_batch_bytes
+                                      ? io.max_ec_append_batch_bytes
+                                      : uint32_t{KYTESTORE_BLOB_DEFAULT_EC_APPEND_BATCH_BYTES}),
         read_maps(directory, metrics, memory),
         disks(*this, directory, metrics, memory,
               options.read_source_timeout_ms ? options.read_source_timeout_ms
@@ -26,16 +29,17 @@ struct BlobRuntime : std::enable_shared_from_this<BlobRuntime> {
         sessions(directory, memory) {
     base.Grow(sizeof(BlobRuntime) + 1024 + 8 * options.rootserver_endpoints.size);
   }
-  memory::InstanceBudget memory;       // Budget shared by all handles of this SDK.
-  memory::InstanceBudget::Lease base;  // Base memory charged to the runtime.
-  BlobMetrics metrics;                 // SDK-local counters.
-  BlobDirectory directory;             // RootServer discovery and MS calls.
-  const uint32_t read_timeout_ms;      // Default end-to-end budget per read.
-  const uint32_t write_timeout_ms;     // Default send budget per append.
-  BlobReadMaps read_maps;              // Shared read-map refresh coordinator.
-  BlobConnections disks;               // Reusable disk clients and source state.
-  BlobSessions sessions;               // Writer-session renewal scheduler.
-  BlobReadActivity read_activity;      // Live multi-packet EC scans used to plan reads across this SDK's handles.
+  memory::InstanceBudget memory;             // Budget shared by all handles of this SDK.
+  memory::InstanceBudget::Lease base;        // Base memory charged to the runtime.
+  BlobMetrics metrics;                       // SDK-local counters.
+  BlobDirectory directory;                   // RootServer discovery and MS calls.
+  const uint32_t read_timeout_ms;            // Default end-to-end budget per read.
+  const uint32_t write_timeout_ms;           // Default send budget per append.
+  const uint32_t max_ec_append_batch_bytes;  // Logical byte ceiling across complete stripes per dispatch.
+  BlobReadMaps read_maps;                    // Shared read-map refresh coordinator.
+  BlobConnections disks;                     // Reusable disk clients and source state.
+  BlobSessions sessions;                     // Writer-session renewal scheduler.
+  BlobReadActivity read_activity;            // Live multi-packet EC scans used to plan reads across this SDK's handles.
 };
 
 }  // namespace kytestore::blob

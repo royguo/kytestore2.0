@@ -16,6 +16,8 @@ class BlobValidation {
   static constexpr bool IsEc(ReplicaType type) noexcept {
     return type == ReplicaType::EcAw || type == ReplicaType::EcUaw;
   }
+  // UAW layout 2 derives the live redo window from the stripe geometry. Aligned EC retains layout 1.
+  static constexpr uint32_t EcLayoutVersion(ReplicaType type) noexcept { return type == ReplicaType::EcUaw ? 2 : 1; }
   static constexpr uint16_t ResolveReplicaCount(ReplicaType type, uint16_t count) noexcept {
     return type == ReplicaType::Replica && !count ? KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT : count;
   }
@@ -48,7 +50,7 @@ class BlobValidation {
     return a.data_units == b.data_units && a.parity_units == b.parity_units &&
            a.stripe_size_bytes == b.stripe_size_bytes;
   }
-  static bool ValidEc(kytestore::EcLayout e, ReplicaType type = ReplicaType::EcUaw) noexcept {
+  static constexpr bool ValidEc(kytestore::EcLayout e, ReplicaType type = ReplicaType::EcUaw) noexcept {
     return e.data_units >= 2 && e.parity_units && e.parity_units <= e.data_units && IsEc(type) &&
            Slots(type, e, 0) <= ReadMapInfo::kMaxSlots && e.stripe_size_bytes && e.stripe_size_bytes <= (16U << 20) &&
            e.stripe_size_bytes % e.data_units == 0;

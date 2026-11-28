@@ -4,6 +4,7 @@
 #include <bit>
 
 #include "kyte/protocol/read_sources.h"
+#include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
 bool FrozenQuorum::Healthy(const GroupRecord& g, size_t i) {
@@ -133,7 +134,9 @@ FrozenTailPlan FrozenQuorum::Uaw(const GroupRecord& g) {
     if (plan.end >= g.confirmed) plan.step = FrozenTailPlan::Step::Adopt;
     return plan;
   }
-  if (tail->visible > p.capacity_bytes - plan.prefix || tail->window_start < progress.redo_window_start) return plan;
+  if (tail->visible > p.capacity_bytes - plan.prefix || tail->window_start < progress.redo_window_start ||
+      !protocol::UawRedo::ValidWindow(p.ec, tail->window_start, plan.redo_end))
+    return plan;
   plan.end += tail->visible;
   if (plan.end < g.confirmed ||
       (plan.end == g.confirmed ? progress.tail_digest != tail->digest || progress.version != tail->version

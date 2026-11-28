@@ -269,6 +269,16 @@ kytestore_status_t kytestore_chunk_append_with_result(kytestore_client_t* client
                                           {length ? static_cast<const char*>(data) : "", size_t(length)}, *info);
   });
 }
+kytestore_status_t kytestore_chunk_appendv_with_result(kytestore_client_t* client, uint64_t id, uint64_t uid,
+                                                       uint64_t offset, const struct iovec* buffers, size_t count,
+                                                       kytestore_append_info_t* info, kytestore_error_t* error) {
+  if (info) *info = kytestore::client::AppendInfo(id, offset, 0);
+  return ClientCUtil::Guard(error, [&]() -> Result {
+    if (!client || !info || !buffers || count > kytestore::ChunkSdkOptions::kMaxAppendBatch)
+      return ClientCUtil::Invalid();
+    return client->core->AppendVectorWithResult(id, uid, offset, {buffers, count}, *info);
+  });
+}
 kytestore_status_t kytestore_chunk_mark_readonly(kytestore_client_t* client, uint64_t id, uint64_t unique_id,
                                                  uint64_t observed_eof, kytestore_error_t* error) {
   return ClientCUtil::Guard(error, [&]() -> Result {

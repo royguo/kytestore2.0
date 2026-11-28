@@ -88,7 +88,7 @@ sequenceDiagram
 
 A private unit accepts one local UID. Replaying that authorization is safe if its reply is lost. If an authorized staging object disappears before its local journal commits, MS retires that assignment and allocates a new unit ID. A full spare disk triggers reselection immediately. An unreachable spare stays under observation for the grace period. [Inspection and publication](../../src/metaserver/replica_isolation.cc)
 
-Both OpenRead and GetChunks derive eligibility from the same group body. OpenRead fetches up to 128 group bodies per SQL batch. GetChunks issues one batch for the requested page and uses the extra mapping key only as a cursor. Neither read path queries maintenance tickets. [Catalog](../../src/metaserver/catalog.cc) · [Group batch measurements](../benchmarks/2026-11-25/metaserver-group-fetch.md)
+Both OpenRead and GetChunks derive eligibility from the same group body. OpenRead fetches up to 128 group bodies per SQL batch. GetChunks issues one batch for the requested page and uses the extra mapping key only as a cursor. Neither read path queries maintenance tickets. [Catalog](../../src/metaserver/catalog.cc) · [Group batch measurements](../benchmarks/metaserver.md#metaserver-group-fetch)
 
 ### Interrupted physical creation
 
@@ -152,9 +152,11 @@ MS evaluates each receipt against the original placement, UID, epoch and freeze 
 
 An unconfirmed suffix can survive when the same evidence proves it readable. Insufficient evidence keeps the acquisition pending. Until a successor takes ownership, an excluded unit can rejoin the sealed historical group by consuming the original freeze token and final seal. Replicas verify the adopted suffix, partial EC data rows verify their fragment, and redo units verify the versioned window and parity equation. Granting the next writer epoch atomically retires bindings still excluded from that decision. Their late receipts lose authority. On return, cleanup inspects and deletes the old UID. Healthy certified copies remain readable and a new writer appends to a fresh group. A replacement from repair follows the existing conditional installation protocol. Recovery tasks, hashes and rechecks run on the maintenance path. [Quorum policy](../../src/metaserver/frozen_quorum.cc) · [UAW verification](../../src/metaserver/tail_verification.cc) · [Finalization](../../src/metaserver/chunk_control.cc)
 
-## UAW layout version 1
+## UAW layout version 2
 
 UAW is enabled by default. The Blob's persisted geometry determines the roles, packet size, Reed–Solomon rows and receipt boundaries for subsequent groups. A group has `k` data units, `m` parity units and `m` redo units. Its plan binds each slot to a disk and a physical Chunk ID. Completing a stripe retires its logical redo window. The physical redo streams continue from their own EOF. A sealed unaligned group retains the redo window of its adopted tail. Successful normal appends use direct I/O. Durable physical Seal receipts are collected separately. A candidate can either use the existing durable-tail-transfer protocol or start empty at the exact end of a retained sealed predecessor. The SDK uses the latter when switching groups. [Validation and publication](../../src/metaserver/groups.cc) · [Redo format](../../include/kyte/protocol/uaw_redo.h)
+
+The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI7`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
 
 With MySQL and Photon enabled, the release includes `kytestore_metaserver`. Set the same MySQL connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 8 persists frozen tail verification, conditional readmission and successor placement hints alongside the group and work tickets.
 

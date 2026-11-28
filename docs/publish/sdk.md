@@ -7,7 +7,7 @@ The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(blob_app LANGUAGES C)
-find_package(KyteStoreClient 12 CONFIG REQUIRED)
+find_package(KyteStoreClient 13 CONFIG REQUIRED)
 add_executable(blob_app main.c)
 target_link_libraries(blob_app PRIVATE KyteStore::sdk)
 ```
@@ -34,6 +34,17 @@ The public SDK implements Blob creation, lookup, stat, name management, deletion
 | `handle.MultiPRead(ranges, count)`, `MultiPReadAsync(ranges, count, done)` | Read independent absolute offsets on one handle. Each range receives the same EOF semantics as PRead. A batch can contain both successes and errors. The single final status is the first failed range in input order, including its cause. |
 | `handle.Sync(synced_end)` | Waits behind previously admitted operations on this append handle. Returns the absolute durable end on success and zero on failure. A previous ambiguous Append yields `OutcomeUnknown`. A read-only handle yields `InvalidArgument`. |
 | `handle.Close()` | Drains accepted I/O and closes the handle. An empty or closed handle may be closed repeatedly. The same ID can be opened later. |
+
+For EC_AW and EC_UAW, the writer can send consecutive full stripes from the current Append and group together.
+Each data or parity Chunk receives one vectored Append for its contiguous byte range. The SDK advances the
+confirmed EOF after every participating Chunk acknowledges that range. If some units may have written and
+another receipt is lost, the caller gets `OutcomeUnknown`.
+
+The SDK option `max_ec_append_batch_bytes` counts logical Blob bytes, excluding parity. Its 1 MiB default
+fits two 512 KiB stripes or four 256 KiB stripes. The planner rounds down to complete stripes and dispatches
+available data immediately. It finishes an existing UAW tail first and uses redo for a trailing partial stripe.
+A large application Append spans as many batches as needed. Available SDK workspace, the group's remaining
+capacity and the Chunk Client's 64-segment and 64 MiB per-RPC limits can reduce a batch. [Write planner](../../src/sdk/blob_write_planner.h)
 
 A successful Append carries acknowledgements from the required ChunkServers. Explicit Sync additionally waits for a persistence barrier. The SDK flushes the bound active units in parallel at their individual physical EOFs, including the redo units for EC_UAW. On SPDK AIO each unit synchronizes spdk blob metadata and waits for the device flush. The file engine uses `fdatasync`. MS verifies writer progress, the complete set of flush acknowledgements and any earlier groups' durable Seal receipts before committing the recoverable prefix. Missing historical receipts are retried within the request deadline and leave the lease available.
 
@@ -119,7 +130,13 @@ The writer can read its acknowledged range immediately. An independent reader op
 
 ### Read routing
 
-A read-only handle uses one CS RPC per healthy replicated extent. All handles of one SDK prefer eligible disks with a cached or in-progress connection. A stable per-SDK ranking breaks ties, including on the first cold read. Concurrent callers opening the same disk share one dial. Independent SDK instances disperse hot reads across the eligible copies. Every physical Blob read supplies the UID published by MS, including the first replica or data column. An independently recreated Chunk with the same logical ID cannot satisfy an old Blob map. The single-node Chunk API still permits reads by Chunk ID. Direct EC reads go to the addressed data column. A failed source can trigger parallel reads of independent rows. A full EC stripe needs D independent equations. For a partial UAW stripe, the SDK verifies the reconstructed bytes against the MS digest. Each additional eligible equation unlocks new combinations. Verification stops on a match, exhaustion of the eligible combinations, or the request deadline. Attributing the mismatch to a particular disk requires separate evidence. Outstanding donors retain private buffers through completion. [Source selection](../../include/kyte/protocol/read_sources.h) · [SDK reader](../../src/sdk/blob_reader.cc)
+A read-only handle uses one CS RPC per healthy replicated extent. All handles of one SDK prefer eligible disks with a cached or in-progress connection. A stable per-SDK ranking breaks ties, including on the first cold read. Concurrent callers opening the same disk share one dial. Independent SDK instances disperse hot reads across the eligible copies. Every physical Blob read supplies the UID published by MS, including the first replica or data column. An independently recreated Chunk with the same logical ID cannot satisfy an old Blob map. The single-node Chunk API still permits reads by Chunk ID. Direct EC reads go to the addressed data column. A failed source can trigger parallel reads of independent rows. A full EC stripe needs D independent equations. For a partial UAW stripe, the SDK verifies the reconstructed bytes against the MS digest. Each additional eligible equation unlocks new combinations. Verification stops on a match, exhaustion of the eligible combinations, or the request deadline. Attributing the mismatch to a particular disk requires separate evidence. Outstanding donors retain private buffers through completion. [Direct reads](../../src/sdk/blob_reader.cc) · [Recovery read planner](../../src/sdk/blob_recovery_read_planner.h)
+
+PRead and MultiPRead share the same recovery read planner. It derives eligible Chunk ranges from the adopted map,
+including the physical redo ranges of an unfinished stripe. Given verified rows, available RPC slots and the spare
+timer, it decides when to read another source or try decoding. The SDK executor applies those decisions and owns
+the buffers until the outstanding reads finish. Reconstructed bytes serve the current caller. Persistent Chunk
+repair is a background operation. [Planner](../../src/sdk/blob_recovery_read_planner.cc) · [Read batch](../../src/sdk/blob_read_batch.cc)
 
 Configure these limits in C++ `SdkOptions`. In C, pass `kytestore_blob_sdk_options_t` and `kytestore_blob_io_options_t` to `kytestore_blob_client_init_with_io_options`. The original C initializer uses the data-path defaults. Zero selects the default for each field.
 
@@ -131,6 +148,7 @@ Configure these limits in C++ `SdkOptions`. In C, pass `kytestore_blob_sdk_optio
 | `request_timeout_ms` | 30,000 ms | Deadline for control-plane operations such as Open, Sync and Close. |
 | `read_timeout_ms` | 300 ms | Absolute budget for an admitted PRead or MultiPRead, including queuing, fallback, and verification. |
 | `write_timeout_ms` | 300 ms | Budget for queuing, encoding, group rotation, and sending the complete Append. |
+| `max_ec_append_batch_bytes` | 1 MiB | Maximum logical Blob bytes to combine across complete EC stripes in the current Append and Chunk group. Use 1 to send each stripe separately. |
 | `connections_per_disk` | 1 | One or two streams share the disk queue and SDK-wide RPC slots. Two reserves an extra lane stack per cached disk. |
 | `read_source_timeout_ms` | 500 ms | Maximum time for one physical source attempt, including connection setup and the Read RPC. The remaining call budget can shorten an attempt to leave time for alternatives. |
 | `read_source_cooldown_ms` | 5,000 ms | Avoid a recently failed source across all handles belonging to this SDK instance. |
@@ -143,9 +161,9 @@ For a single scan the default policy targets 256 KiB per data-column RPC and at 
 
 When multiple handles in one SDK scan the same group, each scan reads one natural packet at a time. This lets the handles overlap their own requests and gives small reads opportunities to use the same CS connections. The SDK rechecks contention at each window or packet boundary, so the remaining scan can resume coalescing once its peers finish. Single-packet reads bypass the activity counter. A fixed-size table indexes activity by group hash. Two groups sharing a bucket can conservatively take the same scheduling path. These are internal scheduling defaults. [Read activity](../../src/sdk/blob_read_slots.h)
 
-Different data columns and groups share a rolling limit on physical RPCs per PRead, also subject to the SDK-wide limit. A writer joins readers of its current view before fetching another historical mapping. If a column read fails, the SDK discards every byte from that RPC and retries or reconstructs only the missing ranges. Formal EC recovery can reuse verified byte ranges already in the output buffer. UAW tail reconstruction verifies the published tail proof. A completion is delivered after all workers borrowing the caller's output have joined. [Column reads](../../src/sdk/blob_read_columns.cc) · [Recovery](../../src/sdk/blob_reader.cc)
+Different data columns and groups share a rolling limit on physical RPCs per PRead, also subject to the SDK-wide limit. A writer joins readers of its current view before fetching another historical mapping. If a column read fails, the SDK discards every byte from that RPC and retries or reconstructs only the missing ranges. Formal EC recovery can reuse verified byte ranges already in the output buffer. UAW tail reconstruction verifies the published tail proof. A completion is delivered after all workers borrowing the caller's output have joined. [Column reads](../../src/sdk/blob_read_columns.cc) · [Recovery read execution](../../src/sdk/blob_recovery_read.cc)
 
-Each PRead can refresh its map once, within the deadline set at admission. The same allowance covers EOF discovery, stale physical identities and exhaustion of the cached replicas or EC combinations for an extent. A successful alternate read completes directly. A source failure can trigger a lookup after fallback and any last-resort cooldown probe have failed. Admission errors such as `Busy` and `OutOfMemory` take their usual error path. If MS returns the same map version and EOF for exhausted sources, the SDK returns the original data error. If the lookup itself fails after a data error, its status is recorded as the cause. A failed PRead reports zero valid bytes. [PRead and multi-group dispatch](../../src/sdk/blob_pread.cc) · [Source selection and EC decoding](../../src/sdk/blob_reader.cc)
+Each PRead can refresh its map once, within the deadline set at admission. The same allowance covers EOF discovery, stale physical identities and exhaustion of the cached replicas or EC combinations for an extent. A successful alternate read completes directly. A source failure can trigger a lookup after fallback and any last-resort cooldown probe have failed. Admission errors such as `Busy` and `OutOfMemory` take their usual error path. If MS returns the same map version and EOF for exhausted sources, the SDK returns the original data error. If the lookup itself fails after a data error, its status is recorded as the cause. A failed PRead reports zero valid bytes. [PRead and multi-group dispatch](../../src/sdk/blob_pread.cc) · [Recovery read execution](../../src/sdk/blob_recovery_read.cc)
 
 Concurrent fault-driven refreshes for the same Blob, map version and published EOF share one in-flight lookup per SDK instance. Each waiter keeps its own deadline. The validated snapshot is immutable and charged once to the SDK's memory budget. Handles continue using their own views until they refresh. Cold opens and EOF discovery fetch a fresh snapshot. The OpenMetrics refresh reasons are `eof`, `stale_source` and `sources_exhausted`. The separate refresh-join counter counts waiting callers. [Refresh coordination](../../src/sdk/blob_read_maps.cc)
 
@@ -228,8 +246,14 @@ write receipts still apply. At expiry, one caller probes the bound disk with Get
 cooldown. A successful probe allows a fresh request and leaves any earlier unresolved writer fenced locally.
 The SDK exposes cooldown, skip, probe, recovery and inspection counters in `kytestore_sdk_blob_disk_events_total`.
 
-The planner chooses units and splits ranges. The disk queue gives each ready Chunk one bounded dispatch and puts it
-behind other ready Chunks. Reads and mutations alternate when both are eligible. Each Chunk has one mutation in flight.
+The planner chooses units and splits ranges. Enqueuing a request immediately signals the target disk's dispatcher.
+With an idle lane and an SDK-wide RPC permit, the dispatcher sends even a single request. While either resource is
+busy, later arrivals remain eligible to join the next batch. The dispatcher selects compatible requests already in
+the queue when the permit becomes available. Each pending request keeps its own deadline and admission charge.
+The physical Client's queue depth and sampled queue wait include requests waiting for a permit. A request that
+expires there returns `DeadlineExceeded` and sends zero bytes.
+After one bounded dispatch, the Chunk goes behind its ready peers. Reads and mutations alternate when both are
+eligible. Each Chunk has one mutation in flight.
 Adjacent UID-bound reads scatter into caller buffers, with up to 16 nearby requests considered per turn. Overlap and
 holes use independent transfers. Logical proof verification and partial-range status stay with each caller.
 [Scheduler](../../src/client/chunk_rpc_queue.h) · [Handle admission](../../src/sdk/blob_handle.h)
@@ -306,7 +330,7 @@ sequenceDiagram
 
 A successful writer `Sync` publishes bytes through `synced_end`. A successful writer `Close` publishes the final EOF. A subsequent `PRead` on an existing read handle can read across its old EOF in the same call. Reads fully covered by the cached map go directly to CS. The SDK installs a refreshed snapshot after validating the last frame. A failed EOF lookup returns its error and zero valid bytes. The previous map can still serve later in-range reads.
 
-Cache size follows the number of readable groups and their shard counts. A group stores its 64-bit start and group ID. Each slot stores a 64-bit physical Chunk ID and a 16-bit index into a per-block target dictionary. Slots are ordered by role, and up to 128 groups share disk identities and addresses in one block. At the same Blob size, many short sealed groups take more space than a few full groups. During refresh, the old and incoming snapshots coexist until the swap. [Read map structures](../../include/kyte/meta/types.h) · [128 GiB measurement](../benchmarks/2026-11-25/blob-read-map.md)
+Cache size follows the number of readable groups and their shard counts. A group stores its 64-bit start and group ID. Each slot stores a 64-bit physical Chunk ID and a 16-bit index into a per-block target dictionary. Slots are ordered by role, and up to 128 groups share disk identities and addresses in one block. At the same Blob size, many short sealed groups take more space than a few full groups. During refresh, the old and incoming snapshots coexist until the swap. [Read map structures](../../include/kyte/meta/types.h) · [128 GiB measurement](../benchmarks/metaserver.md#blob-read-map)
 
 ## Single-node Chunk SDK
 
@@ -423,7 +447,7 @@ In your application's `CMakeLists.txt`, link the installed target. C application
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(chunk_example LANGUAGES CXX)
-find_package(KyteStoreClient 12 CONFIG REQUIRED)
+find_package(KyteStoreClient 13 CONFIG REQUIRED)
 add_executable(chunk_example example.cc)
 target_link_libraries(chunk_example PRIVATE KyteStore::client)
 ```

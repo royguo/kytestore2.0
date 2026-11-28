@@ -1,0 +1,332 @@
+--- a/include/kytestore/c/client.h
++++ b/include/kytestore/c/client.h
+@@ -122,6 +122,12 @@
+   char node_id[KYTESTORE_NODE_ID_MAX + 1];  // Identity of the responding node.
+   char disk_id[KYTESTORE_DISK_ID_MAX + 1];  // Identity of the responding disk.
+ } kytestore_append_info_t;
++// Internal trial: borrow the ordered segments until one UID-bound Append receipt has been collected.
++KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_appendv_with_result(kytestore_client_t*, uint64_t id,
++                                                                            uint64_t unique_id, uint64_t expect_offset,
++                                                                            const struct iovec* parts, size_t count,
++                                                                            kytestore_append_info_t* info,
++                                                                            kytestore_error_t* error);
+ KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_append_with_result(kytestore_client_t*, uint64_t id,
+                                                                            uint64_t unique_id, uint64_t expect_offset,
+                                                                            const void* data, uint64_t length,
+--- a/include/kytestore/chunk_sdk.h
++++ b/include/kytestore/chunk_sdk.h
+@@ -94,6 +94,18 @@
+     kytestore_error_t error{};
+     result.code = kytestore_chunk_append_with_result(client_, id, unique_id, expect_offset, data.data(), data.size(),
+                                                      &result.info, &error);
++    result.cause_code = static_cast<kytestore_status_t>(error.cause_code);
++    if (!client_) {
++      result.code = KYTESTORE_CLOSED;
++      result.message = "Chunk SDK is closed";
++    } else
++      result.message = error.message;
++    return result;
++  }
++  ChunkAppendResult AppendChunkV(uint64_t id, uint64_t uid, uint64_t offset, const iovec* parts, size_t count) {
++    ChunkAppendResult result;
++    kytestore_error_t error{};
++    result.code = kytestore_chunk_appendv_with_result(client_, id, uid, offset, parts, count, &result.info, &error);
+     result.cause_code = static_cast<kytestore_status_t>(error.cause_code);
+     if (!client_) {
+       result.code = KYTESTORE_CLOSED;
+--- a/include/kytestore/client/client_core.h
++++ b/include/kytestore/client/client_core.h
+@@ -29,6 +29,8 @@
+   Result Append(std::uint64_t id, uint64_t unique_id, std::uint64_t expect_offset, std::string_view data);
+   Result AppendWithResult(uint64_t id, uint64_t unique_id, uint64_t expect_offset, std::string_view data,
+                           kytestore_append_info_t& info);
++  Result AppendVectorWithResult(uint64_t id, uint64_t uid, uint64_t offset, std::span<const std::string_view> parts,
++                                kytestore_append_info_t& info);
+   Result MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t observed_eof);
+   Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0);
+   using ReadAllocator = void* (*)(void*, uint64_t);
+--- a/src/client/client_c.cc
++++ b/src/client/client_c.cc
+@@ -1,5 +1,6 @@
+ #include <sys/uio.h>
+ 
++#include <array>
+ #include <cstdio>
+ #include <cstring>
+ #include <new>
+@@ -269,6 +270,20 @@
+                                           {length ? static_cast<const char*>(data) : "", size_t(length)}, *info);
+   });
+ }
++kytestore_status_t kytestore_chunk_appendv_with_result(kytestore_client_t* client, uint64_t id, uint64_t uid,
++                                                       uint64_t offset, const struct iovec* buffers, size_t count,
++                                                       kytestore_append_info_t* info, kytestore_error_t* error) {
++  if (info) *info = kytestore::client::AppendInfo(id, offset, 0);
++  return ClientCUtil::Guard(error, [&]() -> Result {
++    std::array<std::string_view, kytestore::ChunkSdkOptions::kMaxAppendBatch> parts;
++    if (!client || !info || !buffers || !count || count > parts.size()) return ClientCUtil::Invalid();
++    for (size_t i = 0; i < count; ++i) {
++      if (!buffers[i].iov_base || !buffers[i].iov_len) return ClientCUtil::Invalid();
++      parts[i] = {static_cast<const char*>(buffers[i].iov_base), buffers[i].iov_len};
++    }
++    return client->core->AppendVectorWithResult(id, uid, offset, {parts.data(), count}, *info);
++  });
++}
+ kytestore_status_t kytestore_chunk_mark_readonly(kytestore_client_t* client, uint64_t id, uint64_t unique_id,
+                                                  uint64_t observed_eof, kytestore_error_t* error) {
+   return ClientCUtil::Guard(error, [&]() -> Result {
+--- a/src/client/client_core.cc
++++ b/src/client/client_core.cc
+@@ -98,7 +98,9 @@
+     uint64_t bridge_us = 0;                          // Time attributed to the dispatch bridge in microseconds.
+     uint64_t prepare_us = 0;                         // Time spent preparing the request in microseconds.
+     ChunkRpcQueue<Request>::Link link{};             // Borrowed scheduling links valid while pending.
+-    uint64_t receipt_us = 0;                         // Absolute monotonic end of the optional append receipt window.
++    std::span<const std::string_view>
++        append_parts{};       // Segments of a single physical Append, borrowed through completion.
++    uint64_t receipt_us = 0;  // Absolute monotonic end of the optional append receipt window.
+   };
+   struct Group {
+     std::array<Request*, ClientOptions::kMaxAppendBatch> requests{};  // Requests coalesced into this dispatch.
+@@ -404,7 +406,11 @@
+     Result result;
+     if (first.operation == Operation::Append) {
+       std::array<std::string_view, ClientOptions::kMaxAppendBatch> parts{};
+-      for (size_t i = 0; i < group.count; ++i) parts[i] = group.requests[i]->input;
++      auto wire_parts = first.append_parts;
++      if (wire_parts.empty()) {
++        for (size_t i = 0; i < group.count; ++i) parts[i] = group.requests[i]->input;
++        wire_parts = {parts.data(), group.count};
++      }
+       {
+         std::lock_guard lock(mutex);
+         ++counters.append_rpcs;
+@@ -416,8 +422,8 @@
+       kytestore_append_info_t receipt{};
+       uint64_t until = first.receipt_us;
+       for (auto* r : std::span(group.requests).first(group.count)) until = std::min(until, r->receipt_us);
+-      result = Normalize(rpc.AppendV(first.id, first.unique_id, first.offset, {parts.data(), group.count}, &group.trace,
+-                                     group.count > 1, &assigned, &receipt, until));
++      result = Normalize(rpc.AppendV(first.id, first.unique_id, first.offset, wire_parts, &group.trace, group.count > 1,
++                                     &assigned, &receipt, until));
+       // A rejected aggregate has issued no write. Individual calls retain the
+       // contract permitting one append to cross the soft capacity boundary.
+       if (!pool && group.count > 1 && result.code == Code::kChunkCapacityExceeded)
+@@ -569,7 +575,8 @@
+           r.trace_options.max_timeout_ms != first.trace_options.max_timeout_ms ||
+           r.trace_options.force_log != first.trace_options.force_log)
+         return false;
+-      if (first.operation == Operation::Append) return !pool || first.receipt_us == r.receipt_us;
++      if (first.operation == Operation::Append)
++        return first.append_parts.empty() && r.append_parts.empty() && (!pool || first.receipt_us == r.receipt_us);
+       if (first.operation != Operation::Read || !first.unique_id) return false;
+       if (!segments) segments = std::max<size_t>(1, first.read_output.vectors.size());
+       const auto extra = std::max<size_t>(1, r.read_output.vectors.size());
+@@ -769,7 +776,7 @@
+                 uint64_t unique_id = 0, ReadDestination output = nullptr, ChunkInfo* info = nullptr,
+                 uint64_t* assigned = nullptr, ReadAllocator allocate = nullptr, void* context = nullptr,
+                 kytestore_append_info_t* append_info = nullptr, kytestore_seal_info_t* seal_info = nullptr,
+-                const ChunkFreezeToken* freeze = nullptr) {
++                const ChunkFreezeToken* freeze = nullptr, std::span<const std::string_view> append_parts = {}) {
+     if (info) *info = {};
+     if (assigned) *assigned = op == Operation::Create ? 0 : UINT64_MAX;
+     if (freeze && (!freeze->Valid() || !options.target.Valid()))
+@@ -805,6 +812,7 @@
+     request.trace_options = tracing::Context::Options();
+     request.unique_id = unique_id;
+     request.append_info = append_info;
++    request.append_parts = append_parts;
+     request.seal_info = seal_info;
+     request.freeze_token = freeze;
+     request.read_output = output;
+@@ -971,6 +979,20 @@
+   return impl_->Submit(Operation::Append, id, expect_offset, data.size(), data, unique_id, nullptr, nullptr, nullptr,
+                        nullptr, nullptr, &info);
+ }
++Result ClientCore::AppendVectorWithResult(uint64_t id, uint64_t uid, uint64_t offset,
++                                          std::span<const std::string_view> parts, kytestore_append_info_t& info) {
++  uint64_t length = 0;
++  if (parts.empty() || parts.size() > ClientOptions::kMaxAppendBatch)
++    return {Code::kInvalidArgument, "invalid Append segment count"};
++  for (const auto part : parts) {
++    if (part.size() > KYTESTORE_IO_HARD_LIMIT - length)
++      return {Code::kRequestTooLarge, "Append exceeds the hard limit"};
++    length += part.size();
++  }
++  info = AppendInfo(id, offset, length);
++  return impl_->Submit(Operation::Append, id, offset, length, {}, uid, nullptr, nullptr, nullptr, nullptr, nullptr,
++                       &info, nullptr, nullptr, parts);
++}
+ Result ClientCore::MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t observed_eof) {
+   return impl_->Submit(Operation::MarkReadOnly, id, observed_eof, unique_id, {});
+ }
+--- a/src/sdk/blob_io.cc
++++ b/src/sdk/blob_io.cc
+@@ -1,8 +1,11 @@
+ #include "blob_io.h"
++
++#include <sys/uio.h>
+ 
+ #include <algorithm>
+ #include <cstring>
+ 
++#include "blob_write_planner.h"
+ #include "kyte/meta/blob_validation.h"
+ #include "kyte/protocol/uaw_redo.h"
+ #include "kytestore/log.h"
+@@ -295,18 +298,34 @@
+   failure_ = {KYTESTORE_OUTCOME_UNKNOWN, std::move(s.message), s.cause_code ? s.cause_code : s.code};
+   return failure_;
+ }
+-Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
++Status BlobIo::WritePart(std::string_view& bytes, unsigned stripes, bool& redo_full) {
+   const bool ec = BlobValidation::IsEc(plan_.replica_type);
+   auto& t = *progress_.tail;
+   BlobDirectory::Lease scratch(runtime_->memory);
+   const uint64_t protection =
+       ec ? plan_.ec.parity_units * (2ULL * std::min<uint64_t>(plan_.packet_bytes, tail_.size() + bytes.size()) + 512)
+          : 0;
+-  if (!scratch.TryGrow(protection + active_.size() * (sizeof(SlotReceipt) + 256)))
+-    return {KYTESTORE_OUT_OF_MEMORY, "write workspace reservation exhausted"};
++  const auto base = protection + active_.size() * (sizeof(SlotReceipt) + 256);
++  // Reserve the complete wave before any RPC. On budget pressure, retry a smaller plan on the original input.
++  if (stripes > 1) {
++    const auto per_stripe = uint64_t{plan_.ec.parity_units} * (plan_.packet_bytes + 128ULL) +
++                            active_.size() * (sizeof(std::string_view) + 32) + sizeof(StripeStep);
++    while (stripes > 1 && !scratch.TryGrow(base + (stripes - 1) * per_stripe)) stripes /= 2;
++    bytes = bytes.substr(0, uint64_t{stripes} * plan_.ec.stripe_size_bytes);
++  }
++  if (stripes == 1 && !scratch.TryGrow(base)) return {KYTESTORE_OUT_OF_MEMORY, "write workspace reservation exhausted"};
++  std::vector<StripeStep> subsequent;
+   StripeStep step;
+   if (ec) {
+-    step = encoder_.Encode(plan_, t.uaw ? &*t.uaw : nullptr, tail_, bytes, window_);
++    const auto* proof = t.uaw ? &*t.uaw : nullptr;
++    step = encoder_.Encode(plan_, proof, tail_, bytes.substr(0, plan_.ec.stripe_size_bytes), window_);
++    if (stripes > 1) {
++      subsequent.reserve(stripes - 1);
++      for (unsigned j = 1; j < stripes; ++j)
++        subsequent.emplace_back(
++            encoder_.Encode(plan_, proof, {},
++                            bytes.substr(size_t{j} * plan_.ec.stripe_size_bytes, plan_.ec.stripe_size_bytes), window_));
++    }
+     if (!step.full) {
+       const size_t first_redo = plan_.ec.data_units + plan_.ec.parity_units;
+       for (size_t i = first_redo; i < step.payloads.size(); ++i)
+@@ -330,7 +349,7 @@
+   // Replica and EC_AW publish full receipts. UAW keeps the verified per-unit ends in its tail proof.
+   std::vector<SlotReceipt> receipts(t.uaw ? 0 : touched.size());
+   std::vector<uint8_t> may_have_written(touched.size());
+-  const auto sn = ++request_sn_;
++  const auto sn = request_sn_ += stripes;
+   auto s = CheckLease();
+   if (!s.ok()) return s;
+   // From this point an exception or lost reply cannot prove that no bytes were written.
+@@ -340,7 +359,18 @@
+     const auto& slot = plan_.replicas[i];
+     const uint64_t offset = t.uaw ? t.uaw->units[i].valid_end : BlobValidation::FormalEnd(plan_, t.confirmed_length);
+     may_have_written[j] = 1;
+-    auto r = active_[i]->AppendChunk(slot.unit_chunk_id, slot.unique_id, offset, data[i]);
++    const auto physical_length = data[i].size() * stripes;
++    auto r = [&]() {
++      if (stripes == 1) return active_[i]->AppendChunk(slot.unit_chunk_id, slot.unique_id, offset, data[i]);
++      // Stripe-major application bytes are disjoint in memory but adjacent on this physical Chunk.
++      // The caller's data and owned parity stay live until Parallel joins every receipt.
++      std::array<iovec, BlobWritePlanner::kMaxStripes> parts;
++      for (unsigned j = 0; j < stripes; ++j) {
++        const auto part = j ? subsequent[j - 1].payloads[i] : data[i];
++        parts[j] = {const_cast<char*>(part.data()), part.size()};
++      }
++      return active_[i]->AppendChunkV(slot.unit_chunk_id, slot.unique_id, offset, parts.data(), stripes);
++    }();
+     if (!r.ok()) {
+       // A local deadline, explicit server refusal or media error cannot establish a transport outage.
+       if (!r.info.server_replied &&
+@@ -352,8 +382,8 @@
+     }
+     auto& a = r.info;
+     if (!a.server_replied || a.cause_code || a.chunk_id != slot.unit_chunk_id || a.unique_id != slot.unique_id ||
+-        a.expect_offset != offset || a.assigned_offset != offset || a.request_length != data[i].size() ||
+-        a.observed_eof != offset + data[i].size() || a.node_id != slot.target.node_id ||
++        a.expect_offset != offset || a.assigned_offset != offset || a.request_length != physical_length ||
++        a.observed_eof != offset + physical_length || a.node_id != slot.target.node_id ||
+         a.disk_id != slot.target.disk_id)
+       return {KYTESTORE_PROTOCOL_ERROR, "ChunkServer append receipt does not match the issued unit write"};
+     if (!receipts.empty()) receipts[j] = {a, plan_.writer_epoch, plan_.key.placement_revision, sn, slot.slot};
+@@ -372,11 +402,11 @@
+   if (t.uaw) {
+     encoder_.Acknowledge(step);
+     auto& proof = *t.uaw;
+-    ++proof.version;
++    proof.version += stripes;
+     for (const auto i : touched) {
+       auto& u = proof.units[i];
+       // Each reply above matched this exact start plus length. Advance only after every touched unit succeeds.
+-      u.valid_end += data[i].size();
++      u.valid_end += data[i].size() * stripes;
+       u.version = proof.version;
+       if (u.unit.role == UnitRole::Redo) u.tail_digest = step.digest;
+     }
+@@ -452,16 +482,21 @@
+         if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
+       }
+       auto n = std::min<uint64_t>(bytes.size(), plan_.capacity_bytes - progress_.tail->confirmed_length);
+-      if (BlobValidation::IsEc(plan_.replica_type))
+-        n = std::min<uint64_t>(n, plan_.ec.stripe_size_bytes - tail_.size());
++      unsigned stripes = 1;
++      if (BlobValidation::IsEc(plan_.replica_type)) {
++        stripes = BlobWritePlanner::Stripes(n, plan_.ec.stripe_size_bytes, plan_.packet_bytes, plan_.ec.parity_units,
++                                            tail_.size(), progress_.tail->confirmed_length);
++        n = std::min<uint64_t>(n, uint64_t{stripes} * plan_.ec.stripe_size_bytes - tail_.size());
++      }
++      auto part = bytes.substr(0, n);
+       bool redo_full = false;
+-      s = WritePart(bytes.substr(0, n), redo_full);
++      s = WritePart(part, stripes, redo_full);
+       if (redo_full) {
+         s = Rotate();
+         if (s.ok()) continue;
+       }
+       if (!s.ok()) return end_ != start && !progress_.outcome_unknown ? Fail(std::move(s)) : s;
+-      bytes.remove_prefix(n);
++      bytes.remove_prefix(part.size());
+     }
+   } catch (const std::bad_alloc&) {
+     Status oom{KYTESTORE_OUT_OF_MEMORY, {}};
+--- a/src/sdk/blob_io.h
++++ b/src/sdk/blob_io.h
+@@ -98,7 +98,7 @@
+   Status FinishSync();
+   Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
+   std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
+-  Status WritePart(std::string_view, bool& redo_full);
++  Status WritePart(std::string_view& bytes, unsigned stripes, bool& redo_full);
+   Status ReadMapped(ReadAttempt&, uint64_t, char*, size_t, size_t&);
+   Status LocateSlice(uint64_t, size_t, kyte::meta::ReadSlice&, bool fetch);
+   Status ReadRange(ReadAttempt&, uint64_t, char*, size_t, kyte::meta::ReadSlice, BlobReadPlanner::Policy);
+--- /dev/null
++++ b/src/sdk/blob_write_planner.h
+@@ -0,0 +1,23 @@
++#pragma once
++
++#include <algorithm>
++#include <cstddef>
++#include <cstdint>
++
++namespace kytestore::blob {
++// Choose an immediate run inside one public Append and one active EC group.
++// The caller has already bounded bytes by the group's remaining capacity.
++class BlobWritePlanner {
++ public:
++  static constexpr unsigned kMaxStripes = 4;
++  static constexpr unsigned kMaxUnitBytes = 256U << 10;
++  static constexpr unsigned kMaxParityBytes = 2U << 20;
++  static constexpr unsigned Stripes(uint64_t bytes, uint32_t stripe, uint32_t packet, uint16_t parity,
++                                    size_t cached_tail, uint64_t group_end) noexcept {
++    if (cached_tail || !stripe || bytes < uint64_t{2} * stripe || group_end % stripe || !packet || !parity) return 1;
++    const auto limit = std::min<uint64_t>(
++        {kMaxStripes, bytes / stripe, kMaxUnitBytes / packet, kMaxParityBytes / (uint64_t{parity} * packet)});
++    return std::max<uint64_t>(1, limit);
++  }
++};
++}  // namespace kytestore::blob

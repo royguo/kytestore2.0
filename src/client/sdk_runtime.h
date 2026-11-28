@@ -41,10 +41,12 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_pooled(kytestore_i
 }
 
 namespace kytestore::client {
-// The disk lane acquires a slot only after choosing a request for transmission.
+// Reserves one SDK-wide physical RPC permit for a target bind or an available disk lane.
 class IoSlot {
  public:
   IoSlot(kytestore_io_pool*, uint64_t remaining_us);
+  IoSlot(const IoSlot&) = delete;
+  IoSlot& operator=(const IoSlot&) = delete;
   ~IoSlot();
   explicit operator bool() const { return acquired_; }
 

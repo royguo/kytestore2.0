@@ -1,13 +1,24 @@
 #include "blob_read_batch.h"
 #ifdef KYTE_BLOB_DATA_CLIENT
+#include <cassert>
+
+#include "kyte/protocol/read_sources.h"
 #include "kyte/protocol/uaw_tail.h"
 
 namespace kytestore::blob {
-void BlobReadBatch::Add(const kyte::meta::ReadSlice& slice, size_t row, size_t slot, uint64_t offset, size_t length,
-                        bool redo) {
-  const auto source = slice.Source(slot);
-  inputs_.push_back(
-      {row, slot, source.target, source.endpoint, source.id, source.uid, offset, length, redo, charge_.Sibling()});
+void BlobReadBatch::Add(const kyte::meta::ReadSlice& slice, BlobRecoveryReadPlanner::Source range) {
+  const auto source = slice.Source(range.slot);
+  inputs_.push_back({range, source.target, source.endpoint, source.id, source.uid, charge_.Sibling()});
+}
+unsigned BlobReadBatch::SubmitPreferred(uint64_t choices) {
+  const auto first = inputs_.begin() + preferred_;
+  const auto source = std::find_if(first, inputs_.end(), [choices](const Input& input) {
+    return choices & kyte::protocol::ReadSources::Bit(input.slot);
+  });
+  assert(source != inputs_.end());
+  if (source == first) ++preferred_;
+  Submit(source - inputs_.begin());
+  return source->slot;
 }
 void BlobReadBatch::Submit(size_t i) {
   auto& input = inputs_[i];
@@ -68,11 +79,8 @@ void BlobReadBatch::Complete(Reply reply) {
   replies_[written_++] = std::move(reply);
   ready_.notify_one();
 }
-bool BlobReadBatch::Next(Reply& reply, bool allow_spare) {
-  // A slow verified row may be replaced by another independent equation.
-  constexpr uint64_t spare_delay_us = 2000;
-  auto wait = deadline_.Remaining();
-  if (allow_spare) wait = std::min(wait, spare_delay_us);
+bool BlobReadBatch::Next(Reply& reply, uint64_t max_wait_us) {
+  const auto wait = std::min(deadline_.Remaining(), max_wait_us);
   std::unique_lock lock(mutex_);
   if (!ready_.wait_for(lock, std::chrono::microseconds(wait), [&] { return read_ < written_; })) return false;
   reply = std::move(replies_[read_++]);

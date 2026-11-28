@@ -111,6 +111,15 @@ def verify(stage):
     return ".".join(map(str, max(versions)))
 
 
+def sdk_isal_archive(cache):
+    library = cache.get("KYTE_ISAL_LIBRARY", "")
+    headers = cache.get("KYTE_ISAL_INCLUDE_DIR", "")
+    if (cache.get("KYTE_ENABLE_ISAL", "").upper() in ("ON", "TRUE", "1", "YES", "Y") and
+            headers and not headers.endswith("-NOTFOUND") and library.endswith(".a")):
+        return Path(library)
+    return None
+
+
 def notices(stage, cache, libs):
     dest = stage / "share/licenses"
     provided = Path(os.environ["KYTE_LICENSE_DIR"]) if os.environ.get("KYTE_LICENSE_DIR") else None
@@ -138,6 +147,9 @@ def notices(stage, cache, libs):
         if (spdk / name / "LICENSE").exists():
             notice(name, spdk / name / "LICENSE")
     doc = Path("/usr/share/doc")
+    archive = sdk_isal_archive(cache)
+    if archive and archive.resolve() != (spdk / "isa-l/.libs/libisal.a").resolve():
+        notice("SDK-ISA-L", archive.parent.parent / "LICENSE", doc / "libisal-dev/copyright")
     notice("protobuf", Path(cache["Protobuf_INCLUDE_DIR"]).parent / "LICENSE", doc / "libprotobuf32/copyright")
     notice("snappy", Path(cache["SNAPPY_INCLUDE_DIR"]).parent / "share/doc/snappy/COPYING",
            doc / "libsnappy1v5/copyright")
@@ -206,6 +218,9 @@ def static_inputs(cache):
             path = spdk / name / ".libs" / archive
             if path.is_file():
                 files[name] = path
+    sdk_archive = sdk_isal_archive(cache)
+    if sdk_archive and ("isa-l" not in files or sdk_archive.resolve() != files["isa-l"].resolve()):
+        files["SDK-ISA-L"] = sdk_archive
     for key, name in (("Protobuf_LIBRARY", "protobuf"), ("SNAPPY_LIBRARY", "snappy"), ("LIBAIO_LIBRARY", "libaio")):
         if cache.get(key, "").endswith(".a"):
             files[name] = Path(cache[key])

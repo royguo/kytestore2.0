@@ -79,7 +79,10 @@ int main(void) {
   assert(kytestore_blob_multipread_with_timeout(NULL, ranges, 1, 37, done).code == KYTESTORE_CLOSED && !count);
   kytestore_blob_client_release(client);
   client = NULL;
-  const kytestore_blob_io_options_t io = {.read_timeout_ms = 47, .write_timeout_ms = 83, .connections_per_disk = 2};
+  const kytestore_blob_io_options_t io = {.read_timeout_ms = 47,
+                                          .write_timeout_ms = 83,
+                                          .connections_per_disk = 2,
+                                          .max_ec_append_batch_bytes = 1536u << 10};
   assert(kytestore_blob_client_init_with_io_options(sdk_options, io, &client).code == KYTESTORE_OK);
   kytestore_blob_client_release(client);
   return 0;

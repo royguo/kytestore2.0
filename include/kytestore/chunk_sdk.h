@@ -90,17 +90,16 @@ class ChunkSdk {
     });
   }
   ChunkAppendResult AppendChunk(uint64_t id, uint64_t unique_id, uint64_t expect_offset, std::string_view data) {
-    ChunkAppendResult result;
-    kytestore_error_t error{};
-    result.code = kytestore_chunk_append_with_result(client_, id, unique_id, expect_offset, data.data(), data.size(),
-                                                     &result.info, &error);
-    result.cause_code = static_cast<kytestore_status_t>(error.cause_code);
-    if (!client_) {
-      result.code = KYTESTORE_CLOSED;
-      result.message = "Chunk SDK is closed";
-    } else
-      result.message = error.message;
-    return result;
+    return AppendReceipt([&](auto* info, auto* error) {
+      return kytestore_chunk_append_with_result(client_, id, unique_id, expect_offset, data.data(), data.size(), info,
+                                                error);
+    });
+  }
+  ChunkAppendResult AppendChunkV(uint64_t id, uint64_t unique_id, uint64_t expect_offset, const iovec* parts,
+                                 size_t count) {
+    return AppendReceipt([&](auto* info, auto* error) {
+      return kytestore_chunk_appendv_with_result(client_, id, unique_id, expect_offset, parts, count, info, error);
+    });
   }
   Status MarkChunkReadOnly(const ChunkAppendResult& mismatch) {
     if (mismatch.code != KYTESTORE_OFFSET_MISMATCH || !mismatch.info.server_replied)
@@ -221,6 +220,19 @@ class ChunkSdk {
   }
 
  private:
+  template <class Function>
+  ChunkAppendResult AppendReceipt(Function&& call) {
+    ChunkAppendResult result;
+    kytestore_error_t error{};
+    result.code = call(&result.info, &error);
+    result.cause_code = static_cast<kytestore_status_t>(error.cause_code);
+    if (!client_) {
+      result.code = KYTESTORE_CLOSED;
+      result.message = "Chunk SDK is closed";
+    } else
+      result.message = error.message;
+    return result;
+  }
   template <class Function>
   Status Invoke(Function&& function) {
     if (!client_) return {KYTESTORE_CLOSED, "Chunk SDK is closed"};

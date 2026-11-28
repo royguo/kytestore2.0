@@ -2,6 +2,7 @@
 #include <openssl/evp.h>
 
 #include <memory>
+#include <span>
 
 #include "kyte/meta/types.h"
 
@@ -23,6 +24,8 @@ struct StripeStep {
 };
 class StripeEncoder {
  public:
+  // Bytes a writer reserves for its geometry's expanded coding table.
+  static size_t TableBytes(EcLayout layout) noexcept;
   StripeStep Encode(const kyte::meta::ChunkPlan&, const kyte::meta::UawProgress*, std::string_view cached,
                     std::string_view input, uint64_t previous_window);
   // A handle serializes appends. Only an acknowledged partial stripe advances its hash.
@@ -35,6 +38,10 @@ class StripeEncoder {
     void operator()(EVP_MD_CTX* ctx) const noexcept { EVP_MD_CTX_free(ctx); }
   };
   using HashContext = std::unique_ptr<EVP_MD_CTX, FreeContext>;
+  void PrepareTables(EcLayout layout);
+  void EncodeParity(EcLayout layout, std::string_view cached, std::string_view input, std::span<std::string> parity);
+  std::vector<uint8_t> tables_;    // Expanded Cauchy coefficients shared by all writes on this writer.
+  uint16_t table_data_units_ = 0;  // Data columns in tables_; its byte count determines the parity row count.
   kyte::meta::Digest ExtendDigest(std::string_view bytes, bool first);
   HashContext accepted_, candidate_, snapshot_;
 };

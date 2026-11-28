@@ -1,6 +1,7 @@
 #include <algorithm>
 
 #include "kyte/meta/blob_validation.h"
+#include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
 Status BlobValidation::ValidatePlan(const ChunkPlan& p) {
@@ -9,8 +10,8 @@ Status BlobValidation::ValidatePlan(const ChunkPlan& p) {
   const size_t count = Slots(p.replica_type, p.ec, p.replica_count);
   if (!count || !p.key.chunk_id || !p.writer_epoch || !p.capacity_bytes || !p.unit_capacity_bytes ||
       p.replicas.size() != count ||
-      (ec && (!ValidEc(p.ec, p.replica_type) || p.layout_version != 1 || !p.packet_bytes ||
-              p.ec.stripe_size_bytes != uint64_t(k) * p.packet_bytes)))
+      (ec && (!ValidEc(p.ec, p.replica_type) || p.layout_version != EcLayoutVersion(p.replica_type) ||
+              !p.packet_bytes || p.ec.stripe_size_bytes != uint64_t(k) * p.packet_bytes)))
     return {KYTESTORE_PROTOCOL_ERROR, "invalid group geometry"};
   for (size_t i = 0; i < count; ++i) {
     const auto& r = p.replicas[i];
@@ -52,7 +53,8 @@ bool BlobReadMap::Valid(BlobId expected) const noexcept {
       if (info.replica_type != ReplicaType::EcUaw || t.group_index >= b.groups.size() || t.group_index <= last_tail ||
           !t.placement || !t.epoch || !t.version || t.protected_end <= t.parity_prefix ||
           t.protected_end - t.parity_prefix >= info.ec.stripe_size_bytes ||
-          t.parity_prefix % info.ec.stripe_size_bytes || t.redo_start >= t.redo_end || t.digest == Digest{})
+          t.parity_prefix % info.ec.stripe_size_bytes ||
+          !protocol::UawRedo::ValidWindow(info.ec, t.redo_start, t.redo_end) || t.digest == Digest{})
         return false;
       last_tail = t.group_index;
     }

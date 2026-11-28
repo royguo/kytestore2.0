@@ -56,7 +56,7 @@ PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& t
   p.unit_capacity_bytes = options_.unit_capacity;
   uint64_t capacity = options_.unit_capacity;
   if (BlobValidation::IsEc(p.replica_type)) {
-    p.layout_version = 1;
+    p.layout_version = BlobValidation::EcLayoutVersion(p.replica_type);
     p.ec = b.state.ec;
     p.packet_bytes = p.ec.stripe_size_bytes / p.ec.data_units;
     if (p.replica_type == ReplicaType::EcUaw) p.redo_capacity_bytes = options_.redo_capacity;
@@ -121,13 +121,16 @@ Status Service::ValidateUaw(const ChunkPlan& p, const UawProgress& proof, bool d
   const auto length = proof.protected_length;
   const uint64_t stripe = p.ec.stripe_size_bytes;
   const size_t k = p.ec.data_units, formal = k + p.ec.parity_units, count = formal + p.ec.parity_units;
-  if (p.replica_type != ReplicaType::EcUaw || p.layout_version != 1 || !stripe || length > p.capacity_bytes || !k ||
-      !p.ec.parity_units || stripe != k * p.packet_bytes || proof.units.size() != count || p.replicas.size() != count)
+  if (p.replica_type != ReplicaType::EcUaw || p.layout_version != BlobValidation::EcLayoutVersion(p.replica_type) ||
+      !stripe || length > p.capacity_bytes || !k || !p.ec.parity_units || stripe != k * p.packet_bytes ||
+      proof.units.size() != count || p.replicas.size() != count)
     return {KYTESTORE_CONFLICT, "UAW proof has the wrong layout or extent"};
   const auto tail = length % stripe;
   if (proof.parity_prefix != length - tail || (!proof.version && length) ||
       ((proof.tail_digest == Digest{}) != (tail == 0)))
     return {KYTESTORE_CONFLICT, "UAW parity prefix or unaligned tail digest does not match"};
+  if (tail && !protocol::UawRedo::ValidWindow(p.ec, proof.redo_window_start, proof.units[formal].valid_end))
+    return {KYTESTORE_CONFLICT, "UAW proof exceeds its redo window bounds"};
   for (size_t i = 0; i < count; ++i) {
     const auto& r = proof.units[i];
     if (!r.unit.unique_id || !SameUnit(p.replicas[i], r.unit, true) || r.group != p.key ||

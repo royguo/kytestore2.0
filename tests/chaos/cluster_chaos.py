@@ -36,7 +36,8 @@ def shuffled_cycles(values, rng, count):
 
 
 class Cluster:
-    def __init__(self, build, env, scratch, output, default_chunks=False):
+    def __init__(self, build, env, scratch, output, default_chunks=False, *, disk_options=(), image_mib=None,
+                 format_timeout_s=40):
         self.build, self.env, self.scratch, self.output = build, env, scratch, output
         self.disks = [f"cs{i}" for i in range(7)]
         self.roles = ["rs", "ms", "ms2", *self.disks]
@@ -45,6 +46,9 @@ class Cluster:
         self.ports = {}
         self.client_calls = 0
         self.default_chunks = default_chunks
+        self.disk_options = disk_options
+        self.format_timeout_s = format_timeout_s
+        self.image_mib = image_mib if image_mib is not None else (256 if default_chunks else 64)
 
     def close(self):
         for role, proc in self.live.items():
@@ -91,7 +95,7 @@ class Cluster:
         self.start("ms2")
         self.ready("ms2")
         for role in self.disks:
-            create_image(self.scratch / role / "data", 256 if self.default_chunks else 64)
+            create_image(self.scratch / role / "data", self.image_mib)
             self.start(role)
         for role in self.disks:
             self.ready(role)
@@ -113,7 +117,7 @@ class Cluster:
             disk = self.scratch / role
             args = ["kytestore_chunkserver", *disk_args(disk / "data", port=port), self.seeds,
                     f"--node-config-dir={disk / 'identity'}", "--heartbeat-interval-seconds=10",
-                    "--spdk-memory-mib=128"]
+                    "--spdk-memory-mib=128", *self.disk_options]
             if gen == 1:
                 args.append("--format-spdk")
         args[0] = self.build / args[0]
@@ -129,7 +133,8 @@ class Cluster:
     def ready(self, role):
         expression = (r"listening 127\.0\.0\.1" if role == "rs" else r"MetaServer bound namespace_id=\d+"
                       if role in ("ms", "ms2") else r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})")
-        deadline = time.monotonic() + 40
+        formatting = role in self.disks and self.generations[role] == 1
+        deadline = time.monotonic() + (self.format_timeout_s if formatting else 40)
         while time.monotonic() < deadline:
             self.check_live()
             match = re.search(expression, self.log_path(role).read_text(errors="replace"))

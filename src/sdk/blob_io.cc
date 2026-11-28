@@ -1,8 +1,12 @@
 #include "blob_io.h"
 
+#include <sys/uio.h>
+
 #include <algorithm>
+#include <array>
 #include <cstring>
 
+#include "blob_write_planner.h"
 #include "kyte/meta/blob_validation.h"
 #include "kyte/protocol/uaw_redo.h"
 #include "kytestore/log.h"
@@ -129,9 +133,9 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
   auto s = BlobValidation::ValidatePlan(p, view_.state);
   if (!s.ok()) return s;
   if (!writer_charge_.Size()) {
-    // Active/staged plans, receipts, lease snapshots and one retained UAW stripe.
-    const uint64_t retained =
-        (p.replica_type == ReplicaType::EcUaw ? p.ec.stripe_size_bytes : 0) + p.replicas.size() * 4096 + 4096;
+    // Active/staged plans, receipts, the writer's coding table and one retained UAW stripe.
+    const uint64_t retained = (p.replica_type == ReplicaType::EcUaw ? p.ec.stripe_size_bytes : 0) +
+                              StripeEncoder::TableBytes(p.ec) + p.replicas.size() * 4096 + 4096;
     if (!writer_charge_.TryGrow(retained)) return {KYTESTORE_OUT_OF_MEMORY, "writer reservation exhausted"};
   }
   if (!candidate.creation_tag) return {KYTESTORE_PROTOCOL_ERROR, "placement lacks a creation tag"};
@@ -295,18 +299,48 @@ Status BlobIo::Fail(Status s) {
   failure_ = {KYTESTORE_OUTCOME_UNKNOWN, std::move(s.message), s.cause_code ? s.cause_code : s.code};
   return failure_;
 }
-Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
+ChunkAppendResult BlobIo::AppendColumn(size_t slot, uint64_t offset, std::string_view first,
+                                       std::span<const StripeStep> following) {
+  const auto& target = plan_.replicas[slot];
+  if (following.empty()) return active_[slot]->AppendChunk(target.unit_chunk_id, target.unique_id, offset, first);
+  // The packets are adjacent in the Chunk. Their source buffers and parity stay live until every column joins.
+  std::array<iovec, ChunkSdkOptions::kMaxAppendBatch> parts;
+  parts[0] = {const_cast<char*>(first.data()), first.size()};
+  for (size_t i = 0; i < following.size(); ++i) {
+    const auto part = following[i].payloads[slot];
+    parts[i + 1] = {const_cast<char*>(part.data()), part.size()};
+  }
+  return active_[slot]->AppendChunkV(target.unit_chunk_id, target.unique_id, offset, parts.data(),
+                                     following.size() + 1);
+}
+Status BlobIo::WritePart(std::string_view& bytes, unsigned stripes, bool& redo_full) {
   const bool ec = BlobValidation::IsEc(plan_.replica_type);
   auto& t = *progress_.tail;
   BlobDirectory::Lease scratch(runtime_->memory);
   const uint64_t protection =
       ec ? plan_.ec.parity_units * (2ULL * std::min<uint64_t>(plan_.packet_bytes, tail_.size() + bytes.size()) + 512)
          : 0;
-  if (!scratch.TryGrow(protection + active_.size() * (sizeof(SlotReceipt) + 256)))
-    return {KYTESTORE_OUT_OF_MEMORY, "write workspace reservation exhausted"};
+  const auto base = protection + active_.size() * (sizeof(SlotReceipt) + 256);
+  // Reserve the complete wave before any RPC. On budget pressure, retry a smaller plan on the original input.
+  if (stripes > 1) {
+    const auto per_stripe = uint64_t{plan_.ec.parity_units} * (plan_.packet_bytes + 128ULL) +
+                            active_.size() * (sizeof(std::string_view) + 32) + sizeof(StripeStep);
+    while (stripes > 1 && !scratch.TryGrow(base + (stripes - 1) * per_stripe)) stripes /= 2;
+    bytes = bytes.substr(0, uint64_t{stripes} * plan_.ec.stripe_size_bytes);
+  }
+  if (stripes == 1 && !scratch.TryGrow(base)) return {KYTESTORE_OUT_OF_MEMORY, "write workspace reservation exhausted"};
+  std::vector<StripeStep> subsequent;
   StripeStep step;
   if (ec) {
-    step = encoder_.Encode(plan_, t.uaw ? &*t.uaw : nullptr, tail_, bytes, window_);
+    const auto* proof = t.uaw ? &*t.uaw : nullptr;
+    step = encoder_.Encode(plan_, proof, tail_, bytes.substr(0, plan_.ec.stripe_size_bytes), window_);
+    if (stripes > 1) {
+      subsequent.reserve(stripes - 1);
+      for (unsigned j = 1; j < stripes; ++j)
+        subsequent.emplace_back(
+            encoder_.Encode(plan_, proof, {},
+                            bytes.substr(size_t{j} * plan_.ec.stripe_size_bytes, plan_.ec.stripe_size_bytes), window_));
+    }
     if (!step.full) {
       const size_t first_redo = plan_.ec.data_units + plan_.ec.parity_units;
       for (size_t i = first_redo; i < step.payloads.size(); ++i)
@@ -330,7 +364,7 @@ Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
   // Replica and EC_AW publish full receipts. UAW keeps the verified per-unit ends in its tail proof.
   std::vector<SlotReceipt> receipts(t.uaw ? 0 : touched.size());
   std::vector<uint8_t> may_have_written(touched.size());
-  const auto sn = ++request_sn_;
+  const auto sn = request_sn_ += stripes;
   auto s = CheckLease();
   if (!s.ok()) return s;
   // From this point an exception or lost reply cannot prove that no bytes were written.
@@ -340,7 +374,8 @@ Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
     const auto& slot = plan_.replicas[i];
     const uint64_t offset = t.uaw ? t.uaw->units[i].valid_end : BlobValidation::FormalEnd(plan_, t.confirmed_length);
     may_have_written[j] = 1;
-    auto r = active_[i]->AppendChunk(slot.unit_chunk_id, slot.unique_id, offset, data[i]);
+    const auto physical_length = data[i].size() * stripes;
+    auto r = AppendColumn(i, offset, data[i], subsequent);
     if (!r.ok()) {
       // A local deadline, explicit server refusal or media error cannot establish a transport outage.
       if (!r.info.server_replied &&
@@ -352,8 +387,8 @@ Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
     }
     auto& a = r.info;
     if (!a.server_replied || a.cause_code || a.chunk_id != slot.unit_chunk_id || a.unique_id != slot.unique_id ||
-        a.expect_offset != offset || a.assigned_offset != offset || a.request_length != data[i].size() ||
-        a.observed_eof != offset + data[i].size() || a.node_id != slot.target.node_id ||
+        a.expect_offset != offset || a.assigned_offset != offset || a.request_length != physical_length ||
+        a.observed_eof != offset + physical_length || a.node_id != slot.target.node_id ||
         a.disk_id != slot.target.disk_id)
       return {KYTESTORE_PROTOCOL_ERROR, "ChunkServer append receipt does not match the issued unit write"};
     if (!receipts.empty()) receipts[j] = {a, plan_.writer_epoch, plan_.key.placement_revision, sn, slot.slot};
@@ -372,11 +407,11 @@ Status BlobIo::WritePart(std::string_view bytes, bool& redo_full) {
   if (t.uaw) {
     encoder_.Acknowledge(step);
     auto& proof = *t.uaw;
-    ++proof.version;
+    proof.version += stripes;
     for (const auto i : touched) {
       auto& u = proof.units[i];
       // Each reply above matched this exact start plus length. Advance only after every touched unit succeeds.
-      u.valid_end += data[i].size();
+      u.valid_end += data[i].size() * stripes;
       u.version = proof.version;
       if (u.unit.role == UnitRole::Redo) u.tail_digest = step.digest;
     }
@@ -452,16 +487,22 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
         if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
       }
       auto n = std::min<uint64_t>(bytes.size(), plan_.capacity_bytes - progress_.tail->confirmed_length);
-      if (BlobValidation::IsEc(plan_.replica_type))
-        n = std::min<uint64_t>(n, plan_.ec.stripe_size_bytes - tail_.size());
+      unsigned stripes = 1;
+      if (BlobValidation::IsEc(plan_.replica_type)) {
+        stripes = BlobWritePlanner::Stripes(n, plan_.ec.stripe_size_bytes, plan_.packet_bytes,
+                                            runtime_->max_ec_append_batch_bytes, tail_.size(),
+                                            progress_.tail->confirmed_length);
+        n = std::min<uint64_t>(n, uint64_t{stripes} * plan_.ec.stripe_size_bytes - tail_.size());
+      }
+      auto part = bytes.substr(0, n);
       bool redo_full = false;
-      s = WritePart(bytes.substr(0, n), redo_full);
+      s = WritePart(part, stripes, redo_full);
       if (redo_full) {
         s = Rotate();
         if (s.ok()) continue;
       }
       if (!s.ok()) return end_ != start && !progress_.outcome_unknown ? Fail(std::move(s)) : s;
-      bytes.remove_prefix(n);
+      bytes.remove_prefix(part.size());
     }
   } catch (const std::bad_alloc&) {
     Status oom{KYTESTORE_OUT_OF_MEMORY, {}};

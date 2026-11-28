@@ -7,6 +7,7 @@ The build links external libraries according to the enabled targets. The version
 | PhotonLibOS | https://github.com/alibaba/PhotonLibOS at 2c70e439dd1ca01065ff4412ad465e5a4e1aaa12 | Copyright The Photon Authors; Apache-2.0. See upstream LICENSE. |
 | libaio | https://codeberg.org/jmoyer/libaio 0.3.113 | Upstream authors; LGPL-2.1-or-later. See upstream COPYING. |
 | OpenSSL | system package (test: 3.5.7) | Copyright OpenSSL authors; Apache-2.0 for this version. |
+| Intel ISA-L | SDK erasure coding, from the SPDK checkout or a system development package | BSD-3-Clause. [Upstream license](https://github.com/intel/isa-l/blob/6f420b14a1e3e091bc9d15f508a54f82c007483c/LICENSE) |
 | zlib | system package (test: 1.3.1) | Copyright Jean-loup Gailly and Mark Adler; zlib license. |
 | jemalloc | Default process allocator for executables, optional with the system allocator | BSD-2-Clause, subject to upstream per-file notices. [Upstream license](https://github.com/jemalloc/jemalloc/blob/5.3.0/COPYING) |
 | Protocol Buffers | Metrics serialization, tested with 3.21.12 | BSD-3-Clause for protobuf, with separate notices for bundled components. [Upstream license](https://github.com/protocolbuffers/protobuf/blob/v3.21.12/LICENSE) |

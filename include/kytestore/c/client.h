@@ -122,6 +122,12 @@ typedef struct kytestore_append_info {
   char node_id[KYTESTORE_NODE_ID_MAX + 1];  // Identity of the responding node.
   char disk_id[KYTESTORE_DISK_ID_MAX + 1];  // Identity of the responding disk.
 } kytestore_append_info_t;
+// Append the ordered, nonempty segments as one UID-bound physical request. Each buffer is borrowed until return.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_appendv_with_result(kytestore_client_t*, uint64_t id,
+                                                                            uint64_t unique_id, uint64_t expect_offset,
+                                                                            const struct iovec* parts, size_t count,
+                                                                            kytestore_append_info_t* info,
+                                                                            kytestore_error_t* error);
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_append_with_result(kytestore_client_t*, uint64_t id,
                                                                            uint64_t unique_id, uint64_t expect_offset,
                                                                            const void* data, uint64_t length,

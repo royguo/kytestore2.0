@@ -3,22 +3,18 @@
 
 #include "blob_condition.h"
 #include "blob_executor.h"
+#include "blob_recovery_read_planner.h"
 #include "blob_runtime.h"
 
 namespace kytestore::blob {
 // All data reachable by a late donor reply belongs to this batch or its runtime.
 class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
  public:
-  struct Input {
-    size_t row;                            // Equation row used by the decoder.
-    size_t slot;                           // Physical slot supplying the row.
+  struct Input : BlobRecoveryReadPlanner::Source {
     ChunkServerTarget target;              // Expected stable disk identity.
     ChunkServerEndpoint endpoint;          // Source network address.
     uint64_t chunk;                        // Physical Chunk ID.
     uint64_t uid;                          // Expected source incarnation.
-    uint64_t offset;                       // Unit-relative source offset in bytes.
-    size_t length;                         // Requested physical bytes.
-    bool redo;                             // Read requires decoding a redo record.
     memory::InstanceBudget::Lease charge;  // Memory reserved for this source attempt.
   };
   struct Reply {
@@ -38,14 +34,15 @@ class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
         tail_(tail ? slice.tail : std::nullopt),
         deadline_(BlobDeadline::Current()),
         probe_(probe) {}
-  void Add(const kyte::meta::ReadSlice&, size_t row, size_t slot, uint64_t offset, size_t length, bool redo);
+  void Add(const kyte::meta::ReadSlice&, BlobRecoveryReadPlanner::Source);
   const Input& Source(size_t i) const { return inputs_[i]; }
-  size_t Size() const { return inputs_.size(); }
-  void Submit(size_t i);
-  bool Next(Reply&, bool allow_spare);
+  // The coordinator supplies a nonempty subset of still-unsubmitted physical slots from this batch.
+  unsigned SubmitPreferred(uint64_t choices);
+  bool Next(Reply&, uint64_t max_wait_us);
   void Finish();
 
  private:
+  void Submit(size_t i);
   void Run(size_t i);
   void Complete(Reply);
   Status Fetch(const Input&, std::string&, bool& cooling);
@@ -59,6 +56,7 @@ class BlobReadBatch : public std::enable_shared_from_this<BlobReadBatch> {
   BlobDeadline::Deadline deadline_;
   bool probe_;
   std::vector<Input> inputs_;
+  size_t preferred_ = 0;  // Coordinator-only cursor past the submitted prefix in connection-affinity order.
   std::mutex mutex_;
   BlobCondition ready_;
   std::array<Reply, kyte::meta::ReadMapInfo::kMaxSlots> replies_;

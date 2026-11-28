@@ -1,4 +1,6 @@
 #pragma once
+#include <algorithm>
+
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/record_format.h"
 
@@ -22,6 +24,22 @@ struct UawRedo {
   uint64_t previous_end = 0;     // Previous record end in the physical redo stream.
   uint64_t window_start = 0;     // Start of the live redo window in bytes.
   meta::Digest digest{};         // Digest identifying the expected logical tail.
+
+  // Maximum live bytes per redo stream, including trailers. Allow one delta per 4 KiB of a stripe while bounding
+  // the extra bytes that one recovery pass can fetch across all redo ordinals above the two-fragment baseline.
+  static constexpr uint64_t WindowLimit(kytestore::EcLayout ec) noexcept {
+    if (!meta::BlobValidation::ValidEc(ec)) return 0;
+    constexpr uint64_t kAppendBytes = 4096;
+    constexpr uint64_t kExtraRecoveryBytes = 2ULL << 20;
+    const uint64_t stripe = ec.stripe_size_bytes;
+    const uint64_t baseline = 2 * (stripe / ec.data_units) + kBytes;
+    const uint64_t target = stripe + ((stripe + kAppendBytes - 1) / kAppendBytes) * kBytes;
+    return std::min(target, baseline + kExtraRecoveryBytes / ec.parity_units);
+  }
+  // A published partial-stripe window is a nonempty physical range on a single redo stream.
+  static constexpr bool ValidWindow(kytestore::EcLayout ec, uint64_t begin, uint64_t end) noexcept {
+    return begin < end && end - begin <= WindowLimit(ec);
+  }
 
   template <class Archive, class Self>
   static void Fields(Archive& io, Self& r, uint8_t& tag) {
@@ -84,6 +102,8 @@ struct UawRedo {
           !meta::BlobValidation::SameLayout(record.layout, layout) || record.ordinal != ordinal)
         return false;
       if (first) {
+        // A freeze probe may also contain bytes before the live window. Bound only the suffix this record claims.
+        if (!ValidWindow(layout, record.window_start, end)) return false;
         last = record;
         first = false;
       } else if (record.stripe_begin != last.stripe_begin || record.window_start != last.window_start ||

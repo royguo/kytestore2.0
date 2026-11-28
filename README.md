@@ -125,7 +125,7 @@ Solid arrows show requests and dashed arrows show replies. RootServer tracks ser
 ## Core technologies
 
 - **Chunk storage.** One ChunkServer per disk runs requests to completion on Photon coroutines. ChunkFS checks page CRCs and reuses DMA buffers for eligible zero-copy I/O. SPDK blobstore uses direct AIO against the disk image. The default Chunk capacity is 64 MiB. [Chunk layout](docs/publish/chunk-layout.md)
-- **Data protection.** The SDK writes replicas or Reed–Solomon data and parity units. EC_UAW protects a partial stripe with redo. Reads can switch replicas or reconstruct missing EC data. [Protection modes](docs/publish/sdk.md#redundancy-at-blob-creation) · [Repair](docs/publish/replica-repair.md)
+- **Data protection.** The SDK writes replicas or Reed–Solomon data and parity units. The standard build uses Intel ISA-L for encoding. EC_UAW protects a partial stripe with redo. Reads can switch replicas or reconstruct missing EC data. [Protection modes](docs/publish/sdk.md#redundancy-at-blob-creation) · [Repair](docs/publish/replica-repair.md)
 - **Metadata.** RootServer and MetaServer use the metastore module for transactions against an operator-supplied MySQL database. [Metastore](docs/publish/metastore.md)
 
 ## Benchmarks

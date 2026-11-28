@@ -37,6 +37,7 @@ enum {
   KYTESTORE_BLOB_ID_TEXT_SIZE = 32,
   KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS = 30000,
   KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS = 300,
+  KYTESTORE_BLOB_DEFAULT_EC_APPEND_BATCH_BYTES = 1U << 20,
   KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS = 500,
   KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS = 5000,
   KYTESTORE_BLOB_DEFAULT_IO_THREADS = 2,
@@ -65,6 +66,9 @@ typedef struct {
   uint32_t read_timeout_ms;       // End-to-end PRead and MultiPRead budget. Zero selects 300 milliseconds.
   uint32_t write_timeout_ms;      // Append admission and transmission budget. Zero selects 300 milliseconds.
   uint32_t connections_per_disk;  // Maximum concurrent streams to a disk, 1 (default) or 2.
+  // Logical Blob bytes to combine across full EC stripes in one group. Zero selects 1 MiB.
+  // A limit smaller than two stripes sends each stripe separately. A single stripe is never split by this limit.
+  uint32_t max_ec_append_batch_bytes;
 } kytestore_blob_io_options_t;
 typedef struct {
   uint64_t capacity_bytes;                 // Inclusive range: 1 through KYTESTORE_BLOB_MAX_CAPACITY_BYTES.
@@ -97,6 +101,9 @@ typedef struct {
   size_t bytes_read;               // Valid prefix length on completion. Zero on failure.
   kytestore_blob_status_t status;  // Final status of this range, including its underlying cause.
 } kytestore_blob_read_range_t;
+// Append, PRead and MultiPRead callbacks may run inline or on a shared SDK request worker.
+// Return promptly. Blocking or long CPU work can delay unrelated handles and SDK instances in this process.
+// Hand expensive work to the application's executor and retain any buffers that work will use.
 typedef struct {
   void (*done)(void* context,
                kytestore_blob_status_t status);  // Final-status callback, NULL selects synchronous completion.

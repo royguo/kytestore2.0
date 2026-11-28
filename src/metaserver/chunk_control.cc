@@ -134,6 +134,9 @@ Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEv
       if (seal->proof && info.readable_end >= seal->seal_length) {
         Digest observed{};
         if (seal->redo) {
+          if (seal->proof->begin != seal->redo->redo_start || seal->seal_length != seal->redo->redo_end ||
+              !protocol::UawRedo::ValidWindow(seal->layout, seal->proof->begin, seal->seal_length))
+            return {KYTESTORE_CORRUPTION, "invalid returning redo window"};
           std::string window(seal->seal_length - seal->proof->begin, 0), equation;
           uint64_t got = 0;
           s = disk.ReadUnitInto(slot.unit_chunk_id, slot.unique_id, seal->proof->begin, window.data(), window.size(),
@@ -358,7 +361,7 @@ Status ChunkControl::FenceTail(const Call& call, const FenceRequest& request, Fe
     if (slot.role != UnitRole::Redo || !BlobValidation::ValidEc(layout) || cut > info.readable_end)
       return {KYTESTORE_CONFLICT, "invalid frozen redo cut"};
     // The encoder starts a new window at a snapshot once this bound is reached.
-    const uint64_t window = 2ULL * (layout.stripe_size_bytes / layout.data_units) + protocol::UawRedo::kBytes;
+    const uint64_t window = protocol::UawRedo::WindowLimit(layout);
     const auto n = std::min(cut, window);
     std::string bytes;
     s = disk.ReadChunk(slot.unit_chunk_id, cut - n, n, bytes);

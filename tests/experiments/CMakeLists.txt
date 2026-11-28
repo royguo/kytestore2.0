@@ -6,6 +6,16 @@ endfunction()
 if(KYTE_ENABLE_MYSQL)
   kyte_experiment(kyte_metaserver_create_probe metaserver_create_probe.cc kyte_metastore Threads::Threads)
   if(KYTE_ENABLE_PHOTON)
+    kyte_experiment(uaw_window_probe uaw_window_probe.cc KyteStore::sdk)
+    kyte_experiment(uaw_scenario_probe uaw_scenario_probe.cc KyteStore::sdk)
+    kyte_experiment(ec_append_packing_probe ec_append_packing_probe.cc KyteStore::sdk)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+      add_library(ec_append_receipt_shim MODULE ec_append_receipt_shim.c)
+      target_include_directories(ec_append_receipt_shim PRIVATE "${PROJECT_SOURCE_DIR}/include")
+      target_link_libraries(ec_append_receipt_shim PRIVATE ${CMAKE_DL_LIBS})
+      set_target_properties(ec_append_receipt_shim PROPERTIES C_VISIBILITY_PRESET default
+        LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+    endif()
     kyte_experiment(kyte_metaserver_mapping_probe metaserver_mapping_probe.cc kyte_rootserver kyte_metaserver kytestore_client kytestore_chunkserver_client)
     target_sources(kyte_metaserver_mapping_probe PRIVATE
       "${PROJECT_SOURCE_DIR}/src/sdk/blob_directory.cc" "${PROJECT_SOURCE_DIR}/src/sdk/blob_control_executor.cc"

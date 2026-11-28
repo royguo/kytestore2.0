@@ -51,6 +51,26 @@ target_include_directories(kyte_meta_api INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/
 target_compile_features(kyte_meta_api INTERFACE cxx_std_20)
 target_link_libraries(kyte_metaserver PUBLIC kyte_meta_api)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
+set(SPDK_ROOT "" CACHE PATH "SPDK v25.09 source/build directory")
+option(KYTE_ENABLE_ISAL "Use ISA-L for SDK erasure coding when available" ON)
+add_library(kyte_stripe_encoder STATIC src/sdk/stripe_encoder.cc)
+target_link_libraries(kyte_stripe_encoder PUBLIC OpenSSL::Crypto kytestore_util)
+set_target_properties(kyte_stripe_encoder PROPERTIES POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
+if(KYTE_ENABLE_ISAL)
+  find_path(KYTE_ISAL_INCLUDE_DIR erasure_code.h HINTS "${SPDK_ROOT}/isa-l/include" PATH_SUFFIXES isa-l)
+  find_library(KYTE_ISAL_LIBRARY NAMES isal HINTS "${SPDK_ROOT}/isa-l/.libs")
+  if(KYTE_ISAL_INCLUDE_DIR AND KYTE_ISAL_LIBRARY)
+    target_compile_definitions(kyte_stripe_encoder PRIVATE KYTE_HAVE_ISAL=1)
+    target_include_directories(kyte_stripe_encoder SYSTEM PRIVATE "${KYTE_ISAL_INCLUDE_DIR}")
+    target_link_libraries(kyte_stripe_encoder PRIVATE "${KYTE_ISAL_LIBRARY}")
+    message(STATUS "Blob EC encoder: ISA-L (${KYTE_ISAL_LIBRARY})")
+  else()
+    message(STATUS "Blob EC encoder: portable scalar (ISA-L headers or library unavailable)")
+  endif()
+else()
+  message(STATUS "Blob EC encoder: portable scalar (ISA-L disabled)")
+endif()
 target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver/control_rpc.cc src/metaserver/service.cc
   src/metaserver/placement.cc src/metaserver/placement_directory.cc
   src/metaserver/catalog.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/lifecycle.cc
@@ -62,18 +82,22 @@ target_link_libraries(kyte_metaserver PRIVATE OpenSSL::Crypto)
 
 find_package(Threads REQUIRED)
 include(CMakePackageConfigHelpers)
+add_library(kyte_recovery_read_planner STATIC src/sdk/blob_recovery_read_planner.cc)
+target_link_libraries(kyte_recovery_read_planner PRIVATE kyte_meta_api)
+set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT_CODE ON
+  CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kytestore_sdk_cpp SHARED
   src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_control_executor.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
   src/sdk/blob_io.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
-  src/sdk/blob_reader.cc src/sdk/blob_read_batch.cc
-  src/sdk/blob_read_maps.cc src/sdk/stripe_encoder.cc)
+  src/sdk/blob_reader.cc src/sdk/blob_recovery_read.cc src/sdk/blob_read_batch.cc
+  src/sdk/blob_read_maps.cc)
 add_library(KyteStore::sdk ALIAS kytestore_sdk_cpp)
 add_library(KyteStore::sdk_cpp ALIAS kytestore_sdk_cpp)
 target_compile_features(kytestore_sdk_cpp PUBLIC cxx_std_17)
 target_include_directories(kytestore_sdk_cpp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_root_client OpenSSL::Crypto kytestore_util)
-set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 12.0.0 SOVERSION 12
+target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_root_client kyte_stripe_encoder kyte_recovery_read_planner)
+set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 13.0.0 SOVERSION 13
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON INSTALL_RPATH "$ORIGIN")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(kytestore_sdk_cpp PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
@@ -86,7 +110,7 @@ install(FILES include/kytestore/c/blob.h include/kytestore/c/status.h DESTINATIO
 configure_package_config_file(cmake/KyteStoreClientConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
-  VERSION 12.0.0 COMPATIBILITY SameMajorVersion)
+  VERSION 13.0.0 COMPATIBILITY SameMajorVersion)
 install(EXPORT KyteStoreClientTargets NAMESPACE KyteStore:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
@@ -244,7 +268,6 @@ find_package(CURL 7.85 REQUIRED)
   target_link_libraries(kyte_chunk_demo PRIVATE kytestore_chunkserver_client)
 endif()
 
-set(SPDK_ROOT "" CACHE PATH "SPDK v25.09 source/build directory")
 if(KYTE_ENABLE_SPDK)
   if(NOT KYTE_ENABLE_PHOTON)
     message(FATAL_ERROR "KYTE_ENABLE_SPDK requires KYTE_ENABLE_PHOTON")
@@ -275,6 +298,9 @@ if(KYTE_ENABLE_SPDK)
       unset(SPDK_ARCHIVE CACHE)
     elseif(flag MATCHES "/lib(spdk|rte)_[^/]+[.]a$")
       list(APPEND SPDK_STATIC_LINK "-Wl,--whole-archive,${flag},--no-whole-archive")
+    elseif(IS_ABSOLUTE "${flag}" AND flag MATCHES "[.]a$")
+      # Keep SPDK's external archives inside its rescan group even when the SDK also links ISA-L.
+      list(APPEND SPDK_STATIC_LINK "-Wl,${flag}")
     elseif(flag STREQUAL "-Wl,--whole-archive" OR flag STREQUAL "-Wl,--no-whole-archive")
       # Keep each archive's registration flag indivisible: CMake may otherwise
       # deduplicate/reorder repeated flags and discard DPDK mempool constructors.

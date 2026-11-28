@@ -33,6 +33,8 @@ struct SdkOptions {
   uint32_t read_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;   // End-to-end read deadline in milliseconds.
   uint32_t write_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;  // Append send deadline in milliseconds.
   uint32_t connections_per_disk = 1;  // Physical streams sharing the SDK-wide RPC limit per disk (1 or 2).
+  // Maximum logical Blob bytes per cross-stripe Append batch. Zero selects 1 MiB. Use 1 to send stripes separately.
+  uint32_t max_ec_append_batch_bytes = KYTESTORE_BLOB_DEFAULT_EC_APPEND_BATCH_BYTES;
 };
 
 struct BlobStat {
@@ -77,8 +79,10 @@ inline Status ParseBlobId(std::string_view text, BlobId& id) {
   return detail::BlobStatus(kytestore_blob_id_parse(detail::BlobView(text), &id));
 }
 
-// The caller owns this object until Done is called. A completion may run
-// inline. A rejected submission leaves ownership with the caller immediately.
+// The caller owns this object until Done is called. A completion may run inline or on a shared SDK request worker.
+// Return promptly. Blocking or long CPU work can delay unrelated handles and SDK instances in this process.
+// Hand expensive work to the application's executor and retain any buffers that work will use.
+// A rejected submission leaves ownership with the caller immediately.
 class BlobCompletion {
  public:
   virtual ~BlobCompletion() = default;
@@ -157,7 +161,9 @@ class Sdk {
     return detail::BlobStatus(kytestore_blob_client_init_with_io_options(
         {detail::BlobView(options.rootserver_endpoints), options.request_timeout_ms, options.read_source_timeout_ms,
          options.read_source_cooldown_ms, options.max_memory_bytes, options.io_threads, options.max_inflight_rpcs},
-        {options.read_timeout_ms, options.write_timeout_ms, options.connections_per_disk}, &client_));
+        {options.read_timeout_ms, options.write_timeout_ms, options.connections_per_disk,
+         options.max_ec_append_batch_bytes},
+        &client_));
   }
   Status GetMetricsText(std::string& text) const {
     char buffer[KYTESTORE_BLOB_METRICS_TEXT_CAPACITY];

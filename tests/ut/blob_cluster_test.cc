@@ -61,6 +61,13 @@ class Cluster {
     Ok(h.Append(bytes, result), line);
     assert(result.offset == at && result.length == bytes.size());
   }
+  static void WriteAlignedTail(BlobHandle& writer, std::string_view payload, size_t at, size_t end) {
+    while (at < end) {
+      const auto n = std::min(end - at, 4096 - at % 4096);
+      Write(writer, payload.substr(at, n), at);
+      at += n;
+    }
+  }
   class Completion final : public BlobCompletion {
    public:
     void Done(Status s) noexcept override { promise.set_value(std::move(s)); }
@@ -302,10 +309,15 @@ class Cluster {
     constexpr size_t tail_start = 5 * 32768;
     Write(partial, payload.substr(0, tail_start + 65539), 0);
     Write(partial, payload.substr(tail_start + 65539, 17), tail_start + 65539);
+    constexpr size_t tail_end = tail_start + 3 * 32768 + 8192;
+    WriteAlignedTail(partial, payload, tail_start + 65556, tail_end);
     Ok(partial.Close());
+    const auto sealed = Groups(snapshot).front();
+    assert(sealed.uaw->units.back().valid_end - sealed.uaw->redo_window_start >
+           2 * sealed.plan.packet_bytes + kyte::protocol::UawRedo::kBytes);
     degraded(snapshot, 0, {0, 1}, tail_start + 17, payload.substr(tail_start + 17, 97));
     degraded(snapshot, 0, {0}, tail_start - 91, payload.substr(tail_start - 91, 91 + 65553));
-    VerifyReplacement(snapshot, payload.substr(0, tail_start + 65556));
+    VerifyReplacement(snapshot, payload.substr(0, tail_end));
 
     VerifyPartialFailure({2U << 20, ReplicaType::EcUaw, "lost-parity"}, 7 * packet, 10, packet, payload);
     VerifyPartialFailure({2U << 20, ReplicaType::EcUaw, "lost-data"}, 7 * packet, 7, 31, payload);
@@ -324,7 +336,7 @@ class Cluster {
     }
   }
 
-  static constexpr size_t kLostStripe = 512U << 10, kLostEnd = kLostStripe + 65536 + 68;
+  static constexpr size_t kLostStripe = 128U << 10, kLostEnd = kLostStripe + 65536 + 68;
   void CreatingWriter() {
     Sdk isolated;
     Ok(isolated.Initialize(OutageOptions({address_, 20000})));
@@ -462,14 +474,15 @@ class Cluster {
 
   void LostWriter() {
     BlobId id;
-    Ok(sdk_.CreateBlob({2U << 20, ReplicaType::EcUaw, "lost-process"}, id));
+    Ok(sdk_.CreateBlob({2U << 20, ReplicaType::EcUaw, "lost-process", {8, 3, kLostStripe}}, id));
     BlobHandle writer;
     Ok(sdk_.OpenBlob(id, BlobOpenMode::Append, writer));
     const auto units = Groups(id);
     Pause("ARM " + units.front().plan.replicas.back().target.disk_id);
     const auto bytes = Payload(kLostEnd);
     Write(writer, std::string_view(bytes).substr(0, kLostStripe), 0);
-    Write(writer, std::string_view(bytes).substr(kLostStripe, 65536 + 37), kLostStripe);
+    // The frozen redo history exceeds the old two-fragment probe. MS has no check-in for this writer.
+    WriteAlignedTail(writer, bytes, kLostStripe, kLostEnd - 31);
     Write(writer, std::string_view(bytes).substr(kLostEnd - 31), kLostEnd - 31);
     Pause("ACK");  // The fixture kills this process before any Checkin or Close.
   }

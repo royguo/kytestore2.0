@@ -1,6 +1,7 @@
 #pragma once
 #include "blob_executor.h"
 #include "blob_read_planner.h"
+#include "blob_recovery_read_planner.h"
 #include "blob_runtime.h"
 #include "kyte/protocol/read_sources.h"
 #include "stripe_encoder.h"
@@ -98,7 +99,10 @@ class BlobIo {
   Status FinishSync();
   Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
   std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
-  Status WritePart(std::string_view, bool& redo_full);
+  ChunkAppendResult AppendColumn(size_t slot, uint64_t offset, std::string_view first,
+                                 std::span<const StripeStep> following);
+  // May shorten bytes to the largest attempted batch admitted by the workspace budget.
+  Status WritePart(std::string_view& bytes, unsigned stripes, bool& redo_full);
   Status ReadMapped(ReadAttempt&, uint64_t, char*, size_t, size_t&);
   Status LocateSlice(uint64_t, size_t, kyte::meta::ReadSlice&, bool fetch);
   Status ReadRange(ReadAttempt&, uint64_t, char*, size_t, kyte::meta::ReadSlice, BlobReadPlanner::Policy);
@@ -108,8 +112,10 @@ class BlobIo {
                     char*, const VerifiedRead* verified = nullptr);
   Status ReadSliceData(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, size_t slots, uint64_t local,
                        char*, const VerifiedRead*);
-  Status Recover(ReadAttempt&, const kyte::meta::ReadSlice&, EcLayout, uint64_t local, uint64_t eligible, char*,
-                 const VerifiedRead*);
+  Status RunRecoveryRead(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, uint64_t local,
+                         uint64_t alternatives, char*, const VerifiedRead*);
+  Status ReadEcSources(ReadAttempt&, const kyte::meta::ReadSlice&, const BlobRecoveryReadPlanner::Plan&, uint64_t local,
+                       char*, std::span<const char* const> borrowed);
 
   Status CheckLease() const;
   void LogControlFailure(const char* operation, const Status&, uint64_t group = 0) const;
