@@ -1,5 +1,7 @@
 # Blob data path and control plane audit
 
+See the November 28 review for the current findings and validation status. [Blob correctness and data safety](blob-correctness-review.md)
+
 On November 25, 2026, the five independently built chaos suites passed on the working tree based on `0dc0c5a`. Fresh SDK processes read back the acknowledged Blob bytes in all 48 cluster trials. Two campaigns covered all eight faults with replication, aligned EC and UAW EC. A call interrupted before its receipt could leave a prefix of the offered bytes. The oracle checked that prefix and the offset of the next successful append. These runs used loopback services, SPDK AIO files and MySQL 8.4.13. SSD power loss, cross-host latency and sustained throughput require separate evidence. [Test counts, seeds, binary hashes and probe results](../../tests/chaos/results/2026-11-25-sdk-and-cluster/acceptance.json) · [Test entry points](../../tests/README.md#independent-chaos-suites)
 
 ## Production gates

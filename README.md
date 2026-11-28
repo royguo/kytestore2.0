@@ -130,6 +130,8 @@ Solid arrows show requests and dashed arrows show replies. RootServer tracks ser
 
 ## Benchmarks
 
+Browse results by workload and tested revision in the [benchmark archive](docs/benchmarks/README.md).
+
 ## Build from source
 
 Run these commands from the top of an extracted source archive or a Git checkout on **Ubuntu 24.04 x86-64**. This is the production configuration used by CI, with Clang 16, libc++, MySQL support and SPDK AIO.
