@@ -80,7 +80,7 @@ Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-
 
 ## Other test suites
 
-开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](../docs/benchmarks/2026-11-22/chunk-io-engines.md)
+开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](../docs/benchmarks/storage-engines.md#chunk-io-engines)
 
 ```sh
 python3 tests/benchmarks/run.py chunkserver --mode io-engines --trials 6 \
@@ -310,7 +310,7 @@ build-release/crc_bench hardware 1048576 512
 build-release/crc_bench portable 1048576 512
 ```
 
-原位覆盖实验在新建的 SPDK AIO 镜像中定点修改同一 spdk blob，重启 ChunkServer 后通过 RPC 验证全部字节。默认用例包括两次页提交之间强杀。`--mode aligned` 从用户逻辑 4 KiB 对齐地址开始写。`--mode byte-offset` 覆盖任意字节起点、边界旧页 CRC 错误、跨 EOF 扩展和校验零数据填充间隙。[运行命令](../docs/discussion/chunk-pwrite.md#历史-spdk-aio-覆盖写实验) [强杀及读回记录](experiments/results/2026-11-18-blob-overwrite.json) [对齐对照](experiments/results/2026-11-18-aligned-pwrite.json) [字节寻址实验](experiments/results/2026-11-18-byte-pwrite.json)
+原位覆盖实验在新建的 SPDK AIO 镜像中定点修改同一 spdk blob，重启 ChunkServer 后通过 RPC 验证全部字节。默认用例包括两次页提交之间强杀。`--mode aligned` 从用户逻辑 4 KiB 对齐地址开始写。`--mode byte-offset` 覆盖任意字节起点、边界旧页 CRC 错误、跨 EOF 扩展和校验零数据填充间隙。[运行命令](../docs/discussion/chunk-pwrite.md#historical-spdk-aio-overwrite-experiment) [强杀及读回记录](experiments/results/2026-11-18-blob-overwrite.json) [对齐对照](experiments/results/2026-11-18-aligned-pwrite.json) [字节寻址实验](experiments/results/2026-11-18-byte-pwrite.json)
 
 `benchmarks/results/` 保留逐轮性能记录。公开副本统一了开发机路径、测试机名称和归档成员的属主信息。发生变化的产物可用[公开证据摘要](public-evidence.json)核对原件和公开副本各自的 SHA-256。
 `experiments/archive/` 是历史 A/B 脚本，需要对应时期冻结的二进制；新实验使用上面的当前入口。
@@ -326,7 +326,7 @@ Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排�
 服务端 HTTP OpenMetrics 与 SDK 通过应用 exporter 暴露的 OpenMetrics 能被真实 Prometheus 查询。
 `chunkserver_bench --client-sample-every 0|1|64` 与服务端 `--sample-every` 独立控制；
 `--metrics-output` 包含 Client 请求/组阶段和队列高水位。
-多轮证据和复现方法见 [Client 性能报告](../docs/benchmarks/2026-11-17/client-metrics-performance.md)。
+多轮证据和复现方法见 [Client 性能报告](../docs/benchmarks/observability.md#client-metrics-performance)。
 
 ### MetaServer placement
 

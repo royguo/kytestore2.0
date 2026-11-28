@@ -1,8 +1,8 @@
 # Blob read routing and Chunk repair
 
-**Status.** The six ordered changes are implemented. The [SDK contract](../publish/sdk.md), [MS contract](../publish/metaserver.md) and [routing measurements](../benchmarks/2026-11-25/blob-read-routing.md) describe the shipped behavior and its verification.
+**Status.** The six ordered changes are implemented. The [SDK contract](../publish/sdk.md), [MS contract](../publish/metaserver.md) and [routing measurements](../benchmarks/blob-reads.md#blob-read-routing) describe the shipped behavior and its verification.
 
-The readiness review reproduced an acknowledged append that could not check in after an unrelated repair, a stale read handle that could not use a repaired secondary, and a multi-stripe read that exhausted its deadline on a single stalled disk. In the routing experiment, 12,288 healthy reads went to the first of three replicas. An SDK prototype distributed them equally with the same RPC count. These results motivate the order below. [Readiness review](blob-io-readiness.md) · [Experiment](../benchmarks/2026-11-25/blob-replica-read-selection.md)
+The readiness review reproduced an acknowledged append that could not check in after an unrelated repair, a stale read handle that could not use a repaired secondary, and a multi-stripe read that exhausted its deadline on a single stalled disk. In the routing experiment, 12,288 healthy reads went to the first of three replicas. An SDK prototype distributed them equally with the same RPC count. These results motivate the order below. [Readiness review](blob-io-readiness.md) · [Experiment](../benchmarks/blob-reads.md#blob-replica-read-selection)
 
 ## Delivery order
 
@@ -90,7 +90,7 @@ Read Open caches the published map. A read in the visible range uses a local bin
 | A reconstructed UAW tail fails its digest | An additional eligible row unlocks every previously untried subset containing it. Implied zero rows stay fixed. Return verified bytes, an integrity error on exhaustion, or a deadline error when verification runs out of time. |
 | Many handles or late donors retain resources | Per-SDK admission includes handles, maps, disk lanes, staging and EC workspaces. Closing a handle returns its reservation. A late donor owns its reservation until completion. |
 
-[Read implementation](../../src/sdk/blob_io.cc) · [Handle scheduling](../../src/sdk/blob_handle.h) · [Per-disk RPC lanes](../../src/client/client_core.cc) · [Degraded batches](../../src/sdk/blob_read_batch.cc) · [Measurements](../benchmarks/2026-11-25/blob-read-routing.md)
+[Read implementation](../../src/sdk/blob_io.cc) · [Handle scheduling](../../src/sdk/blob_handle.h) · [Per-disk RPC lanes](../../src/client/client_core.cc) · [Degraded batches](../../src/sdk/blob_read_batch.cc) · [Measurements](../benchmarks/blob-reads.md#blob-read-routing)
 
 ## Verification and operating limits
 
@@ -98,7 +98,7 @@ The live cluster test opens an independent reader before replacing a sealed seco
 
 A private Create carries an opaque creation tag. The responding disk supplies its own local UID. MS persists the verified UID before scheduling conditional deletion. A missing unit, a different tag or an unavailable target leaves discovery pending with backoff. Operators can inspect those attempts through the MS `inspect_creation` counter. [MS maintenance contract](../publish/metaserver.md)
 
-The routing benchmark records per-disk read counts, latency for cold and warmed handles, and byte comparisons after a stalled data disk. The repair benchmark measures foreground reads on a target that is concurrently copying and verifying a sealed unit. [Measurements](../benchmarks/2026-11-25/blob-read-routing.md)
+The routing benchmark records per-disk read counts, latency for cold and warmed handles, and byte comparisons after a stalled data disk. The repair benchmark measures foreground reads on a target that is concurrently copying and verifying a sealed unit. [Measurements](../benchmarks/blob-reads.md#blob-read-routing)
 
 On November 25 the Clang/libc++ build passed all 66 unified tests, including the 14-CS live fixture, mock and MySQL MS transactions, metrics and binary module boundaries. Two MS chaos runs each executed 128 trials with mocked dependencies. Seeds `251125` and `251126` used configured fault probabilities of 50,000 and 75,000 parts per million, respectively. Each run hit all 12 injection sites. Together the runs re-created MS service instances 7,862 times and verified 9,901,821 bytes against the data oracle. [Chaos driver](../../tests/chaos/metaserver_chaos.cc)
 

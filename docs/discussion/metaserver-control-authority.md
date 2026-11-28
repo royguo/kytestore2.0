@@ -13,7 +13,7 @@ The current implementation persists per-slot isolation, uses an indexed inspecti
 
 ### Verification of the implemented path
 
-The MS service tests use two service instances and a controlled store clock. They cover duplicate hints, a healthy disk returning before the grace period, loss of an authorized staging object, a full spare, a concurrent trim and UID reuse during cleanup. The real-process Blob test pauses a bound CS before writer close, verifies the bytes directly on the newly installed CS and through a fresh SDK handle, then resumes the old CS and checks its conditional deletion. It exercises three replicas, EC AW 2+1, and EC UAW 2+1 with a partial final stripe. [MS isolation tests](../../tests/ut/metaserver_service_test.cc) · [Real-process scenarios](../../tests/ut/blob_cluster_test.cc) · [MySQL group fetch measurements](../benchmarks/2026-11-25/metaserver-group-fetch.md)
+The MS service tests use two service instances and a controlled store clock. They cover duplicate hints, a healthy disk returning before the grace period, loss of an authorized staging object, a full spare, a concurrent trim and UID reuse during cleanup. The real-process Blob test pauses a bound CS before writer close, verifies the bytes directly on the newly installed CS and through a fresh SDK handle, then resumes the old CS and checks its conditional deletion. It exercises three replicas, EC AW 2+1, and EC UAW 2+1 with a partial final stripe. [MS isolation tests](../../tests/ut/metaserver_service_test.cc) · [Real-process scenarios](../../tests/ut/blob_cluster_test.cc) · [MySQL group fetch measurements](../benchmarks/metaserver.md#metaserver-group-fetch)
 
 ## Baseline at the start of the audit
 

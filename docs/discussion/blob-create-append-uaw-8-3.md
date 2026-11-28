@@ -1,6 +1,6 @@
 # Blob Create and Append design review
 
-This discussion records the design before the first implementation. The first release treats data and parity shard counts as parameters of one EC_UAW mode. On rotation it retains the confirmed tail and redo in the old group and installs an empty successor at the old EOF. The published SDK contract describes current behavior and supported operations. [SDK contract](../publish/sdk.md#ec-creation-and-healthy-io)
+This discussion records the design before the first implementation. The first release treats data and parity shard counts as parameters of one EC_UAW mode. On rotation it retains the confirmed tail and redo in the old group and installs an empty successor at the old EOF. The published SDK contract describes current behavior and supported operations. [SDK contract](../publish/sdk.md#redundancy-at-blob-creation)
 
 ## Baseline before implementation
 
@@ -17,7 +17,7 @@ The first batch of targets is 8+3 UAW. The table below retains the baseline from
 
 One SDK call generates an internal operation ID and keeps it across retries on other MS instances. With two instances sharing MySQL, the second can return the already committed BlobId. If every reply is lost, the SDK returns `OutcomeUnknown` and clears the output ID. A new application-level Create gets a new operation ID. Looking up the name reveals its current binding. Concurrent reuse of that name can prevent the caller from determining which Create established the earlier binding. [SDK retries](../../src/sdk/blob_directory.cc) · [Integration test](../../tests/ut/mysql_ms_test.cc)
 
-Create updates the Blob sequence row for its namespace inside the transaction. Even Creates with different names contend for that row until the preceding transaction commits. The earlier MySQL experiment preallocated IDs, so it did not measure this wait. Measure concurrent Creates of distinct names through the SDK, MS and MySQL with one and then two MS instances before deciding whether to reserve IDs in batches. [ID allocation](../../src/metaserver/service.cc) · [MySQL locking reads](../../src/metaserver/mysql/store.cc) · [Earlier experiment](../benchmarks/2026-11-24/metaserver-create.md)
+Create updates the Blob sequence row for its namespace inside the transaction. Even Creates with different names contend for that row until the preceding transaction commits. The earlier MySQL experiment preallocated IDs, so it did not measure this wait. Measure concurrent Creates of distinct names through the SDK, MS and MySQL with one and then two MS instances before deciding whether to reserve IDs in batches. [ID allocation](../../src/metaserver/service.cc) · [MySQL locking reads](../../src/metaserver/mysql/store.cc) · [Earlier experiment](../benchmarks/metaserver.md#metaserver-create)
 
 ## Proposed rules for initial Create, Append and PRead support
 

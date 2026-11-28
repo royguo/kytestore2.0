@@ -116,7 +116,7 @@ Total `*_receive_bytes_total` represents the bytes of the received body. `*_send
 
 `sampled_poll_gap_*` only covers the interval between adjacent SPDK polls when sampling data IO is not completed. Idle sleep and waiting before the first poll are not included, as they are already covered by backend_io. The gauges of the DMA pool are read by the owner and placed in the snapshot, and the helper does not access the active pool or coroutine context.
 
-For verification and write path attribution, see [Hierarchical performance report](../benchmarks/2026-11-17/io-layer-performance.md).
+For verification and write path attribution, see [Hierarchical performance report](../benchmarks/observability.md#io-layer-performance).
 
 
 ## Queue monitoring

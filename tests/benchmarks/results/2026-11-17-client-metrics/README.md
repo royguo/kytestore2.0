@@ -2,7 +2,7 @@
 
 2026-11-17。每目录包含 1 次预热 + 5 次交错试验、4 个完整 variant；每次验证写入/读取数据。
 `results.csv` 不含预热，`*-stages.csv` 为分层计时与队列高水位，`provenance.json` 记录命令、CPU 范围与二进制/Client SHA256。
-`summary.csv` 为五轮中位数及 P99 范围。[解释报告](../../../../docs/benchmarks/2026-11-17/client-metrics-performance.md)。
+`summary.csv` 为五轮中位数及 P99 范围。[解释报告](../../../../docs/benchmarks/observability.md#client-metrics-performance)。
 
 - before：此前服务端分层版本 `/tmp/kytestore-layers-release` 的完整产物。
 - counters/default/all：同一份当前 Release 二进制，Client 采样 0/64/1；服务端均固定 64。

@@ -35,7 +35,7 @@ Default DMA pool: 32 buffers of 64 pages, or 8 MiB, allocated/registered once.
 Waiters yield instead of blocking the OS owner. Leases and pending acquisitions
 must drain before Close. Ordinary heap memory uses the executable's jemalloc
 selection and `kytestore::memory::New<T>`/`MakeUnique<T>` helpers; it does not use
-SPDK DMA memory. See [memory and performance](../benchmarks/2026-11-17/single-node-performance.md).
+SPDK DMA memory. See [memory and performance](../benchmarks/chunkserver-memory.md#single-node-performance).
 
 This eliminates the former ChunkFS-to-SPDK staging allocation and copy in the
 batch path. TCP, page framing, output strings and SDK boundaries still have

@@ -1,6 +1,6 @@
 # IO layers evidence (2026-11-17)
 
-See [report](../../../../docs/benchmarks/2026-11-17/io-layer-performance.md) and `medians.csv`.
+See [report](../../../../docs/benchmarks/observability.md#io-layer-performance) and `medians.csv`.
 
 - `historical/`: one warmup + five interleaved trials, exact frozen pre/post RPC CRC binaries,
   32 callers, one Chunk, 64 KiB, 32 calls/caller, 64 MiB per phase.

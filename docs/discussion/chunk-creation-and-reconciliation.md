@@ -27,7 +27,7 @@ The metastore session rejects COMMIT after any failed statement. The no-op dupli
 
 An application that immediately writes a freshly created ID makes two successive MS calls, CreateBlob and OpenWrite, before preparing the replicas. This is the cost of allowing a different process to acquire the first writer. Choosing a writer during ordinary Create could block that process. Measure create-to-first-write as well as isolated Create latency.
 
-An experiment using the production metastore connection pool exercises the transaction with durable redo and binlog, including the operation and reverse-name indexes. It checks all committed objects, repeats a create after the name has moved, and replays an original name conflict after the name becomes free. [Measurements and reproduction](../benchmarks/2026-11-24/metaserver-create.md)
+An experiment using the production metastore connection pool exercises the transaction with durable redo and binlog, including the operation and reverse-name indexes. It checks all committed objects, repeats a create after the name has moved, and replays an original name conflict after the name becomes free. [Measurements and reproduction](../benchmarks/metaserver.md#metaserver-create)
 
 ## Opening or rotating a writable Chunk
 
@@ -57,7 +57,7 @@ For long-lived writers, the proposed optimization is one optional, background `P
 
 Put the lookahead on active writers with data queued or demonstrated throughput. Use outstanding bytes plus recent append throughput times measured preparation p99 and a safety margin to choose a trigger. At 1 GiB/s, 10 ms of lead covers 10.24 MiB. This is a sizing example. Bound in-flight creates per writer, process and disk, and give foreground work priority. Skip an empty or idle writer and a tail with no remaining Blob capacity beyond it. An unused thin instance still costs a header, journal, metadata and some physical space on each disk.
 
-Even with all candidates ready, a boundary-crossing call waits for the authoritative AddChunk commit and its data acknowledgements. In a healthy pipeline its extra preparation wait is approximately `max(0, preparation_time - overlap_time)`. A slow disk, an early Sync, or an abrupt burst can exceed the lead. Measure cold write-open, first append, same-segment append and crossing append separately. Count ready-candidate hits, wait for the slowest CS, MS commit time, abandoned reservations, disk Busy and user-visible p99. Run against a sustained writer, many small empty Blobs, a slow replica and a writer crash on each side of activation. Verify returned offsets and the unique active successor after restart. [Historical single-disk Create measurements](../benchmarks/2026-11-19/README.md)
+Even with all candidates ready, a boundary-crossing call waits for the authoritative AddChunk commit and its data acknowledgements. In a healthy pipeline its extra preparation wait is approximately `max(0, preparation_time - overlap_time)`. A slow disk, an early Sync, or an abrupt burst can exceed the lead. Measure cold write-open, first append, same-segment append and crossing append separately. Count ready-candidate hits, wait for the slowest CS, MS commit time, abandoned reservations, disk Busy and user-visible p99. Run against a sustained writer, many small empty Blobs, a slow replica and a writer crash on each side of activation. Verify returned offsets and the unique active successor after restart. [Historical single-disk Create measurements](../benchmarks/chunkserver-io.md#chunk-costs)
 
 ## Reconciling an interrupted create
 

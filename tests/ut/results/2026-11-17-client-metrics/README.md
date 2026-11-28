@@ -11,4 +11,4 @@
 
 `ut.log`/`*-cases.csv` 为最终结果，`summary.json`/`coverage.txt`/`manifest.json` 为干净覆盖率；
 完整 HTML/JSON 在 `/tmp/kyte-client-metrics-coverage-final`。SHA 为执行时实际二进制，manifest 的 HEAD 是父提交，
-不是未经提交改造的代码 SHA。性能另见 [本轮报告](../../../../docs/benchmarks/2026-11-17/client-metrics-performance.md)。
+不是未经提交改造的代码 SHA。性能另见 [本轮报告](../../../../docs/benchmarks/observability.md#client-metrics-performance)。
