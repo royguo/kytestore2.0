@@ -152,9 +152,9 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static Status ValidateUaw(const ChunkPlan&, const UawProgress&, bool durable);
   static Status SetProgress(Transaction&, BlobRecord&, const WriterProgress&);
   uint64_t Enqueue(Transaction&, const GroupRecord&, const ReplicaSlot&, decltype(ReplicaWork::action),
-                   uint64_t revision, uint64_t not_before = 0);
+                   uint64_t revision, uint64_t not_before = 0, StorePage* batch = nullptr);
   static void StoreWork(Transaction&, ReplicaWork, uint64_t ready_at, StorePage* batch = nullptr);
-  void Retire(Transaction&, GroupRecord&);
+  void Retire(Transaction&, GroupRecord&, bool batch_deletes = false);
   void RetireUnconfirmedBindings(Transaction&, const BlobRecord&);
   void EnqueueBindingCleanup(Transaction&, const GroupRecord&, size_t slot, uint64_t revision);
   void ExpireSessions(Transaction&, uint32_t limit);

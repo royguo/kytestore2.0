@@ -7,10 +7,11 @@
 
 namespace kyte::meta {
 uint64_t Service::Enqueue(Transaction& tx, const GroupRecord& g, const ReplicaSlot& slot,
-                          decltype(ReplicaWork::action) action, uint64_t revision, uint64_t not_before) {
+                          decltype(ReplicaWork::action) action, uint64_t revision, uint64_t not_before,
+                          StorePage* batch) {
   const auto id = ids_.TakeInTransaction(tx, IdKind::Task);
   StoreWork(tx, {{id, 0, revision}, g.blob, {g.chunk.plan.key, slot}, std::move(action)},
-            std::max(not_before, tx.NowMicros()));
+            std::max(not_before, tx.NowMicros()), batch);
   return id;
 }
 void Service::StoreWork(Transaction& tx, ReplicaWork work, uint64_t ready_at, StorePage* batch) {

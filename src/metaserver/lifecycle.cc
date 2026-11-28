@@ -6,7 +6,7 @@
 #include "kyte/protocol/read_sources.h"
 
 namespace kyte::meta {
-void Service::Retire(Transaction& tx, GroupRecord& g) {
+void Service::Retire(Transaction& tx, GroupRecord& g, bool batch_deletes) {
   if (g.state == GroupState::Retired) return;
   const bool frozen_tail = g.freeze_operation_id && g.state == GroupState::Active;
   g.state = GroupState::Retired;
@@ -21,23 +21,24 @@ void Service::Retire(Transaction& tx, GroupRecord& g) {
     g.chunk.seal_length = 0;
     g.chunk.uaw.reset();
   }
+  StorePage tickets;
+  if (batch_deletes) tickets.reserve(3 * g.chunk.plan.replicas.size());
   for (const auto& slot : g.chunk.plan.replicas) {
     const auto i = slot.slot;
     if (g.delete_revisions[i]) continue;  // An existing UID-bound cleanup survives retirement.
-    if (!slot.unique_id) {
-      g.delete_revisions[i] = revision;
-      Enqueue(tx, g, slot, DeleteWork{g.creation_tag}, revision);
-      continue;
-    }
     g.delete_revisions[i] = revision;
-    if (g.freeze_operation_id && !g.durable[i]) {
+    if (slot.unique_id && g.freeze_operation_id && !g.durable[i]) {
       // The old unit may be frozen, still writable, or already absent. One
       // UID-bound inspection can finish cleanup in each of those states.
       EnqueueBindingCleanup(tx, g, i, revision);
     } else {
-      Enqueue(tx, g, slot, DeleteWork{}, revision);
+      // A missing UID requires discovery by creation tag. Publish fresh tickets and their two indexes
+      // in the same transaction as the retired group, including when a suffix reuses its logical offsets.
+      Enqueue(tx, g, slot, DeleteWork{slot.unique_id ? 0 : g.creation_tag}, revision, 0,
+              batch_deletes ? &tickets : nullptr);
     }
   }
+  if (!tickets.empty()) tx.InsertNew(std::move(tickets));
   g.verify_task = 0;
   g.verified_tail.reset();
   g.seal_digest.reset();
@@ -329,10 +330,27 @@ void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end) {
       Save(tx, g);
     }
   }
-  for (const auto& [key, row] : tx.Range({Table::Mapping, id, end}, {Table::Mapping, id, UINT64_MAX}, SIZE_MAX)) {
-    auto g = Group(tx, std::get<uint64_t>(row));
-    Retire(tx, g);
-    tx.Erase(key);
+  // The Blob lock covers the entire decision. Detach the exact old group identities before a new writer can
+  // reuse these offsets. Bound each mapping query and reuse the bulk group lookup for multi-group cuts.
+  for (;;) {
+    auto mappings = tx.Range({Table::Mapping, id, end}, {Table::Mapping, id, UINT64_MAX}, ReadMapBlock::kMaxGroups);
+    if (mappings.empty()) break;
+    if (mappings.size() == 1) {
+      auto group = Group(tx, std::get<uint64_t>(mappings.front().second));
+      Retire(tx, group);
+      tx.Erase(mappings.front().first);
+      break;
+    }
+    std::vector<uint64_t> ids;
+    ids.reserve(mappings.size());
+    for (const auto& entry : mappings) ids.push_back(std::get<uint64_t>(entry.second));
+    auto groups = tx.ReadGroups(ids);
+    if (groups.size() != mappings.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "missing suffix groups"}};
+    for (size_t i = 0; i < groups.size(); ++i) {
+      Retire(tx, groups[i], true);
+      tx.Erase(mappings[i].first);
+    }
+    if (mappings.size() < ReadMapBlock::kMaxGroups) break;
   }
   b.state.sealed_prefix_end = end;
   b.state.synced_end = std::min(b.state.synced_end, end);

@@ -356,6 +356,41 @@ struct Cases {
     Ok(f.b->GetChunks(f.call, id, {12300, 1}, view));
     assert(view.chunks.size() == 1 && view.chunks[0].mapped_length == 1 && view.chunks[0].seal_length == 2);
   }
+  static void RetiredSuffix() {
+    Fixture f;
+    const auto blob = Create(f, "reused-suffix");
+    const auto writer = Open(f, blob, Session(f).session_id);
+    auto group = writer.view.state.open_tail->plan;
+    WriterProgress progress{Position(writer)};
+    std::vector<ChunkPlan> removed;
+    for (unsigned i = 0; i < 4; ++i) {
+      progress.tail = f.chunks.Write(group, "ab");
+      if (i) removed.push_back(group);
+      if (i == 3) break;
+      auto next = Rotate(f, progress, group.key);
+      progress.position = {writer.owner, next.map_version, next.old_adopted_end};
+      group = next.active;
+    }
+    Decision<AdoptedEnd> end;
+    Ok(f.a->CloseWriter(f.Mut(), progress, end));
+    const auto truncate = f.Mut();
+    f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
+    assert(f.a->TruncateBlob(truncate, blob, 1, end).code == KYTESTORE_OUTCOME_UNKNOWN);
+    f.Restart();
+    Ok(f.b->TruncateBlob(truncate, blob, 1, end));
+    assert(std::get<AdoptedEnd>(end).adopted_end == 1);
+    const auto replacement = Open(f, blob, Session(f).session_id);
+    const auto& fresh = replacement.view.state.open_tail->plan;
+    assert(fresh.blob_start == 1);
+    Ok(f.a->CloseWriter(f.Mut(), {Position(replacement), f.chunks.Write(fresh, "xy")}, end));
+    for (unsigned i = 0; i < 3; ++i) Ok(f.Pump());
+    for (const auto& old : removed)
+      for (const auto& slot : old.replicas) assert(!f.chunks.units.contains({slot.unit_chunk_id, slot.slot}));
+    for (const auto& slot : fresh.replicas) assert(f.chunks.units.contains({slot.unit_chunk_id, slot.slot}));
+    BlobReadMap map;
+    Ok(f.b->OpenRead(f.call, blob, map));
+    assert(map.info.eof == 3 && map.Locate(1, 1).target);
+  }
   static void Recovery() {
     {
       Fixture fresh;
@@ -1376,6 +1411,7 @@ int Entry(int, char**) {
   Cases::PrivateCreation();
   Fixture replicated;
   ReplicaContract(replicated);
+  Cases::RetiredSuffix();
   Cases::Recovery();
   Cases::PartitionedRemoval(ReplicaType::Replica, 3, true, true);
   Cases::PartitionedRemoval(ReplicaType::EcAw, 2, true, false);
