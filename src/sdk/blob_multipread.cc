@@ -1,3 +1,5 @@
+#include <cstring>
+
 #include "blob_io.h"
 
 namespace kytestore::blob {
@@ -92,7 +94,8 @@ class BlobIo::MultiReadPass {
   struct Rpc {
     size_t first;                      // First constituent in the physically ordered fragment array.
     size_t count;                      // Number of adjacent fragments in this unit RPC.
-    size_t bytes;                      // Total payload received directly into caller buffers.
+    size_t bytes;                      // Unique source bytes received directly into caller buffers.
+    bool overlaps;                     // At least two destinations request some of the same source bytes.
     kytestore_blob_status_t result{};  // Verified completion or a failure to narrow before publishing results.
     bool tried = false;                // A direct source was eligible for this exact interval.
     bool cooling = false;              // An existing health entry suppressed the direct RPC.
@@ -212,6 +215,20 @@ class BlobIo::MultiReadPass {
     return part_count_ != 0;
   }
 
+  char* Destination(const Fragment& part) const { return static_cast<char*>(ranges_[part.range].buffer) + part.output; }
+
+  // Sorted starts ensure the preceding fragment with the farthest end contains the entire shared prefix. Its
+  // own prefix has already been filled. Public MultiPRead validation guarantees disjoint output buffers.
+  void ScatterVerified(std::span<const Fragment> parts) {
+    const Fragment* covering = &parts.front();
+    for (const auto& part : parts.subspan(1)) {
+      const size_t start = part.offset - covering->offset;
+      const size_t shared = std::min(part.length, covering->length - start);
+      if (shared) std::memcpy(Destination(part), Destination(*covering) + start, shared);
+      if (part.length > shared) covering = &part;
+    }
+  }
+
   void Direct(Rpc& rpc) {
     const auto& first = parts_[rpc.first];
     const auto& group = groups_[first.group];
@@ -222,16 +239,27 @@ class BlobIo::MultiReadPass {
       rpc.result = {KYTESTORE_UNAVAILABLE, 0};
     } else {
       std::array<iovec, BlobReadPlanner::kMaxSegments> buffers;
-      for (size_t i = 0; i < rpc.count; ++i) {
-        const auto& p = parts_[rpc.first + i];
-        buffers[i] = {static_cast<char*>(ranges_[p.range].buffer) + p.output, p.length};
+      const auto parts = parts_.subspan(rpc.first, rpc.count);
+      size_t vectors = 0;
+      if (rpc.overlaps) {
+        size_t received = 0;
+        for (const auto& part : parts) {
+          const size_t shared = std::min<size_t>(part.length, received - (part.offset - first.offset));
+          if (shared < part.length) {
+            buffers[vectors++] = {Destination(part) + shared, part.length - shared};
+            received += part.length - shared;
+          }
+        }
+      } else {
+        for (const auto& part : parts) buffers[vectors++] = {Destination(part), part.length};
       }
       const auto deadline = BlobDeadline::Current();
       BlobDeadline direct(deadline.Capped(deadline.Remaining() / 2));
       rpc.tried = true;
-      const auto status = io_.disks_.Read(io_.id_, route.Source(first.slot), first.offset, {buffers.data(), rpc.count},
+      const auto status = io_.disks_.Read(io_.id_, route.Source(first.slot), first.offset, {buffers.data(), vectors},
                                           rpc.bytes, false, rpc.cooling, attempt_.slots.get(), rpc.count > 1);
       rpc.result = {status.code, status.cause_code};
+      if (status.ok() && rpc.overlaps && !deadline.Expired()) ScatterVerified(parts);
       if (status.ok() && deadline.Expired()) rpc.result = {KYTESTORE_DEADLINE_EXCEEDED, 0};
       if (!rpc.result.code) {
         io_.runtime_->metrics.Served(BlobMetrics::Direct);
@@ -294,8 +322,9 @@ class BlobIo::MultiReadPass {
       const size_t packet = ec_.data_units ? ec_.stripe_size_bytes / ec_.data_units : 0;
       const size_t target = competing ? parts[i].length : std::max(packet, policy_.unit_bytes);
       size_t bytes = 0;
-      const auto count = BlobReadPlanner::Contiguous(parts.subspan(i), target, bytes);
-      jobs_[jobs++] = {i, count, bytes};
+      bool overlaps = false;
+      const auto count = BlobReadPlanner::Contiguous(parts.subspan(i), target, bytes, overlaps);
+      jobs_[jobs++] = {i, count, bytes, overlaps};
       largest = std::max(largest, bytes);
       i += count;
     }

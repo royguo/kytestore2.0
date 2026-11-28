@@ -610,7 +610,9 @@ class Cluster {
     // Cross an ordinary PRead boundary, request overlapping input including a duplicate, and leave an empty slot.
     BlobReadRange overlap[] = {
         {packet - 3, first.data(), 7}, {packet - 3, second.data(), 7}, {7, nullptr, 0}, {packet, first.data() + 9, 3}};
+    const auto before_overlap = Metric(sdk, direct);
     Ok(handle.MultiPRead(overlap, std::size(overlap)));
+    assert(Metric(sdk, direct) - before_overlap == 2);
     for (const auto& r : overlap) {
       assert(!r.status.code && r.bytes_read == r.length);
       if (r.length)

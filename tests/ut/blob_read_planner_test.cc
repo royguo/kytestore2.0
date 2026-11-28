@@ -56,20 +56,30 @@ static void CheckSparseWindows() {
                              {0, 1, 12, 2, 7, 0, false}}};
   BlobReadPlanner::Order(parts);
   size_t bytes = 0;
-  assert(BlobReadPlanner::Contiguous(parts, 64, bytes) == 3 && bytes == 14 && parts[0].range == 3);
-  assert(BlobReadPlanner::Contiguous(parts, 12, bytes) == 2 && bytes == 12);
-  for (size_t i = 3; i < parts.size(); ++i)
-    assert(BlobReadPlanner::Contiguous(std::span(parts).subspan(i), 64, bytes) == 1);
+  bool overlaps = false;
+  assert(BlobReadPlanner::Contiguous(parts, 64, bytes, overlaps) == 3 && bytes == 14 && parts[0].range == 3);
+  assert(BlobReadPlanner::Contiguous(parts, 12, bytes, overlaps) == 2 && bytes == 12);
+  assert(!overlaps);
+  assert(BlobReadPlanner::Contiguous(std::span(parts).subspan(3), 4, bytes, overlaps) == 2 && bytes == 8 && overlaps);
+  for (size_t i = 4; i < parts.size(); ++i)
+    assert(BlobReadPlanner::Contiguous(std::span(parts).subspan(i), 64, bytes, overlaps) == 1);
+  const std::array<Part, 5> nested{{{0, 0, 100, 8, 0, 0, false},
+                                    {0, 0, 101, 2, 1, 0, false},
+                                    {0, 0, 102, 7, 2, 0, false},
+                                    {0, 0, 108, 3, 3, 0, false},
+                                    {0, 0, 112, 2, 4, 0, false}}};
+  assert(BlobReadPlanner::Contiguous(nested, 11, bytes, overlaps) == 4 && overlaps && bytes == 11);
+  assert(BlobReadPlanner::Contiguous(nested, 8, bytes, overlaps) == 2 && overlaps && bytes == 8);
   std::array<Part, BlobReadPlanner::kMaxSegments + 1> many{};
   for (size_t i = 0; i < many.size(); ++i) {
     many[i].offset = i;
     many[i].length = 1;
   }
-  assert(BlobReadPlanner::Contiguous(many, 1024, bytes) == BlobReadPlanner::kMaxSegments &&
+  assert(BlobReadPlanner::Contiguous(many, 1024, bytes, overlaps) == BlobReadPlanner::kMaxSegments &&
          bytes == BlobReadPlanner::kMaxSegments);
   // Adjacent offsets on opposite sides of the same UAW group's proof boundary require separate reads.
   many[1].tail = true;
-  assert(BlobReadPlanner::Contiguous(many, 1024, bytes) == 1 && bytes == 1);
+  assert(BlobReadPlanner::Contiguous(many, 1024, bytes, overlaps) == 1 && bytes == 1);
 }
 
 int Entry(int, char**) {

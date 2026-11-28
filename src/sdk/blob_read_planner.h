@@ -42,18 +42,23 @@ class BlobReadPlanner {
     auto key = [](const Fragment& p) { return std::tie(p.group, p.tail, p.slot, p.offset, p.range, p.output); };
     std::sort(parts.begin(), parts.end(), [&](const Fragment& a, const Fragment& b) { return key(a) < key(b); });
   }
-  // Consume an exact contiguous prefix for one physical RPC. Holes, duplicate source bytes and proof changes
-  // start another RPC. A single larger packet is already bounded by the public request limit.
-  static size_t Contiguous(std::span<const Fragment> parts, size_t target, size_t& bytes) {
+  // Return the contiguous source union within one unit and proof. A fully covered request costs no wire bytes,
+  // including when the first packet is larger than the target. The caller has already sorted the fragments.
+  static size_t Contiguous(std::span<const Fragment> parts, size_t target, size_t& bytes, bool& overlaps) {
     const auto& first = parts.front();
     bytes = first.length;
+    overlaps = false;
     size_t count = 1;
     while (count < std::min(parts.size(), kMaxSegments)) {
       const auto& next = parts[count];
       if (next.group != first.group || next.slot != first.slot || next.tail != first.tail ||
-          next.offset != first.offset + bytes || bytes >= target || next.length > target - bytes)
+          next.offset - first.offset > bytes)
         break;
-      bytes += next.length;
+      const size_t covered = std::min<size_t>(next.length, bytes - (next.offset - first.offset));
+      const size_t extra = next.length - covered;
+      if (extra && (bytes >= target || extra > target - bytes)) break;
+      overlaps |= covered != 0;
+      bytes += extra;
       ++count;
     }
     return count;
