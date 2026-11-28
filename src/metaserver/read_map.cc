@@ -57,6 +57,12 @@ class ReadMapBuilder {
 };
 
 Status Service::OpenRead(const Call& c, BlobId id, BlobReadMap& out) {
+  bool unchanged = false;
+  return ReadMapIfChanged(c, {id}, out, unchanged);
+}
+Status Service::ReadMapIfChanged(const Call& c, const ReadMapStamp& cached, BlobReadMap& out, bool& unchanged) {
+  const auto id = cached.blob;
+  unchanged = false;
   BlobReadMap snapshot;
   const auto started = std::chrono::steady_clock::now();
   auto status = Transact(c, Access::ReadMap, [&](Transaction& tx) -> Status {
@@ -68,6 +74,16 @@ Status Service::OpenRead(const Call& c, BlobId id, BlobReadMap& out) {
                      b.ec, b.replica_count};
     if (!snapshot.Valid(id) || b.sealed_prefix_end < b.first_valid_offset || b.sealed_prefix_end > b.CapacityEnd())
       return {KYTESTORE_CORRUPTION, "invalid Blob read boundaries"};
+    // An active tail can grow without a new routing revision. Test its confirmed length in the same
+    // repeatable-read snapshot used below so growth, Close or truncation can return the new map in this RPC.
+    if (cached.map_version == b.map_version && cached.first == b.first_valid_offset &&
+        cached.eof >= b.sealed_prefix_end && cached.eof <= b.CapacityEnd()) {
+      const auto tail = blob.active ? tx.Required<GroupRecord>({Table::Group, blob.active}).confirmed : 0;
+      if (cached.eof - b.sealed_prefix_end == tail) {
+        unchanged = true;
+        return {};
+      }
+    }
     ReadMapBuilder builder(snapshot);
     while (snapshot.info.eof < b.sealed_prefix_end) {
       if (uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started)
@@ -93,7 +109,7 @@ Status Service::OpenRead(const Call& c, BlobId id, BlobReadMap& out) {
     }
     return {};
   });
-  if (status.ok()) out = std::move(snapshot);
+  if (status.ok() && !unchanged) out = std::move(snapshot);
   return status;
 }
 }  // namespace kyte::meta

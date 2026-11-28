@@ -126,11 +126,24 @@ Status BlobDirectory::OpenRead(BlobId id, kyte::meta::BlobReadMap& map, Lease& r
   std::string output;
   return Exchange(Wire::Op::OpenRead, id, request, input.data, output, encoded, &map, &retained);
 }
+Status BlobDirectory::RefreshReadMap(const kyte::meta::ReadMapStamp& cached, kyte::meta::BlobReadMap& map,
+                                     Lease& retained, bool& unchanged) {
+  Lease encoded(memory_);
+  kyte::meta::RowWriter input;
+  input(cached);
+  kyte::meta::OperationId request{};
+  std::string output;
+  unchanged = false;
+  return Exchange(Wire::Op::RefreshReadMap, cached.blob, request, input.data, output, encoded, &map, &retained,
+                  &unchanged);
+}
 Status BlobDirectory::Exchange(Wire::Op op, BlobId blob, kyte::meta::OperationId& id, std::string& input,
-                               std::string& output, Lease& encoded, kyte::meta::BlobReadMap* map, Lease* retained) {
+                               std::string& output, Lease& encoded, kyte::meta::BlobReadMap* map, Lease* retained,
+                               bool* unchanged) {
 #ifdef KYTE_BLOB_DATA_CLIENT
   if (kytestore_io_current())
-    return BlobControlExecutor::Call([&] { return Exchange(op, blob, id, input, output, encoded, map, retained); });
+    return BlobControlExecutor::Call(
+        [&] { return Exchange(op, blob, id, input, output, encoded, map, retained, unchanged); });
 #endif
   const auto scope = blob.high;
   auto budget = metas_.Budget(BlobDeadline::Current().Capped(timeout_us_).Remaining());
@@ -180,7 +193,19 @@ Status BlobDirectory::Exchange(Wire::Op op, BlobId blob, kyte::meta::OperationId
                   business.code = static_cast<Code>(result.code);
                   business.cause = static_cast<Code>(result.cause_code);
                   business.message = std::move(result.message);
-                  if (business.ok() && map) return Wire::ReceiveReadMap(fd, h, reader, blob, *map, deadline, retained);
+                  if (business.ok() && map) {
+                    if (unchanged) {
+                      bool matched = false;
+                      reader(matched);
+                      if (matched) {
+                        if (reader.bytes != input)
+                          return {Code::kProtocolError, "incorrect cached read map confirmation"};
+                        *unchanged = true;
+                        return {};
+                      }
+                    }
+                    return Wire::ReceiveReadMap(fd, h, reader, blob, *map, deadline, retained);
+                  }
                   if (business.ok()) {
                     encoded.Grow(reader.bytes.size() + 32);
                     output.assign(reader.bytes);

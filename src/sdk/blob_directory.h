@@ -28,6 +28,7 @@ class BlobDirectory {
   using Wire = kyte::protocol::MetaIoWire;
   using Lease = memory::InstanceBudget::Lease;
   Status OpenRead(BlobId id, kyte::meta::BlobReadMap& map, Lease& retained);
+  Status RefreshReadMap(const kyte::meta::ReadMapStamp&, kyte::meta::BlobReadMap&, Lease&, bool& unchanged);
   Status Remove(BlobId, std::optional<std::string_view> name);
   Status Truncate(BlobId, uint64_t end);
   Status FTruncate(BlobId, uint64_t before, uint64_t& first);
@@ -119,7 +120,7 @@ class BlobDirectory {
     return {KYTESTORE_OUTCOME_UNKNOWN, "unexpected metadata decision type", KYTESTORE_PROTOCOL_ERROR};
   }
   Status Exchange(Wire::Op, BlobId, kyte::meta::OperationId&, std::string&, std::string&, Lease&,
-                  kyte::meta::BlobReadMap* map = nullptr, Lease* retained = nullptr);
+                  kyte::meta::BlobReadMap* map = nullptr, Lease* retained = nullptr, bool* unchanged = nullptr);
   struct Snapshot {
     Lease charge;                            // Memory reservation for the directory snapshot.
     kyte::root::ServiceDirectory directory;  // Discovered namespace and MetaServer routes.

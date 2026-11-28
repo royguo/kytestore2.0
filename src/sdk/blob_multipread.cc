@@ -55,7 +55,9 @@ class BlobIo::MultiReadPass {
       });
       const auto deadline = BlobDeadline::Current();
       BlobDeadline lookup(cached ? deadline.Capped(deadline.Remaining() / 2) : deadline);
-      eof_status = io_.runtime_->read_maps.Refresh(io_.id_, BlobMetrics::EndOfFile, io_.read_map_);
+      const bool empty_suffix =
+          std::all_of(ranges_.begin(), ranges_.end(), [&](const auto& r) { return r.offset >= end; });
+      eof_status = io_.runtime_->read_maps.Refresh(io_.id_, BlobMetrics::EndOfFile, io_.read_map_, empty_suffix);
     }
     ReadView(eof_status);
     // EOF discovery and source exhaustion spend the same refresh allowance. All physical borrowers have joined.

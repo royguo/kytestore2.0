@@ -82,7 +82,7 @@ Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bo
   // Public admission has checked the exclusive end for overflow. A discarded prefix stays out of range.
   if (!speculative && !writer_ && offset + length > read_map_->map.info.eof && offset >= read_map_->map.info.first) {
     attempt.refreshed = true;
-    s = runtime_->read_maps.Refresh(id_, BlobMetrics::EndOfFile, read_map_);
+    s = runtime_->read_maps.Refresh(id_, BlobMetrics::EndOfFile, read_map_, offset >= read_map_->map.info.eof);
   }
   if (s.ok()) s = ReadMapped(attempt, offset, data, length, read);
   if (attempt.refresh_reason && kyte::protocol::ReadSources::SourceFailure(s.code) && !attempt.refreshed &&

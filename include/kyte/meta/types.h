@@ -176,6 +176,12 @@ struct ReadView {
   std::optional<MapCursor> next;    // Continuation for the next map page.
 };
 
+struct ReadMapStamp {
+  BlobId blob{};             // Logical Blob whose map the reader already holds.
+  uint64_t first = 0;        // First retained absolute byte in that cached view.
+  uint64_t eof = 0;          // Published absolute end observed by that reader.
+  uint64_t map_version = 0;  // Routing revision. Zero requests an unconditional snapshot.
+};
 // A read handle keeps the visible ranges and physical routes. Writer proofs and
 // maintenance records stay on MS. Every group in a Blob has the same slot ordering.
 struct ReadMapInfo {

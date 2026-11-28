@@ -55,12 +55,15 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
   Wire::Header h;
   if (!Wire::Decode(request, h)) return;
   std::string input;
-  if ((h.op == Wire::Op::OpenRead && h.size != 2 * sizeof(uint64_t)) || !Wire::Receive(fd, h, input, header_deadline))
+  if ((h.op == Wire::Op::OpenRead && h.size != 2 * sizeof(uint64_t)) ||
+      (h.op == Wire::Op::RefreshReadMap && h.size != 5 * sizeof(uint64_t)) ||
+      !Wire::Receive(fd, h, input, header_deadline))
     return;
   // Large committed maps can span many blocks. The caller's foreground budget
   // covers this snapshot, while the initial header and request body stay bounded.
-  const auto deadline =
-      h.op == Wire::Op::OpenRead ? v2::local::IoDeadline(h.timeout_us) : header_deadline.Capped(h.timeout_us);
+  const auto deadline = h.op == Wire::Op::OpenRead || h.op == Wire::Op::RefreshReadMap
+                            ? v2::local::IoDeadline(h.timeout_us)
+                            : header_deadline.Capped(h.timeout_us);
   RowReader r(input);
   RowWriter output;
   Status s;
@@ -88,13 +91,22 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<std::monostate, uint64_t>(r, output,
                                                          [&](auto id, auto&) { return service->CloseSession(m, id); });
           break;
+        case Wire::Op::RefreshReadMap:
         case Wire::Op::OpenRead: {
-          BlobId id{};
-          r(id);
+          ReadMapStamp cached{};
+          if (h.op == Wire::Op::RefreshReadMap) {
+            r(cached);
+            if (!cached.map_version || cached.first > cached.eof) RecordFormat::Invalid();
+          } else {
+            r(cached.blob);
+          }
           if (!r.bytes.empty()) RecordFormat::Invalid();
           BlobReadMap map;
-          s = service->OpenRead(call, id, map);
-          if (s.ok()) {
+          bool unchanged = false;
+          s = service->ReadMapIfChanged(call, cached, map, unchanged);
+          if (s.ok() && unchanged) {
+            output(true, cached);
+          } else if (s.ok()) {
             Wire::SendReadMap(fd, h, map, deadline);
             return;
           }

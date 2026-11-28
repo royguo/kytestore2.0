@@ -3,11 +3,18 @@
 #include <chrono>
 
 namespace kytestore::blob {
-Status BlobReadMaps::Open(BlobId id, View& out) try {
+Status BlobReadMaps::Open(BlobId id, View& out, bool compare) try {
   BlobDirectory::Lease retained(memory_);
   kyte::meta::BlobReadMap fresh;
-  auto status = directory_.OpenRead(id, fresh, retained);
-  if (status.ok()) {
+  bool unchanged = false;
+  Status status;
+  if (compare) {
+    const auto& old = out->map.info;
+    status = directory_.RefreshReadMap({id, old.first, old.eof, old.map_version}, fresh, retained, unchanged);
+  } else {
+    status = directory_.OpenRead(id, fresh, retained);
+  }
+  if (status.ok() && !unchanged) {
     retained.Grow(sizeof(Snapshot) + 64);
     out = std::make_shared<Snapshot>(Snapshot{std::move(retained), std::move(fresh)});
   }
@@ -18,11 +25,16 @@ Status BlobReadMaps::Open(BlobId id, View& out) try {
   return {KYTESTORE_INTERNAL, {}};
 }
 
-Status BlobReadMaps::Refresh(BlobId id, BlobMetrics::Refresh reason, View& view) {
+Status BlobReadMaps::Refresh(BlobId id, BlobMetrics::Refresh reason, View& view, bool empty_suffix) {
   if (reason == BlobMetrics::EndOfFile) {
     // A reader crossing EOF must observe a Sync or writer Close that finished before this read.
     metrics_.Refreshed(reason);
-    return Open(id, view);
+    // Compare only when the entire read is at or past the cached EOF. A response that serves bytes uses
+    // normal routing validation. Small maps take the existing full-snapshot path.
+    constexpr size_t kCompareGroups = 32;
+    return Open(
+        id, view,
+        empty_suffix && view && !view->map.blocks.empty() && view->map.blocks.front().groups.size() >= kCompareGroups);
   }
   const Key key{id.high, id.low, view ? view->map.info.map_version : 0, view ? view->map.info.eof : 0};
   std::shared_ptr<Pending> request;

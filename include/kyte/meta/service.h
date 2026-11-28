@@ -53,6 +53,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status RenewSession(const Call&, BlobId, uint64_t session_id, uint64_t renew_sn, SessionLease&) override;
   Status CloseSession(const Mutation&, uint64_t session_id) override;
   Status OpenRead(const Call&, BlobId, BlobReadMap&) override;
+  Status ReadMapIfChanged(const Call&, const ReadMapStamp&, BlobReadMap&, bool& unchanged);
   Status StatBlob(const Call&, BlobId, BlobState&) override;
   Status GetChunks(const Call&, BlobId, const ChunkRange&, ReadView& view) override;
   Status OpenWrite(const Mutation&, BlobId, uint64_t session_id, Decision<WriteView>&) override;

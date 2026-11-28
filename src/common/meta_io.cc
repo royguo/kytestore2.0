@@ -21,7 +21,7 @@ bool MetaIoWire::Decode(const ControlFrame::Frame& f, Header& h) {
   r(h.op, h.scope, h.timeout_us, h.id.high, h.id.low, h.size, h.crc);
   const auto prefix = f.size() - r.bytes.size();
   r(checksum);
-  return checksum == Crc32c({f.data(), prefix}) && h.op <= Op::ConfirmSync && h.scope && h.timeout_us &&
+  return checksum == Crc32c({f.data(), prefix}) && h.op <= Op::RefreshReadMap && h.scope && h.timeout_us &&
          h.size <= kMaxBody && (!Mutation(h.op) || h.id.high || h.id.low);
 }
 bool MetaIoWire::Receive(int fd, const Header& h, std::string& data, const v2::local::IoDeadline& deadline) {
@@ -33,9 +33,11 @@ bool MetaIoWire::SendReadMap(int fd, const Header& h, const meta::BlobReadMap& m
   const auto count = static_cast<uint32_t>(map.blocks.size());
   for (uint32_t i = 0;; ++i) {
     meta::RowWriter body;
-    if (!i)
-      body(meta::Status{}, uint32_t{0}, map.info, count);
-    else
+    if (!i) {
+      body(meta::Status{}, uint32_t{0});
+      if (h.op == Op::RefreshReadMap) body(false);
+      body(map.info, count);
+    } else
       body(i);
     if (count) body(map.blocks[i]);
     ControlFrame::Frame frame;

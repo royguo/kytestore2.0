@@ -113,6 +113,8 @@ class RecordFormat {
          v.link_count, v.open_tail, v.synced_end, v.ec, v.replica_count);
     else if constexpr (std::is_same_v<U, MapCursor>)
       io(v.blob, v.map_version, v.next_offset);
+    else if constexpr (std::is_same_v<U, ReadMapStamp>)
+      io(v.blob, v.first, v.eof, v.map_version);
     else if constexpr (std::is_same_v<U, ReadMapInfo>)
       io(v.blob, v.capacity, v.first, v.eof, v.map_version, v.replica_type, v.ec, v.replica_count);
     else if constexpr (std::is_same_v<U, ReadGroup>)

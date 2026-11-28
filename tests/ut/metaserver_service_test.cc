@@ -237,6 +237,19 @@ struct Cases {
     BlobReadMap map;
     Ok(f.a->OpenRead(f.call, id, map));
     assert(map.Valid(id) && map.blocks.front().groups.size() == 2 && map.info.eof == 12302);
+    ReadMapStamp stamp{id, map.info.first, map.info.eof, map.info.map_version};
+    BlobReadMap replacement;
+    bool same = false;
+    Ok(f.b->ReadMapIfChanged(f.call, stamp, replacement, same));
+    assert(same && replacement.blocks.empty());
+    // Active check-in may advance EOF without changing the routing revision.
+    --stamp.eof;
+    Ok(f.a->ReadMapIfChanged(f.call, stamp, replacement, same));
+    assert(!same && replacement.Valid(id) && replacement.info.eof == map.info.eof);
+    stamp.eof = map.info.eof;
+    ++stamp.first;
+    Ok(f.a->ReadMapIfChanged(f.call, stamp, replacement, same));
+    assert(!same && replacement.info.first == map.info.first);
     ReadView view;
     Ok(f.a->GetChunks(f.call, id, {0, UINT64_MAX}, view));
     assert(view.chunks.size() == 1 && view.state.synced_end == 12302 &&
