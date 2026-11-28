@@ -144,6 +144,7 @@ class BlobIo {
   std::string tail_;
   StripeEncoder encoder_;
   kyte::meta::OperationId close_id_{}, prepare_id_{}, sync_id_{};
+  bool certified_here_ = false;  // This handle received a successful Sync at its current EOF.
   bool protect_partial_tail_ = false;
   std::optional<kyte::meta::ChunkKey> replace_candidate_;
   uint64_t failed_create_slots_ = 0;

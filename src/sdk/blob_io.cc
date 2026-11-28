@@ -473,7 +473,10 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
     return {KYTESTORE_INVALID_ARGUMENT, "aligned EC append requires a full-stripe offset and length"};
   // Sync only publishes a monotonic watermark. A lost reply can be retried at
   // the same EOF; a new Append takes a new snapshot and retains tail protection.
-  if (!bytes.empty()) sync_id_ = {};
+  if (!bytes.empty()) {
+    sync_id_ = {};
+    certified_here_ = false;
+  }
   // A public Append can cross both stripe and group boundaries. Retain its start until every step has receipts.
   // Once any step has advanced the writer, a later failure leaves the application with an uncertain outcome.
   const auto start = end_;
@@ -546,6 +549,18 @@ Status BlobIo::Sync(uint64_t& synced_end) {
     auto s = Activate();
     if (!s.ok()) return s;
   }
+  if (certified_here_) {
+    // The same handle has kept this EOF since its last successful barrier. MS still checks the live owner.
+    DurableEnd confirmed;
+    const auto key = progress_.tail ? std::optional{progress_.tail->key} : std::nullopt;
+    auto s = dir_.Request(Op::ConfirmSync, id_, confirmed, progress_.position, key, end_);
+    if (!s.ok()) return s;
+    if (confirmed.synced_end != end_ || confirmed.map_version < progress_.position.map_version)
+      return {KYTESTORE_PROTOCOL_ERROR, "invalid repeated Sync confirmation"};
+    view_.state.map_version = progress_.position.map_version = confirmed.map_version;
+    synced_end = end_;
+    return {};
+  }
   if (!sync_id_.high && !sync_id_.low && progress_.tail && progress_.tail->confirmed_length &&
       end_ > view_.state.synced_end) {
     const auto& t = *progress_.tail;
@@ -563,7 +578,10 @@ Status BlobIo::Sync(uint64_t& synced_end) {
       if (unit_end(i) % protocol::kPayloadBytes) protect_partial_tail_ = true;
   }
   auto s = FinishSync();
-  if (s.ok()) synced_end = end_;
+  if (s.ok()) {
+    certified_here_ = true;
+    synced_end = end_;
+  }
   return s;
 }
 // The handle FIFO has drained. A writer must resolve any pending activation, stop renewal and obtain the

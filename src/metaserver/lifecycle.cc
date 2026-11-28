@@ -442,6 +442,29 @@ Status Service::SyncWriter(const Mutation& m, const WriterProgress& w, uint64_t 
                   return {};
                 });
 }
+Status Service::ConfirmSync(const Call& call, const WriterPosition& position, const std::optional<ChunkKey>& key,
+                            uint64_t end, DurableEnd& out) {
+  DurableEnd result;
+  auto s = Transact(call, Access::ReadMap, [&](Transaction& tx) -> Status {
+    BlobRecord b;
+    auto status = WriterCheck(tx, position, b);
+    if (!status.ok()) return status;
+    // Read fencing, the published group and its certified boundary from one database snapshot.
+    if (b.state.synced_end != end || end < b.state.sealed_prefix_end || (key ? key->chunk_id : 0) != b.active)
+      return {KYTESTORE_CONFLICT, "certified Blob boundary or active group changed"};
+    if (key) {
+      const auto& g = tx.Required<GroupRecord>({Table::Group, b.active});
+      if (g.state != GroupState::Active || g.chunk.plan.key != *key || g.confirmed != end - b.state.sealed_prefix_end)
+        return {KYTESTORE_CONFLICT, "certified active tail changed"};
+    } else if (end != b.state.sealed_prefix_end) {
+      return {KYTESTORE_CONFLICT, "certified sealed boundary changed"};
+    }
+    result = {end, b.state.map_version};
+    return {};
+  });
+  if (s.ok()) out = result;
+  return s;
+}
 Status Service::ProbeTail(const Call& call, BlobId id, uint64_t offset, bool tail_cut,
                           std::optional<TailBound>& bound) {
   BlobState state;

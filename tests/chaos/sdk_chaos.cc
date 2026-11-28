@@ -705,6 +705,15 @@ class Peers {
         return;
       }
       body(Decision<DurableEnd>{DurableEnd{end, 2}});
+    } else if (h.op == Op::ConfirmSync) {
+      WriterPosition position;
+      std::optional<ChunkKey> key;
+      uint64_t end;
+      RowReader reader(input);
+      reader(position, key, end);
+      if (!reader.bytes.empty() || !key || end || position.owner.blob.high != kId.high || h.id != OperationId{})
+        operation_changed_ = true;
+      body(DurableEnd{end, 2});
     } else if (h.op == Op::Close)
       body(Decision<AdoptedEnd>{Pending{1000}});
     else if (h.op == Op::EndSession)

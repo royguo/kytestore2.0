@@ -62,6 +62,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots,
                     Decision<DurableEnd>&) override;
   Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) override;
+  Status ConfirmSync(const Call&, const WriterPosition&, const std::optional<ChunkKey>&, uint64_t,
+                     DurableEnd&) override;
   Status TruncateBlob(const Mutation&, BlobId, uint64_t new_length, Decision<AdoptedEnd>&) override;
   Status FTruncateBlob(const Mutation&, BlobId, uint64_t before_offset, Decision<RetainedStart>&) override;
   Status QueryOperation(const Call&, const OperationQuery&, OperationState&) override;

@@ -202,6 +202,8 @@ struct Cases {
     p.tail = f.chunks.Write(rotation.active, "bb");
     auto sync = f.Mut();
     Decision<DurableEnd> barrier;
+    DurableEnd repeat{};
+    assert(f.a->ConfirmSync(f.call, p.position, rotation.active.key, 12302, repeat).code == KYTESTORE_CONFLICT);
     assert(f.a->SyncWriter(f.Mut(), p, 12302, 3, barrier).code == KYTESTORE_CONFLICT);
     assert(f.a->SyncWriter(sync, p, 12302, 7, barrier).code == KYTESTORE_BUSY);
     // An unavailable historical receipt must never take ownership of the writer.
@@ -225,6 +227,13 @@ struct Cases {
     f.Restart();
     Ok(f.b->SyncWriter(sync, p, 12302, 7, barrier));
     assert(std::get<DurableEnd>(barrier).synced_end == 12302);
+    Ok(f.a->ConfirmSync(f.call, p.position, rotation.active.key, 12302, repeat));
+    assert(repeat.synced_end == 12302 && repeat.map_version == std::get<DurableEnd>(barrier).map_version);
+    assert(f.b->ConfirmSync(f.call, p.position, first.key, 12302, repeat).code == KYTESTORE_CONFLICT);
+    assert(f.b->ConfirmSync(f.call, p.position, rotation.active.key, 12303, repeat).code == KYTESTORE_CONFLICT);
+    auto old_writer = p.position;
+    ++old_writer.owner.epoch;
+    assert(f.b->ConfirmSync(f.call, old_writer, rotation.active.key, 12302, repeat).code == KYTESTORE_CONFLICT);
     BlobReadMap map;
     Ok(f.a->OpenRead(f.call, id, map));
     assert(map.Valid(id) && map.blocks.front().groups.size() == 2 && map.info.eof == 12302);

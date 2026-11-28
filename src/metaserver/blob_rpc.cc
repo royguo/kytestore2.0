@@ -130,6 +130,12 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<Decision<std::monostate>, BlobId>(
               r, output, [&](auto id, auto& out) { return service->DeleteBlob(m, id, out); });
           break;
+        case Wire::Op::ConfirmSync:
+          s = InvokeBlobMethod<DurableEnd, WriterPosition, std::optional<ChunkKey>, uint64_t>(
+              r, output, [&](const auto& position, const auto& group, auto end, auto& out) {
+                return service->ConfirmSync(call, position, group, end, out);
+              });
+          break;
         case Wire::Op::Sync:
           s = InvokeBlobMethod<Decision<DurableEnd>, WriterProgress, uint64_t, uint64_t>(
               r, output, [&](const auto& progress, auto end, auto slots, auto& out) {
