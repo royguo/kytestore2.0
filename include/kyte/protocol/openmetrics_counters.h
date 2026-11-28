@@ -1,5 +1,6 @@
 #pragma once
 
+#include <charconv>
 #include <cstdint>
 #include <initializer_list>
 #include <string>
@@ -33,7 +34,9 @@ class OpenMetricsCounters {
       text_.push_back('}');
     }
     text_.push_back(' ');
-    text_.append(std::to_string(count)).push_back('\n');
+    char digits[20];  // UINT64_MAX has 20 decimal digits.
+    auto end = std::to_chars(digits, digits + sizeof(digits), count).ptr;
+    text_.append(digits, end).push_back('\n');
   }
   void Gauge(std::string_view name, uint64_t value) {
     GaugeFamily(name);

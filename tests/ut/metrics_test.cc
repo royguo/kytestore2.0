@@ -14,6 +14,7 @@
 #include "kyte/file_chunk_fs.h"
 #include "kyte/maintenance_scheduler.h"
 #include "kyte/photon_chunk.h"
+#include "kyte/protocol/openmetrics_counters.h"
 #include "remote_write.pb.h"
 
 namespace kytestore::tests::metrics {
@@ -21,6 +22,12 @@ using namespace kyte::v2::local;
 class MetricsTest {
  public:
   static void Encoding() {
+    kyte::protocol::OpenMetricsCounters counters;
+    counters.Family("calls");
+    counters.Sample(0);
+    counters.Sample(UINT64_MAX, {{"path", "all"}});
+    assert(counters.Finish() ==
+           "# TYPE calls counter\ncalls_total 0\ncalls_total{path=\"all\"} 18446744073709551615\n# EOF\n");
     MetricsOptions options;
     options.node = "node-1";
     MetricsSnapshot snapshot;
