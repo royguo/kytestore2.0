@@ -1,0 +1,19 @@
+run,case,second_transaction,requesting_mode,requesting_key,blocking_mode,blocking_key
+1,create_vs_old_seal,committed_before_holder,,,,
+1,old_seal_vs_create,committed_before_holder,,,,
+1,two_workers,waited_on_primary,X,"7, 0x0B000661515F698DE30000000000000001",X,"7, 0x0B000661515F698DE30000000000000001"
+1,two_distinct_creates,waited_on_primary,"X,REC_NOT_GAP","7, 0x0000000000000000000000000000000000626C6F62","X,REC_NOT_GAP","7, 0x0000000000000000000000000000000000626C6F62"
+1,empty_ready_vs_create,waited_on_primary,"X,INSERT_INTENTION",supremum pseudo-record,X,supremum pseudo-record
+1,drained_ready_vs_create,committed_before_holder,,,,
+2,create_vs_old_seal,committed_before_holder,,,,
+2,old_seal_vs_create,committed_before_holder,,,,
+2,two_workers,waited_on_primary,X,"7, 0x0B000661515F89469C0000000000000001",X,"7, 0x0B000661515F89469C0000000000000001"
+2,two_distinct_creates,waited_on_primary,"X,REC_NOT_GAP","7, 0x0000000000000000000000000000000000626C6F62","X,REC_NOT_GAP","7, 0x0000000000000000000000000000000000626C6F62"
+2,empty_ready_vs_create,waited_on_primary,"X,INSERT_INTENTION",supremum pseudo-record,X,supremum pseudo-record
+2,drained_ready_vs_create,committed_before_holder,,,,
+3,create_vs_old_seal,committed_before_holder,,,,
+3,old_seal_vs_create,committed_before_holder,,,,
+3,two_workers,waited_on_primary,X,"7, 0x0B000661515FA8D9740000000000000001",X,"7, 0x0B000661515FA8D9740000000000000001"
+3,two_distinct_creates,waited_on_primary,"X,REC_NOT_GAP","7, 0x0000000000000000000000000000000000626C6F62","X,REC_NOT_GAP","7, 0x0000000000000000000000000000000000626C6F62"
+3,empty_ready_vs_create,waited_on_primary,"X,INSERT_INTENTION",supremum pseudo-record,X,supremum pseudo-record
+3,drained_ready_vs_create,committed_before_holder,,,,

@@ -11,11 +11,18 @@ namespace kyte::protocol {
 class OpenMetricsCounters {
  public:
   void Family(std::string_view name) {
+    gauge_ = false;
     name_ = name;
     text_.append("# TYPE ").append(name).append(" counter\n");
   }
+  void GaugeFamily(std::string_view name) {
+    gauge_ = true;
+    name_ = name;
+    text_.append("# TYPE ").append(name).append(" gauge\n");
+  }
   void Sample(uint64_t count, std::initializer_list<std::pair<std::string_view, std::string_view>> labels = {}) {
-    text_.append(name_).append("_total");
+    text_.append(name_);
+    if (!gauge_) text_.append("_total");
     if (labels.size()) {
       char separator = '{';
       for (const auto& [key, value] : labels) {
@@ -29,9 +36,8 @@ class OpenMetricsCounters {
     text_.append(std::to_string(count)).push_back('\n');
   }
   void Gauge(std::string_view name, uint64_t value) {
-    text_.append("# TYPE ").append(name).append(" gauge\n");
-    text_.append(name).push_back(' ');
-    text_.append(std::to_string(value)).push_back('\n');
+    GaugeFamily(name);
+    Sample(value);
   }
   std::string Finish() {
     text_.append("# EOF\n");
@@ -39,6 +45,7 @@ class OpenMetricsCounters {
   }
 
  private:
+  bool gauge_ = false;
   std::string_view name_;
   std::string text_;
 };

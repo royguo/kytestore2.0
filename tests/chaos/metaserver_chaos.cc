@@ -58,12 +58,26 @@ class Scenario {
     });
     return std::get<T>(d);
   }
+  void CollectHistory();
   void CheckRead(BlobId id, std::string_view expected);
   std::string ReadExtent(const ChunkPlan&, const ReadSlice&, uint64_t local);
   void RaceName(BlobId id, const std::string& name);
   Fixture f_;
   std::mt19937_64 rng_;
 };
+void Scenario::CollectHistory() {
+  // Let service restarts, lost commits and temporary audit outages race with retention of offline private units.
+  const auto sink = [&](uint64_t, const StoreKey&, const AuditBatch& batch) -> Status {
+    Check(!batch.events.empty(), "empty deletion audit");
+    return f_.faults.Check("ms.gc.audit");
+  };
+  for (unsigned turn = 0; turn < 4; ++turn) {
+    GcRound round;
+    Run("metadata garbage collection",
+        [&](Service& service) { return service.Collector().Run(f_.call, "chaos-collector", sink, round); });
+    if (!round.busy) break;
+  }
+}
 void Scenario::RaceName(BlobId id, const std::string& name) {
   const auto alias = name + "-alias";
   const auto left = f_.Mut(), right = f_.Mut();
@@ -215,23 +229,24 @@ void Scenario::Trial(unsigned trial) {
   SessionLease lease;
   Run("session", [&](Service& ms) { return ms.CreateSession(m, "chaos writer", lease); });
   const auto session = lease.session_id;
-  Run("renew writer session", [&](Service& ms) { return ms.RenewSession(f_.call, session, 2, lease); });
+  Run("renew writer session", [&](Service& ms) { return ms.RenewSession(f_.call, id, session, 2, lease); });
   auto open = f_.Mut();
   auto w =
       Wait<WriteView>("open writer", [&](Service& ms, auto& d) { return ms.OpenWrite(open, id, lease.session_id, d); });
   WriterPosition pos{w.owner, w.view.state.map_version, w.view.state.sealed_prefix_end};
   ChunkPlan active;
-  auto install = [&](const PreparedChunk& candidate, const WriterProgress& writer) {
-    CommitChunkRequest req{writer, candidate.plan.key, candidate.predecessor, f_.chunks.CreateUnits(candidate), true};
-    CommittedChunk installed;
+  auto install = [&](const PreparedChunkGroup& candidate, const WriterProgress& writer) {
+    CommitChunkGroupRequest req{writer, candidate.plan.key, candidate.predecessor, f_.chunks.CreateUnits(candidate),
+                                true};
+    CommittedChunkGroup installed;
     auto commit = f_.Mut();
-    Run("activate group", [&](Service& ms) { return ms.CommitChunk(commit, req, installed); });
+    Run("activate group", [&](Service& ms) { return ms.CommitChunkGroup(commit, req, installed); });
     return installed;
   };
   auto prepare_next = [&](const WriterProgress& writer, ChunkKey old) {
-    PreparedChunk candidate;
+    PreparedChunkGroup candidate;
     auto op = f_.Mut();
-    Run("prepare group", [&](Service& ms) { return ms.PrepareChunk(op, {writer.position, old, {}}, candidate); });
+    Run("prepare group", [&](Service& ms) { return ms.PrepareChunkGroup(op, {writer.position, old, {}}, candidate); });
     return install(candidate, writer);
   };
   Check(w.candidate.has_value() && !w.view.state.open_tail, "first candidate leaked");
@@ -265,16 +280,16 @@ void Scenario::Trial(unsigned trial) {
   std::string carried;
   if (uaw) {
     auto prepare = f_.Mut();
-    PreparedChunk p;
-    Run("prepare successor", [&](Service& ms) { return ms.PrepareChunk(prepare, {pos, active.key, {}}, p); });
+    PreparedChunkGroup p;
+    Run("prepare successor", [&](Service& ms) { return ms.PrepareChunkGroup(prepare, {pos, active.key, {}}, p); });
     CheckRead(id, bytes);
     const auto cut = tail.uaw->parity_prefix;
     carried = bytes.substr(cut);
     auto staged = f_.chunks.Write(p.plan, carried, 1, true);
     auto commit = f_.Mut();
-    CommitChunkRequest r{{pos, tail}, p.plan.key, active.key, *staged.uaw};
-    CommittedChunk added;
-    Run("publish moved tail", [&](Service& ms) { return ms.CommitChunk(commit, r, added); });
+    CommitChunkGroupRequest r{{pos, tail}, p.plan.key, active.key, *staged.uaw};
+    CommittedChunkGroup added;
+    Run("publish moved tail", [&](Service& ms) { return ms.CommitChunkGroup(commit, r, added); });
     Check(added.append_offset == bytes.size() && added.old_adopted_end == cut, "UAW remap changed EOF");
     active = added.active;
     pos.map_version = added.map_version;
@@ -352,9 +367,28 @@ void Scenario::Trial(unsigned trial) {
     Check(accepted == trial + 1, "incorrect report watermark");
     Run("refresh repair sources",
         [&](Service& ms) { return ms.GetRepairTopology(f_.call, original.key.chunk_id, 1, {}, view); });
-    Check(view.sources.size() == size_t(count - 2) &&
-              std::all_of(view.sources.begin(), view.sources.end(), [](const auto& s) { return s.replica.slot >= 2; }),
-          "damaged or target peer selected for repair");
+    const auto donor_mask = [&] {
+      uint64_t sources = 0;
+      for (const auto& source : view.sources) {
+        const auto bit = UINT64_C(1) << source.replica.slot;
+        Check(source.replica.slot != 1 && !(sources & bit) && (view.chunk.eligible_slots & bit),
+              "duplicate, target or excluded repair donor");
+        sources |= bit;
+      }
+      return sources;
+    };
+    // Faults can isolate additional healthy disks while the expired writer is fenced. Verify every
+    // eligible, durably sealed donor and keep the newly reported damaged slot out of both routes.
+    Run("verify sealed donors", [&](Service&) {
+      return f_.store.Run(f_.call, false, [&](Transaction& tx) -> Status {
+        const auto& g = tx.Required<GroupRecord>({Table::Group, original.key.chunk_id});
+        uint64_t expected = view.chunk.eligible_slots & ~UINT64_C(2);
+        for (size_t i = 0; i < g.durable.size(); ++i)
+          if (!g.durable[i]) expected &= ~(UINT64_C(1) << i);
+        Check(donor_mask() == expected && !(expected & 1), "damaged or missing repair donor");
+        return {};
+      });
+    });
     const auto check_routes = [&](bool readable) {
       BlobReadMap map;
       Run("refresh reads after a health decision", [&](Service& ms) { return ms.OpenRead(f_.call, id, map); });
@@ -376,7 +410,7 @@ void Scenario::Trial(unsigned trial) {
       if (!status.ok()) return status;
       Check(view.chunk.trim.ranges == trim.ranges && view.chunk.trim.revision == trim.revision,
             "repair lost trim decision");
-      if (view.sources.size() == size_t(count - 1)) return Status{};
+      if (donor_mask() & (UINT64_C(1) << damaged.slot)) return Status{};
       f_.Pump();
       return Status{KYTESTORE_BUSY, "waiting for repair installation"};
     });
@@ -409,6 +443,7 @@ void Scenario::Trial(unsigned trial) {
     Check(!s.ok(), "deleted binding is still visible");
     return s;
   });
+  CollectHistory();
   uint64_t next_cleanup = 0;
   Run("drain retired physical instances", [&](Service&) {
     // The virtual clock advances through durable retry timers after the last writer closes.
@@ -439,6 +474,7 @@ void Scenario::Trial(unsigned trial) {
       return Status{};
     });
   });
+  CollectHistory();
 }
 int Run(int argc, char** argv) {
   if (argc != 4) return 2;
@@ -454,10 +490,13 @@ int Run(int argc, char** argv) {
                                        {"ms.store.begin", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
                                        {"ms.store.before_commit", ppm, 0, UINT64_MAX, client::Code::kIoError},
                                        {"ms.store.after_commit", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown},
+                                       {"ms.ids.before_commit", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
+                                       {"ms.ids.after_commit", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown},
                                        {"ms.rs.resolve", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
                                        {"ms.rs.list", ppm, 0, UINT64_MAX, client::Code::kDeadlineExceeded},
                                        {"ms.cs.inspect", ppm, 0, UINT64_MAX, client::Code::kIoTimeout},
                                        {"ms.cs.inventory", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
+                                       {"ms.gc.audit", ppm, 0, UINT64_MAX, client::Code::kIoError},
                                        {"ms.cs.apply", ppm, 0, UINT64_MAX, client::Code::kIoError},
                                        {"ms.cs.after_apply", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown},
                                        {"ms.cs.fence", ppm, 0, UINT64_MAX, client::Code::kUnavailable},

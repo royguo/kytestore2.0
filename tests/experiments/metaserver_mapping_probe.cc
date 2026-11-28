@@ -17,6 +17,7 @@
 #include "kyte/meta/replica_health.h"
 #include "kyte/metaserver.h"
 #include "kyte/rootserver.h"
+#include "kytestore/system_util.h"
 
 namespace kytestore::experiments::mapping {
 using namespace kyte::meta;
@@ -318,7 +319,7 @@ void CompareGroupFetch() {
     }
   }
 }
-void Run(bool check_only) {
+void Run(bool check_only, unsigned calls = 0) {
   MetaStoreOptions db;
   Check(MetaStoreOptions::FromEnvironment(db));
   MysqlPool monitor_pool(db);
@@ -374,7 +375,8 @@ void Run(bool check_only) {
             << "path,case,round,clients,calls,ops_per_second,p50_ms,p95_ms,p99_ms,buffer_pool_reads" << std::endl;
   for (unsigned round = 1; round <= 3; ++round) {
     for (size_t i = 0; i < std::size(kScenarios); ++i) {
-      const auto s = kScenarios[(i + round - 1) % std::size(kScenarios)];
+      auto s = kScenarios[(i + round - 1) % std::size(kScenarios)];
+      if (calls) s.calls = calls;
       if (round == 2) Measure(directory, ms.Api(), *monitor, s, 1, round);
       for (unsigned clients : (round == 2 ? std::array{8U, 1U} : std::array{1U, 8U}))
         Measure(directory, nullptr, *monitor, s, clients, round);
@@ -385,6 +387,12 @@ void Run(bool check_only) {
 }  // namespace kytestore::experiments::mapping
 
 int main(int argc, char** argv) try {
+  if (argc == 3 && std::string_view(argv[1]) == "--calls-per-scenario") {
+    uint64_t calls;
+    if (!kytestore::SystemUtil::ParseUnsigned(argv[2], calls) || calls < 8 || calls > 1000000) return 2;
+    kytestore::experiments::mapping::Run(false, static_cast<unsigned>(calls));
+    return 0;
+  }
   if (argc == 2 && std::string_view(argv[1]) == "--compare-group-fetch") {
     kytestore::experiments::mapping::CompareGroupFetch();
     return 0;

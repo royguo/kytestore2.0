@@ -4,11 +4,11 @@ MetaServer owns Blob names, writer leases, mappings, seal decisions, authoritati
 
 | Area | Methods | Contract |
 |---|---|---|
-| Namespace | `CreateBlob`, `LookupBlobId`, `HardLinkBlob`, `RenameBlob`, `UnlinkBlob`, `ListBlobNames`, `DeleteBlob` | Create atomically allocates the ID and first name without contacting a disk. Names can share one Blob. Delete requires a single remaining name. Removing the last name hides the Blob and starts reclamation. |
+| Namespace | `CreateBlob`, `LookupBlobId`, `HardLinkBlob`, `RenameBlob`, `UnlinkBlob`, `ListBlobNames`, `DeleteBlob` | Create atomically publishes a reserved ID and its first name without contacting a disk. Names can share one Blob. Delete requires a single remaining name. Removing the last name hides the Blob and starts reclamation. |
 | Sessions | `CreateSession`, `RenewSession`, `CloseSession` | Leases use store time. Replaying a renewal returns the remaining lifetime. Session loss fences previously authorized writers. |
 | Reads | `OpenRead`, `StatBlob`, `GetChunks` | OpenRead returns a complete read-routing snapshot in one RPC, through the last confirmed active-tail byte. MS checks scope, boundaries and group placement in a single transaction. Large maps use consecutive CRC-checked frames on the same connection after commit. GetChunks still offers paged, detailed group records and Stat reports the visible boundaries. |
 | Writes and barriers | `OpenWrite`, `CheckinChunk`, `SyncWriter`, `CloseWriter` | One writer epoch controls an active group. Checkin validates per-slot evidence. Rotation records a boundary and successor together. Sync validates a writer snapshot and its active-unit flush mask. It records the durable watermark once prior sealed groups have all required receipts. Pending physical receipts return Busy and leave the writer available. A close with an uncertain append starts tail recovery. |
-| Group activation for every policy | `PrepareChunk`, `CommitChunk` | Stage at most one private candidate. Commit validates the previous group and atomically installs the successor. It can retain the sealed predecessor with its protected tail or adopt a verified copy of the tail in the successor. |
+| Group activation for every policy | `PrepareChunkGroup`, `CommitChunkGroup` | Stage at most one private candidate. Commit validates the previous group and atomically installs the successor. It can retain the sealed predecessor with its protected tail or adopt a verified copy of the tail in the successor. |
 | Range changes and retries | `TruncateBlob`, `FTruncateBlob`, `QueryOperation` | Tail truncation uses an absolute EOF. Front truncation keeps the target group and its predecessor and returns the actual retained start. Query recovers a control decision by operation identity and arguments. |
 | Disk observations and work | `Heartbeat`, `RequestChunkCheck`, `ReportReplicaState`, `GetRepairTopology`, `GetDiskRepairTopology`, `WatchInstallation`, `AuthorizeInstall`, `RecordChunkTrim`, `ClaimWork`, `ReportWork` | Validate disk sessions, report sequence, seal and trim revisions, target identity and worker claim generation. Repair consumes the current sealed plan, eligible sources and complete trim ranges. |
 
@@ -22,15 +22,25 @@ The SDK-facing control contract covers catalog, sessions, reads, writer progress
 | EC AW with D data and P parity units | D data + P parity | D + P |
 | EC UAW with D data and P parity units | D data + P parity + P redo | D + 2P |
 
-MS samples one eligible disk uniformly per slot, then excludes every disk on the selected node for the rest of the group. A node with three eligible disks has three times the first-slot probability of a single-disk node. Disk ID order and the role of a slot confer no preference. Shortage returns `Unavailable` with the required node count and the available node and disk counts. CreateBlob can still reserve the name and Blob ID. Placement takes place at OpenWrite or PrepareChunk. The selector uses node identity as its failure domain. [Placement policy](../../include/kyte/meta/placement.h)
+MS samples one eligible disk uniformly per slot, then excludes every disk on the selected node for the rest of the group. A node with three eligible disks has three times the first-slot probability of a single-disk node. Disk ID order and the role of a slot confer no preference. Shortage returns `Unavailable` with the required node count and the available node and disk counts. CreateBlob can still reserve the name and Blob ID. Placement takes place at OpenWrite or PrepareChunkGroup. The selector uses node identity as its failure domain. [Placement policy](../../include/kyte/meta/placement.h)
 
 Each MS refreshes a complete, paginated RS disk directory on its discovery thread, every five seconds by default (`--placement-refresh-ms`). A cold allocation can load the directory on demand. Concurrent callers share a single refresh. A snapshot expires at the earliest included placement lease or two refresh intervals, whichever comes first. Disks that decline new groups stay discoverable for existing data. CS enforces its own write watermark at submission. [Directory publication](../../src/metaserver/placement_directory.cc)
 
 The Blob ID and mutation ID seed the ordered choice. The serializable candidate transaction persists the exact slots, endpoints, group ID and creation tag. Replaying that decision on another MS uses the stored candidate. The SDK checks each target's disk identity when it connects. Append and PRead within a known group use the existing mapping. [Group allocation](../../src/metaserver/groups.cc)
 
-The metadata store must provide serializable point and range access within a namespace, invoke each transaction callback at most once per attempt and preserve the distinction between rollback and a lost commit reply. [Store contract](../../include/kyte/meta/store.h)
+### MySQL lock boundaries
+
+CreateBlob claims the operation receipt and then the byte-exact name by primary key. A new name, its reverse alias, the Blob and its success receipt commit together. A different operation claiming an occupied name records its own `AlreadyExists` decision. Replaying the same operation and arguments returns the stored decision even after the name is reused. Insert-only publication protects existing Blob rows. Independent names use independent keys. [CreateBlob](../../src/metaserver/catalog.cc) · [Store contract](../../include/kyte/meta/store.h)
+
+OpenRead and GetChunks use an InnoDB repeatable-read transaction. The Blob, ordered mappings, group batches and active tail come from one committed snapshot. A concurrent change to a group can commit while a reader builds its map. A new request that starts after Sync or Close commits sees the newly published view on the primary. A GetChunks continuation checks its map version again. MS pins the schema version for the transaction and checks primary authority before returning. [Read map](../../src/metaserver/read_map.cc) · [MySQL store](../../src/metaserver/mysql/store.cc)
+
+Workers select due tickets with `FOR UPDATE SKIP LOCKED`. The usual row-logged MySQL configuration uses read committed for this claim, which allows inserts past an empty queue. A primary configured for statement-only binary logging uses serializable isolation for the claim. On that configuration, even an empty range can hold an index gap until the worker commits. A worker may receive an empty batch while another worker holds eligible tickets. A selected ticket has an exclusive lock, and the associated group revision is protected by a shared lock through commit. After commit the worker can call CS. Reporting the result validates its generation, target and decision in a serializable transaction. [Work claims](../../src/metaserver/maintenance.cc) · [Store contract](../../include/kyte/meta/store.h)
 
 ### Publishing a group
+
+OpenWrite, PrepareChunkGroup and CommitChunkGroup claim their operation receipt by unique key before changing the Blob. A replay on another MS validates the argument digest and can recover the original result. When a business rejection rolls back a newly inserted claim, MS claims the key again or returns the decision already recorded by a competing request. The first candidate and its commit skip the predecessor lookup when the locked Blob still has its initial mapping revision and empty history. A previously published Blob retains the indexed lookup when it has no active group.
+
+Placement takes the exact number of new Chunk IDs from the local cache. One catalog transaction then inserts the group and its physical reverse mappings together. Replica slots share a Chunk ID. Each EC slot, including redo, receives its own physical ID. A healthy predecessor's Seal tickets, ready keys and GC membership keys are inserted together with the map change. Each ticket can still be claimed and acknowledged separately. Fenced or damaged predecessors retain the per-slot ordering of inspection, Seal and repair. ID exhaustion or a collision with an existing immutable key rolls back the transaction. [Group allocation](../../src/metaserver/groups.cc) · [Operation replay](../../src/metaserver/service.cc) · [Seal work](../../src/metaserver/lifecycle.cc)
 
 ```mermaid
 sequenceDiagram
@@ -38,12 +48,12 @@ sequenceDiagram
     participant MS as MetaServer
     participant DB as Metastore
     participant CS as Selected ChunkServers
-    SDK->>MS: OpenWrite or PrepareChunk
+    SDK->>MS: OpenWrite or PrepareChunkGroup
     MS->>DB: Record the candidate, creation tag and writer epoch
     MS-->>SDK: Candidate placement
     SDK->>CS: Create physical units in parallel
     CS-->>SDK: Per-disk instance identities
-    SDK->>MS: CommitChunk with the staged evidence
+    SDK->>MS: CommitChunkGroup with the staged evidence
     MS->>DB: Atomically publish the group and Blob boundary
     DB-->>MS: Commit confirmed
     MS-->>SDK: Active group and absolute append offset
@@ -100,17 +110,69 @@ Inspect a single MS process with `kytestore_metaserver metrics --rootserver-endp
 
 Build with `KYTE_ENABLE_MYSQL=ON`. For schema provisioning, call `RootServerClient::Discover`, construct `MysqlMetadataStore(options, view.namespace_id)` and invoke `ApplySchema()`. The physical MS schema is shared across namespaces. For a network host, pass `MetaServerNetworkOptions` with the RS seeds and the MS listener address, along with the database settings and CS control Client, to `MetaServer::Initialize`. `Start()` opens the listener and schedules discovery. The host retries missing RS or storage dependencies and publishes its endpoint after binding the discovered namespace and verifying storage. Its default heartbeat interval is 60 seconds. The C++ service receives the namespace as an immutable constructor argument. [Network host](../../include/kyte/metaserver.h) · [Database settings](metastore.md)
 
-Every MS call, including session creation, carries the namespace issued by RS. A mismatched namespace is rejected before accessing Blob metadata. The high word of a newly allocated BlobId is the namespace, and the low word is the next sequence in that namespace. Creating a Blob commits its metadata in MySQL. It issues no CS allocation. CS heartbeats resolve the reporting disk and current session with one indexed RS lookup. [Catalog](../../src/metaserver/catalog.cc) · [Network dispatch](../../src/metaserver/control_rpc.cc)
+Every MS call, including session creation, carries the namespace issued by RS. A mismatched namespace is rejected before accessing Blob metadata. The high word of a newly allocated BlobId is the namespace, and the low word is a unique nonzero 64-bit sequence reserved in that namespace. IDs can have gaps and can become visible in any order across MS instances. Creating a Blob commits its metadata in MySQL. It issues no CS allocation. CS heartbeats resolve the reporting disk and current session with one indexed RS lookup. [Catalog](../../src/metaserver/catalog.cc) · [Network dispatch](../../src/metaserver/control_rpc.cc)
 
-Schema version 8 uses the InnoDB primary key `(namespace_id, record_key)`. The binary key orders record type, unsigned owner, unsigned index and exact name bytes. The service maintains its name, reverse name, Blob, group, mapping, session expiry, operation and work entries in this index. Point lookups and bounded forward or reverse scans lock the corresponding keys and gaps. Each versioned body includes a CRC32C over its namespace, key and payload. A damaged or misplaced body returns `Corruption`. A missing SQL table returns `Unavailable`. A missing business key can return `NotFound` only after a successful database read.
+### Namespace ID reservations
+
+All MS instances sharing a namespace reserve IDs in `ms_id_allocator(namespace_id, id_kind, reserved_through)`. The composite primary key gives each kind its own row. Zero is reserved. Values may have gaps and become visible out of order across instances. An ID's kind and namespace are part of its identity.
+
+| Kind | What one allocation identifies | Where the ID is taken |
+|---|---|---|
+| Blob | The low word of a BlobId | Create takes one local ID before opening its catalog write. The high word is the namespace. |
+| Chunk | A group, its physical EC units, or a replacement unit | Placement takes a contiguous local span before the catalog write. Replica slots share the group ID. EC needs one group ID plus one per slot, including UAW redo. A replacement takes one ID. |
+| Task | A maintenance ticket | A healthy seal can take all its ticket IDs in one span. The due-time index determines execution order. |
+| Session | An SDK session | Session creation takes one ID. The writer epoch controls ownership. |
+
+One background worker per MS serves the four kinds on demand. Each kind keeps up to two local ranges, with two 64-bit integers per range. Startup options `--id-batch-size` and `--id-low-watermark` default to 1,000,000 and 100,000. The low watermark accepts zero through batch size minus one. A request for a wider contiguous span raises the refill size. A refill holds the row lock until its reservation commits. A slow database request on the shared worker can delay other cold kinds on that MS. Cache hits continue during the refill. An unacknowledged reservation is discarded and retried. Unused IDs are abandoned on restart. Back up both the allocator and the catalog and promote a primary containing their acknowledged commits.
+
+```mermaid
+sequenceDiagram
+    participant C as CreateBlob or group placement
+    participant L as Local cache for the ID kind
+    participant W as MS refill worker
+    participant DB as MySQL primary
+    C->>L: Take a contiguous span
+    alt Enough committed IDs
+        L-->>C: Return immediately
+        opt Low watermark reached
+            L--)W: Request refill
+        end
+    else No span fits
+        L--)W: Request or join refill
+        W->>DB: Advance the high-water mark for this namespace and kind
+        DB-->>W: Confirm commit
+        W-->>L: Publish range and wake waiters
+        L-->>C: Return local span
+    end
+    C->>DB: Commit the catalog operation and its replay receipt
+```
+
+Create and placement wait outside the catalog transaction, subject to the call deadline. A durable mutation receipt can settle a replay even when the local cache is empty. Operations that discover a ticket, replacement or session ID requirement inside a transaction consume local IDs first. On a cold cache they reserve just the required span on the transaction's existing connection and request a background refill. This keeps a full connection pool from waiting on itself. The ordered decision revision used for fencing and lifecycle authority advances within the catalog transaction that publishes the decision.
+
+Metrics use a fixed `kind` label on `kytestore_metaserver_ids_available`, `kytestore_metaserver_id_refills_total`, `kytestore_metaserver_id_waits_total` and `kytestore_metaserver_id_inline_attempts_total`. [Allocator](../../src/metaserver/id_allocator.cc) · [Group placement](../../src/metaserver/groups.cc)
+
+### Catalog storage and authority
+
+The catalog uses the InnoDB primary key `(namespace_id, record_key)`. The binary key orders record type, unsigned owner, unsigned index and exact name bytes. The service maintains its name, reverse name, Blob, group, mapping, session expiry, operation and work entries in this index. Point lookups and bounded forward or reverse scans lock the corresponding keys and gaps. Each versioned body includes a CRC32C over its namespace, key and payload. A damaged or misplaced body returns `Corruption`. A missing SQL table returns `Unavailable`. A missing business key can return `NotFound` only after a successful database read.
 
 A mutating transaction takes a savepoint before its first change. A definitive business rejection can discard tentative modifications and commit just its original decision. Storage failures abort the transaction. A lost commit acknowledgement returns `OutcomeUnknown` with the database cause. A fresh MS can query the decision before replaying it. The store invokes the callback at most once per attempt. Database time supplies lease timestamps. The configured socket and lock waits can outlast an individual RPC budget. An expired budget detected before COMMIT rolls back the transaction. [Transaction implementation](../../src/metaserver/mysql/store.cc) · [Recovery tests](../../tests/ut/run_mysql_ms.py)
 
 ## Retrying an operation
 
-Keep the same operation ID, method, scope and business arguments when retrying a control mutation on either MS. The public SDK uses a read-only operation query after an accepted final Unlink or Delete. The query verifies the original method, BlobId and argument digest against the durable receipt. A new binding can reuse the retired name while the original writer fence finishes. State changes, the original result and any resulting work commit together. A failed pre-commit transaction rolls back. If a commit reply is lost, the caller may receive `OutcomeUnknown` and replay the mutation. An argument mismatch returns `Conflict`. An `OK` call carrying `Pending` requires another attempt or operation query before the SDK can complete the public operation. Missing, pending and completed decisions have distinct types. Checkin uses its writer epoch and monotonic receipts. [Decision handling](../../src/metaserver/service.cc)
+Keep the same operation ID, method, scope and business arguments when retrying a control mutation on either MS. The public SDK uses a read-only operation query after an accepted final Unlink or Delete. The query verifies the original method, BlobId and argument digest against the durable receipt. A new binding can reuse the retired name while the original writer fence finishes. Deletion follows the writer-blocking rules below. State changes, the original result and any resulting work commit together. A failed pre-commit transaction rolls back. If a commit reply is lost, the caller may receive `OutcomeUnknown` and replay the mutation. An argument mismatch returns `Conflict`. An `OK` call carrying `Pending` requires another attempt or operation query before the SDK can complete the public operation. Missing, pending and completed decisions have distinct types. Checkin uses its writer epoch and monotonic receipts. [Decision handling](../../src/metaserver/service.cc)
 
 MS builds its placement index from ordered RS pages of up to 1,024 disks. The background directory walk has a total budget of two refresh intervals or three seconds, whichever is greater, capped by the next heartbeat. Each RS call still has a three-second cap. Only a complete directory becomes visible, and leases that expired during the walk are excluded. Writers reuse the published index. [Directory reader](../../src/metaserver/placement_directory.cc) · [Discovery loop](../../src/metaserver/metaserver.cc)
+
+### Final name removal with an active writer
+
+MS persists the Blob tombstone, removes the name, captures the current writer lease expiry on the metastore clock, and schedules cleanup of the sealed prefix and private candidate in the removal transaction. Each SDK writer renews for a named BlobId. A renewal for a retired Blob fails, and a renewal for another Blob cannot move the recorded deadline. Ordinary Append and PRead use their existing data path. [Scoped renewal](../../src/metaserver/service.cc) · [Removal decision](../../src/metaserver/lifecycle.cc)
+
+| Active group | Durable Freeze evidence sufficient to block every subsequent nonempty SDK Append |
+|---|---|
+| Replica or EC_AW | One bound frozen unit. Every Append needs every replica or formal unit in these layouts. |
+| EC_UAW | All data units, or at least one formal parity unit and one redo unit. Each Append touches data. Completing a stripe needs every parity unit, while extending a partial stripe needs every redo unit. |
+
+With sufficient evidence MS retires the active group and completes the original operation atomically. If even that evidence is unavailable, the next fence decision after the captured lease expires can do the same. Failed physical attempts also drive that decision. The SDK bounds each grant on its local monotonic clock from the time it sent the request and checks the deadline before sending data and after collecting acknowledgements. Expiry-based completion relies on a continuous metastore clock. When promoting a MySQL primary with uncertain clock continuity, drain old writers or wait their full last lease interval before enabling expiry-based decisions. Worker backoff, scheduling and an unavailable metastore can delay confirmation. A disconnected disk keeps its own retryable cleanup ticket. On return, cleanup verifies its old binding and UID and finalizes an already frozen instance with its original token. Close, Truncate and writer takeover still collect evidence for the prefix that future readers will see. [Freeze policy](../../src/metaserver/frozen_quorum.cc) · [Conditional cleanup](../../src/metaserver/chunk_control.cc)
 
 ## Closing an expired writer
 
@@ -156,11 +218,11 @@ An unconfirmed suffix can survive when the same evidence proves it readable. Ins
 
 UAW is enabled by default. The Blob's persisted geometry determines the roles, packet size, Reed–Solomon rows and receipt boundaries for subsequent groups. A group has `k` data units, `m` parity units and `m` redo units. Its plan binds each slot to a disk and a physical Chunk ID. Completing a stripe retires its logical redo window. The physical redo streams continue from their own EOF. A sealed unaligned group retains the redo window of its adopted tail. Successful normal appends use direct I/O. Durable physical Seal receipts are collected separately. A candidate can either use the existing durable-tail-transfer protocol or start empty at the exact end of a retained sealed predecessor. The SDK uses the latter when switching groups. [Validation and publication](../../src/metaserver/groups.cc) · [Redo format](../../include/kyte/protocol/uaw_redo.h)
 
-The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI7`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
+The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI8`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
 
-With MySQL and Photon enabled, the release includes `kytestore_metaserver`. Set the same MySQL connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 8 persists frozen tail verification, conditional readmission and successor placement hints alongside the group and work tickets.
+With MySQL and Photon enabled, the release includes `kytestore_metaserver`. Set the same MySQL connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 9 persists frozen tail verification, conditional readmission and successor placement hints alongside the group and work tickets.
 
-MySQL schema 9 widens the binary record key to 1041 bytes to index a complete 1024-byte Blob name. Run `schema apply` before serving. It preserves existing format-8 records and can resume after the column change. Older row formats require a fresh MS database. The composite primary key needs 1049 bytes. InnoDB DYNAMIC rows support it with a page size of at least 8 KiB. [MySQL index limits](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html)
+MS provisions schema 13 directly on an empty database. Repeating `schema apply` verifies the installed tables. The server reports a version conflict for a different schema or for populated tables missing their version marker. The two application tables use InnoDB. The catalog primary key needs up to 1049 bytes for a 1024-byte Blob name. Select an InnoDB page size of at least 8 KiB with the DYNAMIC row format. [Schema definition](../../src/metaserver/mysql/store.cc) · [MySQL index limits](https://dev.mysql.com/doc/refman/8.4/en/innodb-limits.html)
 
 ```sh
 kytestore_metaserver schema apply --rootserver-endpoints=127.0.0.1:9700
@@ -168,3 +230,20 @@ kytestore_metaserver serve --rootserver-endpoints=127.0.0.1:9700 --port=9800
 ```
 
 A disk resolves its sealed repair topology through the network host, including physical UIDs, slot roles, geometry, protected tail and discard revision. Before a whole-unit journal switch, it registers a durable installation observation in MS. The standalone worker verifies the healthy installed instance and its sealed extent on the bound disk, then publishes the replacement UID transactionally. Remote inventory reconciliation remains pending. [Standalone host](../../tools/metaserver.cc) · [Physical work](../../src/metaserver/chunk_control.cc)
+
+## Metadata garbage collection and deletion audit
+
+MS indexes collectible records and ownership edges in the transaction that changes their lifecycle. The collector reads the due-time range of the existing InnoDB primary key on `ms_records` and follows the indexed owner. A fresh database starts with an empty queue.
+
+| Setting or limit | Behavior |
+|---|---|
+| `--metadata-gc-interval-seconds=60` | Idle and error retry interval in seconds, configurable at startup from 1 through 86400. A nonempty backlog gets shorter slices. |
+| `--metadata-audit-file=PATH` | Durable append-only log on this MS, default `kytestore-ms-audit.log` in the working directory. Provide a persistent, writable parent directory and collect the files from every MS. Files can be renamed for rotation between deliveries. |
+| Foreground isolation | One dedicated MySQL connection per participating MS. Discovery reads at READ COMMITTED. Authoritative checks use serializable transactions, nonwaiting locking reads and a one-second InnoDB lock-wait ceiling for remaining statements. A saturated local foreground connection pool makes GC yield. |
+| Scheduling | One five-second lease per namespace. Each candidate has its own transaction. A slice discovers at most 32 due keys, checks up to eight tickets per group, and yields between candidates after 20 ms. A ticket walk yields after about 256 KiB of decoded bodies at record boundaries. Busy slices wait at least 50 ms and nine times their elapsed duration. One indivisible record, lock wait or filesystem sync can exceed the slice target. |
+| Dependencies | Final unlink or delete schedules the old Blob ID. Final physical receipts, detached mappings, private placements, completed work and closed writer sessions have separate owners. A blocked object is rechecked after 60 seconds. An unreachable UID or unresolved creation tag preserves its own evidence. After either truncate operation a live Blob can release retired groups. A CS deletion receipt acknowledges the durable deletion decision for the physical instance. The CS maintainer returns its storage blocks to the disk independently. |
+| Replay | Mutation receipts, namespace ID reservations, authority revisions and disk registrations survive collection. Replaying the original Create returns its original ID, including after name reuse. A new report for a collected ticket or a new Close for a collected session can return NotFound. |
+
+Every actual metadata erasure and final name removal produces a transactional audit event. A rolled-back erase or an erase of an absent key produces none. The relay acknowledges a batch after syncing both file and directory. Delivery is at least once. Deduplicate by namespace, batch, part and entry. The lossless key and optional Blob, group, ticket, UID, node, disk and trace fields support incident reconstruction. Audit delivery pauses on file errors. The durable outbox survives MS or MySQL restarts. A full audit page gives delivery priority over collection. Prolonged sink failure can grow the outbox with foreground lifecycle events. Provision and monitor the audit filesystem and MySQL capacity separately.
+
+The `kytestore_metaserver metrics` command includes candidate outcomes, audit events, GC errors, elapsed time, oldest sampled due age and a sampled audit backlog lower bound capped at 16 batches. Ordinary reports use rate-limited logs. The durable per-record audit retains every event. [Collector](../../src/metaserver/metadata_gc.cc) · [Audit](../../src/metaserver/metadata_audit.cc) · [Measurements](../benchmarks/metaserver.md#schema11-gc)

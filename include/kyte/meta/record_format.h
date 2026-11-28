@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 8;
+  static constexpr uint8_t kVersion = 9;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -30,6 +30,14 @@ class RecordFormat {
       io(v.creation_tag);
     else if constexpr (std::is_same_v<U, StoreKey>)
       io(v.table, v.owner, v.index, v.name);
+    else if constexpr (std::is_same_v<U, GcStateRecord>)
+      io(v.worker, v.generation, v.expires_us);
+    else if constexpr (std::is_same_v<U, AuditIdentity>)
+      io(v.blob, v.group, v.task, v.uid, v.revision, v.target.node_id, v.target.disk_id);
+    else if constexpr (std::is_same_v<U, AuditEvent>)
+      io(v.key, v.subject, v.tombstone);
+    else if constexpr (std::is_same_v<U, AuditBatch>)
+      io(v.origin, v.trace_id, v.collection, v.events);
     else if constexpr (std::is_same_v<U, SessionRecord>)
       io(v.expires, v.renew_sn, v.closed);
     else if constexpr (std::is_same_v<U, OperationRecord>)
@@ -69,9 +77,9 @@ class RecordFormat {
       io(v.key, v.confirmed_length, v.receipts, v.uaw);
     else if constexpr (std::is_same_v<U, WriterProgress>)
       io(v.position, v.tail, v.outcome_unknown);
-    else if constexpr (std::is_same_v<U, PrepareChunkRequest>)
+    else if constexpr (std::is_same_v<U, PrepareChunkGroupRequest>)
       io(v.position, v.predecessor, v.replace_candidate, v.failed_create_slots);
-    else if constexpr (std::is_same_v<U, CommitChunkRequest>)
+    else if constexpr (std::is_same_v<U, CommitChunkGroupRequest>)
       io(v.writer, v.candidate, v.predecessor, v.staged, v.keep_sealed_tail);
     else if constexpr (std::is_same_v<U, BlobId>)
       io(v.high, v.low);
@@ -124,7 +132,7 @@ class RecordFormat {
       io(v.seal, v.placement, v.trim, v.sources);
     else if constexpr (std::is_same_v<U, RepairSource>)
       io(v.chunk_id, v.replica);
-    else if constexpr (std::is_same_v<U, PreparedChunk>)
+    else if constexpr (std::is_same_v<U, PreparedChunkGroup>)
       io(v.plan, v.predecessor, v.creation_tag);
     else if constexpr (std::is_same_v<U, WriteView>)
       io(v.owner, v.append_offset, v.view, v.candidate);
@@ -134,7 +142,7 @@ class RecordFormat {
       io(v.synced_end, v.map_version);
     else if constexpr (std::is_same_v<U, RetainedStart>)
       io(v.first_valid_offset, v.map_version);
-    else if constexpr (std::is_same_v<U, CommittedChunk>)
+    else if constexpr (std::is_same_v<U, CommittedChunkGroup>)
       io(v.active, v.old_adopted_end, v.append_offset, v.map_version);
     else if constexpr (std::is_same_v<U, Pending>)
       io(v.retry_after_us);
@@ -214,6 +222,10 @@ class RecordFormat {
         return 5;
       case Table::Disk:
         return 6;
+      case Table::GcState:
+        return 7;
+      case Table::GcAuditBatch:
+        return 8;
       default:
         return 0;
     }

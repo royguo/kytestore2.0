@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 
+#include "kyte/meta/blob_validation.h"
 #include "kyte/protocol/read_sources.h"
 #include "kyte/protocol/uaw_redo.h"
 
@@ -16,6 +17,28 @@ bool FrozenQuorum::Healthy(const GroupRecord& g, size_t i) {
   return !f.absent && f.stable.unique_id && f.stable.unique_id == g.chunk.plan.replicas[i].unique_id &&
          f.stable.disposition.phase == kytestore::ChunkPhase::Frozen &&
          f.stable.disposition.health == kytestore::ReplicaHealth::Healthy && f.stable.readable_end == f.stable.length;
+}
+bool FrozenQuorum::BlocksAppend(const GroupRecord& g) {
+  const auto& p = g.chunk.plan;
+  if (g.fences.size() != p.replicas.size() || !BlobValidation::ValidatePlan(p).ok()) return false;
+  bool all_data = true, parity = false, redo = false;
+  for (size_t i = 0; i < g.fences.size(); ++i) {
+    const auto& f = g.fences[i];
+    const auto& slot = p.replicas[i];
+    // RecordWork verified the freeze token and binding. Even an unreadable frozen unit rejects Appends.
+    const bool frozen = f && !f->absent && slot.unique_id && f->stable.unique_id == slot.unique_id;
+    if (p.replica_type != ReplicaType::EcUaw) {
+      if (frozen) return true;  // Replica and aligned EC require every unit on each Append.
+    } else if (slot.role == UnitRole::Data) {
+      all_data &= frozen;
+    } else if (slot.role == UnitRole::Parity) {
+      parity |= frozen;
+    } else if (slot.role == UnitRole::Redo) {
+      redo |= frozen;
+    }
+  }
+  // UAW writes data on every Append, all parity on stripe completion and all redo on a partial stripe.
+  return p.replica_type == ReplicaType::EcUaw && (all_data || (parity && redo));
 }
 bool FrozenQuorum::Replicas(const GroupRecord& g, uint64_t& end, uint64_t& eligible, Digest& digest) {
   const size_t count = g.fences.size();

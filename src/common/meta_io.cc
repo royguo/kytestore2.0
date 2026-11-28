@@ -53,7 +53,8 @@ kytestore::client::Result MetaIoWire::ReceiveReadMap(int fd, const Header& h, me
   meta::BlobReadMap map;
   uint32_t count;
   first(map.info, count);
-  if (map.info.first > map.info.eof || map.info.eof > KYTESTORE_BLOB_MAX_CAPACITY_BYTES ||
+  // FTruncate preserves absolute offsets. Bound the retained span before subtracting offsets or reserving blocks.
+  if (!map.info.ValidRange() || (count == 0) != (map.info.eof == map.info.first) ||
       count > (map.info.eof - map.info.first + meta::ReadMapBlock::kMaxGroups - 1) / meta::ReadMapBlock::kMaxGroups)
     return {Code::kProtocolError, "invalid Blob read map length"};
   auto charge = retained ? retained->Sibling() : kytestore::memory::InstanceBudget::Lease{};

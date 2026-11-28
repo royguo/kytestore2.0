@@ -56,24 +56,25 @@ Configure only RS seed addresses. Initialization is local. The first catalog cal
 
 The full Blob name is 1–1024 non-NUL bytes, including slashes and trailing spaces. Each byte of a multibyte character counts toward the limit. The C terminator is excluded. Create, lookup, link, rename, unlink and nonempty list cursors reject longer names with `InvalidArgument`. A live object has at least one name. Blob IDs have two nonzero 64-bit fields. `FormatBlobId(id, text)` and `ParseBlobId(text, id)` work offline and use exactly 32 lowercase hexadecimal digits, namespace first. For example, `{1, 42}` formats as `0000000000000001000000000000002a`. [Installed C and C++ examples](../../tests/ut/installed_consumer)
 
-The SDK keeps one operation ID across automatic retries of each name mutation. A last Unlink or Delete commits the retirement and frees the name in one transaction. New lookups can bind that name to a new ID immediately. A fresh open of the retired ID returns `NotFound`. A previously opened reader has best-effort access until its cached view expires or physical data is reclaimed. An already accepted removal can continue on MS after the caller's deadline. The SDK returns `OutcomeUnknown` with cause `DeadlineExceeded` if it is still waiting for the writer fence. Retain the original BlobId when reconciling an uncertain result. [SDK removal](../../src/sdk/blob_names.cc) · [MS catalog](../../src/metaserver/catalog.cc)
+The SDK keeps one operation ID across retries of a name mutation. Removing the final name hides the old BlobId and permits immediate name reuse. A fresh open of the old ID returns `NotFound`. A previously opened reader has best-effort access to its cached view. With an active writer, `OK` also guarantees that a subsequent nonempty Append on its old handle cannot succeed. MS can confirm this while a disk is offline. It uses durable Freeze receipts that cover every write path or waits for the writer's last authorized lease to expire. A caller whose deadline expires before confirmation can receive `OutcomeUnknown`. Reconcile against the original BlobId. Space is reclaimed independently on each disk. [SDK removal](../../src/sdk/blob_names.cc) · [MS writer fence](../../src/metaserver/lifecycle.cc)
 
 ```mermaid
 sequenceDiagram
     participant SDK
     participant MS
     participant DB as MySQL
-    participant CS as Writer's ChunkServers
-    SDK->>MS: Unlink last name or Delete by ID
-    MS->>DB: Commit name removal, retired ID and operation decision
-    alt Active writer group
+    participant CS as ChunkServers
+    SDK->>MS: Remove final name
+    MS->>DB: Commit retirement, pending decision and reclaim work
+    alt Active writer
         MS-->>SDK: Pending
-        MS->>CS: Freeze each bound unit
-        CS-->>MS: Confirm fences
-        MS->>DB: Complete decision and queue reclamation
+        MS->>CS: Freeze old bindings
+        CS-->>MS: Available durable receipts
+        MS->>DB: Complete when receipts block Appends or the last writer grant expires
         SDK->>MS: Query original operation
     end
-    MS-->>SDK: Return confirmed result
+    MS-->>SDK: Confirm logical deletion
+    MS->>CS: Reclaim each old UID as its disk becomes available
 ```
 
 Every call returns a primary status and an underlying cause code. An asynchronous submission returning `OK` delivers exactly one final callback, possibly inline. A rejection returns its error immediately and produces zero callbacks. Keep the SDK, handle, buffers, outputs and completion alive through completion. Each concurrent request needs its own outputs. Append and PRead accept up to 64 MiB per call. A failed Append with `OutcomeUnknown` may have written data. Reissuing it can duplicate those bytes. [Status codes](../../include/kytestore/c/status.h)
@@ -101,6 +102,8 @@ For EC, pass the mode and optional `EcLayout{data_units, parity_units, stripe_si
 Each required CS acknowledges direct I/O completion. Ordinary Append lets devices cache writes, so a shared power failure can lose an acknowledged tail on devices with volatile write caches. CS issues a device flush when sealing a Chunk. [SDK receipt checks](../../src/sdk/blob_io.cc) · [CS device flush](../../src/chunkserver/spdk_chunk.cc)
 
 Create commits the empty Blob name, ID and policy in MySQL. At write Open or rotation, MS prepares a private placement. If fewer than the requested number of independent nodes are available, placement returns `Unavailable` and leaves the group unpublished. The SDK creates the units in parallel, binds the UID returned by each disk, and commits the entire group to MS. Only an activated group can receive application writes. MS records an opaque creation tag with the candidate. After retirement, it can use that tag to discover the local UID even when the SDK lost the Create reply. Nonempty Append runs directly against the selected ChunkServers and returns its actual Blob offset. The UAW writer retains up to one partial stripe for the next append. Group rotation retains any adopted tail and redo with its sealed predecessor. [Placement and activation](../../src/metaserver/groups.cc) · [Writer](../../src/sdk/blob_io.cc)
+
+A write Open with capacity available prepares the first group, creates its physical units and activates it before returning the handle. Later groups are allocated on demand. For a capacity-driven switch, an Append uses the remaining space in the active group first. Before sending the remaining bytes, the SDK waits for MS `PrepareChunkGroup`, parallel CS unit creation and MS `CommitChunkGroup`. Reaching that capacity exactly completes the current write on the active group. An admitted `AppendAsync` returns control to the caller, and its completion and subsequent writes on the same handle wait for the switch. A rotation also occurs when a UAW redo unit runs out of space or a new Append must protect a synced partial page. The request's write deadline covers the rotation. [Append and rotation](../../src/sdk/blob_io.cc) · [Handle FIFO](../../src/sdk/blob_handle.h)
 
 ```mermaid
 sequenceDiagram

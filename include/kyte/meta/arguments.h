@@ -13,7 +13,7 @@ class Arguments {
   Arguments& Add(std::string_view);
   Arguments& Add(BlobId);
   Arguments& Add(const kytestore::BlobCreateOptions&);
-  Arguments& Add(const CommitChunkRequest&);
+  Arguments& Add(const CommitChunkGroupRequest&);
   Arguments& Add(const ChunkKey&);
   Arguments& Add(const std::optional<ChunkKey>&);
   Arguments& Add(const WriterPosition&);

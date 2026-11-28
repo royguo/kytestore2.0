@@ -9,24 +9,37 @@ namespace kyte::meta {
 bool ServiceOptions::Valid() const {
   return session_lease_us && claim_lease_us && unit_capacity && unit_capacity <= UINT64_MAX / ReadMapInfo::kMaxSlots &&
          (!enable_uaw || redo_capacity > protocol::UawRedo::kBytes) && missing_chunk_grace_us && page_size &&
-         page_size <= 256 && placement_refresh_us && placement_refresh_us <= kMaxPlacementRefreshUs;
+         page_size <= 256 && id_batch_size && id_low_watermark < id_batch_size && placement_refresh_us &&
+         placement_refresh_us <= kMaxPlacementRefreshUs;
 }
 Service::Service(uint64_t namespace_id, MetadataStore& store, root::Membership& roots, ChunkControlClient& chunks,
                  ServiceOptions options)
     : store_(store),
+      gc_(store),
       roots_(roots),
       chunks_(chunks),
       namespace_id_(namespace_id),
       options_(options),
-      placement_(roots, options.placement_refresh_us) {}
+      placement_(roots, options.placement_refresh_us),
+      ids_(store, namespace_id, options.id_batch_size, options.id_low_watermark) {}
 
-Status Service::Transact(const Call& call, bool write, const std::function<Status(Transaction&)>& fn) {
+Status Service::ValidateCall(const Call& call) const {
   if (!namespace_id_ || !options_.Valid()) return {KYTESTORE_INVALID_ARGUMENT, "invalid service options"};
   if (call.namespace_id != namespace_id_)
     return {KYTESTORE_NAMESPACE_MISMATCH, "metadata request belongs to another namespace"};
   if (!call.timeout_us) return {KYTESTORE_DEADLINE_EXCEEDED, "expired call budget"};
+  return {};
+}
+Status Service::Transact(const Call& call, Access access, const std::function<Status(Transaction&)>& fn) {
+  if (auto invalid = ValidateCall(call); !invalid.ok()) return invalid;
   try {
-    auto status = store_.Run(call, write, fn);
+    Status status;
+    if (access == Access::ClaimWork)
+      status = store_.RunWorkClaim(call, fn);
+    else if (access == Access::ReadMap)
+      status = store_.ReadMapSnapshot(call, fn);
+    else
+      status = store_.Run(call, access == Access::Write, fn);
     if (call.reply_hint && (status.code == KYTESTORE_BUSY || status.code == KYTESTORE_UNAVAILABLE ||
                             status.code == KYTESTORE_OUTCOME_UNKNOWN))
       call.reply_hint->scope = control::FailureScope::Dependency;
@@ -42,13 +55,13 @@ Status Service::Transact(const Call& call, bool write, const std::function<Statu
 StoreKey Service::OpKey(uint64_t scope, OperationId id) {
   return {Table::Operation, scope, id.high, std::to_string(id.low)};
 }
-uint64_t Service::Next(Transaction& tx, std::string_view name) {
-  StoreKey key{Table::Sequence, 0, 0, std::string(name)};
-  auto* old = tx.Get<uint64_t>(key);
-  if (old && *old == UINT64_MAX) throw std::overflow_error("metadata sequence exhausted");
-  const uint64_t value = old ? *old + 1 : 1;
-  tx.Put(std::move(key), value);
-  return value;
+uint64_t Service::NextDecision(Transaction& tx) {
+  StoreKey key{Table::Sequence, 0, 0, "decision"};
+  const auto* current = tx.Get<uint64_t>(key);
+  const uint64_t high = current ? *current : 0;
+  if (high == UINT64_MAX) throw std::overflow_error("metadata decision revision exhausted");
+  tx.Put(std::move(key), high + 1);
+  return high + 1;
 }
 // Check the persistent decision by operation ID and argument digest. When a preflight is needed it runs
 // outside the write transaction. Check replay again inside the transaction before recording effects and result.
@@ -62,8 +75,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
   auto replay = [&](Transaction& tx) -> Status {
     const auto* record = tx.Get<OperationRecord>(key);
     if (!record) return {};
-    if (record->method != method || record->arguments != digest)
-      return {KYTESTORE_CONFLICT, "operation ID already has different arguments"};
+    if (auto check = record->CheckReplay(method, digest); !check.ok()) return check;
     if (const auto* result = std::get_if<CompletedOperation>(&record->state)) {
       completed = true;
       decision = result->status;
@@ -77,7 +89,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     return {};
   };
   if (before) {
-    auto s = Transact(m.call, false, replay);
+    auto s = Transact(m.call, Access::Read, replay);
     if (!s.ok()) return s;
     if (completed) {
       if (m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
@@ -86,9 +98,18 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     s = before();
     if (!s.ok()) return s;
   }
-  auto s = Transact(m.call, true, [&](Transaction& tx) -> Status {
-    auto result = replay(tx);
-    if (!result.ok() || completed) return result;
+  auto s = Transact(m.call, Access::Write, [&](Transaction& tx) -> Status {
+    OperationRecord record{method, digest, Pending{1000}};
+    const bool group_change = method == MutationMethod::OpenWrite || method == MutationMethod::PrepareChunkGroup ||
+                              method == MutationMethod::CommitChunkGroup;
+    // Claim a new group operation by unique key before locking its Blob. Reading an absent receipt
+    // FOR UPDATE here would lock the same index gap for unrelated writers. A competing claim sees
+    // the original decision or resumes its pending operation after validating the argument digest.
+    const bool claimed = group_change && tx.InsertIfAbsent(key, record);
+    if (!claimed) {
+      auto result = replay(tx);
+      if (!result.ok() || completed) return result;
+    }
     decision = action(tx, out);
     if (!decision.ok()) {
       // A definitive business rejection can be replayed even after names or mappings change.
@@ -106,8 +127,15 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
           return decision;
       }
     }
-    OperationRecord record{method, digest, Pending{1000}};
     if (!out.pending) record.state = CompletedOperation{decision, out.value};
+    if (claimed && !decision.ok()) {
+      // Rolling back the business writes can release our newly inserted receipt. Reclaim the key
+      // with the final rejection, or honor the competing decision that acquired it in between.
+      if (tx.InsertIfAbsent(key, record)) return {};
+      auto check = replay(tx);
+      if (!check.ok() || completed) return check;
+      return {KYTESTORE_BUSY, "competing request has a pending group operation"};
+    }
     tx.Put(key, std::move(record));
     if (out.pending && scope) {
       auto* current = tx.Get<BlobRecord>({Table::Blob, scope});
@@ -131,11 +159,10 @@ Status Service::QueryOperation(const Call& c, const OperationQuery& q, Operation
       (q.blob && (q.blob->high != namespace_id_ || !q.blob->low)))
     return {KYTESTORE_INVALID_ARGUMENT, "invalid operation query"};
   OperationState result;
-  auto s = Transact(c, false, [&](Transaction& tx) -> Status {
+  auto s = Transact(c, Access::Read, [&](Transaction& tx) -> Status {
     const auto* record = tx.Get<OperationRecord>(OpKey(q.blob ? q.blob->low : 0, q.operation_id));
     if (!record) return {};
-    if (record->method != q.method || record->arguments != q.arguments_digest)
-      return {KYTESTORE_CONFLICT, "operation arguments do not match"};
+    if (auto check = record->CheckReplay(q.method, q.arguments_digest); !check.ok()) return check;
     result = record->state;
     return {};
   });
@@ -160,7 +187,7 @@ Status Service::CreateSession(const Mutation& m, std::string_view instance, Sess
   return Decide(m, MutationMethod::CreateSession, 0, Arguments().Add(instance), out,
                 [&](Transaction& tx, Change& change) -> Status {
                   if (instance.empty()) return {KYTESTORE_INVALID_ARGUMENT, "empty client instance"};
-                  const auto session = Next(tx, "session");
+                  const auto session = ids_.TakeInTransaction(tx, IdKind::Session);
                   if (options_.session_lease_us > UINT64_MAX - tx.NowMicros())
                     return {KYTESTORE_INVALID_ARGUMENT, "lease overflow"};
                   const auto expires = tx.NowMicros() + options_.session_lease_us;
@@ -170,11 +197,15 @@ Status Service::CreateSession(const Mutation& m, std::string_view instance, Sess
                   return {};
                 });
 }
-Status Service::RenewSession(const Call& c, uint64_t id, uint64_t sn, SessionLease& out) {
+Status Service::RenewSession(const Call& c, BlobId blob, uint64_t id, uint64_t sn, SessionLease& out) {
   out = {};
   SessionLease lease;
-  auto s = Transact(c, true, [&](Transaction& tx) -> Status {
+  auto s = Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     if (!sn) return {KYTESTORE_INVALID_ARGUMENT, "zero renewal sequence"};
+    // Serialize the grant with final name removal. Another Blob can continue using the same session.
+    if (blob.high != namespace_id_ || !blob.low) return {KYTESTORE_INVALID_ARGUMENT, "invalid BlobId"};
+    const auto* owner = tx.Get<BlobRecord>({Table::Blob, blob.low});
+    if (!owner || owner->deleted) return {KYTESTORE_NOT_FOUND, "blob does not exist"};
     if (!Live(tx, id)) return {KYTESTORE_NOT_FOUND, "inactive session"};
     auto record = tx.Required<SessionRecord>({Table::Session, id});
     if (sn < record.renew_sn) return {KYTESTORE_CONFLICT, "stale renewal sequence"};
@@ -201,7 +232,9 @@ Status Service::CloseSession(const Mutation& m, uint64_t id) {
                   if (!session) return {KYTESTORE_NOT_FOUND, "unknown session"};
                   if (!session->closed) {
                     tx.Erase({Table::SessionExpiry, session->expires, id});
-                    tx.Put({Table::Session, id}, SessionRecord{0, 0, true});
+                    auto closed = *session;
+                    closed.closed = true;
+                    tx.Put({Table::Session, id}, closed);
                     tx.Put({Table::SessionExpiry, tx.NowMicros(), id}, uint64_t{0});
                   }
                   return {};

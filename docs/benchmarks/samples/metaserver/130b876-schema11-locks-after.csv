@@ -1,0 +1,19 @@
+run,case,holder_paused_before_commit,contender,observed,waiter_and_holder
+1,create_vs_old_seal,hold-create 100,work,committed_before_holder,
+1,old_seal_vs_create,hold-work,create 100,committed_before_holder,
+1,two_workers,hold-claim,claim,committed_before_holder,
+1,two_distinct_creates,hold-create 100,create 101,waited_on_primary,"X,REC_NOT_GAP | 7, 0x0000000000000000000000000000000000626C6F62 | X,REC_NOT_GAP | 7, 0x0000000000000000000000000000000000626C6F62"
+1,empty_ready_vs_create,empty,create 101,committed_before_holder,
+1,drained_ready_vs_create,empty,create 101,committed_before_holder,
+2,create_vs_old_seal,hold-create 100,work,committed_before_holder,
+2,old_seal_vs_create,hold-work,create 100,committed_before_holder,
+2,two_workers,hold-claim,claim,committed_before_holder,
+2,two_distinct_creates,hold-create 100,create 101,waited_on_primary,"X,REC_NOT_GAP | 7, 0x0000000000000000000000000000000000626C6F62 | X,REC_NOT_GAP | 7, 0x0000000000000000000000000000000000626C6F62"
+2,empty_ready_vs_create,empty,create 101,committed_before_holder,
+2,drained_ready_vs_create,empty,create 101,committed_before_holder,
+3,create_vs_old_seal,hold-create 100,work,committed_before_holder,
+3,old_seal_vs_create,hold-work,create 100,committed_before_holder,
+3,two_workers,hold-claim,claim,committed_before_holder,
+3,two_distinct_creates,hold-create 100,create 101,waited_on_primary,"X,REC_NOT_GAP | 7, 0x0000000000000000000000000000000000626C6F62 | X,REC_NOT_GAP | 7, 0x0000000000000000000000000000000000626C6F62"
+3,empty_ready_vs_create,empty,create 101,committed_before_holder,
+3,drained_ready_vs_create,empty,create 101,committed_before_holder,

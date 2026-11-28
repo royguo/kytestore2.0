@@ -27,7 +27,7 @@ Status Service::ValidateDiskSession(const Call& c, const DiskSession& disk) {
 Status Service::Heartbeat(const Call& c, const DiskSession& d) {
   auto s = ValidateDiskSession(c, d);
   if (!s.ok()) return s;
-  return Transact(c, true, [&](Transaction& tx) -> Status {
+  return Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     StoreKey key{Table::Disk, 0, 0, d.target.disk_id};
     auto* old = tx.Get<DiskRecord>(key);
     if (old && old->session > d.session_id) return {KYTESTORE_CONFLICT, "stale disk incarnation"};
@@ -62,14 +62,14 @@ void Service::ScheduleRepair(Transaction& tx, GroupRecord& g, size_t i) {
   if (g.repair_revisions[i]) return;
   const auto request = ReplicaHealthPolicy::RepairScope(g, i);
   if (!request) return;
-  g.repair_revisions[i] = Next(tx, "decision");
+  g.repair_revisions[i] = NextDecision(tx);
   Enqueue(tx, g, g.chunk.plan.replicas[i], RepairWork{*request, g.chunk.plan.writer_epoch}, g.repair_revisions[i]);
 }
 
 void Service::PublishReplicaRoutes(Transaction& tx, BlobRecord& owner, GroupRecord& g) {
   ++owner.state.map_version;
   Save(tx, owner);
-  if (g.state == GroupState::Sealed) g.source_revision = Next(tx, "decision");
+  if (g.state == GroupState::Sealed) g.source_revision = NextDecision(tx);
 }
 
 Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint64_t sn,
@@ -81,7 +81,7 @@ Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint6
   Arguments args;
   for (const auto& o : observations) args.Add(o);
   const auto digest = args.Hash();
-  s = Transact(c, true, [&](Transaction& tx) -> Status {
+  s = Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     StoreKey key{Table::Disk, 0, 0, disk.target.disk_id};
     auto* previous = tx.Get<DiskRecord>(key);
     if (previous && previous->session > disk.session_id) return {KYTESTORE_CONFLICT, "old disk session"};
@@ -109,7 +109,7 @@ Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint6
       }
       if (g.state == GroupState::Retired && !g.delete_revisions[o.slot] &&
           o.info.disposition.phase != kytestore::ChunkPhase::LogicalDeleted) {
-        g.delete_revisions[o.slot] = Next(tx, "decision");
+        g.delete_revisions[o.slot] = NextDecision(tx);
         Enqueue(tx, g, g.chunk.plan.replicas[o.slot], DeleteWork{}, g.delete_revisions[o.slot]);
       }
       ScheduleRepair(tx, g, o.slot);
@@ -155,7 +155,7 @@ Status Service::WatchInstallation(const Call& c, uint64_t id, const kytestore::C
                                   uint64_t old_uid, const ReplicaRevisions& revisions) {
   if (!target.Valid() || !id || !old_uid || !revisions.placement || !revisions.seal)
     return {KYTESTORE_INVALID_ARGUMENT, "unbound repair installation"};
-  return Transact(c, true, [&](Transaction& tx) -> Status {
+  return Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     const auto* mapped = tx.Get<uint64_t>({Table::Physical, id});
     const auto* row = tx.Get<GroupRecord>({Table::Group, mapped ? *mapped : id});
     if (!row || row->state != GroupState::Sealed) return {KYTESTORE_CONFLICT, "repair target is no longer sealed"};
@@ -183,7 +183,7 @@ Status Service::RepairDecision(const Call& c, uint64_t id, uint16_t slot, const 
                                const std::optional<ReplicaRevisions>& known, RepairView& out) {
   out = {};
   RepairView view;
-  auto s = Transact(c, false, [&](Transaction& tx) -> Status {
+  auto s = Transact(c, Access::Read, [&](Transaction& tx) -> Status {
     auto* group = tx.Get<uint64_t>({Table::Physical, id});
     auto* g = tx.Get<GroupRecord>({Table::Group, group ? *group : id});
     if (!g || g->state == GroupState::Retired) return {KYTESTORE_NOT_FOUND, "no retained group"};
@@ -264,7 +264,7 @@ Status Service::AdoptRepair(Transaction& tx, BlobRecord& owner, GroupRecord& g, 
   if (replaced || was_readable != ReplicaHealthPolicy::CanReadSlot(g, i))
     PublishReplicaRoutes(tx, owner, g);
   else  // An in-place installation can change donor data under the same UID.
-    g.source_revision = Next(tx, "decision");
+    g.source_revision = NextDecision(tx);
   g.durable[i] = true;
   if (g.chunk.uaw) g.chunk.uaw->units[i].unit.unique_id = bound.unique_id;
   return {};

@@ -1,0 +1,4 @@
+layout,rows,avg_pk_bytes,primary_pages,page_bytes
+generic_decimal,131072,44.3998,3121,16384
+generic_binary,131072,33.0000,2985,16384
+typed_binary,131072,32,2921,16384

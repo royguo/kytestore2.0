@@ -74,25 +74,28 @@ class Cluster {
     std::promise<Status> promise;
   };
   static constexpr uint64_t kScaleChunkCount = (UINT64_C(1) << 60) / client::ChunkCreateProfile::kDefaultCapacityBytes;
-  static void SeedLargeIds(BlobId first) {
+  void SeedLargeIds() {
     // This fixture owns a fresh namespace. Start its physical IDs at the number of
     // default-size chunks on 1 EiB of media, then use the normal wire and storage paths.
     kyte::metastore::MetaStoreOptions config;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
-    MysqlMetadataStore store(config, first.high);
-    Ok(store.Run({first.high, 1000000}, true, [&](Transaction& tx) -> Status {
-      const StoreKey chunks{Table::Sequence, 0, 0, "chunk"}, blobs{Table::Sequence, 0, 0, "blob"};
-      assert(!tx.Find(chunks) && tx.Required<uint64_t>(blobs) == first.low);
-      tx.Put(chunks, kScaleChunkCount - 1);
-      tx.Put(blobs, kScaleChunkCount - 1);
-      return {};
-    }));
+    std::vector<ChunkServerEndpoint> seeds;
+    Ok(kyte::root::MembershipPolicy::ParseEndpoints(address_, seeds));
+    kyte::root::RootServerClient roots(seeds);
+    kyte::root::ServiceDirectory view;
+    Ok(roots.Discover(view));
+    MysqlMetadataStore store(config, view.namespace_id);
+    for (auto kind : {IdKind::Blob, IdKind::Chunk}) {
+      IdRange skipped;
+      Ok(store.ReserveIds({view.namespace_id, 1'000'000}, kind, kScaleChunkCount - 1, skipped));
+      assert(skipped.last == kScaleChunkCount - 1);
+    }
   }
   void Run() {
+    SeedLargeIds();
     const auto bytes = Payload(2 * 1024 * 1024 + 511);
     BlobId id;
     Ok(sdk_.CreateBlob({4U << 20, ReplicaType::EcUaw, "eight"}, id));
-    SeedLargeIds(id);
     BlobStat stat;
     Ok(sdk_.StatBlob(id, stat));
     assert(!stat.used_size_bytes && !stat.replica_count && stat.ec.data_units == 8 && stat.ec.parity_units == 3 &&
@@ -384,6 +387,28 @@ class Cluster {
         FreshRead(id, std::string(bytes.substr(0, group)) + "xy");
       }
     }
+
+    Sdk sdk;
+    Ok(sdk.Initialize(OutageOptions({address_, 3000})));
+    BlobId id;
+    Ok(sdk.CreateBlob({2 * group, ReplicaType::Replica, "async-rotation", {}, 2}, id));
+    BlobHandle writer;
+    Ok(sdk.OpenBlob(id, BlobOpenMode::Append, writer));
+    Write(writer, bytes.substr(0, group - 1), 0);
+    Pause("PAUSE_CONTROL");
+    // The last byte belongs to the active group and can complete with only the data plane available.
+    Write(writer, bytes.substr(group - 1, 1), group - 1);
+    Completion done;
+    auto completed = done.promise.get_future();
+    BlobAppendResult result{};
+    Ok(writer.AppendAsync(bytes.substr(group, 1), result, done));
+    const auto pending = completed.wait_for(std::chrono::milliseconds(50));
+    Pause("RESUME_CONTROL");
+    assert(pending == std::future_status::timeout);
+    Ok(completed.get());
+    assert(result.offset == group && result.length == 1);
+    Ok(writer.Close());
+    FreshRead(id, bytes.substr(0, group + 1));
   }
 
   void VerifyPrivateUnits() {

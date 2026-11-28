@@ -1,0 +1,8 @@
+record_type,logical_record,rows,encoded_key_bytes,encoded_body_bytes
+00,Sequence,5,113,70
+01,Session,128,2176,2944
+02,Blob,128,2176,17920
+06,Group,128,2176,64384
+08,Physical,128,2176,1792
+09,Operation,896,32610,146432
+0A,Work,768,13056,138624

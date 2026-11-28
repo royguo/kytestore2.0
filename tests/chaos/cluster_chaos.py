@@ -110,7 +110,8 @@ class Cluster:
         if role == "rs":
             args = ["kytestore_rootserver", "serve", f"--port={port}", f"--cluster-id={TEST_SCOPE}"]
         elif role in ("ms", "ms2"):
-            args = ["kytestore_metaserver", "serve", f"--port={port}", self.seeds, "--session-lease-ms=4000"]
+            args = ["kytestore_metaserver", "serve", f"--port={port}", self.seeds, "--session-lease-ms=4000",
+                    "--metadata-gc-interval-seconds=1", f"--metadata-audit-file={self.scratch / (role + '-audit.log')}"]
             if not self.default_chunks:
                 args.extend(["--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250"])
         else:
@@ -439,9 +440,15 @@ class Workload:
             writer.stdin.write(b"continue\n")
             event(b"REBOUND")
             c.crash("ms")
-            disk.send_signal(signal.SIGCONT)
             c.start("ms")
             c.ready("ms")
+            # Reclaim both the sealed prefix and active group on reachable disks before bringing the victim back.
+            reachable = [unit for unit in sealed + active if unit.disk != original.disk]
+            if not reachable:
+                raise AssertionError("outage left no reachable unit to verify")
+            row["reclaimed_while_disk_offline"] = len(reachable)
+            self.wait_reclaimed(reachable)
+            disk.send_signal(signal.SIGCONT)
             writer.stdin.write(b"continue\n")
             output, _ = writer.communicate(timeout=35)
             log.write(output)
@@ -449,9 +456,13 @@ class Workload:
             if writer.returncode or not match or match[1].decode() == row["retired_id"]:
                 raise RuntimeError(f"replacement receipt missing or recycled: {output!r}; see {log.name}")
             row["id"] = match[1].decode()
-        # Both the sealed prefix and the open tail belong to the retired ID.
-        remaining = sealed + active
-        row["retired_units"] = len(remaining)
+        row["retired_units"] = len(sealed) + len(active)
+        self.wait_reclaimed([unit for unit in sealed + active if unit.disk == original.disk])
+        row["retired_units_reclaimed"] = True
+        self.run("verify-replacement")
+        c.check_live()
+
+    def wait_reclaimed(self, remaining):
         until = time.monotonic() + 50
         while remaining:
             for unit in remaining.copy():
@@ -464,9 +475,6 @@ class Workload:
                 if time.monotonic() >= until:
                     raise TimeoutError(f"old physical bindings survived reclamation: {remaining}")
                 time.sleep(.2)
-        row["retired_units_reclaimed"] = True
-        self.run("verify-replacement")
-        c.check_live()
 
     def shared_disk_outage(self, rng):
         c = self.cluster

@@ -9,6 +9,7 @@
 /CMakeUserPresets.json
 __pycache__/
 *.pyc
+/kytestore-ms-audit.log
 /data/
 /tmp/
 core

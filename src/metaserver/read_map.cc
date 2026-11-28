@@ -59,7 +59,7 @@ class ReadMapBuilder {
 Status Service::OpenRead(const Call& c, BlobId id, BlobReadMap& out) {
   BlobReadMap snapshot;
   const auto started = std::chrono::steady_clock::now();
-  auto status = Transact(c, false, [&](Transaction& tx) -> Status {
+  auto status = Transact(c, Access::ReadMap, [&](Transaction& tx) -> Status {
     BlobRecord blob;
     auto s = Load(tx, id, blob);
     if (!s.ok()) return s;

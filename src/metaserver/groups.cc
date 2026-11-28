@@ -8,12 +8,14 @@
 #include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
-Status Service::Placement(const Mutation& m, BlobId id, Targets& disks, std::optional<uint64_t> opening_session,
-                          const std::optional<ChunkKey>& replacement, uint64_t failed_create_slots) {
+Status Service::Placement(const Mutation& m, BlobId id, GroupPlacement& placement,
+                          std::optional<uint64_t> opening_session, const std::optional<ChunkKey>& replacement,
+                          uint64_t failed_create_slots) {
+  const v2::local::IoDeadline deadline(m.call.timeout_us);
   BlobRecord b;
   bool needed = true;
   std::vector<kytestore::ChunkServerTarget> avoid, failed;
-  auto s = Transact(m.call, false, [&](Transaction& tx) {
+  auto s = Transact(m.call, Access::Read, [&](Transaction& tx) {
     auto status = Load(tx, id, b);
     if (status.ok() && opening_session)
       needed = Live(tx, *opening_session) && !b.pending && !(b.owner && (b.active || Live(tx, b.owner)));
@@ -43,19 +45,28 @@ Status Service::Placement(const Mutation& m, BlobId id, Targets& disks, std::opt
   if (!slots || slots > ReadMapInfo::kMaxSlots) return {KYTESTORE_CORRUPTION, "invalid stored placement width"};
   std::shared_ptr<const PlacementPolicy> policy;
   s = placement_.Get(m.call, slots, policy);
-  return s.ok() ? policy->Select(slots, PlacementPolicy::Seed(id, m.operation_id), disks, avoid, failed) : s;
+  if (!s.ok()) return s;
+  s = policy->Select(slots, PlacementPolicy::Seed(id, m.operation_id), placement.disks, avoid, failed);
+  if (!s.ok()) return s;
+  // Wait for the entire EC span before opening the catalog mutation. Other MS reservations may interleave.
+  return ids_.WaitNext(IdKind::Chunk, BlobValidation::IsEc(b.state.replica_type) ? 1 + slots : 1, deadline,
+                       placement.first_id);
 }
-PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& targets,
-                                std::optional<ChunkKey> predecessor) {
+PreparedChunkGroup Service::Allocate(Transaction& tx, BlobRecord& b, const GroupPlacement& placement,
+                                     std::optional<ChunkKey> predecessor) {
   ChunkPlan p;
-  p.key = {Next(tx, "chunk"), b.next_index++, 1};
+  const bool ec = BlobValidation::IsEc(b.state.replica_type);
+  // Replicas share the group ID. Each EC slot also needs a physical ID, including UAW redo slots.
+  const uint64_t group_id = placement.first_id;
+  const auto& targets = placement.disks;
+  p.key = {group_id, b.next_index++, 1};
   p.writer_epoch = b.epoch;
   p.blob_start = b.state.sealed_prefix_end;
   p.replica_type = b.state.replica_type;
   p.replica_count = b.state.replica_count;
   p.unit_capacity_bytes = options_.unit_capacity;
   uint64_t capacity = options_.unit_capacity;
-  if (BlobValidation::IsEc(p.replica_type)) {
+  if (ec) {
     p.layout_version = BlobValidation::EcLayoutVersion(p.replica_type);
     p.ec = b.state.ec;
     p.packet_bytes = p.ec.stripe_size_bytes / p.ec.data_units;
@@ -64,6 +75,8 @@ PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& t
   }
   p.capacity_bytes = std::min(capacity, b.state.CapacityEnd() - p.blob_start);
   p.replicas.reserve(targets.size());
+  StorePage rows;
+  rows.reserve(ec ? targets.size() + 1 : 2);
   for (size_t i = 0; i < targets.size(); ++i) {
     ReplicaSlot slot;
     slot.slot = static_cast<uint16_t>(i);
@@ -71,14 +84,13 @@ PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& t
     slot.target = {targets[i].node_id, targets[i].disk_id};
     slot.endpoint = targets[i].endpoint;
     slot.unit_chunk_id = p.key.chunk_id;
-    if (BlobValidation::IsEc(p.replica_type)) {
-      slot.unit_chunk_id = Next(tx, "chunk");
+    if (ec) {
+      slot.unit_chunk_id = group_id + i + 1;
       const size_t parity = p.ec.data_units, redo = parity + p.ec.parity_units;
       slot.role = i < parity ? UnitRole::Data : i < redo ? UnitRole::Parity : UnitRole::Redo;
       slot.ordinal = static_cast<uint16_t>(i < parity ? i : i < redo ? i - parity : i - redo);
     }
-    // Replicas share a physical chunk ID across disks. EC units have individual IDs.
-    if (i == 0 || slot.unit_chunk_id != p.key.chunk_id) tx.Put({Table::Physical, slot.unit_chunk_id}, p.key.chunk_id);
+    if (ec || i == 0) rows.emplace_back(StoreKey{Table::Physical, slot.unit_chunk_id}, group_id);
     p.replicas.push_back(std::move(slot));
   }
   GroupRecord g;
@@ -91,12 +103,18 @@ PreparedChunk Service::Allocate(Transaction& tx, BlobRecord& b, const Targets& t
   g.observations.resize(targets.size());
   g.repair_revisions.resize(targets.size());
   g.delete_revisions.resize(targets.size());
-  Save(tx, g);
-  b.prepared = p.key.chunk_id;
-  return {std::move(p), predecessor, g.creation_tag};
+  const auto creation_tag = g.creation_tag;
+  rows.emplace_back(StoreKey{Table::Group, group_id}, std::move(g));
+  tx.InsertNew(std::move(rows));
+  b.prepared = group_id;
+  return {std::move(p), predecessor, creation_tag};
 }
 std::optional<ChunkKey> Service::Predecessor(Transaction& tx, const BlobRecord& b) {
   if (b.active) return Group(tx, b.active).chunk.plan.key;
+  // The first publication advances the map revision. OpenWrite and its matching Commit both hold the Blob row.
+  if (b.state.map_version == BlobState::kInitialMapVersion && !b.state.sealed_prefix_end &&
+      !b.state.first_valid_offset && (!b.next_index || (b.next_index == 1 && b.prepared)))
+    return std::nullopt;
   auto last = tx.Range({Table::Mapping, b.state.blob.low}, {Table::Mapping, b.state.blob.low, UINT64_MAX}, 1, true);
   if (last.empty()) return std::nullopt;
   return Group(tx, std::get<uint64_t>(last.front().second)).chunk.plan.key;
@@ -220,9 +238,9 @@ Status Service::SetProgress(Transaction& tx, BlobRecord& b, const WriterProgress
   return s;
 }
 // Grant an epoch only after checking the session and resolving any previous owner. Prepared placement
-// is private to that writer until the physical bindings are confirmed through CommitChunk.
+// is private to that writer until the physical bindings are confirmed through CommitChunkGroup.
 Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decision<WriteView>& out) {
-  Targets disks;
+  GroupPlacement placement;
   return Decide(
       m, MutationMethod::OpenWrite, id.low, Arguments().Add(id).Add(session), out,
       [&](Transaction& tx, Change& change) -> Status {
@@ -247,9 +265,9 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         view.owner = {id, session, b.epoch};
         view.append_offset = b.state.sealed_prefix_end;
         if (view.append_offset < b.state.CapacityEnd()) {
-          if (disks.empty()) return {KYTESTORE_BUSY, "placement must be refreshed"};
+          if (!placement.first_id) return {KYTESTORE_BUSY, "placement must be refreshed"};
           auto prior = Predecessor(tx, b);
-          view.candidate = Allocate(tx, b, disks, prior);
+          view.candidate = Allocate(tx, b, placement, prior);
         }
         Save(tx, b);
         const auto start = b.state.first_valid_offset;
@@ -257,12 +275,12 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         if (s.ok()) change.value = std::move(view);
         return s;
       },
-      [&] { return Placement(m, id, disks, session); });
+      [&] { return Placement(m, id, placement, session); });
 }
 Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailProgress& t, uint64_t& out) {
   out = 0;
   uint64_t end = 0;
-  auto s = Transact(c, true, [&](Transaction& tx) -> Status {
+  auto s = Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     BlobRecord b;
     auto status = WriterCheck(tx, p, b);
     if (!status.ok()) return status;
@@ -278,13 +296,13 @@ Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailP
   if (s.ok()) out = end;
   return s;
 }
-Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, PreparedChunk& out) {
+Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequest& r, PreparedChunkGroup& out) {
   const auto id = r.position.owner.blob;
   if (r.failed_create_slots && !r.replace_candidate)
     return {KYTESTORE_INVALID_ARGUMENT, "failed Create slots require a private candidate"};
-  Targets disks;
+  GroupPlacement placement;
   return Decide(
-      m, MutationMethod::PrepareChunk, id.low,
+      m, MutationMethod::PrepareChunkGroup, id.low,
       Arguments().Add(r.position).Add(r.predecessor).Add(r.replace_candidate).Add(r.failed_create_slots), out,
       [&](Transaction& tx, Change& change) -> Status {
         BlobRecord b;
@@ -294,7 +312,7 @@ Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, Pr
         if (b.prepared) {
           auto old = Group(tx, b.prepared);
           if (!r.replace_candidate) {
-            change.value = PreparedChunk{old.chunk.plan, r.predecessor, old.creation_tag};
+            change.value = PreparedChunkGroup{old.chunk.plan, r.predecessor, old.creation_tag};
             return {};
           }
           if (old.chunk.plan.replicas.size() < 64 && (r.failed_create_slots >> old.chunk.plan.replicas.size()))
@@ -305,18 +323,18 @@ Status Service::PrepareChunk(const Mutation& m, const PrepareChunkRequest& r, Pr
           return {KYTESTORE_CONFLICT, "candidate already committed or retired"};
         if (b.state.sealed_prefix_end == b.state.CapacityEnd())
           return {KYTESTORE_OUT_OF_RANGE, "blob capacity reached"};
-        if (disks.empty()) return {KYTESTORE_BUSY, "placement must be refreshed"};
-        change.value = Allocate(tx, b, disks, r.predecessor);
+        if (!placement.first_id) return {KYTESTORE_BUSY, "placement must be refreshed"};
+        change.value = Allocate(tx, b, placement, r.predecessor);
         Save(tx, b);
         return {};
       },
-      [&] { return Placement(m, id, disks, std::nullopt, r.replace_candidate, r.failed_create_slots); });
+      [&] { return Placement(m, id, placement, std::nullopt, r.replace_candidate, r.failed_create_slots); });
 }
 // Validate the owner, predecessor and staged slot identities against the prepared group. The transaction
 // adopts the old end and publishes the new mapping together so readers cannot observe a gap.
-Status Service::CommitChunk(const Mutation& m, const CommitChunkRequest& r, CommittedChunk& out) {
+Status Service::CommitChunkGroup(const Mutation& m, const CommitChunkGroupRequest& r, CommittedChunkGroup& out) {
   const auto id = r.writer.position.owner.blob;
-  return Decide(m, MutationMethod::CommitChunk, id.low, Arguments().Add(r), out,
+  return Decide(m, MutationMethod::CommitChunkGroup, id.low, Arguments().Add(r), out,
                 [&](Transaction& tx, Change& change) -> Status {
                   BlobRecord b;
                   auto s = WriterCheck(tx, r.writer.position, b);
@@ -367,7 +385,7 @@ Status Service::CommitChunk(const Mutation& m, const CommitChunkRequest& r, Comm
                   ++b.state.map_version;
                   Save(tx, g);
                   Save(tx, b);
-                  change.value = CommittedChunk{g.chunk.plan, cut, end, b.state.map_version};
+                  change.value = CommittedChunkGroup{g.chunk.plan, cut, end, b.state.map_version};
                   return {};
                 });
 }

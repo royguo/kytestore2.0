@@ -154,11 +154,11 @@ static void Test(const std::string& directory) {
   photon::thread_join(reader_join);
   Check(shared.result);
   Check(client.Connect("127.0.0.1", server.port()));
-  // Corrupt a committed page without updating its CRC.
+  // Flip a known payload byte. A constant written into the time-based write sequence can match the existing byte.
   int fd = ::open((directory + "/1.chunk").c_str(), O_WRONLY);
   assert(fd >= 0);
-  char bad = '!';
-  assert(::pwrite(fd, &bad, 1, kPageBytes + 10) == 1);
+  const char bad = expected.front() ^ 1;
+  assert(::pwrite(fd, &bad, 1, kPageBytes + kHeaderBytes) == 1);
   ::close(fd);
   assert(client.Read(1, 0, 100, output).code == Code::kCrcFailed);
   Check(client.Read(2, 0, 1, output));

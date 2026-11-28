@@ -370,10 +370,12 @@ class Peers {
       auto expected = std::string_view(data_).substr(at, length);
       const auto before = map_reads_.load();
       if (fault_ == Fault::MultiReadCrc || fault_ == Fault::MultiReadNewMap) {
+        const uint64_t first = fault_ == Fault::MultiReadNewMap ? KYTESTORE_BLOB_MAX_CAPACITY_BYTES : 0;
+        if (first) ReadExactly(h, first + 9, std::string_view(data_).substr(9, 16), false);
         std::array<std::array<char, 16>, 3> buffers{};
-        BlobReadRange ranges[] = {{4112, buffers[0].data(), 16},
-                                  {4096, buffers[1].data(), 16},
-                                  {fault_ == Fault::MultiReadCrc ? 4080U : 9U, buffers[2].data(), 16}};
+        BlobReadRange ranges[] = {{first + 4112, buffers[0].data(), 16},
+                                  {first + 4096, buffers[1].data(), 16},
+                                  {first + (fault_ == Fault::MultiReadCrc ? 4080U : 9U), buffers[2].data(), 16}};
         Completion done;
         Check(h.MultiPReadAsync(ranges, std::size(ranges), done), "submit multi-range read");
         const auto result = done.Wait();
@@ -387,7 +389,7 @@ class Peers {
         }
         for (size_t i = 0; i < std::size(ranges); ++i) {
           if (fault_ == Fault::MultiReadCrc && i == 1) continue;
-          auto expected = data_.substr(ranges[i].offset, ranges[i].length);
+          auto expected = data_.substr(ranges[i].offset - first, ranges[i].length);
           if (fault_ == Fault::MultiReadNewMap)
             for (auto& byte : expected) byte ^= 0x55;
           Require(!ranges[i].status.code && ranges[i].bytes_read == expected.size() &&
@@ -521,11 +523,12 @@ class Peers {
     }
     kyte::meta::BlobReadMap map;
     const auto eof = data_.size() - (fault_ == Fault::AllReadCrc && !publish_last_byte_);
-    map.info = {kId, 65536, 0, eof, 1, ReplicaType::Replica, {}, 2};
+    const uint64_t first = fault_ == Fault::MultiReadNewMap ? KYTESTORE_BLOB_MAX_CAPACITY_BYTES : 0;
+    map.info = {kId, 65536, first, first + eof, 1, ReplicaType::Replica, {}, 2};
     const bool replaced = fault_ == Fault::MultiReadNewMap && map_reads_ > 1;
     if (replaced) ++map.info.map_version;
     auto& block = map.blocks.emplace_back();
-    block.groups.push_back({0, 1});
+    block.groups.push_back({first, 1});
     if (fault_ == Fault::MultiReadCrc) block.groups.back().eligible_slots = 1;
     for (size_t i = 0; i < disks_.size(); ++i) {
       block.targets.push_back({Target(i), {"127.0.0.1", disks_[i].port()}});
@@ -631,12 +634,12 @@ class Peers {
       body(kyte::meta::Status{KYTESTORE_BUSY, "inspection temporarily busy"}, uint32_t{0});
     } else if (h.op == Op::Session || h.op == Op::Renew) {
       body(SessionLease{kId.high, 1, 1, 60'000'000});
-    } else if (h.op == Op::OpenWrite || h.op == Op::Commit || h.op == Op::Stat) {
+    } else if (h.op == Op::OpenWrite || h.op == Op::CommitChunkGroup || h.op == Op::Stat) {
       BlobId blob{};
       ChunkKey key{};
       RowReader reader(input);
-      if (h.op == Op::Commit) {
-        CommitChunkRequest request;
+      if (h.op == Op::CommitChunkGroup) {
+        CommitChunkGroupRequest request;
         reader(request);
         blob = request.writer.position.owner.blob;
         key = request.candidate;
@@ -661,14 +664,14 @@ class Peers {
         state.capacity_bytes = 65536;
         state.map_version = 1;
         state.replica_count = plan.replica_count;
-        view.candidate = PreparedChunk{std::move(plan), {}, 5};
+        view.candidate = PreparedChunkGroup{std::move(plan), {}, 5};
         body(Decision<WriteView>{std::move(view)});
       } else {
         const auto end = plan.blob_start;
-        body(CommittedChunk{std::move(plan), end, end, 2 + key.index});
+        body(CommittedChunkGroup{std::move(plan), end, end, 2 + key.index});
       }
-    } else if (h.op == Op::Prepare && fault_ == Fault::DiskRetryStorm) {
-      PrepareChunkRequest request;
+    } else if (h.op == Op::PrepareChunkGroup && fault_ == Fault::DiskRetryStorm) {
+      PrepareChunkGroupRequest request;
       RowReader reader(input);
       reader(request);
       const auto blob = request.position.owner.blob;
@@ -678,7 +681,7 @@ class Peers {
           (replace && (request.replace_candidate != offline || request.failed_create_slots != 1)))
         operation_changed_ = true;
       if (replace) ++replacements_;
-      body(PreparedChunk{WritePlan(blob, replace ? spare : offline, false, !replace), initial, 6});
+      body(PreparedChunkGroup{WritePlan(blob, replace ? spare : offline, false, !replace), initial, 6});
     } else if (h.op == Op::RequestChunkCheck) {
       ChunkCheckHint hint;
       RowReader reader(input);

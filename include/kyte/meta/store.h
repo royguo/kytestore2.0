@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+#include <array>
 #include <compare>
 #include <functional>
 #include <span>
@@ -24,7 +26,12 @@ enum class Table : uint8_t {
   Ready = 11,
   Disk = 12,
   Reclaim = 13,
-  SessionExpiry = 14
+  SessionExpiry = 14,
+  RemovalLease = 15,  // Blob ID -> last possible writer lease expiry in store microseconds during final removal.
+  GcDue = 16,         // Due time, object ID and one-byte object family. Value is the work cursor.
+  GcMember = 17,      // Blob, group and ordered task ID. Task zero anchors a retired group.
+  GcState = 18,       // Namespace-local collector owner, lease generation and expiry.
+  GcAuditBatch = 19   // Immutable committed audit manifest. Acknowledgement removes it.
 };
 struct StoreKey {
   Table table;         // Logical MS table determining key interpretation.
@@ -52,6 +59,11 @@ struct OperationRecord {
   MutationMethod method{};  // Original mutation method.
   Digest arguments{};       // Digest of the canonical arguments checked on replay.
   OperationState state;     // Pending or completed operation decision.
+  Status CheckReplay(MutationMethod requested, const Digest& digest) const {
+    if (method != requested || arguments != digest)
+      return {KYTESTORE_CONFLICT, "operation ID already has different arguments"};
+    return {};
+  }
 };
 struct BlobRecord {
   BlobState state;          // Published Blob metadata.
@@ -121,15 +133,68 @@ struct DiskRecord {
   uint64_t report_sn = 0;  // Last accepted inventory report sequence.
   Digest report_digest{};  // Digest used to recognize replays of that report.
 };
-using StoreRow =
-    std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, OperationRecord, TaskRecord, DiskRecord>;
+struct GcStateRecord {
+  std::string worker;       // Process incarnation currently entitled to collect in this namespace.
+  uint64_t generation = 0;  // Increments when another process acquires the lease.
+  uint64_t expires_us = 0;  // Metastore time at which another worker may take over.
+};
+struct AuditIdentity {
+  uint64_t blob = 0;                    // Namespace-local Blob ID if known.
+  uint64_t group = 0;                   // Logical group ID if known.
+  uint64_t task = 0;                    // Physical work ticket ID if applicable.
+  uint64_t uid = 0;                     // Local Chunk incarnation at the time of deletion if known.
+  uint64_t revision = 0;                // Physical decision revision if applicable.
+  kytestore::ChunkServerTarget target;  // Node and disk for physical work when known.
+};
+struct AuditEvent {
+  StoreKey key;            // Complete original metadata key, including arbitrary name bytes.
+  AuditIdentity subject;   // Related business identities available to the deleting operation.
+  bool tombstone = false;  // True for the last unlink, false for an actual row erasure.
+};
+struct AuditBatch {
+  std::string origin;              // Unique process incarnation that executed the deleting transaction.
+  uint64_t trace_id = 0;           // Request trace, zero for calls without tracing.
+  bool collection = false;         // True when the collector owned the erasing transaction.
+  std::vector<AuditEvent> events;  // Durable order within this immutable outbox entry.
+};
+using StoreRow = std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, OperationRecord, TaskRecord, DiskRecord,
+                              GcStateRecord, AuditBatch>;
 using StorePage = std::vector<std::pair<StoreKey, StoreRow>>;
 
-// Serializable reads and writes, including key ranges. Use the store's clock for leases.
+// Stable allocator table key. Each kind has an independent 64-bit space within its namespace.
+enum class IdKind : uint8_t {
+  Blob = 0,     // Low word of the public BlobId.
+  Chunk = 1,    // Chunk Group IDs and all physical unit IDs, including replacement units.
+  Task = 2,     // Durable maintenance ticket identity. Due time determines scheduling.
+  Session = 3,  // Opaque client session identity. Writer epochs fence ownership.
+  Count         // Exclusive bound for the stored kinds.
+};
+inline constexpr auto kIdNames = std::to_array<std::string_view>({"blob", "chunk", "task", "session"});
+static_assert(kIdNames.size() == size_t(IdKind::Count));
+
+struct IdRange {
+  uint64_t last = 0;       // Inclusive upper bound of this permanently reserved namespace-local range.
+  uint64_t remaining = 0;  // Number of unused IDs ending at last. Zero denotes an empty range.
+  static constexpr IdRange After(uint64_t high, uint64_t requested) {
+    const auto count = std::min(requested, UINT64_MAX - high);
+    return {high + count, count};
+  }
+  // Return the first of count consecutive IDs, or zero without consuming a partial span.
+  constexpr uint64_t Take(uint64_t count = 1) {
+    if (!count || remaining < count) return 0;
+    const auto first = last - remaining + 1;
+    remaining -= count;
+    return first;
+  }
+};
+
+// The store entry point selects isolation for point and range reads. Use the store clock for leases.
 // Views returned by Find remain valid until that key is written or the transaction ends.
 class Transaction {
  public:
   virtual ~Transaction() = default;
+  // Reserve against this transaction's allocator row. The caller may publish the IDs only with its commit.
+  virtual Status ReserveIds(IdKind, uint64_t count, IdRange&) = 0;
   virtual uint64_t NowMicros() const = 0;
   virtual const StoreRow* Find(const StoreKey&) const = 0;
   // Both keys are inclusive. Reverse selects the last matching keys first.
@@ -142,8 +207,29 @@ class Transaction {
     return groups;
   }
   virtual void Put(StoreKey, StoreRow) = 0;
-  virtual void Erase(const StoreKey&) = 0;
-  virtual void DiscardWrites() = 0;
+  // Claim a unique key without changing its current owner. A false result retains the existing row.
+  virtual bool InsertIfAbsent(const StoreKey& key, const StoreRow& row) {
+    if (Find(key)) return false;
+    Put(key, row);
+    return true;
+  }
+  // Every key must be new. An allocator collision aborts the whole catalog transaction.
+  virtual void InsertNew(StorePage rows) {
+    for (const auto& [key, row] : rows)
+      if (!InsertIfAbsent(key, row))
+        throw StoreFailure{
+            {KYTESTORE_CORRUPTION, "new catalog key already exists"}, int(key.table), key.owner, key.index};
+  }
+  // Discovery is advisory. Callers must revalidate each key in a writing transaction.
+  // Encoded bodies decoded by this transaction. Used to yield after a large historical record.
+  virtual size_t ReadBytes() const { return 0; }
+  virtual std::vector<StoreKey> Keys(const StoreKey& first, const StoreKey& last, size_t limit,
+                                     bool reverse = false) const;
+  void Erase(const StoreKey&, AuditIdentity = {});
+  void LogicalRemoval(uint64_t blob);
+  void DiscardWrites();
+  void PersistAudit(const Call&, bool collection);
+
   template <class T>
   const T* Get(const StoreKey& key) const {
     const auto* row = Find(key);
@@ -156,13 +242,38 @@ class Transaction {
     if (const auto* value = Get<T>(key)) return *value;
     throw StoreFailure{{KYTESTORE_CORRUPTION, "referenced MS record is missing"}, int(key.table), key.owner, key.index};
   }
+
+ protected:
+  virtual bool RemoveRow(const StoreKey&) = 0;
+  virtual void RollbackWrites() = 0;
+
+ private:
+  std::vector<AuditEvent> audit_;
 };
 class MetadataStore {
  public:
+  // ClaimWork only selects due tickets and changes their claims. It may skip busy tickets and observe
+  // concurrent enqueues on the next poll. All catalog decisions still use serializable transactions.
+  enum class Access { Read, Write, ReadMap, ClaimWork, GcRead, GcWrite };
+  static constexpr bool Writable(Access access) {
+    return access == Access::Write || access == Access::ClaimWork || access == Access::GcWrite;
+  }
+  static constexpr bool Collection(Access access) { return access == Access::GcRead || access == Access::GcWrite; }
   virtual ~MetadataStore() = default;
+  // Commit the namespace high-water mark before exposing the range. On any failure the output is empty.
+  virtual Status ReserveIds(const Call&, IdKind, uint64_t count, IdRange&) = 0;
   // One store belongs to one cluster namespace. Invoke the callback at most once per call.
   // Failed callbacks and pre-commit failures roll back. A lost commit reply is OutcomeUnknown.
   virtual Status Run(const Call&, bool writable, const std::function<Status(Transaction&)>&) = 0;
+  // GC discovery uses dedicated, bounded capacity. Its destructive decisions remain serializable.
+  virtual Status Background(const Call& c, bool writable, const std::function<Status(Transaction&)>& fn) {
+    return Run(c, writable, fn);
+  }
+  virtual Status RunWorkClaim(const Call& c, const std::function<Status(Transaction&)>& fn) { return Run(c, true, fn); }
+  // Resolve the Blob, mapping and groups from one committed catalog view for the entire read.
+  virtual Status ReadMapSnapshot(const Call& c, const std::function<Status(Transaction&)>& fn) {
+    return Run(c, false, fn);
+  }
 };
 
 class ChunkControlClient : public ReplicaInspectionClient {

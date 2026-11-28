@@ -10,9 +10,11 @@ void Service::Retire(Transaction& tx, GroupRecord& g) {
   if (g.state == GroupState::Retired) return;
   const bool frozen_tail = g.freeze_operation_id && g.state == GroupState::Active;
   g.state = GroupState::Retired;
+  MetadataGc::Member(tx, g.blob.low, g.chunk.plan.key.chunk_id, 0);
+  MetadataGc::Schedule(tx, Table::Group, g.chunk.plan.key.chunk_id);
   CancelInstalls(tx, g);
   g.incidents.clear();
-  const auto revision = Next(tx, "decision");
+  const auto revision = NextDecision(tx);
   if (frozen_tail) {
     g.chunk.seal_revision = revision;
     g.chunk.seal_time = tx.NowMicros();
@@ -78,12 +80,28 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
   g.state = GroupState::Sealed;
   g.chunk.mapped_length = mapped;
   g.chunk.seal_length = g.confirmed;
-  g.chunk.seal_revision = Next(tx, "decision");
+  g.chunk.seal_revision = NextDecision(tx);
   g.chunk.seal_time = tx.NowMicros();
-  for (const auto& slot : g.chunk.plan.replicas) {
+  const auto& slots = g.chunk.plan.replicas;
+  // A healthy group needs exactly one Seal per slot. Publish every ticket and both indexes in the map transaction.
+  // Recovery and damaged slots interleave inspection, Seal and repair tickets in their existing dependency order.
+  const bool batch = !g.freeze_operation_id && !g.isolated_slots && g.incidents.empty() &&
+                     std::ranges::none_of(g.observations, [](const auto& observation) {
+                       return observation && observation->info.disposition.health != kytestore::ReplicaHealth::Healthy;
+                     });
+  const uint64_t first_task = batch ? ids_.TakeInTransaction(tx, IdKind::Task, slots.size()) : 0;
+  StorePage tickets;
+  if (batch) tickets.reserve(3 * slots.size());
+  for (size_t i = 0; i < slots.size(); ++i) {
+    const auto& slot = slots[i];
     SealWork seal{BlobValidation::SealedUnitEnd(g.chunk, slot.slot), g.chunk.seal_time,
                   g.freeze_operation_id ? kytestore::ChunkFreezeToken{g.chunk.plan.writer_epoch, g.freeze_operation_id}
                                         : kytestore::ChunkFreezeToken{}};
+    if (batch) {
+      StoreWork(tx, {{first_task + i, 0, g.chunk.seal_revision}, g.blob, {g.chunk.plan.key, slot}, std::move(seal)},
+                g.chunk.seal_time, &tickets);
+      continue;
+    }
     if (g.freeze_operation_id && !(g.chunk.eligible_slots & (UINT64_C(1) << slot.slot))) {
       seal.admit = true;
       seal.proof = g.seal_digest;
@@ -105,6 +123,7 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
     // An observation from the active writer becomes actionable at the seal decision.
     ScheduleRepair(tx, g, slot.slot);
   }
+  if (batch) tx.InsertNew(std::move(tickets));
   g.verify_task = 0;
   g.verified_tail.reset();
   g.seal_digest.reset();
@@ -148,7 +167,7 @@ Status Service::RecordChunkTrim(const Mutation& m, uint64_t id, uint64_t revisio
                   }
                   if (merged.size() > 1024) return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "too many disjoint trim ranges"};
                   if (merged != g.chunk.trim.ranges) {
-                    g.chunk.trim = {Next(tx, "decision"), std::move(merged)};
+                    g.chunk.trim = {NextDecision(tx), std::move(merged)};
                     CancelInstalls(tx, g);
                     ++b.state.map_version;
                     for (const auto& r : g.chunk.plan.replicas) {
@@ -178,11 +197,11 @@ void Service::BeginFence(Transaction& tx, BlobRecord& b) {
   } else {
     b.recovering = true;
     auto g = Group(tx, b.active);
-    g.freeze_operation_id = Next(tx, "decision");
+    g.freeze_operation_id = NextDecision(tx);
     g.fences.resize(g.chunk.plan.replicas.size());
     g.fence_tasks.resize(g.fences.size());
     FenceWork fence{b.epoch, g.freeze_operation_id, g.chunk.plan.ec};
-    if (g.chunk.plan.replica_count > 1) fence.digest_from = g.confirmed;
+    if (!b.deleted && g.chunk.plan.replica_count > 1) fence.digest_from = g.confirmed;
     // A known isolated disk keeps its inspection backoff. Reachable voters get
     // the first physical tickets, including when several MS workers claim concurrently.
     for (bool isolated : {false, true}) {
@@ -200,7 +219,26 @@ void Service::BeginFence(Transaction& tx, BlobRecord& b) {
   }
   Save(tx, b);
 }
-bool Service::Fenced(Transaction& tx, BlobRecord& b, bool discard, uint64_t& end) {
+bool Service::RemovalFenced(Transaction& tx, BlobRecord& b, const GroupRecord& group) {
+  const StoreKey key{Table::RemovalLease, b.state.blob.low};
+  const auto* stored = tx.Get<uint64_t>(key);
+  uint64_t cutoff;
+  if (stored) {
+    cutoff = *stored;
+  } else {
+    // Capture the last possible grant while the Blob lock excludes a concurrent renewal.
+    // Earlier sealed groups and private candidates can start reclaiming before the active writer drains.
+    cutoff = tx.Required<SessionRecord>({Table::Session, b.owner}).expires;
+    tx.Put(key, cutoff);
+    tx.Put({Table::Reclaim, b.state.blob.low}, UINT64_MAX);
+    DropCandidate(tx, b);
+    Save(tx, b);
+  }
+  if (tx.NowMicros() < cutoff && !FrozenQuorum::BlocksAppend(group)) return false;
+  tx.Erase(key);
+  return true;
+}
+bool Service::Fenced(Transaction& tx, BlobRecord& b, uint64_t& end) {
   if (!b.active) {
     end = b.state.sealed_prefix_end;
     return true;
@@ -210,8 +248,7 @@ bool Service::Fenced(Transaction& tx, BlobRecord& b, bool discard, uint64_t& end
   if (!g.freeze_operation_id || p.writer_epoch != b.epoch || g.fences.size() != p.replicas.size() ||
       g.fence_tasks.size() != g.fences.size())
     throw StoreFailure{{KYTESTORE_CORRUPTION, "missing active writer recovery tickets"}};
-  const bool complete = std::ranges::all_of(g.fences, [](const auto& f) { return f.has_value(); });
-  if (discard) return complete;
+  if (b.deleted) return RemovalFenced(tx, b, g);
   if (p.replica_type == ReplicaType::EcUaw) {
     if (!RecoverUaw(tx, g)) return false;
   } else {
@@ -225,7 +262,7 @@ bool Service::Fenced(Transaction& tx, BlobRecord& b, bool discard, uint64_t& end
       ready = FrozenQuorum::Replicas(g, candidate, eligible, digest);
     }
     if (!ready || candidate < g.confirmed) {
-      if (complete)
+      if (std::ranges::all_of(g.fences, [](const auto& f) { return f.has_value(); }))
         for (size_t i = 0; i < g.fences.size(); ++i) RecheckFence(tx, g, i, 0, true);
       return false;
     }
@@ -246,7 +283,7 @@ void Service::FinishRecovery(Transaction& tx, BlobRecord& b) {
   }
   if (!b.recovering) return;
   uint64_t end;
-  if (!Fenced(tx, b, false, end)) return;
+  if (!Fenced(tx, b, end)) return;
   if (b.active) Seal(tx, b, end - b.state.sealed_prefix_end);
   DropCandidate(tx, b);
   ReleaseWriter(tx, b);
@@ -302,22 +339,20 @@ void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end) {
 }
 void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   if (!b.pending) return;
-  auto* original = tx.Get<OperationRecord>(*b.pending);
-  if (!original) return;
-  auto op = *original;
-  if (op.method != MutationMethod::TruncateBlob && op.method != MutationMethod::CloseWriter &&
-      op.method != MutationMethod::UnlinkBlob && op.method != MutationMethod::DeleteBlob)
+  auto op = tx.Required<OperationRecord>(*b.pending);
+  const bool removal = op.method == MutationMethod::UnlinkBlob || op.method == MutationMethod::DeleteBlob;
+  if (removal != b.deleted ||
+      (!removal && op.method != MutationMethod::TruncateBlob && op.method != MutationMethod::CloseWriter))
     throw StoreFailure{{KYTESTORE_CORRUPTION, "unexpected pending writer fence"}};
   CompletedOperation done;
   uint64_t end = 0;
-  if (!Fenced(tx, b, b.deleted, end)) return;
+  if (!Fenced(tx, b, end)) return;
   if (b.deleted) {
     if (b.active) {
       auto g = Group(tx, b.active);
       Retire(tx, g);
       b.active = 0;
     }
-    tx.Put({Table::Reclaim, b.state.blob.low}, UINT64_MAX);
   } else {
     if (b.active) Seal(tx, b, end - b.state.sealed_prefix_end);
     if (b.requested_end > end)
@@ -332,7 +367,6 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   op.state = std::move(done);
   tx.Put(*b.pending, std::move(op));
   b.pending.reset();
-  if (b.owner && !Live(tx, b.owner)) BeginFence(tx, b);
   Save(tx, b);
 }
 Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out) {

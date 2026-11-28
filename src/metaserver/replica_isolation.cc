@@ -10,7 +10,7 @@ void Service::ScheduleCheck(Transaction& tx, GroupRecord& g, uint16_t slot, uint
       std::ranges::find(g.incidents, slot, &SlotIncident::slot) != g.incidents.end())
     return;
   const auto id =
-      Enqueue(tx, g, g.chunk.plan.replicas[slot], CheckChunkWork{g.chunk.plan.writer_epoch}, Next(tx, "decision"));
+      Enqueue(tx, g, g.chunk.plan.replicas[slot], CheckChunkWork{g.chunk.plan.writer_epoch}, NextDecision(tx));
   g.incidents.push_back({slot, id, first_failed_us});
   Save(tx, g);
 }
@@ -19,7 +19,7 @@ Status Service::RequestChunkCheck(const Call& c, const ChunkCheckHint& hint) {
   if (hint.blob.high != c.namespace_id || !hint.blob.low || !hint.group_id || !hint.target.Valid() || !hint.unit_id ||
       !hint.unique_id)
     return {KYTESTORE_INVALID_ARGUMENT, "chunk inspection requires a bound instance"};
-  return Transact(c, true, [&](Transaction& tx) -> Status {
+  return Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     const auto* row = tx.Get<GroupRecord>({Table::Group, hint.group_id});
     if (!row || (row->state != GroupState::Active && row->state != GroupState::Sealed))
       return {KYTESTORE_NOT_FOUND, "no published group to inspect"};
@@ -100,19 +100,18 @@ bool Service::ApplyProbe(Transaction& tx, BlobRecord& b, GroupRecord& g, TaskRec
   spare.target = {disk->node_id, disk->disk_id};
   spare.endpoint = disk->endpoint;
   spare.unique_id = 0;
-  spare.unit_chunk_id = Next(tx, "chunk");
+  spare.unit_chunk_id = ids_.TakeInTransaction(tx, IdKind::Chunk);
   tx.Put({Table::Physical, spare.unit_chunk_id}, g.chunk.plan.key.chunk_id);
   issue->spare = spare;
   issue->authority = {g.chunk.seal_revision, g.binding_revision, g.chunk.trim.revision, g.source_revision};
-  issue->task_id =
-      Enqueue(tx, g, spare, InstallWork{issue->authority, g.chunk.plan.writer_epoch}, Next(tx, "decision"));
+  issue->task_id = Enqueue(tx, g, spare, InstallWork{issue->authority, g.chunk.plan.writer_epoch}, NextDecision(tx));
   return true;
 }
 
 Status Service::AuthorizeInstall(const Call& c, uint64_t id, const kytestore::ChunkServerTarget& disk, uint64_t uid,
                                  const ReplicaRevisions& revisions) {
   if (!id || !uid || !disk.Valid()) return {KYTESTORE_INVALID_ARGUMENT, "invalid staging instance"};
-  return Transact(c, true, [&](Transaction& tx) -> Status {
+  return Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     const auto* group = tx.Get<uint64_t>({Table::Physical, id});
     if (!group) return {KYTESTORE_NOT_FOUND, "staging unit is no longer reserved"};
     auto g = Group(tx, *group);
@@ -138,12 +137,12 @@ Status Service::AuthorizeInstall(const Call& c, uint64_t id, const kytestore::Ch
 
 void Service::CancelSpare(Transaction& tx, GroupRecord& g, SlotIncident& issue, bool recheck) {
   if (!issue.spare) return;
-  if (issue.spare->unique_id) Enqueue(tx, g, *issue.spare, CleanupWork{}, Next(tx, "decision"));
+  if (issue.spare->unique_id) Enqueue(tx, g, *issue.spare, CleanupWork{}, NextDecision(tx));
   tx.Erase({Table::Physical, issue.spare->unit_chunk_id});
   issue.spare.reset();
   if (recheck && g.state == GroupState::Sealed)
-    issue.task_id = Enqueue(tx, g, g.chunk.plan.replicas[issue.slot], CheckChunkWork{g.chunk.plan.writer_epoch},
-                            Next(tx, "decision"));
+    issue.task_id =
+        Enqueue(tx, g, g.chunk.plan.replicas[issue.slot], CheckChunkWork{g.chunk.plan.writer_epoch}, NextDecision(tx));
 }
 
 void Service::CancelInstalls(Transaction& tx, GroupRecord& g) {
@@ -175,7 +174,7 @@ void Service::RetireUnconfirmedBindings(Transaction& tx, const BlobRecord& b) {
     g.isolated_slots |= bit;
     g.repair_revisions[i] = 0;
     g.installation_watches &= ~bit;
-    g.delete_revisions[i] = Next(tx, "decision");
+    g.delete_revisions[i] = NextDecision(tx);
     EnqueueBindingCleanup(tx, g, i, g.delete_revisions[i]);
     changed = true;
   }
@@ -192,7 +191,7 @@ Status Service::PublishInstall(Transaction& tx, BlobRecord& b, GroupRecord& g, c
       !VerifyReturned(g, {work.target.chunk, *issue->spare}, *observation))
     return {KYTESTORE_CONFLICT, "replacement lacks its authorized verified sealed instance"};
   auto& bound = g.chunk.plan.replicas[i];
-  if (!g.RetiringBinding(i)) EnqueueBindingCleanup(tx, g, i, Next(tx, "decision"));
+  if (!g.RetiringBinding(i)) EnqueueBindingCleanup(tx, g, i, NextDecision(tx));
   const auto retired_id = bound.unit_chunk_id;
   bound = *issue->spare;
   g.delete_revisions[i] = 0;

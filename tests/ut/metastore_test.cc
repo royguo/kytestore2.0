@@ -20,9 +20,9 @@ class MemorySchema final : public SchemaBackend {
     out = version;
     return {};
   }
-  Result Publish(std::string_view, uint32_t old) override {
+  Result Publish(std::string_view, uint32_t old, uint32_t next) override {
     assert(locked && old == version);
-    ++version;
+    version = next;
     return {};
   }
   bool locked = false;
@@ -60,6 +60,11 @@ int Entry(int, char**) {
   backend.version = 3;
   assert(SchemaManager::Apply(backend, plan).code == Code::kConflict && backend.version == 3);
   assert(SchemaManager::Check(backend, {"?", steps}).code == Code::kInvalidArgument);
+  const SchemaPlan fresh{"fresh", {steps, 1}, 13};
+  assert(SchemaManager::Apply(backend, fresh).code == Code::kConflict && backend.version == 3);
+  backend.version = 0;
+  assert(SchemaManager::Apply(backend, fresh).ok() && backend.version == 13);
+  assert(SchemaManager::Check(backend, fresh).ok());
   return 0;
 }
 }  // namespace kytestore::tests::metastore

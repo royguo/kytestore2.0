@@ -48,19 +48,19 @@ struct Cases {
   static WriteView BindFirst(Fixture& f, WriteView view) {
     if (!view.candidate || view.candidate->plan.replica_type == ReplicaType::EcUaw) return view;
     const auto& c = *view.candidate;
-    CommittedChunk committed;
-    Ok(f.a->CommitChunk(f.Mut(), {{Position(view), {}}, c.plan.key, c.predecessor, f.chunks.CreateUnits(c)},
-                        committed));
+    CommittedChunkGroup committed;
+    Ok(f.a->CommitChunkGroup(f.Mut(), {{Position(view), {}}, c.plan.key, c.predecessor, f.chunks.CreateUnits(c)},
+                             committed));
     view.view.state.map_version = committed.map_version;
     view.view.state.open_tail = OpenTail{committed.active};
     view.candidate.reset();
     return view;
   }
-  static CommittedChunk Rotate(Fixture& f, const WriterProgress& writer, ChunkKey predecessor) {
-    PreparedChunk candidate;
-    Ok(f.a->PrepareChunk(f.Mut(), {writer.position, predecessor, {}}, candidate));
-    CommittedChunk out;
-    Ok(f.a->CommitChunk(f.Mut(), {writer, candidate.plan.key, predecessor, f.chunks.CreateUnits(candidate)}, out));
+  static CommittedChunkGroup Rotate(Fixture& f, const WriterProgress& writer, ChunkKey predecessor) {
+    PreparedChunkGroup candidate;
+    Ok(f.a->PrepareChunkGroup(f.Mut(), {writer.position, predecessor, {}}, candidate));
+    CommittedChunkGroup out;
+    Ok(f.a->CommitChunkGroup(f.Mut(), {writer, candidate.plan.key, predecessor, f.chunks.CreateUnits(candidate)}, out));
     return out;
   }
   static WriteView Open(Fixture& f, BlobId id, uint64_t session) {
@@ -86,8 +86,8 @@ struct Cases {
     Decision<WriteView> replay;
     Ok(f.b->OpenWrite(open, id, lease.session_id, replay));
     assert(std::get<WriteView>(replay).candidate->creation_tag == private_group.creation_tag);
-    PreparedChunk stored;
-    Ok(f.b->PrepareChunk(f.Mut(), {Position(writer), {}, {}}, stored));
+    PreparedChunkGroup stored;
+    Ok(f.b->PrepareChunkGroup(f.Mut(), {Position(writer), {}, {}}, stored));
     assert(stored.plan.key == private_group.plan.key && stored.creation_tag == private_group.creation_tag);
     assert(stored.plan.replicas.size() == private_group.plan.replicas.size());
     for (size_t i = 0; i < stored.plan.replicas.size(); ++i)
@@ -95,8 +95,8 @@ struct Cases {
     assert(f.root.list_calls == calls);
     f.root.disks = std::move(directory);
     f.chunks.CreateUnits(private_group);
-    PreparedChunk next;
-    Ok(f.b->PrepareChunk(f.Mut(), {Position(writer), {}, private_group.plan.key}, next));
+    PreparedChunkGroup next;
+    Ok(f.b->PrepareChunkGroup(f.Mut(), {Position(writer), {}, private_group.plan.key}, next));
     assert(next.creation_tag && next.creation_tag != private_group.creation_tag);
     std::vector<ReplicaWork> work;
     Ok(f.a->ClaimWork(f.call, "probe", 16, work));
@@ -173,15 +173,15 @@ struct Cases {
     assert(id.low != next.low);
     auto session = Session(f);
     SessionLease lease;
-    Ok(f.a->RenewSession(f.call, session.session_id, 3, lease));
+    Ok(f.a->RenewSession(f.call, next, session.session_id, 3, lease));
     f.store.now += 20;
-    Ok(f.b->RenewSession(f.call, session.session_id, 3, lease));
+    Ok(f.b->RenewSession(f.call, next, session.session_id, 3, lease));
     assert(lease.remaining_lease_us == f.options.session_lease_us - 20);
-    assert(f.a->RenewSession(f.call, session.session_id, 2, lease).code == KYTESTORE_CONFLICT);
+    assert(f.a->RenewSession(f.call, next, session.session_id, 2, lease).code == KYTESTORE_CONFLICT);
     Decision<WriteView> w;
     assert(f.a->OpenWrite(f.Mut(), next, session.session_id, w).code == KYTESTORE_UNAVAILABLE);
     Ok(f.a->CloseSession(f.Mut(), session.session_id));
-    assert(f.b->RenewSession(f.call, session.session_id, 4, lease).code == KYTESTORE_NOT_FOUND);
+    assert(f.b->RenewSession(f.call, next, session.session_id, 4, lease).code == KYTESTORE_NOT_FOUND);
   }
   static void Replicas(Fixture& f) {
     auto s = Session(f);
@@ -427,6 +427,100 @@ struct Cases {
     BlobState state;
     Ok(f.a->StatBlob(f.call, id, state));
     assert(state.sealed_prefix_end == 23 && state.open_tail->checkin_length == 0);
+  }
+  static void PartitionedRemoval(ReplicaType type, uint64_t online, bool early, bool unlink) {
+    Fixture f;
+    BlobId id{};
+    const auto session = Session(f);
+    const bool ec = type != ReplicaType::Replica;
+    const uint16_t copies = ec ? 0 : online ? 3 : 1;
+    Ok(f.a->CreateBlob(f.Mut(), {200000, type, "partitioned", ec ? EcLayout{2, 1, 8192} : EcLayout{}, copies}, id));
+    const auto plan = type == ReplicaType::EcUaw ? ActiveUaw(f, id, session)
+                                                 : Open(f, id, session.session_id).view.state.open_tail->plan;
+    const auto old_progress = f.chunks.Write(plan, std::string(8192, 'a'));
+    const auto mutation = f.Mut();
+    Decision<std::monostate> result;
+    if (unlink && type == ReplicaType::Replica && online) {
+      BlobId still_live{};
+      f.faults.Once("ms.store.before_commit", KYTESTORE_UNAVAILABLE);
+      assert(f.a->UnlinkBlob(mutation, id, "partitioned", result).code == KYTESTORE_UNAVAILABLE);
+      Ok(f.b->LookupBlobId(f.call, "partitioned", still_live));
+      assert(still_live.low == id.low);
+      f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
+      assert(f.a->UnlinkBlob(mutation, id, "partitioned", result).code == KYTESTORE_OUTCOME_UNKNOWN);
+      f.Restart();
+    }
+    if (unlink)
+      Ok(f.a->UnlinkBlob(mutation, id, "partitioned", result));
+    else
+      Ok(f.a->DeleteBlob(mutation, id, result));
+    assert(std::holds_alternative<Pending>(result));
+    BlobId observed{};
+    assert(f.b->LookupBlobId(f.call, "partitioned", observed).code == KYTESTORE_NOT_FOUND);
+    auto replacement = Create(f, "partitioned");
+    assert(replacement.low != id.low);
+    Decision<WriteView> other_writer;
+    Ok(f.b->OpenWrite(f.Mut(), replacement, session.session_id, other_writer));
+    assert(std::get<WriteView>(other_writer).owner.session_id == session.session_id);
+
+    // One CS may have durably frozen just before the worker loses its response. Its old ticket races retirement.
+    std::vector<ReplicaWork> work;
+    Ok(f.b->ClaimWork(f.call, "lost worker", 64, work));
+    assert(work.size() == plan.replicas.size());
+    const auto late = work.back();
+    FenceReceipt receipt;
+    Ok(f.chunks.FenceTail(f.call, {late.target, std::get<FenceWork>(late.action)}, receipt));
+    for (const auto& slot : plan.replicas)
+      if (!(online & (UINT64_C(1) << slot.slot))) f.chunks.offline_disks.insert(slot.target.disk_id);
+
+    const auto query = OperationQuery{
+        mutation.operation_id, unlink ? MutationMethod::UnlinkBlob : MutationMethod::DeleteBlob, id,
+        Arguments::Removal(id, unlink ? std::optional<std::string_view>("partitioned") : std::nullopt).Hash()};
+    auto completed = [&] {
+      OperationState state;
+      Ok(f.b->QueryOperation(f.call, query, state));
+      return std::holds_alternative<CompletedOperation>(state) && std::get<CompletedOperation>(state).status.ok();
+    };
+    f.Restart();
+    f.Pump();
+    assert(completed() == early);
+    uint64_t end = 0;
+    assert(f.b->CheckinChunk(f.call, {{id, session.session_id, plan.writer_epoch}, 1, 0}, old_progress, end).code ==
+           KYTESTORE_NOT_FOUND);
+    SessionLease renewed;
+    assert(f.b->RenewSession(f.call, id, session.session_id, 1, renewed).code == KYTESTORE_NOT_FOUND);
+    f.store.now += f.options.session_lease_us / 2;
+    Ok(f.b->RenewSession(f.call, replacement, session.session_id, 1, renewed));
+    f.Pump();
+    assert(completed() == early);
+    f.store.now += f.options.session_lease_us / 2;
+    for (int i = 0; i < 2; ++i) f.Pump();
+    assert(completed());
+    const auto replay = f.b->ReportWork(f.call, late.ticket, late.target, {}, receipt);
+    assert(replay.ok() || replay.code == KYTESTORE_CONFLICT);  // A closed ticket can acknowledge a replay as a no-op.
+    for (const auto& slot : plan.replicas)
+      assert(f.chunks.units.contains({slot.unit_chunk_id, slot.slot}) ==
+             f.chunks.offline_disks.contains(slot.target.disk_id));
+    // A replacement local incarnation must survive the delayed cleanup. Other returning old units must disappear.
+    const auto& last = plan.replicas.back();
+    const bool replace_uid = !unlink && f.chunks.offline_disks.contains(last.target.disk_id);
+    if (replace_uid) ++f.chunks.units.at({last.unit_chunk_id, last.slot}).slot.unique_id;
+    f.chunks.offline_disks.clear();
+    f.Restart();
+    f.store.now += ServiceOptions::kWorkRetryMaxUs + 1;
+    Ok(f.Pump());
+    assert(f.chunks.units.size() == size_t(replace_uid));
+    if (replace_uid) assert(f.chunks.units.at({last.unit_chunk_id, last.slot}).slot.unique_id != last.unique_id);
+    Ok(f.b->LookupBlobId(f.call, "partitioned", observed));
+    assert(observed.low == replacement.low && completed());
+    Ok(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
+      const auto& group = tx.Required<GroupRecord>({Table::Group, plan.key.chunk_id});
+      const auto& blob = tx.Required<BlobRecord>({Table::Blob, id.low});
+      assert(blob.deleted && !blob.owner && !blob.pending && !blob.active && !tx.Find({Table::RemovalLease, id.low}));
+      assert(group.state == GroupState::Retired &&
+             std::ranges::all_of(group.delete_revisions, [](auto r) { return r == 0; }));
+      return {};
+    }));
   }
   enum class IsolationOutcome { Installed, Trimmed, LostStaging };
 
@@ -736,8 +830,8 @@ struct Cases {
     auto w = Open(f, id, session.session_id);
     const auto& p = w.candidate->plan;
     auto empty = f.chunks.Write(p, "", 0);
-    CommittedChunk committed;
-    Ok(f.a->CommitChunk(f.Mut(), {{Position(w), {}}, p.key, {}, *empty.uaw}, committed));
+    CommittedChunkGroup committed;
+    Ok(f.a->CommitChunkGroup(f.Mut(), {{Position(w), {}}, p.key, {}, *empty.uaw}, committed));
     return committed.active;
   }
   static void LeaseCloser() {
@@ -759,7 +853,7 @@ struct Cases {
 
     f.store.now += f.options.session_lease_us - 1;
     SessionLease renewed;
-    Ok(f.b->RenewSession(f.call, live.session_id, 1, renewed));
+    Ok(f.b->RenewSession(f.call, kept, live.session_id, 1, renewed));
     f.store.now += 2;
     // One owner per transaction, with the cursor surviving a coordinator restart.
     Ok(f.a->Maintain(f.call, 1));
@@ -878,8 +972,8 @@ struct Cases {
     ChunkPlan plan;
     if (w.candidate) {
       const auto& c = *w.candidate;
-      CommittedChunk active;
-      Ok(f.a->CommitChunk(f.Mut(), {{Position(w), {}}, c.plan.key, {}, f.chunks.CreateUnits(c)}, active));
+      CommittedChunkGroup active;
+      Ok(f.a->CommitChunkGroup(f.Mut(), {{Position(w), {}}, c.plan.key, {}, f.chunks.CreateUnits(c)}, active));
       plan = active.active;
     } else
       plan = w.view.state.open_tail->plan;
@@ -979,8 +1073,8 @@ struct Cases {
     auto w = Open(f, id, lease.session_id);
     auto candidate = w.candidate->plan;
     auto initial = f.chunks.Write(candidate, "", 0);
-    CommittedChunk committed;
-    Ok(f.a->CommitChunk(f.Mut(), {{Position(w), {}}, candidate.key, {}, *initial.uaw}, committed));
+    CommittedChunkGroup committed;
+    Ok(f.a->CommitChunkGroup(f.Mut(), {{Position(w), {}}, candidate.key, {}, *initial.uaw}, committed));
     auto pos = Position(w);
     pos.map_version = committed.map_version;
     auto p = committed.active;
@@ -1008,9 +1102,9 @@ struct Cases {
     auto candidate = w.candidate->plan;
     assert(candidate.replicas.size() == 12 && candidate.replicas[9].role == UnitRole::Redo);
     auto empty = f.chunks.Write(candidate, "", 0);
-    CommitChunkRequest initial{{pos, {}}, candidate.key, {}, *empty.uaw};
-    CommittedChunk committed;
-    Ok(f.a->CommitChunk(f.Mut(), initial, committed));
+    CommitChunkGroupRequest initial{{pos, {}}, candidate.key, {}, *empty.uaw};
+    CommittedChunkGroup committed;
+    Ok(f.a->CommitChunkGroup(f.Mut(), initial, committed));
     const auto old = committed.active;
     auto obsolete = old;
     --obsolete.layout_version;
@@ -1027,13 +1121,13 @@ struct Cases {
     assert(f.a->CheckinChunk(f.call, pos, oversized, checked).code == KYTESTORE_CONFLICT);
     Ok(f.a->CheckinChunk(f.call, pos, tail, checked));
     assert(checked == 6149);
-    PrepareChunkRequest req{pos, old.key, {}};
-    PreparedChunk p;
+    PrepareChunkGroupRequest req{pos, old.key, {}};
+    PreparedChunkGroup p;
     auto prepare = f.Mut();
-    Ok(f.a->PrepareChunk(prepare, req, p));
+    Ok(f.a->PrepareChunkGroup(prepare, req, p));
     auto abandoned = p.plan;
     req.replace_candidate = p.plan.key;
-    Ok(f.a->PrepareChunk(f.Mut(), req, p));
+    Ok(f.a->PrepareChunkGroup(f.Mut(), req, p));
     assert(p.plan.key != abandoned.key);
     BlobReadMap before;
     Ok(f.b->OpenRead(f.call, id, before));
@@ -1044,29 +1138,29 @@ struct Cases {
     advertised.redo_end = advertised.redo_start + limit + 1;
     assert(!before.Valid(id));
     auto stage = f.chunks.Write(p.plan, "hello", 1, true);
-    CommitChunkRequest move{{pos, tail}, p.plan.key, old.key, *stage.uaw};
+    CommitChunkGroupRequest move{{pos, tail}, p.plan.key, old.key, *stage.uaw};
     auto forged = move;
     std::get<UawProgress>(forged.staged).units[0].unit.unit_chunk_id = old.replicas[0].unit_chunk_id;
-    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    assert(f.a->CommitChunkGroup(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
     forged = move;
     std::get<UawProgress>(forged.staged).units.back().durable = false;
-    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    assert(f.a->CommitChunkGroup(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
     forged = move;
     std::get<UawProgress>(forged.staged).tail_digest[0] ^= 1;
-    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    assert(f.a->CommitChunkGroup(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
     forged = move;
     forged.candidate = abandoned.key;
-    assert(f.a->CommitChunk(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
+    assert(f.a->CommitChunkGroup(f.Mut(), forged, committed).code == KYTESTORE_CONFLICT);
     auto commit = f.Mut();
     lose_reply();
-    assert(f.a->CommitChunk(commit, move, committed).code == KYTESTORE_OUTCOME_UNKNOWN);
+    assert(f.a->CommitChunkGroup(commit, move, committed).code == KYTESTORE_OUTCOME_UNKNOWN);
     f.Restart();
-    OperationQuery query{commit.operation_id, MutationMethod::CommitChunk, id, Arguments().Add(move).Hash()};
+    OperationQuery query{commit.operation_id, MutationMethod::CommitChunkGroup, id, Arguments().Add(move).Hash()};
     OperationState original;
     Ok(f.b->QueryOperation(f.call, query, original));
-    const auto& recorded = std::get<CommittedChunk>(std::get<CompletedOperation>(original).value);
+    const auto& recorded = std::get<CommittedChunkGroup>(std::get<CompletedOperation>(original).value);
     assert(recorded.active.key == p.plan.key && recorded.append_offset == 6149 && recorded.old_adopted_end == 6144);
-    Ok(f.b->CommitChunk(commit, move, committed));
+    Ok(f.b->CommitChunkGroup(commit, move, committed));
     assert(committed.old_adopted_end == 6144 && committed.active.blob_start == 6144 && committed.append_offset == 6149);
     BlobReadMap after;
     Ok(f.a->OpenRead(f.call, id, after));
@@ -1106,6 +1200,14 @@ void ContentionContract(Fixture& f) {
     second.join();
     return results;
   };
+  const auto identical = f.Mut();
+  std::array<BlobId, 2> replayed{};
+  const auto matching = race([&](size_t i, Service& ms) {
+    return ms.CreateBlob(identical, {8192, ReplicaType::Replica, "same-operation", {}, 1}, replayed[i]);
+  });
+  Cases::Ok(matching[0]);
+  Cases::Ok(matching[1]);
+  assert(replayed[0].low && replayed[0].low == replayed[1].low);
   auto mutations = std::array{f.Mut(), f.Mut()};
   std::array<BlobId, 2> ids{};
   const BlobCreateOptions options{200000, ReplicaType::EcUaw, "contended", {6, 3, 6144}};
@@ -1132,24 +1234,134 @@ void ContentionContract(Fixture& f) {
 
   // Simultaneous replacements of the same staged successor can publish only one new plan.
   mutations = {f.Mut(), f.Mut()};
-  PrepareChunkRequest request{Cases::Position(writer), {}, writer.candidate->plan.key};
-  std::array<PreparedChunk, 2> candidates;
-  statuses = race([&](size_t i, Service& svc) { return svc.PrepareChunk(mutations[i], request, candidates[i]); });
+  PrepareChunkGroupRequest request{Cases::Position(writer), {}, writer.candidate->plan.key};
+  std::array<PreparedChunkGroup, 2> candidates;
+  statuses = race([&](size_t i, Service& svc) { return svc.PrepareChunkGroup(mutations[i], request, candidates[i]); });
   won = statuses[0].ok() ? 0 : 1;
   Cases::Ok(statuses[won]);
   assert(statuses[1 - won].code == KYTESTORE_CONFLICT);
   request.replace_candidate.reset();
-  PreparedChunk active;
-  Cases::Ok(f.b->PrepareChunk(f.Mut(), request, active));
+  PreparedChunkGroup active;
+  Cases::Ok(f.b->PrepareChunkGroup(f.Mut(), request, active));
   assert(active.plan.key == candidates[won].plan.key && active.plan.key != writer.candidate->plan.key);
 }
+void GroupBatchContract(Fixture& f, MetadataStore& store) {
+  const auto session = Cases::Session(f);
+  const auto replica = Cases::Create(f, "batch-seal");
+  const auto writer = Cases::Open(f, replica, session.session_id);
+  const auto& old = writer.view.state.open_tail->plan;
+  const WriterProgress progress{Cases::Position(writer), f.chunks.Write(old, "adopt")};
+  PreparedChunkGroup next;
+  Cases::Ok(f.a->PrepareChunkGroup(f.Mut(), {progress.position, old.key, {}}, next));
+  const CommitChunkGroupRequest publish{progress, next.plan.key, old.key, f.chunks.CreateUnits(next)};
+  const auto commit = f.Mut();
+  CommittedChunkGroup result;
+  // Two MS instances can receive the same operation after a timeout. Only one may allocate Seal tickets.
+  std::barrier ready(2);
+  CommittedChunkGroup peer;
+  std::thread retry([&] {
+    ready.arrive_and_wait();
+    Cases::Ok(f.b->CommitChunkGroup(commit, publish, peer));
+  });
+  ready.arrive_and_wait();
+  Cases::Ok(f.a->CommitChunkGroup(commit, publish, result));
+  retry.join();
+  assert(peer.active.key == result.active.key && peer.map_version == result.map_version);
+  assert(result.old_adopted_end == 5 && result.active.key == next.plan.key);
+  auto conflicting = publish;
+  conflicting.keep_sealed_tail = !publish.keep_sealed_tail;
+  assert(f.a->CommitChunkGroup(commit, conflicting, result).code == KYTESTORE_CONFLICT);
+  std::vector<ReplicaWork> jobs;
+  Cases::Ok(f.b->ClaimWork(f.call, "batch", 16, jobs));
+  assert(jobs.size() == old.replicas.size() &&
+         jobs.back().ticket.task_id - jobs.front().ticket.task_id == jobs.size() - 1);
+  for (size_t i = 0; i < jobs.size(); ++i) {
+    assert(jobs[i].target.replica.unique_id == old.replicas[i].unique_id);
+    assert(std::get<SealWork>(jobs[i].action).seal_length == 5);
+  }
+
+  // Leave a known suffix of an ID space after discarding every process's unused reservations.
+  const auto leave = [&](IdKind kind, uint64_t remaining) {
+    IdRange marker, padding;
+    Cases::Ok(store.ReserveIds(f.call, kind, 1, marker));
+    Cases::Ok(store.ReserveIds(f.call, kind, UINT64_MAX - remaining - marker.last, padding));
+    assert(padding.last == UINT64_MAX - remaining);
+  };
+  const auto limited = Cases::Create(f, "batch-task-limit");
+  const auto second = Cases::Open(f, limited, session.session_id);
+  const auto& active = second.view.state.open_tail->plan;
+  const WriterProgress tail{Cases::Position(second), f.chunks.Write(active, "limited")};
+  PreparedChunkGroup staged;
+  Cases::Ok(f.a->PrepareChunkGroup(f.Mut(), {tail.position, active.key, {}}, staged));
+  const CommitChunkGroupRequest shortage{tail, staged.plan.key, active.key, f.chunks.CreateUnits(staged)};
+  f.Restart();
+  leave(IdKind::Task, active.replicas.size() - 1);
+  assert(f.a->CommitChunkGroup(f.Mut(), shortage, result).code == KYTESTORE_METADATA_LIMIT_EXCEEDED);
+  Cases::Ok(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    const auto& b = tx.Required<BlobRecord>({Table::Blob, limited.low});
+    assert(b.active == active.key.chunk_id && b.prepared == staged.plan.key.chunk_id && !b.state.sealed_prefix_end);
+    assert(tx.Required<GroupRecord>({Table::Group, active.key.chunk_id}).state == GroupState::Active);
+    assert(tx.Range({Table::Work}, {Table::Work, UINT64_MAX}, 16).size() == jobs.size());
+    return {};
+  }));
+
+  const auto blob = Cases::Create(f, "batch-ec", ReplicaType::EcUaw);
+  const auto open = f.Mut();
+  constexpr uint64_t slots = 6 + 3 + 3, width = 1 + slots;
+  f.options.id_batch_size = width;
+  f.options.id_low_watermark = 0;
+  f.Restart();
+  leave(IdKind::Chunk, 2 * width);
+  const uint64_t first = UINT64_MAX - 2 * width + 1;
+  const StoreKey collision{Table::Physical, first + slots};
+  Cases::Ok(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.Put(collision, uint64_t{987});
+    return {};
+  }));
+  Decision<WriteView> view;
+  // A reverse-key collision burns the failed span, but no partial group, mapping or writer becomes visible.
+  assert(f.a->OpenWrite(open, blob, session.session_id, view).code == KYTESTORE_CORRUPTION);
+  Cases::Ok(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    assert(tx.Required<uint64_t>(collision) == 987);
+    assert(!tx.Find({Table::Group, first}) && !tx.Find({Table::Physical, first + 1}));
+    assert(!tx.Required<BlobRecord>({Table::Blob, blob.low}).owner);
+    tx.Erase(collision);
+    return {};
+  }));
+  Cases::Ok(f.a->OpenWrite(open, blob, session.session_id, view));
+  Cases::Ok(f.b->OpenWrite(open, blob, session.session_id, view));
+  const auto& plan = std::get<WriteView>(view).candidate->plan;
+  assert(plan.key.chunk_id == UINT64_MAX - slots && plan.replicas.size() == slots);
+  Cases::Ok(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    for (const auto& slot : plan.replicas) {
+      assert(slot.unit_chunk_id == plan.key.chunk_id + 1 + slot.slot);
+      assert(tx.Required<uint64_t>({Table::Physical, slot.unit_chunk_id}) == plan.key.chunk_id);
+    }
+    return {};
+  }));
+  const auto exhausted = Cases::Create(f, "batch-no-chunks", ReplicaType::EcUaw);
+  assert(f.b->OpenWrite(f.Mut(), exhausted, session.session_id, view).code == KYTESTORE_METADATA_LIMIT_EXCEEDED);
+}
 int Entry(int, char**) {
+  IdAllocatorContract();
+  Fixture batch;
+  GroupBatchContract(batch, batch.store);
+  Fixture gc;
+  MetadataGcContract(gc, gc.store);
+  MetadataGcRecoveryAndFaults();
   Cases::Host();
   Cases::Catalog();
   Cases::PrivateCreation();
   Fixture replicated;
   ReplicaContract(replicated);
   Cases::Recovery();
+  Cases::PartitionedRemoval(ReplicaType::Replica, 3, true, true);
+  Cases::PartitionedRemoval(ReplicaType::EcAw, 2, true, false);
+  Cases::PartitionedRemoval(ReplicaType::EcUaw, 3, true, false);   // Both data units.
+  Cases::PartitionedRemoval(ReplicaType::EcUaw, 12, true, true);   // One parity and one redo.
+  Cases::PartitionedRemoval(ReplicaType::EcUaw, 4, false, true);   // Only full stripes are blocked.
+  Cases::PartitionedRemoval(ReplicaType::EcUaw, 8, false, false);  // Only partial stripes are blocked.
+  Cases::PartitionedRemoval(ReplicaType::Replica, 0, false, true);
   Cases::RestoredFrozenVote();
   Cases::DamageBeforeSeal();
   Cases::Isolation(Cases::IsolationOutcome::Installed);

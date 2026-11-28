@@ -5,6 +5,8 @@
 
 #include "kyte/meta/arguments.h"
 #include "kyte/meta/client.h"
+#include "kyte/meta/id_allocator.h"
+#include "kyte/meta/metadata_gc.h"
 #include "kyte/meta/placement_directory.h"
 #include "kyte/meta/store.h"
 #include "kyte/root/membership.h"
@@ -22,6 +24,9 @@ struct ServiceOptions {
   bool enable_uaw = true;                                            // Allow EC_UAW allocations.
   uint64_t missing_chunk_grace_us = 60'000'000;  // Minimum failure duration before spare replacement in microseconds.
   uint64_t placement_refresh_us = 5'000'000;     // Interval between placement-directory refreshes in microseconds.
+  uint64_t id_batch_size =
+      1'000'000;  // IDs per background refill. A wider contiguous request raises that refill's size.
+  uint64_t id_low_watermark = 100'000;  // Remaining IDs that trigger prefetch. Zero refills on exhaustion.
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
   static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;
   static constexpr uint64_t kUnboundProbeRetryMaxUs = 1'800'000'000;
@@ -45,15 +50,15 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
                        kytestore::BlobNamePage&) override;
   Status DeleteBlob(const Mutation&, BlobId, Decision<std::monostate>&) override;
   Status CreateSession(const Mutation&, std::string_view client_instance, SessionLease&) override;
-  Status RenewSession(const Call&, uint64_t session_id, uint64_t renew_sn, SessionLease&) override;
+  Status RenewSession(const Call&, BlobId, uint64_t session_id, uint64_t renew_sn, SessionLease&) override;
   Status CloseSession(const Mutation&, uint64_t session_id) override;
   Status OpenRead(const Call&, BlobId, BlobReadMap&) override;
   Status StatBlob(const Call&, BlobId, BlobState&) override;
   Status GetChunks(const Call&, BlobId, const ChunkRange&, ReadView& view) override;
   Status OpenWrite(const Mutation&, BlobId, uint64_t session_id, Decision<WriteView>&) override;
   Status CheckinChunk(const Call&, const WriterPosition&, const TailProgress&, uint64_t& checkin_end) override;
-  Status PrepareChunk(const Mutation&, const PrepareChunkRequest&, PreparedChunk&) override;
-  Status CommitChunk(const Mutation&, const CommitChunkRequest&, CommittedChunk&) override;
+  Status PrepareChunkGroup(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&) override;
+  Status CommitChunkGroup(const Mutation&, const CommitChunkGroupRequest&, CommittedChunkGroup&) override;
   Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots,
                     Decision<DurableEnd>&) override;
   Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) override;
@@ -80,6 +85,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
 
   // Drive a bounded maintenance batch. Failed physical effects remain retryable by another MS.
   Status Maintain(const Call&, uint32_t limit);
+  void StopIdAllocator() { ids_.Stop(); }
+  MetadataGc& Collector() noexcept { return gc_; }
   Status RefreshPlacement(const Call& call) { return placement_.Refresh(call); }
   Status ProcessReplicaWork(const Call&, std::string_view worker, uint32_t limit, uint32_t& processed);
   Status InspectInventory(const Call&, const DiskSession&, uint64_t generation, std::optional<uint64_t> after,
@@ -92,8 +99,10 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   };
   using Action = std::function<Status(Transaction&, Change&)>;
   using Before = std::function<Status()>;
+  using Access = MetadataStore::Access;
   using Targets = std::vector<root::LiveDisk>;
-  Status Transact(const Call&, bool write, const std::function<Status(Transaction&)>&);
+  Status ValidateCall(const Call&) const;
+  Status Transact(const Call&, Access, const std::function<Status(Transaction&)>&);
   Status ChangeState(const Mutation&, MutationMethod, uint64_t scope, const Arguments&, Change&, const Action&,
                      const Before& = {});
   template <class T>
@@ -117,7 +126,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     return s;
   }
   static StoreKey OpKey(uint64_t, OperationId);
-  static uint64_t Next(Transaction&, std::string_view);
+  // Revisions order authoritative decisions and advance atomically with the catalog mutation.
+  static uint64_t NextDecision(Transaction&);
   Status Load(Transaction&, BlobId, BlobRecord&) const;
   static void Save(Transaction&, const BlobRecord&);
   static void Save(Transaction&, const GroupRecord&);
@@ -126,55 +136,61 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status WriterCheck(Transaction&, const WriterPosition&, BlobRecord&) const;
   Status ReadMap(Transaction&, const BlobRecord&, const ChunkRange&, ReadView&) const;
   Status ValidateDiskSession(const Call&, const DiskSession&);
-  Status Placement(const Mutation&, BlobId, Targets&, std::optional<uint64_t> opening_session,
+  struct GroupPlacement {
+    Targets disks;          // Ordered disk binding for each slot in the candidate.
+    uint64_t first_id = 0;  // First locally reserved Chunk ID, zero when placement was unnecessary.
+  };
+  Status Placement(const Mutation&, BlobId, GroupPlacement&, std::optional<uint64_t> opening_session,
                    const std::optional<ChunkKey>& replacement = {}, uint64_t failed_create_slots = 0);
-  PreparedChunk Allocate(Transaction&, BlobRecord&, const Targets&, std::optional<ChunkKey> predecessor);
+  PreparedChunkGroup Allocate(Transaction&, BlobRecord&, const GroupPlacement&, std::optional<ChunkKey> predecessor);
   static std::optional<ChunkKey> Predecessor(Transaction&, const BlobRecord&);
   static bool SameUnit(const ReplicaSlot&, const ReplicaSlot&, bool allow_unbound = false);
   static Status Progress(GroupRecord&, const TailProgress&);
   static Status ValidateUaw(const ChunkPlan&, const UawProgress&, bool durable);
   static Status SetProgress(Transaction&, BlobRecord&, const WriterProgress&);
-  static uint64_t Enqueue(Transaction&, const GroupRecord&, const ReplicaSlot&, decltype(ReplicaWork::action),
-                          uint64_t revision, uint64_t not_before = 0);
-  static void Retire(Transaction&, GroupRecord&);
-  static void RetireUnconfirmedBindings(Transaction&, const BlobRecord&);
-  static void EnqueueBindingCleanup(Transaction&, const GroupRecord&, size_t slot, uint64_t revision);
-  static void ExpireSessions(Transaction&, uint32_t limit);
+  uint64_t Enqueue(Transaction&, const GroupRecord&, const ReplicaSlot&, decltype(ReplicaWork::action),
+                   uint64_t revision, uint64_t not_before = 0);
+  static void StoreWork(Transaction&, ReplicaWork, uint64_t ready_at, StorePage* batch = nullptr);
+  void Retire(Transaction&, GroupRecord&);
+  void RetireUnconfirmedBindings(Transaction&, const BlobRecord&);
+  void EnqueueBindingCleanup(Transaction&, const GroupRecord&, size_t slot, uint64_t revision);
+  void ExpireSessions(Transaction&, uint32_t limit);
   static uint64_t RetryAt(uint64_t now, uint64_t task_id, uint32_t failures, uint64_t initial_us,
                           uint64_t cap_us = ServiceOptions::kWorkRetryMaxUs);
   static void RecheckFence(Transaction&, const GroupRecord&, size_t slot, uint64_t redo_end, bool backoff);
-  static bool RecoverUaw(Transaction&, GroupRecord&);
-  static void ReclaimPrefix(Transaction&, size_t group_limit);
-  static void Seal(Transaction&, BlobRecord&, uint64_t mapped_length);
-  static void DropCandidate(Transaction&, BlobRecord&);
+  bool RecoverUaw(Transaction&, GroupRecord&);
+  void ReclaimPrefix(Transaction&, size_t group_limit);
+  void Seal(Transaction&, BlobRecord&, uint64_t mapped_length);
+  void DropCandidate(Transaction&, BlobRecord&);
   static void ReleaseWriter(Transaction&, BlobRecord&);
-  static void BeginFence(Transaction&, BlobRecord&);
-  static bool Fenced(Transaction&, BlobRecord&, bool discard, uint64_t& end);
-  static void FinishRecovery(Transaction&, BlobRecord&);
+  void BeginFence(Transaction&, BlobRecord&);
+  bool Fenced(Transaction&, BlobRecord&, uint64_t& end);
+  bool RemovalFenced(Transaction&, BlobRecord&, const GroupRecord&);
+  void FinishRecovery(Transaction&, BlobRecord&);
   struct TailBound {
     ChunkKey key{};    // Bound group identity.
     uint64_t end = 0;  // Exclusive extent boundary in bytes.
   };
   Status ProbeTail(const Call&, BlobId, uint64_t offset, bool tail_cut, std::optional<TailBound>&);
-  static void Cut(Transaction&, BlobRecord&, uint64_t end);
+  void Cut(Transaction&, BlobRecord&, uint64_t end);
   static bool DurableThrough(Transaction&, const BlobRecord&, uint64_t end);
-  static void FinishPending(Transaction&, BlobRecord&);
+  void FinishPending(Transaction&, BlobRecord&);
   Status Remove(const Mutation&, BlobId, std::optional<std::string_view>, Decision<std::monostate>&);
   static Status BindObservation(GroupRecord&, const kytestore::ChunkServerTarget&, const ReplicaObservation&);
   static void PublishReplicaRoutes(Transaction&, BlobRecord&, GroupRecord&);
-  static void ScheduleRepair(Transaction&, GroupRecord&, size_t);
-  static Status AdoptRepair(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWorkTarget&, const RepairWork&,
-                            const ReplicaObservation*);
+  void ScheduleRepair(Transaction&, GroupRecord&, size_t);
+  Status AdoptRepair(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWorkTarget&, const RepairWork&,
+                     const ReplicaObservation*);
   Status ClaimReady(const Call&, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>&, bool& advanced);
   static bool ValidFence(const FenceReceipt&, const ReplicaWorkTarget&, const FenceWork&);
   Status RepairDecision(const Call&, uint64_t, uint16_t, const kytestore::ChunkServerTarget*,
                         const std::optional<ReplicaRevisions>&, RepairView&);
-  static void ScheduleCheck(Transaction&, GroupRecord&, uint16_t, uint64_t first_failed_us = 0);
-  static void CancelSpare(Transaction&, GroupRecord&, SlotIncident&, bool recheck = true);
-  static void CancelInstalls(Transaction&, GroupRecord&);
+  void ScheduleCheck(Transaction&, GroupRecord&, uint16_t, uint64_t first_failed_us = 0);
+  void CancelSpare(Transaction&, GroupRecord&, SlotIncident&, bool recheck = true);
+  void CancelInstalls(Transaction&, GroupRecord&);
   static bool VerifyReturned(const GroupRecord&, const ReplicaWorkTarget&, const ReplicaObservation&);
   bool ApplyProbe(Transaction&, BlobRecord&, GroupRecord&, TaskRecord&, const ChunkProbe&, const PlacementPolicy*);
-  static Status PublishInstall(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWork&, const ReplicaObservation*);
+  Status PublishInstall(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWork&, const ReplicaObservation*);
   Status RecordWork(const Call&, const WorkTicket&, const ReplicaWorkTarget&, const Status&, const WorkEvidence&,
                     const PlacementPolicy*);
   static bool TaskCurrent(const GroupRecord&, const ReplicaWork&);
@@ -184,10 +200,12 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   enum WorkOutcome { Complete, Retry, Unconfirmed, OutcomeCount };
   std::array<std::array<std::atomic<uint64_t>, OutcomeCount>, ReplicaWork::Count> work_attempts_{};
   MetadataStore& store_;
+  MetadataGc gc_;
   root::Membership& roots_;
   ChunkControlClient& chunks_;
   const uint64_t namespace_id_;
   const ServiceOptions options_;
   PlacementDirectory placement_;
+  IdAllocator ids_;
 };
 }  // namespace kyte::meta

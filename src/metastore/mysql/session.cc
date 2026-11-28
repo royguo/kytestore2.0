@@ -50,10 +50,12 @@ class MysqlDriver {
            error == CR_CONNECTION_ERROR || error == CR_CONN_HOST_ERROR;
   }
   static Result Error(unsigned error, std::string message, bool uncertain = false) {
+    // MariaDB Connector/C headers may omit the MySQL 8 ER_LOCK_NOWAIT wire number.
+    constexpr unsigned kLockNowait = 3572;
     Code code = Code::kIoError;
     if (Disconnected(error))
       code = Code::kUnavailable;
-    else if (error == ER_LOCK_DEADLOCK || error == ER_LOCK_WAIT_TIMEOUT)
+    else if (error == ER_LOCK_DEADLOCK || error == ER_LOCK_WAIT_TIMEOUT || error == kLockNowait)
       code = Code::kBusy;
     else if (error == ER_DUP_ENTRY)
       code = Code::kAlreadyExists;
@@ -180,6 +182,10 @@ struct MysqlSession::Impl {
         "SESSION transaction_isolation=";
     static const std::string committed = std::string(policy) + "'READ-COMMITTED'";
     static const std::string serial = std::string(policy) + "'SERIALIZABLE'";
+    if (pool->isolation == MysqlPool::Isolation::Maintenance) {
+      static const auto maintenance = committed + ", SESSION innodb_lock_wait_timeout=1";
+      return Control(maintenance.c_str());
+    }
     return Control((pool->isolation == MysqlPool::Isolation::Serializable ? serial : committed).c_str());
   }
 };
@@ -190,6 +196,10 @@ MysqlPool::~MysqlPool() {
   std::lock_guard lock(state_->mutex);
   state_->closed = true;
   state_->available.notify_all();
+}
+bool MysqlPool::Saturated() const {
+  std::lock_guard lock(state_->mutex);
+  return state_->idle.empty() && state_->open >= state_->options.pool_size;
 }
 Result MysqlPool::Acquire(std::unique_ptr<MysqlSession>& out) {
   if (out) return {Code::kInvalidArgument, "output already holds a MySQL lease"};
@@ -291,10 +301,27 @@ Result MysqlSession::RollbackToSavepoint() {
   impl_->stage = MysqlPoolState::Savepoint;
   return impl_->Control("ROLLBACK TO SAVEPOINT kyte_changes");
 }
-Result MysqlSession::Begin() {
+Result MysqlSession::Begin(bool serializable_once) {
+  return Begin(serializable_once ? Isolation::Serializable : Isolation::SessionDefault);
+}
+Result MysqlSession::Begin(Isolation isolation) {
   if (impl_->transaction || impl_->discard) return {Code::kConflict, "MySQL session cannot begin a transaction"};
   impl_->stage = MysqlPoolState::Begin;
+  if (isolation != Isolation::SessionDefault) {
+    // @@ without SESSION changes only the next transaction. InnoDB requires row-capable binary logging
+    // for read-committed writes. A statement-logged primary keeps serializable isolation.
+    const char* sql = "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE";
+    if (isolation == Isolation::RepeatableRead) sql = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ";
+    if (isolation == Isolation::ReadCommittedWrite)
+      sql =
+          "SET @@transaction_isolation=IF(@@log_bin AND @@session.binlog_format='STATEMENT',"
+          "'SERIALIZABLE','READ-COMMITTED')";
+    auto result = impl_->Control(sql);
+    if (!result.ok()) return result;
+  }
   auto result = impl_->Control("START TRANSACTION");
+  // A failed START may leave a one-shot isolation override armed for the next pool user.
+  if (!result.ok() && isolation != Isolation::SessionDefault) impl_->discard = true;
   impl_->transaction = result.ok();
   return result;
 }
@@ -336,6 +363,9 @@ Result MysqlSession::QueryBound(std::string_view sql, std::span<const MysqlParam
   return status;
 }
 Result MysqlSession::Write(std::string_view sql, MysqlParams params, uint64_t* affected) {
+  return WriteBound(sql, params, affected);
+}
+Result MysqlSession::WriteBound(std::string_view sql, std::span<const MysqlParam> params, uint64_t* affected) {
   const auto verb = MysqlDriver::Verb(sql);
   if (!MysqlDriver::Is(verb, "INSERT") && !MysqlDriver::Is(verb, "UPDATE") && !MysqlDriver::Is(verb, "DELETE") &&
       !MysqlDriver::Is(verb, "REPLACE"))
@@ -361,7 +391,11 @@ Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> p
   if (!stmt) return impl_->Error(mysql_errno(conn), mysql_error(conn));
   auto* s = stmt.get();
   const auto error = [&](bool uncertain = false) {
-    return impl_->Error(mysql_stmt_errno(s), mysql_stmt_error(s), uncertain);
+    // An unbuffered fetch can receive a server error on the connection before the statement has a diagnostic.
+    // Read both handles at the point of failure, before closing the statement or rolling back the transaction.
+    const auto native = mysql_stmt_errno(s);
+    if (native) return impl_->Error(native, mysql_stmt_error(s), uncertain);
+    return impl_->Error(mysql_errno(conn), mysql_error(conn), uncertain);
   };
   if (mysql_stmt_prepare(s, sql.data(), sql.size())) return error();
   if (mysql_stmt_param_count(s) != params.size()) return {Code::kInvalidArgument, "MySQL parameter count mismatch"};

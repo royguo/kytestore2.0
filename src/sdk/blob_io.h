@@ -85,11 +85,11 @@ class BlobIo {
     size_t group = 0;  // Only rows from this adopted group can contribute to decoding.
     const char* Row(EcLayout, size_t row, uint64_t unit_offset, size_t bytes) const;
   };
-  Status Install(kyte::meta::PreparedChunk, bool reserve_retry = false);
-  Status InstallOrReplace(kyte::meta::PreparedChunk, bool opening_writer);
+  Status Install(kyte::meta::PreparedChunkGroup, bool reserve_retry = false);
+  Status InstallOrReplace(kyte::meta::PreparedChunkGroup, bool opening_writer);
   struct Activation {
     kyte::meta::ChunkPlan placement;               // Placement to install when the commit is confirmed.
-    kyte::meta::CommitChunkRequest request;        // Metadata mutation arguments retained across retries.
+    kyte::meta::CommitChunkGroupRequest request;   // Metadata mutation arguments retained across retries.
     kyte::meta::TailProgress tail;                 // Staged progress and receipts held until activation is confirmed.
     std::vector<std::shared_ptr<ChunkSdk>> disks;  // Bound clients for the candidate slots.
     kyte::meta::OperationId id{};                  // Stable operation ID for committing the candidate.

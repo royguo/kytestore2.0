@@ -34,6 +34,7 @@ class ClusterClient {
     // Cold allocation at the 64 MiB boundary exercises normal SDK semantics. Outage trials use shorter deadlines.
     auto settings = action == "capacity-boundary" ? SdkOptions{address_} : SdkOptions{address_, 2200, 180, 250};
     settings.read_timeout_ms = settings.write_timeout_ms = settings.request_timeout_ms;
+    if (action == "namespace-reuse") settings.request_timeout_ms = 12000;
     if (action == "shared-disk-outage") {
       settings.write_timeout_ms = 450;
       settings.read_source_cooldown_ms = 1500;
@@ -302,15 +303,15 @@ class ClusterClient {
     ReadExactly(reader, 0, base_, false);
     Signal("READY");
     const auto retired = id_;
-    auto s = sdk_.UnlinkBlob(retired, name_);
-    Require(s.code == KYTESTORE_OUTCOME_UNKNOWN && s.cause_code == KYTESTORE_DEADLINE_EXCEEDED,
-            "missing writer fence reported a definite outcome");
+    Check(sdk_.UnlinkBlob(retired, name_), "confirm final unlink while one disk stays offline");
+    BlobAppendResult stale_append{};
+    Require(!writer.Append(step_, stale_append).ok() && !stale_append.length, "retired writer acknowledged data");
     BlobId found{};
     BlobStat stat;
     Require(sdk_.StatBlob(retired, stat).code == KYTESTORE_NOT_FOUND &&
                 sdk_.LookupBlobId(name_, found).code == KYTESTORE_NOT_FOUND,
             "retired object visible in new metadata reads");
-    Check(sdk_.CreateBlob(options_, id_), "reuse name during pending fence");
+    Check(sdk_.CreateBlob(options_, id_), "reuse name during physical cleanup");
     Require(id_.high == retired.high && id_.low != retired.low, "recycled Blob ID");
     Require(sdk_.UnlinkBlob(retired, name_).code == KYTESTORE_NOT_FOUND &&
                 sdk_.DeleteBlob(retired).code == KYTESTORE_NOT_FOUND,

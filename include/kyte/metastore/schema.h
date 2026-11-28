@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <span>
 #include <string_view>
@@ -18,7 +19,8 @@ struct SchemaStep {
 };
 struct SchemaPlan {
   std::string_view component;         // Owning metadata component.
-  std::span<const SchemaStep> steps;  // Migrations ordered by schema revision.
+  std::span<const SchemaStep> steps;  // Initial schema followed by its supported revisions, in order.
+  uint32_t first_version = 1;         // Version installed on an empty store. Older published versions are rejected.
 };
 
 class SchemaBackend {
@@ -27,7 +29,7 @@ class SchemaBackend {
   virtual Result Lock(std::string_view component) = 0;
   virtual Result Unlock() = 0;
   virtual Result Version(std::string_view component, uint32_t& version) = 0;
-  virtual Result Publish(std::string_view component, uint32_t previous) = 0;
+  virtual Result Publish(std::string_view component, uint32_t previous, uint32_t next) = 0;
 };
 
 class SchemaManager {

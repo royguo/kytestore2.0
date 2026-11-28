@@ -25,7 +25,8 @@ class BlobCatalog {
 class BlobMetadataClient : public BlobCatalog {
  public:
   virtual Status CreateSession(const Mutation&, std::string_view client_instance, SessionLease&) = 0;
-  virtual Status RenewSession(const Call&, uint64_t session_id, uint64_t renew_sn, SessionLease&) = 0;
+  // The returned lease authorizes the caller to extend only this Blob writer's local deadline.
+  virtual Status RenewSession(const Call&, BlobId, uint64_t session_id, uint64_t renew_sn, SessionLease&) = 0;
   virtual Status CloseSession(const Mutation&, uint64_t session_id) = 0;
 
   // Returns one complete, committed snapshot of all readable groups.
@@ -38,8 +39,10 @@ class BlobMetadataClient : public BlobCatalog {
 
   virtual Status OpenWrite(const Mutation&, BlobId, uint64_t session_id, Decision<WriteView>&) = 0;
   virtual Status CheckinChunk(const Call&, const WriterPosition&, const TailProgress&, uint64_t& checkin_end) = 0;
-  virtual Status PrepareChunk(const Mutation&, const PrepareChunkRequest&, PreparedChunk&) = 0;
-  virtual Status CommitChunk(const Mutation&, const CommitChunkRequest&, CommittedChunk&) = 0;
+  // Return the writer's private placement for a whole group. Its physical units can now be created.
+  virtual Status PrepareChunkGroup(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&) = 0;
+  // Bind the staged units and publish the successor and the adopted predecessor boundary in one transaction.
+  virtual Status CommitChunkGroup(const Mutation&, const CommitChunkGroupRequest&, CommittedChunkGroup&) = 0;
   virtual Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots,
                             Decision<DurableEnd>&) = 0;
   virtual Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) = 0;

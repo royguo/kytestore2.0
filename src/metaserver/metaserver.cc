@@ -90,6 +90,10 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, const MetaServ
   auto roots = std::make_unique<root::RootServerClient>(network.rootserver_endpoints);
   auto status = Configure(options, *roots, chunks, settings, store);
   if (!status.ok()) return status;
+  if (!network.metadata_gc_interval_seconds ||
+      network.metadata_gc_interval_seconds > meta::MetadataGc::kMaxIntervalSeconds ||
+      network.metadata_audit_file.empty())
+    return Status::InvalidConfig("invalid metadata GC settings");
   root_ = std::move(roots);
   network_ = network;
   lifecycle_.MarkInitialized();
@@ -108,6 +112,7 @@ Status MetaServer::Start() {
       membership_thread_ = std::thread(&MetaServer::RunMembershipLoop, this);
       scheduler_ = std::thread(&MetaServer::RunMaintenanceLoop, this, false);
       physical_worker_ = std::thread(&MetaServer::RunMaintenanceLoop, this, true);
+      gc_worker_ = std::thread(&MetaServer::RunGcLoop, this);
     } catch (const std::exception& e) {
       Stop();
       return {ErrorCode::kStartupFailed, e.what()};
@@ -189,6 +194,36 @@ void MetaServer::RunMaintenanceLoop(bool physical) {
     if (stop_cv_.wait_for(lock, std::chrono::milliseconds(processed ? 0 : 1000), [this] { return stopping_; })) return;
   }
 }
+void MetaServer::RunGcLoop() {
+  for (;;) {
+    auto wait = std::chrono::milliseconds(1000);
+    if (auto* service = Api()) {
+      const auto started = std::chrono::steady_clock::now();
+      meta::GcRound round;
+      const auto s = service->Collector().Run(
+          {namespace_id_, 1'500'000}, report_.instance_id,
+          [&](uint64_t ns, const meta::StoreKey& key, const meta::AuditBatch& batch) {
+            return meta::MetadataGc::AppendAuditFile(network_->metadata_audit_file, ns, key, batch);
+          },
+          round);
+      if (!s.ok()) {
+        LOG_EVERY_N_SECONDS(WARNING, 30, "MS metadata GC namespace=%llu code=%s detail=%s",
+                            static_cast<unsigned long long>(namespace_id_), kytestore_status_label(s.code),
+                            s.message.c_str());
+      } else if (round.examined || round.audited) {
+        LOG_EVERY_N_SECONDS(INFO, 60,
+                            "MS metadata GC namespace=%llu examined=%u collected=%u deferred=%u audit_events=%u",
+                            static_cast<unsigned long long>(namespace_id_), round.examined, round.collected,
+                            round.deferred, round.audited);
+      }
+      wait = s.ok() && round.busy ? meta::MetadataGc::NextDelay(std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now() - started))
+                                  : std::chrono::milliseconds(1000ULL * network_->metadata_gc_interval_seconds);
+    }
+    std::unique_lock lock(stop_mutex_);
+    if (stop_cv_.wait_for(lock, wait, [this] { return stopping_; })) return;
+  }
+}
 meta::Service* MetaServer::Api() noexcept { return ready_.load(); }
 root::Result MetaServer::ListLiveDisks(const root::DiskPage& page, std::vector<root::LiveDisk>& disks,
                                        uint64_t timeout_us) const {
@@ -201,8 +236,9 @@ void MetaServer::Stop() noexcept {
     stopping_ = true;
   }
   stop_cv_.notify_all();
-  for (auto* t : {&membership_thread_, &scheduler_, &physical_worker_})
+  for (auto* t : {&membership_thread_, &scheduler_, &physical_worker_, &gc_worker_})
     if (t->joinable()) t->join();
+  if (api_) api_->StopIdAllocator();
   listener_.Stop();
   ready_.store(nullptr);
   lifecycle_.Stop();

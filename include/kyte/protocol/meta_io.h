@@ -16,8 +16,8 @@ class MetaIoWire {
     GetChunks,
     Stat,
     OpenWrite,
-    Prepare,
-    Commit,
+    PrepareChunkGroup,
+    CommitChunkGroup,
     Checkin,
     Close,
     RepairTopology,
@@ -60,7 +60,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  // Compact read maps omit per-group layout versions. Peers must agree on the UAW recovery-window semantics.
-  static constexpr std::string_view kMagic = "KBI7";
+  // Writer renewals identify the Blob so final removal can cut off further grants.
+  static constexpr std::string_view kMagic = "KBI8";
 };
 }  // namespace kyte::protocol

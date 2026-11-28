@@ -89,7 +89,7 @@ python3 tests/benchmarks/run.py chunkserver --mode io-engines --trials 6 \
 
 历史性能对照按测试日期、版本和实际后端查阅。[性能测试档案](../docs/benchmarks/README.md)
 
-整集群混沌测试和 MS、集群性能套件仍是预留入口，返回 **77 / UNSUPPORTED**。
+The MS performance suite uses the configured test MySQL server. The cluster performance suite returns **77 / UNSUPPORTED**. End-to-end fault tests use `cluster_chaos`.
 
 修复的独立覆盖包括纯 EC 编解码 `ec_repair`、mock Client 与持久化目录 `chunk_repair`、两个 SPDK AIO 进程的 `replica_repair_process`。运行性能对照可使用统一入口，结果写入 `repair.json`。
 
@@ -332,7 +332,19 @@ Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排�
 
 Run `kytestore_ut --filter metaserver_placement` to test selection independently of MySQL and service processes. The case checks deterministic slot order, distribution across unequal disk counts, node isolation, capacity eligibility, pagination, single-flight refresh and lease expiry. Run `kytestore_ut --filter metaserver_service` to check candidate persistence and replay with injected clients. [Policy tests](ut/metaserver_placement_test.cc)
 
+### Local MetaServer performance
+
+Build with MySQL enabled and supply the disposable test service credentials described below. Each trial provisions and drops a private database. Two MS service instances have independent connection pools. RS and CS responses are fixtures. Test `create`, `open_read`, `work` (claim plus durable receipt), `poll` (empty queue) or `mixed` (50% opens, 25% creates, 25% completed jobs). The runner records the MySQL configuration, benchmark binary hash, operation latency, throughput, retries and server-wide InnoDB lock and SQL COMMIT counters. Use a dedicated MySQL instance when interpreting the counters. Use `--id-range 64 16` to cross frequent reservations. The CSV includes the number and p99 latency of creations receiving the first ID of a range in the fresh namespace. [MS benchmark results](../docs/benchmarks/metaserver.md#schema11-lock-optimization)
+
+```sh
+cmake --build build --target metaserver_mysql_bench
+build/metaserver_bench --build-dir build --workload mixed --threads 32 \
+  --iterations 1024 --warmup 1 --trials 3 --output /tmp/kyte-ms-mixed
+```
+
 ### MySQL transaction and recovery tests
+
+File-backed CS tests enforce the configured write watermark. The unified runner puts per-case directories under `<build>/ut-results-<pid>`. Some process fixtures use `TMPDIR` or `KYTE_TEST_DATA`. Use a test filesystem whose utilization is below the stop-writing threshold for those paths when running the full suite.
 
 With Photon, SPDK and MySQL integration enabled, run `kytestore_ut --filter blob_cluster` against a disposable test MySQL service. The fixture starts RS, MS and 16 ChunkServer processes with private SPDK AIO images and 15 distinct node identities. Two disk processes share a node identity. The fixture starts Blob and Chunk allocation at 2³⁴ after the first empty Blob, exercises 64-bit IDs across MySQL, the SDK and CS, and verifies that all 14 UAW slots use different nodes. It compares replication with 1, 2, 3, 4 and 5 copies, AW (3+1 and 8+3) and UAW (4+2, 5+2 and 8+3) against the original Blob bytes. It suspends disks up to and beyond the decoding threshold, interrupts group creation, kills a writer and replaces its MS coordinator. It also quarantines a sealed disk unit in each mode and verifies the recovered bytes and replacement UID through MS. [Cluster fixture](ut/run_blob_cluster.py) · [SDK workload](ut/blob_cluster_test.cc)
 

@@ -111,23 +111,24 @@ void BlobIo::RefreshAfterWriteFailure() noexcept {
 }
 
 // A private candidate has no published payload. Both initial placement and group rotation may ask MS
-// for one replacement before sending data. Once Commit was submitted, only its original decision can be resolved.
-Status BlobIo::InstallOrReplace(PreparedChunk candidate, bool opening_writer) {
+// for one replacement before sending data. Once CommitChunkGroup is submitted, resolve that same decision.
+Status BlobIo::InstallOrReplace(PreparedChunkGroup candidate, bool opening_writer) {
   const auto prior = candidate.predecessor;
   auto status = Install(std::move(candidate), opening_writer);
   if (status.ok() || activation_ || !failed_create_slots_ || !CheckLease().ok()) return status;
-  PreparedChunk replacement;
-  status = dir_.RequestWithId(prepare_id_, Op::Prepare, id_, replacement,
-                              PrepareChunkRequest{progress_.position, prior, replace_candidate_, failed_create_slots_});
+  PreparedChunkGroup replacement;
+  status =
+      dir_.RequestWithId(prepare_id_, Op::PrepareChunkGroup, id_, replacement,
+                         PrepareChunkGroupRequest{progress_.position, prior, replace_candidate_, failed_create_slots_});
   if (!status.ok()) {
-    LogControlFailure("prepare_replacement", status);
+    LogControlFailure("prepare_replacement_chunk_group", status);
     return status;
   }
   prepare_id_ = {};
   return Install(std::move(replacement));
 }
 
-Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
+Status BlobIo::Install(PreparedChunkGroup candidate, bool reserve_retry) {
   failed_create_slots_ = 0;
   auto& p = candidate.plan;
   auto s = BlobValidation::ValidatePlan(p, view_.state);
@@ -190,7 +191,7 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
   // MS owns cleanup after retirement, including when this caller loses a Create reply.
   if (!s.ok()) return s;
   TailProgress next{p.key, 0};
-  CommitChunkRequest request{progress_, p.key, candidate.predecessor, {}, true};
+  CommitChunkGroupRequest request{progress_, p.key, candidate.predecessor, {}, true};
   if (p.replica_type == ReplicaType::EcUaw) {
     auto& proof = next.uaw.emplace();
     for (const auto& slot : p.replicas) proof.units.push_back({p.key, slot, p.writer_epoch});
@@ -205,10 +206,10 @@ Status BlobIo::Install(PreparedChunk candidate, bool reserve_retry) {
 
 Status BlobIo::Activate() {
   auto& pending = *activation_;
-  CommittedChunk committed;
-  auto s = dir_.RequestWithId(pending.id, Op::Commit, id_, committed, pending.request);
+  CommittedChunkGroup committed;
+  auto s = dir_.RequestWithId(pending.id, Op::CommitChunkGroup, id_, committed, pending.request);
   if (!s.ok()) {
-    LogControlFailure("commit", s, pending.request.candidate.chunk_id);
+    LogControlFailure("commit_chunk_group", s, pending.request.candidate.chunk_id);
     return s;
   }
   s = BlobValidation::ValidatePlan(committed.active, view_.state);
@@ -258,7 +259,7 @@ Status BlobIo::Rotate() {
   if (activation_) {
     s = Activate();
   } else {
-    PreparedChunk candidate;
+    PreparedChunkGroup candidate;
     std::optional<ChunkKey> predecessor;
     if (plan_.key.chunk_id)
       predecessor = plan_.key;
@@ -272,8 +273,8 @@ Status BlobIo::Rotate() {
       predecessor = last.chunks.front().plan.key;
     }
     s = dir_.RequestWithId(
-        prepare_id_, Op::Prepare, id_, candidate,
-        PrepareChunkRequest{progress_.position, predecessor, replace_candidate_, failed_create_slots_});
+        prepare_id_, Op::PrepareChunkGroup, id_, candidate,
+        PrepareChunkGroupRequest{progress_.position, predecessor, replace_candidate_, failed_create_slots_});
     if (s.ok()) {
       prepare_id_ = {};
       s = InstallOrReplace(std::move(candidate), false);

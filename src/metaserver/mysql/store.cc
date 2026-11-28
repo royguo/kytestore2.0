@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <map>
 #include <set>
 
@@ -15,7 +16,12 @@ using mysql::RowCodec;
 
 class MysqlTransaction final : public Transaction {
  public:
-  MysqlTransaction(MysqlSession& db, uint64_t ns, bool writable) : db_(db), ns_(ns), writable_(writable) {}
+  MysqlTransaction(MysqlSession& db, uint64_t ns, MetadataStore::Access access)
+      : db_(db),
+        ns_(ns),
+        access_(access),
+        writable_(MetadataStore::Writable(access)),
+        background_(MetadataStore::Collection(access)) {}
   static Status Storage(metastore::Result r) {
     // Missing SQL objects describe an unavailable schema. Only a successful SELECT can prove absence.
     if (r.code == metastore::Code::kNotFound) {
@@ -27,15 +33,14 @@ class MysqlTransaction final : public Transaction {
   static void Require(metastore::Result result) {
     if (!result.ok()) throw StoreFailure{Storage(std::move(result))};
   }
-  static void Authority(MysqlSession& db, bool require_schema) {
-    if (!require_schema) {
-      Require(db.CheckAuthority());
-      return;
-    }
-    static const std::string sql = "SELECT " + std::string(MysqlSession::kAuthoritySql) +
-                                   ",(SELECT version FROM kyte_schema_versions WHERE component='metaserver')";
+  static void Authority(MysqlSession& db, bool pin_schema) {
+    static const std::string prefix = "SELECT " + std::string(MysqlSession::kAuthoritySql) +
+                                      ",(SELECT version FROM kyte_schema_versions WHERE component='metaserver'";
+    static const std::string sql = prefix + ')';
+    // Snapshot readers and queue claims explicitly pin the schema while accessing records.
+    static const std::string pinned = prefix + " FOR SHARE)";
     MysqlRows rows;
-    Require(db.Query(sql, {}, rows));
+    Require(db.Query(pin_schema ? pinned : sql, {}, rows));
     Require(db.CheckAuthority(rows));
     static const auto version = std::to_string(MysqlMetadataStore::kSchemaVersion);
     if (rows.size() != 1 || rows[0].size() != 2 || rows[0][1] != version)
@@ -53,14 +58,22 @@ class MysqlTransaction final : public Transaction {
     }
     return *clock_;
   }
+  size_t ReadBytes() const override { return read_bytes_; }
   const StoreRow* Find(const StoreKey& key) const override {
     auto cached = cache_.find(key);
     if (cached != cache_.end()) return cached->second ? &*cached->second : nullptr;
     const auto encoded = RowCodec::Key(key);
     MysqlRows rows;
-    Require(db_.Query(writable_ ? "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR UPDATE"
-                                : "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR SHARE",
-                      {ns_, MysqlBytes{encoded}}, rows));
+    constexpr std::string_view read = "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=?";
+    constexpr std::string_view shared = "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR SHARE";
+    constexpr std::string_view update = "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR UPDATE";
+    constexpr std::string_view try_update =
+        "SELECT body FROM ms_records WHERE namespace_id=? AND record_key=? FOR UPDATE NOWAIT";
+    auto sql = shared;
+    if (NonlockingRead()) sql = read;
+    if (writable_ && !(access_ == MetadataStore::Access::ClaimWork && key.table == Table::Group))
+      sql = background_ ? try_update : update;
+    Require(db_.Query(sql, {ns_, MysqlBytes{encoded}}, rows));
     auto& value = cache_[key];
     if (rows.empty()) return nullptr;
     if (rows.size() != 1 || !rows[0][0]) throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS record body"}};
@@ -74,7 +87,14 @@ class MysqlTransaction final : public Transaction {
         "AND record_key>=? AND record_key<=? ORDER BY record_key ";
     std::string sql(base);
     sql += reverse ? "DESC" : "ASC";
-    sql += writable_ ? " LIMIT ? FOR UPDATE" : " LIMIT ? FOR SHARE";
+    sql += " LIMIT ?";
+    if (access_ == MetadataStore::Access::ClaimWork) {
+      if (first.table != Table::Ready || last.table != Table::Ready)
+        throw StoreFailure{{KYTESTORE_INTERNAL, "work claim range must select ready tickets"}};
+      sql += " FOR UPDATE SKIP LOCKED";
+    } else if (!NonlockingRead()) {
+      sql += writable_ ? (background_ ? " FOR UPDATE NOWAIT" : " FOR UPDATE") : " FOR SHARE";
+    }
     auto low = RowCodec::Key(first), high = RowCodec::Key(last);
     MysqlRows rows;
     Require(db_.Query(sql, {ns_, MysqlBytes{low}, MysqlBytes{high}, uint64_t(limit)}, rows));
@@ -88,6 +108,25 @@ class MysqlTransaction final : public Transaction {
     }
     return page;
   }
+  std::vector<StoreKey> Keys(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse) const override {
+    if (!limit || last < first) return {};
+    const auto low = RowCodec::Key(first), high = RowCodec::Key(last);
+    MysqlRows rows;
+    constexpr std::string_view asc =
+        "SELECT record_key FROM ms_records WHERE namespace_id=? AND record_key BETWEEN ? AND ? ORDER BY record_key "
+        "LIMIT ?";
+    constexpr std::string_view desc =
+        "SELECT record_key FROM ms_records WHERE namespace_id=? AND record_key BETWEEN ? AND ? ORDER BY record_key "
+        "DESC LIMIT ?";
+    Require(db_.Query(reverse ? desc : asc, {ns_, MysqlBytes{low}, MysqlBytes{high}, uint64_t(limit)}, rows));
+    std::vector<StoreKey> keys;
+    keys.reserve(rows.size());
+    for (const auto& row : rows) {
+      if (row.size() != 1 || !row[0]) RecordFormat::Invalid();
+      keys.push_back(RowCodec::ReadKey(*row[0]));
+    }
+    return keys;
+  }
   std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const override {
     if (ids.empty()) return {};
     std::string sql = "SELECT record_key,body FROM ms_records WHERE namespace_id=? AND record_key IN (";
@@ -100,7 +139,7 @@ class MysqlTransaction final : public Transaction {
       sql += "?,";
     }
     sql.back() = ')';
-    sql += writable_ ? " FOR UPDATE" : " FOR SHARE";
+    if (!NonlockingRead()) sql += writable_ ? " FOR UPDATE" : " FOR SHARE";
     MysqlRows rows;
     Require(db_.QueryBound(sql, params, rows));
     if (rows.size() != ids.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "referenced group is missing"}};
@@ -118,19 +157,80 @@ class MysqlTransaction final : public Transaction {
     BeforeWrite(key);
     auto encoded = RowCodec::Key(key);
     auto value = RowCodec::Encode(ns_, encoded, row);
-    Require(
-        db_.Write("INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?) AS new "
-                  "ON DUPLICATE KEY UPDATE body=new.body",
-                  {ns_, MysqlBytes{encoded}, MysqlBytes{value}}));
+    const auto sql = key.table == Table::GcAuditBatch
+                         ? "INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?)"
+                         : "INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?) AS new ON DUPLICATE KEY "
+                           "UPDATE body=new.body";
+    Require(db_.Write(sql, {ns_, MysqlBytes{encoded}, MysqlBytes{value}}));
     cache_.insert_or_assign(std::move(key), std::move(row));
   }
-  void Erase(const StoreKey& key) override {
+  bool InsertIfAbsent(const StoreKey& key, const StoreRow& row) override {
+    BeforeWrite(key);
+    const auto encoded = RowCodec::Key(key);
+    const auto value = RowCodec::Encode(ns_, encoded, row);
+    uint64_t affected = 0;
+    // The pool opens connections without CLIENT_FOUND_ROWS. A duplicate is an unchanged row (zero affected).
+    // Avoid SELECT FOR UPDATE on an absent key, which locks the gap shared with unrelated inserts.
+    Require(
+        db_.Write("INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?) "
+                  "ON DUPLICATE KEY UPDATE record_key=ms_records.record_key",
+                  {ns_, MysqlBytes{encoded}, MysqlBytes{value}}, &affected));
+    if (affected) cache_.insert_or_assign(key, row);
+    return affected != 0;
+  }
+  void InsertNew(StorePage rows) override {
+    if (rows.empty()) return;
+    std::string sql = "INSERT INTO ms_records(namespace_id,record_key,body) VALUES";
+    std::vector<std::pair<std::string, std::string>> bytes;
+    std::vector<metastore::MysqlParam> params;
+    bytes.reserve(rows.size());  // Bound string views must remain stable until the statement returns.
+    params.reserve(rows.size() * 3);
+    for (const auto& [key, row] : rows) {
+      BeforeWrite(key);
+      auto& [encoded, body] = bytes.emplace_back();
+      encoded = RowCodec::Key(key);
+      body = RowCodec::Encode(ns_, encoded, row);
+      params.insert(params.end(), {ns_, MysqlBytes{encoded}, MysqlBytes{body}});
+      sql += "(?,?,?),";
+    }
+    sql.pop_back();
+    auto result = db_.WriteBound(sql, params);
+    if (result.code == metastore::Code::kAlreadyExists)
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "new catalog key already exists"}};
+    Require(std::move(result));
+    for (auto& [key, row] : rows) cache_.insert_or_assign(std::move(key), std::move(row));
+  }
+  Status ReserveIds(IdKind kind, uint64_t count, IdRange& range) override {
+    range = {};
+    if (!writable_ || kind >= IdKind::Count || !count) return {KYTESTORE_INVALID_ARGUMENT, "invalid ID reservation"};
+    const auto key = uint64_t(kind);
+    Require(
+        db_.Write("INSERT INTO ms_id_allocator(namespace_id,id_kind,reserved_through) VALUES(?,?,0) "
+                  "ON DUPLICATE KEY UPDATE reserved_through=ms_id_allocator.reserved_through",
+                  {ns_, key}));
+    MysqlRows rows;
+    Require(db_.Query("SELECT reserved_through FROM ms_id_allocator WHERE namespace_id=? AND id_kind=? FOR UPDATE",
+                      {ns_, key}, rows));
+    uint64_t high = 0;
+    if (rows.size() != 1 || !rows.front()[0] || !kytestore::SystemUtil::ParseUnsigned(*rows[0][0], high))
+      return {KYTESTORE_CORRUPTION, "invalid ID high-water mark"};
+    const auto reserved = IdRange::After(high, count);
+    if (!reserved.remaining) return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "ID sequence exhausted"};
+    Require(db_.Write("UPDATE ms_id_allocator SET reserved_through=? WHERE namespace_id=? AND id_kind=?",
+                      {reserved.last, ns_, key}));
+    range = reserved;
+    return {};
+  }
+  bool RemoveRow(const StoreKey& key) override {
     BeforeWrite(key);
     auto encoded = RowCodec::Key(key);
-    Require(db_.Write("DELETE FROM ms_records WHERE namespace_id=? AND record_key=?", {ns_, MysqlBytes{encoded}}));
+    uint64_t affected = 0;
+    Require(db_.Write("DELETE FROM ms_records WHERE namespace_id=? AND record_key=?", {ns_, MysqlBytes{encoded}},
+                      &affected));
     cache_.insert_or_assign(key, std::nullopt);
+    return affected != 0;
   }
-  void DiscardWrites() override {
+  void RollbackWrites() override {
     if (!savepoint_) return;
     Require(db_.RollbackToSavepoint());
     // Preserve pointers to unrelated rows. Only rows modified since the savepoint changed visibility.
@@ -139,7 +239,11 @@ class MysqlTransaction final : public Transaction {
   }
 
  private:
+  bool NonlockingRead() const {
+    return access_ == MetadataStore::Access::ReadMap || access_ == MetadataStore::Access::GcRead;
+  }
   StoreRow Decode(const StoreKey& key, std::string_view encoded, std::string_view body) const {
+    read_bytes_ += body.size();
     try {
       return RowCodec::Decode(ns_, encoded, body);
     } catch (StoreFailure& error) {
@@ -151,6 +255,9 @@ class MysqlTransaction final : public Transaction {
   }
   void BeforeWrite(const StoreKey& key) {
     if (!writable_) throw StoreFailure{{KYTESTORE_CONFLICT, "write in a read-only MS transaction"}};
+    if (access_ == MetadataStore::Access::ClaimWork && key.table != Table::Ready && key.table != Table::Work &&
+        key.table != Table::GcAuditBatch)
+      throw StoreFailure{{KYTESTORE_INTERNAL, "work claim may only update tickets and their audit records"}};
     if (!savepoint_) {
       Require(db_.Savepoint());
       savepoint_ = true;
@@ -159,8 +266,11 @@ class MysqlTransaction final : public Transaction {
   }
   MysqlSession& db_;
   const uint64_t ns_;
+  const MetadataStore::Access access_;
   const bool writable_;
+  const bool background_;
   bool savepoint_ = false;
+  mutable size_t read_bytes_ = 0;
   mutable std::optional<uint64_t> clock_;
   mutable std::map<StoreKey, std::optional<StoreRow>> cache_;
   std::set<StoreKey> changed_;
@@ -168,7 +278,15 @@ class MysqlTransaction final : public Transaction {
 
 MysqlMetadataStore::MysqlMetadataStore(metastore::MetaStoreOptions options, uint64_t ns)
     : endpoint_(options.host + ":" + std::to_string(options.port) + "/" + options.database),
-      pool_(std::move(options), metastore::MysqlPool::Isolation::Serializable),
+      pool_(options, metastore::MysqlPool::Isolation::Serializable),
+      background_pool_(
+          [&] {
+            options.pool_size = 1;
+            options.pool_wait = std::chrono::milliseconds(20);
+            options.io_timeout_seconds = 2;
+            return options;
+          }(),
+          metastore::MysqlPool::Isolation::Maintenance),
       namespace_id_(ns) {}
 
 void MysqlMetadataStore::LogFailure(const Call& call, bool writable, const char* stage, const StoreFailure& f) {
@@ -193,53 +311,48 @@ void MysqlMetadataStore::LogFailure(const Call& call, bool writable, const char*
 
 Status MysqlMetadataStore::Schema(bool apply) {
   using namespace metastore;
+  static_assert(RecordFormat::kVersion == 9, "Bump the MS schema version when changing stored rows");
+  static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 1041);
   static constexpr MysqlColumn columns[] = {
-      {"namespace_id", "bigint unsigned"}, {"record_key", "varbinary(272)"}, {"body", "mediumblob"}};
+      {"namespace_id", "bigint unsigned"}, {"record_key", "varbinary(1041)"}, {"body", "mediumblob"}};
   static constexpr MysqlIndex indexes[] = {{"PRIMARY", "namespace_id,record_key", true}};
   static constexpr MysqlTable records{
       "ms_records",
-      "CREATE TABLE IF NOT EXISTS ms_records(namespace_id BIGINT UNSIGNED NOT NULL,record_key VARBINARY(272) "
-      "NOT NULL,"
-      "body MEDIUMBLOB NOT NULL,PRIMARY KEY(namespace_id,record_key)) ENGINE=InnoDB",
+      "CREATE TABLE IF NOT EXISTS ms_records(namespace_id BIGINT UNSIGNED NOT NULL,record_key VARBINARY(1041) "
+      "NOT NULL,body MEDIUMBLOB NOT NULL,PRIMARY KEY(namespace_id,record_key)) ENGINE=InnoDB",
       columns, indexes};
-  // Widen only the SQL key. Existing version-8 row bodies and their checksums stay valid.
-  static_assert(RecordFormat::kVersion == 8, "Register a schema step when changing the stored row format");
-  static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 1041);
-  static constexpr MysqlColumn wide_columns[] = {columns[0], {"record_key", "varbinary(1041)"}, columns[2]};
-  static constexpr MysqlTable wide_records{records.name, {}, wide_columns, indexes};
+  static constexpr MysqlColumn allocator_columns[] = {
+      columns[0], {"id_kind", "tinyint unsigned"}, {"reserved_through", "bigint unsigned"}};
+  static constexpr MysqlIndex allocator_indexes[] = {{"PRIMARY", "namespace_id,id_kind", true}};
+  static constexpr MysqlTable allocator{
+      "ms_id_allocator",
+      "CREATE TABLE IF NOT EXISTS ms_id_allocator(namespace_id BIGINT UNSIGNED NOT NULL,id_kind TINYINT UNSIGNED "
+      "NOT NULL,reserved_through BIGINT UNSIGNED NOT NULL,PRIMARY KEY(namespace_id,id_kind)) ENGINE=InnoDB",
+      allocator_columns, allocator_indexes};
   if (!namespace_id_) return {KYTESTORE_INVALID_ARGUMENT, "missing MS namespace"};
   std::unique_ptr<MysqlSession> db;
   try {
     MysqlTransaction::Require(pool_.Acquire(db));
-    MysqlTransaction::Authority(*db, false);
+    MysqlTransaction::Require(db->CheckAuthority());
     MysqlSchemaBackend backend(*db);
-    const auto require_empty = [&]() -> metastore::Result {
-      MysqlRows found;
-      auto result = db->Query("SELECT 1 FROM ms_records LIMIT 1", {}, found);
-      if (result.ok() && !found.empty())
-        return {metastore::Code::kConflict, "use a fresh metadata database for the new MS record format"};
-      return result;
+    const auto initialize = [&]() -> metastore::Result {
+      auto s = backend.EnsureTable(records);
+      if (s.ok()) s = backend.EnsureTable(allocator);
+      if (!s.ok()) return s;
+      // Empty tables may remain after interrupted initial DDL. A populated, unversioned
+      // catalog cannot establish which format or which outstanding ID grants it belongs to.
+      MysqlRows rows;
+      s = db->Query("SELECT 1 WHERE EXISTS(SELECT 1 FROM ms_records) OR EXISTS(SELECT 1 FROM ms_id_allocator)", {},
+                    rows);
+      if (s.ok() && !rows.empty()) return {metastore::Code::kConflict, "unversioned MS catalog contains data"};
+      return s;
     };
-    const auto verify = [&] { return backend.VerifyTable(records); };
-    const auto verify_wide = [&] { return backend.VerifyTable(wide_records); };
-    const auto widen = [&]() -> metastore::Result {
-      auto result = verify_wide();
-      if (result.code != metastore::Code::kConflict) return result;
-      result = verify();
-      if (!result.ok()) return result;
-      return db->Admin("ALTER TABLE ms_records MODIFY COLUMN record_key VARBINARY(1041) NOT NULL");
+    const auto verify = [&] {
+      auto s = backend.VerifyTable(records);
+      return s.ok() ? backend.VerifyTable(allocator) : s;
     };
-    const SchemaStep steps[] = {{[&] { return backend.EnsureTable(records); }, verify},
-                                {require_empty, verify},
-                                {require_empty, verify},
-                                {require_empty, verify},
-                                {require_empty, verify},
-                                {require_empty, verify},
-                                {require_empty, verify},
-                                {require_empty, verify},
-                                {widen, verify_wide}};
-    static_assert(std::size(steps) == kSchemaVersion);
-    const SchemaPlan plan{"metaserver", steps};
+    const SchemaStep steps[] = {{initialize, verify}};
+    const SchemaPlan plan{"metaserver", steps, kSchemaVersion};
     MysqlTransaction::Require(apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan));
     return {};
   } catch (const StoreFailure& failure) {
@@ -251,6 +364,30 @@ Status MysqlMetadataStore::ApplySchema() { return Schema(true); }
 Status MysqlMetadataStore::CheckSchema() { return Schema(false); }
 
 Status MysqlMetadataStore::Run(const Call& call, bool writable, const std::function<Status(Transaction&)>& action) {
+  return Execute(call, writable ? Access::Write : Access::Read, action);
+}
+Status MysqlMetadataStore::Background(const Call& call, bool writable,
+                                      const std::function<Status(Transaction&)>& action) {
+  return Execute(call, writable ? Access::GcWrite : Access::GcRead, action);
+}
+Status MysqlMetadataStore::RunWorkClaim(const Call& call, const std::function<Status(Transaction&)>& action) {
+  return Execute(call, Access::ClaimWork, action);
+}
+Status MysqlMetadataStore::ReadMapSnapshot(const Call& call, const std::function<Status(Transaction&)>& action) {
+  return Execute(call, Access::ReadMap, action);
+}
+Status MysqlMetadataStore::ReserveIds(const Call& call, IdKind kind, uint64_t count, IdRange& out) {
+  out = {};
+  if (!count || kind >= IdKind::Count) return {KYTESTORE_INVALID_ARGUMENT, "invalid ID reservation"};
+  IdRange tentative;
+  auto s = Execute(call, Access::Write, [&](MysqlTransaction& tx) { return tx.ReserveIds(kind, count, tentative); });
+  if (s.ok()) out = tentative;
+  return s;
+}
+template <class Action>
+Status MysqlMetadataStore::Execute(const Call& call, Access access, const Action& action) {
+  const bool writable = Writable(access), background = Collection(access);
+  if (background && pool_.Saturated()) return {KYTESTORE_BUSY, "MS foreground MySQL pool is saturated"};
   if (!namespace_id_ || call.namespace_id != namespace_id_)
     return {KYTESTORE_NAMESPACE_MISMATCH, "wrong MS store namespace"};
   const auto started = std::chrono::steady_clock::now();
@@ -263,18 +400,24 @@ Status MysqlMetadataStore::Run(const Call& call, bool writable, const std::funct
   std::unique_ptr<MysqlSession> db;
   const char* stage = "acquire";
   try {
-    MysqlTransaction::Require(pool_.Acquire(db));
+    MysqlTransaction::Require((background ? background_pool_ : pool_).Acquire(db));
     stage = "begin";
-    MysqlTransaction::Require(db->Begin());
+    auto isolation = MysqlSession::Isolation::SessionDefault;
+    if (access == Access::GcWrite) isolation = MysqlSession::Isolation::Serializable;
+    if (access == Access::ClaimWork) isolation = MysqlSession::Isolation::ReadCommittedWrite;
+    if (access == Access::ReadMap) isolation = MysqlSession::Isolation::RepeatableRead;
+    MysqlTransaction::Require(db->Begin(isolation));
     stage = "authority";
-    MysqlTransaction::Authority(*db, true);
+    const bool pin_schema = access == Access::ClaimWork || access == Access::ReadMap;
+    MysqlTransaction::Authority(*db, pin_schema);
     if (expired()) return timeout;
-    MysqlTransaction tx(*db, namespace_id_, writable);
+    MysqlTransaction tx(*db, namespace_id_, access);
     stage = "records";
     auto result = action(tx);
+    if (result.ok() && writable) tx.PersistAudit(call, background);
     // Check the primary again after lock waits, before publishing either data or a business rejection.
     stage = "authority";
-    MysqlTransaction::Authority(*db, true);
+    MysqlTransaction::Authority(*db, pin_schema);
     if (expired()) return timeout;
     if (!result.ok()) {
       stage = "rollback";

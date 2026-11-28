@@ -16,7 +16,7 @@ import time
 
 SUITES = {
     "chunkserver": "chunkserver_bench",
-    "metaserver": None,
+    "metaserver": "metaserver_mysql_bench",
     "cluster": None,
 }
 
@@ -35,7 +35,11 @@ def main():
     p.add_argument("--batch", type=int, default=64)
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--bytes", type=int, default=65536)
-    p.add_argument("--iterations", type=int, default=32)
+    p.add_argument("--iterations", type=int)
+    p.add_argument("--workload", choices=("create", "open_read", "work", "poll", "mixed"), default="mixed",
+                   help="MS workload; work claims and completes a seal ticket")
+    p.add_argument("--id-range", type=int, nargs=2, metavar=("BATCH", "LOW_WATERMARK"),
+                   help="MS reservation size and refill threshold for range handoff measurements")
     p.add_argument("--sample-every", type=int, default=64)
     p.add_argument("--trace-timeout-ms", type=int, default=0, help="attach a unique slow trace to each timed RPC")
     trace = p.add_mutually_exclusive_group()
@@ -59,10 +63,22 @@ def main():
         p.error("force-trace-every must fit in an unsigned 64-bit integer")
     if args.warmup is None:
         args.warmup = 0 if args.mode == "repair" else 1
+    if args.iterations is None:
+        args.iterations = 1024 if args.suite == "metaserver" else 32
     if SUITES[args.suite] is None:
         p.exit(77, f"UNSUPPORTED: {args.suite} has no service data path yet; no performance result generated.\n")
     if args.trials < 1 or args.warmup < 0:
         p.error("trials >= 1 and warmup >= 0 required")
+    if args.suite == "metaserver":
+        if not (args.build_dir / SUITES["metaserver"]).is_file():
+            p.error("build metaserver_mysql_bench with KYTE_ENABLE_MYSQL=ON to run the MS benchmark")
+        if not (1 <= args.threads <= 128 and 1 <= args.iterations <= 1000000):
+            p.error("MS requires 1..128 threads and 1..1000000 logical operations")
+        if args.id_range and not (0 <= args.id_range[1] < args.id_range[0] <= (1 << 64) - 1):
+            p.error("expected 0 <= LOW_WATERMARK < BATCH <= UINT64_MAX")
+        from metaserver_mysql import run
+        return run(args.build_dir, args.output, args.workload, args.threads, args.iterations, args.warmup, args.trials,
+                   args.id_range)
     cache = (args.build_dir / "CMakeCache.txt").read_text()
     if "KYTE_ENABLE_FAULT_INJECTION:BOOL=ON" in cache or "KYTE_ENABLE_COVERAGE:BOOL=ON" in cache:
         p.error("performance runs require fault injection and coverage OFF")

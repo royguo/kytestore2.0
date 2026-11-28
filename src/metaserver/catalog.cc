@@ -6,40 +6,96 @@
 #include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
-// Claim the byte-exact name, allocate the logical ID and install both name indexes in the same transaction.
-// The first writer obtains physical placement separately, so creating an empty Blob needs no storage RPC.
+// A committed receipt remains replayable even if this process has exhausted its cache.
 Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions& o, BlobId& out) {
+  out = {};
+  if (auto invalid = ValidateCall(m.call); !invalid.ok()) return invalid;
+  if (!m.operation_id.high && !m.operation_id.low) return {KYTESTORE_INVALID_ARGUMENT, "missing operation ID"};
+  const v2::local::IoDeadline deadline(m.call.timeout_us);
   const auto ec = BlobValidation::Layout(o.replica_type, o.ec);
-  return Decide(m, MutationMethod::CreateBlob, 0, Arguments().Add(o), out,
-                [&](Transaction& tx, Change& change) -> Status {
-                  auto valid = BlobValidation::ValidateCreate(o, options_.enable_uaw);
-                  if (valid) return {valid, "invalid or unavailable blob creation policy"};
-                  if (BlobValidation::IsEc(o.replica_type) &&
-                      (ec.stripe_size_bytes / ec.data_units > options_.unit_capacity ||
-                       (o.replica_type == ReplicaType::EcUaw &&
-                        ec.stripe_size_bytes / ec.data_units + protocol::UawRedo::kBytes > options_.redo_capacity)))
-                    return {KYTESTORE_INVALID_ARGUMENT, "stripe exceeds unit or redo capacity"};
-                  const StoreKey name{Table::Name, 0, 0, std::string(o.blob_name)};
-                  if (tx.Find(name)) return {KYTESTORE_ALREADY_EXISTS, "blob name is occupied"};
-                  BlobRecord b;
-                  b.state.blob = {namespace_id_, Next(tx, "blob")};
-                  b.state.capacity_bytes = o.capacity_bytes;
-                  b.state.replica_type = o.replica_type;
-                  b.state.replica_count = BlobValidation::ResolveReplicaCount(o.replica_type, o.replica_count);
-                  b.state.ec = ec;
-                  b.state.map_version = b.state.link_count = 1;
-                  tx.Put(name, b.state.blob.low);
-                  tx.Put({Table::Alias, b.state.blob.low, 0, name.name}, b.state.blob.low);
-                  Save(tx, b);
-                  change.value = b.state.blob;
-                  return {};
-                });
+  Status validation;
+  if (auto code = BlobValidation::ValidateCreate(o, options_.enable_uaw))
+    validation = {code, "invalid or unavailable blob creation policy"};
+  else if (BlobValidation::IsEc(o.replica_type) &&
+           (ec.stripe_size_bytes / ec.data_units > options_.unit_capacity ||
+            (o.replica_type == ReplicaType::EcUaw &&
+             ec.stripe_size_bytes / ec.data_units + protocol::UawRedo::kBytes > options_.redo_capacity)))
+    validation = {KYTESTORE_INVALID_ARGUMENT, "stripe exceeds unit or redo capacity"};
+
+  constexpr auto method = MutationMethod::CreateBlob;
+  const auto digest = Arguments().Add(o).Hash();
+  const auto deliver = [&](const OperationState& state) -> Status {
+    const auto* done = std::get_if<CompletedOperation>(&state);
+    if (!done) return {KYTESTORE_CORRUPTION, "unfinished one-phase CreateBlob receipt"};
+    if (done->status.ok()) {
+      const auto* result = std::get_if<BlobId>(&done->value);
+      if (!result || result->high != namespace_id_ || !result->low)
+        return {KYTESTORE_CORRUPTION, "invalid Blob ID in CreateBlob receipt"};
+      out = *result;
+    }
+    if (m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
+    return done->status;
+  };
+  uint64_t id = 0;
+  if (validation.ok() && !(id = ids_.TryNext(IdKind::Blob))) {
+    // The first miss already signalled the worker. A read-only receipt lookup can settle a replay while
+    // that reservation is delayed. A transient lookup failure is rechecked inside the final transaction.
+    OperationState known;
+    auto lookup = m.call;
+    lookup.reply_hint = nullptr;
+    auto s = QueryOperation(lookup, {m.operation_id, method, {}, digest}, known);
+    if (s.ok()) {
+      if (!std::holds_alternative<OperationNotRecorded>(known)) return deliver(known);
+    } else if (s.code == KYTESTORE_CONFLICT || s.code == KYTESTORE_CORRUPTION) {
+      return s;
+    }
+    // Wait solely on process memory. No connection, name lock or receipt claim is held here.
+    s = ids_.WaitNext(IdKind::Blob, 1, deadline, id);
+    if (!s.ok()) return s;
+  }
+  auto call = m.call;
+  call.timeout_us = deadline.Remaining();
+  const auto operation = OpKey(0, m.operation_id);
+  OperationRecord receipt{method, digest, CompletedOperation{validation, {}}};
+  if (validation.ok()) std::get<CompletedOperation>(receipt.state).value = BlobId{namespace_id_, id};
+  auto s = Transact(call, Access::Write, [&](Transaction& tx) -> Status {
+    // Claim the operation before the name. The tentative success is invisible until the name, Blob and alias
+    // commit with it. An occupied name changes only our own receipt to a durable rejection.
+    if (!tx.InsertIfAbsent(operation, receipt)) {
+      const auto& old = tx.Required<OperationRecord>(operation);
+      if (auto check = old.CheckReplay(method, digest); !check.ok()) return check;
+      receipt.state = old.state;
+      return {};
+    }
+    if (!validation.ok()) return {};
+    StoreKey name{Table::Name, 0, 0, std::string(o.blob_name)};
+    if (!tx.InsertIfAbsent(name, id)) {
+      receipt.state = CompletedOperation{{KYTESTORE_ALREADY_EXISTS, "blob name is occupied"}, {}};
+      tx.Put(operation, receipt);
+      return {};
+    }
+    BlobRecord blob;
+    blob.state.blob = {namespace_id_, id};
+    blob.state.capacity_bytes = o.capacity_bytes;
+    blob.state.replica_type = o.replica_type;
+    blob.state.replica_count = BlobValidation::ResolveReplicaCount(o.replica_type, o.replica_count);
+    blob.state.ec = ec;
+    blob.state.map_version = BlobState::kInitialMapVersion;
+    blob.state.link_count = 1;
+    StorePage rows;
+    rows.reserve(2);
+    rows.emplace_back(StoreKey{Table::Blob, id}, std::move(blob));
+    rows.emplace_back(StoreKey{Table::Alias, id, 0, std::move(name.name)}, id);
+    tx.InsertNew(std::move(rows));
+    return {};
+  });
+  return s.ok() ? deliver(receipt.state) : s;
 }
 Status Service::LookupBlobId(const Call& c, std::string_view name, BlobId& out) {
   out = {};
   if (!BlobValidation::ValidName({name.data(), name.size()})) return {KYTESTORE_INVALID_ARGUMENT, "invalid name"};
   BlobId result{};
-  auto s = Transact(c, false, [&](Transaction& tx) -> Status {
+  auto s = Transact(c, Access::Read, [&](Transaction& tx) -> Status {
     auto* row = tx.Get<uint64_t>({Table::Name, 0, 0, std::string(name)});
     if (!row) return {KYTESTORE_NOT_FOUND, "unknown blob name"};
     result = {namespace_id_, *row};
@@ -83,7 +139,7 @@ Status Service::RenameBlob(const Mutation& m, BlobId id, std::string_view old_na
         if (!bound || *bound != id.low) return {KYTESTORE_CONFLICT, "original name no longer belongs to blob"};
         if (old == next) return {};
         if (tx.Find(next)) return {KYTESTORE_ALREADY_EXISTS, "destination name is occupied"};
-        tx.Erase(old);
+        tx.Erase(old, {id.low});
         tx.Erase({Table::Alias, id.low, 0, old.name});
         tx.Put(next, id.low);
         tx.Put({Table::Alias, id.low, 0, next.name}, id.low);
@@ -97,7 +153,7 @@ Status Service::ListBlobNames(const Call& c, BlobId id, std::string_view after, 
       (!after.empty() && !BlobValidation::ValidName({after.data(), after.size()})))
     return {KYTESTORE_INVALID_ARGUMENT, "invalid name page"};
   kytestore::BlobNamePage page;
-  auto s = Transact(c, false, [&](Transaction& tx) -> Status {
+  auto s = Transact(c, Access::Read, [&](Transaction& tx) -> Status {
     BlobRecord b;
     auto status = Load(tx, id, b);
     if (!status.ok()) return status;
@@ -147,10 +203,12 @@ Status Service::Remove(const Mutation& m, BlobId id, std::optional<std::string_v
     const StoreKey key{Table::Name, 0, 0, bound_name};
     auto* binding = tx.Get<uint64_t>(key);
     if (!binding || *binding != id.low) return {KYTESTORE_CONFLICT, "name no longer belongs to blob"};
-    tx.Erase(key);
-    tx.Erase({Table::Alias, id.low, 0, bound_name});
+    tx.Erase(key, {id.low});
+    tx.Erase({Table::Alias, id.low, 0, bound_name}, {id.low});
     if (!--b.state.link_count) {
       b.deleted = true;
+      tx.LogicalRemoval(id.low);
+      MetadataGc::Schedule(tx, Table::Blob, id.low);
       ++b.state.map_version;
       if (b.active) {
         b.pending = operation;
@@ -224,7 +282,7 @@ Status Service::ReadMap(Transaction& tx, const BlobRecord& b, const ChunkRange& 
 Status Service::GetChunks(const Call& c, BlobId id, const ChunkRange& r, ReadView& out) {
   out = {};
   ReadView result;
-  auto s = Transact(c, false, [&](Transaction& tx) {
+  auto s = Transact(c, Access::ReadMap, [&](Transaction& tx) {
     BlobRecord b;
     auto status = Load(tx, id, b);
     return status.ok() ? ReadMap(tx, b, r, result) : status;
@@ -235,7 +293,7 @@ Status Service::GetChunks(const Call& c, BlobId id, const ChunkRange& r, ReadVie
 Status Service::StatBlob(const Call& c, BlobId id, BlobState& out) {
   out = {};
   BlobState state;
-  auto s = Transact(c, false, [&](Transaction& tx) {
+  auto s = Transact(c, Access::Read, [&](Transaction& tx) {
     BlobRecord b;
     auto status = Load(tx, id, b);
     if (status.ok()) {

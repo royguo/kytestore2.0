@@ -22,12 +22,13 @@ class MysqlSession;
 // A lease pins a physical connection. Destruction rolls back unfinished transactions.
 class MysqlPool {
  public:
-  enum class Isolation { ReadCommitted, Serializable };
+  enum class Isolation { ReadCommitted, Serializable, Maintenance };
   explicit MysqlPool(MetaStoreOptions options, Isolation isolation = Isolation::ReadCommitted);
   ~MysqlPool();
   MysqlPool(const MysqlPool&) = delete;
   MysqlPool& operator=(const MysqlPool&) = delete;
   Result Acquire(std::unique_ptr<MysqlSession>&);
+  bool Saturated() const;
 
  private:
   std::shared_ptr<MysqlPoolState> state_;
@@ -40,6 +41,7 @@ class MysqlSession {
   Result Query(std::string_view sql, MysqlParams, MysqlRows&);
   Result QueryBound(std::string_view sql, std::span<const MysqlParam>, MysqlRows&);
   Result Write(std::string_view sql, MysqlParams = {}, uint64_t* affected = nullptr);
+  Result WriteBound(std::string_view sql, std::span<const MysqlParam>, uint64_t* affected = nullptr);
   // DDL and administrative statements may implicitly commit. Only a separate idle lease may run them.
   Result Admin(std::string_view sql);
   bool InTransaction() const noexcept;
@@ -53,7 +55,11 @@ class MysqlSession {
   // One fixed, transaction-local savepoint separates tentative MS changes from the final decision.
   Result Savepoint();
   Result RollbackToSavepoint();
-  Result Begin();
+  // Overrides the isolation of one transaction. The pooled connection retains its configured default.
+  // ReadCommittedWrite falls back to serializable on a primary using statement-only binary logging.
+  enum class Isolation { SessionDefault, ReadCommittedWrite, Serializable, RepeatableRead };
+  Result Begin(bool serializable_once = false);
+  Result Begin(Isolation);
   Result Commit();
   Result Rollback();
   void Discard() noexcept;
@@ -93,7 +99,7 @@ class MysqlSchemaBackend final : public SchemaBackend {
   Result Lock(std::string_view component) override;
   Result Unlock() override;
   Result Version(std::string_view component, uint32_t& version) override;
-  Result Publish(std::string_view component, uint32_t previous) override;
+  Result Publish(std::string_view component, uint32_t previous, uint32_t next) override;
 
  private:
   MysqlSession& session_;

@@ -102,7 +102,9 @@ Result MysqlSchemaBackend::Version(std::string_view component, uint32_t& version
   }
   return {Code::kCorruption, "invalid stored schema version"};
 }
-Result MysqlSchemaBackend::Publish(std::string_view component, uint32_t previous) {
+Result MysqlSchemaBackend::Publish(std::string_view component, uint32_t previous, uint32_t next) {
+  if (!next || (previous && (previous >= next || next - previous != 1)))
+    return {Code::kInvalidArgument, "invalid schema version change"};
   if (session_.InTransaction()) return {Code::kConflict, "schema publication requires a separate MySQL lease"};
   if (lock_.empty()) return {Code::kConflict, "schema publication requires the migration lock"};
   uint64_t changed = 0;
@@ -110,11 +112,11 @@ Result MysqlSchemaBackend::Publish(std::string_view component, uint32_t previous
   if (previous == 0) {
     result = EnsureTable(version_table);
     if (result.ok())
-      result =
-          session_.Write("INSERT INTO kyte_schema_versions(component,version) VALUES (?,1)", {component}, &changed);
+      result = session_.Write("INSERT INTO kyte_schema_versions(component,version) VALUES (?,?)",
+                              {component, uint64_t(next)}, &changed);
   } else {
-    result = session_.Write("UPDATE kyte_schema_versions SET version=version+1 WHERE component=? AND version=?",
-                            {component, uint64_t(previous)}, &changed);
+    result = session_.Write("UPDATE kyte_schema_versions SET version=? WHERE component=? AND version=?",
+                            {uint64_t(next), component, uint64_t(previous)}, &changed);
   }
   if (result.ok() && changed != 1) return {Code::kConflict, "schema version changed during migration"};
   return result;

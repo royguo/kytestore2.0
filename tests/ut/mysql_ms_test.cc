@@ -1,8 +1,10 @@
 #include <barrier>
 #include <cassert>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <thread>
+#include <utility>
 
 #include "kyte/meta/mysql_store.h"
 #include "kyte/metaserver.h"
@@ -26,6 +28,8 @@ using kyte::metastore::MysqlSession;
 class Driver {
  public:
   static inline thread_local bool stop_at_commit = false;
+  static inline thread_local std::barrier<>* hold_commit = nullptr;
+  static inline thread_local std::barrier<>* after_discard = nullptr;
   static void Pause(const char* stage) {
     std::cout << stage << std::endl;
     std::string acknowledgement;
@@ -41,6 +45,147 @@ class Driver {
   static constexpr BlobCreateOptions options{16384, ReplicaType::Replica, "receipt"};
   static OperationQuery Receipt() {
     return {create.operation_id, MutationMethod::CreateBlob, {}, Arguments().Add(options).Hash()};
+  }
+  static void GcLockPriority(MysqlMetadataStore& store, const Call& call) {
+    const StoreKey key{Table::Sequence, 0, 0, "gc-lock"};
+    Ok(store.Run(call, true, [&](Transaction& tx) -> Status {
+      tx.Put(key, uint64_t{1});
+      return {};
+    }));
+    std::barrier stage(2);
+    std::thread holder([&] {
+      Ok(store.Run(call, true, [&](Transaction& tx) -> Status {
+        assert(tx.Find(key));
+        stage.arrive_and_wait();
+        stage.arrive_and_wait();
+        return {};
+      }));
+    });
+    stage.arrive_and_wait();
+    Ok(store.Background(call, false, [&](Transaction& tx) -> Status {
+      assert(tx.Keys(key, key, 1) == std::vector<StoreKey>{key});
+      return {};
+    }));
+    auto blocked = store.Background(call, true, [&](Transaction& tx) -> Status {
+      tx.Find(key);
+      return {};
+    });
+    stage.arrive_and_wait();
+    holder.join();
+    assert(blocked.code == KYTESTORE_BUSY && blocked.message.find("3572") != std::string::npos);
+  }
+  static void WorkQueueLocks(MetaStoreOptions config) {
+    constexpr auto ns = kNamespace + 5;
+    config.pool_size = 1;
+    MysqlMetadataStore first(config, ns), second(config, ns);
+    Fixture f(first, second, ns);
+    const StoreKey begin{Table::Ready}, end{Table::Ready, UINT64_MAX, UINT64_MAX};
+    const auto while_locked = [&](std::optional<StoreKey> expected, auto compete) {
+      std::barrier stage(2);
+      std::thread worker([&] {
+        Ok(first.RunWorkClaim(f.call, [&](Transaction& tx) -> Status {
+          const auto ready = tx.Range(begin, end, 1);
+          assert(expected ? (ready.size() == 1 && ready.front().first == *expected) : ready.empty());
+          stage.arrive_and_wait();
+          stage.arrive_and_wait();
+          return {};
+        }));
+      });
+      stage.arrive_and_wait();
+      auto contender = std::async(std::launch::async, compete);
+      const bool independent = contender.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
+      stage.arrive_and_wait();
+      worker.join();
+      contender.get();
+      assert(independent);
+    };
+
+    // A row-logged primary can poll without holding the final gap in a sparse namespace.
+    MysqlPool inspector(config);
+    std::unique_ptr<MysqlSession> db;
+    MysqlRows settings;
+    Ok(inspector.Acquire(db));
+    Ok(db->Query("SELECT @@log_bin AND @@session.binlog_format='STATEMENT'", {}, settings));
+    BlobId old, next;
+    Ok(f.a->CreateBlob({f.call, {100, 1}}, {65536, ReplicaType::Replica, "old", {}, 3}, old));
+    if (settings.at(0).at(0) == "0") {
+      while_locked({}, [&] {
+        Ok(f.b->CreateBlob({f.call, {101, 1}}, {65536, ReplicaType::Replica, "new", {}, 3}, next));
+      });
+      assert(old.high == ns && next.high == ns && next.low == old.low + f.options.id_batch_size);
+    }
+
+    const StoreKey head{Table::Ready, 1, 901}, tail{Table::Ready, 1, 902};
+    Ok(first.Run(f.call, true, [&](Transaction& tx) -> Status {
+      tx.Put(head, head.index);
+      tx.Put(tail, tail.index);
+      return {};
+    }));
+    // A second worker can lock the next ticket while the first still holds the head.
+    while_locked(head, [&] {
+      Ok(second.RunWorkClaim(f.call, [&](Transaction& tx) -> Status {
+        const auto ready = tx.Range(begin, end, 1);
+        assert(ready.size() == 1 && ready.front().first == tail);
+        tx.Erase(tail);
+        return {};
+      }));
+    });
+    Ok(second.Run(f.call, false, [&](Transaction& tx) -> Status {
+      assert(tx.Find(head) && !tx.Find(tail));
+      return {};
+    }));
+  }
+  static void RoutingSnapshot(MetaStoreOptions config) {
+    constexpr auto ns = kNamespace + 6;
+    config.pool_size = 1;
+    MysqlMetadataStore first(config, ns), second(config, ns);
+    Fixture f(first, second, ns);
+    const auto id = f.SeedSealedGroup("snapshot");
+    BlobReadMap old;
+    Ok(f.a->OpenRead(f.call, id, old));
+    const auto& route = old.blocks.at(0).groups.at(0);
+    assert(old.info.eof == 4096 && (route.eligible_slots & 1));
+    const StoreKey blob{Table::Blob, id.low}, group{Table::Group, route.group_id}, mapping{Table::Mapping, id.low, 0};
+    std::promise<void> staged, release, committed, pinned;
+    auto allow_commit = release.get_future(), did_commit = committed.get_future();
+    std::thread writer([&] {
+      Ok(second.Run(f.call, true, [&](Transaction& tx) -> Status {
+        auto b = tx.Required<BlobRecord>(blob);
+        auto g = tx.Required<GroupRecord>(group);
+        ++b.state.map_version;
+        g.isolated_slots |= 1;
+        tx.Put(blob, b);
+        tx.Put(group, g);
+        // Rewriting the mapping to the same value also holds its primary-key lock across the snapshot.
+        tx.Put(mapping, route.group_id);
+        staged.set_value();
+        allow_commit.wait();
+        return {};
+      }));
+      committed.set_value();
+    });
+    staged.get_future().wait();
+    std::thread reader([&] {
+      Ok(first.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+        assert(tx.Required<BlobRecord>(blob).state.map_version == old.info.map_version);
+        pinned.set_value();
+        did_commit.wait();
+        auto rows = tx.Range(mapping, mapping, 1);
+        assert(rows.size() == 1 && std::get<uint64_t>(rows[0].second) == route.group_id);
+        auto groups = tx.ReadGroups(std::array{route.group_id});
+        assert(groups.size() == 1 && !(groups[0].isolated_slots & 1));
+        return {};
+      }));
+    });
+    const bool independent = pinned.get_future().wait_for(std::chrono::seconds(3)) == std::future_status::ready;
+    release.set_value();
+    writer.join();
+    reader.join();
+    assert(independent);
+    BlobReadMap fresh;
+    Ok(f.a->OpenRead(f.call, id, fresh));
+    assert(fresh.info.map_version == old.info.map_version + 1 && fresh.info.eof == old.info.eof);
+    assert(fresh.blocks.at(0).groups.at(0).eligible_slots == (route.eligible_slots & ~UINT64_C(1)));
   }
   static void Transactions(MysqlMetadataStore& first, MysqlMetadataStore& second) {
     const StoreKey preserved{Table::Sequence, 0, 0, "preserved"}, tentative{Table::Sequence, 0, 0, "tentative"},
@@ -94,17 +239,153 @@ class Driver {
       return {};
     }));
   }
+  static void RangeDeadlock(MysqlMetadataStore& first, MysqlMetadataStore& second) {
+    const StoreKey low{Table::Mapping, 871, 1}, high{Table::Mapping, 871, 2};
+    Ok(first.Run(call, true, [&](Transaction& tx) -> Status {
+      tx.Put(low, uint64_t(1));
+      tx.Put(high, uint64_t(2));
+      return {};
+    }));
+    std::barrier held(2);
+    std::thread heavyweight([&] {
+      Ok(first.Run(call, true, [&](Transaction& tx) -> Status {
+        tx.Put(high, uint64_t(3));
+        // InnoDB chooses the cheaper reader as victim. These writes keep the victim deterministic.
+        for (unsigned i = 1; i <= 16; ++i) tx.Put({Table::Mapping, 872, i}, uint64_t(i));
+        held.arrive_and_wait();
+        assert(tx.Required<uint64_t>(low) == 1);
+        return {};
+      }));
+    });
+    auto outcome = second.Run(call, true, [&](Transaction& tx) -> Status {
+      assert(tx.Required<uint64_t>(low) == 1);
+      held.arrive_and_wait();
+      (void)tx.Range(low, high, 2);
+      return {};
+    });
+    heavyweight.join();
+    assert(outcome.code == KYTESTORE_BUSY && outcome.message.find("1213") != std::string::npos);
+  }
+  static void IndependentCreates(const MetaStoreOptions& config) {
+    constexpr auto ns = kNamespace + 42;
+    MysqlMetadataStore a(config, ns), b(config, ns);
+    Fixture f(a, b, ns);
+    BlobId first, second;
+    Ok(f.a->CreateBlob(f.Mut(), {16384, ReplicaType::Replica, "prime-a"}, first));
+    Ok(f.b->CreateBlob(f.Mut(), {16384, ReplicaType::Replica, "prime-b"}, second));
+    const auto one = f.Mut(), two = f.Mut();
+    std::barrier stage(2);
+    std::thread holder([&] {
+      hold_commit = &stage;
+      Ok(f.a->CreateBlob(one, {16384, ReplicaType::Replica, "held"}, first));
+    });
+    stage.arrive_and_wait();
+    auto concurrent = std::async(std::launch::async, [&] {
+      return f.b->CreateBlob(two, {16384, ReplicaType::Replica, "independent"}, second);
+    });
+    const bool finished = concurrent.wait_for(std::chrono::seconds(3)) == std::future_status::ready;
+    stage.arrive_and_wait();
+    holder.join();
+    Ok(concurrent.get());
+    assert(finished && first.low != second.low);
+
+    // Preserve an existing object even if its ID unexpectedly overlaps a locally held range.
+    const BlobId collision{ns, first.low + 1};
+    Ok(a.Run(f.call, true, [&](Transaction& tx) -> Status {
+      BlobRecord old;
+      old.state.blob = collision;
+      old.state.capacity_bytes = 32768;
+      tx.Put({Table::Blob, collision.low}, old);
+      return {};
+    }));
+    BlobId denied;
+    const auto bad = f.Mut();
+    const BlobCreateOptions spec{8192, ReplicaType::Replica, "collision", {}, 1};
+    assert(f.a->CreateBlob(bad, spec, denied).code == KYTESTORE_CORRUPTION && !denied.low);
+    assert(f.b->LookupBlobId(f.call, "collision", denied).code == KYTESTORE_NOT_FOUND);
+    OperationState result;
+    Ok(f.b->QueryOperation(f.call, {bad.operation_id, MutationMethod::CreateBlob, {}, Arguments().Add(spec).Hash()},
+                           result));
+    assert(std::holds_alternative<OperationNotRecorded>(result));
+    Ok(b.Run(f.call, false, [&](Transaction& tx) -> Status {
+      assert(tx.Required<BlobRecord>({Table::Blob, collision.low}).state.capacity_bytes == 32768);
+      return {};
+    }));
+  }
+  static void RejectedGroupReplay(const MetaStoreOptions& config) {
+    constexpr auto ns = kNamespace + 8;
+    MysqlMetadataStore first(config, ns), second(config, ns);
+    Fixture f(first, second, ns);
+    BlobId id;
+    Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "rejected-replay", {}, 1}, id));
+    const auto op = f.Mut();
+    CommitChunkGroupRequest invalid{};
+    invalid.writer.position.owner.blob = id;  // The writer has no lease.
+    auto other = invalid;
+    other.keep_sealed_tail = !invalid.keep_sealed_tail;
+    const StoreKey key{Table::Operation, id.low, op.operation_id.high, std::to_string(op.operation_id.low)};
+    const OperationRecord winner{MutationMethod::CommitChunkGroup, Arguments().Add(other).Hash(),
+                                 CompletedOperation{{KYTESTORE_CONFLICT, "peer rejected the other request"}, {}}};
+    std::barrier gate(2);
+    Status rejected;
+    std::thread losing([&] {
+      after_discard = &gate;
+      CommittedChunkGroup out;
+      rejected = f.a->CommitChunkGroup(op, invalid, out);
+    });
+    gate.arrive_and_wait();
+    // Let another connection claim the same key as the rejection is being recorded. InnoDB can
+    // retain a gap lock after the rollback. Either lock order must leave exactly one durable decision.
+    std::barrier contest(2);
+    bool inserted = false;
+    const auto claim = [&](bool synchronize) {
+      return second.Run(f.call, true, [&](Transaction& tx) -> Status {
+        if (synchronize) contest.arrive_and_wait();
+        inserted = tx.InsertIfAbsent(key, winner);
+        return {};
+      });
+    };
+    Status peer;
+    std::thread competing([&] { peer = claim(true); });
+    contest.arrive_and_wait();
+    gate.arrive_and_wait();
+    losing.join();
+    competing.join();
+    if (peer.code == KYTESTORE_BUSY) peer = claim(false);
+    Ok(peer);
+    if (rejected.code == KYTESTORE_BUSY) {
+      CommittedChunkGroup out;
+      rejected = f.a->CommitChunkGroup(op, invalid, out);
+    }
+    assert(rejected.code == KYTESTORE_CONFLICT);
+    OperationState record;
+    const auto original = Arguments().Add(invalid).Hash();
+    const auto& accepted = inserted ? winner.arguments : original;
+    const auto& denied = inserted ? original : winner.arguments;
+    Ok(f.b->QueryOperation(f.call, {op.operation_id, winner.method, id, accepted}, record));
+    const auto& durable = std::get<CompletedOperation>(record).status;
+    assert(durable.code == KYTESTORE_CONFLICT);
+    assert((durable.message == "peer rejected the other request") == inserted);
+    assert(f.b->QueryOperation(f.call, {op.operation_id, winner.method, id, denied}, record).code ==
+           KYTESTORE_CONFLICT);
+  }
   static void Contracts(const MetaStoreOptions& config) {
-    for (unsigned i = 1; i <= 2; ++i) {
+    IndependentCreates(config);
+    WorkQueueLocks(config);
+    RoutingSnapshot(config);
+    RejectedGroupReplay(config);
+    for (unsigned i : {1, 2, 7}) {
       uint64_t ns = kNamespace + i;
       MysqlMetadataStore a(config, ns), b(config, ns);
       Ok(a.CheckSchema());
       Fixture fixture(a, b, ns);
       if (i == 1) metaserver_service::ContentionContract(fixture);
       if (i == 2) metaserver_service::ReplicaContract(fixture);
+      if (i == 7) metaserver_service::GroupBatchContract(fixture, a);
     }
     MysqlMetadataStore a(config, kNamespace), b(config, kNamespace);
     Transactions(a, b);
+    RangeDeadlock(a, b);
     // Exercise the store-owning host entry point and cross-pool resolution.
     Fixture f(a, b, kNamespace);
     kyte::v2::MetaServer server;
@@ -396,12 +677,18 @@ class Driver {
   static int Run(std::string_view mode) {
     MetaStoreOptions config;
     Ok(MetaStoreOptions::FromEnvironment(config));
-    config.io_timeout_seconds = 3;
+    // Allow provisioning to finish its DDL. Fault probes use shorter transport timeouts.
+    config.io_timeout_seconds = mode == "schema" ? 30 : 3;
     MysqlMetadataStore store(config, kNamespace);
     Fixture f(store, store, kNamespace);
     if (mode == "schema") {
       Ok(store.ApplySchema());
       Ok(store.CheckSchema());
+    } else if (mode == "gc") {
+      MysqlMetadataStore primary(config, kNamespace + 4), peer(config, kNamespace + 4);
+      Fixture gc(primary, peer, kNamespace + 4);
+      GcLockPriority(primary, gc.call);
+      metaserver_service::MetadataGcContract(gc, primary);
     } else if (mode == "discovery")
       Discovery(config);
     else if (mode == "contracts")
@@ -410,8 +697,50 @@ class Driver {
       MysqlMetadataStore primary(config, kNamespace + 3), peer(config, kNamespace + 3);
       Fixture uaw(primary, peer, kNamespace + 3);
       metaserver_service::UawContract(uaw, [] { stop_at_commit = true; });
+    } else if (mode == "reserve_blob_commit" || mode == "reserve_chunk_commit") {
+      MysqlMetadataStore isolated(config, kNamespace + 40);
+      auto c = call;
+      c.namespace_id += 40;
+      IdRange range{99, 99};
+      const auto kind = mode == "reserve_blob_commit" ? IdKind::Blob : IdKind::Chunk;
+      stop_at_commit = true;
+      auto result = isolated.ReserveIds(c, kind, 17, range);
+      assert(result.code == KYTESTORE_OUTCOME_UNKNOWN && !range.remaining);
+      Ok(isolated.ReserveIds(c, kind, 17, range));
+      assert(range.Take() == 18 && range.last == 34);
+    } else if (mode == "schema_reject") {
+      assert(store.ApplySchema().code == KYTESTORE_CONFLICT && store.CheckSchema().code == KYTESTORE_CONFLICT);
+    } else if (mode == "allocator_domains") {
+      auto c = call;
+      c.namespace_id += 400;
+      MysqlMetadataStore first(config, c.namespace_id), peer(config, c.namespace_id);
+      IdRange range;
+      for (auto kind : {IdKind::Blob, IdKind::Chunk, IdKind::Task, IdKind::Session}) {
+        Ok(first.ReserveIds(c, kind, 17, range));
+        assert(range.Take(17) == 1);
+        Ok(peer.ReserveIds(c, kind, 3, range));
+        assert(range.Take(3) == 18);
+      }
+      // Hold a Chunk refill open while a second MS commits a Blob refill in the same namespace.
+      MysqlPool pool(config);
+      std::unique_ptr<MysqlSession> holder;
+      Ok(pool.Acquire(holder));
+      Ok(holder->Begin());
+      MysqlRows rows;
+      Ok(holder->Query("SELECT reserved_through FROM ms_id_allocator WHERE namespace_id=? AND id_kind=? FOR UPDATE",
+                       {c.namespace_id, uint64_t(IdKind::Chunk)}, rows));
+      assert(rows.size() == 1 && rows[0][0] == "20");
+      Ok(peer.ReserveIds(c, IdKind::Blob, 1, range));
+      assert(range.Take() == 21);
+      Ok(holder->Rollback());
+      Ok(first.ReserveIds(c, IdKind::Chunk, UINT64_MAX, range));
+      assert(range.remaining == UINT64_MAX - 20 && range.last == UINT64_MAX);
+      assert(peer.ReserveIds(c, IdKind::Chunk, 1, range).code == KYTESTORE_METADATA_LIMIT_EXCEEDED && !range.remaining);
+      Ok(peer.ReserveIds(c, IdKind::Blob, 1, range));
+      assert(range.Take() == 22);
     } else if (mode == "commit") {
       BlobId id{99, 99};
+      Ok(f.a->CreateBlob({call, {941, 1000}}, {8192, ReplicaType::Replica, "prime-range", {}, 1}, id));
       stop_at_commit = true;
       auto result = f.a->CreateBlob(create, options, id);
       assert(result.code == KYTESTORE_OUTCOME_UNKNOWN && result.cause_code == KYTESTORE_UNAVAILABLE && !id.low);
@@ -460,8 +789,10 @@ class Driver {
         assert(result.code == KYTESTORE_UNAVAILABLE && !out.low);
         auto attempt = create;
         attempt.operation_id.low = 101;
+        // An empty local allocator waits through a primary outage until the RPC deadline.
+        attempt.call.timeout_us = 20000;
         result = f.a->CreateBlob(attempt, {8192, ReplicaType::Replica, "unavailable", {}, 1}, out);
-        assert(result.code == KYTESTORE_UNAVAILABLE && !out.low);
+        assert((result.code == KYTESTORE_DEADLINE_EXCEEDED || result.code == KYTESTORE_UNAVAILABLE) && !out.low);
       }
       if (mode == "outage") {
         Pause("RESTORE");
@@ -487,10 +818,21 @@ class Driver {
 int Entry(int argc, char** argv) { return argc == 2 ? Driver::Run(argv[1]) : 2; }
 }  // namespace kytestore::tests::mysql_ms_driver
 
-// Synchronize only the test executable at the real connector's COMMIT boundary.
-// The TCP relay discards the server's reply after the database has executed the statement.
+// Synchronize the test executable at the real connector's rollback and COMMIT boundaries.
 extern "C" int __wrap_mysql_query(st_mysql* db, const char* sql) {
   using kytestore::tests::mysql_ms_driver::Driver;
+  if (Driver::after_discard && std::strcmp(sql, "ROLLBACK TO SAVEPOINT kyte_changes") == 0) {
+    const int result = __real_mysql_query(db, sql);
+    auto* gate = std::exchange(Driver::after_discard, nullptr);
+    gate->arrive_and_wait();
+    gate->arrive_and_wait();
+    return result;
+  }
+  if (Driver::hold_commit && std::strcmp(sql, "COMMIT") == 0) {
+    auto* gate = std::exchange(Driver::hold_commit, nullptr);
+    gate->arrive_and_wait();
+    gate->arrive_and_wait();
+  }
   if (Driver::stop_at_commit && std::strcmp(sql, "COMMIT") == 0) {
     Driver::stop_at_commit = false;
     Driver::Pause("COMMIT");

@@ -11,7 +11,7 @@ Choose a test direction to compare revisions. Each report keeps measurements, me
 | [EC encoding and small Appends](ec-encoding.md) | CPU cost of encoding and end-to-end SDK Append latency. |
 | [Large EC Append packing](ec-append-packing.md) | Physical RPC count, completion latency and competing small reads. |
 | [UAW redo and tail recovery](uaw-tail.md) | Redo window geometry, physical writes and read fan-out across healthy and degraded layouts. |
-| [MetaServer metadata access](metaserver.md) | MySQL creation, indexes, mapping lookup, SDK open and contention with isolation updates. |
+| [MetaServer metadata access](metaserver.md) | Blob creation, typed ID ranges, group publication, MySQL/PostgreSQL/FoundationDB transaction comparisons, routing snapshots, work claiming, GC interference and InnoDB index costs. |
 | [RootServer topology](rootserver.md) | Directory size and enumeration across synthetic disk populations. |
 | [ChunkServer foreground I/O](chunkserver-io.md) | End-to-end disk performance, request semantics, concurrency and historical build provenance. |
 | [Disk and storage engines](storage-engines.md) | fio device baseline, SPDK AIO, native submission, io_uring and physical completion. |

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <stdexcept>
 #include <thread>
 
 #include "kyte/meta/tail_verification.h"
@@ -28,7 +29,19 @@ Status Faults::Check(const char* site) {
 }
 class MemoryStore::Batch final : public Transaction {
  public:
-  Batch(std::map<StoreKey, StoreRow>& rows, bool write, uint64_t now) : rows_(rows), write_(write), now_(now) {}
+  Batch(MemoryStore& store, uint64_t ns, bool write)
+      : store_(store), namespace_id_(ns), rows_(store.rows_), write_(write), now_(store.now.load()) {}
+  Status ReserveIds(IdKind kind, uint64_t count, IdRange& out) override {
+    out = {};
+    if (!write_ || !count || kind >= IdKind::Count) return {KYTESTORE_INVALID_ARGUMENT, "invalid ID reservation"};
+    auto key = std::pair{namespace_id_, kind};
+    uint64_t high = store_.id_high_[key];
+    if (auto it = grants_.find(kind); it != grants_.end()) high = it->second;
+    out = IdRange::After(high, count);
+    if (!out.remaining) return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "ID sequence exhausted"};
+    grants_[kind] = out.last;
+    return {};
+  }
   uint64_t NowMicros() const override { return now_; }
   const StoreRow* Find(const StoreKey& k) const override {
     if (auto i = updates_.find(k); i != updates_.end()) return &i->second;
@@ -57,35 +70,63 @@ class MemoryStore::Batch final : public Transaction {
     removed_.erase(k);
     updates_.insert_or_assign(std::move(k), std::move(r));
   }
-  void Erase(const StoreKey& k) override {
+  bool RemoveRow(const StoreKey& k) override {
+    const bool existed = Find(k) != nullptr;
     assert(write_);
     updates_.erase(k);
     removed_.insert(k);
+    return existed;
   }
-  void DiscardWrites() override {
+  void RollbackWrites() override {
     updates_.clear();
     removed_.clear();
+    grants_.clear();
   }
   void Commit() {
+    for (const auto& [kind, high] : grants_) store_.id_high_[{namespace_id_, kind}] = high;
     for (const auto& k : removed_) rows_.erase(k);
     for (const auto& [k, r] : updates_) rows_.erase(k);
     rows_.merge(updates_);
   }
 
  private:
+  MemoryStore& store_;
+  uint64_t namespace_id_;
+  std::map<IdKind, uint64_t> grants_;
   std::map<StoreKey, StoreRow>& rows_;
   bool write_;
   uint64_t now_;
   std::map<StoreKey, StoreRow> updates_;
   std::set<StoreKey> removed_;
 };
-Status MemoryStore::Run(const Call&, bool write, const std::function<Status(Transaction&)>& fn) {
+Status MemoryStore::ReserveIds(const Call& call, IdKind kind, uint64_t count, IdRange& out) {
+  out = {};
+  std::lock_guard lock(mutex_);
+  auto status = faults_.Check("ms.ids.before_commit");
+  if (!status.ok()) return status;
+  Batch tx(*this, call.namespace_id, true);
+  IdRange reserved;
+  status = tx.ReserveIds(kind, count, reserved);
+  if (!status.ok()) return status;
+  tx.Commit();
+  status = faults_.Check("ms.ids.after_commit");
+  if (status.ok()) out = reserved;
+  return status;
+}
+Status MemoryStore::Run(const Call& call, bool write, const std::function<Status(Transaction&)>& fn) {
+  return Execute(call, write, false, fn);
+}
+Status MemoryStore::Background(const Call& call, bool write, const std::function<Status(Transaction&)>& fn) {
+  return Execute(call, write, true, fn);
+}
+Status MemoryStore::Execute(const Call& call, bool write, bool gc, const std::function<Status(Transaction&)>& fn) {
   auto s = faults_.Check(write ? "ms.store.begin" : "ms.store.read");
   if (!s.ok()) return s;
   std::lock_guard lock(mutex_);
-  Batch tx(rows_, write, now.load());
+  Batch tx(*this, call.namespace_id, write);
   s = fn(tx);
   if (!s.ok() || !write) return s;
+  tx.PersistAudit(call, gc);
   s = faults_.Check("ms.store.before_commit");
   if (!s.ok()) return s;
   tx.Commit();
@@ -129,7 +170,7 @@ kyte::root::Result RootClient::ListDisks(const kyte::root::DiskPage& page, std::
     if (d.disk_id > page.after_disk_id && out.size() < page.limit) out.push_back(d);
   return {};
 }
-decltype(CommitChunkRequest::staged) ChunkClient::CreateUnits(const PreparedChunk& prepared) {
+decltype(CommitChunkGroupRequest::staged) ChunkClient::CreateUnits(const PreparedChunkGroup& prepared) {
   const auto& plan = prepared.plan;
   auto empty = Write(plan, "", 0);
   for (const auto& slot : plan.replicas) units.at({slot.unit_chunk_id, slot.slot}).creation_tag = prepared.creation_tag;
@@ -208,6 +249,7 @@ Status ChunkClient::InspectTail(const Call&, const ChunkPlan& p, uint64_t& out) 
   return {};
 }
 Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& out) {
+  if (offline_disks.contains(r.target.replica.target.disk_id)) return {KYTESTORE_UNAVAILABLE, "disk offline"};
   auto s = faults_.Check("ms.cs.fence");
   if (!s.ok()) return s;
   auto i = units.find({r.target.replica.unit_chunk_id, r.target.replica.slot});
@@ -247,6 +289,7 @@ Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& 
   return faults_.Check("ms.cs.after_fence");
 }
 Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& out) {
+  if (offline_disks.contains(w.target.replica.target.disk_id)) return {KYTESTORE_UNAVAILABLE, "disk offline"};
   auto s = faults_.Check("ms.cs.apply");
   if (!s.ok()) return s;
   if (const auto* verify = std::get_if<VerifyTailWork>(&w.action)) {
@@ -294,10 +337,13 @@ Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& o
     out = std::move(probe);
     return {};
   }
-  if (std::holds_alternative<CleanupWork>(w.action)) {
+  if (const auto* cleanup = std::get_if<CleanupWork>(&w.action)) {
     if (i == units.end() || i->second.slot.target != w.target.replica.target ||
         i->second.slot.unique_id != w.target.replica.unique_id)
       r.absent = true;
+    else if (i->second.fenced && !i->second.seal_revision &&
+             (!cleanup->final_seal || cleanup->final_seal->freeze != i->second.freeze))
+      return {KYTESTORE_CONFLICT, "conditional cleanup has no matching freeze token"};
     else
       units.erase(i);
     out = r;
@@ -400,6 +446,28 @@ void Fixture::Restart() {
   b = std::make_unique<Service>(call.namespace_id, peer_ ? *peer_ : store, root, chunks, options);
 }
 Mutation Fixture::Mut() { return {call, {1, ++sequence}}; }
+// Create and close one published Replica3 group. Its three seal tickets remain eligible for workers.
+BlobId Fixture::SeedSealedGroup(const std::string& name) {
+  const auto check = [](const Status& s) {
+    if (!s.ok()) throw std::runtime_error(s.message);
+  };
+  BlobId id;
+  check(a->CreateBlob(Mut(), {65536, ReplicaType::Replica, name, {}, 3}, id));
+  SessionLease lease;
+  check(a->CreateSession(Mut(), name, lease));
+  Decision<WriteView> opened;
+  check(a->OpenWrite(Mut(), id, lease.session_id, opened));
+  const auto& writer = std::get<WriteView>(opened);
+  const auto& p = writer.candidate.value();
+  WriterPosition pos{writer.owner, writer.view.state.map_version, 0};
+  CommittedChunkGroup committed;
+  check(a->CommitChunkGroup(Mut(), {{pos, {}}, p.plan.key, {}, chunks.CreateUnits(p)}, committed));
+  pos.map_version = committed.map_version;
+  auto proof = chunks.Write(committed.active, std::string(4096, 's'));
+  Decision<AdoptedEnd> end;
+  check(a->CloseWriter(Mut(), {pos, proof}, end));
+  return id;
+}
 void Fixture::ExpireClaims() {
   if (primary_)
     std::this_thread::sleep_for(std::chrono::microseconds(options.claim_lease_us + 1000));

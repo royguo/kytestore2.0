@@ -34,7 +34,7 @@ Arguments& Arguments::Add(const kytestore::BlobCreateOptions& o) {
       .Add(ec.parity_units)
       .Add(ec.stripe_size_bytes);
 }
-Arguments& Arguments::Add(const CommitChunkRequest& r) {
+Arguments& Arguments::Add(const CommitChunkGroupRequest& r) {
   Add(r.writer).Add(r.candidate).Add(r.predecessor).Add(r.staged.index());
   if (const auto* proof = std::get_if<UawProgress>(&r.staged))
     Add(*proof);

@@ -14,7 +14,9 @@ int main(int argc, char** argv) {
   if (command != "serve" && command != "schema" && command != "metrics") {
     std::cout << "Usage: kytestore_metaserver schema {apply|check} | serve --rootserver-endpoints=IPv4:port[,..] "
                  "[--listen=IPv4] [--port=N] [--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
-                 "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N]\n       "
+                 "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N] "
+                 "[--id-batch-size=N] [--id-low-watermark=N] "
+                 "[--metadata-gc-interval-seconds=N] [--metadata-audit-file=PATH]\n       "
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n";
     return command == "--help" ? 0 : 2;
   }
@@ -36,10 +38,18 @@ int main(int argc, char** argv) {
     if (command != "serve") return 2;
     if (key == "--listen")
       network.address = value;
+    else if (key == "--metadata-audit-file" && !value.empty())
+      network.metadata_audit_file = value;
     else if (!kytestore::SystemUtil::ParseUnsigned(value, n))
       return 2;
     else if (key == "--port" && n <= UINT16_MAX)
       network.port = n;
+    else if (key == "--metadata-gc-interval-seconds" && n && n <= meta::MetadataGc::kMaxIntervalSeconds)
+      network.metadata_gc_interval_seconds = n;
+    else if (key == "--id-batch-size" && n)
+      options.id_batch_size = n;
+    else if (key == "--id-low-watermark")
+      options.id_low_watermark = n;
     else if (key == "--unit-capacity-bytes")
       options.unit_capacity = n;
     else if (key == "--session-lease-ms" && n >= 3000 && n <= 86400000)

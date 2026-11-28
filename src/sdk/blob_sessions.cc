@@ -41,11 +41,15 @@ void BlobSessions::Maintain(BlobWriterLease& w) {
   // The lease fields below belong exclusively to the scheduler after Start.
   if (now >= w.renew_at) {
     kyte::meta::SessionLease lease;
-    auto s = directory_.Request(Op::Renew, w.id, lease, w.lease.session_id, w.lease.accepted_renew_sn + 1);
+    auto s = directory_.Request(Op::Renew, w.id, lease, w.id, w.lease.session_id, w.lease.accepted_renew_sn + 1);
     if (s.ok()) {
       w.lease.accepted_renew_sn = lease.accepted_renew_sn;
       w.expires = now + lease.remaining_lease_us;
       w.renew_at = now + lease.remaining_lease_us / 3;
+    } else if (s.code == KYTESTORE_NOT_FOUND) {
+      w.expires = 0;
+      w.closed = true;
+      return;
     }
   }
   kyte::meta::WriterProgress progress;

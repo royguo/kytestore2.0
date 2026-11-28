@@ -139,14 +139,15 @@ struct OpenTail {
 };
 
 struct BlobState {
-  BlobId blob{};                                    // Stable logical Blob identity.
-  uint64_t capacity_bytes = 0;                      // Maximum retained bytes.
-  uint64_t first_valid_offset = 0;                  // Absolute start of the retained byte range.
-  uint64_t sealed_prefix_end = 0;                   // Absolute end of the sealed prefix in bytes.
-  uint64_t map_version = 0;                         // Revision of the published routing map.
-  ReplicaType replica_type = ReplicaType::Replica;  // Configured replication or EC scheme.
-  uint32_t link_count = 0;                          // Number of live names for this Blob.
-  std::optional<OpenTail> open_tail;                // Published active-group prefix, when present.
+  static constexpr uint64_t kInitialMapVersion = 1;  // First catalog revision, before any group is published.
+  BlobId blob{};                                     // Stable logical Blob identity.
+  uint64_t capacity_bytes = 0;                       // Maximum retained bytes.
+  uint64_t first_valid_offset = 0;                   // Absolute start of the retained byte range.
+  uint64_t sealed_prefix_end = 0;                    // Absolute end of the sealed prefix in bytes.
+  uint64_t map_version = 0;                          // Revision of the published routing map.
+  ReplicaType replica_type = ReplicaType::Replica;   // Configured replication or EC scheme.
+  uint32_t link_count = 0;                           // Number of live names for this Blob.
+  std::optional<OpenTail> open_tail;                 // Published active-group prefix, when present.
   // Capacity limits retained bytes. Absolute positions survive front truncation.
   constexpr uint64_t CapacityEnd() const noexcept {
     return first_valid_offset > UINT64_MAX - capacity_bytes ? UINT64_MAX : first_valid_offset + capacity_bytes;
@@ -189,6 +190,9 @@ struct ReadMapInfo {
   kytestore::EcLayout ec{};    // EC counts and stripe size.
   uint16_t replica_count = 0;  // Number of copies for a replicated Blob.
   unsigned Slots() const noexcept;
+  constexpr bool ValidRange() const noexcept {
+    return capacity && capacity <= KYTESTORE_BLOB_MAX_CAPACITY_BYTES && first <= eof && eof - first <= capacity;
+  }
 };
 struct ReadTarget {
   kytestore::ChunkServerTarget target;      // Stable disk binding for a read source.
@@ -282,16 +286,16 @@ struct BlobReadMap {
   ReadSlice Locate(uint64_t offset, uint64_t length) const;
 };
 
-struct PreparedChunk {
+struct PreparedChunkGroup {
   ChunkPlan plan;                       // Only grants creation and staging. Commit assigns the visible start.
   std::optional<ChunkKey> predecessor;  // Preceding group expected at commit.
   uint64_t creation_tag = 0;            // Persisted before dispatch. Only private units use it.
 };
 struct WriteView {
-  Writer owner;                            // Exclusive writer identity.
-  uint64_t append_offset = 0;              // Absolute next append position in bytes.
-  ReadView view;                           // Previously published extents. Only Commit activates a prepared group.
-  std::optional<PreparedChunk> candidate;  // Private successor available for preparation.
+  Writer owner;                                 // Exclusive writer identity.
+  uint64_t append_offset = 0;                   // Absolute next append position in bytes.
+  ReadView view;                                // Previously published extents. Only Commit activates a prepared group.
+  std::optional<PreparedChunkGroup> candidate;  // Private successor available for preparation.
 };
 
 struct SlotReceipt {
@@ -325,13 +329,13 @@ struct AdoptedEnd {
   uint64_t adopted_end = 0;  // Absolute EOF adopted by MS.
   uint64_t map_version = 0;  // Published map revision at that EOF.
 };
-struct PrepareChunkRequest {
+struct PrepareChunkGroupRequest {
   WriterPosition position;                    // Writer preconditions for preparing a successor.
   std::optional<ChunkKey> predecessor;        // Group expected immediately before the candidate.
   std::optional<ChunkKey> replace_candidate;  // Request a fresh placement instead of reusing the private candidate.
   uint64_t failed_create_slots = 0;           // Placement preference confined to this private candidate.
 };
-struct CommitChunkRequest {
+struct CommitChunkGroupRequest {
   WriterProgress writer;                // Progress the writer wants MS to publish.
   ChunkKey candidate;                   // Private group being made visible.
   std::optional<ChunkKey> predecessor;  // Expected currently active predecessor.
@@ -339,7 +343,7 @@ struct CommitChunkRequest {
   std::variant<std::vector<uint64_t>, UawProgress> staged;  // Empty-unit identities or proof of a staged UAW suffix.
   bool keep_sealed_tail = false;  // Retain the protected suffix in its original sealed mapping.
 };
-struct CommittedChunk {
+struct CommittedChunkGroup {
   ChunkPlan active;              // Newly committed active group.
   uint64_t old_adopted_end = 0;  // Absolute end adopted for the predecessor.
   uint64_t append_offset = 0;    // Absolute starting position for further appends.
@@ -377,8 +381,8 @@ enum class MutationMethod {
   TruncateBlob,
   FTruncateBlob,
   RecordChunkTrim,
-  PrepareChunk,
-  CommitChunk
+  PrepareChunkGroup,
+  CommitChunkGroup
 };
 
 struct OperationQuery {
@@ -391,7 +395,7 @@ struct OperationQuery {
 struct CompletedOperation {
   Status status;  // The original business status, even when QueryOperation itself succeeds.
   std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd, DurableEnd, RetainedStart, TrimDecision,
-               PreparedChunk, CommittedChunk>
+               PreparedChunkGroup, CommittedChunkGroup>
       value;  // Typed result of the completed mutation.
 };
 using OperationValue = decltype(CompletedOperation::value);

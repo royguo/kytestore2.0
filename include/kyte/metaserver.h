@@ -17,7 +17,9 @@ struct MetaServerNetworkOptions {
   std::vector<root::ChunkServerEndpoint> rootserver_endpoints;  // RootServer discovery seeds.
   std::string address = "127.0.0.1";                            // Listen address for the MS service.
   uint16_t port = 9800;                                         // TCP port for the MS service.
-  unsigned workers = 4;                                         // Control request worker count.
+  unsigned metadata_gc_interval_seconds = meta::MetadataGc::kDefaultIntervalSeconds;  // Idle wake interval in seconds.
+  std::string metadata_audit_file = "kytestore-ms-audit.log";  // Durable append-only deletion log on this MS host.
+  unsigned workers = 4;                                        // Control request worker count.
   uint64_t heartbeat_interval_seconds =
       root::LeasePolicy::kDefaultIntervalSeconds;  // Service publication period in seconds.
 };
@@ -53,6 +55,7 @@ class MetaServer {
   root::Result Bind();
   void RunMembershipLoop();
   void RunMaintenanceLoop(bool physical);
+  void RunGcLoop();
   void Handle(int fd);
   Lifecycle lifecycle_;
   ControlPlaneOptions config_;
@@ -68,7 +71,7 @@ class MetaServer {
   std::atomic<meta::Service*> ready_{nullptr};
   protocol::ControlListener listener_;
   root::MetaServerReport report_;
-  std::thread membership_thread_, scheduler_, physical_worker_;
+  std::thread membership_thread_, scheduler_, physical_worker_, gc_worker_;
   std::mutex stop_mutex_;
   std::condition_variable stop_cv_;
   bool stopping_ = false;

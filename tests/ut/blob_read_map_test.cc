@@ -23,7 +23,8 @@ int Entry(int, char**) {
              .ok());
   BlobReadMap empty;
   assert(f.a->OpenRead(f.call, id, empty).ok() && empty.Valid(id) && empty.blocks.empty());
-  constexpr uint64_t first = 1ULL << 36, count = ReadMapBlock::kMaxGroups + 3, base = 1ULL << 58;
+  constexpr uint64_t first = KYTESTORE_BLOB_MAX_CAPACITY_BYTES - 1, count = ReadMapBlock::kMaxGroups + 3,
+                     base = 1ULL << 58;
   assert(f.store
              .Run(f.call, true,
                   [&](Transaction& tx) -> Status {
@@ -100,6 +101,30 @@ int Entry(int, char**) {
   }
   assert(old.Size() == 37 && budget.Used() == 37 && previous.info.map_version == 77);
   ::close(pair[0]);
+
+  // Reject a malformed header before reading blocks or replacing a caller's budgeted snapshot.
+  auto header = [&](uint64_t start, uint64_t end, uint64_t capacity, uint32_t blocks) {
+    auto info = map.info;
+    info.first = start;
+    info.eof = end;
+    info.capacity = capacity;
+    RowWriter body;
+    body(info, blocks);
+    RowReader input(body.data);
+    return Wire::ReceiveReadMap(-1, h, input, id, previous, deadline, &old).code;
+  };
+  for (auto code :
+       {header(10, 9, 1, 1), header(0, UINT64_MAX, 1, 1), header(0, 0, KYTESTORE_BLOB_MAX_CAPACITY_BYTES + 1, 0),
+        header(0, 0, 0, 0), header(first, first + 1, 1, 2), header(first, first + 1, 1, 0)})
+    assert(code == client::Code::kProtocolError);
+  assert(previous.info.map_version == 77 && old.Size() == 37 && budget.Used() == 37);
+  assert(header(UINT64_MAX, UINT64_MAX, 1, 0) == client::Code::kOk && previous.Valid(id));
+
+  Decision<RetainedStart> cut;
+  assert(f.a->FTruncateBlob(f.Mut(), id, first + 2, cut).ok());
+  assert(std::get<RetainedStart>(cut).first_valid_offset == first + 1);
+  assert(f.b->OpenRead(f.call, id, map).ok() && map.Valid(id));
+  assert(!map.Locate(first, 1).target && map.Locate(first + 1, 1).chunk_id == base + 1);
 
   // Losing a persisted group aborts the whole refresh. Previously verified routes survive.
   assert(f.store

@@ -8,11 +8,22 @@
 namespace kyte::meta {
 uint64_t Service::Enqueue(Transaction& tx, const GroupRecord& g, const ReplicaSlot& slot,
                           decltype(ReplicaWork::action) action, uint64_t revision, uint64_t not_before) {
-  const auto id = Next(tx, "task");
-  ReplicaWork work{{id, 0, revision}, g.blob, {g.chunk.plan.key, slot}, std::move(action)};
-  tx.Put({Table::Work, id}, TaskRecord{std::move(work)});
-  tx.Put({Table::Ready, std::max(not_before, tx.NowMicros()), id}, id);
+  const auto id = ids_.TakeInTransaction(tx, IdKind::Task);
+  StoreWork(tx, {{id, 0, revision}, g.blob, {g.chunk.plan.key, slot}, std::move(action)},
+            std::max(not_before, tx.NowMicros()));
   return id;
+}
+void Service::StoreWork(Transaction& tx, ReplicaWork work, uint64_t ready_at, StorePage* batch) {
+  const auto id = work.ticket.task_id;
+  auto put = [&](StoreKey key, StoreRow value) {
+    if (batch)
+      batch->emplace_back(std::move(key), std::move(value));
+    else
+      tx.Put(std::move(key), std::move(value));
+  };
+  put(MetadataGc::MemberKey(work.blob.low, work.target.chunk.chunk_id, id), id);
+  put({Table::Work, id}, TaskRecord{std::move(work)});
+  put({Table::Ready, ready_at, id}, id);
 }
 bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
   const auto slot = w.target.replica.slot;
@@ -59,15 +70,17 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
   out.clear();
   advanced = false;
   if (worker.empty() || !limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid work request"};
+  // Only the queue scan may skip locked tickets. Revalidate each decision under its task and group locks.
   std::vector<ReplicaWork> batch;
-  auto s = Transact(c, true, [&](Transaction& tx) -> Status {
+  auto s = Transact(c, Access::ClaimWork, [&](Transaction& tx) -> Status {
     if (options_.claim_lease_us > UINT64_MAX - tx.NowMicros()) return {KYTESTORE_INTERNAL, "claim expiry overflow"};
     for (const auto& [key, row] : tx.Range({Table::Ready}, {Table::Ready, tx.NowMicros(), UINT64_MAX}, limit)) {
       advanced = true;
       const auto id = std::get<uint64_t>(row);
       auto task = tx.Required<TaskRecord>({Table::Work, id});
       tx.Erase(key);
-      auto g = Group(tx, task.work.target.chunk.chunk_id);
+      // Independent slots may share this group. Hold its current revision stable through the claim.
+      const auto& g = tx.Required<GroupRecord>({Table::Group, task.work.target.chunk.chunk_id});
       if (!TaskCurrent(g, task.work)) {
         task.complete = true;
       } else {
@@ -127,7 +140,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
                            const Status& execution, const WorkEvidence& evidence, const PlacementPolicy* placement) {
   RouteChange transition = RouteChangeCount;
   uint64_t observed_uid = target.replica.unique_id;
-  auto recorded = Transact(c, true, [&](Transaction& tx) -> Status {
+  auto recorded = Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     const StoreKey key{Table::Work, ticket.task_id};
     auto* original = tx.Get<TaskRecord>(key);
     if (!original) return {KYTESTORE_NOT_FOUND, "unknown work ticket"};
@@ -139,7 +152,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       return {KYTESTORE_CONFLICT, "superseded work ticket or target"};
     if (task.complete) return {};
     BlobRecord b;
-    if (execution.ok() || w.Operation() == ReplicaWork::VerifyTail)
+    if (execution.ok() || w.Operation() == ReplicaWork::VerifyTail || w.Operation() == ReplicaWork::Fence)
       b = tx.Required<BlobRecord>({Table::Blob, w.blob.low});
     auto g = Group(tx, target.chunk.chunk_id);
     if (!TaskCurrent(g, w)) return {KYTESTORE_CONFLICT, "work decision changed"};
@@ -158,7 +171,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (repeat_check) Save(tx, g);
     }
     if (!execution.ok() || repeat_check) {
-      if (!std::holds_alternative<ResolutionFailed>(evidence) &&
+      if (!b.deleted && !std::holds_alternative<ResolutionFailed>(evidence) &&
           (w.Operation() == ReplicaWork::Fence || w.Operation() == ReplicaWork::Seal ||
            w.Operation() == ReplicaWork::Repair || w.Operation() == ReplicaWork::Trim) &&
           (execution.code == KYTESTORE_OUTCOME_UNKNOWN || execution.code == KYTESTORE_UNAVAILABLE ||
@@ -204,7 +217,10 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       task.last_error = execution.code;
       ++w.ticket.claim_generation;
       tx.Put({Table::Ready, task.expires, ticket.task_id}, ticket.task_id);
-      const bool reconsider = (repeat_check || w.Operation() == ReplicaWork::VerifyTail) && b.recovering;
+      // Even an entirely partitioned group gets another decision after its writer's final grant expires.
+      const bool reconsider = (repeat_check || w.Operation() == ReplicaWork::VerifyTail ||
+                               (w.Operation() == ReplicaWork::Fence && b.deleted)) &&
+                              b.recovering;
       tx.Put(key, std::move(task));
       if (reconsider) FinishRecovery(tx, b);
       return {};
@@ -223,6 +239,9 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (!r || !r->durable || r->decision_revision != ticket.decision_revision || r->target.chunk != target.chunk ||
           !SameUnit(r->target.replica, target.replica))
         return {KYTESTORE_CONFLICT, "missing conditional cleanup receipt"};
+      if (g.state == GroupState::Retired && SameUnit(bound, target.replica) &&
+          g.delete_revisions[i] == ticket.decision_revision)
+        g.delete_revisions[i] = 0;
     } else if (auto* verify = std::get_if<VerifyTailWork>(&w.action)) {
       auto* proof = std::get_if<VerifiedTail>(&evidence);
       if (!proof || !b.recovering || b.active != target.chunk.chunk_id || b.epoch != verify->cut.epoch ||
@@ -255,7 +274,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (deletion) {
         if (deletion->creation_tag) {
           // Persist the observed local UID before a subsequent task can remove it.
-          g.delete_revisions[i] = Next(tx, "decision");
+          g.delete_revisions[i] = NextDecision(tx);
           Enqueue(tx, g, bound, DeleteWork{}, g.delete_revisions[i]);
         } else {
           g.delete_revisions[i] = 0;
@@ -263,7 +282,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       }
       if (auto* seal = std::get_if<SealWork>(&w.action)) {
         if (receipt->physical_end != seal->seal_length) return {KYTESTORE_CONFLICT, "wrong durable unit end"};
-        if (!g.durable[i] && !seal->admit) g.source_revision = Next(tx, "decision");
+        if (!g.durable[i] && !seal->admit) g.source_revision = NextDecision(tx);
         g.durable[i] = true;
         if (seal->admit && g.state == GroupState::Sealed) {
           const auto bit = UINT64_C(1) << i;
@@ -303,7 +322,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
 }
 Status Service::Maintain(const Call& c, uint32_t limit) {
   if (!limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid maintenance batch size"};
-  return Transact(c, true, [&](Transaction& tx) -> Status {
+  return Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     ExpireSessions(tx, limit);
     ReclaimPrefix(tx, limit);
     return {};
@@ -370,6 +389,8 @@ std::string Service::WorkMetricsText() const {
   out.Family("kytestore_metaserver_replica_route_changes");
   for (size_t i = 0; i < RouteChangeCount; ++i)
     out.Sample(route_changes_[i].load(std::memory_order_relaxed), {{"change", kRouteChanges[i]}});
+  gc_.Metrics(out);
+  ids_.Metrics(out);
   return out.Finish();
 }
 }  // namespace kyte::meta

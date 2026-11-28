@@ -23,11 +23,15 @@ class Faults {
 class MemoryStore final : public MetadataStore {
  public:
   explicit MemoryStore(Faults& faults) : faults_(faults) {}
+  Status ReserveIds(const Call&, IdKind, uint64_t, IdRange&) override;
   Status Run(const Call&, bool, const std::function<Status(Transaction&)>&) override;
+  Status Background(const Call&, bool, const std::function<Status(Transaction&)>&) override;
   std::atomic<uint64_t> now{100};
 
  private:
+  std::map<std::pair<uint64_t, IdKind>, uint64_t> id_high_;
   class Batch;
+  Status Execute(const Call&, bool write, bool gc, const std::function<Status(Transaction&)>&);
   Faults& faults_;
   std::mutex mutex_;
   std::map<StoreKey, StoreRow> rows_;
@@ -56,7 +60,7 @@ class RootClient final : public kyte::root::RootService {
 class ChunkClient final : public ChunkControlClient {
  public:
   explicit ChunkClient(Faults& faults) : faults_(faults) {}
-  decltype(CommitChunkRequest::staged) CreateUnits(const PreparedChunk&);
+  decltype(CommitChunkGroupRequest::staged) CreateUnits(const PreparedChunkGroup&);
   TailProgress Write(const ChunkPlan&, std::string_view, uint64_t version = 1, bool durable = false);
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override;
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
@@ -78,6 +82,7 @@ class ChunkClient final : public ChunkControlClient {
     uint64_t seal_time = 0;                       // Timestamp of the applied seal.
   };
   std::map<std::pair<uint64_t, uint16_t>, Unit> units;
+  std::set<std::string> offline_disks;  // Simulated transport outages preserve each disk's physical contents.
   std::map<uint64_t, TailProgress> proofs;
   std::set<std::pair<uint64_t, uint16_t>> fenced_creates;
 
@@ -90,6 +95,7 @@ struct Fixture {
   Fixture(MetadataStore& primary, MetadataStore& peer, uint64_t namespace_id);
   void ExpireClaims();
   Mutation Mut();
+  BlobId SeedSealedGroup(const std::string& name);
   Status Pump();
   Faults faults;               // Injected errors shared by the service dependencies.
   MemoryStore store;           // In-memory transactional metadata backend.
@@ -109,6 +115,10 @@ struct Fixture {
 }  // namespace kytestore::tests::meta_fixture
 
 namespace kytestore::tests::metaserver_service {
+void IdAllocatorContract();
+void GroupBatchContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);
+void MetadataGcContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);
+void MetadataGcRecoveryAndFaults();
 void ReplicaContract(meta_fixture::Fixture&);
 void UawContract(meta_fixture::Fixture&, const std::function<void()>& lose_reply);
 void ContentionContract(meta_fixture::Fixture&);

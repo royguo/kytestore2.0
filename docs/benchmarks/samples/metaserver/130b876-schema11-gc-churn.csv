@@ -1,0 +1,14 @@
+phase,family,rows,encoded_key_and_body_bytes
+before,00,5,183
+before,01,128,5120
+before,02,128,20096
+before,06,128,66560
+before,08,128,3968
+before,09,896,179042
+before,0A,768,151680
+before,10,384,12288
+before,11,896,34944
+before,13,2176,414464
+after,00,5,183
+after,09,896,179042
+after,12,1,65

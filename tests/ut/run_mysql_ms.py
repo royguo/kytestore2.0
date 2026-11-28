@@ -15,8 +15,9 @@ from mysql_gate import MysqlGate
 
 def exercise(binary, env, owned=None):
     def run(mode, environment=env):
-        result = subprocess.run([binary, "--case", "mysql_ms_driver", mode], env=environment,
-                                capture_output=True, text=True, timeout=90)
+        with tempfile.TemporaryDirectory(prefix="kyte-ms-host-") as host_dir:
+            result = subprocess.run([binary, "--case", "mysql_ms_driver", mode], env=environment,
+                                    cwd=host_dir, capture_output=True, text=True, timeout=90)
         if result.returncode:
             raise AssertionError(f"{mode} exited {result.returncode}\n{result.stdout}\n{result.stderr}")
         return result.stderr
@@ -43,26 +44,34 @@ def exercise(binary, env, owned=None):
                         "AND SUBSTRING(record_key,10,8)=UNHEX(LPAD(HEX(940),16,'0'))")
 
     run("schema")
+    run("schema")  # Provisioning is idempotent.
+    run("allocator_domains")
     run("contracts")
-    # A populated version-8 catalog can widen its keys without rewriting record bodies.
-    binding = ("SELECT HEX(body) FROM ms_records WHERE namespace_id=70 "
-               "AND LEFT(record_key,1)=X'03' AND SUBSTRING(record_key,18)='owned'")
-    original = sql(env, binding)
-    assert original
-    sql(env, "ALTER TABLE ms_records MODIFY COLUMN record_key VARBINARY(272) NOT NULL")
-    previous = "UPDATE kyte_schema_versions SET version=8 WHERE component='metaserver'"
-    sql(env, previous)
-    run("missing")
-    run("schema")
-    # Retry after a completed ALTER whose schema version has not been published yet.
-    sql(env, previous)
-    run("schema")
-    assert sql(env, binding) == original
+    run("gc")
+    current = int(sql(env, "SELECT version FROM kyte_schema_versions WHERE component='metaserver'"))
+    sql(env, f"UPDATE kyte_schema_versions SET version={current - 1} WHERE component='metaserver'")
+    try:
+        run("schema_reject")
+        assert sql(env, "SELECT version FROM kyte_schema_versions WHERE component='metaserver'") == str(current - 1)
+    finally:
+        sql(env, f"UPDATE kyte_schema_versions SET version={current} WHERE component='metaserver'")
+    # Installing into a populated catalog with a missing version marker must preserve outstanding grants.
+    sql(env, "DELETE FROM kyte_schema_versions WHERE component='metaserver'")
+    try:
+        run("schema_reject")
+        assert not sql(env, "SELECT version FROM kyte_schema_versions WHERE component='metaserver'")
+    finally:
+        sql(env, f"INSERT INTO kyte_schema_versions(component,version) VALUES('metaserver',{current})")
     run("discovery")
     assert receipt_rows() == "0"
     with MysqlGate(env) as gate:
         gate.set_online(True)
         relay = dict(env, KYTE_MYSQL_HOST="127.0.0.1", KYTE_MYSQL_PORT=str(gate.server_address[1]))
+
+        for mode in ("reserve_blob_commit", "reserve_chunk_commit"):
+            paused(mode, "COMMIT", relay, gate.drop_reply.set)
+            assert gate.dropped.is_set()
+            gate.dropped.clear()
 
         def lose_reply():
             assert receipt_rows() == "0"
@@ -108,6 +117,9 @@ def exercise(binary, env, owned=None):
         owned.start()
         run("verify")
     # The existing successful receipt and the business record survive both service and daemon restarts.
+    # The verified second range must survive reconnection and, in the managed case, a mysqld crash.
+    assert sql(env, "SELECT id_kind,reserved_through FROM ms_id_allocator WHERE namespace_id=110 "
+                    "ORDER BY id_kind").split() == ["0", "34", "1", "34"]
     assert receipt_rows() == "1"
     assert sql(env, "SELECT COUNT(*) FROM ms_records WHERE namespace_id=70 AND "
                     "LEFT(record_key,1)=X'03' AND SUBSTRING(record_key,18)='unavailable'") == "0"

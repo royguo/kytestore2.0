@@ -14,7 +14,13 @@ void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
   const auto per_session = std::max<size_t>(1, limit / expired.size());
   for (const auto& [key, row] : expired) {
     const auto id = key.index;
-    auto session = tx.Required<SessionRecord>({Table::Session, id});
+    const auto* current = tx.Get<SessionRecord>({Table::Session, id});
+    // A queued expiry entry can outlive its session. Discard it so later sessions can progress.
+    if (!current) {
+      tx.Erase(key);
+      continue;
+    }
+    auto session = *current;
     tx.Erase(key);
     if (!session.closed) {
       if (session.expires != key.owner || session.expires > now) continue;
@@ -22,14 +28,20 @@ void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
       tx.Put({Table::Session, id}, session);
     }
     const auto after = std::get<uint64_t>(row);
-    if (after == UINT64_MAX) continue;
+    if (after == UINT64_MAX) {
+      MetadataGc::Schedule(tx, Table::Session, id, session.expires);
+      continue;
+    }
     auto owners = tx.Range({Table::OwnerBlob, id, after + 1}, {Table::OwnerBlob, id, UINT64_MAX}, per_session);
     for (const auto& [owner, value] : owners) {
       auto blob = tx.Required<BlobRecord>({Table::Blob, owner.index});
       // A pending Sync rechecks its owner's lease when it finishes.
       if (blob.owner == id && !blob.pending) BeginFence(tx, blob);
     }
-    if (owners.size() == per_session) tx.Put({Table::SessionExpiry, now, id}, owners.back().first.index);
+    if (owners.size() == per_session)
+      tx.Put({Table::SessionExpiry, now, id}, owners.back().first.index);
+    else
+      MetadataGc::Schedule(tx, Table::Session, id, session.expires);
   }
 }
 

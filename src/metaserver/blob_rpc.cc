@@ -80,8 +80,9 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               r, output, [&](auto& name, auto& out) { return service->CreateSession(m, name, out); });
           break;
         case Wire::Op::Renew:
-          s = InvokeBlobMethod<SessionLease, uint64_t, uint64_t>(
-              r, output, [&](auto id, auto sn, auto& out) { return service->RenewSession(call, id, sn, out); });
+          s = InvokeBlobMethod<SessionLease, BlobId, uint64_t, uint64_t>(
+              r, output,
+              [&](auto blob, auto id, auto sn, auto& out) { return service->RenewSession(call, blob, id, sn, out); });
           break;
         case Wire::Op::EndSession:
           s = InvokeBlobMethod<std::monostate, uint64_t>(r, output,
@@ -155,13 +156,13 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<Decision<WriteView>, BlobId, uint64_t>(
               r, output, [&](auto id, auto session, auto& out) { return service->OpenWrite(m, id, session, out); });
           break;
-        case Wire::Op::Prepare:
-          s = InvokeBlobMethod<PreparedChunk, PrepareChunkRequest>(
-              r, output, [&](auto& req, auto& out) { return service->PrepareChunk(m, req, out); });
+        case Wire::Op::PrepareChunkGroup:
+          s = InvokeBlobMethod<PreparedChunkGroup, PrepareChunkGroupRequest>(
+              r, output, [&](auto& req, auto& out) { return service->PrepareChunkGroup(m, req, out); });
           break;
-        case Wire::Op::Commit:
-          s = InvokeBlobMethod<CommittedChunk, CommitChunkRequest>(
-              r, output, [&](auto& req, auto& out) { return service->CommitChunk(m, req, out); });
+        case Wire::Op::CommitChunkGroup:
+          s = InvokeBlobMethod<CommittedChunkGroup, CommitChunkGroupRequest>(
+              r, output, [&](auto& req, auto& out) { return service->CommitChunkGroup(m, req, out); });
           break;
         case Wire::Op::RepairTopology:
           s = InvokeBlobMethod<RepairView, uint64_t, kytestore::ChunkServerTarget>(

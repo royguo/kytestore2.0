@@ -1,0 +1,27 @@
+mysql,page_bytes,fixture_rows,case,lock,key,access_type,returned_rows,iterator_rows,filesort
+8.4.13,16384,1090153,sequence_point,FOR UPDATE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,name_point,FOR SHARE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,blob_point,FOR SHARE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,active_group_point,FOR SHARE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,physical_unit_to_group,FOR SHARE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,operation_replay,FOR SHARE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,disk_report_sequence,FOR UPDATE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,task_by_id,FOR UPDATE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,session_by_id,FOR SHARE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,removal_lease,FOR UPDATE,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,gc_state,FOR UPDATE NOWAIT,PRIMARY,const,1,1,no
+8.4.13,16384,1090153,hard_link_page,FOR SHARE,PRIMARY,range,34,34,no
+8.4.13,16384,1090153,mapping_predecessor,FOR SHARE,PRIMARY,range,1,1,no
+8.4.13,16384,1090153,open_read_mapping_page,FOR SHARE,PRIMARY,range,128,128,no
+8.4.13,16384,1090153,open_read_group_batch,FOR SHARE,PRIMARY,range,128,128,no
+8.4.13,16384,1090153,ready_claim_worker,FOR UPDATE,PRIMARY,range,1,1,no
+8.4.13,16384,1090153,ready_claim_batch,FOR UPDATE,PRIMARY,range,16,16,no
+8.4.13,16384,1090153,session_expiry,FOR UPDATE,PRIMARY,range,16,16,no
+8.4.13,16384,1090153,expired_session_owned_blobs,FOR UPDATE,PRIMARY,range,16,16,no
+8.4.13,16384,1090153,reclaim_prefix,FOR UPDATE,PRIMARY,range,1,1,no
+8.4.13,16384,1090153,gc_due_keys,nonlocking,PRIMARY,range,32,32,no
+8.4.13,16384,1090153,gc_member_tasks,FOR UPDATE NOWAIT,PRIMARY,range,8,8,no
+8.4.13,16384,1090153,gc_audit_keys,nonlocking,PRIMARY,range,16,16,no
+8.4.13,16384,1090153,gc_migration_last_group,nonlocking,PRIMARY,range,1,1,no
+8.4.13,16384,1090153,gc_migration_group_page,nonlocking,PRIMARY,range,8,8,no
+8.4.13,16384,1090153,truncate_half_of_4096_mappings,FOR UPDATE,PRIMARY,range,2048,2048,no
