@@ -1,6 +1,5 @@
 #include <algorithm>
 #include <array>
-#include <charconv>
 #include <new>
 #include <span>
 #include <stdexcept>
@@ -107,28 +106,18 @@ kytestore_blob_status_t kytestore_blob_id_format(kytestore_blob_id_t id, char* t
     text[0] = '\0';
     return BlobClient::Invalid;
   }
-  constexpr char digits[] = "0123456789abcdef";
-  char* cursor = text + KYTESTORE_BLOB_ID_TEXT_SIZE;
-  *cursor = '\0';
-  for (uint64_t word : {id.low, id.high}) {
-    for (size_t i = 0; i < KYTESTORE_BLOB_ID_TEXT_SIZE / 2; ++i) {
-      *--cursor = digits[word & 15];
-      word >>= 4;
-    }
-  }
+  kytestore::SystemUtil::FormatStorageId(id.high, id.low, text);
+  text[KYTESTORE_BLOB_ID_TEXT_SIZE] = '\0';
   return BlobClient::Ok;
 }
 
 kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blob_string_view_t text, kytestore_blob_id_t* id) {
   if (!id) return BlobClient::Invalid;
   *id = {};
-  if (!text.data || !kytestore::SystemUtil::ValidStorageId({text.data, text.size})) return BlobClient::Invalid;
-  const char* mid = text.data + KYTESTORE_BLOB_ID_TEXT_SIZE / 2;
   kytestore_blob_id_t parsed{};
-  // Each validated half has exactly 16 hex digits and fits in uint64_t.
-  std::from_chars(text.data, mid, parsed.high, 16);
-  std::from_chars(mid, text.data + text.size, parsed.low, 16);
-  if (!BlobValidation::ValidId(parsed)) return BlobClient::Invalid;
+  if (!text.data || !kytestore::SystemUtil::ParseStorageId({text.data, text.size}, parsed.high, parsed.low) ||
+      !BlobValidation::ValidId(parsed))
+    return BlobClient::Invalid;
   *id = parsed;
   return BlobClient::Ok;
 }

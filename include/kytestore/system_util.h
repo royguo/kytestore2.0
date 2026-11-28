@@ -8,24 +8,48 @@
 #include <charconv>
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 
 namespace kytestore {
 class SystemUtil {
  public:
+  // Decode the two most-significant-first words of a canonical, lowercase 128-bit identity.
+  static bool ParseStorageId(std::string_view id, uint64_t& high, uint64_t& low) noexcept {
+    if (id.size() != 32) return false;
+    uint64_t h = 0, l = 0;
+    unsigned invalid = 0;
+    for (size_t i = 0; i < 16; ++i) {
+      const auto a = kNibble[static_cast<unsigned char>(id[i])];
+      const auto b = kNibble[static_cast<unsigned char>(id[16 + i])];
+      h = (h << 4) | a;
+      l = (l << 4) | b;
+      invalid |= a | b;
+    }
+    if (invalid > 15) return false;
+    high = h;
+    low = l;
+    return true;
+  }
   static bool ValidStorageId(std::string_view id) noexcept {
-    return id.size() == 32 && id.find_first_not_of("0123456789abcdef") == id.npos;
+    uint64_t high, low;
+    return ParseStorageId(id, high, low);
+  }
+  // The caller provides 32 writable characters. Wire encodings and the public C API own their terminators.
+  static void FormatStorageId(uint64_t high, uint64_t low, char* out) noexcept {
+    for (size_t i = 0; i < 8; ++i) {
+      std::memcpy(out + 14 - 2 * i, kHexByte[uint8_t(high)].data(), 2);
+      std::memcpy(out + 30 - 2 * i, kHexByte[uint8_t(low)].data(), 2);
+      high >>= 8;
+      low >>= 8;
+    }
   }
   static bool RandomStorageId(std::string& out) {
     std::array<unsigned char, 16> bytes;
     if (::getentropy(bytes.data(), bytes.size()) != 0) return false;
-    constexpr char digits[] = "0123456789abcdef";
     out.resize(2 * bytes.size());
-    for (size_t i = 0; i < bytes.size(); ++i) {
-      out[2 * i] = digits[bytes[i] >> 4];
-      out[2 * i + 1] = digits[bytes[i] & 15];
-    }
+    for (size_t i = 0; i < bytes.size(); ++i) std::memcpy(out.data() + 2 * i, kHexByte[bytes[i]].data(), 2);
     return true;
   }
   static size_t NativeThreadStackBytes() noexcept {
@@ -65,5 +89,19 @@ class SystemUtil {
   static bool ParseCanonicalUnsigned(std::string_view text, uint64_t& value) noexcept {
     return (text.size() <= 1 || text.front() != '0') && ParseUnsigned(text, value);
   }
+
+ private:
+  static constexpr std::string_view kHexDigits = "0123456789abcdef";
+  static constexpr auto kNibble = [] {
+    std::array<uint8_t, 256> table{};
+    table.fill(0xff);
+    for (size_t i = 0; i < kHexDigits.size(); ++i) table[static_cast<unsigned char>(kHexDigits[i])] = i;
+    return table;
+  }();
+  static constexpr auto kHexByte = [] {
+    std::array<std::array<char, 2>, 256> table{};
+    for (size_t i = 0; i < table.size(); ++i) table[i] = {kHexDigits[i >> 4], kHexDigits[i & 15]};
+    return table;
+  }();
 };
 }  // namespace kytestore

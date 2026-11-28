@@ -211,6 +211,19 @@ void BlobIds() {
     id = {3, 4};
     assert(ParseBlobId(invalid, id).code == KYTESTORE_INVALID_ARGUMENT && !id.high && !id.low);
   }
+  constexpr std::string_view digits = "0123456789abcdef";
+  for (const size_t pos : {0, 15, 16, 31}) {
+    std::string sample(32, '1');
+    for (unsigned byte = 0; byte < 256; ++byte) {
+      sample[pos] = static_cast<char>(byte);
+      const bool canonical = digits.find(sample[pos]) != std::string_view::npos;
+      assert(ParseBlobId(sample, id).ok() == canonical);
+      if (canonical)
+        assert(FormatBlobId(id, text).ok() && text == sample);
+      else
+        assert(!id.high && !id.low);
+    }
+  }
   for (auto invalid : {BlobId{0, 1}, BlobId{1, 0}}) {
     text = "old";
     assert(FormatBlobId(invalid, text).code == KYTESTORE_INVALID_ARGUMENT && text.empty());
