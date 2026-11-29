@@ -30,6 +30,12 @@ Status Service::ValidateCall(const Call& call) const {
   if (!call.timeout_us) return {KYTESTORE_DEADLINE_EXCEEDED, "expired call budget"};
   return {};
 }
+Status Service::StoreResult(const Call& call, Status status) {
+  if (call.reply_hint && (status.code == KYTESTORE_BUSY || status.code == KYTESTORE_UNAVAILABLE ||
+                          status.code == KYTESTORE_OUTCOME_UNKNOWN))
+    call.reply_hint->scope = control::FailureScope::Dependency;
+  return status;
+}
 Status Service::Transact(const Call& call, Access access, const std::function<Status(Transaction&)>& fn) {
   if (auto invalid = ValidateCall(call); !invalid.ok()) return invalid;
   try {
@@ -40,10 +46,7 @@ Status Service::Transact(const Call& call, Access access, const std::function<St
       status = store_.ReadMapSnapshot(call, fn);
     else
       status = store_.Run(call, access == Access::Write, fn);
-    if (call.reply_hint && (status.code == KYTESTORE_BUSY || status.code == KYTESTORE_UNAVAILABLE ||
-                            status.code == KYTESTORE_OUTCOME_UNKNOWN))
-      call.reply_hint->scope = control::FailureScope::Dependency;
-    return status;
+    return StoreResult(call, std::move(status));
   } catch (const StoreFailure& error) {
     return error.status;
   } catch (const std::bad_alloc&) {

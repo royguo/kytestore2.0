@@ -15,6 +15,129 @@ namespace kytestore::tests::postgres_metastore_driver {
 using namespace kyte::metastore;
 using namespace meta_fixture;
 static thread_local bool lose_commit_reply = false;
+static thread_local bool lose_create_reply = false;
+static thread_local unsigned* command_count = nullptr;
+
+static void AtomicCreateContract(MetaStoreOptions config) {
+  constexpr uint64_t scope = 71;
+  config.pool_size = 1;
+  SqlMetadataStore first(config, scope), second(config, scope);
+  Fixture f(first, second, scope);
+  const auto options = [](std::string_view name) {
+    return BlobCreateOptions{65536, ReplicaType::Replica, name, {}, 1};
+  };
+  BlobId id{}, replay{};
+  Ok(f.a->CreateBlob(f.Mut(), options("warm-a"), id));
+  Ok(f.b->CreateBlob(f.Mut(), options("warm-b"), replay));
+  // Count every libpq execution on the caller thread, including checkout/return. Demand-refill runs elsewhere.
+  unsigned commands = 0;
+  const auto op = f.Mut();
+  command_count = &commands;
+  auto status = f.a->CreateBlob(op, options("fresh"), id);
+  command_count = nullptr;
+  Ok(status);
+  assert(commands == 1 && id.high == scope);
+  Ok(f.b->CreateBlob(op, options("fresh"), replay));
+  assert(replay.low == id.low);
+  assert(f.b->CreateBlob(op, options("changed"), replay).code == KYTESTORE_CONFLICT && !replay.low);
+
+  const auto refused = f.Mut();
+  assert(f.a->CreateBlob(refused, options("fresh"), replay).code == KYTESTORE_ALREADY_EXISTS && !replay.low);
+  Ok(f.b->RenameBlob(f.Mut(), id, "fresh", "renamed-fresh"));
+  assert(f.b->CreateBlob(refused, options("fresh"), replay).code == KYTESTORE_ALREADY_EXISTS);
+  Ok(f.b->CreateBlob(f.Mut(), options("fresh"), replay));
+  assert(replay.low != id.low);
+  Ok(f.b->CreateBlob(op, options("fresh"), replay));
+  assert(replay.low == id.low);
+
+  const auto lost = f.Mut();
+  lose_create_reply = true;
+  assert(f.a->CreateBlob(lost, options("lost"), id).code == KYTESTORE_OUTCOME_UNKNOWN && !id.low);
+  assert(!lose_create_reply);
+  Ok(f.b->LookupBlobId(f.call, "lost", id));
+  Ok(f.b->CreateBlob(lost, options("lost"), replay));
+  assert(replay.low == id.low);
+
+  // A reverse-index collision is not a duplicate name. Both paths must roll back the other three rows.
+  Ok(f.a->CreateBlob(f.Mut(), options("before-collision"), id));
+  const uint64_t collision = id.low + 1;
+  Ok(first.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.Put({Table::Alias, collision, 0, "collision"}, collision);
+    return {};
+  }));
+  const auto corrupt = f.Mut();
+  assert(f.a->CreateBlob(corrupt, options("collision"), id).code == KYTESTORE_CORRUPTION && !id.low);
+  Ok(second.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Find({Table::Name, 0, 0, "collision"}) && !tx.Find({Table::Blob, collision}));
+    return {};
+  }));
+  OperationState receipt;
+  Ok(f.b->QueryOperation(
+      f.call, {corrupt.operation_id, MutationMethod::CreateBlob, {}, Arguments().Add(options("collision")).Hash()},
+      receipt));
+  assert(std::holds_alternative<OperationNotRecorded>(receipt));
+
+  SqlPool admin(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(admin.Acquire(db));
+  // Hold the schema pin past the caller's budget. The client may lose the reply; a late server cannot publish it.
+  SqlRows versions;
+  constexpr auto pin = "SELECT version FROM kyte_schema_versions WHERE component='metaserver' FOR UPDATE";
+  Ok(db->Begin());
+  Ok(db->Query(pin, {}, versions));
+  auto expired = f.Mut();
+  expired.call.timeout_us = 20000;
+  const auto timed = f.a->CreateBlob(expired, options("waited-too-long"), id);
+  assert((timed.code == KYTESTORE_OUTCOME_UNKNOWN || timed.code == KYTESTORE_DEADLINE_EXCEEDED) && !id.low);
+  Ok(db->Commit());
+  Ok(db->Begin());
+  Ok(db->Query(pin, {}, versions));
+  Ok(db->Commit());
+  assert(f.b->LookupBlobId(f.call, "waited-too-long", id).code == KYTESTORE_NOT_FOUND);
+  expired.call.timeout_us = f.call.timeout_us;
+  Ok(f.b->CreateBlob(expired, options("waited-too-long"), id));
+  Ok(f.a->CreateBlob(expired, options("waited-too-long"), replay));
+  assert(id.low == replay.low);
+
+  // A transaction-local settings change during the INSERT exercises the second authority check.
+  Ok(
+      db->Admin("CREATE FUNCTION weaken_test_commit() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN PERFORM set_config('synchronous_commit','off',true); RETURN NULL; END $$"));
+  Ok(
+      db->Admin("CREATE TRIGGER weaken_test_commit AFTER INSERT ON ms_records FOR EACH STATEMENT "
+                "EXECUTE FUNCTION weaken_test_commit()"));
+  assert(f.a->CreateBlob(f.Mut(), options("unsafe"), id).code == KYTESTORE_UNAVAILABLE && !id.low);
+  Ok(
+      db->Admin("CREATE OR REPLACE FUNCTION weaken_test_commit() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE unique_violation USING SCHEMA='public',TABLE='ms_records',"
+                "CONSTRAINT='unexpected_test_constraint'; END $$"));
+  assert(f.a->CreateBlob(f.Mut(), options("unexpected-constraint"), id).code == KYTESTORE_CORRUPTION && !id.low);
+  Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER weaken_test_commit"));
+  assert(f.b->LookupBlobId(f.call, "unsafe", id).code == KYTESTORE_NOT_FOUND);
+  assert(f.b->LookupBlobId(f.call, "unexpected-constraint", id).code == KYTESTORE_NOT_FOUND);
+  Ok(
+      db->Admin("CREATE FUNCTION skip_test_alias() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN IF get_byte(NEW.record_key,0)=" +
+                std::to_string(static_cast<unsigned>(Table::Alias)) + " THEN RETURN NULL; END IF; RETURN NEW; END $$"));
+  Ok(
+      db->Admin("CREATE TRIGGER skip_test_alias BEFORE INSERT ON ms_records FOR EACH ROW "
+                "EXECUTE FUNCTION skip_test_alias()"));
+  assert(f.a->CreateBlob(f.Mut(), options("incomplete-batch"), id).code == KYTESTORE_CORRUPTION && !id.low);
+  Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER skip_test_alias"));
+  assert(f.b->LookupBlobId(f.call, "incomplete-batch", id).code == KYTESTORE_NOT_FOUND);
+  Ok(db->Write("UPDATE kyte_schema_versions SET version=13 WHERE component='metaserver'"));
+  assert(f.a->CreateBlob(f.Mut(), options("old-schema"), id).code == KYTESTORE_UNAVAILABLE && !id.low);
+  Ok(first.ApplySchema());
+  Ok(second.CheckSchema());
+  // Schema check must also reject a routine with the right name and signature but different execution privileges.
+  Ok(db->Admin("ALTER PROCEDURE public.kyte_ms_create_blob_v1 SECURITY DEFINER"));
+  assert(first.CheckSchema().code == KYTESTORE_CONFLICT);
+  Ok(db->Admin("ALTER PROCEDURE public.kyte_ms_create_blob_v1 SECURITY INVOKER"));
+  Ok(first.CheckSchema());
+  assert(f.b->LookupBlobId(f.call, "old-schema", id).code == KYTESTORE_NOT_FOUND);
+  Ok(f.a->CreateBlob(f.Mut(), options("healthy"), id));
+  metaserver_service::ContentionContract(f);
+}
 
 static void DriverContract(MetaStoreOptions config) {
   config.pool_size = 2;
@@ -117,6 +240,7 @@ int Entry(int, char**) {
   assert(!first.CheckSchema().ok());
   Ok(first.ApplySchema());
   Ok(second.CheckSchema());
+  AtomicCreateContract(config);
   TransactionContract(first, second, call);
   IdRange ids;
   Ok(first.ReserveIds(call, IdKind::Chunk, UINT64_MAX, ids));
@@ -156,14 +280,23 @@ int Entry(int, char**) {
 
 extern "C" PGresult* __real_PQgetResult(PGconn*);
 extern "C" PGresult* __wrap_PQgetResult(PGconn* conn) {
-  using kytestore::tests::postgres_metastore_driver::lose_commit_reply;
+  using namespace kytestore::tests::postgres_metastore_driver;
   auto* result = __real_PQgetResult(conn);
-  if (result && lose_commit_reply && PQresultStatus(result) == PGRES_COMMAND_OK &&
-      std::string_view(PQcmdStatus(result)) == "COMMIT") {
+  if (result && ((lose_commit_reply && std::string_view(PQcmdStatus(result)) == "COMMIT") ||
+                 (lose_create_reply && std::string_view(PQcmdStatus(result)) == "CALL"))) {
     lose_commit_reply = false;
+    lose_create_reply = false;
     shutdown(PQsocket(conn), SHUT_RDWR);
     PQclear(result);
     return nullptr;
   }
   return result;
+}
+
+extern "C" int __real_PQsendQueryParams(PGconn*, const char*, int, const Oid*, const char* const*, const int*,
+                                        const int*, int);
+extern "C" int __wrap_PQsendQueryParams(PGconn* c, const char* sql, int n, const Oid* types, const char* const* values,
+                                        const int* lengths, const int* formats, int result_format) {
+  if (auto* count = kytestore::tests::postgres_metastore_driver::command_count) ++*count;
+  return __real_PQsendQueryParams(c, sql, n, types, values, lengths, formats, result_format);
 }

@@ -38,9 +38,9 @@ def shuffled_cycles(values, rng, count):
 
 class Cluster:
     def __init__(self, build, env, scratch, output, default_chunks=False, *, disk_options=(), image_mib=None,
-                 format_timeout_s=40):
+                 format_timeout_s=40, disk_count=7):
         self.build, self.env, self.scratch, self.output = build, env, scratch, output
-        self.disks = [f"cs{i}" for i in range(7)]
+        self.disks = [f"cs{i}" for i in range(disk_count)]
         self.roles = ["rs", "ms", "ms2", *self.disks]
         self.live, self.ids, self.generations = {}, {}, {}
         self.reservations = {}

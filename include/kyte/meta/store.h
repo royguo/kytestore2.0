@@ -161,6 +161,13 @@ using StoreRow = std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, 
                               GcStateRecord, AuditBatch>;
 using StorePage = std::vector<std::pair<StoreKey, StoreRow>>;
 
+struct BlobCreateRows {
+  StorePage::value_type operation;  // Global operation identity, canonical argument digest and tentative decision.
+  StorePage::value_type name;       // Exclusive namespace name mapped to the candidate Blob sequence.
+  StorePage::value_type blob;       // Initial state of the empty Blob, keyed by its reserved sequence.
+  StorePage::value_type alias;      // Reverse name binding used for listing and final removal.
+};
+
 // Stable allocator table key. Each kind has an independent 64-bit space within its namespace.
 enum class IdKind : uint8_t {
   Blob = 0,     // Low word of the public BlobId.
@@ -262,6 +269,9 @@ class MetadataStore {
   virtual ~MetadataStore() = default;
   // Commit the namespace high-water mark before exposing the range. On any failure the output is empty.
   virtual Status ReserveIds(const Call&, IdKind, uint64_t count, IdRange&) = 0;
+  // Atomically publish the four fresh CreateBlob records. An empty result guarantees no effect and asks the
+  // service to resolve claims in its ordinary transaction (also the default for stores without this primitive).
+  virtual std::optional<Status> TryCreateBlob(const Call&, const BlobCreateRows&) { return std::nullopt; }
   // One store belongs to one cluster namespace. Invoke the callback at most once per call.
   // Failed callbacks and pre-commit failures roll back. A lost commit reply is OutcomeUnknown.
   virtual Status Run(const Call&, bool writable, const std::function<Status(Transaction&)>&) = 0;

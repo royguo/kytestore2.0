@@ -33,6 +33,12 @@ struct PgPoolState {
 };
 
 class PgSession final : public SqlSession {
+  struct AtomicCall {
+    uint64_t timeout_us;     // Remaining caller budget at submission, in microseconds.
+    bool submitted = false;  // A transport error from this point may hide a committed mutation.
+    bool inserted = false;   // Trusted only after the final ReadyForQuery confirms autocommit.
+  };
+
  public:
   explicit PgSession(std::shared_ptr<PgPoolState> pool) : pool_(std::move(pool)) {}
   ~PgSession() override {
@@ -41,7 +47,7 @@ class PgSession final : public SqlSession {
     if (conn_ && !discard_) {
       try {
         if (PQtransactionStatus(conn_.get()) != PQTRANS_IDLE) discard_ = !Control("ROLLBACK").ok();
-        if (!discard_) discard_ = !Control("DISCARD ALL").ok();
+        if (!discard_ && needs_reset_) discard_ = !Control("DISCARD ALL").ok();
       } catch (...) {
         discard_ = true;
       }
@@ -73,6 +79,7 @@ class PgSession final : public SqlSession {
     // execution as well as socket waits. A TLS CA enables certificate and endpoint verification.
     const auto port = std::to_string(c.Port()), timeout = std::to_string(c.io_timeout_seconds);
     auto settings = "-c search_path=public -c client_min_messages=warning -c statement_timeout=" + timeout + "s";
+    if (pool_->isolation == PoolIsolation::Serializable) settings += " -c default_transaction_isolation=serializable";
     if (pool_->isolation == PoolIsolation::Maintenance) settings += " -c lock_timeout=1s";
     const char* keys[]{"host",        "port",    "dbname",           "user", "password", "connect_timeout", "sslmode",
                        "sslrootcert", "options", "application_name", nullptr};
@@ -117,6 +124,23 @@ class PgSession final : public SqlSession {
     if (!sql.starts_with("INSERT ") && !sql.starts_with("UPDATE ") && !sql.starts_with("DELETE "))
       return {Code::kInvalidArgument, "PostgreSQL write requires DML"};
     return Execute(sql, params, nullptr, affected, !transaction_);
+  }
+  Result CallAtomic(std::string_view sql, std::span<const SqlParam> params, uint64_t timeout_us,
+                    bool& inserted) override {
+    inserted = false;
+    if (transaction_ || needs_reset_ || !sql.starts_with("CALL "))
+      return {Code::kConflict, "atomic procedure requires a fresh PostgreSQL lease"};
+    if (!timeout_us) return {Code::kDeadlineExceeded, "atomic procedure deadline expired before submission"};
+    AtomicCall call{timeout_us};
+    try {
+      auto result = Execute(sql, params, nullptr, nullptr, true, false, false, &call);
+      if (result.ok()) inserted = call.inserted;
+      return result;
+    } catch (const std::bad_alloc&) {
+      if (!call.submitted) return {Code::kOutOfMemory, {}};
+      discard_ = true;
+      return kytestore::client::UnknownMutation({Code::kOutOfMemory, {}});
+    }
   }
   Result Admin(std::string_view sql) override {
     if (transaction_) return {Code::kConflict, "schema DDL requires a separate PostgreSQL lease"};
@@ -189,7 +213,7 @@ class PgSession final : public SqlSession {
                               PQstatus(conn_.get()) == CONNECTION_BAD;
     if (disconnected) discard_ = true;
     Code code = Code::kIoError;
-    if (disconnected || state == "25006" || state == "57P03")
+    if (disconnected || state == "25006" || state == "57P03" || state == "55000" || state == "42501")
       code = Code::kUnavailable;
     else if (state == "40001" || state == "40P01" || state == "55P03")
       code = Code::kBusy;
@@ -197,7 +221,9 @@ class PgSession final : public SqlSession {
       code = Code::kDeadlineExceeded;
     else if (state == "23505")
       code = Code::kAlreadyExists;
-    else if (state == "42P01")
+    else if (state == "XX001")
+      code = Code::kCorruption;
+    else if (state == "42P01" || state == "42883")
       code = Code::kNotFound;
     else if (state.starts_with("22") || state.starts_with("23"))
       code = Code::kInvalidArgument;
@@ -248,8 +274,11 @@ class PgSession final : public SqlSession {
     return out;
   }
   Result Execute(std::string_view sql, std::span<const SqlParam> params, SqlRows* rows, uint64_t* affected,
-                 bool mutation = false, bool control = false, bool binary_rows = false) {
+                 bool mutation = false, bool control = false, bool binary_rows = false, AtomicCall* atomic = nullptr) {
     if (discard_ || (failed_ && !control)) return {Code::kUnavailable, "PostgreSQL session requires rollback"};
+    // Generic SQL can acquire session locks or change settings. Only a verified transaction-local CALL may
+    // return its clean connection without a second exchange. A later generic operation still requires a reset.
+    if (!atomic) needs_reset_ = true;
     if (params.size() > 65535) return {Code::kInvalidArgument, "too many PostgreSQL parameters"};
     std::vector<std::string> text(params.size());
     std::vector<const char*> values(params.size());
@@ -275,7 +304,10 @@ class PgSession final : public SqlSession {
       }
     }
     const auto statement = NumberParameters(sql);
-    const auto deadline = Clock::now() + std::chrono::seconds(pool_->options.io_timeout_seconds);
+    const auto deadline =
+        Clock::now() + std::chrono::microseconds(std::min(atomic ? atomic->timeout_us : UINT64_MAX,
+                                                          uint64_t(pool_->options.io_timeout_seconds) * 1'000'000));
+    if (atomic) atomic->submitted = true;
     if (!PQsendQueryParams(conn_.get(), statement.c_str(), static_cast<int>(params.size()), types.data(), values.data(),
                            lengths.data(), formats.data(), binary_rows ? 1 : 0)) {
       discard_ = true;
@@ -309,6 +341,16 @@ class PgSession final : public SqlSession {
     }
     const auto status = PQresultStatus(result.get());
     if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) return SqlError(result.get(), mutation);
+    if (atomic) {
+      // CommandComplete may precede the implicit commit. Return the decision only after ReadyForQuery
+      // confirms the connection is idle. An unusable or incomplete reply cannot prove a rollback.
+      if (PQstatus(conn_.get()) != CONNECTION_OK || PQtransactionStatus(conn_.get()) != PQTRANS_IDLE ||
+          status != PGRES_TUPLES_OK || PQntuples(result.get()) != 1 || PQnfields(result.get()) != 1 ||
+          PQftype(result.get(), 0) != 16 || PQgetisnull(result.get(), 0, 0))
+        return Failure(Code::kProtocolError, "incomplete PostgreSQL autocommit result", "protocol", true);
+      atomic->inserted = *PQgetvalue(result.get(), 0, 0) == 't';
+      return {};
+    }
     if (affected) {
       const char* count = PQcmdTuples(result.get());
       uint64_t n = 0;
@@ -351,6 +393,7 @@ class PgSession final : public SqlSession {
   std::shared_ptr<PgPoolState> pool_;
   PgHandle conn_{nullptr, PQfinish};
   bool reserved_ = false, transaction_ = false, failed_ = false, discard_ = false;
+  bool needs_reset_ = false;
 };
 
 class PgPool final : public SqlPool::Driver {

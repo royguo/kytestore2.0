@@ -1241,7 +1241,7 @@ struct Cases {
 void ReplicaContract(Fixture& fixture) { Cases::Replicas(fixture); }
 void UawContract(Fixture& fixture, const std::function<void()>& lose_reply) { Cases::Uaw(fixture, lose_reply); }
 void ContentionContract(Fixture& f) {
-  // Independent MS instances may retry an InnoDB deadlock using the original operation ID.
+  // Independent MS instances can replay a database lock or serialization abort under the original operation ID.
   const auto race = [&](auto op) {
     std::array<Status, 2> results;
     std::barrier start(2);
@@ -1249,7 +1249,9 @@ void ContentionContract(Fixture& f) {
       start.arrive_and_wait();
       for (unsigned attempt = 0; attempt < 10; ++attempt) {
         results[i] = op(i, svc);
-        if (results[i].code != KYTESTORE_BUSY || !results[i].message.starts_with("MySQL")) break;
+        if (results[i].code != KYTESTORE_BUSY ||
+            (results[i].cause_code != KYTESTORE_CONFLICT && !results[i].message.starts_with("MySQL")))
+          break;
       }
     };
     std::thread first(run, 0, std::ref(*f.a)), second(run, 1, std::ref(*f.b));

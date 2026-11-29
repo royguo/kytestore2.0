@@ -6,6 +6,7 @@
 #include "kyte/meta/sql_store.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
+#include "postgres_create.h"
 #include "row_codec.h"
 
 namespace kyte::meta {
@@ -44,7 +45,9 @@ class SqlTransaction final : public Transaction {
     SqlRows rows;
     Require(db.Query((pin_schema ? pinned : sql).For(db), {}, rows));
     Require(db.CheckAuthority(rows));
-    static const auto version = std::to_string(SqlMetadataStore::kSchemaVersion);
+    static const auto pg_version = std::to_string(SqlMetadataStore::kPostgresSchemaVersion);
+    static const auto mysql_version = std::to_string(SqlMetadataStore::kCatalogSchemaVersion);
+    const auto& version = db.Postgres() ? pg_version : mysql_version;
     if (rows.size() != 1 || rows[0].size() != 2 || rows[0][1] != version)
       throw StoreFailure{{KYTESTORE_UNAVAILABLE, "MS schema version " + version + " is required"}};
   }
@@ -300,6 +303,7 @@ class SqlTransaction final : public Transaction {
 
 SqlMetadataStore::SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t ns)
     : endpoint_(options.backend + "://" + options.host + ":" + std::to_string(options.Port()) + "/" + options.database),
+      postgres_(options.backend == "postgres"),
       pool_(options, metastore::SqlPool::Isolation::Serializable),
       background_pool_(
           [&] {
@@ -375,8 +379,13 @@ Status SqlMetadataStore::Schema(bool apply) {
       auto s = backend.VerifyTable(records);
       return s.ok() ? backend.VerifyTable(allocator) : s;
     };
-    const SchemaStep steps[] = {{initialize, verify}};
-    const SchemaPlan plan{"metaserver", steps, kSchemaVersion};
+    const SchemaStep steps[] = {{initialize, verify},
+                                {[&] { return sql::PostgresCreate::Install(*db); },
+                                 [&] {
+                                   auto s = verify();
+                                   return s.ok() ? sql::PostgresCreate::Verify(*db) : s;
+                                 }}};
+    const SchemaPlan plan{"metaserver", {steps, db->Postgres() ? 2u : 1u}, kCatalogSchemaVersion};
     SqlTransaction::Require(apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan));
     return {};
   } catch (const StoreFailure& failure) {
@@ -386,6 +395,29 @@ Status SqlMetadataStore::Schema(bool apply) {
 }
 Status SqlMetadataStore::ApplySchema() { return Schema(true); }
 Status SqlMetadataStore::CheckSchema() { return Schema(false); }
+
+std::optional<Status> SqlMetadataStore::TryCreateBlob(const Call& call, const BlobCreateRows& rows) {
+  if (!postgres_) return std::nullopt;
+  if (!namespace_id_ || call.namespace_id != namespace_id_)
+    return Status{KYTESTORE_NAMESPACE_MISMATCH, "wrong MS store namespace"};
+  const v2::local::IoDeadline deadline(call.timeout_us);
+  if (!deadline.Remaining()) return Status{KYTESTORE_DEADLINE_EXCEEDED, "CreateBlob expired before checkout"};
+  try {
+    std::unique_ptr<SqlSession> db;
+    SqlTransaction::Require(pool_.Acquire(db));
+    bool inserted = false;
+    SqlTransaction::Require(sql::PostgresCreate::Insert(*db, namespace_id_, rows, deadline, inserted));
+    // The PL/pgSQL exception block rolls back all four rows before reporting a primary-key collision.
+    // Releasing this lease before falling back also permits a one-connection pool to make progress.
+    if (!inserted) return std::nullopt;
+    return Status{};
+  } catch (const StoreFailure& failure) {
+    LogFailure(call, true, "create_blob", failure);
+    return failure.status;
+  } catch (const std::bad_alloc&) {
+    return Status{KYTESTORE_OUT_OF_MEMORY, "CreateBlob encoding allocation failed"};
+  }
+}
 
 Status SqlMetadataStore::Run(const Call& call, bool writable, const std::function<Status(Transaction&)>& action) {
   return Execute(call, writable ? Access::Write : Access::Read, action);

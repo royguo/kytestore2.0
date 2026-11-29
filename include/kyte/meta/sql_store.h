@@ -9,9 +9,11 @@ namespace kyte::meta {
 // ApplySchema is an explicit deployment step. Serving a different or missing schema fails closed.
 class SqlMetadataStore final : public MetadataStore {
  public:
-  static constexpr uint32_t kSchemaVersion = 13;
+  static constexpr uint32_t kCatalogSchemaVersion = 13;
+  static constexpr uint32_t kPostgresSchemaVersion = kCatalogSchemaVersion + 1;
   SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t namespace_id);
   Status ReserveIds(const Call&, IdKind, uint64_t count, IdRange&) override;
+  std::optional<Status> TryCreateBlob(const Call&, const BlobCreateRows&) override;
   Status ApplySchema();
   Status CheckSchema();
   Status Run(const Call&, bool writable, const std::function<Status(Transaction&)>&) override;
@@ -26,6 +28,7 @@ class SqlMetadataStore final : public MetadataStore {
   Status Schema(bool apply);
   void LogFailure(const Call&, bool writable, const char* stage, const StoreFailure&);
   std::string endpoint_;
+  bool postgres_;
   metastore::SqlPool pool_;
   metastore::SqlPool background_pool_;
   uint64_t namespace_id_;

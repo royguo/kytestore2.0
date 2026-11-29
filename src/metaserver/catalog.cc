@@ -7,7 +7,7 @@
 
 namespace kyte::meta {
 // A committed receipt remains replayable even if this process has exhausted its cache.
-Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions& o, BlobId& out) {
+Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions& o, BlobId& out) try {
   out = {};
   if (auto invalid = ValidateCall(m.call); !invalid.ok()) return invalid;
   if (!m.operation_id.high && !m.operation_id.low) return {KYTESTORE_INVALID_ARGUMENT, "missing operation ID"};
@@ -54,10 +54,32 @@ Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions
     if (!s.ok()) return s;
   }
   auto call = m.call;
+  BlobCreateRows rows;
+  rows.operation = {OpKey(0, m.operation_id), OperationRecord{method, digest, CompletedOperation{validation, {}}}};
+  auto& receipt = std::get<OperationRecord>(rows.operation.second);
+  if (validation.ok()) {
+    const BlobId candidate{namespace_id_, id};
+    std::get<CompletedOperation>(receipt.state).value = candidate;
+    BlobRecord blob;
+    blob.state.blob = candidate;
+    blob.state.capacity_bytes = o.capacity_bytes;
+    blob.state.replica_type = o.replica_type;
+    blob.state.replica_count = BlobValidation::ResolveReplicaCount(o.replica_type, o.replica_count);
+    blob.state.ec = ec;
+    blob.state.map_version = BlobState::kInitialMapVersion;
+    blob.state.link_count = 1;
+    rows.name = {StoreKey{Table::Name, 0, 0, std::string(o.blob_name)}, id};
+    rows.blob = {StoreKey{Table::Blob, id}, std::move(blob)};
+    rows.alias = {StoreKey{Table::Alias, id, 0, rows.name.first.name}, id};
+    call.timeout_us = deadline.Remaining();
+    if (auto published = store_.TryCreateBlob(call, rows)) {
+      if (published->ok()) return deliver(receipt.state);
+      return StoreResult(call, std::move(*published));
+    }
+  }
+  // A confirmed collision has committed nothing. Resolve it with the original candidate and time budget.
   call.timeout_us = deadline.Remaining();
-  const auto operation = OpKey(0, m.operation_id);
-  OperationRecord receipt{method, digest, CompletedOperation{validation, {}}};
-  if (validation.ok()) std::get<CompletedOperation>(receipt.state).value = BlobId{namespace_id_, id};
+  const auto& operation = rows.operation.first;
   auto s = Transact(call, Access::Write, [&](Transaction& tx) -> Status {
     // Claim the operation before the name. The tentative success is invisible until the name, Blob and alias
     // commit with it. An occupied name changes only our own receipt to a durable rejection.
@@ -68,28 +90,21 @@ Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions
       return {};
     }
     if (!validation.ok()) return {};
-    StoreKey name{Table::Name, 0, 0, std::string(o.blob_name)};
-    if (!tx.InsertIfAbsent(name, id)) {
+    if (!tx.InsertIfAbsent(rows.name.first, rows.name.second)) {
       receipt.state = CompletedOperation{{KYTESTORE_ALREADY_EXISTS, "blob name is occupied"}, {}};
       tx.Put(operation, receipt);
       return {};
     }
-    BlobRecord blob;
-    blob.state.blob = {namespace_id_, id};
-    blob.state.capacity_bytes = o.capacity_bytes;
-    blob.state.replica_type = o.replica_type;
-    blob.state.replica_count = BlobValidation::ResolveReplicaCount(o.replica_type, o.replica_count);
-    blob.state.ec = ec;
-    blob.state.map_version = BlobState::kInitialMapVersion;
-    blob.state.link_count = 1;
-    StorePage rows;
-    rows.reserve(2);
-    rows.emplace_back(StoreKey{Table::Blob, id}, std::move(blob));
-    rows.emplace_back(StoreKey{Table::Alias, id, 0, std::move(name.name)}, id);
-    tx.InsertNew(std::move(rows));
+    StorePage fresh;
+    fresh.reserve(2);
+    fresh.push_back(std::move(rows.blob));
+    fresh.push_back(std::move(rows.alias));
+    tx.InsertNew(std::move(fresh));
     return {};
   });
   return s.ok() ? deliver(receipt.state) : s;
+} catch (const std::bad_alloc&) {
+  return {KYTESTORE_OUT_OF_MEMORY, {}};
 }
 Status Service::LookupBlobId(const Call& c, std::string_view name, BlobId& out) {
   out = {};

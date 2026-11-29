@@ -36,6 +36,11 @@ class SqlSession {
     return QueryBound(sql, params, rows);
   }
   virtual Result WriteBound(std::string_view, std::span<const SqlParam>, uint64_t* affected = nullptr) = 0;
+  // Invoke a trusted, transaction-local procedure on a fresh lease. Its single bool output is valid only after
+  // autocommit acknowledgement. A disconnect following submission leaves the mutation outcome unknown.
+  virtual Result CallAtomic(std::string_view, std::span<const SqlParam>, uint64_t, bool&) {
+    return {Code::kUnsupported, "atomic procedure calls are unavailable"};
+  }
   virtual Result Admin(std::string_view) = 0;
   virtual Result Savepoint() = 0;
   virtual Result RollbackToSavepoint() = 0;

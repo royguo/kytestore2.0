@@ -105,6 +105,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   using Access = MetadataStore::Access;
   using Targets = std::vector<root::LiveDisk>;
   Status ValidateCall(const Call&) const;
+  static Status StoreResult(const Call&, Status);
   Status Transact(const Call&, Access, const std::function<Status(Transaction&)>&);
   Status ChangeState(const Mutation&, MutationMethod, uint64_t scope, const Arguments&, Change&, const Action&,
                      const Before& = {});
