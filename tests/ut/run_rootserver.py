@@ -13,7 +13,7 @@ import tempfile
 import time
 import uuid
 
-from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
+from aio_image import FRESH_DISK_START_SECONDS, SDK_CONTRACT_RATES, create_image, disk_args
 from postgres_fixture import sql
 
 
@@ -217,100 +217,99 @@ def siblings(a, b):
     expect(b, sibling.fields(token), 4)
 
 
-def live_cs(binary, client, a, b, stop_first):
-    with tempfile.TemporaryDirectory(prefix="root-cs.", dir=Path.cwd()) as tmp:
+@contextmanager
+def membership_cs(binary, roots):
+    # The C and C++ probes write at most 4 MiB per Chunk. Small reservations leave room for their concurrent
+    # Chunks and keep first-boot zeroing proportional to this test's workload.
+    with tempfile.TemporaryDirectory(prefix="rs-cs.", dir=os.environ.get("KYTE_TEST_DATA")) as tmp:
         path = Path(tmp)
-        data, meta, node = path / "data", path / "meta", path / "node"
-        create_image(data)
-        with (path / "cs.log").open("w+") as log:
-            argv = [binary, *disk_args(data, meta), *SDK_CONTRACT_RATES, "--format-spdk", "--heartbeat-interval-seconds=1",
-                    f"--rootserver-endpoints=localhost:{a},127.0.0.1:{b}", f"--node-config-dir={node}"]
-            proc = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT)
-            try:
-                def wait_log(pattern):
-                    deadline = time.monotonic() + 20
-                    while time.monotonic() < deadline:
-                        output = (path / "cs.log").read_text()
-                        match = re.search(pattern, output)
-                        if match:
-                            return match.groups()
-                        assert proc.poll() is None, output
-                        time.sleep(0.03)
-                    raise AssertionError(output)
+        data = path / "data"
+        create_image(data, 128)
+        args = [binary, *disk_args(data, path / "meta"), *SDK_CONTRACT_RATES, "--spdk-chunk-mib=8",
+                "--format-spdk", f"--node-config-dir={path / 'node'}", f"--rootserver-endpoints={roots}",
+                "--heartbeat-interval-seconds=1"]
+        log_path = path / "cs.log"
+        with log_path.open("w") as log:
+            cs = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
 
-                node_id, disk_id = wait_log(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})")
-                port, = wait_log(r"listening 127\.0\.0\.1:(\d+)")
-                route = ["RESOLVE", node_id, disk_id]
-                assert expect(b, route)[3:5] == ("127.0.0.1", int(port))
-                stop_first()
-                # The original lease is two seconds. Only a renewal at the surviving RS keeps it live.
-                time.sleep(2.5)
-                assert expect(b, route)[4] == int(port)
-                subprocess.run([client, "--case", "client_c", port], check=True, timeout=30)
-                subprocess.run([client, "--case", "sdk", "exercise", port], check=True, timeout=30)
+            def wait(pattern, seconds=15):
+                deadline = time.monotonic() + seconds
+                while True:
+                    content = log_path.read_text()
+                    if cs.poll() is not None:
+                        raise AssertionError(f"CS exited with {cs.returncode} waiting for {pattern}\n{content}")
+                    match = re.search(pattern, content)
+                    if match:
+                        return match.groups()
+                    if time.monotonic() >= deadline:
+                        raise AssertionError(f"CS did not log {pattern} within {seconds} s\n{content}")
+                    time.sleep(0.05)
+
+            try:
+                # First boot zeroes the complete AIO image before opening the listener. Membership has its own deadline.
+                port, = wait(r"listening 127\.0\.0\.1:(\d+)", FRESH_DISK_START_SECONDS)
+                yield port, wait
             finally:
-                proc.terminate()
-                assert proc.wait(timeout=20) == 0
+                cs.terminate()
+                try:
+                    cs.wait(timeout=20)
+                except subprocess.TimeoutExpired:
+                    cs.kill()
+                    cs.wait()
+            assert cs.returncode == 0, log_path.read_text()
+
+
+def live_cs(binary, client, a, b, stop_first):
+    with membership_cs(binary, f"localhost:{a},127.0.0.1:{b}") as (port, wait):
+        node_id, disk_id = wait(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})", 20)
+        route = ["RESOLVE", node_id, disk_id]
+        assert expect(b, route)[3:5] == ("127.0.0.1", int(port))
+        stop_first()
+        # The original lease is two seconds. Only a renewal at the surviving RS keeps it live.
+        time.sleep(2.5)
+        assert expect(b, route)[4] == int(port)
+        subprocess.run([client, "--case", "client_c", port], check=True, timeout=30)
+        subprocess.run([client, "--case", "sdk", "exercise", port], check=True, timeout=30)
 
 
 def cs_before_root(binary, client, rs):
-    with socket.socket() as reserve:
+    with socket.socket() as reserve, socket.socket() as meta, socket.socket() as losing_ms:
+        # Keep the offline RS port reserved until the test explicitly starts its listener.
         reserve.bind(("127.0.0.1", 0))
         root_port = reserve.getsockname()[1]
-    with tempfile.TemporaryDirectory(prefix="cs-before-rs.", dir=Path.cwd()) as tmp, socket.socket() as meta, socket.socket() as losing_ms:
         meta.bind(("127.0.0.1", 0))
         meta_port = meta.getsockname()[1]
         # This loopback address sorts before the healthy MS in the RS directory.
         losing_ms.bind(("127.0.0.0", 0))
         losing_ms.listen(4)
         losing_ms.settimeout(8)
-        path = Path(tmp)
-        data = path / "data"
-        create_image(data)
-        with (path / "cs.log").open("w+") as log:
-            args = [binary, *disk_args(data, path / "meta"), *SDK_CONTRACT_RATES, "--format-spdk", f"--node-config-dir={path/'node'}",
-                    f"--rootserver-endpoints=127.0.0.1:{root_port}", "--heartbeat-interval-seconds=1"]
-            cs = subprocess.Popen(args, stdout=log, stderr=subprocess.STDOUT)
-            try:
-                def wait(pattern):
-                    deadline = time.monotonic() + 15
-                    while time.monotonic() < deadline:
-                        content = (path / "cs.log").read_text()
-                        match = re.search(pattern, content)
-                        if match:
-                            return match.groups()
-                        assert cs.poll() is None, content
-                        time.sleep(0.05)
-                    raise AssertionError(content)
-                port, = wait(r"listening 127\.0\.0\.1:(\d+)")
-                wait(r"root_heartbeat .*code=unavailable")
-                subprocess.run([client,"--case","sdk","awaiting-membership",port],check=True,timeout=8)
-                with running(rs,root_port):
-                    node_id,disk_id = wait(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})")
-                    assert expect(root_port,["RESOLVE",node_id,disk_id])[4] == int(port)
-                    wait(r"meta_heartbeat .*code=unavailable")
-                    meta.listen(4)
-                    expect(root_port, ["META", "127.0.0.0", losing_ms.getsockname()[1], identity(), 1, 60])
-                    expect(root_port, ["META", "127.0.0.1", meta_port, identity(), 1, 60])
-                    meta.settimeout(8)
-                    for listener in (losing_ms, losing_ms, meta):
-                        conn, _ = listener.accept()
-                        with conn:
-                            conn.settimeout(4)
-                            with conn.makefile("rb") as stream:
-                                frame = stream.read(384)
-                            assert len(frame) == 384
-                            version, op, node, disk, session, scope = frame.rstrip(b"\0").decode().split("\t")
-                            assert (version, op, node, disk) == ("KMS3", "HEARTBEAT", node_id, disk_id)
-                            assert int(scope) == TEST_SCOPE
-                            cursor = f"{int(disk, 16)-1:032x}"
-                            assert expect(root_port, ["LIST", cursor, 1])[7][0][4] == int(session)
-                            if listener is meta:
-                                conn.sendall(f"KMS3\tACK\t{session}\t0\t{scope}\t2\t0".encode().ljust(384, b"\0"))
-                    subprocess.run([client,"--case","client_c",port],check=True,timeout=20)
-            finally:
-                cs.terminate()
-                assert cs.wait(timeout=15) == 0
+        with membership_cs(binary, f"127.0.0.1:{root_port}") as (port, wait):
+            wait(r"root_heartbeat .*code=unavailable")
+            subprocess.run([client, "--case", "sdk", "awaiting-membership", port], check=True, timeout=8)
+            reserve.close()
+            with running(rs, root_port):
+                node_id, disk_id = wait(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})")
+                assert expect(root_port, ["RESOLVE", node_id, disk_id])[4] == int(port)
+                wait(r"meta_heartbeat .*code=unavailable")
+                meta.listen(4)
+                expect(root_port, ["META", "127.0.0.0", losing_ms.getsockname()[1], identity(), 1, 60])
+                expect(root_port, ["META", "127.0.0.1", meta_port, identity(), 1, 60])
+                meta.settimeout(8)
+                for listener in (losing_ms, losing_ms, meta):
+                    conn, _ = listener.accept()
+                    with conn:
+                        conn.settimeout(4)
+                        with conn.makefile("rb") as stream:
+                            frame = stream.read(384)
+                        assert len(frame) == 384
+                        version, op, node, disk, session, scope = frame.rstrip(b"\0").decode().split("\t")
+                        assert (version, op, node, disk) == ("KMS3", "HEARTBEAT", node_id, disk_id)
+                        assert int(scope) == TEST_SCOPE
+                        cursor = f"{int(disk, 16)-1:032x}"
+                        assert expect(root_port, ["LIST", cursor, 1])[7][0][4] == int(session)
+                        if listener is meta:
+                            conn.sendall(f"KMS3\tACK\t{session}\t0\t{scope}\t2\t0".encode().ljust(384, b"\0"))
+                subprocess.run([client, "--case", "client_c", port], check=True, timeout=20)
 
 
 def missing_storage(a, b):

@@ -915,7 +915,7 @@ Result PhotonSpdkChunkFS::Initialize(const SpdkChunkOptions& options, ImageOpene
   }
   p.bdev = true;  // finish also releases resources allocated by failed initialization.
   {
-    Impl::Completion done(&p);
+    Impl::Completion done(&p, "spdk_bdev_init");
     spdk_bdev_initialize(Impl::Completion::Done, &done);
     rc = done.Wait();
   }
@@ -994,7 +994,7 @@ Result PhotonSpdkChunkFS::Initialize(const SpdkChunkOptions& options, ImageOpene
       Close();
       return SpdkRuntime::Error("format probe DMA", ENOMEM);
     }
-    Impl::Completion done(&p);
+    Impl::Completion done(&p, "spdk_format_probe_read");
     rc = spdk_bdev_read(p.device_desc, p.device_channel, header, 0, kPageBytes, Impl::Completion::Bdev, &done);
     if (rc) done.Finish(rc);
     rc = done.Wait();
@@ -1019,8 +1019,9 @@ Result PhotonSpdkChunkFS::Initialize(const SpdkChunkOptions& options, ImageOpene
   std::strcpy(bs_opts.bstype.bstype, SpdkMappingFormat::kStoreType);
   bs_opts.max_channel_ops = std::max<uint32_t>(128, options.max_inflight_io * 2);
   {
-    Impl::Completion done(&p);
-    if (options.device == SpdkChunkOptions::Device::Malloc || options.format)
+    const bool initialize = options.device == SpdkChunkOptions::Device::Malloc || options.format;
+    Impl::Completion done(&p, initialize ? "spdk_blobstore_init" : "spdk_blobstore_load");
+    if (initialize)
       spdk_bs_init(bs_device, &bs_opts, Impl::Completion::Store, &done);
     else
       spdk_bs_load(bs_device, &bs_opts, Impl::Completion::Store, &done);

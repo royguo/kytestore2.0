@@ -19,6 +19,8 @@ python3 tests/ut/with_postgres.py ctest --test-dir build --output-on-failure
 
 The fixture runs native `initdb` and `pg_ctl` on a private loopback port and removes its directory when the command exits. Its default data directory is on `/dev/shm`. Give tmpfs enough capacity for the catalog and WAL, or set `KYTE_TEST_PG_DATA_ROOT` to a writable disk directory. Concurrent runs have independent directories, port numbers and credentials. The normal WAL and sync settings remain enabled. This covers a database process crash while the host is up. Use a disk-backed primary for storage latency or persistence across a host restart. CS data images stay on the direct-I/O test disk. [Metastore](../docs/publish/metastore.md)
 
+The `rootserver_process` integration case formats a 128 MiB SPDK AIO image under `KYTE_TEST_DATA` or the system temporary directory. First boot gets the shared 60-second disk startup budget. Registration and heartbeat checks start after the CS listener opens and have their own deadlines.
+
 ## Independent chaos suites
 
 The acceptance records identify the seeds, binaries and byte-level checks for each campaign. [Writer takeover at target directory scale](chaos/results/2026-11-26-writer-takeover/acceptance.json) · [November 25 campaign](chaos/results/2026-11-25-sdk-and-cluster/acceptance.json) · [Audit findings](../docs/discussion/blob-stack-audit.md)
