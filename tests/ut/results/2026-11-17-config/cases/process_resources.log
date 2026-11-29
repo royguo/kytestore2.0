@@ -1,2 +1,0 @@
-NUMA apply=ok 
-PASS resource preflight, FD accounting, owner/helper isolation and scoped restoration

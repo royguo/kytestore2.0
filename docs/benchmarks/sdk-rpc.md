@@ -166,7 +166,7 @@ Both runs used Linux 5.15.120 on an Intel Xeon Platinum 8582C, with CPUs 0–31 
 | 3 | 2.5 | 8.0 | 404.0 | 396.5 | 586.5 | 634.5 |
 | 4 | 3.0 | 8.5 | 120,910.5 | 602.5 | 121,212.5 | 866.5 |
 
-With all four reads outstanding, the healthy peer received the request before the stalled peer was released in every pooled round. With no held reads the median callback was 202.5 µs slower in this sample. Ten observations on a shared host measure this scheduling case only. [All 60 observations](../../tests/experiments/results/2026-11-26-sdk-rpc-scheduling.csv)
+With all four reads outstanding, the healthy peer received the request before the stalled peer was released in every pooled round. With no held reads the median callback was 202.5 µs slower in this sample. Ten observations on a shared host measure this scheduling case only. [All 60 observations](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-26-sdk-rpc-scheduling.csv)
 
 The `slow_disk_isolation` regression in `sdk_chaos` uses one physical network thread. At an RPC limit of two, it requires the healthy read to finish while the slow peer is still held. At a limit of one, it verifies that the second disk waits and then completes. Both paths check returned bytes and peak slot usage. Run the following command from a fault-enabled build. [Regression fixture](../../tests/chaos/sdk_chaos.cc)
 

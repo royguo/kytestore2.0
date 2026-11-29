@@ -1,9 +1,0 @@
-[1/9] Linking CXX executable metadata_bench
-[2/9] Linking CXX executable kyte_chunk_demo
-[3/9] Linking CXX executable kyte_photon_kv_bench
-[4/9] Linking CXX executable kytestore_chunkserver
-[5/9] Linking CXX executable kyte_spdk_demo
-[6/9] Linking CXX executable kyte_aio_submit_probe
-[7/9] Linking CXX executable chunkserver_mixed_bench
-[8/9] Linking CXX executable kyte_spdk_layers_bench
-[9/9] Linking CXX executable kytestore_ut

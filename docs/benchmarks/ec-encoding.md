@@ -107,7 +107,7 @@ One RS, two MS processes and 14 CS processes ran on loopback TCP with MySQL 8.4.
 | `67177e3` | 2,304 | 543 µs | 1,592 µs | 3,749 µs | 681 µs |
 | `d1963c0` | 2,304 | 157 µs | 751 µs | 1,465 µs | 252 µs |
 
-Every pair showed a lower median. The optimized run medians ranged from 152 to 322 µs. These measurements cover a single writer at queue depth one. Peak throughput and physical NVMe latency require separate measurements. [Per-call offsets and durations, gzipped CSV](../../tests/benchmarks/results/2026-11-26-uaw-append/append.csv.gz)
+Every pair showed a lower median. The optimized run medians ranged from 152 to 322 µs. These measurements cover a single writer at queue depth one. Peak throughput and physical NVMe latency require separate measurements. [Per-call offsets and durations, gzipped CSV](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-26-uaw-append/append.csv.gz)
 
 ### Isolated encoder
 
@@ -121,7 +121,7 @@ The encoder processed one untimed warm-up stripe and 36 measured stripes per sam
 
 At 4 KiB, the first 127 appends publish a tail digest. Hashing every prefix processes 31.75 MiB per stripe. Extending the last acknowledged digest processes 508 KiB. Preparing a write leaves that acknowledged state available for a retry. The last append emits full-stripe parity and needs no tail digest.
 
-In a five-sample isolation run, moving just the packet-offset calculation outside the innermost parity loop reduced the full-stripe case from 3.22 to 1.20 ms. The same change took the 4 KiB case to 29.12 ms. The rest of the small-Append gain includes incremental hashing and redo buffer construction. [Encoder timings and output checksums](../../tests/benchmarks/results/2026-11-26-uaw-append/encoder.csv)
+In a five-sample isolation run, moving just the packet-offset calculation outside the innermost parity loop reduced the full-stripe case from 3.22 to 1.20 ms. The same change took the 4 KiB case to 29.12 ms. The rest of the small-Append gain includes incremental hashing and redo buffer construction. [Encoder timings and output checksums](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-26-uaw-append/encoder.csv)
 
 ### Reproduction
 

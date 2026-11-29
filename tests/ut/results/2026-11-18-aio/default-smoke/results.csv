@@ -1,3 +1,0 @@
-suite,trial,backend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
-chunkserver,1,spdk-aio,chunks,append,2,64,2,2,65536,32,118.676,936.827,3572.07,0.015057,100916,32,32,0,0,0,0
-chunkserver,1,spdk-aio,chunks,read,2,64,2,2,65536,32,182.131,657.187,1291.71,0.011236,100916,32,32,0,0,0,0

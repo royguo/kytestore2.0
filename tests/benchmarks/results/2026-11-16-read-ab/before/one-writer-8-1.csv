@@ -1,2 +1,0 @@
-mode,connections,attempts,success,conflicts,errors,bytes,seconds,success_ops_s,MiB_s,p50_us,p99_us,p999_us,cpu_s,cpu_percent_one_core,maxrss_KiB,checkpoint_interval_us,extra_records,checkpoint_generation,os_voluntary_switches,os_involuntary_switches,initial_bytes,read_offset,read_success,write_success,read_p99_us,read_p999_us,write_p99_us,write_p999_us
-one-writer,9,9000,9000,0,0,4096,3.13222,2873.36,11.2241,2738.27,8675.12,16984.9,0.702516,22.4287,4408,0,0,0,17861,8,65536,0,8000,1000,8675.12,16984.9,8499.51,15104.7

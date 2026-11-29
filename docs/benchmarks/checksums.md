@@ -15,7 +15,7 @@ Measured on 2026-11-17.
 
 Archived on 2026-11-17. Tested builds, media and raw measurements are identified in the [build record](chunkserver-io.md#client-and-crc-provenance)
 
-On 2026-11-17, three sequential comparison rounds ran on the same host using uncommitted project changes. The archive records the raw logs, CSVs and binary SHA256 values. The old path used the preserved executable and Client `.so`. The new server supported only wire v3. The comparison used the old binary to exercise the previous protocol. The temporary baseline directory also retained the original CRC source. [Artifacts and provenance](../../tests/benchmarks/results/2026-11-17-rpc-crc/provenance.json)
+On 2026-11-17, three sequential comparison rounds ran on the same host using uncommitted project changes. The archive records the raw logs, CSVs and binary SHA256 values. The old path used the preserved executable and Client `.so`. The new server supported only wire v3. The comparison used the old binary to exercise the previous protocol. The temporary baseline directory also retained the original CRC source. [Artifacts and provenance](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-17-rpc-crc/provenance.json)
 
 ### CRC microbenchmark
 
@@ -98,7 +98,7 @@ python3 tests/benchmarks/summarize.py OUTPUT_DIR/before
 python3 tests/benchmarks/summarize.py OUTPUT_DIR/after
 ```
 
-Both set of build directories should provide `kyte_localkv_bench` and `kyte_photon_kv_bench`. If the after directory also contains `kyte_localkv_portable_bench` compiled with `KYTE_CRC32C_FORCE_PORTABLE`, the scripts should also be measured. The results are located in `tests/benchmarks/results/2026-11-16-crc-ab/`.
+Both set of build directories should provide `kyte_localkv_bench` and `kyte_photon_kv_bench`. If the after directory also contains `kyte_localkv_portable_bench` compiled with `KYTE_CRC32C_FORCE_PORTABLE`, the scripts should also be measured. [Archived CRC comparison](https://github.com/royguo/kytestore2.0/tree/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-16-crc-ab)
 
 ### CRC CPU cost (median of three runs)
 

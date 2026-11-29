@@ -1,2 +1,0 @@
-[2026-11-17 22:04:28.441690] bdev_malloc.c: 813:create_malloc_disk: *ERROR*: malloc_buf spdk_zmalloc() failed
-attach SPDK device: Cannot allocate memory

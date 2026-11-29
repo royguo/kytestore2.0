@@ -53,7 +53,7 @@ Snapshot replication is performed by the owner, and the background thread only w
 
 ### Environment and limitations
 
-2026-11-16 dot Cloud Linux x86_64, CPU reported Intel Xeon Platinum 8573C. Actual quota/neighbor load unknown. The working directory uses an overlay filesystem, with the underlying medium unknown. Versions of GCC/kernel/CMake, as well as the parent commit, can be found in `tests/benchmarks/results/2026-11-16/environment.txt`. Release `-O3 -DNDEBUG`. Photon epoll + Linux native AIO, O_DIRECT. No use of SPDK, RDMA, real remote network, EC, persistent ACK, or resumed writing.
+2026-11-16 dot Cloud Linux x86_64, CPU reported Intel Xeon Platinum 8573C. Actual quota/neighbor load unknown. The working directory uses an overlay filesystem, with the underlying medium unknown. Release `-O3 -DNDEBUG`. Photon epoll + Linux native AIO, O_DIRECT. No use of SPDK, RDMA, real remote network, EC, persistent ACK, or resumed writing. [Build versions and parent commit](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-16/environment.txt)
 
 The SDK and Server operate within the same process and under the same owner, communicating via real sockets. This facilitates verifying owner-confinement and coroutine interleaving. However, it involves the client's CPU, and it cannot represent the upper limit of independent client-server deployments. O_DIRECT bypassing the client's file page cache does not mean that the underlying device/host cache has been cleared. There is no CPU pinning. Currently, CRC32C is implemented bitwise. The performance results should not be regarded as the ultimate limit after hardware CRC optimization.
 

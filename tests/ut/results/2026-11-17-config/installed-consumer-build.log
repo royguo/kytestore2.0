@@ -1,4 +1,0 @@
-[1/4] Building C object CMakeFiles/installed_consumer.dir/workspace/kytestore2.0/tests/ut/client_c_test.c.o
-[2/4] Building CXX object CMakeFiles/installed_consumer.dir/main.cc.o
-[3/4] Building CXX object CMakeFiles/installed_consumer.dir/workspace/kytestore2.0/tests/ut/sdk_test.cc.o
-[4/4] Linking CXX executable installed_consumer

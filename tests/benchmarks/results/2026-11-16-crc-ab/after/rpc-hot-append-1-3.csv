@@ -1,2 +1,0 @@
-mode,connections,attempts,success,conflicts,errors,bytes,seconds,success_ops_s,MiB_s,p50_us,p99_us,p999_us,cpu_s,cpu_percent_one_core,maxrss_KiB,checkpoint_interval_us,extra_records,checkpoint_generation,os_voluntary_switches,os_involuntary_switches
-hot-append,1,1000,1000,0,0,4096,0.221508,4514.5,17.6348,174.986,740.06,3759.74,0.06956,31.4029,3892,0,0,0,1927,3

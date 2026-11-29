@@ -14,7 +14,8 @@ __pycache__/
 /tmp/
 core
 core.*
-# Raw benchmark logs under tests/benchmarks/results are intentionally tracked.
+# Test runs write disposable output. Publish selected measurements under docs/benchmarks.
+/tests/**/results/
 
 # Local reference material
 /review/

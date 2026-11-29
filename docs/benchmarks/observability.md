@@ -15,7 +15,7 @@ Sampling cost, queue metrics, tracing and idle wakeups. Each entry identifies th
 
 Measured on 2026-11-23.
 
-Five alternating pairs ran on November 23, 2026, from 18:53:30 to 18:54:13 Beijing time. Both Release builds used Clang 16 and libc++ and included the same single-disk directory changes on top of `e835c57`. The second build made RTC event recording opt-in for tests, reused request timing and correlation data, parked the idle metrics helper and suppressed inactive log details. The server binaries, common Client and driver are identified by SHA-256. [Manifest](../../tests/benchmarks/results/2026-11-23-observability/run.json)
+Five alternating pairs ran on November 23, 2026, from 18:53:30 to 18:54:13 Beijing time. Both Release builds used Clang 16 and libc++ and included the same single-disk directory changes on top of `e835c57`. The second build made RTC event recording opt-in for tests, reused request timing and correlation data, parked the idle metrics helper and suppressed inactive log details. The server binaries, common Client and driver are identified by SHA-256. [Manifest](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-23-observability/run.json)
 
 | SDK workload | Before MiB/s | After MiB/s | Before p50 / p99 µs | After p50 / p99 µs |
 |---|---:|---:|---:|---:|
@@ -24,12 +24,12 @@ Five alternating pairs ran on November 23, 2026, from 18:53:30 to 18:54:13 Beiji
 | 64 KiB Append, four callers | 237.87 | 257.99 | 984 / 2,084 | 906 / 1,762 |
 | 64 KiB Read, four callers | 267.64 | 279.80 | 879 / 1,645 | 868 / 1,605 |
 
-Each cell is the median of five runs for that variant. The SDK verified each Read against the payload written at that offset. Business, service and transport error deltas were zero. Device and scheduling variation was visible in individual runs. These timings show the end-to-end behavior for two workloads; they cannot isolate a per-request nanosecond cost for tracing. [All trials](../../tests/benchmarks/results/2026-11-23-observability/trials.csv)
+Each cell is the median of five runs for that variant. The SDK verified each Read against the payload written at that offset. Business, service and transport error deltas were zero. Device and scheduling variation was visible in individual runs. These timings show the end-to-end behavior for two workloads; they cannot isolate a per-request nanosecond cost for tracing. [All trials](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-23-observability/trials.csv)
 
 Two independent observations measure work removed directly:
 
 - With Remote Write unset and a 30-second reporting period, the metrics thread made 49–50 voluntary context switches during a one-second idle window before the change and zero in each of five windows afterward. The measurement uses the metrics thread's Linux `status` counters after the startup snapshot has been processed.
-- With a one-second reporting period and no SDK traffic, three successive complete summaries had 39 lines each before the change and 14, 13 and 13 after it. Each former window included 13 inactive operation rows and seven inactive queue rows. Each new window contained zero rows of either kind. [Idle windows](../../tests/benchmarks/results/2026-11-23-observability/run.json)
+- With a one-second reporting period and no SDK traffic, three successive complete summaries had 39 lines each before the change and 14, 13 and 13 after it. Each former window included 13 inactive operation rows and seven inactive queue rows. Each new window contained zero rows of either kind. [Idle windows](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-23-observability/run.json)
 
 ### Workload and reproduction
 
@@ -51,13 +51,13 @@ Separate correctness checks covered explicit tracing with metrics sampling disab
 
 Measured on 2026-11-22.
 
-On November 22, 2026, the Release Chunk SDK and ChunkServer ran on loopback TCP against direct-I/O SPDK AIO images on `/data00` (ext4 on `/dev/vdb`). The build used wire v13, Client ABI 5 and the working tree based on main at `bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63`. Fault injection was disabled. The benchmark and Client library fingerprints, kernel, configuration and start/end times are recorded with the results. [Run metadata](../../tests/benchmarks/results/2026-11-22-rpc-tracing/run.json)
+On November 22, 2026, the Release Chunk SDK and ChunkServer ran on loopback TCP against direct-I/O SPDK AIO images on `/data00` (ext4 on `/dev/vdb`). The build used wire v13, Client ABI 5 and the working tree based on main at `bd095cfe131ac789c77fa4b0c09ffe2c9c82ba63`. Fault injection was disabled. The benchmark and Client library fingerprints, kernel, configuration and start/end times are recorded with the results. [Run metadata](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-22-rpc-tracing/run.json)
 
 Four producers on four connections appended to four independent chunks, then read and verified the bytes. The owner and clients shared the affinity set 8–13 on an Intel Xeon Platinum 8582C. The benchmark uses a volatile lifecycle fixture and measures the SDK, TCP, server, page handling and spdk blob data IO. Each traced call received its own ID and a 60,000 ms threshold, enabling stage timing while keeping summary output quiet. Each configuration had five measurements, each preceded by one untimed warmup. The order alternated within pairs. Both sides sampled aggregate metrics every 64 requests.
 
 ### Short trials
 
-From 14:44:11 to 14:44:34 CST, each producer issued 128 operations per phase. The entries below are medians across the five trial throughputs and the five within-trial P99s. Each cell lists tracing off followed by tracing on. [Individual trials](../../tests/benchmarks/results/2026-11-22-rpc-tracing/short-trials.csv)
+From 14:44:11 to 14:44:34 CST, each producer issued 128 operations per phase. The entries below are medians across the five trial throughputs and the five within-trial P99s. Each cell lists tracing off followed by tracing on. [Individual trials](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-22-rpc-tracing/short-trials.csv)
 
 | Payload | Operation | Throughput, MiB/s | P99 latency, ms |
 |---|---|---:|---:|
@@ -70,7 +70,7 @@ All 20,480 measured calls issued one business RPC and one SPDK data submission. 
 
 ### Longer 4 KiB trials
 
-From 14:49:20 to 14:50:20 CST, the same five-pair comparison ran with 2,048 operations per producer per phase, after the local chaos run finished. All 163,840 measured operations issued one business RPC and one SPDK data submission. The benchmark recorded zero admission retries and zero slow summaries. [Individual trials](../../tests/benchmarks/results/2026-11-22-rpc-tracing/long-4k-trials.csv)
+From 14:49:20 to 14:50:20 CST, the same five-pair comparison ran with 2,048 operations per producer per phase, after the local chaos run finished. All 163,840 measured operations issued one business RPC and one SPDK data submission. The benchmark recorded zero admission retries and zero slow summaries. [Individual trials](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-22-rpc-tracing/long-4k-trials.csv)
 
 | Operation | Throughput off / on, MiB/s | P50 off / on, ms | P99 off / on, ms |
 |---|---:|---:|---:|
@@ -100,7 +100,7 @@ Measured on 2026-11-17.
 
 Archived on 2026-11-17. Tested builds, media and raw measurements are identified in the [build record](chunkserver-io.md#client-and-crc-provenance)
 
-2026-11-17. This time, ClientCore will be added based on the existing server layer-by-layer structure. The default sampling rate remains 1/64. For timing fields and APIs, see [Client Library](../discussion/client-library.md#client-observability-api). For queue definitions, see [ChunkServer metrics](../discussion/chunkserver-metrics.md#queue-monitoring). The original CSV files, logs, commands, and complete product SHA-256 hashes can be found in [Evidence from this run](../../tests/benchmarks/results/2026-11-17-client-metrics/README.md).
+2026-11-17. This time, ClientCore will be added based on the existing server layer-by-layer structure. The default sampling rate remains 1/64. For timing fields and APIs, see [Client Library](../discussion/client-library.md#client-observability-api). For queue definitions, see [ChunkServer metrics](../discussion/chunkserver-metrics.md#queue-monitoring). The original CSV files, logs, commands, and complete product SHA-256 hashes can be found in [Evidence from this run](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-17-client-metrics/README.md).
 
 ### Findings and usage
 
@@ -165,7 +165,7 @@ During the writing phase, the peak IO pending values are 1 / 1 / 2 in sequence. 
 - The text for the server-side maximum tag/maximum count fixture is 211461 bytes, maintaining a upper bound of 256 KiB. The SDK text has a fixed upper bound of 128 KiB.
 - The current value/oldest age of the queue is reflected in the snapshot at that time. The peak represents the peak value during the lifecycle and should not be considered as a single window peak. The number of samples across requests, groups, or periods does not need to be equal.
 
-[Test evidence](../../tests/ut/results/2026-11-17-client-metrics/README.md).
+[Test evidence](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/ut/results/2026-11-17-client-metrics/README.md).
 
 <a id="io-layer-performance"></a>
 
@@ -175,7 +175,7 @@ Measured on 2026-11-17.
 
 Archived on 2026-11-17. Tested builds, media and raw measurements are identified in the [build record](chunkserver-io.md#client-and-crc-provenance)
 
-2026-11-17, the own code was executed on the uncommitted workspace based on `aff76b80c418c635d5ebea9f741352868b374512`. This round of operations included Append/Read hierarchical statistics, default request sampling 1/64, resource/copy counts, standard exports, and periodic summary logs. [Semantics and configuration](../discussion/chunkserver-metrics.md#instrumenting-append-and-read-by-layer); [Raw results and runtime SHA](../../tests/benchmarks/results/2026-11-17-io-layers/README.md).
+2026-11-17, the own code was executed on the uncommitted workspace based on `aff76b80c418c635d5ebea9f741352868b374512`. This round of operations included Append/Read hierarchical statistics, default request sampling 1/64, resource/copy counts, standard exports, and periodic summary logs. [Semantics and configuration](../discussion/chunkserver-metrics.md#instrumenting-append-and-read-by-layer); [Raw results and runtime SHA](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-17-io-layers/README.md).
 
 ### Findings
 
@@ -257,4 +257,4 @@ Physical write byte count: 269,950,976, relative to the logical byte count of 26
 
 ### Correctness and integration checks
 
-Debug mode has a clean coverage of 42/42. Release mode has 39/39. For Photon/SPDK, the minimum build with disabled features has 10/10 coverage. The production source file line coverage is 4804/5076, which equals **94.64%**. Function coverage is 96.7%, and branch coverage is 57.4%. All real Prometheus push/query/pull operations, as well as client module boundary verifications, have passed. Real-time DMA exhaustion and a 20 ms latency verification have been completed for receive/send, DMA, SPDK callback/resume, and writer wait operations. The maximum allowed escape tags, combined with the large value in OpenMetrics, amount to 197019 bytes, which is below 256 KiB. The additional file backend smoke test is enabled for 1 second during read/write operations, and actual cycle summaries and hierarchical logs are generated. This single smoke test should not be considered as a performance A/B test. For more details, see [Unit-test evidence](../../tests/ut/results/2026-11-17-io-layers/README.md).
+Debug mode has a clean coverage of 42/42. Release mode has 39/39. For Photon/SPDK, the minimum build with disabled features has 10/10 coverage. The production source file line coverage is 4804/5076, which equals **94.64%**. Function coverage is 96.7%, and branch coverage is 57.4%. All real Prometheus push/query/pull operations, as well as client module boundary verifications, have passed. Real-time DMA exhaustion and a 20 ms latency verification have been completed for receive/send, DMA, SPDK callback/resume, and writer wait operations. The maximum allowed escape tags, combined with the large value in OpenMetrics, amount to 197019 bytes, which is below 256 KiB. The additional file backend smoke test is enabled for 1 second during read/write operations, and actual cycle summaries and hierarchical logs are generated. This single smoke test should not be considered as a performance A/B test. For more details, see [Unit-test evidence](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/ut/results/2026-11-17-io-layers/README.md).

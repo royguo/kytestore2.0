@@ -1,2 +1,0 @@
-implementation,records,iterations,seconds,iterations_s,ns_per_iteration,checksum,maxrss_KiB
-std_map,1000000,2000000,1.86363,1.07317e+06,931.815,999853003327,64000

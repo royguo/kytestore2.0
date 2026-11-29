@@ -1,3 +1,0 @@
-suite,trial,backend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
-chunkserver,1,spdk-malloc,chunks,append,2,64,2,2,4096,32,14.7455,387.355,861.488,0.003417,125784,32,32,0,0,0,0
-chunkserver,1,spdk-malloc,chunks,read,2,64,2,2,4096,32,38.2673,51.708,519.517,0.002089,125784,32,32,0,0,0,0

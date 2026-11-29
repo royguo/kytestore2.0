@@ -50,4 +50,4 @@ OpenMetrics, Remote Write and the summary logs report active request DMA bytes, 
 
 With high IO concurrency, DMA residency will eventually become a bottleneck. Re-evaluate the streaming Read of frame responses and the final CRC/status. The current semantics that require verification of the entire packet request CRC before writing does not change.
 
-For verification and performance data, see [DMA comparative experiment](../../tests/benchmarks/results/2026-11-18-dma/README.md) and [Regression records](../../tests/ut/results/2026-11-18-dma/README.md).
+For verification and performance data, see [DMA comparative experiment](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-18-dma/README.md) and [Regression records](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/ut/results/2026-11-18-dma/README.md).

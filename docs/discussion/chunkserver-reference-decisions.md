@@ -2,7 +2,7 @@
 
 The following six items remain as records of the initial decisions made. Information regarding the current state of the SDK’s layered code, the completed tasks, and those still pending completion can be found in [Latest Standalone Closed-loop Review](chunkserver-local-closure.md).
 
-2026-11-21. Compare with KyteStore `8d22d3e38d27a246a11a0df970c24039b5061c4a` and the Log Chunk documentation of the local reference project. The following are all candidate solutions, awaiting review. The behavior described in the reference documents is based on their code. The UT, fault injection, and benchmarks in this round of testing are all conducted using KyteStore.[Local Acceptance Data](../../tests/chaos/results/2026-11-21-repair-scrub/acceptance.json)
+2026-11-21. Compare with KyteStore `8d22d3e38d27a246a11a0df970c24039b5061c4a` and the Log Chunk documentation of the local reference project. The following are all candidate solutions, awaiting review. The behavior described in the reference documents is based on their code. The UT, fault injection, and benchmarks in this round of testing are all conducted using KyteStore.[Local Acceptance Data](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-21-repair-scrub/acceptance.json)
 
 Node and disk identities of candidate 1, Root registration arbitration, and regular heartbeat have been integrated into ChunkServer. Further control plane integration requires applying logical location parsing to distributed routing and placement commands.[Current Implementation and Test Boundaries](chunkserver-membership.md)
 

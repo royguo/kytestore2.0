@@ -11,9 +11,10 @@ object/FS implementation.
 - Published original-repository commit: `93baea595629584e9dae02d92eeb83262d23e1de`.
 - These source commits have the same complete source tree; their commit metadata
   differs because the earlier publication used GitHub's commit API.
-- All tracked files from the original `v2/` subtree are retained and promoted to
-  this repository root, including source, tests, benchmark CSV/log evidence,
-  design notes, third-party attribution and isolated `experiments/local-prototype`.
+- The initial snapshot promoted the original `v2/` subtree to the repository
+  root, including source, tests, benchmark evidence, design notes and attribution.
+  The standalone local storage prototype was retired on 2026-11-30. Its source
+  and tests remain available in the [archived revision](https://github.com/royguo/kytestore2.0/tree/02ffad2431f4a4ec7e44169ccdf2b915c328748d/experiments/local-prototype).
 - Root `.gitignore` is specific to this standalone project. Existing build and
   run instructions were adjusted for the root layout; compiled artifacts and
   external Photon/libaio/SPDK sources are not copied.
@@ -22,7 +23,7 @@ object/FS implementation.
 
 The public Git history starts with a single source snapshot. Earlier revision identifiers in the benchmark archive identify the checkouts used for those measurements. Use the recorded workload, device class and binary digests when comparing a new run.
 
-Public copies of historical test records use a generic workspace path and a stable label for the benchmark host. Archive ownership metadata is normalized. The evidence manifest records the original and published SHA-256 digests for changed test artifacts. The timing samples, payload checks and reported test outcomes are preserved. [Evidence manifest](../../tests/public-evidence.json)
+Public copies of historical test records use a generic workspace path and a stable label for the benchmark host. Archive ownership metadata is normalized. The evidence manifest records the original and published SHA-256 digests for changed test artifacts. The timing samples, payload checks and reported test outcomes are preserved. [Evidence manifest](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/public-evidence.json)
 
 ## Verification
 

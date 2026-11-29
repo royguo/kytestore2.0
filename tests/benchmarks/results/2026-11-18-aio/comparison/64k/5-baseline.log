@@ -1,9 +1,0 @@
-2026/11/18 00:54:06.762574|INFO |th=00007F2502003000|epoll.cpp:322|new_epoll_engine:Init epoll event engine: master
-[90m2026/11/18 00:54:06.762601|DEBUG|th=00007F2502003000|reset_handle.cpp:27|ResetHandle:push [this=00007F250200A010]
-[0m[90m2026/11/18 00:54:06.762617|DEBUG|th=00007F2502003000|photon.cpp:151|__photon_init:reset_all_handle registed [getpid()=1815038]
-[0m2026/11/18 00:54:07.259338|INFO |th=00007F2502003000|epoll.cpp:85|~EventEngineEPoll:Finish event engine: epoll
-[90m2026/11/18 00:54:07.259350|DEBUG|th=00007F2502003000|reset_handle.cpp:36|~ResetHandle:erase [this=00007F250200A010]
-[0mbackend,mode,op,channels,batch,threads,chunks,payload_bytes,operations,mib_s,p50_us,p99_us,cpu_s,rss_kib,rpc_requests,submissions,dma_allocations,dma_waits,dma_peak,busy_retries
-spdk-aio,chunks,append,8,64,8,8,65536,1024,443.476,989.262,2029.5,0.208912,87888,1024,1024,0,0,8,0
-spdk-aio,chunks,read,8,64,8,8,65536,1024,182.887,2726.78,4995.18,0.442458,87888,1024,1024,0,0,8,0
-aio_image=/workspace/kytestore-aio-tests-20261118/aio-trial-uxwllevu/device.img size=92274688 allocated=92274688 direct_io=1
