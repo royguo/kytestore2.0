@@ -4,7 +4,7 @@ Each row links to the working record for a decision. Update the record when evid
 
 | Topic | Status | What would justify another round? |
 |---|---|---|
-| [Lightweight Sync and post-Sync Append](blob-sync.md) | Deferred | A trace from a representative deployment shows Sync or the next Append matters to the workload. |
+| [Lightweight Sync and post-Sync Append](blob-sync.md) | Repeated Sync shipped | Decide whether first-Sync latency in deployments warrants waking the MS physical worker sooner. |
 | [Small reads from a degraded UAW tail](uaw-tail-read.md) | Deferred | Multi-host measurements show frequent degraded partial-tail reads, or a new plan reduces bytes without penalizing slow or inconsistent donors. |
 | [Alibaba Cloud regression environment](alibaba-cloud-performance-lab.md) | Proposed | Approve a lab profile and verify creation, byte-readback and cleanup on actual ECS hosts. |
 | [Blob correctness](blob-correctness.md) | Closed | Reopen if a valid retained range fails decoding or an unreachable disk prevents final removal after the writer loses authority. |

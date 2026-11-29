@@ -5,6 +5,20 @@ Application-to-disk comparisons across layouts, copies, CPU and frame compressio
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
 | 2b3c58c and allocation candidate | [Blob foreground I/O](#blob-foreground-path) | 2026-11-26 |
+| 7e54e04 and accepted SDK path changes | [Scatter reads, repeated Sync, EOF and tail truncation](#accepted-sdk-paths) | 2026-11-29 |
+
+<a id="accepted-sdk-paths"></a>
+
+## Accepted SDK path changes
+
+The experiments used one RS, two MS processes, seven SPDK AIO CS processes and MySQL 8.4 on one 32-vCPU host. Group transitions were accelerated with 128 KiB physical Chunks and a four-second writer lease. Each result compares the indicated workload against its recorded baseline. [Experiment report and per-run samples](https://github.com/royguo/kytestore2.0/blob/68966c4f5c22b2fe528ac249c21f6613a6b14e0a/docs/benchmarks/blob-foreground.md#sdk-api-paths)
+
+| Change on main | Measured workload | Result |
+|---|---|---|
+| `640707e` merge overlapping scatter reads | Identical, contained or partially overlapping ranges across Replica, EC_AW and EC_UAW | P50 fell 88–93%. The adjacent and sparse controls stayed within 5%. |
+| `23a3552` confirm an unchanged Sync | Four-group writer, 64-group read fixture | P50 7.39 → 1.11 ms. |
+| `0a7f30f` confirm an unchanged EOF | Reader at EOF on a 64-group Blob | P50 1.865 → 0.793 ms. Two long-lived readers also observed growth after every tested Sync and Close. |
+| `4bf21c7` batch retirement in tail truncation | Remove 16, 63 or 129 two-copy groups | Latency fell 27%, 29% and 39%, respectively. Each trial reopened the Blob, appended at the released offset and verified the contents. |
 
 <a id="blob-foreground-path"></a>
 

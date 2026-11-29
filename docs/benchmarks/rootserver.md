@@ -5,6 +5,20 @@ Directory size and enumeration across synthetic disk populations. Each entry ide
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
 | 0dc0c5a working tree | [RootServer topology size at 100 PiB raw](#rootserver-topology-size) | 2026-11-24 |
+| 4bf21c7 and 5744034 | [Fixed control frame encoding](#control-frame-encoding) | 2026-11-29 |
+
+<a id="control-frame-encoding"></a>
+
+## Fixed control frame encoding
+
+On 2026-11-29 at 10:28 UTC+08, a pinned single-threaded C++ caller repeatedly encoded a disk directory entry or a successful catalog reply into a 384-byte frame. Clang 16, libc++ and Release static libraries ran on Linux x86-64 on a Xeon Platinum 8582C. The run measured CPU encoding time only. Seven paired rounds alternated the order of the binaries. Each process made two million calls with changing 64-bit IDs and consumed an output byte per call. A separate pass over 1,000 inputs hashed all 384 bytes of each frame and matched the hashes across versions. [Per-round results](samples/rootserver/control-frame-encoding.csv) · [Encoder](../../src/common/control_frame.cc)
+
+| Median time per frame | 4bf21c7 | 5744034 | Reduction |
+|---|---:|---:|---:|
+| RS disk entry with two 32-byte IDs and an IPv4 endpoint | 235.58 ns | 44.33 ns | 81.2% |
+| MS catalog reply with a two-word Blob ID | 207.91 ns | 41.53 ns | 80.0% |
+
+The SHA-256 digests of the probe binaries were `1f8f26f248dab0b915610cc6941509f39ee842d5cf3014b457131758e752f35d` (baseline) and `59fda24c70118412950d552df0a3540abc4304d175debe0850c33acae9275255` (candidate). Network, database and storage time are outside this measurement.
 
 <a id="rootserver-topology-size"></a>
 
