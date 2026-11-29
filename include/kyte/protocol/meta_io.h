@@ -35,7 +35,8 @@ class MetaIoWire {
     Truncate,
     FTruncate,
     ConfirmSync,
-    RefreshReadMap
+    RefreshReadMap,
+    ListBlobs
   };
   struct Header {
     Op op{};                  // Metadata data-path opcode.
@@ -49,7 +50,7 @@ class MetaIoWire {
   static bool Mutation(Op op) {
     return op != Op::MaintenanceMetrics && op != Op::RepairTopology && op != Op::Checkin && op != Op::Renew &&
            op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames &&
-           op != Op::QueryOperation && op != Op::ConfirmSync && op != Op::RefreshReadMap;
+           op != Op::QueryOperation && op != Op::ConfirmSync && op != Op::RefreshReadMap && op != Op::ListBlobs;
   }
   static bool Matches(const ControlFrame::Frame& frame);
   static void Encode(Header, std::string_view, ControlFrame::Frame&);
@@ -63,6 +64,6 @@ class MetaIoWire {
 
  private:
   // Writer renewals identify the Blob so final removal can cut off further grants.
-  static constexpr std::string_view kMagic = "KBI8";
+  static constexpr std::string_view kMagic = "KBI9";
 };
 }  // namespace kyte::protocol

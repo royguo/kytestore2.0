@@ -161,6 +161,38 @@ Status Service::RenameBlob(const Mutation& m, BlobId id, std::string_view old_na
         return {};
       });
 }
+Status Service::ListBlobs(const Call& c, std::string_view prefix, std::string_view after, uint32_t limit,
+                          kytestore::BlobListPage& out) {
+  out = {};
+  if (!BlobValidation::ValidListing(prefix, after, limit))
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid listing cursor"};
+  // Names occupy one contiguous primary-key range. The inclusive upper bound may fetch one boundary row.
+  StoreKey last{Table::Name, 0, 1};
+  const auto i = prefix.find_last_not_of(static_cast<char>(0xff));
+  if (i != prefix.npos) {
+    last.index = 0;
+    last.name = prefix.substr(0, i + 1);
+    last.name.back() = static_cast<char>(static_cast<unsigned char>(last.name.back()) + 1);
+  }
+  StoreKey first{Table::Name, 0, 0, std::string(after.empty() ? prefix : after)};
+  kytestore::BlobListPage result;
+  auto s = Transact(c, Access::ReadMap, [&](Transaction& tx) -> Status {
+    for (auto& [key, row] : tx.Range(first, last, limit + 1 + size_t(!after.empty()))) {
+      if (!key.name.starts_with(prefix)) break;
+      if (key.name == after) continue;
+      if (result.entries.size() == limit) {
+        result.has_more = true;
+        break;
+      }
+      auto id = std::get<uint64_t>(row);
+      if (!id) return {KYTESTORE_CORRUPTION, "invalid Blob name binding"};
+      result.entries.push_back({std::move(key.name), {namespace_id_, id}});
+    }
+    return {};
+  });
+  if (s.ok()) out = std::move(result);
+  return s;
+}
 Status Service::ListBlobNames(const Call& c, BlobId id, std::string_view after, uint32_t limit,
                               kytestore::BlobNamePage& out) {
   out = {};

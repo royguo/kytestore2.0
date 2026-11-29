@@ -19,6 +19,15 @@ struct BlobCreateOptions {
   uint16_t replica_count = 0;  // Replica: 1..64, or zero for the default of three. EC requires zero.
 };
 
+struct BlobBinding {
+  std::string name;  // One live namespace binding in byte order, including hard links.
+  BlobId id{};       // Stable identity bound to this name in the page snapshot.
+};
+struct BlobListPage {
+  std::vector<BlobBinding> entries;  // At most the requested limit, ordered by name.
+  bool has_more = false;             // Continue with the final entry's name as an exclusive cursor.
+};
+
 struct BlobNamePage {
   std::vector<std::string> names;  // Owned names in byte order for this page.
   bool has_more = false;           // Another page exists after the last returned name.

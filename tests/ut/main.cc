@@ -70,6 +70,20 @@ int Entry(int, char**) {
 }
 }  // namespace postgres_metastore
 #ifdef KYTE_HAS_SPDK
+namespace operator_tools {
+int Entry(int, char**) {
+  const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/";
+  std::vector<std::string> args{KYTE_TEST_PYTHON,     path + "ut/postgres_fixture.py",
+                                KYTE_TEST_PYTHON,     path + "tools/run_tools.py",
+                                KYTE_TEST_ROOTSERVER, KYTE_TEST_METASERVER,
+                                KYTE_TEST_SERVER,     KYTE_TEST_BLOB_TOOL,
+                                KYTE_TEST_ADMIN_TOOL};
+#ifdef KYTE_TEST_FIO_TOOL
+  args.emplace_back(KYTE_TEST_FIO_TOOL);
+#endif
+  return Command(std::move(args));
+}
+}  // namespace operator_tools
 namespace postgres_blob_cluster {
 int Entry(int, char**) {
   const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";

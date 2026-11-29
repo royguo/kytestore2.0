@@ -15,6 +15,8 @@ class BlobCatalog {
   virtual Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) = 0;
   virtual Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name) = 0;
   virtual Status UnlinkBlob(const Mutation&, BlobId, std::string_view name, Decision<std::monostate>&) = 0;
+  virtual Status ListBlobs(const Call&, std::string_view prefix, std::string_view after_name, uint32_t limit,
+                           kytestore::BlobListPage&) = 0;
   virtual Status ListBlobNames(const Call&, BlobId, std::string_view after_name, uint32_t limit,
                                kytestore::BlobNamePage&) = 0;
   virtual Status DeleteBlob(const Mutation&, BlobId, Decision<std::monostate>&) = 0;

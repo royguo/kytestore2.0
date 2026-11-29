@@ -152,6 +152,10 @@ class RecordFormat {
       io(v.status, v.value);
     else if constexpr (std::is_same_v<U, OperationQuery>)
       io(v.operation_id.high, v.operation_id.low, v.method, v.blob, v.arguments_digest);
+    else if constexpr (std::is_same_v<U, kytestore::BlobBinding>)
+      io(v.name, v.id);
+    else if constexpr (std::is_same_v<U, kytestore::BlobListPage>)
+      io(v.entries, v.has_more);
     else if constexpr (std::is_same_v<U, kytestore::BlobNamePage>)
       io(v.names, v.has_more);
     else if constexpr (std::is_same_v<U, ReplicaObservation>)
@@ -356,6 +360,24 @@ class RowReader {
     Read(data);
     if (data.size() > s.capacity()) Charge(data.size() + 1);
     s = data;
+  }
+  void Read(kytestore::BlobListPage& page) {
+    uint32_t count;
+    Read(count);
+    if (count > KYTESTORE_BLOB_NAME_PAGE_MAX) RecordFormat::Invalid();
+    Charge(size_t(count) * sizeof(kytestore::BlobBinding));
+    page.entries.reserve(count);
+    for (uint32_t i = 0; i < count; ++i) {
+      std::string_view name;
+      BlobId id{};
+      (*this)(name, id);
+      if (!BlobValidation::ValidName({name.data(), name.size()}) || !BlobValidation::ValidId(id) ||
+          (i && name <= page.entries.back().name))
+        RecordFormat::Invalid();
+      Charge(name.size() + 1);
+      page.entries.push_back({std::string(name), id});
+    }
+    Read(page.has_more);
   }
   void Read(kytestore::BlobNamePage& page) {
     uint32_t count;

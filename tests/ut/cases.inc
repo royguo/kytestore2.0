@@ -26,6 +26,7 @@ UT_CASE(postgres_metastore, Basic)
 UT_CASE(postgres_metastore_driver, Helper)
 #ifdef KYTE_HAS_SPDK
 UT_CASE(postgres_blob_cluster, Basic)
+UT_CASE(operator_tools, Basic)
 #endif
 #endif
 #if defined(KYTE_HAS_SPDK) && (defined(KYTE_TEST_POSTGRES_INTEGRATION) || defined(KYTE_TEST_MYSQL_INTEGRATION))

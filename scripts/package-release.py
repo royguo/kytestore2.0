@@ -106,6 +106,11 @@ def verify(stage):
         versions.update(tuple(map(int, s.split("."))) for s in
                         re.findall(r"\bGLIBC_(\d+(?:\.\d+)+)\b", output("readelf", "-V", binary)))
     subprocess.run([stage / "bin/chunk_tools", "--version"], env=CLEAN_ENV, check=True)
+    for tool in ("blob_tool", "admin_tool"):
+        subprocess.run([stage / "bin" / tool, "--help"], env=CLEAN_ENV, check=True)
+    if (stage / "bin/fio_tool").is_file():
+        subprocess.run([stage / "bin/fio_tool", "--parse-only", "--name=engine-load", "--filename=check",
+                        "--size=4k", "--rw=read"], env=CLEAN_ENV, check=True)
     if (stage / "bin/kytestore_rootserver").is_file():
         subprocess.run([stage / "bin/kytestore_rootserver", "--help"], env=CLEAN_ENV, check=True)
     return ".".join(map(str, max(versions)))

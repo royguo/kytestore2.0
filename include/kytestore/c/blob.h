@@ -91,6 +91,10 @@ typedef struct {
   char data[KYTESTORE_BLOB_NAME_MAX_BYTES + 1];  // Owned bytes followed by NUL.
 } kytestore_blob_name_entry_t;
 typedef struct {
+  kytestore_blob_name_entry_t name;  // Owned namespace name in byte order.
+  kytestore_blob_id_t id;            // Blob bound to this name in the page snapshot.
+} kytestore_blob_binding_t;
+typedef struct {
   uint64_t offset;  // Absolute starting byte offset, UINT64_MAX on failure.
   uint64_t length;  // Acknowledged payload bytes, zero on failure.
 } kytestore_blob_append_result_t;
@@ -155,6 +159,14 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_list_names(kytestore_b
                                                                      kytestore_blob_string_view_t after_name,
                                                                      uint32_t limit, kytestore_blob_name_entry_t* names,
                                                                      uint32_t* count, uint8_t* has_more);
+// List live name bindings in this SDK namespace. Empty prefix matches all names. An optional exclusive
+// cursor must share the prefix. Caller supplies limit slots (1..256). Each page reads its own snapshot.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_list(kytestore_blob_client_t*,
+                                                               kytestore_blob_string_view_t prefix,
+                                                               kytestore_blob_string_view_t after_name, uint32_t limit,
+                                                               kytestore_blob_binding_t* entries, uint32_t* count,
+                                                               uint8_t* has_more);
+
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_open(kytestore_blob_client_t*, kytestore_blob_id_t id,
                                                                uint32_t mode, kytestore_blob_handle_t** empty_handle);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_stat(kytestore_blob_client_t*, kytestore_blob_id_t id,

@@ -11,6 +11,11 @@ class BlobValidation {
     return name.data && name.size && name.size <= KYTESTORE_BLOB_NAME_MAX_BYTES &&
            !std::memchr(name.data, '\0', name.size);
   }
+  static bool ValidListing(std::string_view prefix, std::string_view after, uint32_t limit) noexcept {
+    return limit && limit <= KYTESTORE_BLOB_NAME_PAGE_MAX &&
+           (prefix.empty() || ValidName({prefix.data(), prefix.size()})) &&
+           (after.empty() || (ValidName({after.data(), after.size()}) && after.starts_with(prefix)));
+  }
   static constexpr bool ValidId(kytestore::BlobId id) noexcept { return id.high && id.low; }
 
   static constexpr bool IsEc(ReplicaType type) noexcept {

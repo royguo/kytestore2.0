@@ -145,7 +145,6 @@ Status BlobDirectory::Exchange(Wire::Op op, BlobId blob, kyte::meta::OperationId
     return BlobControlExecutor::Call(
         [&] { return Exchange(op, blob, id, input, output, encoded, map, retained, unchanged); });
 #endif
-  const auto scope = blob.high;
   auto budget = metas_.Budget(BlobDeadline::Current().Capped(timeout_us_).Remaining());
   auto view = std::atomic_load(&cached_);
   auto status = [&]() -> Result {
@@ -153,7 +152,8 @@ Status BlobDirectory::Exchange(Wire::Op op, BlobId blob, kyte::meta::OperationId
       auto found = Refresh(view, budget, false);
       if (!found.ok()) return found;
     }
-    if (scope != view->directory.namespace_id) return {Code::kNamespaceMismatch, "foreign blob ID"};
+    const auto scope = view->directory.namespace_id;
+    if (op != Wire::Op::ListBlobs && blob.high != scope) return {Code::kNamespaceMismatch, "foreign blob ID"};
     Wire::Header h{op, scope};
     const bool mutation = Wire::Mutation(op);
     if (mutation && !id.high && !id.low && (::getentropy(&id, sizeof(id)) || (!id.high && !id.low)))

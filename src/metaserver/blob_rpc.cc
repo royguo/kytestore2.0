@@ -120,6 +120,12 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<BlobState, BlobId>(r, output,
                                                   [&](auto id, auto& out) { return service->StatBlob(call, id, out); });
           break;
+        case Wire::Op::ListBlobs:
+          s = InvokeBlobMethod<kytestore::BlobListPage, std::string_view, std::string_view, uint32_t>(
+              r, output, [&](auto prefix, auto after, auto limit, auto& page) {
+                return service->ListBlobs(call, prefix, after, limit, page);
+              });
+          break;
         case Wire::Op::ListNames:
           s = InvokeBlobMethod<kytestore::BlobNamePage, BlobId, std::string_view, uint32_t>(
               r, output, [&](auto id, auto after, auto limit, auto& page) {

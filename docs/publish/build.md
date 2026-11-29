@@ -12,7 +12,7 @@ CC=gcc CXX=g++ cmake -S . -B build-gcc
 CC=clang-16 CXX=clang++-16 CXXFLAGS=-stdlib=libstdc++ cmake -S . -B build-clang-gnu
 ```
 
-Build Photon, protobuf and Snappy with the server's C++ standard library. Applications can select their own standard library through the installed Client's C ABI. GCC 12 with libstdc++, Clang 16 with libstdc++, and Clang 16 with libc++ passed the 50-case SPDK suite. The libc++ fault-injection build passed 53 cases. [Build and ABI verification](../../tests/benchmarks/results/2026-11-22-append-latency/toolchains.json)
+Build Photon, protobuf and Snappy with the server's C++ standard library. Applications can select their own standard library through the installed Client's C ABI. GCC 12 with libstdc++, Clang 16 with libstdc++, and Clang 16 with libc++ passed the 50-case SPDK suite. The libc++ fault-injection build passed 53 cases. [Build and ABI verification](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-22-append-latency/toolchains.json)
 
 ## Prerequisites
 
@@ -144,3 +144,5 @@ Configure Photon with `PHOTON_ENABLE_URING=ON` and install the liburing headers 
 For the experimental Photon file engine, supply an empty data directory on first format. It stores a disk identity and a `chunks/` subdirectory there. The journal and checkpoint use the configured disk metadata directory. Reopen both directories together. The two SPDK image drivers can reopen the same image and metadata without formatting. The Photon file engine uses individual Chunk files.
 
 The SDK benchmark runs an independent ChunkServer for each engine, compares payloads and reopens each store. Use `--owner-cpu`, `--helper-cpus` and `--sdk-cpus` to match the CPU placement of the test machine. [Measurement and reproduction](../benchmarks/storage-engines.md#chunk-io-engines)
+
+The release also installs `blob_tool`, `admin_tool`, and, on Linux, the matching `fio_tool` runner and Blob SDK engine. Use `-DKYTE_FIO_SOURCE_DIR` for an offline fio build or `-DKYTE_BUILD_FIO_TOOL=OFF` for an installation without fio. [Operator tool guide](../../tools/README.md)

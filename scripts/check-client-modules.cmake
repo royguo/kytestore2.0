@@ -15,7 +15,7 @@ foreach(line IN LISTS blob_lines)
   list(APPEND blob_exports "${CMAKE_MATCH_1}")
 endforeach()
 list(SORT blob_exports)
-if(NOT blob_exports STREQUAL "append;append_with_timeout;client_init;client_init_with_io_options;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list_names;lookup_id;metrics_text;multipread;multipread_with_timeout;open;pread;pread_with_timeout;rename;stat;sync;truncate;unlink")
+if(NOT blob_exports STREQUAL "append;append_with_timeout;client_init;client_init_with_io_options;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list;list_names;lookup_id;metrics_text;multipread;multipread_with_timeout;open;pread;pread_with_timeout;rename;stat;sync;truncate;unlink")
   message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
 endif()
 execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"

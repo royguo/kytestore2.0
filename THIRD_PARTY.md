@@ -5,6 +5,7 @@ The build links external libraries according to the enabled targets. The version
 | Dependency | Source/version | Copyright/license |
 |---|---|---|
 | PhotonLibOS | https://github.com/alibaba/PhotonLibOS at 2c70e439dd1ca01065ff4412ad465e5a4e1aaa12 | Copyright The Photon Authors; Apache-2.0. See upstream LICENSE. |
+| fio | Pinned fio 3.33 runner and external ioengine headers | The installation includes upstream COPYING and MORAL-LICENSE. [Upstream distribution](https://github.com/axboe/fio/tree/fio-3.33) |
 | libaio | https://codeberg.org/jmoyer/libaio 0.3.113 | Upstream authors; LGPL-2.1-or-later. See upstream COPYING. |
 | OpenSSL | system package (test: 3.5.7) | Copyright OpenSSL authors; Apache-2.0 for this version. |
 | Intel ISA-L | SDK erasure coding, from the SPDK checkout or a system development package | BSD-3-Clause. [Upstream license](https://github.com/intel/isa-l/blob/6f420b14a1e3e091bc9d15f508a54f82c007483c/LICENSE) |

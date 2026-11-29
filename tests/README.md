@@ -9,6 +9,7 @@ Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AI
 | `ut/` | Deterministic unit and integration tests | `kytestore_ut` |
 | `chaos/` | Injected faults, process crashes and recovery | The five independent targets below |
 | `benchmarks/` | Repeatable performance measurements | `tests/benchmarks/run.py` |
+| `tools/` | Operator commands and fio SDK engine on a real loopback cluster | `kytestore_ut --case operator_tools` through the PostgreSQL fixture |
 | `experiments/` | Short-lived hardware, allocator and I/O studies | Build with `KYTE_BUILD_EXPERIMENTS=ON` |
 
 Configure `KYTE_TEST_POSTGRES_INTEGRATION=ON` for the full local suite. On Linux with the PostgreSQL server and client packages installed, run as a regular user:
@@ -23,7 +24,7 @@ The `rootserver_process` integration case formats a 128 MiB SPDK AIO image under
 
 ## Independent chaos suites
 
-The acceptance records identify the seeds, binaries and byte-level checks for each campaign. [Writer takeover at target directory scale](chaos/results/2026-11-26-writer-takeover/acceptance.json) · [November 25 campaign](chaos/results/2026-11-25-sdk-and-cluster/acceptance.json) · [Audit findings](../docs/discussion/blob-stack-audit.md)
+The acceptance records identify the seeds, binaries and byte-level checks for each campaign. [Writer takeover at target directory scale](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-26-writer-takeover/acceptance.json) · [November 25 campaign](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-25-sdk-and-cluster/acceptance.json) · [Audit findings](../docs/discussion/blob-stack-audit.md)
 
 Build any target by name with `KYTE_ENABLE_FAULT_INJECTION=ON`. All five can be built with `BUILD_TESTING=OFF`. Use Clang and libc++. Enable Photon, SPDK and PostgreSQL for the complete set. Each invocation takes a fresh evidence directory.
 
@@ -69,7 +70,7 @@ build-chaos/rootserver_chaos --output /tmp/kyte-rs-run --seed 17001 --rounds 8
 
 The runner disables connections to its test database, terminates its sessions and checks visibility of an uncommitted disk edit. With its own PG instance it also exercises a read-only database, stops the primary in immediate mode, restarts it and verifies acknowledged registrations. When pointed at an existing test primary with `KYTE_TEST_PG_USER`, it confines faults to its randomly named database.
 
-The runner snapshots its executables and checks operation histories against real-time precedence, reordered heartbeats, unique endpoint ownership and durable receipts. A native Client probe reports read and renewal counts per RS. Each run writes `summary.json`, `operations.jsonl` and per-process logs. The seed reproduces the generated inputs and fault choices. Thread interleavings may vary. [RootServer contract](../docs/publish/rootserver.md) · [Multi-instance acceptance record](chaos/results/2026-11-23-rootserver-membership/acceptance.json)
+The runner snapshots its executables and checks operation histories against real-time precedence, reordered heartbeats, unique endpoint ownership and durable receipts. A native Client probe reports read and renewal counts per RS. Each run writes `summary.json`, `operations.jsonl` and per-process logs. The seed reproduces the generated inputs and fault choices. Thread interleavings may vary. [RootServer contract](../docs/publish/rootserver.md) · [Multi-instance acceptance record](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-23-rootserver-membership/acceptance.json)
 
 ## MetaServer chaos
 
@@ -81,7 +82,7 @@ build-chaos/kytestore_ut --case metaserver_service
 build-chaos/metaserver_chaos --output /tmp/kyte-ms-chaos --seed 17001 --rounds 4 --trials 30 --fault-ppm 50000
 ```
 
-Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-coverage` to require at least one observed failure at every registered site across the entire campaign. This suite runs without a database daemon, physical CS, SPDK or Photon. [MetaServer contract](../docs/publish/metaserver.md) · [Standalone acceptance record](chaos/results/2026-11-24-metaserver-control/acceptance.json)
+Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-coverage` to require at least one observed failure at every registered site across the entire campaign. This suite runs without a database daemon, physical CS, SPDK or Photon. [MetaServer contract](../docs/publish/metaserver.md) · [Standalone acceptance record](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-24-metaserver-control/acceptance.json)
 
 ## Other test suites
 
@@ -305,7 +306,7 @@ Read 和重启后的可读前缀；健康的 Sealed 见证 Chunk 必须保持可
 停止测试使用仓库的 pidfd 停止命令，分别核对挂起请求与另一条连接的断开、迟到回调正常排空、超期强杀及旧进程退出状态，随后重开原盘并追加。
 慢 flush 分别覆盖 Seal 和首次写标记，检查冷 Chunk 非尾页读取、管理请求、目标状态可见性、响应时机及重启。
 写锁和 IO 槽各自覆盖排队超时、断连和原 offset 重试。追加错误覆盖真实提交拒绝和写完成后报错两种情形。
-逐轮证据包括停机耗时、进程退出状态、重启读回，以及较早的写失败隔离对照。[统一断连与有界停机](chaos/results/2026-11-18-shutdown/summary.json) [原生异步 flush 与写失败隔离](chaos/results/2026-11-18-native-flush/README.md)
+逐轮证据包括停机耗时、进程退出状态、重启读回，以及较早的写失败隔离对照。[统一断连与有界停机](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-18-shutdown/summary.json) [原生异步 flush 与写失败隔离](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-18-native-flush/README.md)
 
 随机错误驱动每轮重新加载 `chunk_meta_checkpoint`、journal 和物理文件，检查返回码、预算归还、Broken/Deleted
 状态和可读取的已尝试数据前缀。`crash.py` 随机在请求头、部分 body、发送后、ACK 后 SIGKILL，
@@ -320,13 +321,13 @@ build-release/crc_bench hardware 1048576 512
 build-release/crc_bench portable 1048576 512
 ```
 
-原位覆盖实验在新建的 SPDK AIO 镜像中定点修改同一 spdk blob，重启 ChunkServer 后通过 RPC 验证全部字节。默认用例包括两次页提交之间强杀。`--mode aligned` 从用户逻辑 4 KiB 对齐地址开始写。`--mode byte-offset` 覆盖任意字节起点、边界旧页 CRC 错误、跨 EOF 扩展和校验零数据填充间隙。[运行命令](../docs/discussion/chunk-pwrite.md#historical-spdk-aio-overwrite-experiment) [强杀及读回记录](experiments/results/2026-11-18-blob-overwrite.json) [对齐对照](experiments/results/2026-11-18-aligned-pwrite.json) [字节寻址实验](experiments/results/2026-11-18-byte-pwrite.json)
+原位覆盖实验在新建的 SPDK AIO 镜像中定点修改同一 spdk blob，重启 ChunkServer 后通过 RPC 验证全部字节。默认用例包括两次页提交之间强杀。`--mode aligned` 从用户逻辑 4 KiB 对齐地址开始写。`--mode byte-offset` 覆盖任意字节起点、边界旧页 CRC 错误、跨 EOF 扩展和校验零数据填充间隙。[运行命令](../docs/discussion/chunk-pwrite.md#historical-spdk-aio-overwrite-experiment) [强杀及读回记录](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-18-blob-overwrite.json) [对齐对照](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-18-aligned-pwrite.json) [字节寻址实验](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-18-byte-pwrite.json)
 
-`benchmarks/results/` 保留逐轮性能记录。公开副本统一了开发机路径、测试机名称和归档成员的属主信息。发生变化的产物可用[公开证据摘要](public-evidence.json)核对原件和公开副本各自的 SHA-256。
+Write raw run output to the build directory or a caller-selected output directory. Published benchmark summaries and selected samples live in [the benchmark archive](../docs/benchmarks/README.md).
 `experiments/archive/` 是历史 A/B 脚本，需要对应时期冻结的二进制；新实验使用上面的当前入口。
 临时实验成熟后再提升为 benchmark 或确定性 UT，性能阈值不混入正确性 UT。
 
-本轮完整验证与行/分支覆盖率数字见 [2026-11-17 验证记录](ut/results/2026-11-17/README.md)。
+本轮完整验证与行/分支覆盖率数字见 [2026-11-17 验证记录](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/ut/results/2026-11-17/README.md)。
 
 
 Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排队、聚合、采样、预算拒绝、
@@ -357,5 +358,7 @@ build/metaserver_bench --build-dir build --workload mixed --threads 32 \
 The unified runner creates per-case directories under `<build>/ut-results-<pid>`. Some process fixtures use `TMPDIR` or `KYTE_TEST_DATA`. Keep these directories on a filesystem with enough space below the CS stop-writing watermark.
 
 With Photon, SPDK and PostgreSQL integration enabled, run `python3 tests/ut/with_postgres.py build/kytestore_ut --case postgres_blob_cluster`. The fixture starts RS, MS and 16 CS processes on 15 distinct node identities. It exercises 64-bit allocation, replica and EC layouts, read recovery, interrupted group creation, writer takeover and replacement of a quarantined unit. [Cluster fixture](ut/run_blob_cluster.py) · [SDK workload](ut/blob_cluster_test.cc)
+
+The native PostgreSQL test also forces a serialization failure during predecessor Seal. It verifies complete rollback, same-ID publication on the peer and exactly one set of work indexes. The group benchmark reproduces the contention under load. [Group benchmark](../docs/benchmarks/metaserver.md#postgres-group-operations)
 
 The PostgreSQL metastore case checks concurrent catalog operations across two MS instances, the exact command count of a fresh CreateBlob, one-connection pool reuse and the caller-visible outcome when the acknowledgement is lost. The separate RS chaos suite covers actual database process recovery. [Metastore cases](ut/postgres_metastore_test.cc) · [RootServer chaos](#rootserver-chaos)

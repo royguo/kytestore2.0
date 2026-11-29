@@ -46,6 +46,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) override;
   Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name) override;
   Status UnlinkBlob(const Mutation&, BlobId, std::string_view name, Decision<std::monostate>&) override;
+  Status ListBlobs(const Call&, std::string_view prefix, std::string_view after_name, uint32_t limit,
+                   kytestore::BlobListPage&) override;
   Status ListBlobNames(const Call&, BlobId, std::string_view after_name, uint32_t limit,
                        kytestore::BlobNamePage&) override;
   Status DeleteBlob(const Mutation&, BlobId, Decision<std::monostate>&) override;

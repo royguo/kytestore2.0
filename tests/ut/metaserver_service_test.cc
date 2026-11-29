@@ -122,6 +122,26 @@ struct Cases {
     assert(f.chunks.units.empty());
   }
 
+  static void NamePrefixPages() {
+    Fixture f;
+    const std::string top(1, static_cast<char>(0xff));
+    const std::string longest(KYTESTORE_BLOB_NAME_MAX_BYTES, static_cast<char>(0xff));
+    auto first = Create(f, top);
+    auto last = Create(f, longest);
+    Create(f, "a");
+    Ok(f.a->HardLinkBlob(f.Mut(), first, top + "b"));
+    kytestore::BlobListPage page;
+    Ok(f.a->ListBlobs(f.call, top, {}, 1, page));
+    assert(page.has_more && page.entries.size() == 1 && page.entries.front().id.low == first.low);
+    Ok(f.b->ListBlobs(f.call, top, top, 2, page));
+    assert(!page.has_more && page.entries.size() == 2 && page.entries.back().name == longest &&
+           page.entries.back().id.low == last.low);
+    Ok(f.a->ListBlobs(f.call, longest, longest, 1, page));
+    assert(!page.has_more && page.entries.empty());
+    assert(f.a->ListBlobs(f.call, top, "a", 1, page).code == KYTESTORE_INVALID_ARGUMENT);
+    assert(f.a->ListBlobs(f.call, {}, {}, 0, page).code == KYTESTORE_INVALID_ARGUMENT);
+    assert(f.a->ListBlobs(f.call, std::string_view("x\0", 2), {}, 1, page).code == KYTESTORE_INVALID_ARGUMENT);
+  }
   static void Catalog() {
     Fixture f;
     auto m = f.Mut();
@@ -1410,6 +1430,7 @@ int Entry(int, char**) {
   MetadataGcRecoveryAndFaults();
   Cases::Host();
   Cases::Catalog();
+  Cases::NamePrefixPages();
   Cases::PrivateCreation();
   Fixture replicated;
   ReplicaContract(replicated);

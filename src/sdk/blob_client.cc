@@ -244,6 +244,39 @@ kytestore_blob_status_t kytestore_blob_list_names(kytestore_blob_client_t* clien
   });
 }
 
+kytestore_blob_status_t kytestore_blob_list(kytestore_blob_client_t* client, kytestore_blob_string_view_t prefix,
+                                            kytestore_blob_string_view_t after, uint32_t limit,
+                                            kytestore_blob_binding_t* entries, uint32_t* count, uint8_t* more) {
+  if (count) *count = 0;
+  if (more) *more = 0;
+  if (!count || !more || !entries || (!prefix.data && prefix.size) || (!after.data && after.size))
+    return BlobClient::Invalid;
+  const std::string_view p(prefix.data ? prefix.data : "", prefix.size),
+      cursor(after.data ? after.data : "", after.size);
+  if (!BlobValidation::ValidListing(p, cursor, limit)) return BlobClient::Invalid;
+  if (!client) return BlobClient::Closed;
+  return BlobClient::Guard([&]() -> kytestore_blob_status_t {
+    kytestore::BlobListPage page;
+    kytestore::memory::InstanceBudget::Lease retained(client->runtime->memory);
+    auto& directory = client->runtime->directory;
+    auto s = directory.RequestRetained(retained, kyte::protocol::MetaIoWire::Op::ListBlobs, {}, page, p, cursor, limit);
+    if (!s.ok()) return BlobClient::Public(s);
+    if (page.entries.size() > limit || (page.has_more && page.entries.size() != limit))
+      return {KYTESTORE_PROTOCOL_ERROR, 0};
+    for (const auto& e : page.entries)
+      if (!e.name.starts_with(p) || e.name <= cursor || !directory.Matches(e.id)) return {KYTESTORE_PROTOCOL_ERROR, 0};
+    for (size_t i = 0; i < page.entries.size(); ++i) {
+      const auto& e = page.entries[i];
+      entries[i].id = e.id;
+      entries[i].name.size = static_cast<uint16_t>(e.name.size());
+      std::memcpy(entries[i].name.data, e.name.c_str(), e.name.size() + 1);
+    }
+    *count = static_cast<uint32_t>(page.entries.size());
+    *more = page.has_more;
+    return BlobClient::Ok;
+  });
+}
+
 kytestore_blob_status_t kytestore_blob_open(kytestore_blob_client_t* client, kytestore_blob_id_t id, uint32_t mode,
                                             kytestore_blob_handle_t** output) {
   if (!output || *output || (mode != KYTESTORE_BLOB_READ_ONLY && mode != KYTESTORE_BLOB_APPEND))

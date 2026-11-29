@@ -224,6 +224,30 @@ class Sdk {
       return detail::BlobStatus({KYTESTORE_OUT_OF_MEMORY, KYTESTORE_OK});
     }
   }
+  Status ListBlobs(std::string_view prefix, std::string_view after_name, uint32_t limit, BlobListPage& page) const {
+    if (!limit || limit > KYTESTORE_BLOB_NAME_PAGE_MAX) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, 0});
+    }
+    try {
+      std::unique_ptr<kytestore_blob_binding_t[]> slots(new kytestore_blob_binding_t[limit]);
+      uint32_t count = 0;
+      uint8_t more = 0;
+      auto s = kytestore_blob_list(client_, detail::BlobView(prefix), detail::BlobView(after_name), limit, slots.get(),
+                                   &count, &more);
+      // The cursor may refer to an entry in the previous page.
+      BlobListPage result;
+      result.entries.reserve(count);
+      for (uint32_t i = 0; i < count; ++i)
+        result.entries.push_back({std::string(slots[i].name.data, slots[i].name.size), slots[i].id});
+      result.has_more = more != 0;
+      page = std::move(result);
+      return detail::BlobStatus(s);
+    } catch (const std::bad_alloc&) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_OUT_OF_MEMORY, 0});
+    }
+  }
   Status OpenBlob(BlobId id, BlobOpenMode mode, BlobHandle& out) const {
     return detail::BlobStatus(kytestore_blob_open(client_, id, static_cast<uint32_t>(mode), &out.handle_));
   }

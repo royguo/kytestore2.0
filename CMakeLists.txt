@@ -98,7 +98,7 @@ target_compile_features(kytestore_sdk_cpp PUBLIC cxx_std_17)
 target_include_directories(kytestore_sdk_cpp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_root_client kyte_stripe_encoder kyte_recovery_read_planner)
-set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 13.0.0 SOVERSION 13
+set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 13.1.0 SOVERSION 13
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON INSTALL_RPATH "$ORIGIN")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(kytestore_sdk_cpp PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
@@ -111,7 +111,7 @@ install(FILES include/kytestore/c/blob.h include/kytestore/c/status.h DESTINATIO
 configure_package_config_file(cmake/KyteStoreClientConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
-  VERSION 13.0.0 COMPATIBILITY SameMajorVersion)
+  VERSION 13.1.0 COMPATIBILITY SameMajorVersion)
 install(EXPORT KyteStoreClientTargets NAMESPACE KyteStore:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
@@ -394,6 +394,7 @@ if(KYTE_ENABLE_PHOTON)
 endif()
 
 
+add_subdirectory(tools)
 add_subdirectory(tests)
 
 get_property(kytestore_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

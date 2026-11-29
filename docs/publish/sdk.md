@@ -2,7 +2,7 @@
 
 ## Blob interface
 
-The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. SDK ABI 12 widens the caller-owned name slots used by ListBlobNames. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
+The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. SDK library 13.1 adds the namespace listing call. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -25,6 +25,7 @@ The public SDK implements Blob creation, lookup, stat, name management, deletion
 | `sdk.HardLinkBlob(id, new_name)` | Adds a name to the same contents and writer. An occupied destination returns `AlreadyExists`, including a name already bound to this ID. |
 | `sdk.RenameBlob(id, old_name, new_name)` | Atomically moves a binding. A stale source returns `Conflict` for a live ID. An occupied destination returns `AlreadyExists`. Renaming a current binding to itself succeeds. |
 | `sdk.UnlinkBlob(id, name)` | Removes the named binding if it still belongs to the ID. Other bindings keep the Blob live. Removing its final name retires the ID. |
+| `sdk.ListBlobs(prefix, after_name, limit, page)` | Returns 1–256 requested name/ID slots in byte order. Empty prefix selects all live names. Hard links appear independently. The next page starts strictly after the last name. Each call has its own snapshot. On failure the page is empty. |
 | `sdk.ListBlobNames(id, after_name, limit, page)` | Takes an exclusive cursor (empty for the first page) and 1–256 slots. The page owns its names and `has_more`. Each page reads the current bindings in byte order. On failure the page is empty. |
 | `sdk.TruncateBlob(id, new_length)` | Sets the absolute EOF within the current readable range, including both endpoints. A shortening cut fences the active writer. A new writer appends from the adopted EOF. Replica and EC_UAW accept byte offsets. EC_AW requires a full logical stripe boundary. |
 | `sdk.FTruncateBlob(id, before_offset, first_valid_offset)` | Keeps the Chunk at the absolute offset and its immediate predecessor. Earlier whole Chunks can be released. At a group boundary the target is the group beginning there. At EOF the target is the last nonempty group. Returns the actual start, including on a successful no-op. The live writer can use the released capacity at the original absolute EOF. Failure clears the output. |
