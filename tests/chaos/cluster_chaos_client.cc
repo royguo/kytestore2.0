@@ -34,7 +34,9 @@ class ClusterClient {
     // Cold allocation at the 64 MiB boundary exercises normal SDK semantics. Outage trials use shorter deadlines.
     auto settings = action == "capacity-boundary" ? SdkOptions{address_} : SdkOptions{address_, 2200, 180, 250};
     settings.read_timeout_ms = settings.write_timeout_ms = settings.request_timeout_ms;
-    if (action == "namespace-reuse") settings.request_timeout_ms = 12000;
+    // A fence receipt can lose a SERIALIZABLE conflict. Allow the 5 s MS work lease to expire and be reclaimed
+    // while checking the final namespace or truncation decision. Outage I/O keeps its short deadline.
+    if (action == "namespace-reuse" || action == "resize") settings.request_timeout_ms = 12000;
     if (action == "shared-disk-outage") {
       settings.write_timeout_ms = 450;
       settings.read_source_cooldown_ms = 1500;
