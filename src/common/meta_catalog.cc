@@ -74,11 +74,9 @@ Result MetaCatalogWire::Decode(const Frame& frame, std::span<const char> body, R
   return {};
 }
 void MetaCatalogWire::Encode(const Reply& r, Frame& frame) {
-  Finish(std::string(kMagic) + "\tREPLY\t" + std::to_string(r.namespace_id) + '\t' +
-             std::to_string(static_cast<unsigned>(r.status.code)) + '\t' +
-             std::to_string(static_cast<unsigned>(r.status.cause)) + '\t' + std::to_string(r.id.high) + '\t' +
-             std::to_string(r.id.low) + '\t' + std::to_string(EncodeHint(r.status)),
-         frame);
+  EncodeFields(frame, kMagic,
+               {"REPLY", r.namespace_id, static_cast<unsigned>(r.status.code), static_cast<unsigned>(r.status.cause),
+                r.id.high, r.id.low, EncodeHint(r.status)});
 }
 Result MetaCatalogWire::Decode(const Frame& frame, Reply& out) {
   Fields f{};

@@ -4,14 +4,11 @@
 
 namespace kyte::root {
 Result RootWire::Encode(const Request& req, Frame& frame) {
-  const auto scope = '\t' + std::to_string(req.namespace_id);
   if (req.op == Request::Discover) {
     if (req.page.limit > DiskPage::kDefaultEntries ||
         ((!req.after.ip.empty() || req.after.port) && !MembershipPolicy::ValidEndpoint(req.after)))
       return {Code::kInvalidArgument, "invalid discovery cursor"};
-    Finish(std::string(kPrefix) + "\tDISCOVER\t" + req.after.ip + '\t' + std::to_string(req.after.port) + '\t' +
-               std::to_string(req.page.limit) + scope,
-           frame);
+    EncodeFields(frame, kPrefix, {"DISCOVER", req.after.ip, req.after.port, req.page.limit, req.namespace_id});
     return {};
   }
   if (!req.namespace_id) return {Code::kNamespaceMismatch, "missing namespace for scoped RootServer operation"};
@@ -19,34 +16,29 @@ Result RootWire::Encode(const Request& req, Frame& frame) {
     const auto& m = req.meta;
     auto valid = MembershipPolicy::Validate(m);
     if (valid.ok())
-      Finish(std::string(kPrefix) + "\tMETA\t" + m.endpoint.ip + '\t' + std::to_string(m.endpoint.port) + '\t' +
-                 m.instance_id + '\t' + std::to_string(m.heartbeat_sn) + '\t' + std::to_string(m.interval_seconds) +
-                 scope,
-             frame);
+      EncodeFields(frame, kPrefix,
+                   {"META", m.endpoint.ip, m.endpoint.port, m.instance_id, m.heartbeat_sn, m.interval_seconds,
+                    req.namespace_id});
     return valid;
   }
   if (req.op == Request::List) {
     auto result = MembershipPolicy::Validate(req.page);
-    if (result.ok())
-      Finish(std::string(kPrefix) + "\tLIST\t" + req.page.after_disk_id + '\t' + std::to_string(req.page.limit) + scope,
-             frame);
+    if (result.ok()) EncodeFields(frame, kPrefix, {"LIST", req.page.after_disk_id, req.page.limit, req.namespace_id});
     return result;
   }
   const auto& r = req.report;
   if (!kytestore::SystemUtil::ValidStorageId(r.node_id) || !kytestore::SystemUtil::ValidStorageId(r.disk_ids.front()))
     return {Code::kInvalidArgument, "invalid membership identities"};
-  std::string text(kPrefix);
-  text += req.op == Request::Report ? "\tREPORT\t" : "\tRESOLVE\t";
-  text += r.node_id + '\t' + r.disk_ids.front();
   if (req.op == Request::Report) {
     auto check = MembershipPolicy::Validate(r);
     if (!check.ok()) return check;
     if (!req.session && r.attempt_id.empty()) return {Code::kInvalidArgument, "missing registration attempt"};
-    text += '\t' + r.endpoint.ip + '\t' + std::to_string(r.endpoint.port) + '\t' + std::to_string(r.interval_seconds) +
-            '\t' + std::to_string(req.session) + '\t' + r.attempt_id + '\t' + std::to_string(r.heartbeat_sn) + '\t' +
-            (r.accepts_new_groups ? "1" : "0");
+    EncodeFields(frame, kPrefix,
+                 {"REPORT", r.node_id, r.disk_ids.front(), r.endpoint.ip, r.endpoint.port, r.interval_seconds,
+                  req.session, r.attempt_id, r.heartbeat_sn, unsigned(r.accepts_new_groups), req.namespace_id});
+  } else {
+    EncodeFields(frame, kPrefix, {"RESOLVE", r.node_id, r.disk_ids.front(), req.namespace_id});
   }
-  Finish(text + scope, frame);
   return {};
 }
 Result RootWire::Decode(const Frame& frame, Request& out) {
@@ -119,10 +111,9 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
   return {};
 }
 void RootWire::Encode(const LiveDisk& d, Frame& frame) {
-  Finish(std::string(kPrefix) + "\tDISK\t" + d.node_id + '\t' + d.disk_id + '\t' + d.endpoint.ip + '\t' +
-             std::to_string(d.endpoint.port) + '\t' + std::to_string(d.session) + '\t' +
-             (d.accepts_new_groups ? "1" : "0") + '\t' + std::to_string(d.remaining_lease_us),
-         frame);
+  EncodeFields(frame, kPrefix,
+               {"DISK", d.node_id, d.disk_id, d.endpoint.ip, d.endpoint.port, d.session, unsigned(d.accepts_new_groups),
+                d.remaining_lease_us});
 }
 Result RootWire::Decode(const Frame& frame, LiveDisk& out) {
   Fields f{};
@@ -139,7 +130,7 @@ Result RootWire::Decode(const Frame& frame, LiveDisk& out) {
   return {};
 }
 void RootWire::Encode(const ChunkServerEndpoint& endpoint, Frame& frame) {
-  Finish(std::string(kPrefix) + "\tMS\t" + endpoint.ip + '\t' + std::to_string(endpoint.port), frame);
+  EncodeFields(frame, kPrefix, {"MS", endpoint.ip, endpoint.port});
 }
 Result RootWire::Decode(const Frame& frame, ChunkServerEndpoint& out) {
   Fields f{};
@@ -154,17 +145,14 @@ Result RootWire::Decode(const Frame& frame, ChunkServerEndpoint& out) {
 }
 void RootWire::Encode(const Reply& reply, Frame& frame) {
   const auto& h = reply.heartbeat;
-  std::string text = std::string(kPrefix) + "\tREPLY\t" + std::to_string(static_cast<unsigned>(h.status.code)) + '\t' +
-                     std::to_string(h.session) + '\t' + std::to_string(h.retry_after_us) + '\t' + reply.endpoint.ip +
-                     '\t' + std::to_string(reply.endpoint.port) + '\t' + std::to_string(h.remaining_lease_us) + '\t' +
-                     std::to_string(reply.count) + '\t' + std::to_string(reply.namespace_id) + '\t' +
-                     std::to_string(EncodeHint(h.status)) + '\t' +
-                     std::to_string(static_cast<unsigned>(h.status.cause)) + '\t';
+  size_t used = EncodeFields(frame, kPrefix,
+                             {"REPLY", static_cast<unsigned>(h.status.code), h.session, h.retry_after_us,
+                              reply.endpoint.ip, reply.endpoint.port, h.remaining_lease_us, reply.count,
+                              reply.namespace_id, EncodeHint(h.status), static_cast<unsigned>(h.status.cause), ""});
   for (char c : h.status.message) {
-    if (text.size() >= frame.size() - 1) break;
-    text += static_cast<unsigned char>(c) < 32 ? ' ' : c;
+    if (used == frame.size() - 1) break;
+    frame[used++] = static_cast<unsigned char>(c) < 32 ? ' ' : c;
   }
-  Finish(text, frame);
 }
 Result RootWire::Decode(const Frame& frame, Reply& out) {
   Fields f{};

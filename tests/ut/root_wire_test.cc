@@ -41,6 +41,10 @@ int Entry(int, char**) {
   RootWire::Encode(reply, frame);
   assert(RootWire::Decode(frame, parsed).ok() && parsed.heartbeat.status.code == Code::kBusy);
   assert(parsed.heartbeat.retry_after_us == 123 && !parsed.heartbeat.status.message.empty());
+  assert(frame.back() == '\0' && frame[frame.size() - 2] == 'x');
+  reply.heartbeat.status.message = std::string("a\t\0\nb", 5);
+  RootWire::Encode(reply, frame);
+  assert(RootWire::Decode(frame, parsed).ok() && parsed.heartbeat.status.message == "a   b");
   frame.fill(0);
   constexpr char invalid[] = "KRS5\tREPLY\t999\t0\t0\t\t0\tinvalid";
   std::memcpy(frame.data(), invalid, sizeof(invalid));
@@ -55,6 +59,20 @@ int Entry(int, char**) {
   RootWire::Encode(disk, frame);
   assert(RootWire::Decode(frame, unpacked).ok() && unpacked.disk_id == disk.disk_id &&
          unpacked.session == disk.session);
+  // Check the entire fixed-size frame, including padding left after reusing a longer reply.
+  std::string expected = "KRS5\tDISK\t" + disk.node_id + '\t' + disk.disk_id +
+                         "\t127.0.0.1\t65535\t18446744073709551615\t1\t18446744073709551615";
+  expected.resize(frame.size(), '\0');
+  assert(std::memcmp(frame.data(), expected.data(), frame.size()) == 0);
+  // An oversized endpoint can end partway through the decimal port. Keep the same wire prefix and terminator.
+  for (size_t size = frame.size() - 15; size <= frame.size(); ++size) {
+    ChunkServerEndpoint endpoint{std::string(size, 'a'), 65535};
+    RootWire::Encode(endpoint, frame);
+    expected = "KRS5\tMS\t" + endpoint.ip + "\t65535";
+    expected.resize(frame.size() - 1, '\0');
+    expected.push_back('\0');
+    assert(std::memcmp(frame.data(), expected.data(), frame.size()) == 0);
+  }
   std::vector<ChunkServerEndpoint> endpoints;
   assert(MembershipPolicy::ParseEndpoints("rs-a:10,127.0.0.1:65535", endpoints).ok() && endpoints.size() == 2);
   for (auto value : {"x", "x:0", ":1", "x:65536", "x:5,", "x:2,,y:3", "x!:1"})

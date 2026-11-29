@@ -1,6 +1,8 @@
 #include "kyte/protocol/control_frame.h"
 
 #include <algorithm>
+#include <charconv>
+#include <limits>
 
 #include "kytestore/system_util.h"
 
@@ -41,8 +43,27 @@ size_t ControlFrame::Split(const Frame& frame, Fields& fields) {
   }
   return 0;
 }
-void ControlFrame::Finish(const std::string& text, Frame& frame) {
-  frame.fill(0);
-  text.copy(frame.data(), frame.size() - 1);
+size_t ControlFrame::EncodeFields(Frame& frame, std::string_view prefix, std::initializer_list<TextField> fields) {
+  const size_t limit = frame.size() - 1;
+  size_t used = prefix.copy(frame.data(), limit);
+  for (const auto& field : fields) {
+    if (used == limit) break;
+    frame[used++] = '\t';
+    if (const auto* number = std::get_if<uint64_t>(&field)) {
+      constexpr size_t kMaxDigits = std::numeric_limits<uint64_t>::digits10 + 1;
+      if (limit - used >= kMaxDigits) {
+        used = std::to_chars(frame.data() + used, frame.data() + limit, *number).ptr - frame.data();
+        continue;
+      }
+      // Preserve a partial decimal field when an oversized frame ends in the middle of a number.
+      char digits[kMaxDigits];
+      const auto end = std::to_chars(digits, digits + sizeof(digits), *number).ptr;
+      used += std::string_view(digits, end - digits).copy(frame.data() + used, limit - used);
+    } else {
+      used += std::get<std::string_view>(field).copy(frame.data() + used, limit - used);
+    }
+  }
+  std::fill(frame.begin() + used, frame.end(), '\0');
+  return used;
 }
 }  // namespace kyte::protocol

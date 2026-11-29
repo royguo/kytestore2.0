@@ -8,9 +8,7 @@ using root::Code;
 root::Result MetaHeartbeatWire::Encode(const MetaHeartbeat& r, Frame& frame) {
   if (!r.namespace_id || !r.session || !SystemUtil::ValidStorageId(r.node_id) || !SystemUtil::ValidStorageId(r.disk_id))
     return {Code::kInvalidArgument, "invalid MetaServer heartbeat"};
-  Finish(std::string(kPrefix) + "\tHEARTBEAT\t" + r.node_id + '\t' + r.disk_id + '\t' + std::to_string(r.session) +
-             '\t' + std::to_string(r.namespace_id),
-         frame);
+  EncodeFields(frame, kPrefix, {"HEARTBEAT", r.node_id, r.disk_id, r.session, r.namespace_id});
   return {};
 }
 root::Result MetaHeartbeatWire::Decode(const Frame& frame, MetaHeartbeat& out) {
@@ -24,10 +22,9 @@ root::Result MetaHeartbeatWire::Decode(const Frame& frame, MetaHeartbeat& out) {
   return {};
 }
 void MetaHeartbeatWire::Reply(uint64_t ns, uint64_t session, const root::Result& status, Frame& frame) {
-  Finish(std::string(kPrefix) + "\tACK\t" + std::to_string(session) + '\t' +
-             std::to_string(static_cast<unsigned>(status.code)) + '\t' + std::to_string(ns) + '\t' +
-             std::to_string(EncodeHint(status)) + '\t' + std::to_string(static_cast<unsigned>(status.cause)),
-         frame);
+  EncodeFields(frame, kPrefix,
+               {"ACK", session, static_cast<unsigned>(status.code), ns, EncodeHint(status),
+                static_cast<unsigned>(status.cause)});
 }
 root::Result MetaHeartbeatWire::CheckReply(uint64_t ns, uint64_t session, const Frame& frame, bool* verified) {
   if (verified) *verified = false;
