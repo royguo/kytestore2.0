@@ -141,6 +141,71 @@ static void AtomicCreateContract(MetaStoreOptions config) {
   metaserver_service::ContentionContract(f);
 }
 
+static void GroupPublicationRetry(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 72;
+  SqlMetadataStore first(config, scope), second(config, scope);
+  Fixture f(first, second, scope);
+  BlobId id{};
+  Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "rotate", {}, 3}, id));
+  SessionLease lease;
+  Ok(f.a->CreateSession(f.Mut(), "writer", lease));
+  Decision<WriteView> open;
+  Ok(f.a->OpenWrite(f.Mut(), id, lease.session_id, open));
+  const auto& view = std::get<WriteView>(open);
+  const auto& initial = view.candidate.value();
+  WriterPosition pos{view.owner, view.view.state.map_version, 0};
+  CommittedChunkGroup active;
+  Ok(f.a->CommitChunkGroup(f.Mut(), {{pos, {}}, initial.plan.key, {}, f.chunks.CreateUnits(initial)}, active));
+  pos.map_version = active.map_version;
+  PreparedChunkGroup next;
+  Ok(f.a->PrepareChunkGroup(f.Mut(), {pos, active.active.key}, next));
+  const auto op = f.Mut();
+  const CommitChunkGroupRequest request{
+      {pos, f.chunks.Write(active.active, "hello")}, next.plan.key, active.active.key, f.chunks.CreateUnits(next)};
+
+  // Fail while inserting Seal work, after the transaction has claimed the receipt and accepted the old tail.
+  SqlPool admin(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(admin.Acquire(db));
+  Ok(
+      db->Admin("CREATE FUNCTION abort_test_seal() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE EXCEPTION 'test Seal serialization' USING ERRCODE='40001'; END $$"));
+  Ok(
+      db->Admin("CREATE TRIGGER abort_test_seal BEFORE INSERT ON ms_records FOR EACH ROW WHEN "
+                "(get_byte(NEW.record_key,0)=" +
+                std::to_string(static_cast<unsigned>(Table::Work)) + ") EXECUTE FUNCTION abort_test_seal()"));
+  CommittedChunkGroup committed;
+  const auto rejected = f.a->CommitChunkGroup(op, request, committed);
+  assert(rejected.code == KYTESTORE_BUSY && rejected.cause_code == KYTESTORE_CONFLICT &&
+         rejected.message.find("test Seal serialization") != std::string::npos && !committed.active.key.chunk_id);
+  OperationState state;
+  Ok(f.b->QueryOperation(
+      f.call, {op.operation_id, MutationMethod::CommitChunkGroup, id, Arguments().Add(request).Hash()}, state));
+  assert(std::holds_alternative<OperationNotRecorded>(state));
+  const auto verify = [&](bool published) {
+    BlobReadMap map;
+    Ok(f.b->OpenRead(f.call, id, map));
+    assert(map.Valid(id) && map.info.eof == (published ? 5u : 0u) &&
+           map.info.map_version == active.map_version + unsigned(published));
+    Ok(second.Run(f.call, false, [&](Transaction& tx) -> Status {
+      const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
+      assert(b.active == (published ? next.plan.key.chunk_id : active.active.key.chunk_id) &&
+             b.prepared == (published ? 0 : next.plan.key.chunk_id));
+      for (auto table : {Table::Work, Table::Ready, Table::GcMember})
+        assert(tx.Keys({table}, {table, UINT64_MAX}, 4).size() == (published ? 3u : 0u));
+      return {};
+    }));
+  };
+  verify(false);
+  Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER abort_test_seal"));
+  Ok(f.b->CommitChunkGroup(op, request, committed));
+  CommittedChunkGroup replay;
+  Ok(f.a->CommitChunkGroup(op, request, replay));
+  assert(replay.active.key == next.plan.key && replay.map_version == committed.map_version &&
+         replay.append_offset == 5);
+  verify(true);
+}
+
 static void DriverContract(MetaStoreOptions config) {
   config.pool_size = 2;
   config.pool_wait = std::chrono::milliseconds(30);
@@ -243,6 +308,7 @@ int Entry(int, char**) {
   Ok(first.ApplySchema());
   Ok(second.CheckSchema());
   AtomicCreateContract(config);
+  GroupPublicationRetry(config);
   TransactionContract(first, second, call);
   IdRange ids;
   Ok(first.ReserveIds(call, IdKind::Chunk, UINT64_MAX, ids));

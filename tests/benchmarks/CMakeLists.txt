@@ -13,6 +13,8 @@ kyte_benchmark(metaserver_create_rpc_bench metaserver_create_rpc_bench.cc KyteSt
 if(KYTE_ENABLE_POSTGRES)
   kyte_benchmark(metaserver_postgres_bench metaserver_postgres_bench.cc kyte_metaserver kytestore_util Threads::Threads)
   target_sources(metaserver_postgres_bench PRIVATE ../ut/metaserver_fixture.cc)
+  kyte_benchmark(metaserver_group_bench metaserver_group_bench.cc kyte_metaserver kytestore_util Threads::Threads)
+  target_sources(metaserver_group_bench PRIVATE ../ut/metaserver_fixture.cc)
 endif()
 if(KYTE_ENABLE_PHOTON)
   kyte_benchmark(metadata_bench metadata_bench.cc kyte_photon)

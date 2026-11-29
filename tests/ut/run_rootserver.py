@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
+from unittest.mock import Mock, patch
 import re
 import os
 import selectors
@@ -259,6 +260,41 @@ def membership_cs(binary, roots):
             assert cs.returncode == 0, log_path.read_text()
 
 
+def check_membership_startup_deadlines():
+    # Drive the actual listener and membership polling loops without depending on the runner's disk speed.
+    elapsed_ms = 0
+    output = None
+    child = Mock(returncode=0)
+    child.poll.return_value = None
+
+    def launch(args, stdout, stderr):
+        nonlocal output
+        output = stdout
+        return child
+
+    def advance(seconds):
+        nonlocal elapsed_ms
+        previous = elapsed_ms
+        elapsed_ms += round(seconds * 1000)
+        for due, line in ((45000, "listening 127.0.0.1:30123"), (55000, "registered member")):
+            if previous < due <= elapsed_ms:
+                print(line, file=output, flush=True)
+
+    with patch.object(subprocess, "Popen", side_effect=launch), \
+         patch.object(time, "monotonic", side_effect=lambda: elapsed_ms / 1000), \
+         patch.object(time, "sleep", side_effect=advance):
+        with membership_cs("test-cs", "127.0.0.1:1") as (port, wait):
+            assert port == "30123"
+            wait("registered member")
+            start = elapsed_ms
+            try:
+                wait("missing heartbeat")
+            except AssertionError as error:
+                assert "missing heartbeat" in str(error) and 15000 <= elapsed_ms - start < 15100
+            else:
+                raise AssertionError("an absent heartbeat must exhaust its own deadline")
+
+
 def live_cs(binary, client, a, b, stop_first):
     with membership_cs(binary, f"localhost:{a},127.0.0.1:{b}") as (port, wait):
         node_id, disk_id = wait(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})", 20)
@@ -394,6 +430,7 @@ def main(rs, *cs):
         persistent = Report(identity(), identity(), 31006, identity(), period=60, accepts_new_groups=False)
         session = expect(a, persistent.fields())[1]
         if cs:
+            check_membership_startup_deadlines()
             cs_before_root(*cs, rs)
             live_cs(*cs, a, b, first.close)
         first.close()

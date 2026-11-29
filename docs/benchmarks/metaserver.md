@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 02ffad2, PG schema 14 | [Chunk Group preparation, publication and rotation](#postgres-group-operations) | 2026-11-30 |
 | 19e94a1 → bc6e478, PG schemas 13 and 14 | [PostgreSQL CreateBlob through two MetaServers](#postgres-create-rpc) | 2026-11-29 |
 | 5281f7e, MS schema 13 | [Placing ID reservations in the catalog](#allocator-placement) | 2026-11-29 |
 | 130b876 working tree, MS schema 13 | [Typed ID ranges for Chunk Group placement](#schema13-typed-id-ranges) | 2026-11-28 |
@@ -25,6 +26,41 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="postgres-group-operations"></a>
+
+## PostgreSQL Chunk Group preparation, publication and rotation
+
+Measured on 2026-11-30 (UTC+8), using the production service at `02ffad2` and the new `metaserver_group_bench` driver. Two MS service instances used separate SQL pools against one local PostgreSQL 15.19 primary. The 32-vCPU Xeon Platinum 8582C VM used Clang 16, libc++, Release and a disk-backed ext4 virtio volume. PostgreSQL had 32 MiB shared buffers, 8 KiB blocks, fsync, full-page writes and synchronous commits. Each logical call owned a different Blob and writer. The fixture supplied RS placement and valid CS receipts for 64 MiB units, a full predecessor and a 512 KiB EC stripe. Network, encoding user bytes and physical CS Create were outside the measurement.
+
+Each trial used a fresh database. Each MS warmed one writer per phase. The first phase also exercises connection pool expansion. Five layout/concurrency combinations ran three times in alternating order, for 11,520 timed API calls in total. Timings include complete retries of definite Busy replies with the same operation ID. Each trial verified mapping revisions, predecessor EOF, successor identity, replay and the exact number of Seal tickets and indexes. Tables show the median throughput and median trial p99. The run does not measure production cluster limits. [Per-trial samples](samples/metaserver/02ffad2-postgres-group-operations.csv)
+
+| EC_UAW 8+3 phase | Healthy PG commands per call, one caller | 1 caller, calls/s · p99 ms | 8 callers, calls/s · p99 ms | 32 callers, calls/s · p99 ms |
+|---|---:|---:|---:|---:|
+| OpenWrite, prepare initial candidate | 28 | 178 · 13.4 | 725 · 139.9 | 104 · 1,848.3 |
+| CommitChunkGroup, first publication | 14 | 268 · 7.8 | 2,074 · 16.9 | 3,995 · 22.5 |
+| PrepareChunkGroup, private successor | 26 | 147 · 13.3 | 1,171 · 27.2 | 3,178 · 42.3 |
+| CommitChunkGroup, seal predecessor and publish successor | 21 | 252 · 11.6 | 288 · 210.0 | 309 · 554.0 |
+| LookupBlobId, live name | 6 | 582 · 4.0 | 3,883 · 4.4 | 17,981 · 2.5 |
+| StatBlob, active tail | 7 | 626 · 4.5 | 4,543 · 4.1 | 18,836 · 2.4 |
+
+Counts include transaction control, schema/authority checks and the connection reset. They exclude independent ID refills and failed attempts. Reads of a previously loaded group inside one transaction can reuse its decoded row. In a separate 32-caller trace, the 28 new PostgreSQL connections finished authentication 1.16–1.82 s after the first-open phase began. PostgreSQL logged no statement above 12 ms during that phase. Its cold-pool p99 includes connection establishment. Measure already-connected callers separately before changing placement.
+
+| Layout, eight callers | Physical slots | Prepare successor, calls/s | Publish successor, calls/s | Publish p99 ms | Busy retries / publication |
+|---|---:|---:|---:|---:|---:|
+| Replica 3 | 3 | 1,121 | 434 | 170.2 | 3.80 |
+| EC_AW 8+3 | 11 | 1,064 | 354 | 228.5 | 4.45 |
+| EC_UAW 8+3 | 14 | 1,171 | 288 | 210.0 | 4.82 |
+
+A separate diagnostic run matched server errors to the bound catalog key. At eight callers, 604 of 614 serialization failures during successor publication occurred on the locking read of the namespace decision counter. At 32 callers, 4,684 of 4,690 failures occurred on that same key across 192 successful rotations. Ordinary appends to an active group avoid this transaction. First publication has no predecessor to seal. A healthy rotation batches work, ready, and GC membership rows but also saves the predecessor before and during Seal. Preserve atomic publication of the new map and its predecessor decision in any optimization. [Group publication](../../src/metaserver/groups.cc) · [Decision counter](../../src/metaserver/service.cc) · [PostgreSQL transaction retries](https://www.postgresql.org/docs/15/mvcc-serialization-failure-handling.html)
+
+Build with `KYTE_BUILD_BENCHMARKS=ON` and `KYTE_ENABLE_POSTGRES=ON`. Set `DISK_SCRATCH` to an existing writable disk directory. The fixture creates a private primary and a fresh test database. Valid layouts are `replica3`, `aw8_3` and `uaw8_3`.
+
+```sh
+cmake --build "$BUILD" --target metaserver_group_bench
+KYTE_TEST_PG_DATA_ROOT="$DISK_SCRATCH" python3 tests/ut/with_postgres.py \
+  python3 tests/ut/postgres_fixture.py "$BUILD/metaserver_group_bench" uaw8_3 32 192
+```
 
 <a id="postgres-create-rpc"></a>
 
@@ -593,7 +629,7 @@ Each operation used a distinct name, a preassigned sequence, 128 MiB logical cap
 
 A steady-clock interval measured each call from just before Begin through receipt of its Commit result, including prepared statements, network round trips and connector work. Each worker acquired one pooled connection and explicitly selected READ COMMITTED before timing its creates. The throughput interval also includes worker launch and connection acquisition. The final join verified 3,104 matching objects, names and success decisions, each with a null tail and zero adopted bytes. Separate correctness checks exercised name and operation collisions on independent connections, byte-exact names and replay of the original success or conflict after name changes.
 
-This workload measures the successful database path on a small, warm catalog. End-to-end SDK/MS transport, pool saturation, range replenishment, sustained contention on a single name, replica creation and failover require separate measurements. The historical single-disk SPDK AIO thin Create measured 3.91 ms p50 and 4.65 ms p95 for 128 MiB logical capacity across 36 observations. A three-replica write-open depends on the slowest required disk. These two experiments used different protocols and workloads. [Single-disk results](../../tests/experiments/results/2026-11-19-thin-cluster-allocation.json)
+This workload measures the successful database path on a small, warm catalog. End-to-end SDK/MS transport, pool saturation, range replenishment, sustained contention on a single name, replica creation and failover require separate measurements. The historical single-disk SPDK AIO thin Create measured 3.91 ms p50 and 4.65 ms p95 for 128 MiB logical capacity across 36 observations. A three-replica write-open depends on the slowest required disk. These two experiments used different protocols and workloads. [Single-disk results](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-19-thin-cluster-allocation.json)
 
 To reproduce, set the disposable MySQL host, port and credentials through the standard test fixture. It creates a fresh schema for the run and drops it on exit.
 
@@ -709,7 +745,7 @@ cmake --build build-probe --target kyte_metaserver_mapping_probe
 python3 tests/ut/mysql_fixture.py build-probe/kyte_metaserver_mapping_probe
 ```
 
-The 16 MiB configuration also sets `--innodb-buffer-pool-chunk-size=1M`. [Probe source](../../tests/experiments/metaserver_mapping_probe.cc) · [Per-round observations](../../tests/experiments/results/2026-11-24-metaserver-mapping.csv)
+The 16 MiB configuration also sets `--innodb-buffer-pool-chunk-size=1M`. [Probe source](../../tests/experiments/metaserver_mapping_probe.cc) · [Per-round observations](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-24-metaserver-mapping.csv)
 
 <a id="allocator-placement"></a>
 

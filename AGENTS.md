@@ -4,6 +4,10 @@ Follow the [contribution guide](CONTRIBUTING.md) when changing code, comments, d
 
 Use PostgreSQL for local development and routine CI. Add compatibility with earlier data formats or schemas only when explicitly requested.
 
+Start each commit subject and pull/merge request title with a bracketed change type and an English imperative summary, such as `[perf] Batch Chunk Group catalog writes`. See the contribution guide for common types.
+
+Cover every reproduced development defect with a regression that runs in the standard unit suite. Place module cases in `tests/ut/` and operator-tool cases in `tests/tools/`. Assert the observable failure and recovery. Prefer deterministic inputs, a controlled clock or fault injection for timing and I/O failures.
+
 ## C and C++ code
 
 - Use Google C++ style and the repository's `.clang-format` with clang-format 16. The line limit is 120 columns. Keep long protocol strings and other indivisible literals byte-exact. Build and test with Clang and libc++. Keep implementation code compatible with libstdc++.

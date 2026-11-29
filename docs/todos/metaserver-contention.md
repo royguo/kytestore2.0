@@ -22,6 +22,18 @@ Schema 13 gives Blob, Chunk, work tickets and session identities independent ran
 | How much do ordered decisions and batched group or work writes limit publication after local ID allocation? | Measure per-namespace peak group rotations, with realistic width and healthy versus recovery traffic. Measure ordered revision waits separately from work insertion and the catalog COMMIT. In the single-host PostgreSQL probe at eight callers, the locking read of this key accounted for 2,870 of 3,075 publication retries. [Storage-layer comparison](../benchmarks/metastore.md#schema13-local-backends) |
 | Would another metastore improve the deployed mix? | Use the same service API, durable commit and lost-reply tests for a candidate adapter. Repeat with replicated primaries, an out-of-cache dataset and the deployment's read/write distribution. [Single-host engine comparison](../benchmarks/metaserver.md#group-catalog-engines) |
 
+### PostgreSQL priorities after the one-command CreateBlob
+
+On 2026-11-30, 4,684 of 4,690 serialization retries on 32-way independent EC_UAW rotations failed on the same namespace decision key. First publication reached 3,995 calls/s and rotation reached 309 calls/s. Ordinary writes to an active group avoid both. [Current measurements](../benchmarks/metaserver.md#postgres-group-operations)
+
+| Priority | Candidate | Required checks |
+|---|---|---|
+| 1 | Shorten the transaction that holds the ordered decision key. Save predecessor progress and Seal together. Separately audit whether every safety consumer compares revisions within one group before considering per-group revisions. | Preserve the atomic predecessor EOF, new map, receipt and all work indexes. Verify rollback on a rejected write and replay through another MS. IDs from cached disjoint ranges cannot establish commit order. |
+| 2 | Combine receipt lookup and placement input preflight for OpenWrite and Prepare. Keep external RS lookup and waiting for local IDs outside the committing transaction. | Revalidate the owner, epoch, predecessor, candidate and digest at commit. A recorded operation must replay while RS is offline. Measure cold and warmed opens separately. |
+| 3 | Compare a guarded PostgreSQL name point lookup with the general read transaction. | Check namespace, schema and primary authority in the read snapshot, including missing names. Keep Stat consistent with an active group and measure it separately. |
+
+For each candidate, compare the same binaries and durable settings in alternating order. Review p99, correctness and retries alongside throughput. Keep a change only if its benefit justifies its complexity.
+
 ## Physical placement of ID high-water marks
 
 Deferred on 2026-11-29 at `5281f7e`. MS already has one logical reservation contract for Blob, Chunk, task and session IDs. MySQL keeps at most four allocator rows per namespace in a dedicated table. The common schema-version table also serves RS and has its own bootstrap lifetime. In six paired real-MS trials, moving the allocator into catalog keys changed median default Create throughput by −1.9%, with overlapping run ranges and a higher Create p99. [Service measurements](../benchmarks/metaserver.md#allocator-placement)
