@@ -1,9 +1,10 @@
 # MetaServer metadata access
 
-MySQL creation, retained metadata, indexes, mapping lookup, SDK open and contention with isolation updates. Each entry identifies the tested revision or the available binary fingerprint.
+Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open and contention with isolation updates. Each entry identifies the tested revision or the available binary fingerprint.
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 19e94a1 → bc6e478, PG schemas 13 and 14 | [PostgreSQL CreateBlob through two MetaServers](#postgres-create-rpc) | 2026-11-29 |
 | 5281f7e, MS schema 13 | [Placing ID reservations in the catalog](#allocator-placement) | 2026-11-29 |
 | 130b876 working tree, MS schema 13 | [Typed ID ranges for Chunk Group placement](#schema13-typed-id-ranges) | 2026-11-28 |
 | 130b876 working tree, MS schema 12 | [InnoDB buffer pool and SDK metadata reads](#schema12-mapping-buffer-pool) | 2026-11-28 |
@@ -24,6 +25,42 @@ MySQL creation, retained metadata, indexes, mapping lookup, SDK open and content
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="postgres-create-rpc"></a>
+
+## PostgreSQL CreateBlob through two MetaServers
+
+Measured on 2026-11-29 (UTC+8). A shared public C++ SDK sent synchronous CreateBlob calls over loopback to two real MS processes discovered through RS. Each MS had four RPC workers and eight foreground SQL connections. The baseline was `19e94a1` (PG schema 13) and the candidate was `bc6e478` (PG schema 14). Both were Release builds with Clang 16.0.6 and libc++ on a 32-vCPU Xeon Platinum 8582C VM. A single PostgreSQL 15.19 primary used 128 MiB of shared buffers on an ext4 virtual disk, with fsync, full-page writes and synchronous commit enabled. The workload creates empty Blobs and needs no CS.
+
+Five paired rounds alternated build order. Each arm started fresh services against an empty database, warmed both ID allocators and ran 768 requests per cell. Each call used a fresh operation ID. In the mixed and collision workloads, the specified fraction targeted one occupied name. After timing, the SDK looked up every name and checked the returned ID or the existing owner's ID. All 92,160 decisions and readbacks matched, including 33,760 expected rejections. The table shows medians of trial throughputs and trial-level nearest-rank p99. Startup, schema installation, seeding and readback are outside the timer. [Per-trial samples, p50 and rejection p99](samples/metaserver/bc6e478-postgres-create-rpc.csv)
+
+| Occupied names | Callers | Calls/s, baseline → candidate | Throughput change | SDK p99 ms, baseline → candidate |
+|---:|---:|---:|---:|---:|
+| 0% | 1 | 316 → 770 | +143.6% | 5.95 → 1.97 |
+| 0% | 8 | 5,691 → 8,529 | +49.9% | 3.01 → 2.03 |
+| 0% | 32 | 6,396 → 10,662 | +66.7% | 19.89 → 17.39 |
+| 0% | 64 | 6,258 → 9,696 | +54.9% | 37.50 → 35.34 |
+| 10% | 1 | 344 → 696 | +102.6% | 5.82 → 5.06 |
+| 10% | 8 | 5,569 → 6,244 | +12.1% | 3.02 → 2.89 |
+| 10% | 32 | 6,424 → 8,723 | +35.8% | 19.62 → 16.45 |
+| 10% | 64 | 6,381 → 8,199 | +28.5% | 35.63 → 37.54 |
+| 100% | 1 | 339 → 232 | -31.6% | 5.61 → 7.23 |
+| 100% | 8 | 5,550 → 3,200 | -42.3% | 2.85 → 5.40 |
+| 100% | 32 | 6,452 → 3,625 | -43.8% | 22.62 → 26.54 |
+| 100% | 64 | 6,481 → 3,684 | -43.2% | 39.65 → 44.79 |
+
+The candidate completed more calls per second in all 20 paired fresh-name trials and all 20 mixed trials. At 32 callers with fresh names the gain was 66.7% and p99 fell by 2.50 ms. With about 10% occupied names and 64 callers, capacity rose 28.5% while p99 increased by 1.91 ms. With every name occupied, the cost of recording rejections reduced throughput by 31.6–43.8%. These measurements favor workloads dominated by new names. The crossover depends on collision frequency, concurrency and database latency.
+
+A separate PostgreSQL statement trace captured nine warmed, successful creations across the two MS connections. Each baseline creation sent `BEGIN`, an authority/schema check, `SAVEPOINT`, separate receipt and name inserts, a two-row Blob/alias insert, a second authority/schema check, `COMMIT` and `DISCARD ALL`. The candidate sent one `CALL` per creation through connection return. DB-internal checks, the four index entries and the durable WAL commit still contribute to latency. The conflict workload pays for an unsuccessful optimistic call before the existing transaction records a durable rejection. Its throughput measures completed `AlreadyExists` responses. Cross-host network latency and synchronous standby replication were outside this experiment. [MS catalog contract](../publish/metaserver.md#sql-lock-boundaries) · [Native failure and command-count tests](../../tests/ut/postgres_metastore_test.cc)
+
+An independent restart trial created 129 acknowledged Blobs on a separate PostgreSQL primary and recorded their SDK-visible IDs and all four types of catalog rows. The fixture terminated RS and both MS processes, stopped PostgreSQL in immediate mode and restarted it through WAL recovery. Fresh control processes and a new SDK returned the same 129 IDs. All 516 record keys and bodies matched byte for byte. This exercised database process recovery on the local disk.
+
+Build `kytestore_rootserver` and `kytestore_metaserver` in two build directories and `metaserver_create_rpc_bench` in the candidate directory. Set `KYTE_TEST_PG_USER` and the optional host, port and password for a disposable test primary. The runner creates and removes each test database.
+
+```sh
+python3 tests/benchmarks/metaserver_create_postgres.py \
+  --baseline build-baseline --candidate build-candidate --output create-rpc.csv
+```
 
 <a id="schema13-typed-id-ranges"></a>
 
