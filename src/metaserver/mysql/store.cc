@@ -82,22 +82,11 @@ class MysqlTransaction final : public Transaction {
   }
   StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse) const override {
     if (!limit || last < first) return {};
-    constexpr std::string_view base =
-        "SELECT record_key,body FROM ms_records WHERE namespace_id=? "
-        "AND record_key>=? AND record_key<=? ORDER BY record_key ";
-    std::string sql(base);
-    sql += reverse ? "DESC" : "ASC";
-    sql += " LIMIT ?";
-    if (access_ == MetadataStore::Access::ClaimWork) {
-      if (first.table != Table::Ready || last.table != Table::Ready)
-        throw StoreFailure{{KYTESTORE_INTERNAL, "work claim range must select ready tickets"}};
-      sql += " FOR UPDATE SKIP LOCKED";
-    } else if (!NonlockingRead()) {
-      sql += writable_ ? (background_ ? " FOR UPDATE NOWAIT" : " FOR UPDATE") : " FOR SHARE";
-    }
+    if (access_ == MetadataStore::Access::ClaimWork && (first.table != Table::Ready || last.table != Table::Ready))
+      throw StoreFailure{{KYTESTORE_INTERNAL, "work claim range must select ready tickets"}};
     auto low = RowCodec::Key(first), high = RowCodec::Key(last);
     MysqlRows rows;
-    Require(db_.Query(sql, {ns_, MysqlBytes{low}, MysqlBytes{high}, uint64_t(limit)}, rows));
+    Require(db_.Query(RangeSql(reverse), {ns_, MysqlBytes{low}, MysqlBytes{high}, uint64_t(limit)}, rows));
     StorePage page;
     page.reserve(rows.size());
     for (const auto& row : rows) {
@@ -130,7 +119,9 @@ class MysqlTransaction final : public Transaction {
   std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const override {
     if (ids.empty()) return {};
     std::string sql = "SELECT record_key,body FROM ms_records WHERE namespace_id=? AND record_key IN (";
-    std::vector<metastore::MysqlParam> params{ns_};
+    std::vector<metastore::MysqlParam> params;
+    params.reserve(ids.size() + 1);
+    params.emplace_back(ns_);
     std::map<std::string, size_t, std::less<>> positions;
     for (auto id : ids) {
       auto [it, inserted] = positions.emplace(RowCodec::Key({Table::Group, id}), positions.size());
@@ -239,6 +230,29 @@ class MysqlTransaction final : public Transaction {
   }
 
  private:
+  std::string_view RangeSql(bool reverse) const {
+    struct Statements {
+      std::string snapshot;  // Consistent read of the map or the GC index.
+      std::string shared;    // Foreground read that pins the selected rows.
+      std::string update;    // Foreground mutation that waits for ownership.
+      std::string nowait;    // GC mutation that yields to a competing owner.
+      std::string claim;     // Work claim that skips tickets already held by another worker.
+    };
+    const auto build = [](std::string_view direction) {
+      std::string base =
+          "SELECT record_key,body FROM ms_records WHERE namespace_id=? "
+          "AND record_key>=? AND record_key<=? ORDER BY record_key ";
+      base.append(direction).append(" LIMIT ?");
+      return Statements{base, base + " FOR SHARE", base + " FOR UPDATE", base + " FOR UPDATE NOWAIT",
+                        base + " FOR UPDATE SKIP LOCKED"};
+    };
+    static const auto ascending = build("ASC"), descending = build("DESC");
+    const auto& sql = reverse ? descending : ascending;
+    if (access_ == MetadataStore::Access::ClaimWork) return sql.claim;
+    if (NonlockingRead()) return sql.snapshot;
+    if (!writable_) return sql.shared;
+    return background_ ? sql.nowait : sql.update;
+  }
   bool NonlockingRead() const {
     return access_ == MetadataStore::Access::ReadMap || access_ == MetadataStore::Access::GcRead;
   }
