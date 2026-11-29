@@ -22,7 +22,7 @@ Review the repository README when a public Blob API, service dependency or suppo
 
 ## Commits and pull requests
 
-`main` is the development branch. Run the affected tests before pushing and check the complete CI result for the pushed commit. The workflow runs all unit tests and five chaos suites, builds and installs the production targets from source, and exercises the public C and C++ Blob examples against the installed services. [CI runs](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml)
+`main` is the development branch. Use local CI checks for routine changes. Run the workflow's formatting check, complete unit suite and five chaos suites, then build and install the production targets and run the public C and C++ Blob examples against the installed services. Use the seeds and flags in the workflow. Wait for the hosted GitHub Actions result when a maintainer explicitly requests it. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
 
 Use a short English subject that describes the change in the imperative mood, for example `Reject stale replica IDs before appending`. Follow the existing subject style. For changes to persistence, public interfaces or performance, use the body to explain the previous behavior, the reason for the change and the relevant test results. A public issue or discussion link can supply additional context.
 
