@@ -275,6 +275,17 @@ class MetadataStore {
   // One store belongs to one cluster namespace. Invoke the callback at most once per call.
   // Failed callbacks and pre-commit failures roll back. A lost commit reply is OutcomeUnknown.
   virtual Status Run(const Call&, bool writable, const std::function<Status(Transaction&)>&) = 0;
+  // Read one catalog key from a single authoritative snapshot. Absence is valid only after the read succeeds.
+  virtual Status ReadOne(const Call& c, const StoreKey& key, std::optional<StoreRow>& out) {
+    out.reset();
+    std::optional<StoreRow> found;
+    auto s = Run(c, false, [&](Transaction& tx) -> Status {
+      if (const auto* row = tx.Find(key)) found = *row;
+      return {};
+    });
+    if (s.ok()) out = std::move(found);
+    return s;
+  }
   // GC discovery uses dedicated, bounded capacity. Its destructive decisions remain serializable.
   virtual Status Background(const Call& c, bool writable, const std::function<Status(Transaction&)>& fn) {
     return Run(c, writable, fn);

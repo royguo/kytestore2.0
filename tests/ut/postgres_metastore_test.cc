@@ -229,6 +229,60 @@ static void GroupPublicationRetry(const MetaStoreOptions& config) {
   verify(true);
 }
 
+static void NameLookupContract(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 73;
+  SqlMetadataStore store(config, scope);
+  Fixture f(store, store, scope);
+  BlobId created{}, found{};
+  Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "point-name", {}, 1}, created));
+  unsigned commands = 0;
+  command_count = &commands;
+  auto status = f.b->LookupBlobId(f.call, "point-name", found);
+  command_count = nullptr;
+  Ok(status);
+  assert(found.high == scope && found.low == created.low && commands == 2);  // Guarded SELECT and DISCARD ALL.
+
+  SqlPool admin(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(admin.Acquire(db));
+  // The last committed binding remains visible throughout an uncommitted removal.
+  Ok(db->Begin());
+  Ok(db->Write("DELETE FROM ms_records WHERE namespace_id=? AND get_byte(record_key,0)=?",
+               {scope, uint64_t(Table::Name)}));
+  Ok(f.b->LookupBlobId(f.call, "point-name", found));
+  assert(found.high == scope && found.low == created.low);
+  Ok(db->Rollback());
+  Ok(db->Begin());
+  Ok(db->Write("UPDATE kyte_schema_versions SET version=0 WHERE component='metaserver'"));
+  Ok(db->Commit());
+  for (const auto* name : {"point-name", "missing"})
+    assert(f.b->LookupBlobId(f.call, name, found).code == KYTESTORE_UNAVAILABLE && !found.low);
+  Ok(db->Write("UPDATE kyte_schema_versions SET version=? WHERE component='metaserver'",
+               {uint64_t(SqlMetadataStore::kPostgresSchemaVersion)}));
+
+  // Read-only primaries can serve SELECT successfully. Their positive and negative answers must both be rejected.
+  SqlRows names;
+  Ok(db->Query("SELECT quote_ident(current_database())", {}, names));
+  const auto alter = "ALTER DATABASE " + names.at(0).at(0).value();
+  Ok(db->Admin(alter + " SET default_transaction_read_only=on"));
+  {
+    SqlMetadataStore read_only(config, scope);
+    Fixture peer(read_only, read_only, scope);
+    for (const auto* name : {"point-name", "missing"})
+      assert(peer.a->LookupBlobId(peer.call, name, found).code == KYTESTORE_UNAVAILABLE && !found.low);
+  }
+  Ok(db->Admin(alter + " RESET default_transaction_read_only"));
+  Ok(f.b->LookupBlobId(f.call, "point-name", found));
+  assert(f.b->LookupBlobId(f.call, "missing", found).code == KYTESTORE_NOT_FOUND && !found.low);
+  const auto expired = Call{scope, 0};
+  assert(f.a->LookupBlobId(expired, "point-name", found).code == KYTESTORE_DEADLINE_EXCEEDED && !found.low);
+
+  uint64_t affected = 0;
+  Ok(db->Write("UPDATE ms_records SET body=set_byte(body,0,0) WHERE namespace_id=? AND get_byte(record_key,0)=?",
+               {scope, uint64_t(Table::Name)}, &affected));
+  assert(affected == 1 && f.a->LookupBlobId(f.call, "point-name", found).code == KYTESTORE_CORRUPTION && !found.low);
+}
+
 static void DriverContract(MetaStoreOptions config) {
   config.pool_size = 2;
   config.pool_wait = std::chrono::milliseconds(30);
@@ -332,6 +386,7 @@ int Entry(int, char**) {
   Ok(second.CheckSchema());
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
+  NameLookupContract(config);
   TransactionContract(first, second, call);
   IdRange ids;
   Ok(first.ReserveIds(call, IdKind::Chunk, UINT64_MAX, ids));

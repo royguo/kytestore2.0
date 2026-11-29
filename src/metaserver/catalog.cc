@@ -106,18 +106,22 @@ Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions
 } catch (const std::bad_alloc&) {
   return {KYTESTORE_OUT_OF_MEMORY, {}};
 }
-Status Service::LookupBlobId(const Call& c, std::string_view name, BlobId& out) {
+Status Service::LookupBlobId(const Call& c, std::string_view name, BlobId& out) try {
   out = {};
   if (!BlobValidation::ValidName({name.data(), name.size()})) return {KYTESTORE_INVALID_ARGUMENT, "invalid name"};
-  BlobId result{};
-  auto s = Transact(c, Access::Read, [&](Transaction& tx) -> Status {
-    auto* row = tx.Get<uint64_t>({Table::Name, 0, 0, std::string(name)});
-    if (!row) return {KYTESTORE_NOT_FOUND, "unknown blob name"};
-    result = {namespace_id_, *row};
-    return {};
-  });
-  if (s.ok()) out = result;
-  return s;
+  if (auto s = ValidateCall(c); !s.ok()) return s;
+  std::optional<StoreRow> row;
+  auto s = store_.ReadOne(c, {Table::Name, 0, 0, std::string(name)}, row);
+  if (!s.ok()) return StoreResult(c, std::move(s));
+  if (!row) return {KYTESTORE_NOT_FOUND, "unknown blob name"};
+  const auto* id = std::get_if<uint64_t>(&*row);
+  if (!id || !*id) return {KYTESTORE_CORRUPTION, "invalid name binding"};
+  out = {namespace_id_, *id};
+  return {};
+} catch (const StoreFailure& error) {
+  return StoreResult(c, error.status);
+} catch (const std::bad_alloc&) {
+  return {KYTESTORE_OUT_OF_MEMORY, "metadata name lookup allocation failed"};
 }
 Status Service::HardLinkBlob(const Mutation& m, BlobId id, std::string_view name) {
   std::monostate unused;

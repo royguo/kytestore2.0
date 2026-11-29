@@ -44,11 +44,14 @@ class SqlTransaction final : public Transaction {
     });
     SqlRows rows;
     Require(db.Query((pin_schema ? pinned : sql).For(db), {}, rows));
+    VerifyAuthority(db, rows, 2);
+  }
+  static void VerifyAuthority(SqlSession& db, const SqlRows& rows, size_t columns) {
     Require(db.CheckAuthority(rows));
     static const auto pg_version = std::to_string(SqlMetadataStore::kPostgresSchemaVersion);
     static const auto mysql_version = std::to_string(SqlMetadataStore::kCatalogSchemaVersion);
     const auto& version = db.Postgres() ? pg_version : mysql_version;
-    if (rows.size() != 1 || rows[0].size() != 2 || rows[0][1] != version)
+    if (rows.size() != 1 || rows[0].size() != columns || rows[0][1] != version)
       throw StoreFailure{{KYTESTORE_UNAVAILABLE, "MS schema version " + version + " is required"}};
   }
   uint64_t NowMicros() const override {
@@ -412,6 +415,41 @@ std::optional<Status> SqlMetadataStore::TryCreateBlob(const Call& call, const Bl
     return failure.status;
   } catch (const std::bad_alloc&) {
     return Status{KYTESTORE_OUT_OF_MEMORY, "CreateBlob encoding allocation failed"};
+  }
+}
+
+Status SqlMetadataStore::ReadOne(const Call& call, const StoreKey& key, std::optional<StoreRow>& out) {
+  if (!postgres_) return MetadataStore::ReadOne(call, key, out);
+  out.reset();
+  if (!namespace_id_ || call.namespace_id != namespace_id_)
+    return {KYTESTORE_NAMESPACE_MISMATCH, "wrong MS store namespace"};
+  const v2::local::IoDeadline deadline(call.timeout_us);
+  static const Status timeout{KYTESTORE_DEADLINE_EXCEEDED, "metadata point read expired"};
+  if (deadline.Expired()) return timeout;
+  try {
+    std::unique_ptr<SqlSession> db;
+    SqlTransaction::Require(pool_.Acquire(db));
+    const auto encoded = RowCodec::Key(key);
+    // One statement snapshot covers both the schema and the value. The scalar subquery preserves the guard
+    // row on a miss. The lease still uses its ordinary session reset on return.
+    static const auto query = "SELECT " + metastore::SqlDialect(true).Authority() +
+                              ",(SELECT version FROM public.kyte_schema_versions WHERE component='metaserver'),"
+                              "(SELECT body FROM public.ms_records WHERE namespace_id=? AND record_key=?)";
+    SqlRows rows;
+    if (deadline.Expired()) return timeout;
+    SqlTransaction::Require(db->Query(query, {namespace_id_, SqlBytes{encoded}}, rows));
+    SqlTransaction::VerifyAuthority(*db, rows, 3);
+    if (deadline.Expired()) return timeout;
+    if (rows[0][2]) out = RowCodec::Decode(namespace_id_, encoded, *rows[0][2]);
+    return {};
+  } catch (StoreFailure& failure) {
+    failure.table = static_cast<int>(key.table);
+    failure.owner = key.owner;
+    failure.index = key.index;
+    LogFailure(call, false, "point_read", failure);
+    return failure.status;
+  } catch (const std::bad_alloc&) {
+    return {KYTESTORE_OUT_OF_MEMORY, "metadata point read allocation failed"};
   }
 }
 
