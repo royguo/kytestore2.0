@@ -9,7 +9,7 @@ multiarch=$(gcc -print-multiarch)
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
 export PKG_CONFIG_PATH="$deps/spdk/dpdk/build/lib/pkgconfig"
 options=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/ClangLibcxx.cmake" -DKYTE_CLANGXX=/usr/bin/clang++-16
-    -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=ON -DKYTE_ENABLE_PHOTON=ON "-DPHOTON_ROOT=$deps/photon"
+    -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=OFF -DKYTE_ENABLE_PHOTON=ON "-DPHOTON_ROOT=$deps/photon"
     -DKYTE_ENABLE_SPDK=ON "-DSPDK_ROOT=$deps/spdk"
     "-DKYTE_URING_INCLUDE=$prefix/include" "-DKYTE_URING_LIBRARY=$prefix/lib/liburing.so"
     "-DLIBAIO_LIBRARY=/usr/lib/$multiarch/libaio.so" "-DCURL_LIBRARY_RELEASE=/usr/lib/$multiarch/libcurl.so"
@@ -22,7 +22,7 @@ case "$mode" in
         cmake -S . -B "$build" "${options[@]}" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
             -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON -DKYTE_BUILD_BENCHMARKS=OFF
         cmake --build "$build" --parallel "$jobs" --target sdk_chaos metaserver_chaos rootserver_chaos chunkserver_chaos cluster_chaos
-        cmake -S . -B "$build" -DBUILD_TESTING=ON -DKYTE_TEST_MYSQL_INTEGRATION=ON -DKYTE_TEST_POSTGRES_INTEGRATION=ON
+        cmake -S . -B "$build" -DBUILD_TESTING=ON -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_TEST_POSTGRES_INTEGRATION=ON
         cmake --build "$build" --parallel "$jobs" --target kytestore_ut
         ;;
     install|bundle)

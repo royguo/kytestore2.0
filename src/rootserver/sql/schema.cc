@@ -52,9 +52,10 @@ Result SqlRootStore::Schema(SchemaAction action) {
        "BINARY(16) NOT NULL,"
        "ip VARBINARY(15),port SMALLINT UNSIGNED,session BIGINT UNSIGNED NOT NULL,renewals BIGINT UNSIGNED NOT NULL,"
        "heartbeat_sn BIGINT UNSIGNED NOT NULL,period_s INT UNSIGNED NOT NULL,expires_us BIGINT UNSIGNED NOT NULL,"
+       "accepts_new_groups TINYINT UNSIGNED NOT NULL,"
        "PRIMARY KEY(cluster_id,disk_id),INDEX by_node(cluster_id,node_id,disk_id),UNIQUE KEY "
        "by_endpoint(cluster_id,ip,port)) ENGINE=InnoDB",
-       std::span(disks).first(std::size(disks) - 1), disk_keys},
+       disks, disk_keys},
       {"rs_attempts",
        "CREATE TABLE IF NOT EXISTS rs_attempts(session BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,cluster_id BIGINT "
        "UNSIGNED NOT NULL,"
@@ -73,31 +74,27 @@ Result SqlRootStore::Schema(SchemaAction action) {
   result = session->CheckAuthority();
   if (!result.ok()) return result;
   SqlSchemaBackend backend(*session);
-  const auto run = [&](bool apply, bool with_eligibility = false) -> Result {
-    for (auto table : tables) {
-      if (with_eligibility && table.name == "rs_disks") table.columns = disks;
+  const auto run = [&](bool apply) -> Result {
+    for (const auto& table : tables) {
       auto status = apply ? backend.EnsureTable(table) : backend.VerifyTable(table);
       if (!status.ok()) return status;
     }
     return {};
   };
-  // MySQL DDL commits independently. A retry after ALTER must verify the column in place.
-  const auto add_eligibility = [&]() -> Result {
-    if (session->Postgres())
-      return session->Admin(
-          "ALTER TABLE rs_disks ADD COLUMN IF NOT EXISTS accepts_new_groups SMALLINT NOT NULL "
-          "DEFAULT 0 CHECK (accepts_new_groups BETWEEN 0 AND 255)");
-    SqlRows columns;
-    auto status = session->Query(
-        "SELECT column_name FROM information_schema.columns WHERE table_schema=DATABASE() "
-        "AND table_name='rs_disks' AND column_name='accepts_new_groups'",
-        {}, columns);
-    if (!status.ok() || !columns.empty()) return status;
-    return session->Admin("ALTER TABLE rs_disks ADD accepts_new_groups TINYINT UNSIGNED NOT NULL DEFAULT 0");
+  const auto initialize = [&]() -> Result {
+    auto status = run(true);
+    if (!status.ok()) return status;
+    // A stopped initializer may leave empty tables. Existing membership cannot be adopted without its format version.
+    SqlRows rows;
+    status = session->Query(
+        "SELECT 1 WHERE EXISTS(SELECT 1 FROM rs_clusters) OR EXISTS(SELECT 1 FROM rs_nodes) OR "
+        "EXISTS(SELECT 1 FROM rs_disks) OR EXISTS(SELECT 1 FROM rs_attempts) OR EXISTS(SELECT 1 FROM rs_metaservers)",
+        {}, rows);
+    if (status.ok() && !rows.empty()) return {Code::kConflict, "unversioned RS catalog contains data"};
+    return status;
   };
-  const SchemaStep steps[] = {{[&] { return run(true); }, [&] { return run(false); }},
-                              {add_eligibility, [&] { return run(false, true); }}};
-  const SchemaPlan plan{"rootserver", steps};
+  const SchemaStep steps[] = {{initialize, [&] { return run(false); }}};
+  const SchemaPlan plan{"rootserver", steps, 2};
   result = action == SchemaAction::Apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan);
   if (!result.ok()) return result;
   if (action == SchemaAction::Apply) {

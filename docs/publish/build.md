@@ -26,7 +26,7 @@ produce the same data, parity and UAW redo bytes. [Stripe encoder](../../src/sdk
 
 ## RootServer
 
-Install `libpq-dev` for the default PostgreSQL backend. A direct CMake build enables `KYTE_ENABLE_POSTGRES` by default. The root `build.sh` script also enables the MySQL driver and needs `libmariadb-dev`. To build a PostgreSQL-only package, use `./build.sh -- -DKYTE_ENABLE_MYSQL=OFF`. Disable both drivers for a ChunkServer-only deployment. For connectors with a loadable MySQL 8 authentication plugin, CMake locates `caching_sha2_password.so` beside the connector installation. Set `KYTE_MARIADB_AUTH_PLUGIN` to its file path for a custom layout. [RootServer deployment](rootserver.md)
+Install `libpq-dev` for RS and MS. Direct CMake builds, `build.sh` and CI enable PostgreSQL. The test dependency installer also provides the PostgreSQL server and client programs for disposable integration tests. An optional MySQL connector build requires `-DKYTE_ENABLE_MYSQL=ON` and its development libraries. [RootServer deployment](rootserver.md) · [Test guide](../../tests/README.md)
 
 ## Relocatable Linux bundle
 

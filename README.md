@@ -126,7 +126,7 @@ Solid arrows show requests and dashed arrows show replies. RootServer tracks ser
 
 - **Chunk storage.** One ChunkServer per disk runs requests to completion on Photon coroutines. ChunkFS checks page CRCs and reuses DMA buffers for eligible zero-copy I/O. SPDK blobstore uses direct AIO against the disk image. The default Chunk capacity is 64 MiB. [Chunk layout](docs/publish/chunk-layout.md)
 - **Data protection.** The SDK writes replicas or Reed–Solomon data and parity units. The standard build uses Intel ISA-L for encoding. EC_UAW protects a partial stripe with redo. Reads can switch replicas or reconstruct missing EC data. [Protection modes](docs/publish/sdk.md#redundancy-at-blob-creation) · [Repair](docs/publish/replica-repair.md)
-- **Metadata.** RootServer and MetaServer use the metastore module for transactions against an operator-supplied PostgreSQL database by default. MySQL 8.4/InnoDB is also supported. [Metastore](docs/publish/metastore.md)
+- **Metadata.** RootServer and MetaServer use the metastore module for transactions against an operator-supplied PostgreSQL database by default. Local builds and CI use PostgreSQL. [Metastore](docs/publish/metastore.md)
 
 ## Benchmarks
 
@@ -134,7 +134,7 @@ Browse results by workload and tested revision in the [benchmark archive](docs/b
 
 ## Build from source
 
-Run these commands from the top of an extracted source archive or a Git checkout on **Ubuntu 24.04 x86-64**. This is the production configuration used by CI, with Clang 16, libc++, PostgreSQL, MySQL and SPDK AIO.
+Run these commands from the top of an extracted source archive or a Git checkout on **Ubuntu 24.04 x86-64**. This is the production configuration used by CI, with Clang 16, libc++, PostgreSQL and SPDK AIO.
 
 ```sh
 sudo bash scripts/ci/install-ubuntu-deps.sh
@@ -150,7 +150,7 @@ Build the pinned dependencies once into an empty directory. Reuse it for builds 
 
 ## Deploy a single-node cluster
 
-Provide a writable PostgreSQL database and an account that can create the RS and MS tables in its public schema. Set `KYTE_PG_PASSWORD` in the environment of the control-plane processes. The commands below share one shell and use loopback addresses. [Metastore settings and MySQL deployment](docs/publish/metastore.md)
+Provide a writable PostgreSQL database and an account that can create the RS and MS tables in its public schema. Set `KYTE_PG_PASSWORD` in the environment of the control-plane processes. The commands below share one shell and use loopback addresses. [Metastore settings](docs/publish/metastore.md)
 
 ```sh
 export PATH="$KYTESTORE_PREFIX/bin:$PATH"

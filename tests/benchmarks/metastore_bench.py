@@ -168,7 +168,7 @@ def main(argv=None):
         description=__doc__, epilog="MySQL uses KYTE_MYSQL_{HOST,PORT,USER,PASSWORD,DATABASE}. "
         "PostgreSQL uses KYTE_BENCH_PG_DSN. Use dedicated test databases.")
     engines = ["mysql", "postgres", "rocksdb"]
-    parser.add_argument("--engines", nargs="+", choices=engines, default=engines)
+    parser.add_argument("--engines", nargs="+", choices=engines, default=["postgres"], help="default: postgres")
     parser.add_argument("--callers", type=int, nargs="+", default=[1, 8, 32])
     parser.add_argument("--groups", type=int, default=256, help="logical operations per phase in a measured trial")
     parser.add_argument("--rounds", type=int, default=3)

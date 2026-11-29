@@ -19,26 +19,6 @@ jobs:
     name: Full UT (Clang, libc++, SPDK)
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    services:
-      postgres:
-        image: postgres:15
-        env:
-          POSTGRES_USER: kyte
-          POSTGRES_PASSWORD: kytestore-ci
-        ports:
-          - 5432/tcp
-        options: >-
-          --health-cmd="pg_isready -U kyte" --health-interval=5s --health-timeout=5s --health-retries=30
-      mysql:
-        image: mysql:8.4
-        env:
-          MYSQL_ROOT_PASSWORD: kytestore-ci
-          MYSQL_ROOT_HOST: '%'
-        ports:
-          - 3306/tcp
-        options: >-
-          --health-cmd="mysqladmin ping --protocol=tcp -h 127.0.0.1"
-          --health-interval=5s --health-timeout=5s --health-retries=30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -97,22 +77,12 @@ jobs:
 
       - name: Run the complete unit-test suite
         env:
-          KYTE_TEST_PG_USER: kyte
-          KYTE_TEST_PG_PASSWORD: kytestore-ci
-          KYTE_TEST_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
-          KYTE_TEST_MYSQL_USER: root
-          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
-          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
           KYTESTORE_TEST_PROMETHEUS: /usr/bin/prometheus
-        run: ctest --test-dir build-ci --verbose --no-tests=error --output-junit ut.xml
+        run: python3 tests/ut/with_postgres.py ctest --test-dir build-ci --verbose --no-tests=error --output-junit ut.xml
 
       # Each suite owns its fixtures. Keep collecting evidence if a sibling suite fails.
       - name: Exercise concurrent RootServer membership and dependency outages
         if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        env:
-          KYTE_TEST_MYSQL_USER: root
-          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
-          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
         run: build-ci/rootserver_chaos --output build-ci/root-chaos-results --seed 17001 --rounds 3
 
       - name: Exercise MetaServer transactions, replica recovery and UAW decisions
@@ -131,12 +101,8 @@ jobs:
 
       - name: Exercise real service outages and writer takeover
         if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        env:
-          KYTE_TEST_PG_USER: kyte
-          KYTE_TEST_PG_PASSWORD: kytestore-ci
-          KYTE_TEST_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
-          build-ci/cluster_chaos --data-dir "$TMPDIR" --output build-ci/cluster-chaos-results \
+          python3 tests/ut/with_postgres.py build-ci/cluster_chaos --data-dir "$TMPDIR" --output build-ci/cluster-chaos-results \
             --seed 17001 --rounds 1 --require-fault-coverage --scale-directory --default-chunk-boundary
 
       - name: Upload unit-test and chaos evidence
@@ -164,9 +130,6 @@ jobs:
           CC: clang-16
           CXX: clang++-16
           CXXFLAGS: -stdlib=libc++
-          KYTE_TEST_PG_USER: kyte
-          KYTE_TEST_PG_PASSWORD: kytestore-ci
-          KYTE_TEST_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           prefix="$RUNNER_TEMP/kytestore"
           version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$RUNNER_TEMP/release-build/CMakeCache.txt")
@@ -176,7 +139,7 @@ jobs:
             [[ "$GITHUB_REF_NAME" == "v$version" ]]
             test -s "docs/publish/releases/$GITHUB_REF_NAME.md"
           fi
-          python3 tests/ut/run_release_examples.py "$prefix"
+          python3 tests/ut/with_postgres.py python3 tests/ut/run_release_examples.py "$prefix"
 
       - name: Report hosted runner disk usage
         if: always()

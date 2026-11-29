@@ -373,19 +373,15 @@ Status SqlMetadataStore::Schema(bool apply) {
       s = db->Query("SELECT 1 WHERE EXISTS(SELECT 1 FROM ms_records) OR EXISTS(SELECT 1 FROM ms_id_allocator)", {},
                     rows);
       if (s.ok() && !rows.empty()) return {metastore::Code::kConflict, "unversioned MS catalog contains data"};
-      return s;
+      return s.ok() && postgres_ ? sql::PostgresCreate::Install(*db) : s;
     };
     const auto verify = [&] {
       auto s = backend.VerifyTable(records);
-      return s.ok() ? backend.VerifyTable(allocator) : s;
+      if (s.ok()) s = backend.VerifyTable(allocator);
+      return s.ok() && postgres_ ? sql::PostgresCreate::Verify(*db) : s;
     };
-    const SchemaStep steps[] = {{initialize, verify},
-                                {[&] { return sql::PostgresCreate::Install(*db); },
-                                 [&] {
-                                   auto s = verify();
-                                   return s.ok() ? sql::PostgresCreate::Verify(*db) : s;
-                                 }}};
-    const SchemaPlan plan{"metaserver", {steps, db->Postgres() ? 2u : 1u}, kCatalogSchemaVersion};
+    const SchemaStep steps[] = {{initialize, verify}};
+    const SchemaPlan plan{"metaserver", steps, postgres_ ? kPostgresSchemaVersion : kCatalogSchemaVersion};
     SqlTransaction::Require(apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan));
     return {};
   } catch (const StoreFailure& failure) {

@@ -127,7 +127,9 @@ static void AtomicCreateContract(MetaStoreOptions config) {
   assert(f.b->LookupBlobId(f.call, "incomplete-batch", id).code == KYTESTORE_NOT_FOUND);
   Ok(db->Write("UPDATE kyte_schema_versions SET version=13 WHERE component='metaserver'"));
   assert(f.a->CreateBlob(f.Mut(), options("old-schema"), id).code == KYTESTORE_UNAVAILABLE && !id.low);
-  Ok(first.ApplySchema());
+  assert(first.ApplySchema().code == KYTESTORE_CONFLICT && second.CheckSchema().code == KYTESTORE_CONFLICT);
+  Ok(db->Write("UPDATE kyte_schema_versions SET version=" + std::to_string(SqlMetadataStore::kPostgresSchemaVersion) +
+               " WHERE component='metaserver'"));
   Ok(second.CheckSchema());
   // Schema check must also reject a routine with the right name and signature but different execution privileges.
   Ok(db->Admin("ALTER PROCEDURE public.kyte_ms_create_blob_v1 SECURITY DEFINER"));

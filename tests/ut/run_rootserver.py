@@ -1,4 +1,4 @@
-"""Exercise independent RootServer processes sharing one private MySQL database."""
+"""Exercise independent RootServer processes sharing one private PostgreSQL database."""
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 from dataclasses import dataclass, replace
@@ -14,7 +14,7 @@ import time
 import uuid
 
 from aio_image import SDK_CONTRACT_RATES, create_image, disk_args
-from mysql_fixture import sql
+from postgres_fixture import sql
 
 
 TEST_SCOPE = 7401
@@ -317,12 +317,8 @@ def missing_storage(a, b):
     holder = Report(identity(), identity(), 31007, identity())
     token = expect(a, holder.fields())[1]
     env = os.environ
-    cli = ["mysql", "--no-defaults", "--protocol=TCP", "-h", env.get("KYTE_MYSQL_HOST", "127.0.0.1"),
-           "-P", env.get("KYTE_MYSQL_PORT", "3306"), "-u", env["KYTE_MYSQL_USER"], env["KYTE_MYSQL_DATABASE"]]
-
     def rename(source, destination):
-        subprocess.run([*cli, "-e", f"RENAME TABLE {source} TO {destination}"],
-                       env=dict(env, MYSQL_PWD=env.get("KYTE_MYSQL_PASSWORD", "")), check=True, timeout=8)
+        sql(env, f"ALTER TABLE {source} RENAME TO {destination}")
 
     rename("rs_disks", "unavailable_disks")
     try:
@@ -370,20 +366,16 @@ def main(rs, *cs):
         expect(early, ["LIST", "", 1], 11)
         command("schema", "apply", ok=True)
         wait_ready(early)
-    # Recreate the v1 table boundary around a real session in this private database.
-    old = Report(identity(), identity(), 30999, identity(), period=60)
-    with running(rs) as before:
-        token = expect(before, old.fields())[1]
-    sql(os.environ, "ALTER TABLE rs_disks DROP COLUMN accepts_new_groups")
+    # An explicitly old version is refused without rewriting the operator's catalog.
     sql(os.environ, "UPDATE kyte_schema_versions SET version=1 WHERE component='rootserver'")
     command("schema", "check", ok=False)
-    command("schema", "apply", ok=True)
-    with running(rs) as migrated:
-        cursor = f"{int(old.disk,16)-1:032x}"
-        assert not expect(migrated, ["LIST", cursor, 1])[7][0][5]
-        assert expect(migrated, ["RESOLVE", old.node, old.disk])[4] == old.port
-        expect(migrated, replace(old, sn=2).fields(token))
-        assert expect(migrated, ["LIST", cursor, 1])[7][0][5]
+    command("schema", "apply", ok=False)
+    assert sql(os.environ, "SELECT version FROM kyte_schema_versions WHERE component='rootserver'") == "1"
+    sql(os.environ, "DELETE FROM kyte_schema_versions WHERE component='rootserver'")
+    command("schema", "apply", ok=False)
+    assert sql(os.environ, "SELECT count(*) FROM rs_clusters") == "1"
+    assert sql(os.environ, "SELECT count(*) FROM kyte_schema_versions WHERE component='rootserver'") == "0"
+    sql(os.environ, "INSERT INTO kyte_schema_versions(component,version) VALUES('rootserver',2)")
     command("schema", "apply", ok=True)
     command("schema", "check", ok=True)
     other = TEST_SCOPE + 1

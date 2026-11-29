@@ -16,7 +16,7 @@ import time
 
 SUITES = {
     "chunkserver": "chunkserver_bench",
-    "metaserver": "metaserver_mysql_bench",
+    "metaserver": "metaserver_postgres_bench",
     "metastore": "metastore_bench",
     "cluster": None,
 }
@@ -75,12 +75,12 @@ def main():
         p.error("trials >= 1 and warmup >= 0 required")
     if args.suite == "metaserver":
         if not (args.build_dir / SUITES["metaserver"]).is_file():
-            p.error("build metaserver_mysql_bench with KYTE_ENABLE_MYSQL=ON to run the MS benchmark")
+            p.error("build metaserver_postgres_bench with KYTE_ENABLE_POSTGRES=ON to run the MS benchmark")
         if not (1 <= args.threads <= 128 and 1 <= args.iterations <= 1000000):
             p.error("MS requires 1..128 threads and 1..1000000 logical operations")
         if args.id_range and not (0 <= args.id_range[1] < args.id_range[0] <= (1 << 64) - 1):
             p.error("expected 0 <= LOW_WATERMARK < BATCH <= UINT64_MAX")
-        from metaserver_mysql import run
+        from metaserver_postgres import run
         return run(args.build_dir, args.output, args.workload, args.threads, args.iterations, args.warmup, args.trials,
                    args.id_range)
     cache = (args.build_dir / "CMakeCache.txt").read_text()

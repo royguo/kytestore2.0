@@ -15,6 +15,8 @@ The driver needs Python 3.9 or later. Install only the dependencies for the sele
 cmake --build build --target metastore_bench
 # The common source-tree runner accepts the same options.
 python3 tests/benchmarks/run.py metastore --help
+# Default local run against the dedicated test primary selected by KYTE_BENCH_PG_DSN.
+build/metastore_bench --callers 1 8 --groups 128 --output postgres.csv
 # Run only the local backend. The parent directory must already exist.
 build/metastore_bench --engines rocksdb --rocksdb-dir "$SCRATCH" --callers 1 8 --groups 128 --output rocks.csv
 

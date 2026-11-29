@@ -12,7 +12,6 @@ UT_CASE(metastore, Basic)
 UT_CASE(root_wire, Basic)
 UT_CASE(control_endpoint_pool, Basic)
 #ifdef KYTE_TEST_MYSQL_INTEGRATION
-UT_CASE(rootserver_process, Basic)
 UT_CASE(mysql_metastore, Basic)
 UT_CASE(mysql_metastore_driver, Helper)
 UT_CASE(mysql_ms, Basic)
@@ -22,6 +21,7 @@ UT_CASE(blob_cluster, Basic)
 #endif
 #endif
 #ifdef KYTE_TEST_POSTGRES_INTEGRATION
+UT_CASE(rootserver_process, Basic)
 UT_CASE(postgres_metastore, Basic)
 UT_CASE(postgres_metastore_driver, Helper)
 #ifdef KYTE_HAS_SPDK

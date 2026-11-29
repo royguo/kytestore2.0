@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run concurrent membership histories against three real RootServers on a private MySQL schema."""
+"""Run concurrent membership histories against three real RootServers on a private PostgreSQL database."""
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -21,10 +21,9 @@ import threading
 import time
 import traceback
 
-from mysql_gate import MysqlGate
-from managed_mysql import ManagedMysql
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
-from mysql_fixture import mysql_command, private_database, sql
+from postgres_fixture import private_database, psql_command, psql_environment, sql
+from with_postgres import TemporaryPostgres
 from run_rootserver import TEST_SCOPE, Report, call, expect, wait_ready
 
 
@@ -86,8 +85,8 @@ class Instance:
 
 
 class Chaos:
-    def __init__(self, args, env, gate, instances, history, binaries):
-        self.args, self.env, self.gate = args, env, gate
+    def __init__(self, args, env, instances, history, binaries):
+        self.args, self.env = args, env
         self.rs, self.history, self.binaries = instances, history, binaries
         self.rng = random.Random(args.seed)
         self.counts, self.replies = Counter(), Counter()
@@ -146,7 +145,19 @@ class Chaos:
         assert run.returncode == 0, (run.stdout, run.stderr)
         self.record("client_balance", healthy=healthy, completed=run.stdout.splitlines())
 
+    def disconnect(self):
+        # Only this run's randomly created database is affected. Control commands use the maintenance database.
+        sql(self.env, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='" +
+            self.env["KYTE_PG_DATABASE"] + "'", database=False)
+
+    def online(self, enabled):
+        db = self.env["KYTE_PG_DATABASE"]
+        sql(self.env, f"ALTER DATABASE {db} ALLOW_CONNECTIONS {'true' if enabled else 'false'}", database=False)
+        if not enabled:
+            self.disconnect()
+
     def bootstrap(self):
+        self.online(False)
         with socket.socket() as reserve:
             reserve.bind(("127.0.0.1",0))
             self.rs[0].port = reserve.getsockname()[1]
@@ -162,8 +173,8 @@ class Chaos:
                     self.checked(r,self.anchor.fields(),11)
                     self.checked(r,["RESOLVE",self.anchor.node,self.anchor.disk],11)
                 self.record("rs_before_database")
+                self.online(True)
                 subprocess.run([self.binaries/"kytestore_rootserver","schema","apply"],check=True,env=self.env,timeout=15)
-                self.gate.set_online(True)
                 for r in self.rs:
                     wait_ready(r.port)
                 self.checked(self.rs[0],self.anchor.fields())
@@ -206,20 +217,19 @@ class Chaos:
             self.checked(rs,replace(self.hot,sn=4).fields(self.token),4)
             self.checked(rs,replace(self.hot,sn=5,period=2).fields(self.token),4)
             assert self.checked(rs,replace(self.hot,sn=5).fields(self.token))[1] == self.token
-        assert sql(self.env,f"SELECT heartbeat_sn FROM rs_disks WHERE disk_id=UNHEX('{self.hot.disk}')") == "5"
+        assert sql(self.env,f"SELECT heartbeat_sn FROM rs_disks WHERE disk_id=decode('{self.hot.disk}','hex')") == "5"
         self.record("out_of_order_renewals")
 
     def locked_transaction(self, pool):
         victim, other = self.rng.sample(self.rs,2)
         claim = replace(self.hot,attempt=self.id())
-        # Use the full primary key. A scan under REPEATABLE READ would also lock gaps
-        # needed to register the unrelated disk. Closing the CLI rolls back this change.
-        with subprocess.Popen([*mysql_command(self.env), "--unbuffered"],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
-                              text=True,env=dict(self.env,MYSQL_PWD=self.env.get("KYTE_MYSQL_PASSWORD",""))) as locker:
+        # Pin one exact route and hold an uncommitted edit while unrelated disks remain available.
+        with subprocess.Popen(psql_command(self.env), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True, env=psql_environment(self.env)) as locker:
             try:
-                locker.stdin.write("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ; START TRANSACTION; "
+                locker.stdin.write("BEGIN ISOLATION LEVEL REPEATABLE READ; "
                                    f"UPDATE rs_disks SET session=session+4294967296 WHERE cluster_id={TEST_SCOPE} "
-                                   f"AND disk_id=UNHEX('{claim.disk}'); SELECT ROW_COUNT();\n")
+                                   f"AND disk_id=decode('{claim.disk}','hex') RETURNING 1;\n")
                 locker.stdin.flush()
                 with selectors.DefaultSelector() as sel:
                     sel.register(locker.stdout,selectors.EVENT_READ)
@@ -243,14 +253,14 @@ class Chaos:
         victim.start()
         wait_ready(victim.port)
         assert token > self.token and self.live_token(victim,claim) == token
-        assert sql(self.env,f"SELECT COUNT(*) FROM rs_attempts WHERE attempt_id=UNHEX('{claim.attempt}')") == "1"
+        assert sql(self.env,f"SELECT COUNT(*) FROM rs_attempts WHERE attempt_id=decode('{claim.attempt}','hex')") == "1"
         self.token = token
         self.record("locked_transaction_crash")
 
     def expiry_replay(self):
         r = Report(self.id(), self.id(), 31203, self.id(), period=1)
         first = self.checked(self.rs[0], r.fields())[1]
-        query = f"SELECT renewals,expires_us FROM rs_disks WHERE disk_id=UNHEX('{r.disk}')"
+        query = f"SELECT renewals,expires_us FROM rs_disks WHERE disk_id=decode('{r.disk}','hex')"
         before = sql(self.env, query)
         time.sleep(0.25)
         for rs in self.rs:
@@ -337,14 +347,14 @@ class Chaos:
         self.record("endpoint_race")
 
     def partition(self):
-        self.gate.set_online(False)
+        self.online(False)
         try:
             for rs in self.rs:
                 self.checked(rs, ["LIST","",8], 11)
                 self.checked(rs, ["RESOLVE",self.hot.node,self.hot.disk], 11)
                 self.checked(rs, self.hot.fields(self.token), 11)
         finally:
-            self.gate.set_online(True)
+            self.online(True)
         for rs in self.rs:
             wait_ready(rs.port)
             assert self.live_token(rs,self.hot) == self.token
@@ -358,13 +368,16 @@ class Chaos:
                 self.checked(rs,["RESOLVE",self.id(),self.id()],11)
                 self.checked(rs,self.hot.fields(self.token),11)
         # Only modify the freshly initialized daemon owned by this run.
-        sql(self.env,"SET GLOBAL super_read_only=ON")
+        db = self.env["KYTE_PG_DATABASE"]
+        sql(self.env, f"ALTER DATABASE {db} SET default_transaction_read_only=on", database=False)
+        self.disconnect()
         try:
             offline()
         finally:
-            sql(self.env,"SET GLOBAL read_only=OFF")
+            sql(self.env, f"ALTER DATABASE {db} RESET default_transaction_read_only", database=False)
+            self.disconnect()
         self.record("read_only_primary")
-        owned.crash()
+        owned.stop("immediate")
         try:
             offline()
         finally:
@@ -373,7 +386,7 @@ class Chaos:
             wait_ready(rs.port)
             assert self.live_token(rs,self.hot) == self.token
         self.audit()
-        self.record("mysql_crash_recovery")
+        self.record("postgres_crash_recovery")
 
     def restart_all(self):
         for rs in self.rs:
@@ -388,7 +401,7 @@ class Chaos:
         bad = sql(self.env, "SELECT COUNT(*) FROM rs_disks d LEFT JOIN rs_attempts a ON d.session=a.session "
                             "WHERE d.session<>0 AND (a.session IS NULL OR d.disk_id<>a.disk_id)")
         assert bad == "0", bad
-        assert int(sql(self.env,f"SELECT session FROM rs_disks WHERE disk_id=UNHEX('{self.hot.disk}')")) == self.token
+        assert int(sql(self.env,f"SELECT session FROM rs_disks WHERE disk_id=decode('{self.hot.disk}','hex')")) == self.token
         self.record("sql_audit")
 
     def run(self, owned):
@@ -421,7 +434,6 @@ def main():
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True, help="new directory for logs, operations and summary")
     parser.add_argument("--seed", type=int, default=17001)
-    parser.add_argument("--mysqld", type=Path, help="initialize an exclusive temporary MySQL 8.4 daemon and test its crash recovery")
     parser.add_argument("--rounds", type=int, default=8)
     parser.add_argument("--duration-seconds", type=float, default=0, help="minimum duration of concurrent rounds")
     args = parser.parse_args()
@@ -444,18 +456,16 @@ def main():
             binary = binaries/"kytestore_rootserver"
             result["binary_sha256"] = hashlib.sha256(binary.read_bytes()).hexdigest()
             result["probe_sha256"] = hashlib.sha256((binaries/"root_client_probe").read_bytes()).hexdigest()
-            owned = stack.enter_context(ManagedMysql(args.mysqld,args.output/"mysql.log")) if args.mysqld else None
+            owned = None if os.environ.get("KYTE_TEST_PG_USER") else stack.enter_context(TemporaryPostgres())
             env = stack.enter_context(private_database(owned.env if owned else None))
             env["KYTE_RS_CLUSTER_ID"] = str(TEST_SCOPE)
-            result["mysql"] = sql(env,"SELECT VERSION()")
-            result["mysql_default_isolation"] = sql(env,"SELECT @@global.transaction_isolation")
-            gate = stack.enter_context(MysqlGate(env))
-            proxied = dict(env,KYTE_MYSQL_HOST="127.0.0.1",KYTE_MYSQL_PORT=str(gate.server_address[1]))
-            instances = [Instance(binary,proxied,args.output,i) for i in range(3)]
+            result["postgres"] = sql(env, "SELECT version()")
+            result["postgres_default_isolation"] = sql(env, "SHOW default_transaction_isolation")
+            instances = [Instance(binary,env,args.output,i) for i in range(3)]
             for rs in instances:
                 stack.callback(rs.close)
             history = stack.enter_context((args.output/"operations.jsonl").open("w"))
-            test = Chaos(args,env,gate,instances,history,binaries)
+            test = Chaos(args,env,instances,history,binaries)
             result["rounds"] = test.run(owned)
         result["passed"] = True
     except BaseException:

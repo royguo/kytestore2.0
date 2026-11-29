@@ -6,13 +6,22 @@ import sys
 import uuid
 
 
-def sql(env, statement, database=True):
-    cmd = ["psql", "-X", "-w", "-v", "ON_ERROR_STOP=1", "-h", env.get("KYTE_PG_HOST", "127.0.0.1"),
-           "-p", env.get("KYTE_PG_PORT", "5432"), "-U", env["KYTE_PG_USER"], "-d", env["KYTE_PG_DATABASE"] if database else "postgres", "-c"]
+def psql_command(env, database=True):
+    return ["psql", "-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1", "-h", env.get("KYTE_PG_HOST", "127.0.0.1"),
+            "-p", env.get("KYTE_PG_PORT", "5432"), "-U", env["KYTE_PG_USER"], "-d",
+            env["KYTE_PG_DATABASE"] if database else "postgres"]
+
+
+def psql_environment(env):
     client = dict(env, PGPASSWORD=env.get("KYTE_PG_PASSWORD", ""), PGCONNECT_TIMEOUT="5")
     if env.get("KYTE_PG_TLS_CA"):
         client.update(PGSSLMODE="verify-full", PGSSLROOTCERT=env["KYTE_PG_TLS_CA"])
-    return subprocess.check_output([*cmd, statement], env=client, text=True, timeout=30).strip()
+    return client
+
+
+def sql(env, statement, database=True):
+    return subprocess.check_output([*psql_command(env, database), "-c", statement],
+                                   env=psql_environment(env), text=True, timeout=30).strip()
 
 
 @contextmanager

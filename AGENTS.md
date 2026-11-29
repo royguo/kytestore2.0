@@ -2,6 +2,8 @@
 
 Follow the [contribution guide](CONTRIBUTING.md) when changing code, comments, documentation or commit messages. The [documentation rules](docs/AGENTS.md) describe where to publish interface contracts, design discussions and benchmark results.
 
+Use PostgreSQL for local development and routine CI. Add compatibility with earlier data formats or schemas only when explicitly requested.
+
 ## C and C++ code
 
 - Use Google C++ style and the repository's `.clang-format` with clang-format 16. The line limit is 120 columns. Keep long protocol strings and other indivisible literals byte-exact. Build and test with Clang and libc++. Keep implementation code compatible with libstdc++.

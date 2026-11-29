@@ -52,6 +52,17 @@ int Command(std::vector<std::string> args) {
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 #ifdef KYTE_TEST_POSTGRES_INTEGRATION
+namespace rootserver_process {
+int Entry(int, char**) {
+  const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";
+  std::vector<std::string> args{KYTE_TEST_PYTHON, path + "postgres_fixture.py", KYTE_TEST_PYTHON,
+                                path + "run_rootserver.py", KYTE_TEST_ROOTSERVER};
+#ifdef KYTE_HAS_SPDK
+  args.insert(args.end(), {KYTE_TEST_SERVER, self});
+#endif
+  return Command(std::move(args));
+}
+}  // namespace rootserver_process
 namespace postgres_metastore {
 int Entry(int, char**) {
   return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/postgres_fixture.py", self, "--case",
@@ -78,17 +89,6 @@ int Entry(int, char**) {
 }
 }  // namespace blob_cluster
 #endif
-namespace rootserver_process {
-int Entry(int, char**) {
-  const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";
-  std::vector<std::string> args{KYTE_TEST_PYTHON, path + "mysql_fixture.py", KYTE_TEST_PYTHON,
-                                path + "run_rootserver.py", KYTE_TEST_ROOTSERVER};
-#ifdef KYTE_HAS_SPDK
-  args.insert(args.end(), {KYTE_TEST_SERVER, self});
-#endif
-  return Command(std::move(args));
-}
-}  // namespace rootserver_process
 namespace mysql_metastore {
 int Entry(int, char**) {
   return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/mysql_fixture.py", self, "--case",

@@ -11,19 +11,25 @@ Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AI
 | `benchmarks/` | Repeatable performance measurements | `tests/benchmarks/run.py` |
 | `experiments/` | Short-lived hardware, allocator and I/O studies | Build with `KYTE_BUILD_EXPERIMENTS=ON` |
 
-With `KYTE_ENABLE_MYSQL=ON` and `KYTE_TEST_MYSQL_INTEGRATION=ON`, the UT suite exercises real transactions, schema migrations and multi-instance registration. [Metastore test configuration](../docs/publish/metastore.md) · [RootServer contract](../docs/publish/rootserver.md)
+Configure `KYTE_TEST_POSTGRES_INTEGRATION=ON` for the full local suite. On Linux with the PostgreSQL server and client packages installed, run as a regular user:
+
+```sh
+python3 tests/ut/with_postgres.py ctest --test-dir build --output-on-failure
+```
+
+The fixture runs native `initdb` and `pg_ctl` on a private loopback port and removes its directory when the command exits. Its default data directory is on `/dev/shm`. Give tmpfs enough capacity for the catalog and WAL, or set `KYTE_TEST_PG_DATA_ROOT` to a writable disk directory. Concurrent runs have independent directories, port numbers and credentials. The normal WAL and sync settings remain enabled. This covers a database process crash while the host is up. Use a disk-backed primary for storage latency or persistence across a host restart. CS data images stay on the direct-I/O test disk. [Metastore](../docs/publish/metastore.md)
 
 ## Independent chaos suites
 
 The acceptance records identify the seeds, binaries and byte-level checks for each campaign. [Writer takeover at target directory scale](chaos/results/2026-11-26-writer-takeover/acceptance.json) · [November 25 campaign](chaos/results/2026-11-25-sdk-and-cluster/acceptance.json) · [Audit findings](../docs/discussion/blob-stack-audit.md)
 
-Build any target by name with `KYTE_ENABLE_FAULT_INJECTION=ON`. All five can be built with `BUILD_TESTING=OFF`. Use Clang and libc++. Enable Photon, SPDK and MySQL for the complete set. Each invocation takes a fresh evidence directory.
+Build any target by name with `KYTE_ENABLE_FAULT_INJECTION=ON`. All five can be built with `BUILD_TESTING=OFF`. Use Clang and libc++. Enable Photon, SPDK and PostgreSQL for the complete set. Each invocation takes a fresh evidence directory.
 
 | Target | Exercised component and dependencies | Failure or recovery evidence |
 |---|---|---|
 | `sdk_chaos` | Public SDK, real transports, scripted loopback RS/MS/CS peers | Discovery loss, dropped Create and Append receipts, truncated read map, CRC corruption on one or both sources, per-SDK memory exhaustion and recovery, pending removal deadlines, invalid paginated names, and healthy-disk progress at RPC depth one and two while another disk stalls |
 | `metaserver_chaos` | MS instances, transactional memory store and injected RS/CS Clients | Metadata decisions, operation receipts, lease takeover and UAW repair under dependency failures |
-| `rootserver_chaos` | Three real RS processes on a shared private MySQL database | Concurrent membership histories, endpoint failover, database outages and recovery |
+| `rootserver_chaos` | Three real RS processes on a private PostgreSQL database | Concurrent membership histories, endpoint failover, database outages and recovery |
 | `chunkserver_chaos` | One or more CS processes with private SPDK AIO images | Disk, memory and journal failures, process interruption, preserved healthy data and page repair |
 | `cluster_chaos` | Separate public SDK clients, one RS, two MS processes sharing PostgreSQL by default and seven CS processes with private SPDK AIO images | Failover on the connected read disk, full data-path outage, independent and cold restarts, writer death during Append and after acknowledgement, an Append that times out with disk connections open, and takeover while an original disk stays offline |
 
@@ -32,12 +38,11 @@ cmake --build build-chaos --target sdk_chaos metaserver_chaos rootserver_chaos c
 build-chaos/sdk_chaos --output /tmp/kyte-sdk-run --seed 17001 --rounds 2 --trials 20 --require-fault-coverage
 build-chaos/chunkserver_chaos --data-dir "$KYTE_TEST_DATA" \
   --output /tmp/kyte-cs-run --seed 17001 --rounds 1 --trials 3 --smoke-only
-# Configure KYTE_TEST_MYSQL_USER, KYTE_TEST_MYSQL_PASSWORD, KYTE_TEST_MYSQL_HOST and KYTE_TEST_MYSQL_PORT.
-build-chaos/cluster_chaos --data-dir "$KYTE_TEST_DATA" --output /tmp/kyte-cluster-run \
+python3 tests/ut/with_postgres.py build-chaos/cluster_chaos --data-dir "$KYTE_TEST_DATA" --output /tmp/kyte-cluster-run \
   --seed 17001 --rounds 3 --require-fault-coverage --scale-directory --default-chunk-boundary
 ```
 
-The cluster runner creates a private database on the supplied PostgreSQL service (`KYTE_TEST_PG_USER` and optional `KYTE_TEST_PG_HOST/PORT/PASSWORD`). Pass `--backend mysql` for a MySQL run. Each CS has a private SPDK AIO image and node identity. Most rounds use 64 MiB images. Each full cluster round shuffles the registered faults. Three full cycles exercise every fault with replication, aligned EC and UAW EC. Increase `--rounds` for a longer run with fresh storage for each cluster. The SDK checks the exact content, ID, confirmed offsets and EOF from a fresh process after recovery. When a writer dies between submission and completion, the successor may retain an exact prefix of the offered suffix. Once the harness has seen the ACK, the full suffix must survive. A new append at the recovered offset and a final read of every Blob check that recovery can resume service. The manifest records seeds, observed receipts, binary hashes, layouts, faults and deferred APIs. Process logs identify the failing trial. The seed fixes input data and planned faults. Kernel scheduling determines which acknowledgements win a crash race.
+The cluster runner creates a private database on the supplied PostgreSQL service (`KYTE_TEST_PG_USER` and optional `KYTE_TEST_PG_HOST/PORT/PASSWORD`). Each CS has a private SPDK AIO image and node identity. Most rounds use 64 MiB images. Each full cluster round shuffles the registered faults. Three full cycles exercise every fault with replication, aligned EC and UAW EC. Increase `--rounds` for a longer run with fresh storage for each cluster. The SDK checks the exact content, ID, confirmed offsets and EOF from a fresh process after recovery. When a writer dies between submission and completion, the successor may retain an exact prefix of the offered suffix. Once the harness has seen the ACK, the full suffix must survive. A new append at the recovered offset and a final read of every Blob check that recovery can resume service. The manifest records seeds, observed receipts, binary hashes, layouts, faults and deferred APIs. Process logs identify the failing trial. The seed fixes input data and planned faults. Kernel scheduling determines which acknowledgements win a crash race.
 
 The `single_disk_append_retry` trial stops the first required disk after opening a writer. The caller makes at least 256 alternating synchronous and asynchronous attempts on the unresolved handle, then exits. A successor checks the bytes adopted by MS, submits only the missing suffix and verifies the complete payload and a trailing marker from a fresh reader. The manifest records the actual retry count, elapsed time, adopted and retried bytes, and log bytes and warning lines for every process. Run `--fault single_disk_append_retry --rounds 1 --trials 3 --retry-storm-seconds 30` to hold the outage for 30 seconds per layout.
 
@@ -51,18 +56,14 @@ The namespace-reuse trial lists and renames aliases while a writer appends. It s
 
 ## RootServer chaos
 
-Configure with Clang, libc++, `-DKYTE_ENABLE_MYSQL=ON` and `-DKYTE_ENABLE_FAULT_INJECTION=ON`. Both modes start three RS processes and write their evidence into a new directory.
+Configure with Clang, libc++, `-DKYTE_ENABLE_POSTGRES=ON` and `-DKYTE_ENABLE_FAULT_INJECTION=ON`. By default the runner starts a private PostgreSQL instance for all three RS processes.
 
 ```sh
 cmake --build build-chaos --target rootserver_chaos
-# Use a test database server. Set KYTE_TEST_MYSQL_USER and its connection parameters.
 build-chaos/rootserver_chaos --output /tmp/kyte-rs-run --seed 17001 --rounds 8
-# Initialize a private MySQL 8.4 data directory. This run may kill and restart its own mysqld.
-build-chaos/rootserver_chaos --mysqld /usr/sbin/mysqld --output /tmp/kyte-rs-crash \
-  --seed 17002 --rounds 8 --duration-seconds 180
 ```
 
-External MySQL runs create a randomly named database. A TCP forwarder can disconnect all RS connections to it. The private-daemon mode also switches the database to read-only and kills and restarts its own MySQL process. It sets the server default to READ UNCOMMITTED and checks that a concurrent RS lookup never sees an uncommitted session.
+The runner disables connections to its test database, terminates its sessions and checks visibility of an uncommitted disk edit. With its own PG instance it also exercises a read-only database, stops the primary in immediate mode, restarts it and verifies acknowledged registrations. When pointed at an existing test primary with `KYTE_TEST_PG_USER`, it confines faults to its randomly named database.
 
 The runner snapshots its executables and checks operation histories against real-time precedence, reordered heartbeats, unique endpoint ownership and durable receipts. A native Client probe reports read and renewal counts per RS. Each run writes `summary.json`, `operations.jsonl` and per-process logs. The seed reproduces the generated inputs and fault choices. Thread interleavings may vary. [RootServer contract](../docs/publish/rootserver.md) · [Multi-instance acceptance record](chaos/results/2026-11-23-rootserver-membership/acceptance.json)
 
@@ -81,12 +82,9 @@ Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-
 ## Other test suites
 
 Build `metastore_bench` or run `python3 tests/benchmarks/metastore_bench.py --help` to compare durable catalog
-transactions. Select MySQL, PostgreSQL or a private local RocksDB directory. Every measured trial verifies its
-catalog, replay receipts, transactional rollback and read snapshots. [Setup, commands and results](../docs/benchmarks/metastore.md)
+transactions. PostgreSQL is the default. Explicit engine selection remains available for comparative experiments. Every measured trial verifies its catalog, replay receipts, transactional rollback and read snapshots. [Setup, commands and results](../docs/benchmarks/metastore.md)
 
-Run `build/kytestore_ut --filter metastore` for schema migration and both SQL driver contracts. Enable `-DKYTE_TEST_POSTGRES_INTEGRATION=ON` and set `KYTE_TEST_PG_USER` (plus optional port, password and host) to exercise the default PostgreSQL driver and the real multi-process Blob case. The MySQL case uses the
-disposable database fixture and its `KYTE_TEST_MYSQL_*` settings. It checks savepoint rollback, stable reader
-snapshots across a concurrent commit, connection loss and pool reuse. [Schema tests](ut/metastore_test.cc) · [MySQL tests](ut/mysql_metastore_test.cc)
+Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to exercise schema verification, serialization and connection reuse. The PostgreSQL integration also exercises ambiguous commits and the network Blob path. [Schema tests](ut/metastore_test.cc) · [PostgreSQL tests](ut/postgres_metastore_test.cc)
 
 开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](../docs/benchmarks/storage-engines.md#chunk-io-engines)
 
@@ -97,7 +95,7 @@ python3 tests/benchmarks/run.py chunkserver --mode io-engines --trials 6 \
 
 历史性能对照按测试日期、版本和实际后端查阅。[性能测试档案](../docs/benchmarks/README.md)
 
-The MS performance suite uses the configured test MySQL server. The cluster performance suite returns **77 / UNSUPPORTED**. End-to-end fault tests use `cluster_chaos`.
+The MS performance suite uses a dedicated PostgreSQL primary. The cluster performance suite returns **77 / UNSUPPORTED**. End-to-end fault tests use `cluster_chaos`.
 
 修复的独立覆盖包括纯 EC 编解码 `ec_repair`、mock Client 与持久化目录 `chunk_repair`、两个 SPDK AIO 进程的 `replica_repair_process`。运行性能对照可使用统一入口，结果写入 `repair.json`。
 
@@ -338,28 +336,22 @@ Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排�
 
 ### MetaServer placement
 
-Run `kytestore_ut --filter metaserver_placement` to test selection independently of MySQL and service processes. The case checks deterministic slot order, distribution across unequal disk counts, node isolation, capacity eligibility, pagination, single-flight refresh and lease expiry. Run `kytestore_ut --filter metaserver_service` to check candidate persistence and replay with injected clients. [Policy tests](ut/metaserver_placement_test.cc)
+Run `kytestore_ut --filter metaserver_placement` to test selection independently of SQL storage and service processes. The case checks deterministic slot order, distribution across unequal disk counts, node isolation, capacity eligibility, pagination, single-flight refresh and lease expiry. Run `kytestore_ut --filter metaserver_service` to check candidate persistence and replay with injected clients. [Policy tests](ut/metaserver_placement_test.cc)
 
 ### Local MetaServer performance
 
-Build with MySQL enabled and supply the disposable test service credentials described below. Each trial provisions and drops a private database. Two MS service instances have independent connection pools. RS and CS responses are fixtures. Test `create`, `open_read`, `work` (claim plus durable receipt), `poll` (empty queue) or `mixed` (50% opens, 25% creates, 25% completed jobs). The runner records the MySQL configuration, benchmark binary hash, operation latency, throughput, retries and server-wide InnoDB lock and SQL COMMIT counters. Use a dedicated MySQL instance when interpreting the counters. Use `--id-range 64 16` to cross frequent reservations. The CSV includes the number and p99 latency of creations receiving the first ID of a range in the fresh namespace. [MS benchmark results](../docs/benchmarks/metaserver.md#schema11-lock-optimization)
+Use a dedicated disk-backed PostgreSQL primary and set `KYTE_TEST_PG_USER` and its connection parameters. Each trial creates its own database. Two MS instances have separate connection pools and use fixture RS and CS Clients. Choose `create`, `open_read`, `work`, `poll` or `mixed`. The runner records PostgreSQL settings, logical operation latency, throughput, retries, range starts and the run-wide WAL bytes across the primary. Use the two-revision RPC benchmark for comparisons through the public SDK. [MS measurements](../docs/benchmarks/metaserver.md)
 
 ```sh
-cmake --build build --target metaserver_mysql_bench
+cmake --build build --target metaserver_postgres_bench
 build/metaserver_bench --build-dir build --workload mixed --threads 32 \
   --iterations 1024 --warmup 1 --trials 3 --output /tmp/kyte-ms-mixed
 ```
 
-### MySQL transaction and recovery tests
+### PostgreSQL transaction and recovery tests
 
-File-backed CS tests enforce the configured write watermark. The unified runner puts per-case directories under `<build>/ut-results-<pid>`. Some process fixtures use `TMPDIR` or `KYTE_TEST_DATA`. Use a test filesystem whose utilization is below the stop-writing threshold for those paths when running the full suite.
+The unified runner creates per-case directories under `<build>/ut-results-<pid>`. Some process fixtures use `TMPDIR` or `KYTE_TEST_DATA`. Keep these directories on a filesystem with enough space below the CS stop-writing watermark.
 
-With Photon, SPDK and MySQL integration enabled, run `kytestore_ut --filter blob_cluster` against a disposable test MySQL service. The fixture starts RS, MS and 16 ChunkServer processes with private SPDK AIO images and 15 distinct node identities. Two disk processes share a node identity. The fixture starts Blob and Chunk allocation at 2³⁴ after the first empty Blob, exercises 64-bit IDs across MySQL, the SDK and CS, and verifies that all 14 UAW slots use different nodes. It compares replication with 1, 2, 3, 4 and 5 copies, AW (3+1 and 8+3) and UAW (4+2, 5+2 and 8+3) against the original Blob bytes. It suspends disks up to and beyond the decoding threshold, interrupts group creation, kills a writer and replaces its MS coordinator. It also quarantines a sealed disk unit in each mode and verifies the recovered bytes and replacement UID through MS. [Cluster fixture](ut/run_blob_cluster.py) · [SDK workload](ut/blob_cluster_test.cc)
+With Photon, SPDK and PostgreSQL integration enabled, run `python3 tests/ut/with_postgres.py build/kytestore_ut --case postgres_blob_cluster`. The fixture starts RS, MS and 16 CS processes on 15 distinct node identities. It exercises 64-bit allocation, replica and EC layouts, read recovery, interrupted group creation, writer takeover and replacement of a quarantined unit. [Cluster fixture](ut/run_blob_cluster.py) · [SDK workload](ut/blob_cluster_test.cc)
 
-With `KYTE_ENABLE_MYSQL=ON` and `KYTE_TEST_MYSQL_INTEGRATION=ON`, the normal UT suite runs `mysql_metastore` and `mysql_ms` against a private database on the configured test server. Two MS instances exercise the same catalog, writer, repair and UAW contracts used by the in-memory suite. The discovery case starts network MS and RS hosts for two clusters sharing the same tables. It checks identical disk and name registrations, a namespace distinct from the RS cluster ID, endpoint reuse by a foreign namespace, SDK catalog failover, and namespace-checked CS heartbeats. A TCP relay discards real COMMIT replies independently during Blob creation and UAW successor publication, then disconnects a partially written transaction. A fresh MS must read the original committed receipt before replay. The test also checks bounded logs, recovery on the same pool, schema loss and a misplaced checksummed row.
-
-For lock timeouts, primary demotion, unsafe flush settings and a database process crash, supply a MySQL 8.4 daemon binary. The runner creates and removes its own data directory under `TMPDIR`. These daemon-wide faults run only on its privately owned process.
-
-```sh
-python3 tests/ut/run_mysql_ms.py build/kytestore_ut --managed-mysqld /path/to/mysqld
-```
+The PostgreSQL metastore case checks concurrent catalog operations across two MS instances, the exact command count of a fresh CreateBlob, one-connection pool reuse and the caller-visible outcome when the acknowledgement is lost. The separate RS chaos suite covers actual database process recovery. [Metastore cases](ut/postgres_metastore_test.cc) · [RootServer chaos](#rootserver-chaos)

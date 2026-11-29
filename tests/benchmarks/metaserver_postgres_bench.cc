@@ -12,7 +12,7 @@
 
 #include "../ut/metaserver_fixture.h"
 #include "kyte/meta/sql_store.h"
-#include "kyte/metastore/mysql.h"
+#include "kyte/metastore/sql.h"
 #include "kytestore/system_util.h"
 
 namespace kytestore::benchmarks::metaserver {
@@ -25,12 +25,6 @@ struct Sample {
   uint64_t us = 0;       // End-to-end latency in microseconds, including retries.
   uint64_t result = 0;   // Created Blob sequence or claimed ticket ID for post-run verification.
   unsigned retries = 0;  // Busy replies or transient empty claims retried for this operation.
-};
-struct DatabaseCounters {
-  uint64_t deadlocks;   // InnoDB deadlocks on the dedicated test server since startup.
-  uint64_t lock_waits;  // InnoDB row lock waits on that server.
-  uint64_t commits;     // SQL COMMIT statements executed on that server.
-  uint64_t commit_us;   // Cumulative wall time spent executing SQL COMMIT, in microseconds across sessions.
 };
 
 static void Check(const auto& s) {
@@ -47,19 +41,12 @@ static Op Operation(std::string_view mode, size_t i) {
   return Op(at - kNames.begin());
 }
 
-static DatabaseCounters Counters(kyte::metastore::MysqlPool& pool) {
-  std::unique_ptr<kyte::metastore::MysqlSession> db;
+static uint64_t WalPosition(kyte::metastore::SqlPool& pool) {
+  std::unique_ptr<kyte::metastore::SqlSession> db;
   Check(pool.Acquire(db));
   kyte::metastore::SqlRows rows;
-  Check(db->Query(
-      "SELECT (SELECT COUNT FROM information_schema.innodb_metrics WHERE NAME='lock_deadlocks'),"
-      "(SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Innodb_row_lock_waits'),"
-      "COUNT_STAR,SUM_TIMER_WAIT DIV 1000000 FROM performance_schema.events_statements_summary_global_by_event_name "
-      "WHERE EVENT_NAME='statement/sql/commit'",
-      {}, rows));
-  const auto& row = rows.at(0);
-  return {std::stoull(row.at(0).value()), std::stoull(row.at(1).value()), std::stoull(row.at(2).value()),
-          std::stoull(row.at(3).value())};
+  Check(db->Query("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')", {}, rows));
+  return std::stoull(rows.at(0).at(0).value());
 }
 
 static void Measure(Service& ms, const Call& c, std::span<const BlobId> routes, size_t i, Sample& sample) {
@@ -124,7 +111,8 @@ static int Run(std::string_view mode, unsigned threads, size_t count, const Serv
   std::vector<BlobId> routes;
   for (size_t n = 0; n < std::max((jobs + 2) / 3, std::min<size_t>(reads, 32)); ++n)
     routes.push_back(f.SeedSealedGroup("seed/" + std::to_string(n)));
-  kyte::metastore::MysqlPool stats(options);
+  kyte::metastore::SqlPool stats(options);
+  const auto wal_start = WalPosition(stats);
   std::atomic<size_t> next{0};
   std::barrier start(threads + 1);
   std::vector<std::thread> clients;
@@ -139,16 +127,15 @@ static int Run(std::string_view mode, unsigned threads, size_t count, const Serv
         errors[w] = std::current_exception();
       }
     });
-  const auto before = Counters(stats);
   const auto begin = Clock::now();
   start.arrive_and_wait();
   for (auto& client : clients) client.join();
   const double seconds = std::chrono::duration<double>(Clock::now() - begin).count();
-  const auto after = Counters(stats);
+  const auto wal_bytes = WalPosition(stats) - wal_start;
   for (auto& err : errors)
     if (err) std::rethrow_exception(err);
-  std::cout << "workload,threads,op,count,seconds,ops_per_second,p50_us,p99_us,retries,run_deadlocks,run_lock_waits,"
-               "run_commits,run_commit_us,range_starts,range_start_p99_us\n";
+  std::cout << "workload,threads,op,count,seconds,ops_per_second,p50_us,p99_us,retries,run_wal_bytes,"
+               "range_starts,range_start_p99_us\n";
   for (size_t k = 0; k < kNames.size(); ++k) {
     std::vector<uint64_t> times, ids, starts;
     unsigned retries = 0;
@@ -174,9 +161,8 @@ static int Run(std::string_view mode, unsigned threads, size_t count, const Serv
     std::ranges::sort(starts);
     std::cout << mode << ',' << threads << ',' << kNames[k] << ',' << times.size() << ',' << seconds << ','
               << times.size() / seconds << ',' << times[(times.size() - 1) / 2] << ','
-              << times[(99 * times.size() - 1) / 100] << ',' << retries << ',' << after.deadlocks - before.deadlocks
-              << ',' << after.lock_waits - before.lock_waits << ',' << after.commits - before.commits << ','
-              << after.commit_us - before.commit_us << ',' << starts.size() << ',';
+              << times[(99 * times.size() - 1) / 100] << ',' << retries << ',' << wal_bytes << ',' << starts.size()
+              << ',';
     if (!starts.empty()) std::cout << starts[(99 * starts.size() - 1) / 100];
     std::cout << '\n';
   }
