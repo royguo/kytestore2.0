@@ -17,6 +17,28 @@ class Fixture {
   static AttemptResult Disconnect(bool submitted = false) {
     return AttemptResult::Transport({Code::kUnavailable, "lost connection"}, submitted);
   }
+  void ConfirmedAbort() {
+    pool.ReplaceEndpoints(std::span(peers).first(1));
+    const auto abort = [] {
+      Result s{Code::kBusy, "transaction aborted"};
+      s.cause = Code::kConflict;
+      s.control_hint.scope = FailureScope::Dependency;
+      return AttemptResult{std::move(s)};
+    };
+    unsigned calls = 0;
+    auto budget = pool.Budget(3'000'000);
+    assert(pool.Call(budget, Replay::IdempotentMutation,
+                     [&](const Endpoint&, const Deadline&) { return ++calls <= 2 ? abort() : AttemptResult{}; })
+               .ok());
+    assert(calls == 3 && budget.extra_attempts_left == 3);
+    calls = 0;
+    budget = pool.Budget(3'000'000);
+    auto exhausted = pool.Call(budget, Replay::ReadOnly, [&](const Endpoint&, const Deadline&) {
+      ++calls;
+      return abort();
+    });
+    assert(exhausted.code == Code::kBusy && calls == 6);
+  }
   void Rotation() {
     pool.ReplaceEndpoints(peers);
     EndpointPreference prefer_first{};
@@ -164,6 +186,7 @@ class Fixture {
   }
 };
 int Entry(int, char**) {
+  Fixture{}.ConfirmedAbort();
   Fixture{}.Rotation();
   Fixture{}.Evidence();
   Fixture{}.Probe();

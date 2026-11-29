@@ -9,7 +9,7 @@
 #include <thread>
 
 #include "kyte/internal_chunk_client.h"
-#include "kyte/meta/mysql_store.h"
+#include "kyte/meta/sql_store.h"
 #include "kyte/protocol/uaw_redo.h"
 #include "kyte/root/client.h"
 #include "kytestore/c/io_limits.h"
@@ -84,7 +84,7 @@ class Cluster {
     kyte::root::RootServerClient roots(seeds);
     kyte::root::ServiceDirectory view;
     Ok(roots.Discover(view));
-    MysqlMetadataStore store(config, view.namespace_id);
+    SqlMetadataStore store(config, view.namespace_id);
     for (auto kind : {IdKind::Blob, IdKind::Chunk}) {
       IdRange skipped;
       Ok(store.ReserveIds({view.namespace_id, 1'000'000}, kind, kScaleChunkCount - 1, skipped));
@@ -419,7 +419,7 @@ class Cluster {
     Pause("START_CREATING");
     kyte::metastore::MetaStoreOptions options;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
-    MysqlMetadataStore store(options, id.high);
+    SqlMetadataStore store(options, id.high);
     GroupRecord g;
     auto until = Clock::now() + std::chrono::seconds(10);
     auto wait = [&](auto ready) {
@@ -429,7 +429,7 @@ class Cluster {
       }
     };
     wait([&] {
-      Ok(store.Run({id.high, 1000000}, false, [&](Transaction& tx) -> Status {
+      Ok(store.ReadMapSnapshot({id.high, 1000000}, [&](Transaction& tx) -> Status {
         auto b = tx.Required<BlobRecord>({Table::Blob, id.low});
         if (b.prepared) g = tx.Required<GroupRecord>({Table::Group, b.prepared});
         return {};
@@ -517,12 +517,12 @@ class Cluster {
     Ok(sdk_.LookupBlobId("lost-process", id));
     kyte::metastore::MetaStoreOptions config;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
-    MysqlMetadataStore db(config, id.high);
+    SqlMetadataStore db(config, id.high);
     auto wait = [&](bool final) {
       const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(45);
       while (std::chrono::steady_clock::now() < until) {
         bool ready = false;
-        auto status = db.Run({id.high, 1000000}, false, [&](Transaction& tx) -> Status {
+        auto status = db.ReadMapSnapshot({id.high, 1000000}, [&](Transaction& tx) -> Status {
           const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
           if (final)
             ready = !b.owner && !b.active && b.state.sealed_prefix_end == kLostEnd;
@@ -884,7 +884,7 @@ class Cluster {
     const StoreKey key{Table::Group, group.plan.key.chunk_id};
     kyte::metastore::MetaStoreOptions config;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
-    MysqlMetadataStore db(config, id.high);
+    SqlMetadataStore db(config, id.high);
     auto publish = [&](uint64_t eligible, const ReplicaSlot& source) {
       Ok(db.Run({id.high, 1000000}, true, [&](Transaction& tx) -> Status {
         auto record = tx.Required<GroupRecord>(key);
@@ -1075,9 +1075,9 @@ class Cluster {
   std::vector<Group> Groups(BlobId id) {
     kyte::metastore::MetaStoreOptions config;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
-    MysqlMetadataStore store(config, id.high);
+    SqlMetadataStore store(config, id.high);
     std::vector<Group> groups;
-    Ok(store.Run({id.high, 5000000}, false, [&](Transaction& tx) -> Status {
+    Ok(store.ReadMapSnapshot({id.high, 5000000}, [&](Transaction& tx) -> Status {
       auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
       for (auto& row : tx.Range({Table::Mapping, id.low}, {Table::Mapping, id.low, UINT64_MAX}, 64))
         groups.push_back(tx.Required<GroupRecord>({Table::Group, std::get<uint64_t>(row.second)}).chunk);
@@ -1247,10 +1247,10 @@ class Cluster {
     auto limit = std::chrono::steady_clock::now() + std::chrono::seconds(25);
     kyte::metastore::MetaStoreOptions options;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
-    MysqlMetadataStore db(options, id.high);
+    SqlMetadataStore db(options, id.high);
     for (;;) {
       bool sealed = false;
-      Ok(db.Run({id.high, 1000000}, false, [&](Transaction& tx) -> Status {
+      Ok(db.ReadMapSnapshot({id.high, 1000000}, [&](Transaction& tx) -> Status {
         const auto& row = tx.Required<GroupRecord>({Table::Group, group.plan.key.chunk_id});
         sealed = std::all_of(row.durable.begin(), row.durable.end(), [](bool value) { return value; });
         return {};

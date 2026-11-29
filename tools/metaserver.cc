@@ -5,7 +5,7 @@
 
 #include "../src/metaserver/blob_rpc.h"
 #include "../src/metaserver/chunk_control.h"
-#include "kyte/meta/mysql_store.h"
+#include "kyte/meta/sql_store.h"
 #include "kytestore/log.h"
 
 int main(int argc, char** argv) {
@@ -101,7 +101,7 @@ int main(int argc, char** argv) {
       std::cerr << r.message << '\n';
       return 1;
     }
-    meta::MysqlMetadataStore store(db, view.namespace_id);
+    meta::SqlMetadataStore store(db, view.namespace_id);
     auto s = action == "apply" ? store.ApplySchema() : store.CheckSchema();
     if (!s.ok()) std::cerr << s.message << '\n';
     return s.ok() ? 0 : 1;

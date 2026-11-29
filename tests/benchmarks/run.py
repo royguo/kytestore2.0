@@ -17,11 +17,15 @@ import time
 SUITES = {
     "chunkserver": "chunkserver_bench",
     "metaserver": "metaserver_mysql_bench",
+    "metastore": "metastore_bench",
     "cluster": None,
 }
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["metastore"]:
+        from metastore_bench import main as run_metastore
+        return run_metastore(sys.argv[2:])
+    p = argparse.ArgumentParser(description=__doc__, epilog="Use metastore --help for backend comparison options.")
     p.add_argument("suite", choices=SUITES)
     p.add_argument("--build-dir", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)

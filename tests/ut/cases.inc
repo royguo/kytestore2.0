@@ -19,8 +19,17 @@ UT_CASE(mysql_ms, Basic)
 UT_CASE(mysql_ms_driver, Helper)
 #ifdef KYTE_HAS_SPDK
 UT_CASE(blob_cluster, Basic)
-UT_CASE(blob_cluster_driver, Helper)
 #endif
+#endif
+#ifdef KYTE_TEST_POSTGRES_INTEGRATION
+UT_CASE(postgres_metastore, Basic)
+UT_CASE(postgres_metastore_driver, Helper)
+#ifdef KYTE_HAS_SPDK
+UT_CASE(postgres_blob_cluster, Basic)
+#endif
+#endif
+#if defined(KYTE_HAS_SPDK) && (defined(KYTE_TEST_POSTGRES_INTEGRATION) || defined(KYTE_TEST_MYSQL_INTEGRATION))
+UT_CASE(blob_cluster_driver, Helper)
 #endif
 UT_CASE(lifecycle, Basic)
 UT_CASE(memory, Basic)

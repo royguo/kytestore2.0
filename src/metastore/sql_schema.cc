@@ -1,22 +1,24 @@
 #include <algorithm>
 #include <charconv>
 
-#include "kyte/metastore/mysql.h"
+#include "kyte/metastore/sql.h"
+#include "postgres/schema.h"
 
 namespace kyte::metastore {
-static constexpr MysqlColumn version_columns[] = {{"component", "varbinary(64)"}, {"version", "int unsigned"}};
-static constexpr MysqlIndex version_indexes[] = {{"PRIMARY", "component", true}};
-static constexpr MysqlTable version_table{
+static constexpr SqlColumn version_columns[] = {{"component", "varbinary(64)"}, {"version", "int unsigned"}};
+static constexpr SqlIndex version_indexes[] = {{"PRIMARY", "component", true}};
+static constexpr SqlTable version_table{
     "kyte_schema_versions",
     "CREATE TABLE IF NOT EXISTS kyte_schema_versions(component VARBINARY(64) NOT NULL PRIMARY KEY,"
     "version INT UNSIGNED NOT NULL) ENGINE=InnoDB",
     version_columns, version_indexes};
 
-MysqlSchemaBackend::~MysqlSchemaBackend() {
+SqlSchemaBackend::~SqlSchemaBackend() {
   if (!lock_.empty()) session_.Discard();
 }
-Result MysqlSchemaBackend::VerifyTable(const MysqlTable& table) {
-  MysqlRows rows;
+Result SqlSchemaBackend::VerifyTable(const SqlTable& table) {
+  if (session_.Postgres()) return PgSchema::Verify(session_, table);
+  SqlRows rows;
   auto result =
       session_.Query("SELECT ENGINE FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name=?",
                      {table.name}, rows);
@@ -54,14 +56,27 @@ Result MysqlSchemaBackend::VerifyTable(const MysqlTable& table) {
   }
   return {};
 }
-Result MysqlSchemaBackend::EnsureTable(const MysqlTable& table) {
+Result SqlSchemaBackend::EnsureTable(const SqlTable& table) {
+  if (session_.Postgres()) return PgSchema::Ensure(session_, table);
   auto result = session_.Admin(table.create_sql);
   return result.ok() ? VerifyTable(table) : result;
 }
-Result MysqlSchemaBackend::Lock(std::string_view component) {
-  if (session_.InTransaction()) return {Code::kConflict, "schema migration requires a separate MySQL lease"};
+Result SqlSchemaBackend::Lock(std::string_view component) {
+  if (session_.InTransaction()) return {Code::kConflict, "schema migration requires a separate SQL lease"};
   if (!lock_.empty()) return {Code::kConflict, "schema connection already owns a lock"};
-  MysqlRows rows;
+  SqlRows rows;
+  if (session_.Postgres()) {
+    // RS and MS can be deployed concurrently and both publish into the same schema-version table.
+    auto result =
+        session_.Query("SELECT pg_try_advisory_lock(hashtextextended('kytestore:public:schema',0))", {}, rows);
+    if (!result.ok()) {
+      session_.Discard();
+      return result;
+    }
+    if (rows.at(0).at(0) != "1") return {Code::kBusy, "schema migration already in progress"};
+    lock_ = component;
+    return {};
+  }
   auto result = session_.Query("SELECT SHA2(CONCAT(DATABASE(),CHAR(0),?),256)", {component}, rows);
   if (!result.ok()) return result;
   const auto name = rows.at(0).at(0).value();
@@ -74,17 +89,20 @@ Result MysqlSchemaBackend::Lock(std::string_view component) {
   lock_ = name;
   return {};
 }
-Result MysqlSchemaBackend::Unlock() {
+Result SqlSchemaBackend::Unlock() {
   if (lock_.empty()) return {Code::kConflict, "schema connection has no lock"};
-  MysqlRows rows;
-  auto result = session_.Query("SELECT RELEASE_LOCK(?)", {std::string_view(lock_)}, rows);
+  SqlRows rows;
+  auto result =
+      session_.Postgres()
+          ? session_.Query("SELECT pg_advisory_unlock(hashtextextended('kytestore:public:schema',0))", {}, rows)
+          : session_.Query("SELECT RELEASE_LOCK(?)", {std::string_view(lock_)}, rows);
   lock_.clear();
   if (result.ok() && rows.at(0).at(0) != "1") result = {Code::kConflict, "schema migration lock lost"};
   if (!result.ok()) session_.Discard();
   return result;
 }
-Result MysqlSchemaBackend::Version(std::string_view component, uint32_t& version) {
-  MysqlRows rows;
+Result SqlSchemaBackend::Version(std::string_view component, uint32_t& version) {
+  SqlRows rows;
   auto result = session_.Query("SELECT version FROM kyte_schema_versions WHERE component=?", {component}, rows);
   if (result.code == Code::kNotFound) {
     version = 0;
@@ -102,10 +120,10 @@ Result MysqlSchemaBackend::Version(std::string_view component, uint32_t& version
   }
   return {Code::kCorruption, "invalid stored schema version"};
 }
-Result MysqlSchemaBackend::Publish(std::string_view component, uint32_t previous, uint32_t next) {
+Result SqlSchemaBackend::Publish(std::string_view component, uint32_t previous, uint32_t next) {
   if (!next || (previous && (previous >= next || next - previous != 1)))
     return {Code::kInvalidArgument, "invalid schema version change"};
-  if (session_.InTransaction()) return {Code::kConflict, "schema publication requires a separate MySQL lease"};
+  if (session_.InTransaction()) return {Code::kConflict, "schema publication requires a separate SQL lease"};
   if (lock_.empty()) return {Code::kConflict, "schema publication requires the migration lock"};
   uint64_t changed = 0;
   Result result;

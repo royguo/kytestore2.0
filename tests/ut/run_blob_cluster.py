@@ -1,4 +1,4 @@
-"""Run the public SDK against real RS, MS, MySQL and 16 private SPDK AIO disks across 15 node identities."""
+"""Run the public SDK against real RS, MS, a SQL primary and 16 private SPDK AIO disks across 15 node identities."""
 from contextlib import ExitStack
 from pathlib import Path
 import re

@@ -6,25 +6,28 @@
 
 namespace kyte::root {
 using kytestore::SystemUtil;
-using metastore::MysqlRows;
-using metastore::MysqlSession;
+using metastore::SqlDialect;
+using metastore::SqlRows;
+using metastore::SqlSession;
+using metastore::SqlStatement;
 
-Result MysqlRootStore::StorageStatus(Result result) {
+Result SqlRootStore::StorageStatus(Result result) {
   // Only a successful lookup of an absent or expired disk authorizes a fresh registration.
   if (result.code == Code::kNotFound) result.code = Code::kUnavailable;
   if (result.code == Code::kUnavailable || result.code == Code::kBusy || result.code == Code::kOutcomeUnknown)
     result.control_hint.scope = control::FailureScope::Dependency;
   return result;
 }
-Result MysqlRootStore::ReadClock(MysqlSession& db, uint64_t& now) {
-  MysqlRows rows;
-  auto status = db.Query("SELECT CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED)", {}, rows);
+Result SqlRootStore::ReadClock(SqlSession& db, uint64_t& now) {
+  static const SqlStatement clock_sql([](const SqlDialect& d) { return "SELECT " + d.Clock(); });
+  SqlRows rows;
+  auto status = db.Query(clock_sql.For(db), {}, rows);
   if (!status.ok()) return StorageStatus(std::move(status));
   if (rows.size() != 1 || !rows[0][0] || !SystemUtil::ParseUnsigned(*rows[0][0], now))
     return {Code::kCorruption, "invalid membership clock"};
   return {};
 }
-uint64_t MysqlRootStore::Observe(const std::string& disk, uint64_t session, uint64_t renewals, uint64_t period) {
+uint64_t SqlRootStore::Observe(const std::string& disk, uint64_t session, uint64_t renewals, uint64_t period) {
   // Only competing address changes enter this cache. Forgetting an observation can only delay takeover.
   std::lock_guard lock(mutex_);
   if (observations_.size() >= kMaxObservations && !observations_.contains(disk)) observations_.clear();
@@ -35,15 +38,22 @@ uint64_t MysqlRootStore::Observe(const std::string& disk, uint64_t session, uint
   const auto duration = LeasePolicy::LeaseMicros(period);
   return elapsed > duration ? 0 : duration - elapsed + 1;
 }
-RootHeartbeatReply MysqlRootStore::Renew(MysqlSession& db, const ChunkServerReport& r, uint64_t session) {
+RootHeartbeatReply SqlRootStore::Renew(SqlSession& db, const ChunkServerReport& r, uint64_t session) {
+  static const SqlStatement membership([](const SqlDialect& d) {
+    return "SELECT " + d.Hex("node_id") +
+           ",ip,port,session,heartbeat_sn,period_s,expires_us,accepts_new_groups FROM rs_disks WHERE cluster_id=? AND "
+           "disk_id=" +
+           d.Id() + " FOR UPDATE";
+  });
+  static const SqlStatement renew([](const SqlDialect& d) {
+    return "UPDATE rs_disks SET renewals=renewals+1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,expires_us=" +
+           d.Clock() + "+? WHERE cluster_id=? AND disk_id=" + d.Id() + " AND expires_us>=" + d.Clock();
+  });
   const auto& disk = r.disk_ids.front();
-  MysqlRows rows;
+  SqlRows rows;
   // Take the row lock before evaluating the database clock. A statement waiting for a lock
   // would otherwise use its statement-start NOW() to renew an already expired lease.
-  auto status = db.Query(
-      "SELECT LOWER(HEX(node_id)),ip,port,session,heartbeat_sn,period_s,expires_us,accepts_new_groups FROM rs_disks "
-      "WHERE cluster_id=? AND disk_id=UNHEX(?) FOR UPDATE",
-      {cluster_id_, disk}, rows);
+  auto status = db.Query(membership.For(db), {cluster_id_, disk}, rows);
   if (!status.ok()) return {StorageStatus(std::move(status))};
   if (rows.empty()) return {{Code::kNotFound, "unregistered disk"}};
   const auto& row = rows.front();
@@ -67,29 +77,60 @@ RootHeartbeatReply MysqlRootStore::Renew(MysqlSession& db, const ChunkServerRepo
     return {{}, session, 0, expiry - now};
   }
   uint64_t changed = 0;
-  status = db.Write(
-      "UPDATE rs_disks SET renewals=renewals+1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,"
-      "expires_us=CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED)+? "
-      "WHERE cluster_id=? AND disk_id=UNHEX(?) AND expires_us>=CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED)",
-      {r.heartbeat_sn, r.interval_seconds, uint64_t(r.accepts_new_groups), LeasePolicy::LeaseMicros(r.interval_seconds),
-       cluster_id_, disk},
-      &changed);
+  status = db.Write(renew.For(db),
+                    {r.heartbeat_sn, r.interval_seconds, uint64_t(r.accepts_new_groups),
+                     LeasePolicy::LeaseMicros(r.interval_seconds), cluster_id_, disk},
+                    &changed);
   if (!status.ok()) return {StorageStatus(std::move(status))};
   if (!changed) return {{Code::kNotFound, "membership session expired"}};
   return {{}, session, 0, LeasePolicy::LeaseMicros(r.interval_seconds)};
 }
 // Serialize registration against the stable disk ID and competing routes of the node. Existing live leases
 // delay endpoint replacement. Install the new route and session under the same transaction.
-RootHeartbeatReply MysqlRootStore::Register(MysqlSession& db, const ChunkServerReport& r) {
+RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerReport& r) {
+  static const SqlStatement lock_node([](const SqlDialect& d) {
+    return "INSERT INTO rs_nodes(cluster_id,node_id) VALUES(?," + d.Id() + ")" +
+           (d.postgres ? " ON CONFLICT (cluster_id,node_id) DO UPDATE SET node_id=excluded.node_id"
+                       : " ON DUPLICATE KEY UPDATE node_id=rs_nodes.node_id");
+  });
+  static const SqlStatement attempt([](const SqlDialect& d) {
+    return "SELECT session," + d.Hex("disk_id") + " FROM rs_attempts WHERE cluster_id=? AND attempt_id=" + d.Id();
+  });
+  static const SqlStatement binding([](const SqlDialect& d) {
+    return "SELECT " + d.Hex("node_id") + " FROM rs_disks WHERE cluster_id=? AND disk_id=" + d.Id() + " FOR UPDATE";
+  });
+  static const SqlStatement incumbents([](const SqlDialect& d) {
+    return "SELECT " + d.Hex("disk_id") +
+           ",session,renewals,period_s,expires_us FROM rs_disks WHERE cluster_id=? AND node_id=" + d.Id() +
+           " AND session<>0 AND (ip<>? OR (disk_id=" + d.Id() + " AND port<>?)) FOR UPDATE";
+  });
+  static const SqlStatement release_disk([](const SqlDialect& d) {
+    return "UPDATE rs_disks SET session=0,ip=NULL,port=NULL WHERE cluster_id=? AND disk_id=" + d.Id();
+  });
+  static const SqlStatement release_endpoint([](const SqlDialect& d) {
+    return "UPDATE rs_disks SET session=0,ip=NULL,port=NULL WHERE cluster_id=? AND ip=? AND port=? AND disk_id<>" +
+           d.Id();
+  });
+  static const SqlStatement add_receipt([](const SqlDialect& d) {
+    return "INSERT INTO rs_attempts(cluster_id,attempt_id,disk_id) VALUES(?," + d.Id() + "," + d.Id() + ")";
+  });
+  static const SqlStatement update_route([](const SqlDialect& d) {
+    return "UPDATE rs_disks SET "
+           "ip=?,port=?,session=?,renewals=1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,expires_us=" +
+           d.Clock() + "+? WHERE cluster_id=? AND disk_id=" + d.Id();
+  });
+  static const SqlStatement create_route([](const SqlDialect& d) {
+    return "INSERT INTO "
+           "rs_disks(ip,port,session,renewals,heartbeat_sn,period_s,accepts_new_groups,expires_us,cluster_id,disk_id,"
+           "node_id) VALUES(?,?,?,1,?,?,?," +
+           d.Clock() + "+?,?," + d.Id() + "," + d.Id() + ")";
+  });
   const auto& disk = r.disk_ids.front();
   // Serialize arrivals for this node, including insertion of a previously unseen sibling.
-  auto status = db.Write(
-      "INSERT INTO rs_nodes(cluster_id,node_id) VALUES(?,UNHEX(?)) ON DUPLICATE KEY UPDATE node_id=rs_nodes.node_id",
-      {cluster_id_, r.node_id});
+  auto status = db.Write(lock_node.For(db), {cluster_id_, r.node_id});
   if (!status.ok()) return {StorageStatus(std::move(status))};
-  MysqlRows rows;
-  status = db.Query("SELECT session,LOWER(HEX(disk_id)) FROM rs_attempts WHERE cluster_id=? AND attempt_id=UNHEX(?)",
-                    {cluster_id_, r.attempt_id}, rows);
+  SqlRows rows;
+  status = db.Query(attempt.For(db), {cluster_id_, r.attempt_id}, rows);
   if (!status.ok()) return {StorageStatus(std::move(status))};
   if (!rows.empty()) {
     uint64_t receipt = 0;
@@ -98,17 +139,13 @@ RootHeartbeatReply MysqlRootStore::Register(MysqlSession& db, const ChunkServerR
       return {{Code::kCorruption, "invalid registration receipt"}};
     return Renew(db, r, receipt);
   }
-  status = db.Query("SELECT LOWER(HEX(node_id)) FROM rs_disks WHERE cluster_id=? AND disk_id=UNHEX(?) FOR UPDATE",
-                    {cluster_id_, disk}, rows);
+  status = db.Query(binding.For(db), {cluster_id_, disk}, rows);
   if (!status.ok()) return {StorageStatus(std::move(status))};
   const bool known = !rows.empty();
   if (known && rows[0][0] != r.node_id) return {{Code::kConflict, "disk belongs to another node"}};
 
   // The node index limits the scan to siblings. Renewals and endpoint replacement lock the same disk rows.
-  status = db.Query(
-      "SELECT LOWER(HEX(disk_id)),session,renewals,period_s,expires_us FROM rs_disks "
-      "WHERE cluster_id=? AND node_id=UNHEX(?) AND session<>0 AND (ip<>? OR (disk_id=UNHEX(?) AND port<>?)) FOR UPDATE",
-      {cluster_id_, r.node_id, r.endpoint.ip, disk, uint64_t(r.endpoint.port)}, rows);
+  status = db.Query(incumbents.For(db), {cluster_id_, r.node_id, r.endpoint.ip, disk, uint64_t(r.endpoint.port)}, rows);
   if (!status.ok()) return {StorageStatus(std::move(status))};
   uint64_t now = 0, wait = 0;
   if (!rows.empty()) {
@@ -127,41 +164,33 @@ RootHeartbeatReply MysqlRootStore::Register(MysqlSession& db, const ChunkServerR
   if (wait) return {{Code::kBusy, "previous endpoint has a live or unconfirmed lease"}, 0, wait};
   // Keep permanent disk bindings. NULL endpoint columns release the unique reverse route.
   for (const auto& row : rows) {
-    status = db.Write("UPDATE rs_disks SET session=0,ip=NULL,port=NULL WHERE cluster_id=? AND disk_id=UNHEX(?)",
-                      {cluster_id_, *row[0]});
+    status = db.Write(release_disk.For(db), {cluster_id_, *row[0]});
     if (!status.ok()) return {StorageStatus(std::move(status))};
   }
-  status = db.Write(
-      "UPDATE rs_disks SET session=0,ip=NULL,port=NULL WHERE cluster_id=? AND ip=? AND port=? AND disk_id<>UNHEX(?)",
-      {cluster_id_, r.endpoint.ip, uint64_t(r.endpoint.port), disk});
+  status = db.Write(release_endpoint.For(db), {cluster_id_, r.endpoint.ip, uint64_t(r.endpoint.port), disk});
   if (!status.ok()) return {StorageStatus(std::move(status))};
-  status = db.Write("INSERT INTO rs_attempts(cluster_id,attempt_id,disk_id) VALUES(?,UNHEX(?),UNHEX(?))",
-                    {cluster_id_, r.attempt_id, disk});
+  status = db.Write(add_receipt.For(db), {cluster_id_, r.attempt_id, disk});
   if (!status.ok()) return {StorageStatus(std::move(status))};
-  status = db.Query("SELECT LAST_INSERT_ID()", {}, rows);
+  status = db.Query(
+      db.Postgres() ? "SELECT currval(pg_get_serial_sequence('rs_attempts','session'))" : "SELECT LAST_INSERT_ID()", {},
+      rows);
   if (!status.ok()) return {StorageStatus(std::move(status))};
   uint64_t token = 0;
   if (rows.size() != 1 || !rows[0][0] || !SystemUtil::ParseUnsigned(*rows[0][0], token) || !token)
     return {{Code::kCorruption, "invalid assigned session"}};
   const auto duration = LeasePolicy::LeaseMicros(r.interval_seconds);
   if (known)
-    status = db.Write(
-        "UPDATE rs_disks SET ip=?,port=?,session=?,renewals=1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,"
-        "expires_us=CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED)+? WHERE cluster_id=? AND disk_id=UNHEX(?)",
-        {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
-         uint64_t(r.accepts_new_groups), duration, cluster_id_, disk});
+    status = db.Write(update_route.For(db),
+                      {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
+                       uint64_t(r.accepts_new_groups), duration, cluster_id_, disk});
   else
-    status = db.Write(
-        "INSERT INTO "
-        "rs_disks(ip,port,session,renewals,heartbeat_sn,period_s,accepts_new_groups,expires_us,cluster_id,disk_id,node_"
-        "id) "
-        "VALUES(?,?,?,1,?,?,?,CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED)+?,?,UNHEX(?),UNHEX(?))",
-        {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
-         uint64_t(r.accepts_new_groups), duration, cluster_id_, disk, r.node_id});
+    status = db.Write(create_route.For(db),
+                      {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
+                       uint64_t(r.accepts_new_groups), duration, cluster_id_, disk, r.node_id});
   if (!status.ok()) return {StorageStatus(std::move(status))};
   return {{}, token, 0, duration};
 }
-RootHeartbeatReply MysqlRootStore::Report(const ChunkServerReport& report, uint64_t session) {
+RootHeartbeatReply SqlRootStore::Report(const ChunkServerReport& report, uint64_t session) {
   auto status = MembershipPolicy::Validate(report);
   if (!status.ok()) return {status};
   if (!session && report.attempt_id.empty()) return {{Code::kInvalidArgument, "registration requires attempt_id"}};
@@ -176,8 +205,8 @@ RootHeartbeatReply MysqlRootStore::Report(const ChunkServerReport& report, uint6
       return reply;
   }
 }
-RootHeartbeatReply MysqlRootStore::ReportTransaction(const ChunkServerReport& report, uint64_t session) {
-  std::unique_ptr<MysqlSession> db;
+RootHeartbeatReply SqlRootStore::ReportTransaction(const ChunkServerReport& report, uint64_t session) {
+  std::unique_ptr<SqlSession> db;
   auto status = pool_.Acquire(db);
   if (status.ok()) status = db->Begin();
   if (!status.ok()) return {StorageStatus(std::move(status))};
@@ -191,22 +220,23 @@ RootHeartbeatReply MysqlRootStore::ReportTransaction(const ChunkServerReport& re
   if (status.ok()) status = db->Commit();
   return status.ok() ? reply : RootHeartbeatReply{StorageStatus(std::move(status))};
 }
-Result MysqlRootStore::Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint& endpoint,
-                               uint64_t timeout_us, uint64_t* session) const {
+Result SqlRootStore::Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint& endpoint,
+                             uint64_t timeout_us, uint64_t* session) const {
   if (!timeout_us) return {Code::kDeadlineExceeded, "membership resolution deadline expired"};
   if (!SystemUtil::ValidStorageId(node) || !SystemUtil::ValidStorageId(disk))
     return {Code::kInvalidArgument, "invalid node or disk ID"};
-  std::unique_ptr<MysqlSession> db;
+  std::unique_ptr<SqlSession> db;
   auto result = pool_.Acquire(db);
   if (!result.ok()) return StorageStatus(std::move(result));
-  MysqlRows rows;
+  SqlRows rows;
   // The role and the route come from the same statement, including a missing route.
-  static const std::string sql =
-      "SELECT " + std::string(MysqlSession::kAuthoritySql) +
-      ",d.disk_id IS NOT NULL,d.ip,d.port,"
-      "(d.session<>0 AND d.expires_us>=CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED)),d.session "
-      "FROM (SELECT 1) p LEFT JOIN rs_disks d ON d.cluster_id=? AND d.disk_id=UNHEX(?) AND d.node_id=UNHEX(?)";
-  result = db->Query(sql, {cluster_id_, disk, node}, rows);
+  static const SqlStatement sql([](const SqlDialect& d) {
+    return "SELECT " + d.Authority() +
+           ",d.disk_id IS NOT NULL,d.ip,d.port,(d.session<>0 AND d.expires_us>=" + d.Clock() +
+           "),d.session FROM (SELECT 1) p LEFT JOIN rs_disks d ON d.cluster_id=? AND d.disk_id=" + d.Id() +
+           " AND d.node_id=" + d.Id();
+  });
+  result = db->Query(sql.For(*db), {cluster_id_, disk, node}, rows);
   if (!result.ok()) return StorageStatus(std::move(result));
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   const auto& row = rows.front();
@@ -224,24 +254,23 @@ Result MysqlRootStore::Resolve(std::string_view node, std::string_view disk, Chu
   endpoint = std::move(resolved);
   return {};
 }
-Result MysqlRootStore::ListDisks(const DiskPage& page, std::vector<LiveDisk>& out, uint64_t timeout_us) const {
+Result SqlRootStore::ListDisks(const DiskPage& page, std::vector<LiveDisk>& out, uint64_t timeout_us) const {
   if (!timeout_us) return {Code::kDeadlineExceeded, "disk discovery deadline expired"};
   auto result = MembershipPolicy::Validate(page);
   if (!result.ok()) return result;
-  std::unique_ptr<MysqlSession> db;
+  std::unique_ptr<SqlSession> db;
   result = pool_.Acquire(db);
   if (!result.ok()) return StorageStatus(std::move(result));
-  MysqlRows rows;
-  static const std::string sql =
-      "SELECT " + std::string(MysqlSession::kAuthoritySql) +
-      ",LOWER(HEX(d.node_id)),"
-      "LOWER(HEX(d.disk_id)),d.ip,d.port,d.session,d.accepts_new_groups,"
-      "d.expires_us-CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED) FROM (SELECT 1) p LEFT JOIN "
-      "(SELECT node_id,disk_id,ip,port,session,accepts_new_groups,expires_us FROM rs_disks WHERE cluster_id=? AND "
-      "disk_id>UNHEX(?) AND session<>0 AND "
-      "expires_us>=CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED) ORDER BY disk_id LIMIT ?) d "
-      "ON TRUE ORDER BY d.disk_id";
-  result = db->Query(sql, {cluster_id_, page.after_disk_id, page.limit}, rows);
+  SqlRows rows;
+  static const SqlStatement sql([](const SqlDialect& d) {
+    return "SELECT " + d.Authority() + "," + d.Hex("d.node_id") + "," + d.Hex("d.disk_id") +
+           ",d.ip,d.port,d.session,d.accepts_new_groups,d.expires_us-" + d.Clock() +
+           " FROM (SELECT 1) p LEFT JOIN (SELECT node_id,disk_id,ip,port,session,accepts_new_groups,expires_us FROM "
+           "rs_disks WHERE cluster_id=? AND disk_id>" +
+           d.Id() + " AND session<>0 AND expires_us>=" + d.Clock() +
+           " ORDER BY disk_id LIMIT ?) d ON TRUE ORDER BY d.disk_id";
+  });
+  result = db->Query(sql.For(*db), {cluster_id_, page.after_disk_id, page.limit}, rows);
   if (!result.ok()) return StorageStatus(std::move(result));
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   std::vector<LiveDisk> disks;

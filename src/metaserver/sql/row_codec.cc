@@ -2,7 +2,7 @@
 
 #include "kyte/meta/record_format.h"
 
-namespace kyte::meta::mysql {
+namespace kyte::meta::sql {
 std::string RowCodec::Key(const StoreKey& key) {
   if (key.table > Table::GcAuditBatch || key.name.size() > KYTESTORE_BLOB_NAME_MAX_BYTES)
     throw StoreFailure{{KYTESTORE_INVALID_ARGUMENT, "invalid MS storage key"}};
@@ -53,4 +53,4 @@ StoreRow RowCodec::Decode(uint64_t ns, std::string_view key, std::string_view by
   if (!reader.bytes.empty()) RecordFormat::Invalid();
   return row;
 }
-}  // namespace kyte::meta::mysql
+}  // namespace kyte::meta::sql

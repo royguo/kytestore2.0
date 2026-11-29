@@ -1,0 +1,49 @@
+{
+  "started_utc": "2026-11-29T03:23:08.082471+00:00",
+  "revision": "5281f7e88e3b+metastore-bench",
+  "python": "3.11.2",
+  "system": "Linux",
+  "machine": "x86_64",
+  "groups": 512,
+  "callers": [
+    1,
+    8,
+    32
+  ],
+  "warmup": 1,
+  "rounds": 5,
+  "engines": [
+    "mysql",
+    "postgres",
+    "rocksdb"
+  ],
+  "backend_settings": {
+    "rocksdb": {
+      "version": "7.8.3",
+      "wal": true,
+      "sync": true,
+      "compression": "none"
+    },
+    "mysql": {
+      "version": "8.4.13",
+      "innodb_flush_log_at_trx_commit": 1,
+      "sync_binlog": 1,
+      "log_bin": 1,
+      "innodb_buffer_pool_bytes": 134217728
+    },
+    "postgres": {
+      "version": "15.19 (Debian 15.19-0+deb12u1)",
+      "fsync": "on",
+      "synchronous_commit": "on",
+      "full_page_writes": "on",
+      "shared_buffers": "128MB"
+    }
+  },
+  "complete": true,
+  "driver_sha256": {
+    "driver": "adc9af14625caa875da717c5efd3065ddbdb75048a88abf29b872052ad811dc7",
+    "catalog": "e4eb6c44d0822cfaa29ee4ca518bfab271f15d7232fbe8034dd64b97048bf495",
+    "rocksdb": "730ec4f52426bb06714b69ee5725475f6c48a3dbed93d71b9b7da8a76d47c620"
+  },
+  "finished_utc": "2026-11-29T03:27:27.599729+00:00"
+}

@@ -26,7 +26,7 @@ produce the same data, parity and UAW redo bytes. [Stripe encoder](../../src/sdk
 
 ## RootServer
 
-Install the MariaDB Connector/C development package and enable `-DKYTE_ENABLE_MYSQL=ON` for a direct CMake build of the MySQL backend. The root `build.sh` script enables it by default and packages RootServer and MetaServer alongside ChunkServer. Use `./build.sh -- -DKYTE_ENABLE_MYSQL=OFF` for a ChunkServer-only deployment. For connectors with a loadable MySQL 8 authentication plugin, CMake locates `caching_sha2_password.so` beside the connector installation. Set `KYTE_MARIADB_AUTH_PLUGIN` to its file path for a custom layout. [RootServer deployment](rootserver.md)
+Install `libpq-dev` for the default PostgreSQL backend. A direct CMake build enables `KYTE_ENABLE_POSTGRES` by default. The root `build.sh` script also enables the MySQL driver and needs `libmariadb-dev`. To build a PostgreSQL-only package, use `./build.sh -- -DKYTE_ENABLE_MYSQL=OFF`. Disable both drivers for a ChunkServer-only deployment. For connectors with a loadable MySQL 8 authentication plugin, CMake locates `caching_sha2_password.so` beside the connector installation. Set `KYTE_MARIADB_AUTH_PLUGIN` to its file path for a custom layout. [RootServer deployment](rootserver.md)
 
 ## Relocatable Linux bundle
 

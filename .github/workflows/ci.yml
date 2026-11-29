@@ -20,6 +20,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     services:
+      postgres:
+        image: postgres:15
+        env:
+          POSTGRES_USER: kyte
+          POSTGRES_PASSWORD: kytestore-ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd="pg_isready -U kyte" --health-interval=5s --health-timeout=5s --health-retries=30
       mysql:
         image: mysql:8.4
         env:
@@ -88,6 +97,9 @@ jobs:
 
       - name: Run the complete unit-test suite
         env:
+          KYTE_TEST_PG_USER: kyte
+          KYTE_TEST_PG_PASSWORD: kytestore-ci
+          KYTE_TEST_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
           KYTE_TEST_MYSQL_USER: root
           KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
           KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
@@ -120,9 +132,9 @@ jobs:
       - name: Exercise real service outages and writer takeover
         if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         env:
-          KYTE_TEST_MYSQL_USER: root
-          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
-          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          KYTE_TEST_PG_USER: kyte
+          KYTE_TEST_PG_PASSWORD: kytestore-ci
+          KYTE_TEST_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           build-ci/cluster_chaos --data-dir "$TMPDIR" --output build-ci/cluster-chaos-results \
             --seed 17001 --rounds 1 --require-fault-coverage --scale-directory --default-chunk-boundary
@@ -152,9 +164,9 @@ jobs:
           CC: clang-16
           CXX: clang++-16
           CXXFLAGS: -stdlib=libc++
-          KYTE_TEST_MYSQL_USER: root
-          KYTE_TEST_MYSQL_PASSWORD: kytestore-ci
-          KYTE_TEST_MYSQL_PORT: ${{ job.services.mysql.ports['3306'] }}
+          KYTE_TEST_PG_USER: kyte
+          KYTE_TEST_PG_PASSWORD: kytestore-ci
+          KYTE_TEST_PG_PORT: ${{ job.services.postgres.ports['5432'] }}
         run: |
           prefix="$RUNNER_TEMP/kytestore"
           version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$RUNNER_TEMP/release-build/CMakeCache.txt")

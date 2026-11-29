@@ -2,29 +2,37 @@
 #include "store.h"
 
 namespace kyte::root {
-using metastore::MysqlRows;
-using metastore::MysqlSession;
+using metastore::SqlDialect;
+using metastore::SqlRows;
+using metastore::SqlSession;
+using metastore::SqlStatement;
 
-Result MysqlRootStore::PublishMeta(const MetaServerReport& m) {
+Result SqlRootStore::PublishMeta(const MetaServerReport& m) {
+  static const SqlStatement claim([](const SqlDialect& d) {
+    return "INSERT INTO rs_metaservers(cluster_id,ip,port,instance_id,heartbeat_sn,period_s,expires_us) VALUES(?,?,?," +
+           d.Id() + ",0,0,0)" +
+           (d.postgres ? " ON CONFLICT (cluster_id,ip,port) DO NOTHING"
+                       : " ON DUPLICATE KEY UPDATE ip=rs_metaservers.ip");
+  });
+  static const SqlStatement incumbent([](const SqlDialect& d) {
+    return "SELECT " + d.Hex("instance_id") +
+           ",heartbeat_sn,period_s,expires_us FROM rs_metaservers WHERE cluster_id=? AND ip=? AND port=? FOR UPDATE";
+  });
+  static const SqlStatement renew([](const SqlDialect& d) {
+    return "UPDATE rs_metaservers SET instance_id=" + d.Id() +
+           ",heartbeat_sn=?,period_s=?,expires_us=? WHERE cluster_id=? AND ip=? AND port=?";
+  });
   auto status = MembershipPolicy::Validate(m);
   if (!status.ok()) return status;
-  std::unique_ptr<MysqlSession> db;
+  std::unique_ptr<SqlSession> db;
   status = pool_.Acquire(db);
   if (status.ok()) status = db->Begin();
   if (status.ok()) status = db->CheckAuthority();
   const auto port = uint64_t(m.endpoint.port);
   // Serialize claims for an address across RS processes. A replay never extends its lease.
-  if (status.ok())
-    status = db->Write(
-        "INSERT INTO rs_metaservers(cluster_id,ip,port,instance_id,heartbeat_sn,period_s,expires_us) "
-        "VALUES(?,?,?,UNHEX(?),0,0,0) ON DUPLICATE KEY UPDATE ip=rs_metaservers.ip",
-        {cluster_id_, m.endpoint.ip, port, m.instance_id});
-  MysqlRows rows;
-  if (status.ok())
-    status = db->Query(
-        "SELECT LOWER(HEX(instance_id)),heartbeat_sn,period_s,expires_us FROM rs_metaservers "
-        "WHERE cluster_id=? AND ip=? AND port=? FOR UPDATE",
-        {cluster_id_, m.endpoint.ip, port}, rows);
+  if (status.ok()) status = db->Write(claim.For(*db), {cluster_id_, m.endpoint.ip, port, m.instance_id});
+  SqlRows rows;
+  if (status.ok()) status = db->Query(incumbent.For(*db), {cluster_id_, m.endpoint.ip, port}, rows);
   if (!status.ok()) return StorageStatus(std::move(status));
   uint64_t sn, period, expiry, now;
   if (rows.size() != 1 || !rows[0][0] || !rows[0][1] || !rows[0][2] || !rows[0][3] ||
@@ -40,29 +48,28 @@ Result MysqlRootStore::PublishMeta(const MetaServerReport& m) {
     if (sn == m.heartbeat_sn) return expiry >= now ? Result{} : Result{Code::kNotFound, "MetaServer lease expired"};
   } else if (expiry >= now)
     return {Code::kBusy, "another MetaServer instance holds this endpoint"};
-  status = db->Write(
-      "UPDATE rs_metaservers SET instance_id=UNHEX(?),heartbeat_sn=?,period_s=?,expires_us=? "
-      "WHERE cluster_id=? AND ip=? AND port=?",
-      {m.instance_id, m.heartbeat_sn, m.interval_seconds, now + LeasePolicy::LeaseMicros(m.interval_seconds),
-       cluster_id_, m.endpoint.ip, port});
+  status =
+      db->Write(renew.For(*db), {m.instance_id, m.heartbeat_sn, m.interval_seconds,
+                                 now + LeasePolicy::LeaseMicros(m.interval_seconds), cluster_id_, m.endpoint.ip, port});
   if (status.ok()) status = db->CheckAuthority();
   if (status.ok()) status = db->Commit();
   return StorageStatus(std::move(status));
 }
 
-Result MysqlRootStore::ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
-                                std::vector<ChunkServerEndpoint>& out) const {
-  std::unique_ptr<MysqlSession> db;
+Result SqlRootStore::ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
+                              std::vector<ChunkServerEndpoint>& out) const {
+  std::unique_ptr<SqlSession> db;
   auto result = pool_.Acquire(db);
   if (!result.ok()) return StorageStatus(std::move(result));
   // Include an authority row even for an empty directory. The binary IP collation matches the wire cursor.
-  static const std::string sql =
-      "SELECT " + std::string(MysqlSession::kAuthoritySql) +
-      ",m.ip,m.port FROM (SELECT 1) p LEFT JOIN (SELECT ip,port FROM rs_metaservers WHERE cluster_id=? AND "
-      "(ip>? OR (ip=? AND port>?)) AND expires_us>=CAST(UNIX_TIMESTAMP(NOW(6))*1000000 AS UNSIGNED) "
-      "ORDER BY ip,port LIMIT ?) m ON TRUE ORDER BY m.ip,m.port";
-  MysqlRows rows;
-  result = db->Query(sql, {cluster_id_, after.ip, after.ip, uint64_t(after.port), limit}, rows);
+  static const SqlStatement sql([](const SqlDialect& d) {
+    return "SELECT " + d.Authority() +
+           ",m.ip,m.port FROM (SELECT 1) p LEFT JOIN (SELECT ip,port FROM rs_metaservers WHERE cluster_id=? AND (ip>? "
+           "OR (ip=? AND port>?)) AND expires_us>=" +
+           d.Clock() + " ORDER BY ip,port LIMIT ?) m ON TRUE ORDER BY m.ip,m.port";
+  });
+  SqlRows rows;
+  result = db->Query(sql.For(*db), {cluster_id_, after.ip, after.ip, uint64_t(after.port), limit}, rows);
   if (!result.ok()) return StorageStatus(std::move(result));
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   std::vector<ChunkServerEndpoint> endpoints;

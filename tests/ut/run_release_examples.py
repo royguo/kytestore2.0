@@ -8,7 +8,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "chaos"))
 from cluster_chaos import Cluster
-from mysql_fixture import private_database
+from postgres_fixture import private_database
 
 
 def exercise(prefix, work):

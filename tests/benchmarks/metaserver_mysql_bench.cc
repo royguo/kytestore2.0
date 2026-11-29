@@ -11,7 +11,8 @@
 #include <vector>
 
 #include "../ut/metaserver_fixture.h"
-#include "kyte/meta/mysql_store.h"
+#include "kyte/meta/sql_store.h"
+#include "kyte/metastore/mysql.h"
 #include "kytestore/system_util.h"
 
 namespace kytestore::benchmarks::metaserver {
@@ -49,7 +50,7 @@ static Op Operation(std::string_view mode, size_t i) {
 static DatabaseCounters Counters(kyte::metastore::MysqlPool& pool) {
   std::unique_ptr<kyte::metastore::MysqlSession> db;
   Check(pool.Acquire(db));
-  kyte::metastore::MysqlRows rows;
+  kyte::metastore::SqlRows rows;
   Check(db->Query(
       "SELECT (SELECT COUNT FROM information_schema.innodb_metrics WHERE NAME='lock_deadlocks'),"
       "(SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Innodb_row_lock_waits'),"
@@ -107,7 +108,7 @@ static int Run(std::string_view mode, unsigned threads, size_t count, const Serv
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   options.pool_size = (threads + 1) / 2;
   options.io_timeout_seconds = 30;
-  kyte::meta::MysqlMetadataStore first(options, 7), second(options, 7);
+  kyte::meta::SqlMetadataStore first(options, 7), second(options, 7);
   Check(first.ApplySchema());
   Fixture f(first, second, 7);
   f.options.claim_lease_us = 300000000;

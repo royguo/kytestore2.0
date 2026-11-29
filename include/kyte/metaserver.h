@@ -34,7 +34,7 @@ class MetaServer {
   Status Initialize(const ControlPlaneOptions&, std::vector<root::ChunkServerEndpoint> roots = {});
   Status Initialize(const ControlPlaneOptions&, meta::MetadataStore&, root::RootService&, meta::ChunkControlClient&,
                     meta::ServiceOptions);
-#ifdef KYTE_META_MYSQL
+#ifdef KYTE_META_SQL
   Status Initialize(const ControlPlaneOptions&, root::RootService&, meta::ChunkControlClient&, meta::ServiceOptions);
 #endif
   // An injected store is useful to an embedded host. Otherwise the verified MySQL schema is used.

@@ -84,7 +84,7 @@ sequenceDiagram
     participant SDK as Application / Blob SDK
     participant RS as RootServer
     participant MS as MetaServer
-    participant DB as Metastore / MySQL
+    participant DB as SQL metastore
     participant CS as ChunkServers
     participant Disk as Disk per CS
 
@@ -126,7 +126,7 @@ Solid arrows show requests and dashed arrows show replies. RootServer tracks ser
 
 - **Chunk storage.** One ChunkServer per disk runs requests to completion on Photon coroutines. ChunkFS checks page CRCs and reuses DMA buffers for eligible zero-copy I/O. SPDK blobstore uses direct AIO against the disk image. The default Chunk capacity is 64 MiB. [Chunk layout](docs/publish/chunk-layout.md)
 - **Data protection.** The SDK writes replicas or Reed–Solomon data and parity units. The standard build uses Intel ISA-L for encoding. EC_UAW protects a partial stripe with redo. Reads can switch replicas or reconstruct missing EC data. [Protection modes](docs/publish/sdk.md#redundancy-at-blob-creation) · [Repair](docs/publish/replica-repair.md)
-- **Metadata.** RootServer and MetaServer use the metastore module for transactions against an operator-supplied MySQL database. [Metastore](docs/publish/metastore.md)
+- **Metadata.** RootServer and MetaServer use the metastore module for transactions against an operator-supplied PostgreSQL database by default. MySQL 8.4/InnoDB is also supported. [Metastore](docs/publish/metastore.md)
 
 ## Benchmarks
 
@@ -134,7 +134,7 @@ Browse results by workload and tested revision in the [benchmark archive](docs/b
 
 ## Build from source
 
-Run these commands from the top of an extracted source archive or a Git checkout on **Ubuntu 24.04 x86-64**. This is the production configuration used by CI, with Clang 16, libc++, MySQL support and SPDK AIO.
+Run these commands from the top of an extracted source archive or a Git checkout on **Ubuntu 24.04 x86-64**. This is the production configuration used by CI, with Clang 16, libc++, PostgreSQL, MySQL and SPDK AIO.
 
 ```sh
 sudo bash scripts/ci/install-ubuntu-deps.sh
@@ -150,12 +150,12 @@ Build the pinned dependencies once into an empty directory. Reuse it for builds 
 
 ## Deploy a single-node cluster
 
-Provide a writable MySQL 8.4/InnoDB database and a user that can apply the RS and MS schemas. Set `KYTE_MYSQL_PASSWORD` in the environment of the control-plane processes. The commands below share one shell and use loopback addresses. [MySQL settings](docs/publish/metastore.md)
+Provide a writable PostgreSQL database and an account that can create the RS and MS tables in its public schema. Set `KYTE_PG_PASSWORD` in the environment of the control-plane processes. The commands below share one shell and use loopback addresses. [Metastore settings and MySQL deployment](docs/publish/metastore.md)
 
 ```sh
 export PATH="$KYTESTORE_PREFIX/bin:$PATH"
-export KYTE_MYSQL_HOST=127.0.0.1 KYTE_MYSQL_PORT=3306
-export KYTE_MYSQL_DATABASE=kytestore KYTE_MYSQL_USER=kyte
+export KYTE_PG_HOST=127.0.0.1 KYTE_PG_PORT=5432
+export KYTE_PG_DATABASE=kytestore KYTE_PG_USER=kyte
 export KYTE_RS_CLUSTER_ID=7401 KYTE_RS_ENDPOINT=127.0.0.1:9700
 kytestore_rootserver schema apply
 kytestore_rootserver serve --listen=127.0.0.1 --port=9700 &

@@ -4,6 +4,7 @@ MySQL creation, retained metadata, indexes, mapping lookup, SDK open and content
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 5281f7e, MS schema 13 | [Placing ID reservations in the catalog](#allocator-placement) | 2026-11-29 |
 | 130b876 working tree, MS schema 13 | [Typed ID ranges for Chunk Group placement](#schema13-typed-id-ranges) | 2026-11-28 |
 | 130b876 working tree, MS schema 12 | [InnoDB buffer pool and SDK metadata reads](#schema12-mapping-buffer-pool) | 2026-11-28 |
 | 130b876 working tree, MS schema 12 | [MySQL, PostgreSQL and FoundationDB catalog transactions](#group-catalog-engines) | 2026-11-28 |
@@ -229,7 +230,7 @@ Every successful Create still needed its own durable catalog decision. The defau
 
 Longer paired runs used 2,048 serial creates and 4,096 mixed operations. Serial throughput was 180–197 creates/s on schema 11 and 207–245 on schema 12, reversing the ordering of the short serial runs. These measurements show a repeatable gain for concurrent distinct names. They do not establish a consistent gain for a single caller. In the longer mixed runs, total throughput was 786–811 versus 778–785 operations/s. Create p99 was 59.9–68.5 versus 10.1 ms. [Longer serial and mixed samples](samples/metaserver/130b876-schema12-blob-id-steady.csv)
 
-The full Clang/libc++ unit suite passed 72 cases, including the multi-process Blob cluster. On real MySQL the second MS completed a distinct-name Create while the first held its catalog commit. The migration imported a high-water mark near `UINT64_MAX` in a namespace with no remaining Blob rows. The lost-reply probe discarded an unconfirmed reservation, then verified the higher committed range after a daemon crash. Four MS chaos seeds (20801–20804) ran 60 trials each with 5% fault injection, including 11 failures before reservation commit and seven lost reservation acknowledgements. [Allocator contract tests](../../tests/ut/blob_id_allocator_test.cc) · [MySQL fault tests](../../tests/ut/run_mysql_ms.py)
+The full Clang/libc++ unit suite passed 72 cases, including the multi-process Blob cluster. On real MySQL the second MS completed a distinct-name Create while the first held its catalog commit. The migration imported a high-water mark near `UINT64_MAX` in a namespace with no remaining Blob rows. The lost-reply probe discarded an unconfirmed reservation, then verified the higher committed range after a daemon crash. Four MS chaos seeds (20801–20804) ran 60 trials each with 5% fault injection, including 11 failures before reservation commit and seven lost reservation acknowledgements. [Allocator contract tests](../../tests/ut/id_allocator_test.cc) · [MySQL fault tests](../../tests/ut/run_mysql_ms.py)
 
 ### Range handoff
 
@@ -259,7 +260,7 @@ On 2026-11-28 (UTC+8), the schema-12 binary above ran two trials each at one and
 | 1 | 384 | 4.99–5.03 | 0.26–0.28 | 2.14–2.24 | 48–50% | 0 |
 | 64 | 1,024 | 8.41–9.55 | 2.87–3.21 | 4.25–4.38 | 78–86% | 6 |
 
-The session span runs from the start of the pooled connection's `SET SESSION` through the end of its reset, measured separately for each successful transaction. The write column sums the three server-side `Execute` events. Statement preparation, closing statements, two primary and schema checks, `BEGIN`, `SAVEPOINT` and elapsed time between commands account for the rest. Including preparation and statement close brings the three writes to 0.40–0.43 ms at one caller and 3.04–3.38 ms at 64. COMMIT time includes MySQL processing and durable-log waits. Attributing storage flush time and InnoDB latch waits individually requires lower-level tracing. The service benchmark measures its own p99 across the whole call, including time outside the SQL session. [Measurement boundaries](../../tests/benchmarks/metaserver_mysql_bench.cc) · [MySQL transaction](../../src/metaserver/mysql/store.cc)
+The session span runs from the start of the pooled connection's `SET SESSION` through the end of its reset, measured separately for each successful transaction. The write column sums the three server-side `Execute` events. Statement preparation, closing statements, two primary and schema checks, `BEGIN`, `SAVEPOINT` and elapsed time between commands account for the rest. Including preparation and statement close brings the three writes to 0.40–0.43 ms at one caller and 3.04–3.38 ms at 64. COMMIT time includes MySQL processing and durable-log waits. Attributing storage flush time and InnoDB latch waits individually requires lower-level tracing. The service benchmark measures its own p99 across the whole call, including time outside the SQL session. [Measurement boundaries](../../tests/benchmarks/metaserver_mysql_bench.cc) · [MySQL transaction](../../src/metaserver/sql/store.cc)
 
 <a id="create-blob-catalog-tables"></a>
 
@@ -361,7 +362,7 @@ For the populated cases, the fixture created a Replica3 Blob, committed a group 
 
 ## Schema 11 · Primary-key coverage
 
-On 2026-11-28 (UTC+8), the Clang/libc++ Release MS driver applied schema 11 from the working tree based on `130b8763cbc2` to a private MySQL Community 8.4.13 instance on Linux x86-64, ext4 and 16 KiB InnoDB pages. Before seeding, the catalog showed two application tables and one index on each. The fixture contained 1,090,153 rows across two namespaces, including 1,048,576 group rows and 4,096 sealed mapping entries for the target Blob. The SQL probes used the storage key encoding with synthetic payloads. Foreground statements ran in serializable transactions and key-only discovery in read-committed transactions. [MS store SQL](../../src/metaserver/mysql/store.cc) · [Key encoding](../../src/metaserver/mysql/row_codec.cc)
+On 2026-11-28 (UTC+8), the Clang/libc++ Release MS driver applied schema 11 from the working tree based on `130b8763cbc2` to a private MySQL Community 8.4.13 instance on Linux x86-64, ext4 and 16 KiB InnoDB pages. Before seeding, the catalog showed two application tables and one index on each. The fixture contained 1,090,153 rows across two namespaces, including 1,048,576 group rows and 4,096 sealed mapping entries for the target Blob. The SQL probes used the storage key encoding with synthetic payloads. Foreground statements ran in serializable transactions and key-only discovery in read-committed transactions. [MS store SQL](../../src/metaserver/sql/store.cc) · [Key encoding](../../src/metaserver/sql/row_codec.cc)
 
 All 26 `EXPLAIN` plans selected `PRIMARY` with point or range access. Each `EXPLAIN ANALYZE` iterator returned the expected number of rows. There were no table scans or filesorts in the sample. [Individual plans and counts](samples/metaserver/130b876-schema11-index-coverage.csv)
 
@@ -655,7 +656,7 @@ At one caller with 128 MiB, direct MS service p50 was 0.73 ms for one group and 
 
 ### Access path
 
-MS orders the 17-byte mapping key by record kind, Blob ID within the namespace, and logical group start. The primary key combines the namespace with that binary key. An offset lookup seeks to the last mapping at or before the offset and scans forward within the requested range. MS then fetches each referenced group in a separate synchronous statement inside the same transaction. With no active tail, returning 64 groups uses 64 group point reads, one Blob read, two mapping reads, two primary/schema checks, a begin and a commit. Connection initialization, reset and statement preparation also contribute to latency. [ReadMap](../../src/metaserver/catalog.cc) · [MySQL storage](../../src/metaserver/mysql/store.cc) · [Binary key ordering](../../src/metaserver/mysql/row_codec.cc)
+MS orders the 17-byte mapping key by record kind, Blob ID within the namespace, and logical group start. The primary key combines the namespace with that binary key. An offset lookup seeks to the last mapping at or before the offset and scans forward within the requested range. MS then fetches each referenced group in a separate synchronous statement inside the same transaction. With no active tail, returning 64 groups uses 64 group point reads, one Blob read, two mapping reads, two primary/schema checks, a begin and a commit. Connection initialization, reset and statement preparation also contribute to latency. [ReadMap](../../src/metaserver/catalog.cc) · [MySQL storage](../../src/metaserver/sql/store.cc) · [Binary key ordering](../../src/metaserver/sql/row_codec.cc)
 
 On the 128 MiB run, `EXPLAIN ANALYZE` on the actual table showed a reverse `PRIMARY` index range scan for the predecessor, yielding one row, and a forward `PRIMARY` index range scan yielding 64 rows for a 64-group interval. The outer limit iterators completed in 0.014 ms and 0.057 ms in those individual inspections. The request latency above includes group reads, transaction handling and transferring the reply. [MySQL execution plans](https://dev.mysql.com/doc/refman/8.4/en/explain.html)
 
@@ -672,3 +673,21 @@ python3 tests/ut/mysql_fixture.py build-probe/kyte_metaserver_mapping_probe
 ```
 
 The 16 MiB configuration also sets `--innodb-buffer-pool-chunk-size=1M`. [Probe source](../../tests/experiments/metaserver_mapping_probe.cc) · [Per-round observations](../../tests/experiments/results/2026-11-24-metaserver-mapping.csv)
+
+<a id="allocator-placement"></a>
+
+## 5281f7e — placing ID reservations in the catalog
+
+On 2026-11-29, 03:07–03:09 UTC, two C++ MS instances used the same local MySQL 8.4.13 primary. Both test executables were built from `5281f7e88e3b` with Clang 16 and libc++. The production layout uses `ms_id_allocator(namespace_id, id_kind)`. The experimental layout put the same four high-water marks in separate `ms_records` keys under `Table::Sequence`, with owner `id_kind + 1` and a checksummed unsigned value. Both reserved a range with the same insert-if-absent, locking point read and update in one transaction. The ordered seal decision kept its own key. The experiment changed the physical reservation implementation in a temporary build.
+
+Each layout started with 16,000 real Blob creates in an untimed namespace (64,004 or 64,005 catalog rows), followed by 128 warm-up creates. Six paired rounds alternated layout order. Each measured invocation started two fresh MS services, used a fresh namespace in that catalog and had 16 callers. InnoDB used 16 KiB pages, a 128 MiB buffer pool, durable redo and synchronous binlog on the same host. Placement and CS were test clients. All operations completed and the service benchmark verified the results.
+
+| Workload per round | Separate allocator, ops/s | Catalog keys, ops/s | Separate / catalog Create p99 |
+|---|---:|---:|---:|
+| 768 Creates, range 1,000,000, refill threshold 100,000 | 3,458 | 3,392 | 8.70 / 10.46 ms |
+| 384 mixed operations, default ranges | 1,063 | 1,046 | 10.33 / 9.55 ms |
+| 512 Creates, forced one-ID ranges | 411 | 408 | 270 / 316 ms |
+
+The table reports medians of individual run rates and percentiles. Mixed throughput includes Creates, map reads and work claims/completions. The latency column selects Creates. At the default range, the six throughput ranges overlapped (3,378–3,546 and 3,213–3,496 Creates/s). The measured median difference was −1.9%, with a higher Create p99 for the shared catalog. The forced-refill result illustrates the cost of taking the same allocator row for every ID. This resident workload leaves cold index pages, recovery and primary failover unmeasured. Keep the storage-independent `ReserveIds` contract. Merging the physical tables is optional. [Raw paired trials](samples/metaserver/5281f7e-allocator-layout.csv) · [Allocator and schema](../../src/metaserver/sql/store.cc)
+
+Executable SHA-256, separate allocator `1e03b749ac433508a5b4685c2cc53be8f2e3016312ca8ce19f9c8ea0b62a0b0b`, shared catalog `2886248cfdb6100c19215ff3838d7d4710e66e038cf264dead84f380717ed636`.

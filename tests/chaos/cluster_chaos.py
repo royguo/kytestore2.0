@@ -19,7 +19,8 @@ from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
 from aio_image import create_image, disk_args
-from mysql_fixture import private_database
+import mysql_fixture
+import postgres_fixture
 from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
@@ -609,6 +610,7 @@ class Workload:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--backend", choices=("postgres", "mysql"), default="postgres", help="dedicated test metastore")
     parser.add_argument("--build-dir", type=Path, required=True)
     parser.add_argument("--data-dir", type=Path, required=True, help="existing scratch directory for private AIO disks")
     parser.add_argument("--output", type=Path, required=True, help="new evidence directory")
@@ -633,7 +635,8 @@ def main():
     build = args.build_dir.resolve(strict=True)
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    manifest = dict(suite="cluster", backend="external MySQL, one RS, two MS processes, public SDK and seven SPDK AIO disks",
+    database = postgres_fixture if args.backend == "postgres" else mysql_fixture
+    manifest = dict(suite="cluster", backend=f"external {args.backend}, one RS, two MS processes, public SDK and seven SPDK AIO disks",
                     seed=args.seed, faults=list(faults), trials=[], passed=False)
     evidence = output / "manifest.json"
     try:
@@ -644,7 +647,7 @@ def main():
         if args.scale_directory:
             from cluster_directory import check_directory
             manifest["binary_sha256"]["root_client_probe"] = hashlib.sha256((build / "root_client_probe").read_bytes()).hexdigest()
-            manifest["directory_scale"] = check_directory(build, output)
+            manifest["directory_scale"] = check_directory(build, output, database, args.backend)
         initial = dict(zip(FAULTS, shuffled_cycles(LAYOUTS, random.Random(args.seed), len(FAULTS))))
         occurrences = dict.fromkeys(FAULTS, 0)
         for n in range(args.rounds):
@@ -654,7 +657,7 @@ def main():
             logs = output / f"round-{n}"
             logs.mkdir()
             with ExitStack() as resources:
-                env = resources.enter_context(private_database())
+                env = resources.enter_context(database.private_database())
                 scratch = resources.enter_context(tempfile.TemporaryDirectory(prefix="cluster-chaos.", dir=args.data_dir))
                 cluster = Cluster(build, env, Path(scratch), logs, default_chunks=args.default_chunk_boundary and n == 0)
                 resources.callback(cluster.close)

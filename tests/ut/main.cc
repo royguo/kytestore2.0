@@ -51,6 +51,23 @@ int Command(std::vector<std::string> args) {
     if (errno != EINTR) return 1;
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
+#ifdef KYTE_TEST_POSTGRES_INTEGRATION
+namespace postgres_metastore {
+int Entry(int, char**) {
+  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/postgres_fixture.py", self, "--case",
+                  "postgres_metastore_driver"});
+}
+}  // namespace postgres_metastore
+#ifdef KYTE_HAS_SPDK
+namespace postgres_blob_cluster {
+int Entry(int, char**) {
+  const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";
+  return Command({KYTE_TEST_PYTHON, path + "postgres_fixture.py", KYTE_TEST_PYTHON, path + "run_blob_cluster.py", self,
+                  KYTE_TEST_ROOTSERVER, KYTE_TEST_METASERVER, KYTE_TEST_SERVER});
+}
+}  // namespace postgres_blob_cluster
+#endif
+#endif
 #ifdef KYTE_TEST_MYSQL_INTEGRATION
 #ifdef KYTE_HAS_SPDK
 namespace blob_cluster {

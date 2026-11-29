@@ -2,7 +2,7 @@
 
 #include "kyte/meta/store.h"
 
-namespace kyte::meta::mysql {
+namespace kyte::meta::sql {
 class RowCodec {
  public:
   static std::string Key(const StoreKey&);
@@ -10,4 +10,4 @@ class RowCodec {
   static std::string Encode(uint64_t namespace_id, std::string_view key, const StoreRow&);
   static StoreRow Decode(uint64_t namespace_id, std::string_view key, std::string_view bytes);
 };
-}  // namespace kyte::meta::mysql
+}  // namespace kyte::meta::sql

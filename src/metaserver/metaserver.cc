@@ -2,8 +2,8 @@
 
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
-#ifdef KYTE_META_MYSQL
-#include "kyte/meta/mysql_store.h"
+#ifdef KYTE_META_SQL
+#include "kyte/meta/sql_store.h"
 #endif
 
 namespace kyte::v2 {
@@ -41,9 +41,9 @@ root::Result MetaServer::Bind() {
   if (!result.ok()) return result;
   if (!view.namespace_id) return {root::Code::kProtocolError, "RootServer returned an empty namespace"};
   namespace_id_ = view.namespace_id;
-#ifdef KYTE_META_MYSQL
+#ifdef KYTE_META_SQL
   if (!storage_) {
-    auto store = std::make_unique<meta::MysqlMetadataStore>(config_, view.namespace_id);
+    auto store = std::make_unique<meta::SqlMetadataStore>(config_, view.namespace_id);
     auto schema = store->CheckSchema();
     if (!schema.ok()) return {static_cast<root::Code>(schema.code), std::move(schema.message)};
     store_ = std::move(store);
@@ -64,7 +64,7 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, meta::Metadata
   lifecycle_.MarkInitialized();
   return {};
 }
-#ifdef KYTE_META_MYSQL
+#ifdef KYTE_META_SQL
 Status MetaServer::Initialize(const ControlPlaneOptions& options, root::RootService& roots,
                               meta::ChunkControlClient& chunks, meta::ServiceOptions settings) {
   auto status = Configure(options, roots, chunks, settings, nullptr);
@@ -84,7 +84,7 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, const MetaServ
       network.heartbeat_interval_seconds > root::LeasePolicy::kMaxIntervalSeconds ||
       !root::MembershipPolicy::ValidEndpoint({network.address, 1}))
     return Status::InvalidConfig("invalid MetaServer discovery or listener settings");
-#ifndef KYTE_META_MYSQL
+#ifndef KYTE_META_SQL
   if (!store) return Status::InvalidConfig("this build requires an injected metadata store");
 #endif
   auto roots = std::make_unique<root::RootServerClient>(network.rootserver_endpoints);

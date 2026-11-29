@@ -9,6 +9,36 @@ static void Require(const Result& result) {
   if (!result.ok()) std::cerr << result.message << '\n';
   assert(result.ok());
 }
+
+static void SavepointAndSnapshot(MysqlSession& writer, MysqlSession& reader) {
+  SqlRows rows;
+  assert(writer.Savepoint().code == Code::kConflict && writer.RollbackToSavepoint().code == Code::kConflict);
+  Require(writer.Begin());
+  Require(writer.Write("INSERT INTO fixture VALUES(10,?)", {SqlBytes{""}}));
+  Require(writer.Savepoint());
+  Require(writer.Write("INSERT INTO fixture VALUES(11,NULL)"));
+  Require(writer.Write("UPDATE fixture SET value=NULL WHERE id=10"));
+  Require(writer.RollbackToSavepoint());
+  Require(reader.Query("SELECT id FROM fixture WHERE id IN (10,11)", {}, rows));
+  assert(rows.empty());
+  Require(writer.Commit());
+
+  // A map reader must see the same committed bytes throughout its transaction while the publisher makes progress.
+  Require(reader.Begin(MysqlSession::Isolation::RepeatableRead));
+  constexpr std::string_view select = "SELECT value FROM fixture WHERE id IN (10,11) ORDER BY id";
+  Require(reader.Query(select, {}, rows));
+  assert(rows.size() == 1 && rows.front().front() == "");
+  Require(writer.Begin());
+  Require(writer.Write("UPDATE fixture SET value=NULL WHERE id=10"));
+  Require(writer.Write("INSERT INTO fixture VALUES(11,?)", {SqlBytes{"next"}}));
+  Require(writer.Commit());
+  Require(reader.Query(select, {}, rows));
+  assert(rows.size() == 1 && rows.front().front() == "");
+  Require(reader.Commit());
+  Require(reader.Query(select, {}, rows));
+  assert(rows.size() == 2 && !rows[0][0] && rows[1][0] == "next");
+}
+
 int Entry(int, char**) {
   MetaStoreOptions config;
   Require(MetaStoreOptions::FromEnvironment(config));
@@ -18,7 +48,7 @@ int Entry(int, char**) {
     MysqlPool committed(config);
     std::unique_ptr<MysqlSession> reader;
     Require(committed.Acquire(reader));
-    MysqlRows settings;
+    SqlRows settings;
     Require(reader->Query("SELECT @@session.transaction_isolation,@@session.autocommit", {}, settings));
     assert(settings.size() == 1 && settings[0][0] == "READ-COMMITTED" && settings[0][1] == "1");
     Require(reader->Query("SELECT @kyte_test_value:=7,GET_LOCK(CONCAT(DATABASE(),'/lease'),0)", {}, settings));
@@ -39,7 +69,7 @@ int Entry(int, char**) {
     MysqlPool serial(config, MysqlPool::Isolation::Serializable);
     std::unique_ptr<MysqlSession> db;
     Require(serial.Acquire(db));
-    MysqlRows settings;
+    SqlRows settings;
     Require(db->Query("SELECT @@session.transaction_isolation", {}, settings));
     assert(settings[0][0] == "SERIALIZABLE");
   }
@@ -48,15 +78,15 @@ int Entry(int, char**) {
   Require(pool.Acquire(first));
   Require(pool.Acquire(other));
   assert(pool.Acquire(waiting).code == Code::kBusy);
-  MysqlSchemaBackend contender(*other);
-  static constexpr MysqlColumn columns[] = {{"id", "bigint unsigned"}, {"value", "varbinary(4096)", true}};
-  static constexpr MysqlIndex indexes[] = {{"PRIMARY", "id", true}};
-  static constexpr MysqlTable table{
+  SqlSchemaBackend contender(*other);
+  static constexpr SqlColumn columns[] = {{"id", "bigint unsigned"}, {"value", "varbinary(4096)", true}};
+  static constexpr SqlIndex indexes[] = {{"PRIMARY", "id", true}};
+  static constexpr SqlTable table{
       "fixture",
       "CREATE TABLE IF NOT EXISTS fixture(id BIGINT UNSIGNED PRIMARY KEY,value VARBINARY(4096) NULL) ENGINE=InnoDB",
       columns, indexes};
   {
-    MysqlSchemaBackend schema(*first);
+    SqlSchemaBackend schema(*first);
     bool interrupt = true;
     const SchemaStep steps[] = {{[&] {
                                    auto r = schema.EnsureTable(table);
@@ -86,13 +116,13 @@ int Entry(int, char**) {
   for (unsigned i = 0; i < 1024; ++i) binary.push_back(static_cast<char>(i % 256));
   Require(first->Begin());
   Require(first->Write("INSERT INTO fixture VALUES(?,?)", {UINT64_MAX, std::string_view(binary)}));
-  MysqlRows rows;
+  SqlRows rows;
   Require(other->Query("SELECT id FROM fixture", {}, rows));
   assert(rows.empty());
   Require(first->Commit());
   Require(first->Begin());
   Require(first->Write("INSERT INTO fixture VALUES(99,NULL)"));
-  MysqlSchemaBackend migration(*first);
+  SqlSchemaBackend migration(*first);
   assert(migration.EnsureTable(table).code == Code::kConflict);
   assert(migration.Lock("ut").code == Code::kConflict);
   assert(first->Write("ALTER TABLE fixture ADD COLUMN leaked INT").code == Code::kInvalidArgument);
@@ -100,7 +130,7 @@ int Entry(int, char**) {
   Require(other->Query("SELECT id FROM fixture WHERE id=99", {}, rows));
   assert(rows.empty());
   std::string too_large(4097, 'x');
-  assert(first->Write("INSERT INTO fixture VALUES(98,?)", {MysqlBytes{too_large}}).code == Code::kInvalidArgument);
+  assert(first->Write("INSERT INTO fixture VALUES(98,?)", {SqlBytes{too_large}}).code == Code::kInvalidArgument);
   Require(other->Query("SELECT id FROM fixture WHERE id=98", {}, rows));
   assert(rows.empty());
   Require(other->Query("SELECT id,value FROM fixture", {}, rows));
@@ -119,12 +149,16 @@ int Entry(int, char**) {
   Require(first->Write("INSERT INTO fixture VALUES(1,NULL)"));
   Require(first->Query("SELECT value FROM fixture WHERE id=1", {}, rows));
   assert(rows.size() == 1 && !rows[0][0]);
+  SavepointAndSnapshot(*first, *other);
   Require(first->Begin());
+  Require(first->Write("INSERT INTO fixture VALUES(12,NULL)"));
   Require(first->Query("SELECT CONNECTION_ID()", {}, rows));
   Require(other->Admin("KILL CONNECTION " + rows.at(0).at(0).value()));
   assert(first->Commit().code == Code::kOutcomeUnknown);
   first.reset();
   Require(pool.Acquire(first));
+  Require(first->Query("SELECT id FROM fixture WHERE id=12", {}, rows));
+  assert(rows.empty());  // This test kills the connection before the caller attempts COMMIT.
   Require(first->Admin("ALTER TABLE fixture ADD INDEX redundant(value(4))"));
   assert(contender.VerifyTable(table).code == Code::kConflict);
   return 0;

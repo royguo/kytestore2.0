@@ -7,7 +7,8 @@
 #include <thread>
 
 #include "../ut/metaserver_fixture.h"
-#include "kyte/meta/mysql_store.h"
+#include "kyte/meta/sql_store.h"
+#include "kyte/metastore/mysql.h"
 
 namespace kytestore::experiments::metadata_gc {
 using namespace tests::meta_fixture;
@@ -19,7 +20,7 @@ static void Check(const auto& s) {
 static void Inventory(kyte::metastore::MysqlPool& pool, std::string_view phase) {
   std::unique_ptr<kyte::metastore::MysqlSession> db;
   Check(pool.Acquire(db));
-  kyte::metastore::MysqlRows rows;
+  kyte::metastore::SqlRows rows;
   Check(
       db->Query("SELECT HEX(LEFT(record_key,1)),COUNT(*),SUM(OCTET_LENGTH(record_key)+OCTET_LENGTH(body)) "
                 "FROM ms_records WHERE namespace_id=7 GROUP BY HEX(LEFT(record_key,1)) ORDER BY 1",
@@ -29,7 +30,7 @@ static void Inventory(kyte::metastore::MysqlPool& pool, std::string_view phase) 
 static int Churn(const char* audit_file) {
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
-  MysqlMetadataStore store(options, 7);
+  SqlMetadataStore store(options, 7);
   Check(store.ApplySchema());
   kyte::metastore::MysqlPool sql(options);
   Fixture f(store, store, 7);
@@ -92,13 +93,13 @@ static int ConcurrentCreates() {
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   options.pool_size = 16;
-  MysqlMetadataStore store(options, 7);
+  SqlMetadataStore store(options, 7);
   Check(store.ApplySchema());
   kyte::metastore::MysqlPool sql(options);
   auto counters = [&] {
     std::unique_ptr<kyte::metastore::MysqlSession> db;
     Check(sql.Acquire(db));
-    kyte::metastore::MysqlRows rows;
+    kyte::metastore::SqlRows rows;
     Check(db->Query(
         "SELECT (SELECT COUNT FROM information_schema.innodb_metrics WHERE NAME='lock_deadlocks'), "
         "(SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME='Innodb_row_lock_waits')",
@@ -156,7 +157,7 @@ static int ConcurrentCreates() {
 static int Run(bool enabled, const char* audit_file) {
   kyte::metastore::MetaStoreOptions db;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(db));
-  MysqlMetadataStore store(db, 7);
+  SqlMetadataStore store(db, 7);
   Check(store.ApplySchema());
   Fixture f(store, store, 7);
   const auto sink = [audit_file](uint64_t ns, const StoreKey& key, const AuditBatch& batch) {

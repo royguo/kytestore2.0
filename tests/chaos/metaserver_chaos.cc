@@ -314,11 +314,14 @@ void Scenario::Trial(unsigned trial) {
   Check(durable.synced_end == bytes.size(), "Sync advanced to wrong byte");
   CheckRead(id, bytes);
 
-  const auto disk = f_.root.SessionFor(original.replicas.front().target);
+  const auto& original_slot = original.replicas.front();
+  const auto disk = f_.root.SessionFor(original_slot.target);
   Run("disk heartbeat", [&](Service& ms) { return ms.Heartbeat(f_.call, disk); });
   InventoryPage inventory;
-  Run("physical inventory",
-      [&](Service& ms) { return ms.InspectInventory(f_.call, disk, trial + 1, {}, 64, inventory); });
+  // This disk can still hold older groups. Seek its ordered inventory to the physical unit under test.
+  Run("physical inventory", [&](Service& ms) {
+    return ms.InspectInventory(f_.call, disk, trial + 1, original_slot.unit_chunk_id - 1, 1, inventory);
+  });
   RepairView view;
   Run("sealed topology",
       [&](Service& ms) { return ms.GetRepairTopology(f_.call, original.key.chunk_id, 0, {}, view); });
@@ -355,7 +358,8 @@ void Scenario::Trial(unsigned trial) {
   if (count >= 3) {
     Check(!inventory.replicas.empty(), "sealed replica absent from inventory");
     auto damaged = inventory.replicas.front();
-    Check(damaged.info.id == original.key.chunk_id, "unexpected physical replica");
+    Check(damaged.info.id == original_slot.unit_chunk_id && damaged.info.unique_id == original_slot.unique_id,
+          "unexpected physical replica");
     damaged.info.disposition.health = ReplicaHealth::BrokenReadOnly;
     damaged.info.damage_range_count = 1;
     damaged.info.damage_reasons = KYTESTORE_DAMAGE_PAGE_CRC;

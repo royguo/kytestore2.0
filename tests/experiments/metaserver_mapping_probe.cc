@@ -12,10 +12,11 @@
 #include "blob_directory.h"
 #include "chunk_control.h"
 #include "kyte/meta/blob_validation.h"
-#include "kyte/meta/mysql_store.h"
 #include "kyte/meta/record_format.h"
 #include "kyte/meta/replica_health.h"
+#include "kyte/meta/sql_store.h"
 #include "kyte/metaserver.h"
+#include "kyte/metastore/mysql.h"
 #include "kyte/rootserver.h"
 #include "kytestore/system_util.h"
 
@@ -33,7 +34,7 @@ void Check(const auto& status) {
   if (!status.ok()) throw std::runtime_error(status.message);
 }
 std::string Scalar(MysqlSession& db, std::string_view sql) {
-  MysqlRows rows;
+  SqlRows rows;
   Check(db.Query(sql, {}, rows));
   return rows.at(0).back().value();
 }
@@ -82,7 +83,7 @@ GroupRecord Sealed(BlobId id, uint64_t index) {
 
 // Seed the records used by read routing with the production codec. The fixture
 // represents sealed data and has no pending maintenance or physical CS payload.
-void Seed(MysqlMetadataStore& store) {
+void Seed(SqlMetadataStore& store) {
   for (uint64_t blob = 1; blob <= kBlobs; ++blob) {
     const BlobId id{kNamespace, blob};
     for (uint64_t first = 0; first < kGroups; first += 32) {
@@ -246,7 +247,7 @@ void CompareGroupFetch() {
   Check(pool.Acquire(db));
   if (Scalar(*db, "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema=DATABASE()") != "0")
     throw std::runtime_error("comparison requires an empty scratch database");
-  MysqlMetadataStore store(options, kNamespace);
+  SqlMetadataStore store(options, kNamespace);
   Check(store.ApplySchema());
   const Call call{kNamespace, 5'000'000};
   std::vector<uint64_t> ids;
@@ -333,7 +334,7 @@ void Run(bool check_only, unsigned calls = 0) {
   std::unique_ptr<kyte::root::RootStore> registry;
   Check(kyte::root::RootStore::Open(db, kNamespace, registry));
   Check(registry->Schema(kyte::root::RootStore::SchemaAction::Apply));
-  MysqlMetadataStore store(db, kNamespace);
+  SqlMetadataStore store(db, kNamespace);
   Check(store.ApplySchema());
   Seed(store);
   ReportFixture(*monitor);

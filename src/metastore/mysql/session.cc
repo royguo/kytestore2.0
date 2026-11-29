@@ -105,7 +105,7 @@ struct MysqlPoolState {
     if (log.failing.load(std::memory_order_relaxed) && log.failing.exchange(false, std::memory_order_relaxed) &&
         log.recovery_limit.Allow(kytestore::logging::MonotonicNs(), 30000000000ULL)) {
       LOG(INFO, "mysql event=success_after_failure stage=%s host=%s port=%u database=%s suppressed=%llu",
-          stage_names[stage], options.host.c_str(), unsigned(options.port), options.database.c_str(),
+          stage_names[stage], options.host.c_str(), unsigned(options.Port()), options.database.c_str(),
           static_cast<unsigned long long>(log.occurrences.exchange(0, std::memory_order_relaxed)));
     }
   }
@@ -119,7 +119,7 @@ struct MysqlPoolState {
       LOG(WARNING,
           "mysql stage=%s host=%s port=%u database=%s connection=%lu code=%s mysql_errno=%u occurrences=%llu "
           "reason=%s",
-          stage_names[stage], options.host.c_str(), unsigned(options.port), options.database.c_str(), connection,
+          stage_names[stage], options.host.c_str(), unsigned(options.Port()), options.database.c_str(), connection,
           kytestore::client::CodeName(code), native, static_cast<unsigned long long>(count), reason);
     }
   }
@@ -168,7 +168,7 @@ struct MysqlSession::Impl {
     unsigned protocol = MYSQL_PROTOCOL_TCP;
     if (mysql_options(conn, MYSQL_OPT_PROTOCOL, &protocol) ||
         !mysql_real_connect(conn, config.host.c_str(), config.user.c_str(), config.password.c_str(),
-                            config.database.c_str(), config.port, nullptr, 0))
+                            config.database.c_str(), config.Port(), nullptr, 0))
       return Error(mysql_errno(conn), mysql_error(conn));
     if (!config.tls_ca.empty() && !mysql_get_ssl_cipher(conn))
       return {Code::kUnavailable, "MySQL TLS verification required"};
@@ -201,11 +201,19 @@ bool MysqlPool::Saturated() const {
   std::lock_guard lock(state_->mutex);
   return state_->idle.empty() && state_->open >= state_->options.pool_size;
 }
+Result MysqlPool::Acquire(std::unique_ptr<SqlSession>& out) {
+  if (out) return {Code::kInvalidArgument, "output already holds a SQL lease"};
+  std::unique_ptr<MysqlSession> lease;
+  auto result = Acquire(lease);
+  if (result.ok()) out = std::move(lease);
+  return result;
+}
 Result MysqlPool::Acquire(std::unique_ptr<MysqlSession>& out) {
   if (out) return {Code::kInvalidArgument, "output already holds a MySQL lease"};
   auto state = state_;
   auto valid = state->options.Validate();
   if (!valid.ok()) return valid;
+  if (state->options.backend != "mysql") return {Code::kInvalidArgument, "MySQL driver requires the mysql backend"};
   if (!MysqlDriver::Ready()) return {Code::kUnavailable, "initializing MySQL client"};
   auto lease = std::unique_ptr<MysqlSession>(new MysqlSession(std::make_unique<MysqlSession::Impl>(state)));
   auto& impl = *lease->impl_;
@@ -267,12 +275,12 @@ MysqlSession::~MysqlSession() {
 void MysqlSession::Discard() noexcept { impl_->discard = true; }
 bool MysqlSession::InTransaction() const noexcept { return impl_->transaction; }
 Result MysqlSession::CheckAuthority() {
-  static const std::string sql = "SELECT " + std::string(kAuthoritySql);
-  MysqlRows rows;
+  static const std::string sql = "SELECT " + SqlDialect(false).Authority();
+  SqlRows rows;
   auto status = Query(sql, {}, rows);
   return status.ok() ? CheckAuthority(rows) : status;
 }
-Result MysqlSession::CheckAuthority(const MysqlRows& rows) {
+Result MysqlSession::CheckAuthority(const SqlRows& rows) {
   if (!rows.empty() && !rows.front().empty() && rows.front()[0] == "primary") {
     impl_->pool->Recovered(MysqlPoolState::Authority);
     return {};
@@ -347,14 +355,11 @@ Result MysqlSession::Rollback() {
     impl_->discard = true;
   return result;
 }
-Result MysqlSession::Query(std::string_view sql, MysqlParams params, MysqlRows& rows) {
-  return QueryBound(sql, params, rows);
-}
-Result MysqlSession::QueryBound(std::string_view sql, std::span<const MysqlParam> params, MysqlRows& rows) {
+Result MysqlSession::QueryBound(std::string_view sql, std::span<const SqlParam> params, SqlRows& rows) {
   if (!MysqlDriver::Is(MysqlDriver::Verb(sql), "SELECT"))
     return {Code::kInvalidArgument, "MySQL query requires a SELECT statement"};
   impl_->stage = MysqlPoolState::Query;
-  MysqlRows result;
+  SqlRows result;
   auto status = Execute(sql, params, &result, nullptr);
   if (status.ok())
     rows = std::move(result);
@@ -362,10 +367,7 @@ Result MysqlSession::QueryBound(std::string_view sql, std::span<const MysqlParam
     impl_->failed = true;
   return status;
 }
-Result MysqlSession::Write(std::string_view sql, MysqlParams params, uint64_t* affected) {
-  return WriteBound(sql, params, affected);
-}
-Result MysqlSession::WriteBound(std::string_view sql, std::span<const MysqlParam> params, uint64_t* affected) {
+Result MysqlSession::WriteBound(std::string_view sql, std::span<const SqlParam> params, uint64_t* affected) {
   const auto verb = MysqlDriver::Verb(sql);
   if (!MysqlDriver::Is(verb, "INSERT") && !MysqlDriver::Is(verb, "UPDATE") && !MysqlDriver::Is(verb, "DELETE") &&
       !MysqlDriver::Is(verb, "REPLACE"))
@@ -383,7 +385,7 @@ Result MysqlSession::Admin(std::string_view sql) {
   impl_->stage = MysqlPoolState::Admin;
   return Execute(sql, {}, nullptr, nullptr);
 }
-Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> params, MysqlRows* output,
+Result MysqlSession::Execute(std::string_view sql, std::span<const SqlParam> params, SqlRows* output,
                              uint64_t* affected) {
   if (impl_->discard || impl_->failed) return {Code::kUnavailable, "MySQL session requires rollback or replacement"};
   auto* conn = impl_->handle.get();
@@ -411,7 +413,7 @@ Result MysqlSession::Execute(std::string_view sql, std::span<const MysqlParam> p
       b.buffer_type = MYSQL_TYPE_STRING;
       b.buffer = const_cast<char*>(v->empty() ? "" : v->data());
       b.buffer_length = v->size();
-    } else if (auto bytes = std::get_if<MysqlBytes>(&param)) {
+    } else if (auto bytes = std::get_if<SqlBytes>(&param)) {
       b.buffer_type = MYSQL_TYPE_BLOB;
       b.buffer = const_cast<char*>(bytes->value.empty() ? "" : bytes->value.data());
       b.buffer_length = bytes->value.size();

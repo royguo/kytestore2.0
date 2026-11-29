@@ -1,6 +1,6 @@
 # RootServer membership
 
-RootServer is the discovery entry point for SDK, MS and CS. It owns the permanent node-to-disk binding and the current session and network address of each ChunkServer disk. Deploy any number of RS processes against one writable MySQL 8.4/InnoDB database. Each RS can register, renew, resolve and list disks. CS uses this service for membership and peer resolution. MS can use the same Client to discover candidate disks. Chunk placement, seal and trim decisions belong to MS.
+RootServer is the discovery entry point for SDK, MS and CS. It owns the permanent node-to-disk binding and the current session and network address of each ChunkServer disk. Deploy any number of RS processes against one writable PostgreSQL database (default) or MySQL 8.4/InnoDB database. Each RS can register, renew, resolve and list disks. CS uses this service for membership and peer resolution. MS can use the same Client to discover candidate disks. Chunk placement, seal and trim decisions belong to MS.
 
 ## Deployment and startup
 
@@ -9,20 +9,20 @@ Build with Clang, libc++, MariaDB Connector/C and libcurl. Point every RS in the
 ```sh
 cmake -S . -B build-rs -DKYTE_ENABLE_MYSQL=ON
 cmake --build build-rs --target kytestore_rootserver
-export KYTE_MYSQL_DATABASE=kytestore KYTE_MYSQL_USER=kyte
+export KYTE_PG_DATABASE=kytestore KYTE_PG_USER=kyte
 export KYTE_RS_CLUSTER_ID=7401
 # Supply the database password through the deployment's credential mechanism.
 build-rs/kytestore_rootserver schema apply
 build-rs/kytestore_rootserver serve --listen=127.0.0.1 --port=9700 --workers=4
 ```
 
-Assign a distinct nonzero unsigned 64-bit `cluster_id` to each deployment and configure every RS in that deployment with the same value. Set it with `--cluster-id` or `KYTE_RS_CLUSTER_ID`. Only RS needs this setting. `schema apply` provisions the cluster explicitly and can be repeated. `serve` and `schema check` require an existing registry entry. Each entry has a unique, durable `namespace_id`. Provisioning currently initializes it from the cluster ID. Its value is part of persisted Blob IDs and must remain stable for the lifetime of the namespace. New allocations can evolve at RS without changing SDK or MS protocols. [Provisioning and keys](../../src/rootserver/mysql/schema.cc)
+Assign a distinct nonzero unsigned 64-bit `cluster_id` to each deployment and configure every RS in that deployment with the same value. Set it with `--cluster-id` or `KYTE_RS_CLUSTER_ID`. Only RS needs this setting. `schema apply` provisions the cluster explicitly and can be repeated. `serve` and `schema check` require an existing registry entry. Each entry has a unique, durable `namespace_id`. Provisioning currently initializes it from the cluster ID. Its value is part of persisted Blob IDs and must remain stable for the lifetime of the namespace. New allocations can evolve at RS without changing SDK or MS protocols. [Provisioning and keys](../../src/rootserver/sql/schema.cc)
 
-Multiple clusters may share the same MySQL database. Node identities, disk bindings, registration receipts, endpoint claims and MS leases are scoped by cluster. The database schema version is shared. Deploy these binaries against the scoped schema. Schema verification rejects the earlier unscoped tables. [Membership transactions](../../src/rootserver/mysql/store.cc)
+Multiple clusters may share the same SQL database. Node identities, disk bindings, registration receipts, endpoint claims and MS leases are scoped by cluster. The database schema version is shared. Deploy these binaries against the scoped schema. Schema verification rejects the earlier unscoped tables. [Membership transactions](../../src/rootserver/sql/store.cc)
 
 | Startup or outage | Process and request behavior |
 |---|---|
-| RS starts before MySQL or schema deployment | RS opens its listener and answers valid RPCs with `Unavailable`. A background schema check retries indefinitely, backing off from 100 ms to 3 s. The same PID begins serving after the check succeeds. `schema check` remains a one-shot deployment command. |
+| RS starts before the database or schema deployment | RS opens its listener and answers valid RPCs with `Unavailable`. A background schema check retries indefinitely, backing off from 100 ms to 3 s. The same PID begins serving after the check succeeds. `schema check` remains a one-shot deployment command. |
 | CS starts before RS | CS opens its local storage and listener. The maintainer retries registration. Chunk requests receive `Unavailable` until CS obtains a lease. Local configuration, disk identity and recovery checks still run. |
 | CS starts before MS | After receiving a root session, CS reports it to an MS discovered through RS. A failed MS acknowledgement schedules another heartbeat within one second of completion. The CS continues local Chunk service while its RS lease is valid. |
 | An RS disappears | The Client tries other configured endpoints within the call deadline. When all RS instances are down, the CS keeps scheduling heartbeats. Its last confirmed lease bounds how long it may serve. |
@@ -38,7 +38,7 @@ Configure CS with `--rootserver-endpoints=rs-a.example:9700,rs-b.example:9700` o
 sequenceDiagram
     participant CS as ChunkServer
     participant RS as RootServer
-    participant DB as MySQL
+    participant DB as SQL primary
     participant MS as MetaServer
     CS->>RS: Register node, disk and advertised address
     RS->>DB: Check ownership and incumbent lease
@@ -77,7 +77,7 @@ At 131,072 disks, a complete MS placement refresh reads 129 pages including the 
 
 The first successful discovery binds a Client instance to its namespace. All subsequent RS requests carry that namespace, including registration and renewal. A reachable seed from a different namespace returns `NamespaceMismatch` before executing an operation. Configure seeds belonging to the intended cluster since a new Client trusts its first successful discovery. [Wire contract](../../include/kyte/protocol/root_rpc.h)
 
-A caller that starts a lookup on RS B after RS A acknowledged its write observes that commit or a subsequent change. RS sets READ COMMITTED and autocommit on each physical connection, including reconnects. The mutation linearizes at MySQL commit. A lookup or directory page uses a single autocommit statement and checks the database role in that same statement, including empty results. RS has no membership read cache. An expired registration is a normal later change. Applications that retain a resolved address still verify the node and disk at the data connection.
+A caller that starts a lookup on RS B after RS A acknowledged its write observes that commit or a subsequent change. RS sets READ COMMITTED and autocommit on each physical connection, including reconnects. The mutation linearizes at database commit. A lookup or directory page uses a single autocommit statement and checks the database role in that same statement, including empty results. RS has no membership read cache. An expired registration is a normal later change. Applications that retain a resolved address still verify the node and disk at the data connection.
 
 ## Leases and durable storage
 
@@ -85,6 +85,6 @@ The configurable heartbeat interval defaults to 60 seconds. A lease lasts two ac
 
 `rs_clusters` binds cluster identities to namespaces. `rs_metaservers` indexes advertised addresses and leases by cluster. `rs_nodes` serializes arrivals for a node within its cluster. `rs_disks` holds disk identity, address, renewal sequence, counters and expiry, with a unique index on the cluster and advertised endpoint. `rs_attempts` retains one receipt per successful registration so a late retry cannot reacquire a superseded session. Normal heartbeats update a disk row in place. Capacity telemetry, administrative draining and durable MS placement are outside the first membership schema. [Design decisions](../discussion/rootserver-metadata.md)
 
-Configure MySQL for durable acknowledged commits. InnoDB supports flushing redo on each commit with `innodb_flush_log_at_trx_commit=1`. For binary-log durability, use `sync_binlog=1`. A deployment that promotes a new primary must fence the old writer and preserve acknowledged transactions on the promoted member. RS rejects reads and membership changes when the endpoint is read-only, redo is not flushed on commit, or an enabled binary log is not synchronized on commit. Keep primary clocks synchronized and coordinate session recovery before exposing a restored older database. These internal RPCs use plaintext TCP on the trusted cluster network. The MySQL connection supports verified TLS. [InnoDB durability](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) · [Binary log durability](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html#sysvar_sync_binlog)
+Configure PostgreSQL or MySQL for durable acknowledged commits as described in the [metastore contract](metastore.md). InnoDB supports flushing redo on each commit with `innodb_flush_log_at_trx_commit=1`. For binary-log durability, use `sync_binlog=1`. A deployment that promotes a new primary must fence the old writer and preserve acknowledged transactions on the promoted member. RS rejects reads and membership changes when the endpoint is read-only, redo is not flushed on commit, or an enabled binary log is not synchronized on commit. Keep primary clocks synchronized and coordinate session recovery before exposing a restored older database. These internal RPCs use plaintext TCP on the trusted cluster network. Both database drivers support verified TLS. [InnoDB durability](https://dev.mysql.com/doc/refman/8.4/en/innodb-parameters.html#sysvar_innodb_flush_log_at_trx_commit) · [Binary log durability](https://dev.mysql.com/doc/refman/8.4/en/replication-options-binary-log.html#sysvar_sync_binlog)
 
 The process suite starts an SPDK AIO CS before RS and its MS heartbeat test peer. The chaos suite runs three RS processes and real MySQL, checks concurrent histories, drops replies, interrupts transactions and restarts processes. It can also create an exclusive MySQL daemon for database crash and read-only tests. [Running the tests](../../tests/README.md#rootserver-chaos)

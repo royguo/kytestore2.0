@@ -4,7 +4,9 @@ Each row links to the working record for a decision. Update the record when evid
 
 | Topic | Status | What would justify another round? |
 |---|---|---|
-| [Lightweight Sync and post-Sync Append](blob-sync.md) | Repeated Sync shipped | Decide whether first-Sync latency in deployments warrants waking the MS physical worker sooner. |
+| [First cross-group Sync](blob-sync.md) | Deferred | Production traces show that waiting for the MS worker to collect Seal receipts accounts for a material part of first-Sync latency. |
+| [SDK writer lease renewal](sdk-writers.md#lease-renewal) | Deferred | Healthy writers lose leases at representative handle counts and configured lease durations. |
+| [Preparing one successor group](sdk-writers.md#preparing-one-successor-group) | Deferred | The latency of a group-boundary Append matters to callers at the production Chunk size. |
 | [Small reads from a degraded UAW tail](uaw-tail-read.md) | Deferred | Multi-host measurements show frequent degraded partial-tail reads, or a new plan reduces bytes without penalizing slow or inconsistent donors. |
 | [Alibaba Cloud regression environment](alibaba-cloud-performance-lab.md) | Proposed | Approve a lab profile and verify creation, byte-readback and cleanup on actual ECS hosts. |
 | [Blob correctness](blob-correctness.md) | Closed | Reopen if a valid retained range fails decoding or an unreachable disk prevents final removal after the writer loses authority. |

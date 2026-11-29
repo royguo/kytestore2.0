@@ -196,6 +196,14 @@ Result ControlEndpointPool::Run(RetryBudget& budget, Replay replay, const Send& 
     foreign |= last.code == Code::kNamespaceMismatch;
     if (hint.scope == FailureScope::Request && last.code != Code::kNamespaceMismatch)
       return unknown ? std::move(*unknown) : std::move(last);
+    if (outcome.source == AttemptSource::Reply && hint.scope == FailureScope::Dependency &&
+        hint.execution == Execution::NoEffectThisAttempt && last.code == Code::kBusy && last.cause == Code::kConflict &&
+        replay != Replay::ConfirmedNoEffectOnly) {
+      // A confirmed transaction abort leaves the primary healthy. Start a fresh RPC with the original operation
+      // identity and the remaining call budget. Never replay a raw transaction callback or a data append here.
+      same = ticket.peer;
+      continue;
+    }
     if (dependency) break;  // Only one alternate may try a failed shared dependency.
     dependency = hint.scope == FailureScope::Dependency;
     if (transport_failure && !dependency && !expired && last.code != Code::kProtocolError &&

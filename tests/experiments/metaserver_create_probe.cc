@@ -25,7 +25,7 @@ std::unique_ptr<MysqlSession> Connect(MysqlPool& pool) {
   return session;
 }
 void Setup(MysqlSession& db) {
-  MysqlRows settings;
+  SqlRows settings;
   Check(db.Query("SELECT VERSION(),@@innodb_page_size,@@innodb_flush_log_at_trx_commit,@@log_bin,@@sync_binlog", {},
                  settings));
   std::cout << "version page_bytes flush_at_commit binlog sync_binlog:";
@@ -61,7 +61,7 @@ Outcome Create(MysqlSession& db, uint64_t operation, uint64_t candidate, std::st
                "ON DUPLICATE KEY UPDATE op=probe_operations.op",
                {operation, name, candidate}, &affected));
   if (!affected) {
-    MysqlRows result;
+    SqlRows result;
     Check(
         db.Query("SELECT code,result_id FROM probe_operations WHERE scope=1 AND op=UNHEX(LPAD(HEX(?),32,'0')) "
                  "AND method=1 AND digest=UNHEX(SHA2(?,256))",
@@ -132,13 +132,13 @@ void Run(MysqlPool& pool) {
   }
 
   auto db = Connect(pool);
-  MysqlRows counts;
+  SqlRows counts;
   Check(db->Query(
       "SELECT (SELECT COUNT(*) FROM probe_blobs),(SELECT COUNT(*) FROM probe_names),"
       "(SELECT COUNT(*) FROM probe_operations),COUNT(*) FROM probe_operations o JOIN probe_blobs b ON b.id=o.result_id "
       "JOIN probe_names n ON n.id=b.id WHERE o.code=0 AND b.link_count=1 AND b.tail IS NULL AND b.sealed_end=0",
       {}, counts));
-  Require(counts == MysqlRows{std::vector<std::optional<std::string>>(4, std::to_string(next - 1))},
+  Require(counts == SqlRows{std::vector<std::optional<std::string>>(4, std::to_string(next - 1))},
           "object, name and outcome counts differ");
 
   Check(db->Begin());
@@ -151,7 +151,7 @@ void Run(MysqlPool& pool) {
   Check(db->Write("UPDATE probe_names SET name='moved/2' WHERE name='logs/1'"));
   Require(Create(*db, next, next + 1, "logs/1") == Outcome{KYTESTORE_ALREADY_EXISTS, 0}, "lost original name conflict");
   Check(db->Query("SELECT COUNT(*) FROM probe_blobs WHERE id>=?", {next}, counts));
-  Require(counts == MysqlRows{{"0"}}, "name collision left an orphan object");
+  Require(counts == SqlRows{{"0"}}, "name collision left an orphan object");
   // Independent sessions model two MS processes racing on the same unique indexes.
   auto contender = [&](uint64_t operation, uint64_t candidate, std::string_view name) {
     auto peer = Connect(pool);
@@ -165,13 +165,13 @@ void Run(MysqlPool& pool) {
               (b == Outcome{KYTESTORE_OK, next + 3} && a == Outcome{KYTESTORE_ALREADY_EXISTS, 0}),
           "two name claimants won");
   Check(db->Query("SELECT HEX(name) FROM probe_names WHERE name=?", {binary_name}, counts));
-  Require(counts == MysqlRows{{"6C6F67732FFF0920"}}, "binary name changed in storage");
+  Require(counts == SqlRows{{"6C6F67732FFF0920"}}, "binary name changed in storage");
   first = std::async(std::launch::async, contender, next + 4, next + 4, "replayed");
   second = std::async(std::launch::async, contender, next + 4, next + 5, "replayed");
   const auto original = first.get();
   Require(original == second.get() && original.code == KYTESTORE_OK, "same operation returned two decisions");
   Check(db->Query("SELECT COUNT(*) FROM probe_blobs WHERE id>=?", {next}, counts));
-  Require(counts == MysqlRows{{"2"}}, "contending creates left an orphan object");
+  Require(counts == SqlRows{{"2"}}, "contending creates left an orphan object");
   std::cout << "verified " << next - 1
             << " empty Blobs, name/operation contention, binary names and replay after rebinding\n";
 }
