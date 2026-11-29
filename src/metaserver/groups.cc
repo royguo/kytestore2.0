@@ -8,49 +8,55 @@
 #include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
-Status Service::Placement(const Mutation& m, BlobId id, GroupPlacement& placement,
-                          std::optional<uint64_t> opening_session, const std::optional<ChunkKey>& replacement,
-                          uint64_t failed_create_slots) {
-  const v2::local::IoDeadline deadline(m.call.timeout_us);
+Status Service::ReadPlacement(Transaction& tx, BlobId id, PlacementInputs& inputs,
+                              std::optional<uint64_t> opening_session, const std::optional<ChunkKey>& replacement,
+                              uint64_t failed_create_slots) {
   BlobRecord b;
-  bool needed = true;
-  std::vector<kytestore::ChunkServerTarget> avoid, failed;
-  auto s = Transact(m.call, Access::Read, [&](Transaction& tx) {
-    auto status = Load(tx, id, b);
-    if (status.ok() && opening_session)
-      needed = Live(tx, *opening_session) && !b.pending && !(b.owner && (b.active || Live(tx, b.owner)));
-    else if (status.ok() && !opening_session)
-      needed = replacement ? b.prepared == replacement->chunk_id : !b.prepared;
-    if (status.ok() && needed && b.last_frozen_group) {
-      const auto& group = tx.Required<GroupRecord>({Table::Group, b.last_frozen_group});
-      const auto missing = group.isolated_slots | ~group.chunk.eligible_slots;
-      for (const auto& slot : group.chunk.plan.replicas) {
-        if (!(missing & (UINT64_C(1) << slot.slot))) continue;
-        avoid.push_back(slot.target);
-        auto issue = std::ranges::find(group.incidents, slot.slot, &SlotIncident::slot);
-        if (issue != group.incidents.end() && issue->first_failed_us) failed.push_back(slot.target);
-      }
+  auto status = Load(tx, id, b);
+  if (!status.ok()) return status;
+  bool needed;
+  if (opening_session)
+    needed = Live(tx, *opening_session) && !b.pending && !(b.owner && (b.active || Live(tx, b.owner)));
+  else
+    needed = replacement ? b.prepared == replacement->chunk_id : !b.prepared;
+  if (!needed || b.state.sealed_prefix_end == b.state.CapacityEnd()) return {};
+  if (b.last_frozen_group) {
+    const auto& group = tx.Required<GroupRecord>({Table::Group, b.last_frozen_group});
+    const auto missing = group.isolated_slots | ~group.chunk.eligible_slots;
+    for (const auto& slot : group.chunk.plan.replicas) {
+      if (!(missing & (UINT64_C(1) << slot.slot))) continue;
+      inputs.avoid.push_back(slot.target);
+      auto issue = std::ranges::find(group.incidents, slot.slot, &SlotIncident::slot);
+      if (issue != group.incidents.end() && issue->first_failed_us) inputs.failed.push_back(slot.target);
     }
-    if (status.ok() && needed && replacement && failed_create_slots) {
-      const auto& group = tx.Required<GroupRecord>({Table::Group, replacement->chunk_id});
-      // A direct Create failure takes priority over all older placement hints.
-      failed.clear();
-      for (const auto& slot : group.chunk.plan.replicas)
-        if (failed_create_slots & (UINT64_C(1) << slot.slot)) failed.push_back(slot.target);
-    }
-    return status;
-  });
-  if (!s.ok() || !needed || b.state.sealed_prefix_end == b.state.CapacityEnd()) return s;
-  const auto slots = BlobValidation::Slots(b.state.replica_type, b.state.ec, b.state.replica_count);
-  if (!slots || slots > ReadMapInfo::kMaxSlots) return {KYTESTORE_CORRUPTION, "invalid stored placement width"};
+  }
+  if (replacement && failed_create_slots) {
+    const auto& group = tx.Required<GroupRecord>({Table::Group, replacement->chunk_id});
+    // A direct Create failure takes priority over all older placement hints.
+    inputs.failed.clear();
+    for (const auto& slot : group.chunk.plan.replicas)
+      if (failed_create_slots & (UINT64_C(1) << slot.slot)) inputs.failed.push_back(slot.target);
+  }
+  inputs.slots = BlobValidation::Slots(b.state.replica_type, b.state.ec, b.state.replica_count);
+  if (!inputs.slots || inputs.slots > ReadMapInfo::kMaxSlots)
+    return {KYTESTORE_CORRUPTION, "invalid stored placement width"};
+  inputs.id_count = BlobValidation::IsEc(b.state.replica_type) ? 1 + inputs.slots : 1;
+  return {};
+}
+Status Service::Place(const Mutation& m, BlobId id, const PlacementInputs& inputs,
+                      const v2::local::IoDeadline& deadline, GroupPlacement& placement) {
+  if (!inputs.slots) return {};
+  auto call = m.call;
+  call.timeout_us = deadline.Remaining();
+  if (!call.timeout_us) return {KYTESTORE_DEADLINE_EXCEEDED, "placement budget expired"};
   std::shared_ptr<const PlacementPolicy> policy;
-  s = placement_.Get(m.call, slots, policy);
+  auto s = placement_.Get(call, inputs.slots, policy);
   if (!s.ok()) return s;
-  s = policy->Select(slots, PlacementPolicy::Seed(id, m.operation_id), placement.disks, avoid, failed);
+  s = policy->Select(inputs.slots, PlacementPolicy::Seed(id, m.operation_id), placement.disks, inputs.avoid,
+                     inputs.failed);
   if (!s.ok()) return s;
-  // Wait for the entire EC span before opening the catalog mutation. Other MS reservations may interleave.
-  return ids_.WaitNext(IdKind::Chunk, BlobValidation::IsEc(b.state.replica_type) ? 1 + slots : 1, deadline,
-                       placement.first_id);
+  // Both RS lookup and the local ID wait run after returning the read connection to its pool.
+  return ids_.WaitNext(IdKind::Chunk, inputs.id_count, deadline, placement.first_id);
 }
 PreparedChunkGroup Service::Allocate(Transaction& tx, BlobRecord& b, const GroupPlacement& placement,
                                      std::optional<ChunkKey> predecessor) {
@@ -240,6 +246,8 @@ Status Service::SetProgress(Transaction& tx, BlobRecord& b, const WriterProgress
 // Grant an epoch only after checking the session and resolving any previous owner. Prepared placement
 // is private to that writer until the physical bindings are confirmed through CommitChunkGroup.
 Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decision<WriteView>& out) {
+  const v2::local::IoDeadline deadline(m.call.timeout_us);
+  PlacementInputs inputs;
   GroupPlacement placement;
   return Decide(
       m, MutationMethod::OpenWrite, id.low, Arguments().Add(id).Add(session), out,
@@ -275,7 +283,8 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         if (s.ok()) change.value = std::move(view);
         return s;
       },
-      [&] { return Placement(m, id, placement, session); });
+      [&] { return Place(m, id, inputs, deadline, placement); },
+      [&](Transaction& tx) { return ReadPlacement(tx, id, inputs, session); });
 }
 Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailProgress& t, uint64_t& out) {
   out = 0;
@@ -300,6 +309,8 @@ Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequ
   const auto id = r.position.owner.blob;
   if (r.failed_create_slots && !r.replace_candidate)
     return {KYTESTORE_INVALID_ARGUMENT, "failed Create slots require a private candidate"};
+  const v2::local::IoDeadline deadline(m.call.timeout_us);
+  PlacementInputs inputs;
   GroupPlacement placement;
   return Decide(
       m, MutationMethod::PrepareChunkGroup, id.low,
@@ -328,7 +339,10 @@ Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequ
         Save(tx, b);
         return {};
       },
-      [&] { return Placement(m, id, placement, std::nullopt, r.replace_candidate, r.failed_create_slots); });
+      [&] { return Place(m, id, inputs, deadline, placement); },
+      [&](Transaction& tx) {
+        return ReadPlacement(tx, id, inputs, std::nullopt, r.replace_candidate, r.failed_create_slots);
+      });
 }
 // Validate the owner, predecessor and staged slot identities against the prepared group. The transaction
 // adopts the old end and publishes the new mapping together so readers cannot observe a gap.

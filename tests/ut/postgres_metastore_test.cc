@@ -17,6 +17,7 @@ using namespace meta_fixture;
 static thread_local bool lose_commit_reply = false;
 static thread_local bool lose_create_reply = false;
 static thread_local unsigned* command_count = nullptr;
+static thread_local unsigned* begin_count = nullptr;
 
 static void AtomicCreateContract(MetaStoreOptions config) {
   constexpr uint64_t scope = 71;
@@ -150,7 +151,13 @@ static void GroupPublicationRetry(const MetaStoreOptions& config) {
   SessionLease lease;
   Ok(f.a->CreateSession(f.Mut(), "writer", lease));
   Decision<WriteView> open;
-  Ok(f.a->OpenWrite(f.Mut(), id, lease.session_id, open));
+  const auto open_op = f.Mut();
+  unsigned transactions = 0;
+  begin_count = &transactions;
+  auto opened = f.a->OpenWrite(open_op, id, lease.session_id, open);
+  begin_count = nullptr;
+  Ok(opened);
+  assert(transactions == 2);  // Receipt plus placement, then the publishing transaction.
   const auto& view = std::get<WriteView>(open);
   const auto& initial = view.candidate.value();
   WriterPosition pos{view.owner, view.view.state.map_version, 0};
@@ -158,7 +165,23 @@ static void GroupPublicationRetry(const MetaStoreOptions& config) {
   Ok(f.a->CommitChunkGroup(f.Mut(), {{pos, {}}, initial.plan.key, {}, f.chunks.CreateUnits(initial)}, active));
   pos.map_version = active.map_version;
   PreparedChunkGroup next;
-  Ok(f.a->PrepareChunkGroup(f.Mut(), {pos, active.active.key}, next));
+  const auto prepare_op = f.Mut();
+  transactions = 0;
+  begin_count = &transactions;
+  auto prepared = f.a->PrepareChunkGroup(prepare_op, {pos, active.active.key}, next);
+  begin_count = nullptr;
+  Ok(prepared);
+  assert(transactions == 2);
+
+  // A peer with no cached placement must return durable receipts even when its RS is unavailable.
+  const auto list_calls = f.root.list_calls.load();
+  f.faults.Once("ms.rs.list", KYTESTORE_UNAVAILABLE);
+  Decision<WriteView> prior;
+  Ok(f.b->OpenWrite(open_op, id, lease.session_id, prior));
+  PreparedChunkGroup repeated;
+  Ok(f.b->PrepareChunkGroup(prepare_op, {pos, active.active.key}, repeated));
+  assert(std::get<WriteView>(prior).candidate->plan.key == initial.plan.key && repeated.plan.key == next.plan.key &&
+         f.root.list_calls == list_calls);
   const auto op = f.Mut();
   const CommitChunkGroupRequest request{
       {pos, f.chunks.Write(active.active, "hello")}, next.plan.key, active.active.key, f.chunks.CreateUnits(next)};
@@ -366,5 +389,8 @@ extern "C" int __real_PQsendQueryParams(PGconn*, const char*, int, const Oid*, c
 extern "C" int __wrap_PQsendQueryParams(PGconn* c, const char* sql, int n, const Oid* types, const char* const* values,
                                         const int* lengths, const int* formats, int result_format) {
   if (auto* count = kytestore::tests::postgres_metastore_driver::command_count) ++*count;
+  if (auto* count = kytestore::tests::postgres_metastore_driver::begin_count;
+      count && std::string_view(sql).starts_with("BEGIN "))
+    ++*count;
   return __real_PQsendQueryParams(c, sql, n, types, values, lengths, formats, result_format);
 }

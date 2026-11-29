@@ -69,7 +69,7 @@ uint64_t Service::NextDecision(Transaction& tx) {
 // Check the persistent decision by operation ID and argument digest. When a preflight is needed it runs
 // outside the write transaction. Check replay again inside the transaction before recording effects and result.
 Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t scope, const Arguments& args,
-                            Change& out, const Action& action, const Before& before) {
+                            Change& out, const Action& action, const Before& before, const ReadInputs& inputs) {
   if (!m.operation_id.high && !m.operation_id.low) return {KYTESTORE_INVALID_ARGUMENT, "missing operation ID"};
   const auto key = OpKey(scope, m.operation_id);
   const auto digest = args.Hash();
@@ -92,7 +92,11 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     return {};
   };
   if (before) {
-    auto s = Transact(m.call, Access::Read, replay);
+    auto s = Transact(m.call, Access::Read, [&](Transaction& tx) {
+      auto result = replay(tx);
+      if (result.ok() && !completed && inputs) result = inputs(tx);
+      return result;
+    });
     if (!s.ok()) return s;
     if (completed) {
       if (m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;

@@ -103,14 +103,15 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     bool pending = false;  // Deferred decision awaiting completion.
   };
   using Action = std::function<Status(Transaction&, Change&)>;
-  using Before = std::function<Status()>;
+  using Before = std::function<Status()>;                  // External work after returning the preflight connection.
+  using ReadInputs = std::function<Status(Transaction&)>;  // Inputs read alongside an undecided receipt.
   using Access = MetadataStore::Access;
   using Targets = std::vector<root::LiveDisk>;
   Status ValidateCall(const Call&) const;
   static Status StoreResult(const Call&, Status);
   Status Transact(const Call&, Access, const std::function<Status(Transaction&)>&);
   Status ChangeState(const Mutation&, MutationMethod, uint64_t scope, const Arguments&, Change&, const Action&,
-                     const Before& = {});
+                     const Before& = {}, const ReadInputs& = {});
   template <class T>
   static void Output(const Change& c, T& out) {
     out = std::get<T>(c.value);
@@ -124,10 +125,10 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   }
   template <class T>
   Status Decide(const Mutation& m, MutationMethod method, uint64_t scope, const Arguments& a, T& out, const Action& fn,
-                const Before& before = {}) {
+                const Before& before = {}, const ReadInputs& inputs = {}) {
     out = {};
     Change change;
-    auto s = ChangeState(m, method, scope, a, change, fn, before);
+    auto s = ChangeState(m, method, scope, a, change, fn, before, inputs);
     if (s.ok()) Output(change, out);
     return s;
   }
@@ -146,8 +147,15 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     Targets disks;          // Ordered disk binding for each slot in the candidate.
     uint64_t first_id = 0;  // First locally reserved Chunk ID, zero when placement was unnecessary.
   };
-  Status Placement(const Mutation&, BlobId, GroupPlacement&, std::optional<uint64_t> opening_session,
-                   const std::optional<ChunkKey>& replacement = {}, uint64_t failed_create_slots = 0);
+  struct PlacementInputs {
+    unsigned slots = 0;                                // Number of physical targets needed. Zero skips placement.
+    unsigned id_count = 0;                             // Consecutive Chunk IDs required for this layout.
+    std::vector<kytestore::ChunkServerTarget> avoid;   // Isolated targets from the predecessor.
+    std::vector<kytestore::ChunkServerTarget> failed;  // Failed creates or previously observed disk failures.
+  };
+  Status ReadPlacement(Transaction&, BlobId, PlacementInputs&, std::optional<uint64_t> opening_session,
+                       const std::optional<ChunkKey>& replacement = {}, uint64_t failed_create_slots = 0);
+  Status Place(const Mutation&, BlobId, const PlacementInputs&, const v2::local::IoDeadline&, GroupPlacement&);
   PreparedChunkGroup Allocate(Transaction&, BlobRecord&, const GroupPlacement&, std::optional<ChunkKey> predecessor);
   static std::optional<ChunkKey> Predecessor(Transaction&, const BlobRecord&);
   static bool SameUnit(const ReplicaSlot&, const ReplicaSlot&, bool allow_unbound = false);
