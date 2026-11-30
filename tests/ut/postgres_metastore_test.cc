@@ -632,7 +632,12 @@ int Entry(int, char**) {
     SqlMetadataStore writer(config, scope), peer(config, scope);
     Fixture f(writer, peer, scope);
     metaserver_service::GroupDecisionContract(f, writer);
-    metaserver_service::ConcurrentDiskSealContract(f, writer);
+  }
+  {
+    constexpr uint64_t scope = 7402;
+    SqlMetadataStore writer(config, scope), peer(config, scope);
+    Fixture f(writer, peer, scope);
+    metaserver_service::ConcurrentWorkerSealContract(f, writer);
   }
   NameLookupContract(config);
   RemovalLogContract(config);

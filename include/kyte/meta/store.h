@@ -8,10 +8,12 @@
 #include <string>
 
 #include "kyte/meta/maintenance.h"
+#include "kytestore/protocol/disk_seal.h"
 
 namespace kyte::protocol {
 class OpenMetricsCounters;
 }
+
 namespace kyte::meta {
 // The numeric tag is the first byte of a version 1 MS storage key.
 enum class Table : uint8_t {
@@ -262,7 +264,7 @@ class Transaction {
     }
   }
   // Batch maintenance ticket I/O. Each removed Ready key is logged after commit.
-  virtual void PrefetchTasks(std::span<const StoreKey>) const {}
+  virtual void PrefetchWorkRows(Table, std::span<const StoreKey>) const {}
   virtual void PutTickets(StorePage rows) {
     for (auto& [key, row] : rows) Put(std::move(key), std::move(row));
   }
@@ -365,5 +367,10 @@ class ChunkControlClient : public ReplicaInspectionClient {
   // Validate the plan/instance at the CS. For an unbound instance, verify its persisted
   // creation plan before acting. Physical effects must be idempotent across claim generations.
   virtual Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) = 0;
+  // Each set bit proves the exact decision at that index was durably sealed on the bound disk.
+  // Adapters without batch transport can execute the same claimed decisions through ApplyWork.
+  virtual Status SealBatch(const Call&, const ReplicaSlot&, std::span<const kytestore::protocol::DiskSeal>, uint64_t&) {
+    return {KYTESTORE_UNSUPPORTED};
+  }
 };
 }  // namespace kyte::meta

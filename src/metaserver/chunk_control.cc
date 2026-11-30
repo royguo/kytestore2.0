@@ -20,6 +20,16 @@ class PhysicalAttempt {
  private:
   uint64_t previous_;
 };
+Status ChunkControl::SealBatch(const Call& call, const ReplicaSlot& slot,
+                               std::span<const kytestore::protocol::DiskSeal> decisions, uint64_t& confirmed) {
+  confirmed = 0;
+  PhysicalAttempt attempt(call.timeout_us);
+  std::shared_ptr<kytestore::ChunkSdk> disk;
+  auto status = disks_.Get(call, slot, attempt.limit, disk);
+  if (!status.ok()) return status;
+  return disk->SealBatch(call.namespace_id, decisions, confirmed);
+}
+
 Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEvidence& evidence) {
   if (const auto* verify = std::get_if<VerifyTailWork>(&work.action)) {
     PhysicalAttempt attempt(call.timeout_us);

@@ -162,6 +162,10 @@ struct ReplicaWork {
   static constexpr std::array<std::string_view, Count> kNames{"seal",    "repair",           "trim",        "delete",
                                                               "fence",   "inspect_creation", "check_chunk", "install",
                                                               "cleanup", "verify_tail"};
+  bool OrdinarySeal() const {
+    const auto* seal = std::get_if<SealWork>(&action);
+    return seal && !seal->admit && seal->freeze.Empty() && target.replica.unique_id;
+  }
   Kind Operation() const {
     if (const auto* del = std::get_if<DeleteWork>(&action)) return del->creation_tag ? InspectCreation : Delete;
     if (std::holds_alternative<RepairWork>(action)) return Repair;

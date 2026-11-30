@@ -7,7 +7,7 @@
 namespace kytestore::chaos {
 class BindingProbe {
  public:
-  static void Routes(char** argv, bool hint) {
+  static void Routes(char** argv, std::string_view action) {
     using namespace kyte::meta;
     using Wire = kyte::protocol::MetaIoWire;
     std::vector<ChunkServerEndpoint> roots;
@@ -24,7 +24,28 @@ class BindingProbe {
     Require(group || (tail && at >= tail->plan.blob_start), "group missing from MS response");
     const auto& plan = group ? group->plan : tail->plan;
     const auto mask = group ? group->eligible_slots : tail->eligible_slots;
-    if (hint) {
+    if (action == "donors") {
+      Require(group && plan.replicas.size() >= 2, "donor probe needs a published redundant Group");
+      uint64_t mask = 0;
+      // A repair view excludes its own target. Two different targets suffice to observe every admitted binding.
+      for (size_t i = 0; i < 2; ++i) {
+        const auto& target = plan.replicas[i];
+        RepairView repair;
+        Check(ms.Request(Wire::Op::RepairTopology, id, repair, target.unit_chunk_id, target.target),
+              "fetch repair donors");
+        Require(repair.chunk.plan.key == plan.key, "repair view identifies another Group");
+        for (const auto& source : repair.sources) {
+          const auto& expected = plan.replicas.at(source.replica.slot);
+          Require(expected.target == source.replica.target && expected.unit_chunk_id == source.chunk_id &&
+                      expected.unique_id == source.replica.unique_id,
+                  "repair donor changed incarnation");
+          mask |= UINT64_C(1) << expected.slot;
+        }
+      }
+      std::cout << mask << '\n';
+      return;
+    }
+    if (action == "hint") {
       const auto& slot = plan.replicas.at(std::stoul(argv[5]));
       std::monostate out;
       Check(
@@ -70,10 +91,10 @@ class BindingProbe {
 int main(int argc, char** argv) {
   using kytestore::chaos::BindingProbe;
   try {
-    if (argc == 5 && std::string_view(argv[1]) == "routes")
-      BindingProbe::Routes(argv, false);
+    if (argc == 5 && (std::string_view(argv[1]) == "routes" || std::string_view(argv[1]) == "donors"))
+      BindingProbe::Routes(argv, argv[1]);
     else if (argc == 6 && std::string_view(argv[1]) == "hint")
-      BindingProbe::Routes(argv, true);
+      BindingProbe::Routes(argv, argv[1]);
     else if (argc == 7 && (std::string_view(argv[1]) == "physical" || std::string_view(argv[1]) == "physical-sealed"))
       BindingProbe::Physical(argv);
     else

@@ -1,13 +1,9 @@
 #pragma once
-#include <array>
-#include <functional>
 #include <map>
-#include <span>
 
 #include "kyte/chunk_result.h"
 #include "kyte/chunkserver_options.h"
 #include "kyte/control/endpoint_pool.h"
-#include "kytestore/protocol/disk_seal.h"
 #include "kytestore/system_util.h"
 
 namespace kyte::v2::local {
@@ -17,18 +13,12 @@ using root::RootHeartbeatReply;
 class MetaServerClient {
  public:
   virtual ~MetaServerClient() = default;
-  virtual Result ReportSeals(uint64_t, const kytestore::ChunkServerTarget&, uint64_t,
-                             std::span<const kytestore::protocol::DiskSeal>) {
-    return {Code::kUnsupported, "disk Seal reports unavailable"};
-  }
   virtual Result Heartbeat(std::string_view node, std::string_view disk, uint64_t session) = 0;
 };
 class NetworkMetaServerClient final : public MetaServerClient {
  public:
   explicit NetworkMetaServerClient(root::RootService& roots, control::RetryOptions retries = {})
       : roots_(roots), peers_(control::Service::Meta, retries) {}
-  Result ReportSeals(uint64_t, const kytestore::ChunkServerTarget&, uint64_t,
-                     std::span<const kytestore::protocol::DiskSeal>) override;
   control::RetryStats Stats() const { return peers_.Stats(); }
   Result Heartbeat(std::string_view node, std::string_view disk, uint64_t session) override;
 
@@ -87,9 +77,6 @@ class ChunkServerMembership {
                                           kytestore_target_endpoint_t* endpoint, kytestore_error_t* error);
   Result RootHeartbeat(bool accepts_new_groups = true);
   Result MetaHeartbeat();
-  void OnSealReport(std::function<void()> wake) { wake_seals_ = std::move(wake); }
-  void Sealed(uint64_t scope, kytestore::protocol::DiskSeal receipt);
-  Result FlushSeals();
   void SetBoundPort(uint16_t port) { report_.endpoint.port = port; }
   void SetInterval(uint64_t seconds) { report_.interval_seconds = seconds; }
   bool MayServe(uint64_t now_us) const noexcept { return expires_us_ && now_us <= expires_us_; }
@@ -97,11 +84,6 @@ class ChunkServerMembership {
   uint64_t NextRootDelayUs() const noexcept { return next_root_us_; }
 
  private:
-  std::array<kytestore::protocol::DiskSeal, kytestore::protocol::kDiskSealReport>
-      seals_{};                       // Owner-local pending receipts.
-  size_t seal_count_ = 0;             // Occupied slots. MS can recover receipts dropped when full.
-  uint64_t seal_scope_ = 0;           // MS namespace shared by the pending batch.
-  std::function<void()> wake_seals_;  // Wake the maintainer on the empty-to-nonempty transition.
   MembershipClients clients_;
   ChunkServerReport report_;
   uint64_t session_ = 0, expires_us_ = 0, last_heartbeat_sn_ = 0;

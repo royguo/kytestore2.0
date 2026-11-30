@@ -4,6 +4,7 @@ import errno
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -25,7 +26,8 @@ from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
-          "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk", "single_disk_append_retry", "lose_writer_after_close")
+          "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk", "single_disk_append_retry",
+          "lose_writer_after_close", "restart_after_close")
 LAYOUTS = ("replica", "aw", "uaw")
 # These oracles observe bindings or an in-flight data RPC before the writer publishes its first byte.
 # Run them against the per-Group publication protocol. The other faults exercise default adaptive writers.
@@ -503,29 +505,41 @@ class Workload:
             self.row["shared_disk_outage"] = dict(victim=victim, unresolved_writers=3, local_retries=256,
                                                   ms_checks=1, probes=1, verified_bytes=4096)
 
-    def lose_writer_after_close(self, rng):
+    def lose_writer_after_close(self, rng, all_disks):
         c, row = self.cluster, self.row
         with ExitStack() as stack:
             writer, event, _ = self.barrier(stack, "close-outage")
-            victim = rng.choice(c.connected_disks(writer.pid))
-            row["victims"] = [victim]
-            disk = c.live[victim]
-            disk.send_signal(signal.SIGSTOP)
-            try:
-                writer.stdin.write(b"continue\n")
-                event(b"PUBLISHED")
-                writer.kill()
-                writer.wait(6)
-                # Drop even a Seal frame buffered in the stopped CS socket. Only MS can finish it now.
+            victims = c.disks if all_disks else [rng.choice(c.connected_disks(writer.pid))]
+            row["victims"] = list(victims)
+            for victim in victims:
+                disk = c.live[victim]
+                disk.send_signal(signal.SIGSTOP)
+                os.waitid(os.P_PID, disk.pid, os.WSTOPPED | os.WNOWAIT)
+            writer.stdin.write(b"continue\n")
+            event(b"PUBLISHED")
+            writer.kill()
+            writer.wait(6)
+            for victim in victims:
                 c.crash(victim)
-            finally:
-                if disk.poll() is None:
-                    disk.send_signal(signal.SIGCONT)
-            pending = [b for b in self.routes() if b.disk == c.ids[victim][1]]
+            if all_disks:
+                # Discard every in-memory coordinator and socket while the physical decisions are still pending.
+                for ms in ("ms", "ms2"):
+                    c.crash(ms)
+                for ms in ("ms", "ms2"):
+                    c.start(ms)
+                    c.ready(ms)
+            disk_ids = {c.ids[d][1] for d in victims}
+            pending = [b for b in self.routes() if b.disk in disk_ids]
             if not pending:
-                raise AssertionError("the missing disk did not own a unit of the published Group")
-            c.start(victim)
-            c.ready(victim)
+                raise AssertionError("the missing disks did not own a published unit")
+            row["verified_unit_count"] = len(pending)
+            expected_donors = sum(1 << int(binding.slot) for binding in pending)
+            if all_disks and int(self.group_probe("donors")[0]) & expected_donors:
+                raise AssertionError("MS admitted an unsealed donor while every CS was stopped")
+            for victim in victims:
+                c.start(victim)
+            for victim in victims:
+                c.ready(victim)
             until = time.monotonic() + 45
             while pending:
                 pending = [b for b in pending if self.probe("physical-sealed", b.node, b.disk, b.host, b.port, b.unit)
@@ -534,7 +548,11 @@ class Workload:
                     raise AssertionError("MS did not seal the original UID after writer and CS loss")
                 if pending:
                     time.sleep(.1)
-            row["physical_fallback_verified"] = True
+            while int(self.group_probe("donors")[0]) & expected_donors != expected_donors:
+                if time.monotonic() >= until:
+                    raise AssertionError("MS did not commit all physically verified donors")
+                time.sleep(.1)
+            row["physical_seals_verified"] = row["durable_donors_verified"] = True
         self.run("verify-active")
         c.check_live()
 
@@ -548,8 +566,8 @@ class Workload:
         row["id"], row["base_bytes"] = match[1], int(match[2])
         if fault == "namespace_reuse":
             return self.namespace_reuse(rng)
-        if fault == "lose_writer_after_close":
-            return self.lose_writer_after_close(rng)
+        if fault in ("lose_writer_after_close", "restart_after_close"):
+            return self.lose_writer_after_close(rng, fault == "restart_after_close")
         finish = "extend"
         result = None
         if fault in ("kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "takeover_missing_disk",
@@ -732,7 +750,7 @@ def main():
                 for row in manifest["trials"]:
                     if row["round"] == n:
                         action = {"namespace_reuse": "verify-replacement", "resize_restart": "verify-resize",
-                                  "lose_writer_after_close": "verify-active",
+                                  "lose_writer_after_close": "verify-active", "restart_after_close": "verify-active",
                                   "single_disk_append_retry": "verify-retry"}.get(row["fault"], "verify")
                         cluster.workload(row).run(action)
                 cluster.check_live()

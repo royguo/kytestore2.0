@@ -125,7 +125,7 @@ sequenceDiagram
     M-->>R: Published map
 ```
 
-The writer can read acknowledged private bytes. Other readers see them when Sync or clean Close publishes their contiguous map and EOF. A refill checkpoints receipts while preserving the previous reader view. Sync flushes every newly covered Group, keeps the lease and finishes the current Group, including a partial one. The next Append starts a fresh Group. Clean writer Close publishes confirmed progress, releases the lease and retires the handle session if it has no other writer. MS returns its committed decision and a bounded set of first Seal attempts to the SDK. Physical receipts control durable donor eligibility. [Publication](../../src/metaserver/private_groups.cc) · [Barrier](../../src/sdk/blob_private_groups.cc)
+The writer can read acknowledged private bytes. Other readers see them when Sync or clean Close publishes their contiguous map and EOF. A refill checkpoints receipts while preserving the previous reader view. Sync flushes every newly covered Group, keeps the lease and finishes the current Group, including a partial one. The next Append starts a fresh Group. Clean writer Close publishes confirmed progress, releases the lease and retires the handle session if it has no other writer. MS returns the adopted EOF and map version. Its durable ready index drives physical Seal. Physical receipts control durable donor eligibility. [Publication](../../src/metaserver/private_groups.cc) · [Barrier](../../src/sdk/blob_private_groups.cc)
 
 Untouched plans consume metadata and IDs until release. A clean Close erases their Group rows and logs each confirmed erasure. It issues zero CS requests for them. Issued IDs remain gaps. The stored Open/refill decision still carries its replay result. A Create with an uncertain result follows conditional cleanup by creation tag and instance UID. When a writer disappears, MS uses the staged receipts, inspects the remaining plans in order, freezes instances and validates quorum and UAW tail evidence before allowing takeover. A missing target stays excluded from read routing. [Recovery](../../src/metaserver/lifecycle.cc) · [Grant and reclamation tests](../../tests/ut/metaserver_private_group_test.cc)
 
@@ -172,35 +172,37 @@ MS records one random nonzero creation tag with each private placement before th
 
 ### Physical Seal and Freeze execution
 
-Clean writer Close commits its final Group mappings, EOF, lease release, idle session retirement, replay result and physical tickets in one MS transaction. Its successful reply permits the application to release the handle. It carries up to 256 healthy physical units with their exact disk, UID, decision revision, canonical time and target EOF. A replay returns the stored decision. Uncertain writer recovery and damaged units remain under MS control. [Close transaction](../../src/metaserver/lifecycle.cc) · [Writer submission](../../src/sdk/blob_close.cc)
+Clean writer Close commits the final Group mappings, public EOF, writer release, idle session retirement, replay result and physical tickets in one MS transaction. The SDK can release its handle after receiving the adopted EOF and map version. Each physical ticket becomes eligible at the canonical Seal time. A new MS process can discover every outstanding ticket through the ready index. [Close transaction](../../src/metaserver/lifecycle.cc) · [SDK Close](../../src/sdk/blob_io.cc)
 
 ```mermaid
 sequenceDiagram
     participant W as SDK writer
     participant M as MetaServer
+    participant DB as Metastore
     participant D as ChunkServer
-    W->>M: Close with acknowledged Group receipts and operation ID
-    M->>M: Commit public EOF, release ownership, persist decision and tickets
-    M-->>W: Adopted EOF and bounded healthy Seal assignments
-    Note over W: Schedule delivery, release handle and return without waiting for CS
-    W-)D: Submit canonical decisions in disk batches
-    D->>D: Seal matching local Chunk incarnations and persist decisions
-    D-)M: Confirm successful units under the registered disk session
-    opt Ticket still outstanding when its first claim expires
-        M->>D: Retry the same decision for the outstanding unit
-        D-->>M: Return durable local receipt
+    W->>M: CloseHandle with acknowledged progress and operation ID
+    M->>DB: Commit EOF, map, writer release, replay result and ready Seal tickets
+    M-->>W: Adopted EOF and map version
+    M->>DB: Claim a bounded page of due tickets
+    M->>D: Seal matching Chunk UIDs at canonical EOF, revision and time
+    D->>D: Journal each successful physical decision
+    D-->>M: Confirm successful slots in the RPC reply
+    M->>DB: Commit durable slots, completed tickets and removal of ready keys
+    opt Missing bit, lost reply or worker restart
+        M->>D: Reissue the exact outstanding decision after retry or claim expiry
+        D-->>M: Return the local result and observed EOF
     end
 ```
 
-The SDK shares its existing disk connections and submits at most one background Seal batch per disk at a time. Each frame holds up to 32 decisions. Each CS reports completed items independently through its maintainer in batches of up to 128. MS validates the current registered disk session, ticket, UID, revision and exact EOF, then merges the durable slots under a Group row lock. A lost SDK response, a failed batch or an unavailable disk leaves the ticket indexed. The first claim lasts one configured work lease (default five seconds). Receipt processing and worker takeover can race safely. Empty redo units require an exact zero EOF. [ChunkServer dispatch](../../src/transport/photon_chunk_server.cc) · [Receipt validation](../../src/metaserver/seal_receipts.cc)
+The physical worker reads up to 256 due tickets from the indexed queue. It groups first-attempt healthy Seals by disk, with up to 32 independent decisions per RPC. The coordinator buffers one page and dispatches it across up to 16 execution lanes by default. Set `--physical-workers=N` at startup to select 1 through 32. Each MS admits at most two outstanding packets for one disk. Pending local work is bounded by its claim lease. Blocking storage calls run outside catalog transactions. [Physical worker](../../src/metaserver/physical_worker.cc) · [Claim policy](../../src/metaserver/maintenance.cc)
 
-The physical worker claims due tickets together. Each MS issues up to 16 physical control calls by default. Set `--physical-workers=N` at startup to select 1 through 32. At most two calls per disk occupy these lanes on an MS. The worker scans past busy disks and records available receipts while other disks are still servicing their calls. Its coordinator owns the catalog transactions. The execution lanes call CS outside those transactions. [Physical worker](../../src/metaserver/physical_worker.cc) · [Claim policy](../../src/metaserver/maintenance.cc)
+CS validates the target binding and each Chunk's local UID, revision, Seal time and physical EOF. A successful bit acknowledges a locally journaled Seal. The worker records successful siblings and retries missing bits individually to obtain an exact error. A lost RPC reply or a process restart leaves each unresolved slot indexed. The next worker can replay the same decision, including an empty redo unit at EOF zero. [ChunkServer dispatch](../../src/transport/photon_chunk_server.cc) · [Receipt validation](../../src/metaserver/seal_receipts.cc)
 
 The worker commits healthy Seal receipts from a completion batch together, writing each affected Group once. Each receipt must match the claimed generation, Group decision, slot, physical unit, local UID and physical EOF. Only a committed receipt makes that slot a durable repair source. A changed claim or invalid receipt falls back to individual validation. Fence proofs, returning sources and repair installations keep their operation-specific checks. If a quorum decision supersedes the worker's exact claim during an RPC, it can retire that ticket without publishing the stale result. Expired claims remain recoverable after an MS restart. [Receipt validation](../../src/metaserver/seal_receipts.cc) · [Recovery decisions](../../src/metaserver/lifecycle.cc)
 
 Seal and Freeze use bound Chunk clients indexed by node and disk identity. A process caches up to 128 disk clients with idle eviction. Two shared Photon network threads dispatch the calls. Reconnection uses RS discovery in the original namespace and verifies the physical endpoint identity. Direct replica inspection for identity changes uses its own connection. [Physical adapter](../../src/metaserver/chunk_control.cc) · [Connection cache](../../src/metaserver/control_disks.cc)
 
-Inspect a single MS process with `kytestore_metaserver metrics --rootserver-endpoints=127.0.0.1:9700 --endpoint=127.0.0.1:9800`. The output is OpenMetrics text. The physical-work counter uses fixed operation and outcome labels. A retry counts a failed physical attempt recorded by MS. Unconfirmed counts an attempt whose result MS could not record. Obsolete counts a local claim superseded by another decision. Stage counters expose claim, execution and report call counts and cumulative microseconds. Separate counters track batched receipts, batch count, disk-client reuse, first dials and evictions. The process log includes the task, Blob, group, unit, decision revision and target identity on sampled failures.
+Inspect a single MS process with `kytestore_metaserver metrics --rootserver-endpoints=127.0.0.1:9700 --endpoint=127.0.0.1:9800`. The output is OpenMetrics text. The physical-work counter uses fixed operation and outcome labels. A retry counts a failed physical attempt recorded by MS. Unconfirmed counts an attempt whose result MS could not record. Obsolete counts a local claim superseded by another decision. Stage counters expose claim, execution and report call counts and cumulative microseconds. Separate counters track outbound multi-item Seal RPCs, the number of slots sent in them, committed receipt batches, disk-client reuse, first dials and evictions. The process log includes the task, Blob, group, unit, decision revision and target identity on sampled failures.
 
 ## SQL storage
 

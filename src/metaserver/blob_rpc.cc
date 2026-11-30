@@ -57,7 +57,6 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
   std::string input;
   if ((h.op == Wire::Op::OpenRead && h.size != 2 * sizeof(uint64_t)) ||
       (h.op == Wire::Op::RefreshReadMap && h.size != 5 * sizeof(uint64_t)) ||
-      (h.op == Wire::Op::DiskSeals && h.size > Wire::kMaxDiskSealBytes) ||
       !Wire::Receive(fd, h, input, header_deadline))
     return;
   // Large committed maps can span many blocks. The caller's foreground budget
@@ -220,15 +219,8 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               r, output, [&](auto& pos, auto& tail, auto& out) { return service->CheckinChunk(call, pos, tail, out); });
           break;
         case Wire::Op::CloseHandle:
-          s = InvokeBlobMethod<WriterCloseReply, WriterProgress>(
+          s = InvokeBlobMethod<Decision<AdoptedEnd>, WriterProgress>(
               r, output, [&](auto& req, auto& out) { return service->CloseHandle(m, req, out); });
-          break;
-        case Wire::Op::DiskSeals:
-          s = InvokeBlobMethod<std::monostate, kytestore::ChunkServerTarget, uint64_t,
-                               std::vector<kytestore::protocol::DiskSeal>>(
-              r, output, [&](auto& disk, auto session, auto& seals, auto&) {
-                return service->ConfirmDiskSeals(call, {disk, session}, seals);
-              });
           break;
         case Wire::Op::Close:
           s = InvokeBlobMethod<Decision<AdoptedEnd>, WriterProgress>(

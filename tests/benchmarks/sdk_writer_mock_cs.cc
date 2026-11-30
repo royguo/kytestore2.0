@@ -1,4 +1,4 @@
-// Benchmark-only ChunkServer. The normal RPC, membership and Seal-report paths run against volatile page storage.
+// Benchmark-only ChunkServer. The normal RPC, membership and physical Seal paths run against volatile page storage.
 #include <algorithm>
 #include <array>
 #include <map>

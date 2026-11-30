@@ -13,6 +13,7 @@ class ChunkControl final : public ChunkControlClient {
   ChunkControl(root::RootServerClient& roots, std::string seeds, unsigned depth)
       : roots_(roots), disks_(roots, std::move(seeds), depth) {}
   void ConnectionMetrics(protocol::OpenMetricsCounters& out) const override { disks_.Metrics(out); }
+  Status SealBatch(const Call&, const ReplicaSlot&, std::span<const kytestore::protocol::DiskSeal>, uint64_t&) override;
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) override;
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override;

@@ -9,14 +9,15 @@
 namespace kytestore::tests::metaserver_service {
 using namespace meta_fixture;
 
-// Parallel disk reports lock their own tickets and merge into the same committed Group mask on two MS instances.
-void ConcurrentDiskSealContract(Fixture& f, MetadataStore& store) {
+// Two MS instances complete different claims for the same Group without losing each other's durable slots.
+void ConcurrentWorkerSealContract(Fixture& f, MetadataStore& store) {
   f.options.writer_group_window = 1;
+  f.options.claim_lease_us = 5000000;
   f.Restart();
   BlobId id;
   SessionLease owner;
   Decision<WriteView> opened;
-  assert(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "concurrent-disk-receipts", {}, 8}, id).ok());
+  assert(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "concurrent-worker-seals", {}, 8}, id).ok());
   const auto session_op = f.Mut();
   assert(RetryConcurrentUpdate([&] { return f.a->CreateSession(session_op, "sdk", owner); }).ok());
   assert(f.a->OpenWrite(f.Mut(), id, owner.session_id, opened).ok());
@@ -26,17 +27,19 @@ void ConcurrentDiskSealContract(Fixture& f, MetadataStore& store) {
   w.unpublished.emplace().started = 1;
   f.chunks.CreateUnits(plan);
   w.tail = f.chunks.Write(plan.plan, "confirmed");
-  WriterCloseReply close;
-  assert(f.a->CloseHandle(f.Mut(), w, close).ok() && close.seals.size() == 8);
-  std::barrier start(8);
+  Decision<AdoptedEnd> close;
+  assert(f.a->CloseHandle(f.Mut(), w, close).ok());
+  // Each real coordinator claims four tickets from this private namespace and commits the ordinary Seal batch.
+  std::barrier start(2);
   std::vector<std::thread> reports;
-  for (size_t i = 0; i < 8; ++i)
-    reports.emplace_back([&, i] {
-      auto& s = close.seals[i];
-      const auto disk = f.root.SessionFor(s.target);
+  for (auto* service : {f.a.get(), f.b.get()}) {
+    reports.emplace_back([&, service] {
       start.arrive_and_wait();
-      assert((i % 2 ? f.a : f.b)->ConfirmDiskSeals(f.call, disk, {&s.seal, 1}).ok());
+      uint32_t processed = 0;
+      assert(service->ProcessReplicaWork(f.call, service == f.a.get() ? "ms-a" : "ms-b", 4, processed).ok());
+      assert(processed == 4);
     });
+  }
   for (auto& t : reports) t.join();
   assert(store
              .Run(f.call, false,
@@ -44,8 +47,10 @@ void ConcurrentDiskSealContract(Fixture& f, MetadataStore& store) {
                     const auto& group = tx.Required<GroupRecord>({Table::Group, plan.plan.key.chunk_id});
                     assert(group.durable.size() == 8 &&
                            std::ranges::all_of(group.durable, [](bool set) { return set; }));
-                    for (const auto& s : close.seals)
-                      assert(tx.Required<TaskRecord>({Table::Work, s.seal.task}).complete);
+                    assert(group.source_revision == 9);
+                    const auto tasks = tx.Range({Table::Work}, {Table::Work, UINT64_MAX}, 9);
+                    assert(tasks.size() == 8 && tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1).empty());
+                    for (const auto& [key, row] : tasks) assert(std::get<TaskRecord>(row).complete);
                     return {};
                   })
              .ok());

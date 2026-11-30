@@ -644,15 +644,12 @@ Status BlobIo::Close() {
       if (!s.ok()) return s;
     }
     lease_->closed = true;
-    WriterCloseReply reply;
-    BlobDirectory::Lease charge(runtime_->memory);
-    auto s = dir_.DecodeWhenReady(close_id_, Op::CloseHandle, id_, &charge, reply, progress_);
-    const auto& decision = reply.decision;
+    Decision<AdoptedEnd> decision;
+    auto s = dir_.RequestWhenReady(close_id_, Op::CloseHandle, id_, decision, progress_);
     if (!s.ok()) return s;
     if (std::holds_alternative<Pending>(decision))
       return {KYTESTORE_OUTCOME_UNKNOWN, "writer close awaits fencing", failure_.cause_code};
     if (std::get<AdoptedEnd>(decision).adopted_end != end_) return {KYTESTORE_OUTCOME_UNKNOWN, "adopted end changed"};
-    DispatchSeals(std::move(reply.seals), std::move(charge));
   }
   closed_ = true;
   read_map_ = {};

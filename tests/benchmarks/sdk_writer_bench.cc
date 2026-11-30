@@ -22,6 +22,7 @@ struct Sample {
   Clock::time_point first{};      // First foreground Append invocation.
   Clock::time_point last{};       // Last validated Append receipt.
   unsigned busy_retries = 0;      // Explicit application retries of definitively rejected metadata calls.
+  double sync_ms = 0;             // Optional explicit Sync latency in milliseconds; zero when disabled.
   double close_ms = 0;            // Foreground Close latency in milliseconds.
   std::vector<double> append_ms;  // Individual Append latencies in milliseconds.
   std::string error;              // Nonempty invalidates the entire sample.
@@ -39,6 +40,7 @@ static int Run(int argc, char** argv) {
   if (!writers || writers > count || count % writers || block < 4096 || !count || !block || size % block ||
       block > (64U << 20) || !size)
     throw std::runtime_error("invalid concurrency or sizes");
+  const bool sync_before_close = std::getenv("KYTE_BENCH_SYNC_BEFORE_CLOSE");
   SdkOptions options{argv[1]};
   options.io_threads = threads;
   options.connections_per_disk = std::stoul(argv[7]);
@@ -102,6 +104,13 @@ static int Run(int argc, char** argv) {
             sample.append_ms.push_back(Ms(sample.last - start));
           }
           phase.arrive_and_wait();
+          if (sync_before_close) {
+            uint64_t synced_end = 0;
+            const auto sync = Clock::now();
+            control("sync", [&] { return handle.Sync(synced_end); });
+            sample.sync_ms = Ms(Clock::now() - sync);
+            if (synced_end != size) throw std::runtime_error("incorrect Sync EOF");
+          }
           const auto close = Clock::now();
           control("close", [&] { return handle.Close(); });
           sample.close_ms = Ms(Clock::now() - close);
@@ -125,7 +134,7 @@ static int Run(int argc, char** argv) {
     append_window_ms += Ms(last - first);
   }
   unsigned retries = 0;
-  std::vector<double> closes, appends;
+  std::vector<double> closes, syncs, appends;
   // Time only acknowledged user bytes. Reopen every Blob and check both ends, outside the throughput window.
   for (unsigned i = 0; i < count; ++i) {
     auto& s = samples[i];
@@ -133,6 +142,7 @@ static int Run(int argc, char** argv) {
       throw std::runtime_error("writer " + std::to_string(i) + ": " + s.error);
     retries += s.busy_retries;
     closes.push_back(s.close_ms);
+    syncs.push_back(s.sync_ms);
     appends.insert(appends.end(), s.append_ms.begin(), s.append_ms.end());
     BlobHandle reader;
     Check(sdk.OpenBlob(s.id, BlobOpenMode::ReadOnly, reader), "reopen");
@@ -149,15 +159,12 @@ static int Run(int argc, char** argv) {
   const double mib = double(size) * count / (1U << 20);
   std::printf(
       "writers,blobs,blob_mib,append_kib,io_threads,lanes,logical_mib,append_window_ms,foreground_ms,append_mib_s,blob_"
-      "mib_s,append_p99_ms,close_p99_ms,control_busy_retries,sdk_cpu_cores\n");
-  std::printf("%u,%u,%llu,%llu,%u,%u,%.0f,%.3f,%.3f,%.2f,%.2f,%.3f,%.3f,%u,%.2f\n", writers, count,
+      "mib_s,append_p99_ms,close_p99_ms,control_busy_retries,sdk_cpu_cores,sync_p99_ms\n");
+  std::printf("%u,%u,%llu,%llu,%u,%u,%.0f,%.3f,%.3f,%.2f,%.2f,%.3f,%.3f,%u,%.2f,%.3f\n", writers, count,
               (unsigned long long)(size >> 20), (unsigned long long)(block >> 10), threads,
               options.connections_per_disk, mib, append_window_ms, Ms(end - begin), mib * 1000 / append_window_ms,
-              mib * 1000 / Ms(end - begin), P99(appends), P99(closes), retries, cpu_cores);
+              mib * 1000 / Ms(end - begin), P99(appends), P99(closes), retries, cpu_cores, P99(syncs));
   std::fflush(stdout);
-  // Keep the SDK alive after timing until the driver observes the independent physical receipts.
-  if (std::getenv("KYTE_BENCH_WAIT_FOR_RECEIPTS") && std::getchar() == EOF)
-    throw std::runtime_error("benchmark driver stopped before physical verification");
   return 0;
 }
 }  // namespace kytestore::benchmarks

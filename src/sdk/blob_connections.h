@@ -51,8 +51,6 @@ class BlobConnections {
               bool& skipped, BlobRpcSlots* slots = nullptr);
   Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, std::span<const iovec> output, size_t length,
               bool probe, bool& skipped, BlobRpcSlots* slots, bool localize_range_fault = false);
-  Status SealBatch(BlobId, const ChunkServerTarget&, const ChunkServerEndpoint&, std::span<const protocol::DiskSeal>,
-                   uint64_t& confirmed);
   bool HasCoolingDisks() const noexcept { return disk_health_.Cooling(); }
   using Unit = kyte::meta::ReadSlice::Unit;
   Status CheckDisk(BlobId, const Unit&, const std::shared_ptr<ChunkSdk>& bound = {}, bool last_read_source = false);

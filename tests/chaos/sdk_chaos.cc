@@ -715,7 +715,7 @@ class Peers {
         operation_changed_ = true;
       body(DurableEnd{end, 2});
     } else if (h.op == Op::CloseHandle)
-      body(WriterCloseReply{Pending{1000}, {}});
+      body(Decision<AdoptedEnd>{Pending{1000}});
     else if (h.op == Op::EndSession)
       body(std::monostate{});
     else

@@ -189,22 +189,6 @@ Result ChunkServerMembership::RootHeartbeat(bool accepts_new_groups) {
   if (remaining < next_root_us_) next_root_us_ = std::max<uint64_t>(1, remaining / 2);
   return {};
 }
-void ChunkServerMembership::Sealed(uint64_t scope, kytestore::protocol::DiskSeal seal) {
-  if (!scope || !wake_seals_ || seal_count_ == seals_.size() || (seal_count_ && seal_scope_ != scope)) return;
-  seal_scope_ = scope;
-  seals_[seal_count_++] = seal;
-  if (seal_count_ == 1) wake_seals_();
-}
-Result ChunkServerMembership::FlushSeals() {
-  if (!seal_count_) return {};
-  // Detach before network I/O yields the owner fiber. Lost confirmations remain covered by the durable MS ticket.
-  std::array<kytestore::protocol::DiskSeal, kytestore::protocol::kDiskSealReport> batch;
-  const auto n = std::exchange(seal_count_, 0U);
-  std::copy_n(seals_.begin(), n, batch.begin());
-  if (!MayServe(kytestore::SystemUtil::MonotonicMicros())) return {Code::kUnavailable, "disk registration expired"};
-  return clients_.meta.ReportSeals(seal_scope_, {report_.node_id, report_.disk_ids.front()}, session_,
-                                   std::span(batch).first(n));
-}
 Result ChunkServerMembership::MetaHeartbeat() {
   if (!MayServe(kytestore::SystemUtil::MonotonicMicros())) return {Code::kUnavailable, "awaiting root registration"};
   auto result = clients_.meta.Heartbeat(report_.node_id, report_.disk_ids.front(), session_);

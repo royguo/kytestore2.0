@@ -15,7 +15,6 @@ using kyte::meta::ReadSlice;
 struct BlobDiskConnection : client::PooledChunkClient {
   memory::InstanceBudget::Lease charge;    // SDK memory reservation retained with this disk connection.
   kytestore_resolver_config_t resolver{};  // RootServer resolver configuration used on reconnect.
-  BlobRpcSlots background_seals{1, {}};    // At most one writer Seal batch can compete with foreground RPCs.
   ~BlobDiskConnection() { Close(); }
 };
 std::shared_ptr<BlobConnections::Entry> BlobConnections::RetireIdle() {
@@ -78,17 +77,6 @@ Status BlobConnections::Get(const ChunkServerTarget& target, const ChunkServerEn
   }
   entry->ready.notify_all();
   return entry->status;
-}
-
-Status BlobConnections::SealBatch(BlobId blob, const ChunkServerTarget& target, const ChunkServerEndpoint& endpoint,
-                                  std::span<const protocol::DiskSeal> seals, uint64_t& confirmed) {
-  std::shared_ptr<ChunkSdk> client;
-  auto s = Get(target, endpoint, blob, client);
-  if (!s.ok()) return s;
-  auto& disk = static_cast<BlobDiskConnection&>(*client);
-  BlobRpcSlots::Permit permit(&disk.background_seals);
-  if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "writer Seal delivery expired"};
-  return disk.SealBatch(blob.high, seals, confirmed);
 }
 
 unsigned BlobConnections::Prefer(const ReadSlice& slice, uint64_t candidates) {

@@ -16,9 +16,9 @@ class PhysicalWorker {
  private:
   enum class State { Idle, Issued, Complete };
   struct Lane {
-    Service::WorkResult item;   // Exclusive to the executing lane until it publishes Complete.
-    State state = State::Idle;  // Handoff state guarded by the worker mutex.
-    std::thread thread;         // Persistent caller for blocking RS or CS operations.
+    std::vector<Service::WorkResult> items;  // Exclusive to the executing lane until it publishes Complete.
+    State state = State::Idle;               // Handoff state guarded by the worker mutex.
+    std::thread thread;                      // Persistent caller for blocking RS or CS operations.
   };
   void Execute(Lane& lane);
   void Stop();

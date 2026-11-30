@@ -192,14 +192,17 @@ class SqlTransaction final : public Transaction {
       if (key.table != Table::Work && key.table != Table::Ready) RecordFormat::Invalid();
     WriteRows(std::move(rows), true);
   }
-  void PrefetchTasks(std::span<const StoreKey> keys) const override {
+  void PrefetchWorkRows(Table table, std::span<const StoreKey> keys) const override {
+    if (table != Table::Work && table != Table::Group) RecordFormat::Invalid();
     if (keys.empty()) return;
     std::vector<std::string> encoded;
     std::vector<metastore::SqlParam> params;
-    auto predicate = KeyList(Table::Work, keys, encoded, params);
+    auto predicate = KeyList(table, keys, encoded, params);
+    const auto lock =
+        table == Table::Group && access_ == MetadataStore::Access::ClaimWork ? " FOR SHARE" : " FOR UPDATE";
     SqlRows rows;
     Require(db_.QueryBytesBound(
-        "SELECT record_key,body FROM ms_records WHERE " + predicate + " ORDER BY record_key FOR UPDATE", params, rows));
+        "SELECT record_key,body FROM ms_records WHERE " + predicate + " ORDER BY record_key" + lock, params, rows));
     for (const auto& row : rows) {
       if (row.size() != 2 || !row[0] || !row[1]) RecordFormat::Invalid();
       const auto key = RowCodec::ReadKey(*row[0]);

@@ -38,8 +38,7 @@ class MetaIoWire {
     RefreshReadMap,
     ListBlobs,
     RefillGroups,
-    CloseHandle,
-    DiskSeals
+    CloseHandle
   };
   struct Header {
     Op op{};                  // Metadata data-path opcode.
@@ -55,10 +54,6 @@ class MetaIoWire {
            op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames &&
            op != Op::QueryOperation && op != Op::ConfirmSync && op != Op::RefreshReadMap && op != Op::ListBlobs;
   }
-  // Two length-prefixed identities, disk session, entry count and six 64-bit fields per decision.
-  static constexpr size_t kMaxDiskSealBytes =
-      3 * sizeof(uint32_t) + KYTESTORE_NODE_ID_MAX + KYTESTORE_DISK_ID_MAX + sizeof(uint64_t) +
-      kytestore::protocol::kDiskSealReport * kytestore::protocol::kDiskSealBytes;
   static bool Matches(const ControlFrame::Frame& frame);
   static void Encode(Header, std::string_view, ControlFrame::Frame&);
   static bool Decode(const ControlFrame::Frame&, Header&);
@@ -70,7 +65,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  // Version 13 adds writer Close assignments and disk-authored Seal receipts.
-  static constexpr std::string_view kMagic = "KBI13";
+  // Version 14 returns the published writer decision. Physical Seal execution belongs to MS.
+  static constexpr std::string_view kMagic = "KBI14";
 };
 }  // namespace kyte::protocol

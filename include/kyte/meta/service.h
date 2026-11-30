@@ -31,6 +31,7 @@ struct ServiceOptions {
       1'000'000;  // IDs per background refill. A wider contiguous request raises that refill's size.
   uint64_t id_low_watermark = 100'000;  // Remaining IDs that trigger prefetch. Zero refills on exhaustion.
   static constexpr unsigned kMaxPhysicalWorkers = 32;
+  static constexpr uint32_t kMaxWorkClaim = 256;  // Maximum tickets in one physical claim transaction and local page.
   unsigned physical_workers = 16;  // Maximum concurrent blocking control calls per MS, independent of SDK workers.
   static constexpr unsigned kPhysicalPerDisk = 2;  // Concurrent maintenance calls admitted per healthy target disk.
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
@@ -71,8 +72,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status CommitChunkGroup(const Mutation&, const CommitChunkGroupRequest&, CommittedChunkGroup&) override;
   Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots,
                     Decision<DurableEnd>&) override;
-  Status CloseHandle(const Mutation&, const WriterProgress&, WriterCloseReply&);
-  Status ConfirmDiskSeals(const Call&, const DiskSession&, std::span<const kytestore::protocol::DiskSeal>);
+  Status CloseHandle(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&);
   Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) override;
   Status ConfirmSync(const Call&, const WriterPosition&, const std::optional<ChunkKey>&, uint64_t,
                      DurableEnd&) override;
@@ -114,13 +114,24 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     WorkEvidence evidence;  // CS observation attached to this attempt.
   };
   struct ClaimWindow {
-    std::vector<kytestore::ChunkServerTarget> busy;  // Disks occupying execution lanes, including this claim.
-    StoreKey next{Table::Ready};                     // Inclusive continuation after a saturated disk or full page.
+    struct Packet {
+      kytestore::ChunkServerTarget disk;  // Bound target for every item in this RPC.
+      size_t entries;                     // Number of tickets assigned to this packet.
+      bool batch;                         // True for ordinary first-attempt Seals only.
+    };
+    using Target = kytestore::ChunkServerTarget;
+    std::vector<Target> busy;        // One target per outstanding RPC from earlier claims.
+    std::vector<Packet> packets;     // RPCs from a single bounded claim page, in due order.
+    std::vector<size_t> assignment;  // Packet index for each claimed ticket, in returned order.
+    size_t free_lanes = 0;           // Immediately available execution lanes for non-batched work.
+    StoreKey next{Table::Ready};     // First due key to consider on the next bounded scan.
+    bool Assign(const ReplicaWork&);
   };
+  void ExecuteBatch(const Call&, std::span<WorkResult>);
   void ExecuteWork(const Call&, WorkResult&);
   Status ReportResults(const Call&, std::span<WorkResult>);
   Status RecordSeals(const Call&, std::span<WorkResult>);
-  static Status ApplySeals(Transaction&, std::span<WorkResult>, uint64_t* disk_accepted = nullptr);
+  static Status ApplySeals(Transaction&, std::span<WorkResult>);
   static bool SameClaim(const TaskRecord&, const WorkTicket&, const ReplicaWorkTarget&);
   static bool ValidReceipt(const UnitWorkReceipt*, const WorkTicket&, const ReplicaWorkTarget&, const ReplicaSlot&,
                            bool deletion);
@@ -196,18 +207,16 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status PlaceWindow(const Mutation&, BlobId, const PlacementInputs&, const v2::local::IoDeadline&, PlacementWindow&);
   GroupGrant Grant(Transaction&, BlobRecord&, const PlacementWindow&, std::optional<ChunkKey>);
   static void AppendBindings(StorePage&, const GroupRecord&);
-  Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&, std::vector<WriterSeal>*);
+  Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&, bool close_idle_session);
   static void EndSession(Transaction&, uint64_t id, const SessionRecord&);
-  void AppendHealthySeals(Transaction&, const GroupRecord&, uint64_t first_task, StorePage&, std::vector<WriterSeal>*);
+  void AppendHealthySeals(Transaction&, const GroupRecord&, uint64_t first_task, StorePage&);
   static void MaterializeBindings(Transaction&, const GroupRecord&);
   static constexpr size_t kGrantSqlBatch = 16;  // Groups per catalog statement inside the atomic writer decision.
   enum class PrivateGroupUpdate { Stage, Publish };
-  Status ApplyPrivateGroups(Transaction&, BlobRecord&, PrivateGroupUpdate, const WriterProgress* writer,
-                            std::vector<WriterSeal>* = nullptr);
-  void SealPrivateBatch(Transaction&, BlobRecord&, std::span<GroupRecord>, std::vector<WriterSeal>*);
+  Status ApplyPrivateGroups(Transaction&, BlobRecord&, PrivateGroupUpdate, const WriterProgress* writer);
+  void SealPrivateBatch(Transaction&, BlobRecord&, std::span<GroupRecord>);
   void RetireGrants(Transaction&, BlobRecord&, size_t started);
-  Status PublishPrivate(Transaction&, BlobRecord&, const WriterProgress&, bool closing, uint64_t flush, uint64_t end,
-                        std::vector<WriterSeal>* = nullptr);
+  Status PublishPrivate(Transaction&, BlobRecord&, const WriterProgress&, bool closing, uint64_t flush, uint64_t end);
   Status ReplaceGrant(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&);
   void FenceNextGrant(Transaction&, BlobRecord&);
   bool AdvancePrivateFence(Transaction&, BlobRecord&, uint64_t end);
@@ -228,7 +237,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static void RecheckFence(Transaction&, const GroupRecord&, size_t slot, uint64_t redo_end, bool backoff);
   bool RecoverUaw(Transaction&, GroupRecord&);
   void ReclaimPrefix(Transaction&, size_t group_limit);
-  void Seal(Transaction&, BlobRecord&, uint64_t mapped_length, std::vector<WriterSeal>* = nullptr);
+  void Seal(Transaction&, BlobRecord&, uint64_t mapped_length);
   void DropCandidate(Transaction&, BlobRecord&);
   static void ReleaseWriter(Transaction&, BlobRecord&);
   void BeginFence(Transaction&, BlobRecord&);
@@ -270,7 +279,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   std::array<std::array<std::atomic<uint64_t>, OutcomeCount>, ReplicaWork::Count> work_attempts_{};
   enum WorkStage { Claim, Execute, Report, StageCount };
   std::array<std::atomic<uint64_t>, StageCount> work_stage_us_{}, work_stage_calls_{};
-  std::atomic<uint64_t> healthy_batches_{}, healthy_receipts_{}, writer_seal_receipts_{}, last_due_age_us_{};
+  std::atomic<uint64_t> seal_rpc_batches_{}, seal_rpc_slots_{};
+  std::atomic<uint64_t> healthy_batches_{}, healthy_receipts_{}, last_due_age_us_{};
   MetadataStore& store_;
   MetadataGc gc_;
   root::Membership& roots_;

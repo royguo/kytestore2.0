@@ -265,7 +265,7 @@ struct ChunkServerClient::Impl {
       seal->observed_eof = actual;
       seal->server_replied = 1;
     }
-    if ((freezing || recovery_mode == SealMode::WriterBatch) && !code && actual_offset)
+    if ((freezing || recovery_mode == SealMode::PhysicalBatch) && !code && actual_offset)
       *actual_offset = FrameCodec::Decode(response, HeaderSlot::Offset);
     if (code) {
       const bool rejected_crc =
@@ -405,7 +405,7 @@ Result ChunkServerClient::SealBatch(uint64_t id, uint64_t scope, std::string_vie
   if (!scope || !FrameCodec::ValidSealBatchSize(body.size())) return {Code::kInvalidArgument, "invalid Seal batch"};
   std::string output;
   auto s = impl_->Call(Operation::Seal, id, scope, body.size(), {&body, 1}, output, nullptr, nullptr, false, &mask,
-                       nullptr, {}, 0, 0, nullptr, SealMode::WriterBatch);
+                       nullptr, {}, 0, 0, nullptr, SealMode::PhysicalBatch);
   if (!s.ok()) mask = 0;
   if (mask >> (body.size() / sizeof(DiskSealFields))) {
     mask = 0;

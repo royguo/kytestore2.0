@@ -427,7 +427,7 @@ struct PhotonChunkServer::Impl {
       const auto op = FrameCodec::GetOperation(wire_op);
       const bool valid_operation = FrameCodec::ValidOperation(wire_op);
       const auto seal_mode = SealMode(FrameCodec::Decode(request, HeaderSlot::SealMode));
-      const bool batch_seal = op == Operation::Seal && seal_mode == SealMode::WriterBatch;
+      const bool batch_seal = op == Operation::Seal && seal_mode == SealMode::PhysicalBatch;
       const bool freezing = op == Operation::Seal && seal_mode == SealMode::FreezeAtLocalEnd;
       const bool sample_io = valid_operation && (op == Operation::Append || op == Operation::Read) && Sample();
       RequestMetrics observed(metrics, valid_operation ? op : Operation{}, sample_io, first_byte_us,
@@ -467,7 +467,7 @@ struct PhotonChunkServer::Impl {
         else if (op == Operation::Seal && ((batch_seal ? !FrameCodec::ValidSealBatchSize(length) || !offset ||
                                                              source != uint64_t(RpcRequestSource::Internal)
                                                        : length != SealFields{}.size()) ||
-                                           seal_mode > SealMode::WriterBatch ||
+                                           seal_mode > SealMode::PhysicalBatch ||
                                            (freezing && (source != uint64_t(RpcRequestSource::Internal) || offset))))
           invalid = Code::kInvalidArgument;
         else if (view.id && (op != Operation::Read || source != uint64_t(RpcRequestSource::Internal) ||
@@ -655,10 +655,18 @@ struct PhotonChunkServer::Impl {
             const auto now = kytestore::SystemUtil::MonotonicMicros();
             if (stopping || deadline.ExpiredAt(now) || (membership && !membership->MayServe(now))) break;
             uint64_t observed_end = UINT64_MAX;
-            if (store.FinalizeSeal(seal.chunk, seal.uid, {seal.revision, seal.end, seal.time}, observed_end).ok() &&
-                observed_end == seal.end) {
+            const auto applied =
+                store.FinalizeSeal(seal.chunk, seal.uid, {seal.revision, seal.end, seal.time}, observed_end);
+            if (applied.ok() && observed_end == seal.end) {
               assigned_offset |= UINT64_C(1) << i;
-              if (membership) membership->Sealed(offset, seal);
+            } else {
+              LOG_EVERY_N_SECONDS(WARNING, 10,
+                                  "seal_batch_unconfirmed namespace_id=%llu task=%llu chunk=%llu local_uid=%llu "
+                                  "revision=%llu expected_eof=%llu observed_eof=%llu code=%s",
+                                  (unsigned long long)offset, (unsigned long long)seal.task,
+                                  (unsigned long long)seal.chunk, (unsigned long long)seal.uid,
+                                  (unsigned long long)seal.revision, (unsigned long long)seal.end,
+                                  (unsigned long long)observed_end, kytestore::client::CodeName(applied.code));
             }
           }
         } else if (op == Operation::ReplicaInfo || op == Operation::OpenReplica) {

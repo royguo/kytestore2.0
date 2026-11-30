@@ -34,8 +34,101 @@ class DelayedSeals final : public ChunkControlClient {
   bool entered = false, released = false;
 };
 
-void SealWorkerContract() {
+// Two independent decisions on each disk share a packet. One bit is missing from one disk's first reply.
+class PartialSeals final : public ChunkControlClient {
+ public:
+  explicit PartialSeals(const ChunkClient& chunks) : chunks_(chunks) {}
+  Status SealBatch(const Call&, const ReplicaSlot& disk, std::span<const protocol::DiskSeal> items,
+                   uint64_t& confirmed) override {
+    assert(items.size() == 2);
+    ++packets;
+    for (size_t i = 0; i < items.size(); ++i) {
+      const auto& item = items[i];
+      const auto unit = std::ranges::find_if(chunks_.units, [&](const auto& pair) {
+        return pair.first.first == item.chunk && pair.second.slot.target == disk.target;
+      });
+      assert(unit != chunks_.units.end() && unit->second.slot.unique_id == item.uid);
+      assert(unit->second.length == item.end && item.revision && item.time && item.task);
+      if (item.uid != missing_uid) confirmed |= UINT64_C(1) << i;
+    }
+    return {};
+  }
+  Status ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& evidence) override {
+    assert(w.target.replica.unique_id == missing_uid && w.ticket.claim_generation > 1);
+    ++retries;
+    evidence = UnitWorkReceipt{w.target, w.ticket.decision_revision, std::get<SealWork>(w.action).seal_length, true};
+    return {};
+  }
+  Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override { return {KYTESTORE_UNSUPPORTED}; }
+  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
+                              InventoryPage&) override {
+    return {KYTESTORE_UNSUPPORTED};
+  }
+  Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }
+  uint64_t missing_uid = 0;
+  std::atomic<unsigned> packets{0}, retries{0};
+
+ private:
+  const ChunkClient& chunks_;
+};
+
+static void PartialBatchContract() {
   Fixture f;
+  f.options.claim_lease_us = 1000000;
+  f.root.disks.resize(3);
+  f.Restart();
+  std::vector<uint64_t> groups;
+  PartialSeals disks(f.chunks);
+  for (const auto* name : {"batch-a", "batch-b"}) {
+    const auto blob = f.SeedSealedGroup(name);
+    ReadView view;
+    assert(f.a->GetChunks(f.call, blob, {0, 1}, view).ok());
+    const auto& plan = view.chunks.front().plan;
+    groups.push_back(plan.key.chunk_id);
+    disks.missing_uid = plan.replicas.front().unique_id;
+  }
+  Service service(f.call.namespace_id, f.store, f.root, disks, f.options);
+  const auto run = [&](unsigned expected) {
+    // One lane must drain multiple disks from the same bounded page, across a worker restart.
+    PhysicalWorker worker(service, f.call, "ms-partial", 1);
+    std::atomic<bool> stop{};
+    std::thread thread([&] { worker.Run(stop); });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    unsigned count = 0;
+    do {
+      assert(f.store
+                 .Run(f.call, false,
+                      [&](Transaction& tx) -> Status {
+                        count = 0;
+                        for (auto group : groups) {
+                          const auto& g = tx.Required<GroupRecord>({Table::Group, group});
+                          for (size_t i = 0; i < g.durable.size(); ++i) {
+                            if (expected == 5 && g.chunk.plan.replicas[i].unique_id == disks.missing_uid)
+                              assert(!g.durable[i]);
+                            count += g.durable[i];
+                          }
+                        }
+                        return {};
+                      })
+                 .ok());
+      if (count != expected) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (count != expected && std::chrono::steady_clock::now() < until);
+    stop = true;
+    thread.join();
+    assert(count == expected);
+  };
+  run(5);
+  assert(disks.packets == 3 && disks.retries == 0);
+  f.ExpireClaims();
+  run(6);
+  assert(disks.packets == 3 && disks.retries == 1);
+}
+
+void SealWorkerContract() {
+  PartialBatchContract();
+  Fixture f;
+  f.options.claim_lease_us = 1000000;
+  f.Restart();
   auto blob = f.SeedSealedGroup("slow-physical-seal");
   ReadView view;
   assert(f.a->GetChunks(f.call, blob, {0, 1}, view).ok());

@@ -1,7 +1,6 @@
 """Run one public SDK against real RS/MS, PostgreSQL and eight volatile ChunkServers over TCP."""
 import argparse
 import csv
-from concurrent.futures import ThreadPoolExecutor
 import os
 from contextlib import ExitStack
 from pathlib import Path
@@ -77,27 +76,15 @@ def trial(build, args, writers, size, env, tmp):
         wait_placement_disks(port, expected, healthy)
         count = writers * args.waves
         cmd = [build / "sdk_writer_bench", rs_addr, writers, count, size, args.append_kib, args.io_threads, args.lanes]
-        env["KYTE_BENCH_WAIT_FOR_RECEIPTS"] = "1"
-        sdk_log = stack.enter_context((tmp / "sdk.log").open("w"))
-        sdk = subprocess.Popen(list(map(str, cmd)), stdout=subprocess.PIPE, stdin=subprocess.PIPE, stderr=sdk_log,
-                               text=True, cwd=tmp, env=env)
-        def stop_sdk():
-            if sdk.poll() is None:
-                sdk.kill()
-            sdk.wait()
-            sdk.stdin.close()
-            sdk.stdout.close()
-        stack.callback(stop_sdk)
-        # Read the two result lines on a worker so a failed SDK can never hang the harness.
-        pool = ThreadPoolExecutor(1)
-        try:
-            lines = pool.submit(lambda: [sdk.stdout.readline(), sdk.stdout.readline()]).result(600)
-        finally:
-            pool.shutdown(wait=False)
-        if not all(lines):
+        if args.sync_before_close:
+            env["KYTE_BENCH_SYNC_BEFORE_CLOSE"] = "1"
+        with (tmp / "sdk.log").open("w") as sdk_log:
+            result = subprocess.run(list(map(str, cmd)), stdout=subprocess.PIPE, stderr=sdk_log,
+                                    text=True, cwd=tmp, env=env, timeout=600)
+        if result.returncode:
             detail = [line for line in (tmp / "sdk.log").read_text().splitlines() if "photon:0" not in line]
-            raise RuntimeError(f"SDK exited {sdk.poll()}: " + "\n".join(detail[-15:]))
-        row, = csv.DictReader(lines)
+            raise RuntimeError(f"SDK exited {result.returncode}: " + "\n".join(detail[-15:]))
+        row, = csv.DictReader(result.stdout.splitlines())
         # One 4+2 UAW Group spans four 64 MiB data units and owns two additional redo units.
         wanted = count * ((size + 255) // 256) * 8
         verification_end = time.monotonic()
@@ -107,9 +94,8 @@ def trial(build, args, writers, size, env, tmp):
             def counter(name):
                 return int(re.search("^" + name + r" (\d+)$", metrics, re.M)[1])
             confirmed = counter("kytestore_metaserver_batched_seal_receipts_total")
-            delivered = 0 if args.worker_only else counter("kytestore_metaserver_writer_seal_receipts_total")
-            if confirmed > wanted or delivered > confirmed:
-                raise RuntimeError(f"excess Seal confirmations {delivered}/{confirmed}/{wanted}")
+            if confirmed > wanted:
+                raise RuntimeError(f"excess Seal confirmations {confirmed}/{wanted}")
             if confirmed == wanted:
                 # This fresh namespace has only Seal tickets. Table::Ready occupies the indexed [0x0b, 0x0c) range.
                 # A duplicate counter increment cannot hide an unfinished ticket, including one due in the future.
@@ -123,11 +109,7 @@ def trial(build, args, writers, size, env, tmp):
                 raise RuntimeError(f"missing durable confirmations {confirmed}/{wanted}")
             time.sleep(.05)
         wait_ms = round(1000 * (time.monotonic() - verification_end), 1)
-        sdk.stdin.write("1\n")
-        sdk.stdin.flush()
-        if sdk.wait(10):
-            raise RuntimeError("SDK failed during shutdown")
-        return dict(**row, writer_seals=delivered, worker_seals=confirmed-delivered,
+        return dict(**row, worker_seals=confirmed,
                     postcheck_wait_ms=wait_ms)
 
 
@@ -135,9 +117,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--build", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
-    p.add_argument("--worker-only", action="store_true", help="baseline MS predates writer delivery counters")
     p.add_argument("--log-dir", type=Path, help="retain per-process logs for diagnosis")
     p.add_argument("--writers", default="1,2,4,8,16,32,64")
+    p.add_argument("--sync-before-close", action="store_true", help="verify the explicit Sync EOF and record Sync P99")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--waves", type=int, default=1)
     p.add_argument("--total-mib", type=int, default=2048, help="target logical MiB per trial, capped by the per-Blob maximum")

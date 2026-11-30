@@ -37,7 +37,6 @@ class BlobIo {
   Status Sync(uint64_t&);
 
  private:
-  void DispatchSeals(std::vector<kyte::meta::WriterSeal>, BlobDirectory::Lease) noexcept;
   using Op = BlobDirectory::Wire::Op;
   class MultiReadPass;
   struct ReadAttempt {

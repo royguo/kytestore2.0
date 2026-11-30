@@ -385,14 +385,13 @@ static void WriterCloseRecovery(bool lost_reply) {
   writer.unpublished.emplace().started = 1;
   writer.tail = f.chunks.Write(g.plan, "ready");
   const auto op = f.Mut();
-  WriterCloseReply reply;
+  Decision<AdoptedEnd> reply;
   if (lost_reply) f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
   auto status = f.a->CloseHandle(op, writer, reply);
   assert(status.code == (lost_reply ? KYTESTORE_OUTCOME_UNKNOWN : KYTESTORE_OK));
   f.Restart();
-  WriterCloseReply replay;
-  assert(f.b->CloseHandle(op, writer, replay).ok() && std::get<AdoptedEnd>(replay.decision).adopted_end == 5);
-  assert(replay.seals.empty());
+  Decision<AdoptedEnd> replay;
+  assert(f.b->CloseHandle(op, writer, replay).ok() && std::get<AdoptedEnd>(replay).adopted_end == 5);
   assert(f.store
              .Run(f.call, false,
                   [&](Transaction& tx) -> Status {
@@ -400,33 +399,22 @@ static void WriterCloseRecovery(bool lost_reply) {
                     return {};
                   })
              .ok());
-  if (!lost_reply) {
-    assert(reply.seals.size() == 3);
-    auto& a = reply.seals.front();
-    auto disk = f.root.SessionFor(a.target);
-    auto stale = disk;
-    ++stale.session_id;
-    assert(f.b->ConfirmDiskSeals(f.call, stale, {&a.seal, 1}).code == KYTESTORE_CONFLICT);
-    auto wrong = a.seal;
-    ++wrong.uid;
-    assert(f.b->ConfirmDiskSeals(f.call, disk, {&wrong, 1}).ok());
-    assert(f.b->ConfirmDiskSeals(f.call, f.root.SessionFor(reply.seals[1].target), {&a.seal, 1}).ok());
-    assert(f.store
-               .Run(f.call, false,
-                    [&](Transaction& tx) -> Status {
-                      assert(!tx.Required<TaskRecord>({Table::Work, a.seal.task}).complete);
-                      return {};
-                    })
-               .ok());
-    const kytestore::protocol::DiskSeal both[] = {wrong, a.seal, a.seal};
-    assert(f.b->ConfirmDiskSeals(f.call, disk, both).ok());
-    assert(f.a->ConfirmDiskSeals(f.call, disk, both).ok());
-  }
+  // A committed Close is sufficient even if its reply was lost. A peer can claim every slot immediately.
   std::vector<ReplicaWork> pending;
-  assert(f.a->ClaimWork(f.call, "worker", 64, pending).ok() && pending.empty());
-  f.ExpireClaims();
-  assert(f.b->ClaimWork(f.call, "worker", 64, pending).ok() && pending.size() == (lost_reply ? 3 : 2));
-  for (const auto& job : pending) assert(job.ticket.claim_generation == 2);
+  assert(f.b->ClaimWork(f.call, "worker", 64, pending).ok() && pending.size() == 3);
+  for (const auto& job : pending) assert(job.ticket.claim_generation == 1);
+  WorkEvidence proof;
+  const auto& first = pending.front();
+  assert(f.chunks.ApplyWork(f.call, first, proof).ok());
+  auto wrong = std::get<UnitWorkReceipt>(proof);
+  ++wrong.target.replica.unique_id;
+  assert(f.b->ReportWork(f.call, first.ticket, first.target, {}, wrong).code == KYTESTORE_CONFLICT);
+  ++wrong.physical_end;
+  wrong.target = first.target;
+  assert(f.a->ReportWork(f.call, first.ticket, first.target, {}, wrong).code == KYTESTORE_CONFLICT);
+  assert(f.a->ReportWork(f.call, first.ticket, first.target, {}, proof).ok());
+  assert(f.b->ReportWork(f.call, first.ticket, first.target, {}, proof).ok());
+  // Remaining claims can be recovered after the executing MS disappears.
   f.ExpireClaims();
   assert(f.Pump().ok());
   assert(f.store

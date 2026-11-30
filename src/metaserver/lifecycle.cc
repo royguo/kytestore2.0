@@ -69,25 +69,16 @@ void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
   }
   if (mappings.size() < group_limit) tx.Erase(job);
 }
-void Service::AppendHealthySeals(Transaction& tx, const GroupRecord& g, uint64_t first_task, StorePage& tickets,
-                                 std::vector<WriterSeal>* attempts) {
+void Service::AppendHealthySeals(Transaction& tx, const GroupRecord& g, uint64_t first_task, StorePage& tickets) {
   for (const auto& slot : g.chunk.plan.replicas) {
     SealWork seal{BlobValidation::SealedUnitEnd(g.chunk, slot.slot), g.chunk.seal_time};
     const auto task = first_task + slot.slot;
-    const bool delegated = attempts && slot.unique_id && attempts->size() < GroupGrant::kMaxTargets &&
-                           options_.claim_lease_us <= UINT64_MAX - g.chunk.seal_time;
-    const auto due = g.chunk.seal_time + (delegated ? options_.claim_lease_us : 0);
-    if (delegated)
-      attempts->push_back(
-          {slot.target,
-           slot.endpoint,
-           {task, slot.unit_chunk_id, slot.unique_id, g.chunk.seal_revision, seal.seal_time, seal.seal_length}});
-    StoreWork(tx,
-              {{task, delegated ? 1U : 0U, g.chunk.seal_revision}, g.blob, {g.chunk.plan.key, slot}, std::move(seal)},
-              due, &tickets);
+    // The decision and its ready index commit with the published EOF. Any MS may claim the slot immediately.
+    StoreWork(tx, {{task, 0, g.chunk.seal_revision}, g.blob, {g.chunk.plan.key, slot}, std::move(seal)},
+              g.chunk.seal_time, &tickets);
   }
 }
-void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped, std::vector<WriterSeal>* attempts) {
+void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
   auto g = Group(tx, b.active);
   if (g.freeze_operation_id) b.last_frozen_group = b.active;
   b.active = 0;
@@ -107,7 +98,7 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped, std::vector<
   if (batch) {
     StorePage tickets;
     tickets.reserve(3 * slots.size());
-    AppendHealthySeals(tx, g, ids_.TakeInTransaction(tx, IdKind::Task, slots.size()), tickets, attempts);
+    AppendHealthySeals(tx, g, ids_.TakeInTransaction(tx, IdKind::Task, slots.size()), tickets);
     tx.InsertNew(std::move(tickets));
   } else {
     for (size_t i = 0; i < slots.size(); ++i) {
@@ -427,28 +418,24 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   Save(tx, b);
 }
 Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out) {
-  return CloseWriter(m, w, out, nullptr);
+  return CloseWriter(m, w, out, false);
 }
-Status Service::CloseHandle(const Mutation& m, const WriterProgress& w, WriterCloseReply& out) {
-  out = {};
-  auto s = CloseWriter(m, w, out.decision, &out.seals);
-  if (!s.ok() || std::holds_alternative<Pending>(out.decision)) out.seals.clear();
-  return s;
+Status Service::CloseHandle(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out) {
+  return CloseWriter(m, w, out, true);
 }
 Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out,
-                            std::vector<WriterSeal>* attempts) {
+                            bool close_idle_session) {
   const auto owner = w.position.owner.session_id;
   auto close_idle = [&](Transaction& tx) {
     // SDK write handles own a session. A shared control session can still have other live Blobs.
-    if (attempts && tx.Range({Table::OwnerBlob, owner}, {Table::OwnerBlob, owner, UINT64_MAX}, 1).empty()) {
+    if (close_idle_session && tx.Range({Table::OwnerBlob, owner}, {Table::OwnerBlob, owner, UINT64_MAX}, 1).empty()) {
       const auto session = tx.Required<SessionRecord>({Table::Session, owner});
       EndSession(tx, owner, session);
     }
   };
-  return Decide(m, MutationMethod::CloseWriter, w.position.owner.blob.low, Arguments().Add(w).Add(bool(attempts)), out,
-                [&](Transaction& tx, Change& change) -> Status {
+  return Decide(m, MutationMethod::CloseWriter, w.position.owner.blob.low, Arguments().Add(w).Add(close_idle_session),
+                out, [&](Transaction& tx, Change& change) -> Status {
                   BlobRecord b;
-                  if (attempts) attempts->clear();
                   auto key = OpKey(w.position.owner.blob.low, m.operation_id);
                   const auto* prior = tx.Get<BlobRecord>({Table::Blob, w.position.owner.blob.low});
                   if (prior && prior->pending == key) {
@@ -478,7 +465,7 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
                       BeginFence(tx, b);
                       change.pending = true;
                     } else {
-                      s = PublishPrivate(tx, b, w, true, 0, 0, attempts);
+                      s = PublishPrivate(tx, b, w, true, 0, 0);
                       if (s.ok()) {
                         close_idle(tx);
                         change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
@@ -506,7 +493,7 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
                   // A clean close can publish the acknowledged prefix and release the lease together.
                   s = SetProgress(tx, b, w);
                   if (!s.ok()) return s;
-                  if (b.active) Seal(tx, b, w.tail->confirmed_length, attempts);
+                  if (b.active) Seal(tx, b, w.tail->confirmed_length);
                   DropCandidate(tx, b);
                   ReleaseWriter(tx, b);
                   close_idle(tx);

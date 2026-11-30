@@ -47,15 +47,10 @@ class BlobDirectory {
   // deadlock. Keep one operation identity and one deadline across attempts.
   template <class Output, class... Input>
   Status RequestWhenReady(kyte::meta::OperationId& id, Wire::Op op, BlobId blob, Output& out, const Input&... input) {
-    return DecodeWhenReady(id, op, blob, nullptr, out, input...);
-  }
-  template <class Output, class... Input>
-  Status DecodeWhenReady(kyte::meta::OperationId& id, Wire::Op op, BlobId blob, Lease* retained, Output& out,
-                         const Input&... input) {
     BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));
     uint64_t backoff = 10'000;
     for (;;) {
-      auto s = DecodeRequest(id, op, blob, retained, out, input...);
+      auto s = RequestWithId(id, op, blob, out, input...);
       if (s.code != KYTESTORE_BUSY || !WaitForDecision(backoff)) return s;
     }
   }

@@ -68,26 +68,60 @@ Status Service::ClaimWork(const Call& c, std::string_view worker, uint32_t limit
   bool advanced;
   return ClaimReady(c, worker, limit, out, advanced);
 }
+bool Service::ClaimWindow::Assign(const ReplicaWork& work) {
+  const auto& target = work.target.replica.target;
+  // A partial batch has no per-item diagnostic. Retry its missing slots individually on a later claim.
+  const bool batch = work.OrdinarySeal() && work.ticket.claim_generation == 0;
+  size_t occupied = std::ranges::count(busy, target);
+  for (size_t i = 0; i < packets.size(); ++i) {
+    auto& packet = packets[i];
+    if (packet.disk != target) continue;
+    ++occupied;
+    if (batch && packet.batch && packet.entries < kytestore::protocol::kDiskSealBatch) {
+      ++packet.entries;
+      assignment.push_back(i);
+      return true;
+    }
+  }
+  // Ordinary decisions are replayable and may share one bounded claim page across several lane turns.
+  // Other operations only take a ticket that can start immediately.
+  if ((!batch && packets.size() >= free_lanes) || occupied >= ServiceOptions::kPhysicalPerDisk) return false;
+  assignment.push_back(packets.size());
+  packets.push_back({target, 1, batch});
+  return true;
+}
+
 Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>& out,
                            bool& advanced, ClaimWindow* window) {
   out.clear();
   advanced = false;
-  if (worker.empty() || !limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid work request"};
+  if (worker.empty() || !limit || limit > ServiceOptions::kMaxWorkClaim)
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid work request"};
   // Only the queue scan may skip locked tickets. Revalidate each decision under its task and group locks.
   std::vector<ReplicaWork> batch;
   const auto start = kytestore::SystemUtil::MonotonicMicros();
   auto next = StoreKey{Table::Ready};
-  const size_t occupied = window ? window->busy.size() : 0;
   auto s = Transact(c, Access::ClaimWork, [&](Transaction& tx) -> Status {
     if (options_.claim_lease_us > UINT64_MAX - tx.NowMicros()) return {KYTESTORE_INTERNAL, "claim expiry overflow"};
-    const size_t scan = window ? std::min(256U, 2 * limit + 8) : limit;
+    if (window) {
+      window->packets.clear();
+      window->assignment.clear();
+    }
+    const size_t scan = window ? std::min(ServiceOptions::kMaxWorkClaim, 2 * limit + 8) : limit;
     auto due =
         tx.Range(window ? window->next : StoreKey{Table::Ready}, {Table::Ready, tx.NowMicros(), UINT64_MAX}, scan);
     std::vector<StoreKey> keys, removed;
     StorePage writes;
     keys.reserve(due.size());
     for (const auto& [key, row] : due) keys.push_back({Table::Work, std::get<uint64_t>(row)});
-    tx.PrefetchTasks(keys);
+    tx.PrefetchWorkRows(Table::Work, keys);
+    std::vector<StoreKey> groups;
+    groups.reserve(keys.size());
+    for (const auto& key : keys)
+      groups.emplace_back(Table::Group, tx.Required<TaskRecord>(key).work.target.chunk.chunk_id);
+    std::sort(groups.begin(), groups.end());
+    groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
+    tx.PrefetchWorkRows(Table::Group, groups);
     if (!due.empty()) last_due_age_us_.store(tx.NowMicros() - due.front().first.owner, std::memory_order_relaxed);
     bool skipped = false;
     for (const auto& [key, row] : due) {
@@ -116,13 +150,9 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
                                   now >= issue->first_failed_us &&
                                   now - issue->first_failed_us >= options_.missing_chunk_grace_us;
         }
-        if (window) {
-          const auto& disk = task.work.target.replica.target;
-          if (std::ranges::count(window->busy, disk) >= ServiceOptions::kPhysicalPerDisk) {
-            skipped = true;
-            continue;
-          }
-          window->busy.push_back(disk);
+        if (window && !window->Assign(task.work)) {
+          skipped = true;
+          continue;
         }
         ++task.work.ticket.claim_generation;
         task.expires = tx.NowMicros() + options_.claim_lease_us;
@@ -142,7 +172,6 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
   work_stage_calls_[Claim].fetch_add(1, std::memory_order_relaxed);
   work_stage_us_[Claim].fetch_add(kytestore::SystemUtil::MonotonicMicros() - start, std::memory_order_relaxed);
   if (window) {
-    window->busy.resize(occupied);
     window->next = s.ok() ? std::move(next) : StoreKey{Table::Ready};
   }
   if (s.ok()) out = std::move(batch);
@@ -377,6 +406,48 @@ Status Service::Maintain(const Call& c, uint32_t limit) {
   });
 }
 
+void Service::ExecuteBatch(const Call& call, std::span<WorkResult> items) {
+  if (items.size() == 1) {
+    ExecuteWork(call, items.front());
+    return;
+  }
+  std::array<kytestore::protocol::DiskSeal, kytestore::protocol::kDiskSealBatch> decisions;
+  for (size_t i = 0; i < items.size(); ++i) {
+    const auto& w = items[i].work;
+    const auto& slot = w.target.replica;
+    const auto& seal = std::get<SealWork>(w.action);
+    decisions[i] = {w.ticket.task_id,           slot.unit_chunk_id, slot.unique_id,
+                    w.ticket.decision_revision, seal.seal_time,     seal.seal_length};
+  }
+  const auto start = kytestore::SystemUtil::MonotonicMicros();
+  control::ReplyHint hint;
+  auto physical = call;
+  physical.reply_hint = &hint;
+  uint64_t confirmed = 0;
+  auto status = chunks_.SealBatch(physical, items.front().work.target.replica, std::span(decisions).first(items.size()),
+                                  confirmed);
+  if (status.code == KYTESTORE_UNSUPPORTED) {
+    for (auto& item : items) ExecuteWork(call, item);
+    return;
+  }
+  if (status.ok() && (confirmed >> items.size())) status = {KYTESTORE_PROTOCOL_ERROR, "unexpected Seal result bits"};
+  for (size_t i = 0; i < items.size(); ++i) {
+    auto& item = items[i];
+    if (!status.ok()) {
+      item.executed = status;
+      if (hint.scope == control::FailureScope::Dependency) item.evidence = ResolutionFailed{};
+    } else if (confirmed & (UINT64_C(1) << i)) {
+      item.evidence = UnitWorkReceipt{item.work.target, decisions[i].revision, decisions[i].end, true};
+    } else {
+      item.executed = {KYTESTORE_OUTCOME_UNKNOWN, "disk did not confirm this Seal in the batch"};
+    }
+  }
+  seal_rpc_batches_.fetch_add(1, std::memory_order_relaxed);
+  seal_rpc_slots_.fetch_add(items.size(), std::memory_order_relaxed);
+  work_stage_calls_[Execute].fetch_add(1, std::memory_order_relaxed);
+  work_stage_us_[Execute].fetch_add(kytestore::SystemUtil::MonotonicMicros() - start, std::memory_order_relaxed);
+}
+
 void Service::ExecuteWork(const Call& c, WorkResult& item) {
   const auto start = kytestore::SystemUtil::MonotonicMicros();
   const auto& w = item.work;
@@ -420,7 +491,8 @@ void Service::CountWork(const Call& c, const WorkResult& item, const Status& rep
 // the claim generation. A late worker must not publish into a replacement binding.
 Status Service::ProcessReplicaWork(const Call& c, std::string_view worker, uint32_t limit, uint32_t& processed) {
   processed = 0;
-  if (!limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid physical work budget"};
+  if (!limit || limit > ServiceOptions::kMaxWorkClaim)
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid physical work budget"};
   Status result;
   std::vector<ReplicaWork> work;
   while (processed < limit) {
@@ -457,12 +529,14 @@ std::string Service::WorkMetricsText() const {
   for (size_t i = 0; i < StageCount; ++i) out.Sample(work_stage_calls_[i].load(), {{"stage", stages[i]}});
   out.Family("kytestore_metaserver_physical_stage_microseconds");
   for (size_t i = 0; i < StageCount; ++i) out.Sample(work_stage_us_[i].load(), {{"stage", stages[i]}});
+  out.Family("kytestore_metaserver_physical_seal_rpc_batches");
+  out.Sample(seal_rpc_batches_.load(), {});
+  out.Family("kytestore_metaserver_physical_seal_batched_slots");
+  out.Sample(seal_rpc_slots_.load(), {});
   out.Family("kytestore_metaserver_healthy_seal_batches");
   out.Sample(healthy_batches_.load(), {});
   out.Family("kytestore_metaserver_batched_seal_receipts");
   out.Sample(healthy_receipts_.load(), {});
-  out.Family("kytestore_metaserver_writer_seal_receipts");
-  out.Sample(writer_seal_receipts_.load(), {});
   out.GaugeFamily("kytestore_metaserver_last_due_page_age_microseconds");
   out.Sample(last_due_age_us_.load());
   chunks_.ConnectionMetrics(out);

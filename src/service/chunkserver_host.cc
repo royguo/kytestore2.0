@@ -242,7 +242,6 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
       clients, {node_id, {config.membership.advertise_address, 0}, {disk_id}, config.membership.interval_seconds});
   PhotonChunkServer server(store, std::move(rpc));
   server.SetMembership(&membership);
-  membership.OnSealReport([&] { scheduler.Notify(MaintenanceTask::DiskSealReceipts); });
   store.ConfigureRepair(config.repair);
   if (topology) server.SetRepairer(&repairer.emplace(store, *topology, repair_peers));
   ChunkScrubber scrubber(store, directory, repairer ? &*repairer : nullptr);
@@ -349,7 +348,6 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
           }
           return r;
         }},
-       {Task::DiskSealReceipts, 0, [&](const auto&) { return membership.FlushSeals(); }, true},
        {Task::Retention, periods[Task::Retention],
         [&](const auto& stopping) { return journal.PruneObsolete(stopping); }},
        {Task::BlobAudit, periods[Task::BlobAudit],
