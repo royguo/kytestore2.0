@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 73fa787 and ab5b345, PG schema 15 | [Physical Seal claims, worker count and disk client reuse](#batched-physical-seal) | 2026-11-30 |
 | 1cbecd1, PG schema 15 | [Single-node MS throughput against the EC_UAW 4+2 target](#single-ms-uaw4-2) | 2026-11-30 |
 | 5f3cd2f, PG schema 15 | [EC_UAW 4+2 capacity and Seal throughput](#uaw4-2-capacity) | 2026-11-30 |
 | a5c86c1, PG schema 15 | [Group-local lifecycle revisions and transaction costs](#group-local-decisions) | 2026-11-30 |
@@ -32,6 +33,25 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="batched-physical-seal"></a>
+
+## Batched physical Seal and disk client reuse
+
+On 2026-11-30 (UTC+8), the experimental branch at `73fa787` ran the same single-MS workload as `1cbecd1` on the same 32-vCPU VM. The MS used four foreground RPC workers, eight PostgreSQL connections and 16 physical execution lanes. The disk-backed PostgreSQL 15.19 primary used synchronous commit, fsync and full-page writes. One real RS advertised 128 disk identities on eight nodes. The simulated CS returned a valid receipt immediately. The benchmark verified the final EOF and every durable slot after draining the catalog. Each entry is the median of three fresh catalogs with 32 clients, 96 four-GiB Blobs, 1,536 Groups and 12,288 physical receipts per trial. [Baseline](#single-ms-uaw4-2) · [Trial data](samples/metaserver/73fa787-seal-pipeline.csv)
+
+| Completion boundary | Target/s | Baseline, 512 KiB | Batched, 512 KiB | Batched, 256 KiB |
+|---|---:|---:|---:|---:|
+| Foreground four-GiB Blob lifecycles | 64 | 40.24 | 40.18 | 39.76 |
+| Groups with all eight physical receipts | 1,024 | 23.46 | 81.76 | 86.04 |
+| Committed physical receipts from first Create through final drain | 8,192 | 187.68 | 654.10 | 688.33 |
+| Physical receipts during backlog drain alone | 8,192 | 190.74 | 681.54 | 724.33 |
+
+The default worker improved complete physical receipt throughput by 3.49× at 512 KiB. It reached 7.98% of target, equivalent to 20.44 GiB/s of logical writes under the sizing assumptions. Group size stays at 256 MiB under both stripe sizes. The 512 KiB trials left 11,000 or more tickets at the final foreground response. Across these trials the claim stage took 12.98–13.54 s and reporting took 4.77–5.25 s. Approximately 8.2 physical receipts were committed per successful batch. These counters measure time in the coordinator, including SQL execution and waits. They do not isolate PostgreSQL disk latency. Distributed scaling on a shared primary is unmeasured. [Stage counters](samples/metaserver/73fa787-seal-stages.csv)
+
+Using the same foreground configuration and 512 KiB stripes, setting `--physical-workers=32` raised the median to **1,130 receipts/s** and 141.25 Groups/s, with 38.72 foreground Blobs/s. The drain-only rate was 1,204 receipts/s. That is 1.73× the default worker throughput and 13.8% of the target, leaving a 7.25× gap. Each trial verified all 12,288 receipts. This is a control-plane comparison with an immediate CS response. Validate the larger pool against real target disks before changing the default. Reproduce with the node runner's `--physical-workers 32` option. [32-lane comparison](samples/metaserver/ab5b345-seal-workers32.csv)
+
+The bound adapter used two shared Photon threads and four connections for 128 operations on four real SPDK AIO ChunkServers. It recorded 124 cache hits. Throughput varied by operation and depth. In a separate three-replica trial, MS committed both healthy Seal receipts while the remaining CS was suspended. Its receipt committed 26 ms after that CS resumed. [Connection samples](samples/metaserver/73fa787-seal-transport.csv) · [Outage sample](samples/metaserver/73fa787-seal-outage.csv) · [Runner](../../tests/benchmarks/metaserver_seal_aio.py)
 
 <a id="single-ms-uaw4-2"></a>
 

@@ -1,0 +1,2 @@
+healthy_slots,paused_slots,healthy_receipts_ms,returned_receipt_ms,readback_bytes
+2,1,100,26,4096

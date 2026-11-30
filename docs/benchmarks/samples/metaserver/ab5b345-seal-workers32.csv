@@ -1,0 +1,13 @@
+round,workload,clients,blobs,stripe_kib,phase,completed,seconds,per_second,p50_us,p99_us,physical_workers
+1,mixed,32,96,512,blob_lifecycle,96,2.49435,38.4871,777400,1179816,32
+1,mixed,32,96,512,complete_groups,1536,9.65408,159.104,,,32
+1,mixed,32,96,512,complete_seals,12288,9.65408,1272.83,,,32
+1,mixed,32,96,512,drain_backlog,9816,7.14674,1373.49,,,32
+2,mixed,32,96,512,blob_lifecycle,96,2.47955,38.7167,779868,1098972,32
+2,mixed,32,96,512,complete_groups,1536,11.0827,138.594,,,32
+2,mixed,32,96,512,complete_seals,12288,11.0827,1108.75,,,32
+2,mixed,32,96,512,drain_backlog,10336,8.59028,1203.22,,,32
+3,mixed,32,96,512,blob_lifecycle,96,2.44886,39.2019,771965,1056652,32
+3,mixed,32,96,512,complete_groups,1536,10.8746,141.247,,,32
+3,mixed,32,96,512,complete_seals,12288,10.8746,1129.98,,,32
+3,mixed,32,96,512,drain_backlog,10133,8.41327,1204.41,,,32
