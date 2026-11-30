@@ -43,17 +43,19 @@ struct RepairTopology {
   uint64_t trim_revision = 0;             // Revision of the discard decision.
   uint64_t target_uid = 0;                // Expected current local incarnation.
   uint64_t group_id = 0;                  // Logical group containing the target.
+  uint64_t namespace_id = 0;              // Owning MS namespace. Zero for a standalone topology provider.
   std::optional<meta::ReadTail> tail;     // Partial-stripe evidence for UAW.
   uint64_t formal_prefix = UINT64_MAX;    // Bytes per formal unit protected by ordinary parity.
   uint64_t source_revision = 0;           // Revalidate donors before authorizing a new installation.
   static constexpr size_t kMaxDiscardRanges = 1024;
   bool SameTarget(const RepairTopology& next) const {
-    return revision == next.revision && placement_revision == next.placement_revision &&
-           trim_revision == next.trim_revision && target_uid == next.target_uid && group_id == next.group_id &&
-           tail == next.tail && formal_prefix == next.formal_prefix && options == next.options &&
-           ec.data_units == next.ec.data_units && ec.parity_units == next.ec.parity_units &&
-           ec.stripe_size_bytes == next.ec.stripe_size_bytes && final_state == next.final_state &&
-           length == next.length && seal_time == next.seal_time && discarded == next.discarded;
+    return namespace_id == next.namespace_id && revision == next.revision &&
+           placement_revision == next.placement_revision && trim_revision == next.trim_revision &&
+           target_uid == next.target_uid && group_id == next.group_id && tail == next.tail &&
+           formal_prefix == next.formal_prefix && options == next.options && ec.data_units == next.ec.data_units &&
+           ec.parity_units == next.ec.parity_units && ec.stripe_size_bytes == next.ec.stripe_size_bytes &&
+           final_state == next.final_state && length == next.length && seal_time == next.seal_time &&
+           discarded == next.discarded;
   }
   bool ValidDiscardRanges() const noexcept {
     if (discarded.empty()) return true;

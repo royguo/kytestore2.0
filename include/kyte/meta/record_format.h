@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 9;
+  static constexpr uint8_t kVersion = 10;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -45,12 +45,13 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, BlobRecord>)
       io(v.state, v.owner, v.epoch, v.next_index, v.active, v.prepared, v.deleted, v.recovering, v.pending,
          v.requested_end, v.last_frozen_group);
-    else if constexpr (std::is_same_v<U, GroupRecord>)
-      io(v.blob, v.state, v.chunk, v.confirmed, v.last_request_sn, v.source_revision, v.durable, v.freeze_operation_id,
-         v.previous_redo_end, v.fence_tasks, v.fences, v.observations, v.installation_watches, v.repair_revisions,
-         v.delete_revisions, v.creation_tag, v.isolated_slots, v.binding_revision, v.incidents, v.verify_task,
-         v.seal_digest, v.verified_tail);
-    else if constexpr (std::is_same_v<U, SlotIncident>)
+    else if constexpr (std::is_same_v<U, GroupRecord>) {
+      io(v.blob, v.state, v.chunk, v.confirmed, v.last_request_sn, v.last_decision_revision, v.source_revision,
+         v.durable, v.freeze_operation_id, v.previous_redo_end, v.fence_tasks, v.fences, v.observations,
+         v.installation_watches, v.repair_revisions, v.delete_revisions, v.creation_tag, v.isolated_slots,
+         v.binding_revision, v.incidents, v.verify_task, v.seal_digest, v.verified_tail);
+      if (!v.ValidDecisionRevisions()) Invalid();
+    } else if constexpr (std::is_same_v<U, SlotIncident>)
       io(v.slot, v.task_id, v.first_failed_us, v.spare, v.authority, v.failed_spare_node, v.avoid_until_us);
     else if constexpr (std::is_same_v<U, CheckChunkWork>)
       io(v.writer_epoch, v.consider_spare);
@@ -131,7 +132,7 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, RepairView>)
       io(v.chunk, v.sources, v.revisions, v.unchanged, v.install_missing);
     else if constexpr (std::is_same_v<U, ReplicaRevisions>)
-      io(v.seal, v.placement, v.trim, v.sources);
+      io(v.namespace_id, v.group_id, v.seal, v.placement, v.trim, v.sources);
     else if constexpr (std::is_same_v<U, RepairSource>)
       io(v.chunk_id, v.replica);
     else if constexpr (std::is_same_v<U, PreparedChunkGroup>)

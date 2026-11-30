@@ -1,0 +1,105 @@
+#include <algorithm>
+#include <array>
+#include <barrier>
+#include <cassert>
+#include <thread>
+
+#include "metaserver_fixture.h"
+
+namespace kytestore::tests::metaserver_service {
+using namespace meta_fixture;
+
+void GroupDecisionContract(Fixture& f, MetadataStore& store) {
+  const auto first = f.SeedSealedGroup("local-decision-a");
+  const auto second = f.SeedSealedGroup("local-decision-b");
+  const auto group = [&](BlobId id) {
+    ReadView view;
+    assert(f.a->GetChunks(f.call, id, {0, 1}, view).ok());
+    assert(view.chunks.size() == 1);
+    return view.chunks.front().plan.key.chunk_id;
+  };
+  const uint64_t a = group(first), b = group(second);
+  RepairView left, right;
+  assert(f.a->GetRepairTopology(f.call, a, 0, {}, left).ok());
+  assert(f.b->GetRepairTopology(f.call, b, 0, left.revisions, right).ok());
+  assert(a != b && left.revisions.seal == 1 && right.revisions.seal == 1 && !right.unchanged);
+  const auto& target = left.chunk.plan.replicas.front();
+  assert(f.b->WatchInstallation(f.call, target.unit_chunk_id, target.target, target.unique_id, right.revisions).code ==
+         KYTESTORE_CONFLICT);
+  auto foreign = left.revisions;
+  ++foreign.namespace_id;
+  assert(f.b->WatchInstallation(f.call, target.unit_chunk_id, target.target, target.unique_id, foreign).code ==
+         KYTESTORE_CONFLICT);
+  assert(f.a->GetRepairTopology(f.call, a, 0, left.revisions, right).ok() && right.unchanged);
+
+  // A newer Trim and an MS restart leave the outstanding Seal tickets valid for their original group and UID.
+  std::vector<ReplicaWork> seals;
+  assert(f.a->ClaimWork(f.call, "seal", 6, seals).ok() && seals.size() == 6);
+  std::vector<ReplicaWork> own;
+  for (const auto& w : seals) {
+    assert(w.Operation() == ReplicaWork::Seal && w.ticket.decision_revision == 1);
+    if (w.target.chunk.chunk_id == a) own.push_back(w);
+  }
+  assert(own.size() == 3);
+  const auto other = std::ranges::find_if(seals, [&](const auto& w) { return w.target.chunk.chunk_id == b; });
+  assert(other != seals.end());
+  WorkEvidence wrong;
+  assert(f.chunks.ApplyWork(f.call, *other, wrong).ok());
+  assert(f.b->ReportWork(f.call, own[0].ticket, other->target, {}, wrong).code == KYTESTORE_CONFLICT);
+  assert(f.b->ReportWork(f.call, own[0].ticket, own[0].target, {}, wrong).code == KYTESTORE_CONFLICT);
+  const DiscardedPages page{0, 1};
+  const auto op = f.Mut();
+  TrimDecision trim;
+  assert(f.a->RecordChunkTrim(op, a, 1, {&page, 1}, trim).ok() && trim.revision == 2);
+  f.Restart();
+  assert(f.b->RecordChunkTrim(op, a, 1, {&page, 1}, trim).ok() && trim.revision == 2);
+
+  // Both services may accept receipts for separate slots. Each newly durable donor advances the same group
+  // exactly once, including a replay after a serializable transaction loses its race.
+  std::array<WorkEvidence, 2> evidence;
+  std::array<Status, 2> results;
+  std::barrier start(2);
+  for (unsigned i = 0; i < 2; ++i) assert(f.chunks.ApplyWork(f.call, own[i], evidence[i]).ok());
+  const auto report = [&](Service& ms, unsigned i) {
+    return ms.ReportWork(f.call, own[i].ticket, own[i].target, {}, evidence[i]);
+  };
+  std::thread peer([&] {
+    start.arrive_and_wait();
+    results[1] = report(*f.b, 1);
+  });
+  start.arrive_and_wait();
+  results[0] = report(*f.a, 0);
+  peer.join();
+  for (unsigned i = 0; i < 2; ++i) {
+    assert(results[i].ok() || results[i].code == KYTESTORE_BUSY);
+    assert(report(*f.a, i).ok());
+  }
+  assert(store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    const auto& g = tx.Required<GroupRecord>({Table::Group, a});
+                    assert(g.last_decision_revision == 4 && g.source_revision == 4 && g.chunk.seal_revision == 1 &&
+                           g.chunk.trim.revision == 2 && g.durable[own[0].target.replica.slot] &&
+                           g.durable[own[1].target.replica.slot]);
+                    assert(tx.Required<GroupRecord>({Table::Group, b}).last_decision_revision == 1);
+                    return {};
+                  })
+             .ok());
+
+  // Exhaustion rejects only this group's new decision. Its Seal and the other group's progress survive.
+  assert(store
+             .Run(f.call, true,
+                  [&](Transaction& tx) -> Status {
+                    auto g = tx.Required<GroupRecord>({Table::Group, b});
+                    g.last_decision_revision = UINT64_MAX;
+                    tx.Put({Table::Group, b}, std::move(g));
+                    return {};
+                  })
+             .ok());
+  assert(f.b->RecordChunkTrim(f.Mut(), b, 1, {&page, 1}, trim).code == KYTESTORE_METADATA_LIMIT_EXCEEDED);
+  assert(f.b->GetRepairTopology(f.call, b, 0, {}, right).ok() && right.revisions.seal == 1 && !right.revisions.trim);
+  WorkEvidence last;
+  assert(f.chunks.ApplyWork(f.call, own[2], last).ok());
+  assert(f.b->ReportWork(f.call, own[2].ticket, own[2].target, {}, last).ok());
+}
+}  // namespace kytestore::tests::metaserver_service

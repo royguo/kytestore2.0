@@ -63,7 +63,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  // Writer renewals identify the Blob so final removal can cut off further grants.
-  static constexpr std::string_view kMagic = "KBI9";
+  // Repair authority carries its namespace and logical Group ID.
+  static constexpr std::string_view kMagic = "KBI10";
 };
 }  // namespace kyte::protocol

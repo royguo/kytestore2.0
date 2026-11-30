@@ -199,7 +199,8 @@ void MetadataGcRecoveryAndFaults() {
     unit.unique_id = 191;
     unit.target = {f.root.disks.front().node_id, f.root.disks.front().disk_id};
     g.chunk.plan.replicas.push_back(unit);
-    g.delete_revisions = {7};
+    g.last_decision_revision = 7;
+    g.delete_revisions = {g.last_decision_revision};
     tx.Put({Table::Group, group}, g);
     MetadataGc::Member(tx, blob, group, 0);
     MetadataGc::Schedule(tx, Table::Group, group);

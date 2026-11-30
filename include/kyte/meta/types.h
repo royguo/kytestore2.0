@@ -123,7 +123,7 @@ struct SealedChunk {
   ChunkPlan plan;                  // Physical layout and Blob start.
   uint64_t mapped_length = 0;      // Visible bytes from blob_start after any tail truncation.
   uint64_t seal_length = 0;        // Length certified by the seal in bytes.
-  uint64_t seal_revision = 0;      // Authority revision deciding the seal.
+  uint64_t seal_revision = 0;      // Seal decision revision scoped to this logical group.
   uint64_t seal_time = 0;          // Timestamp fixed by that decision.
   TrimDecision trim;               // MS-authoritative discarded ranges.
   std::optional<UawProgress> uaw;  // Proof for a sealed partial UAW stripe.

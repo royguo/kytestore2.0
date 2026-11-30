@@ -1,9 +1,11 @@
+#include <algorithm>
 #include <cassert>
 #include <type_traits>
 
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/client.h"
 #include "kyte/meta/maintenance.h"
+#include "kyte/protocol/meta_io.h"
 
 namespace kytestore::tests::metaserver_api {
 using namespace kyte::meta;
@@ -15,6 +17,21 @@ static_assert(std::is_base_of_v<BlobCatalog, BlobMetadataClient>);
 static_assert(std::is_abstract_v<MaintenanceClient> && std::is_abstract_v<ReplicaInspectionClient>);
 
 int Entry(int, char**) {
+  using Wire = kyte::protocol::MetaIoWire;
+  const ReplicaRevisions expected{7, 42, 3, 1, 0, 4};
+  RowWriter body;
+  body(expected);
+  Wire::Header header{Wire::Op::RepairTopology, expected.namespace_id, 1000};
+  kyte::protocol::ControlFrame::Frame frame;
+  Wire::Encode(header, body.data, frame);
+  assert(Wire::Decode(frame, header) && header.size == body.data.size());
+  ReplicaRevisions decoded;
+  RowReader reader(body.data);
+  reader(decoded);
+  assert(reader.bytes.empty() && decoded == expected);
+  std::copy_n("KBI9", 4, frame.begin());
+  assert(!Wire::Matches(frame));  // The earlier repair format carried unscoped numeric revisions.
+
   const std::string longest(KYTESTORE_BLOB_NAME_MAX_BYTES, static_cast<char>(0xff));
   BlobCreateOptions options{1, ReplicaType::Replica, longest};
   assert(BlobValidation::ValidateCreate(options) == KYTESTORE_OK);

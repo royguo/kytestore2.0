@@ -62,14 +62,14 @@ void Service::ScheduleRepair(Transaction& tx, GroupRecord& g, size_t i) {
   if (g.repair_revisions[i]) return;
   const auto request = ReplicaHealthPolicy::RepairScope(g, i);
   if (!request) return;
-  g.repair_revisions[i] = NextDecision(tx);
+  g.repair_revisions[i] = g.NextDecision();
   Enqueue(tx, g, g.chunk.plan.replicas[i], RepairWork{*request, g.chunk.plan.writer_epoch}, g.repair_revisions[i]);
 }
 
 void Service::PublishReplicaRoutes(Transaction& tx, BlobRecord& owner, GroupRecord& g) {
   ++owner.state.map_version;
   Save(tx, owner);
-  if (g.state == GroupState::Sealed) g.source_revision = NextDecision(tx);
+  if (g.state == GroupState::Sealed) g.source_revision = g.NextDecision();
 }
 
 Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint64_t sn,
@@ -109,7 +109,7 @@ Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint6
       }
       if (g.state == GroupState::Retired && !g.delete_revisions[o.slot] &&
           o.info.disposition.phase != kytestore::ChunkPhase::LogicalDeleted) {
-        g.delete_revisions[o.slot] = NextDecision(tx);
+        g.delete_revisions[o.slot] = g.NextDecision();
         Enqueue(tx, g, g.chunk.plan.replicas[o.slot], DeleteWork{}, g.delete_revisions[o.slot]);
       }
       ScheduleRepair(tx, g, o.slot);
@@ -166,8 +166,7 @@ Status Service::WatchInstallation(const Call& c, uint64_t id, const kytestore::C
     });
     const auto* b = tx.Get<BlobRecord>({Table::Blob, g.blob.low});
     if (!b || b->deleted || plan.blob_start < b->state.first_valid_offset || unit == plan.replicas.end() ||
-        g.RetiringBinding(unit->slot) || g.binding_revision != revisions.placement ||
-        g.chunk.seal_revision != revisions.seal || g.chunk.trim.revision != revisions.trim)
+        g.RetiringBinding(unit->slot) || !g.Revisions().SameTarget(revisions))
       return {KYTESTORE_CONFLICT, "repair decision changed during staging"};
     const auto bit = UINT64_C(1) << unit->slot;
     if (!(g.installation_watches & bit)) {
@@ -217,7 +216,7 @@ Status Service::RepairDecision(const Call& c, uint64_t id, uint16_t slot, const 
       view.install_missing = true;
     }
     view.chunk.eligible_slots = ReplicaHealthPolicy::ReadableSlots(*g);
-    view.revisions = {g->chunk.seal_revision, g->binding_revision, g->chunk.trim.revision, g->source_revision};
+    view.revisions = g->Revisions();
     view.unchanged = known && *known == view.revisions;
     for (const auto& r : p.replicas) {
       if (r.slot != slot && (view.chunk.eligible_slots & (uint64_t{1} << r.slot)) && r.unique_id && g->durable[r.slot])
@@ -264,7 +263,7 @@ Status Service::AdoptRepair(Transaction& tx, BlobRecord& owner, GroupRecord& g, 
   if (replaced || was_readable != ReplicaHealthPolicy::CanReadSlot(g, i))
     PublishReplicaRoutes(tx, owner, g);
   else  // An in-place installation can change donor data under the same UID.
-    g.source_revision = NextDecision(tx);
+    g.source_revision = g.NextDecision();
   g.durable[i] = true;
   if (g.chunk.uaw) g.chunk.uaw->units[i].unit.unique_id = bound.unique_id;
   return {};

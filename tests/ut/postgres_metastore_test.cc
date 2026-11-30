@@ -127,7 +127,8 @@ static void AtomicCreateContract(MetaStoreOptions config) {
   assert(f.a->CreateBlob(f.Mut(), options("incomplete-batch"), id).code == KYTESTORE_CORRUPTION && !id.low);
   Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER skip_test_alias"));
   assert(f.b->LookupBlobId(f.call, "incomplete-batch", id).code == KYTESTORE_NOT_FOUND);
-  Ok(db->Write("UPDATE kyte_schema_versions SET version=13 WHERE component='metaserver'"));
+  Ok(db->Write("UPDATE kyte_schema_versions SET version=? WHERE component='metaserver'",
+               {uint64_t(SqlMetadataStore::kPostgresSchemaVersion - 1)}));
   assert(f.a->CreateBlob(f.Mut(), options("old-schema"), id).code == KYTESTORE_UNAVAILABLE && !id.low);
   assert(first.ApplySchema().code == KYTESTORE_CONFLICT && second.CheckSchema().code == KYTESTORE_CONFLICT);
   Ok(db->Write("UPDATE kyte_schema_versions SET version=" + std::to_string(SqlMetadataStore::kPostgresSchemaVersion) +
@@ -293,6 +294,13 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   const auto op = f.Mut();
   const CommitChunkGroupRequest request{
       {pos, f.chunks.Write(active.active, "hello")}, next.plan.key, active.active.key, f.chunks.CreateUnits(next)};
+  // Reject the candidate after validating the old EOF. Only the rejection may survive the savepoint rollback.
+  auto bad = request;
+  std::get<std::vector<uint64_t>>(bad.staged).front() = 0;
+  const auto bad_op = f.Mut();
+  CommittedChunkGroup committed;
+  const auto invalid = f.a->CommitChunkGroup(bad_op, bad, committed);
+  assert(invalid.code == KYTESTORE_CONFLICT && !committed.active.key.chunk_id);
 
   // Fail while inserting Seal work, after the transaction has claimed the receipt and accepted the old tail.
   SqlPool admin(config);
@@ -305,7 +313,6 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
       db->Admin("CREATE TRIGGER abort_test_seal BEFORE INSERT ON ms_records FOR EACH ROW WHEN "
                 "(get_byte(NEW.record_key,0)=" +
                 std::to_string(static_cast<unsigned>(Table::Work)) + ") EXECUTE FUNCTION abort_test_seal()"));
-  CommittedChunkGroup committed;
   const auto rejected = f.a->CommitChunkGroup(op, request, committed);
   assert(rejected.code == KYTESTORE_BUSY && rejected.cause_code == KYTESTORE_CONFLICT &&
          rejected.message.find("test Seal serialization") != std::string::npos && !committed.active.key.chunk_id);
@@ -322,18 +329,48 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
       const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
       assert(b.active == (published ? next.plan.key.chunk_id : active.active.key.chunk_id) &&
              b.prepared == (published ? 0 : next.plan.key.chunk_id));
+      const auto& old = tx.Required<GroupRecord>({Table::Group, active.active.key.chunk_id});
+      assert(old.confirmed == (published ? 5u : 0u) && old.last_decision_revision == uint64_t(published) &&
+             old.chunk.seal_revision == old.last_decision_revision);
+      // Independent Blobs must never contend on a namespace-wide Seal counter.
+      assert(!tx.Find({Table::Sequence, 0, 0, "decision"}));
       for (auto table : {Table::Work, Table::Ready, Table::GcMember})
         assert(tx.Keys({table}, {table, UINT64_MAX}, 4).size() == (published ? 3u : 0u));
       return {};
     }));
   };
   verify(false);
+  // A transaction can lose its durable settings after the entry check. The final guard must roll back the
+  // provisional decision and its work, leaving the same operation eligible for a healthy retry.
+  Ok(
+      db->Admin("CREATE OR REPLACE FUNCTION abort_test_seal() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN PERFORM set_config('synchronous_commit','off',true); RETURN NEW; END $$"));
+  assert(f.b->CommitChunkGroup(op, request, committed).code == KYTESTORE_UNAVAILABLE);
+  Ok(f.a->QueryOperation(
+      f.call, {op.operation_id, MutationMethod::CommitChunkGroup, id, Arguments().Add(request).Hash()}, state));
+  assert(std::holds_alternative<OperationNotRecorded>(state));
+  verify(false);
   Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER abort_test_seal"));
-  Ok(f.b->CommitChunkGroup(op, request, committed));
+  lose_commit_reply = true;
+  assert(f.b->CommitChunkGroup(op, request, committed).code == KYTESTORE_OUTCOME_UNKNOWN);
+  assert(!lose_commit_reply && !committed.active.key.chunk_id);
+  Ok(f.a->CommitChunkGroup(op, request, committed));
   CommittedChunkGroup replay;
-  Ok(f.a->CommitChunkGroup(op, request, replay));
+  Ok(f.b->CommitChunkGroup(op, request, replay));
   assert(replay.active.key == next.plan.key && replay.map_version == committed.map_version &&
          replay.append_offset == 5);
+  const auto repeated_error = f.b->CommitChunkGroup(bad_op, bad, replay);
+  assert(repeated_error.code == invalid.code && repeated_error.message == invalid.message &&
+         !replay.active.key.chunk_id);
+  assert(second
+             .Run(f.call, true,
+                  [&](Transaction& tx) -> Status {
+                    auto old = tx.Required<GroupRecord>({Table::Group, active.active.key.chunk_id});
+                    old.last_decision_revision = 0;
+                    tx.Put({Table::Group, active.active.key.chunk_id}, std::move(old));
+                    return {};
+                  })
+             .code == KYTESTORE_CORRUPTION);
   verify(true);
   SuccessorPrepareRetry(f, view.owner, committed, second, *db);
 }
@@ -495,6 +532,12 @@ int Entry(int, char**) {
   Ok(second.CheckSchema());
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
+  {
+    constexpr uint64_t scope = 74;
+    SqlMetadataStore writer(config, scope), peer(config, scope);
+    Fixture f(writer, peer, scope);
+    metaserver_service::GroupDecisionContract(f, writer);
+  }
   NameLookupContract(config);
   TransactionContract(first, second, call);
   IdRange ids;

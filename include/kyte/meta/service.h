@@ -134,7 +134,6 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   }
   static StoreKey OpKey(uint64_t, OperationId);
   // Revisions order authoritative decisions and advance atomically with the catalog mutation.
-  static uint64_t NextDecision(Transaction&);
   Status Load(Transaction&, BlobId, BlobRecord&) const;
   static void Save(Transaction&, const BlobRecord&);
   static void Save(Transaction&, const GroupRecord&);

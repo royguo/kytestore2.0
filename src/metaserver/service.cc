@@ -58,14 +58,6 @@ Status Service::Transact(const Call& call, Access access, const std::function<St
 StoreKey Service::OpKey(uint64_t scope, OperationId id) {
   return {Table::Operation, scope, id.high, std::to_string(id.low)};
 }
-uint64_t Service::NextDecision(Transaction& tx) {
-  StoreKey key{Table::Sequence, 0, 0, "decision"};
-  const auto* current = tx.Get<uint64_t>(key);
-  const uint64_t high = current ? *current : 0;
-  if (high == UINT64_MAX) throw std::overflow_error("metadata decision revision exhausted");
-  tx.Put(std::move(key), high + 1);
-  return high + 1;
-}
 // Check the persistent decision by operation ID and argument digest. When a preflight is needed it runs
 // outside the write transaction. Check replay again inside the transaction before recording effects and result.
 Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t scope, const Arguments& args,

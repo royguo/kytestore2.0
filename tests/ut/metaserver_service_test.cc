@@ -701,6 +701,10 @@ struct Cases {
     ++stale.sources;
     assert(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, stale).code ==
            KYTESTORE_CONFLICT);
+    stale = rev;
+    ++stale.group_id;
+    assert(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, stale).code ==
+           KYTESTORE_CONFLICT);
     Ok(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, rev));
     Ok(f.a->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id, rev));
     assert(f.b->AuthorizeInstall(f.call, spare.unit_chunk_id, spare.target, installed.info.unique_id + 1, rev).code ==
@@ -1434,6 +1438,8 @@ void GroupBatchContract(Fixture& f, MetadataStore& store) {
 }
 int Entry(int, char**) {
   IdAllocatorContract();
+  Fixture decisions;
+  GroupDecisionContract(decisions, decisions.store);
   Fixture batch;
   GroupBatchContract(batch, batch.store);
   Fixture gc;

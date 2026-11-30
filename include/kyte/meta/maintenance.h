@@ -25,10 +25,17 @@ struct RepairSource {
 };
 
 struct ReplicaRevisions {
-  uint64_t seal = 0;       // Authoritative seal decision revision.
-  uint64_t placement = 0;  // Revision of physical bindings.
-  uint64_t trim = 0;       // Revision of the authoritative discard list.
-  uint64_t sources = 0;    // Revision of eligible repair donors.
+  uint64_t namespace_id = 0;  // MS namespace containing this repair decision.
+  uint64_t group_id = 0;      // Stable logical Group ID within the namespace, shared by all its physical units.
+  uint64_t seal = 0;          // Seal decision within this group, zero before Seal.
+  uint64_t placement = 0;     // Revision of physical bindings.
+  uint64_t trim = 0;          // Revision of the authoritative discard list.
+  uint64_t sources = 0;       // Revision of eligible repair donors.
+  // A refreshed donor set can still describe the same target for in-place installation.
+  bool SameTarget(const ReplicaRevisions& other) const {
+    return namespace_id == other.namespace_id && group_id == other.group_id && seal == other.seal &&
+           placement == other.placement && trim == other.trim;
+  }
   bool operator==(const ReplicaRevisions&) const = default;
 };
 struct RepairView {
@@ -133,7 +140,7 @@ struct ChunkProbe {
 struct WorkTicket {
   uint64_t task_id = 0;            // Stable ID of the persistent background job.
   uint64_t claim_generation = 0;   // Claim generation used to reject late worker replies.
-  uint64_t decision_revision = 0;  // Authority revision the worker must apply.
+  uint64_t decision_revision = 0;  // Decision within the target logical group. All slots of one Seal share it.
 };
 struct ReplicaWork {
   enum Kind : unsigned {

@@ -28,7 +28,7 @@ void Service::StoreWork(Transaction& tx, ReplicaWork work, uint64_t ready_at, St
 }
 bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
   const auto slot = w.target.replica.slot;
-  if (slot >= g.chunk.plan.replicas.size()) return false;
+  if (w.target.chunk != g.chunk.plan.key || slot >= g.chunk.plan.replicas.size()) return false;
   if (std::holds_alternative<VerifyTailWork>(w.action))
     return g.state == GroupState::Active && g.verify_task == w.ticket.task_id &&
            w.ticket.decision_revision == g.freeze_operation_id;
@@ -40,8 +40,7 @@ bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
     const auto it = std::ranges::find(g.incidents, slot, &SlotIncident::slot);
     return g.state == GroupState::Sealed && it != g.incidents.end() && it->task_id == w.ticket.task_id && it->spare &&
            SameUnit(w.target.replica, *it->spare, true) && it->authority == install->authority &&
-           g.binding_revision == install->authority.placement && g.chunk.seal_revision == install->authority.seal &&
-           g.chunk.trim.revision == install->authority.trim;
+           g.Revisions().SameTarget(install->authority);
   }
   if (!SameUnit(w.target.replica, g.chunk.plan.replicas[slot], true)) return false;
   if (std::holds_alternative<CheckChunkWork>(w.action)) {
@@ -275,7 +274,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (deletion) {
         if (deletion->creation_tag) {
           // Persist the observed local UID before a subsequent task can remove it.
-          g.delete_revisions[i] = NextDecision(tx);
+          g.delete_revisions[i] = g.NextDecision();
           Enqueue(tx, g, bound, DeleteWork{}, g.delete_revisions[i]);
         } else {
           g.delete_revisions[i] = 0;
@@ -283,7 +282,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       }
       if (auto* seal = std::get_if<SealWork>(&w.action)) {
         if (receipt->physical_end != seal->seal_length) return {KYTESTORE_CONFLICT, "wrong durable unit end"};
-        if (!g.durable[i] && !seal->admit) g.source_revision = NextDecision(tx);
+        if (!g.durable[i] && !seal->admit) g.source_revision = g.NextDecision();
         g.durable[i] = true;
         if (seal->admit && g.state == GroupState::Sealed) {
           const auto bit = UINT64_C(1) << i;

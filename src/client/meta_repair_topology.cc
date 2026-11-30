@@ -14,8 +14,8 @@ Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& 
                                  [&](const auto& r) { return r.target == target_ && r.unit_chunk_id == id; });
   if (!meta::BlobValidation::ValidatePlan(p).ok() || unit == p.replicas.end() ||
       (view.install_missing == bool(unit->unique_id)) || !chunk.seal_revision ||
-      view.revisions.seal != chunk.seal_revision || !view.revisions.placement ||
-      view.revisions.trim != chunk.trim.revision ||
+      view.revisions.group_id != p.key.chunk_id || view.revisions.seal != chunk.seal_revision ||
+      !view.revisions.placement || view.revisions.trim != chunk.trim.revision ||
       (p.replica_type == meta::ReplicaType::EcUaw) != chunk.uaw.has_value() ||
       (chunk.uaw && chunk.uaw->units.size() != p.replicas.size()))
     return {Code::kConflict, "invalid sealed MS repair decision"};
@@ -37,6 +37,7 @@ Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& 
   plan.source_revision = view.revisions.sources;
   plan.discarded = chunk.trim.ranges;
   plan.group_id = p.key.chunk_id;
+  plan.namespace_id = view.revisions.namespace_id;
   if (chunk.uaw) {
     plan.formal_prefix = chunk.uaw->parity_prefix / p.ec.data_units;
     if (chunk.uaw->protected_length > chunk.uaw->parity_prefix) plan.tail = meta::ReadTail::From(0, p, *chunk.uaw);
@@ -82,13 +83,15 @@ Result MetaRepairTopologyClient::Request(uint64_t id, RepairTopology* out, const
   root::ServiceDirectory directory;
   auto status = roots_.Discover(directory, budget);
   if (!status.ok()) return status;
+  if (expected && expected->namespace_id != directory.namespace_id)
+    return {Code::kNamespaceMismatch, "repair decision belongs to a different MS namespace"};
   peers_.ReplaceEndpoints(directory.metaservers);
   meta::RowWriter body;
   body(id, target_);
   if (expected)
     body(staged_uid ? staged_uid : expected->target_uid,
-         meta::ReplicaRevisions{expected->revision, expected->placement_revision, expected->trim_revision,
-                                expected->source_revision});
+         meta::ReplicaRevisions{expected->namespace_id, expected->group_id, expected->revision,
+                                expected->placement_revision, expected->trim_revision, expected->source_revision});
   return peers_.Call(
       budget, expected ? control::Replay::IdempotentMutation : control::Replay::ReadOnly,
       [&](const kytestore::ChunkServerEndpoint& peer, const IoDeadline& deadline) -> control::AttemptResult {
@@ -128,7 +131,7 @@ Result MetaRepairTopologyClient::Request(uint64_t id, RepairTopology* out, const
           }
           meta::RepairView view;
           read(view);
-          if (!read.bytes.empty()) meta::RecordFormat::Invalid();
+          if (view.revisions.namespace_id != request.scope || !read.bytes.empty()) meta::RecordFormat::Invalid();
           return {Translate(id, view, *out)};
         } catch (const meta::StoreFailure&) {
           return control::AttemptResult::Transport({Code::kProtocolError, "invalid MS repair record"}, false);

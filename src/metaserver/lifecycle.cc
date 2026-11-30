@@ -14,7 +14,7 @@ void Service::Retire(Transaction& tx, GroupRecord& g, bool batch_deletes) {
   MetadataGc::Schedule(tx, Table::Group, g.chunk.plan.key.chunk_id);
   CancelInstalls(tx, g);
   g.incidents.clear();
-  const auto revision = NextDecision(tx);
+  const auto revision = g.NextDecision();
   if (frozen_tail) {
     g.chunk.seal_revision = revision;
     g.chunk.seal_time = tx.NowMicros();
@@ -81,7 +81,7 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
   g.state = GroupState::Sealed;
   g.chunk.mapped_length = mapped;
   g.chunk.seal_length = g.confirmed;
-  g.chunk.seal_revision = NextDecision(tx);
+  g.chunk.seal_revision = g.NextDecision();
   g.chunk.seal_time = tx.NowMicros();
   const auto& slots = g.chunk.plan.replicas;
   // A healthy group needs exactly one Seal per slot. Publish every ticket and both indexes in the map transaction.
@@ -168,7 +168,7 @@ Status Service::RecordChunkTrim(const Mutation& m, uint64_t id, uint64_t revisio
                   }
                   if (merged.size() > 1024) return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "too many disjoint trim ranges"};
                   if (merged != g.chunk.trim.ranges) {
-                    g.chunk.trim = {NextDecision(tx), std::move(merged)};
+                    g.chunk.trim = {g.NextDecision(), std::move(merged)};
                     CancelInstalls(tx, g);
                     ++b.state.map_version;
                     for (const auto& r : g.chunk.plan.replicas) {
@@ -198,7 +198,7 @@ void Service::BeginFence(Transaction& tx, BlobRecord& b) {
   } else {
     b.recovering = true;
     auto g = Group(tx, b.active);
-    g.freeze_operation_id = NextDecision(tx);
+    g.freeze_operation_id = g.NextDecision();
     g.fences.resize(g.chunk.plan.replicas.size());
     g.fence_tasks.resize(g.fences.size());
     FenceWork fence{b.epoch, g.freeze_operation_id, g.chunk.plan.ec};

@@ -97,7 +97,8 @@ struct GroupRecord {
   SealedChunk chunk;                          // Layout, mapped length and authoritative seal data.
   uint64_t confirmed = 0;                     // Group-relative checked-in byte boundary.
   uint64_t last_request_sn = 0;               // Most recent accepted writer request sequence.
-  uint64_t source_revision = 0;               // Revision of the repair donor set.
+  uint64_t last_decision_revision = 0;        // Highest lifecycle revision issued by this logical group, zero if none.
+  uint64_t source_revision = 0;               // Group-local decision that last changed the repair donor set.
   uint64_t isolated_slots = 0;                // Bitmask excluding physical slots from published routes.
   uint64_t binding_revision = 1;              // Revision of the current physical bindings.
   std::vector<SlotIncident> incidents;        // Sparse, at most one per slot.
@@ -114,6 +115,25 @@ struct GroupRecord {
   uint64_t installation_watches = 0;       // One durable post-install observation per physical slot.
   std::vector<uint64_t> repair_revisions;  // Most recent repair decision per slot.
   std::vector<uint64_t> delete_revisions;  // Conditional deletion decision per slot.
+  // Advance on the locked group and persist it with its work. Existing tickets remain valid against their own
+  // action and slot revisions. Replacing a physical binding preserves this counter.
+  uint64_t NextDecision() {
+    if (last_decision_revision == UINT64_MAX)
+      throw StoreFailure{{KYTESTORE_METADATA_LIMIT_EXCEEDED, "group decision revision exhausted"},
+                         static_cast<int>(Table::Group),
+                         chunk.plan.key.chunk_id};
+    return ++last_decision_revision;
+  }
+  bool ValidDecisionRevisions() const {
+    const auto issued = [this](uint64_t revision) { return revision <= last_decision_revision; };
+    return issued(chunk.seal_revision) && issued(chunk.trim.revision) && issued(freeze_operation_id) &&
+           issued(source_revision) && std::ranges::all_of(repair_revisions, issued) &&
+           std::ranges::all_of(delete_revisions, issued);
+  }
+  ReplicaRevisions Revisions() const {
+    return {blob.high,        chunk.plan.key.chunk_id, chunk.seal_revision,
+            binding_revision, chunk.trim.revision,     source_revision};
+  }
   // A nonzero delete revision on a sealed group retires this particular binding
   // at writer succession. The slot remains available for a verified replacement.
   bool RetiringBinding(size_t slot) const {
