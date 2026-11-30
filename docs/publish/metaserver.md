@@ -172,7 +172,7 @@ MS records one random nonzero creation tag with each private placement before th
 
 ### Physical Seal and Freeze execution
 
-Clean writer Close commits the final Group mappings, public EOF, writer release, idle session retirement, replay result and physical tickets in one MS transaction. The SDK can release its handle after receiving the adopted EOF and map version. Each physical ticket becomes eligible at the canonical Seal time. A new MS process can discover every outstanding ticket through the ready index. [Close transaction](../../src/metaserver/lifecycle.cc) · [SDK Close](../../src/sdk/blob_io.cc)
+Clean writer Close commits the final Group mappings, public EOF, writer release, idle session retirement, replay result and physical tickets in one MS transaction. The SDK can release its handle after receiving the adopted EOF and map version. Each physical ticket becomes eligible at the canonical Seal time. Deploy the matching SDK, MS and CS wire versions together. A new MS process can discover every outstanding ticket through the ready index. [Close transaction](../../src/metaserver/lifecycle.cc) · [SDK Close](../../src/sdk/blob_io.cc)
 
 ```mermaid
 sequenceDiagram

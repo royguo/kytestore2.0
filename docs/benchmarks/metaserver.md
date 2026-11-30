@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 97258ad and ad8343e, PostgreSQL schema 19 | [MS-owned physical Seal after Close](#worker-owned-seals) | 2026-11-30 |
 | d00c2f9 working tree, PostgreSQL schema 19 | [Seal receipts with process-only deletion logging](#seal-process-log) | 2026-11-30 |
 | d00c2f9, PostgreSQL schema 18 | [SQL commands and row waits in a disk Seal report](#disk-seal-sql) | 2026-11-30 |
 | d00c2f9, PostgreSQL schema 18 | [MetaServer capacity with PostgreSQL on disk and tmpfs](#ms-postgres-capacity) | 2026-11-30 |
@@ -39,6 +40,48 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="worker-owned-seals"></a>
+
+## MS-owned physical Seal after Close
+
+On 2026-11-30 (UTC+8), we compared writer delivery and CS push confirmations at `97258ad` with the MS worker at `ad8343e`. Both Release builds used Clang 16, libc++, PostgreSQL 15.19 on tmpfs, committed WAL, 32 MiB shared buffers and a 128 MiB WAL target. The host exposed 32 CPUs. Each condition ran three times on fresh databases. Tables give the median of the per-run statistics. P99 is per RPC type within a run.
+
+### Catalog and worker under load
+
+One RS, one MS, 32 foreground RPC workers, 16 physical workers and eight MS pool connections served 16 concurrent writers. Placement covered 128 disks across eight nodes. Each 4 GiB EC_UAW 4+2 Blob used a 512 KiB stripe and 16 Groups, each with four 64 MiB data Chunks, two parity Chunks and two redo Chunks. The driver supplied acknowledged write progress. The baseline simulated an immediate disk Seal and reported it over loopback. The worker arm called a mock disk adapter with immediate responses. Both exercised the actual Close RPC, MS transactions and PostgreSQL. The driver verified every EOF, all eight durable slots per Group, writer release and an empty ready index. [Control samples](samples/metaserver/ad8343e-worker-seal-control.csv)
+
+| Blobs per run | Delivery | Foreground lifecycles/s | Close RPC P99 | Confirmed slots/s, including drain | Pending at foreground completion | Time to drain the remainder |
+|---:|---|---:|---:|---:|---:|---:|
+| 48 | Disk push | 45.54 | 477 ms | 5,428 | 608 | 0.062 s |
+| 48 | MS worker | 54.83 | 484 ms | 1,551 | 6,144 | 3.215 s |
+| 384 | Disk push | 49.81 | 634 ms | 6,203 | 312 | 0.091 s |
+| 384 | MS worker | 62.78 | 804 ms | 1,783 | 42,243 | 21.210 s |
+
+The longer run generated 49,152 physical decisions. The worker spent a median 21.23 s in claims, 4.71 s recording results and 0.052 s in the mock execution stage. A claim moves a ready key to the lease expiry and updates the ticket generation. Completion updates each affected Group, completes the tickets and removes their leased ready keys. The previous delivery path could accept healthy confirmations under the claim written by Close. The new worker sent a median of 42,475 slots in 14,823 multi-item calls. Other slots took individual calls. The maximum observed age of the first overdue ready key during drain was a median of 21.39 s. Sampling starts at foreground completion and excludes future-due leases.
+
+An aggregate logical rate of 3 GiB/s at this geometry needs 96 confirmations/s. The reference target of 128 SSDs delivering 3 GiB/s of physical writes each corresponds to 256 GiB/s of logical writes and 8,192 confirmations/s for full stripes. The worker sustained 21.8% of the latter target in this single-MS catalog test. Evidence of sustained confirmation throughput and a bounded queue age under representative foreground load is the acceptance criterion for that deployment. Multi-host storage, network latency and multiple concurrent MS coordinators require separate measurement.
+
+### Public SDK with explicit Sync
+
+Eight concurrent SDK writers each completed four 32 MiB Blobs in waves. Each Blob received 512 KiB Appends, an explicit Sync with verified EOF and a Close. This fixture used the public SDK, real loopback MS and CS RPCs, and eight RAM-backed CS processes. The same public-ABI probe ran with each revision's SDK library and services. Each trial checked the first and last 4 KiB from a new handle, 256 physical confirmations and an empty ready index after the SDK process exited. These measurements cover a single private Group per Blob. [SDK samples](samples/metaserver/ad8343e-worker-seal-sdk.csv)
+
+| Delivery | Sync P99 | Close after Sync P99 | Acknowledged Append window | Complete Blob workload |
+|---|---:|---:|---:|---:|
+| Disk push | 60.94 ms | 24.58 ms | 1,877 MiB/s | 1,149 MiB/s |
+| MS worker | 59.22 ms | 14.79 ms | 1,536 MiB/s | 1,042 MiB/s |
+
+The shorter Sync P99 moved by 1.72 ms. Three local samples do not establish a Sync speedup. The SDK test includes data transfer, EC encoding and scheduling. Its throughput cannot isolate the cost of Seal. Cross-Group barriers waiting on an offline predecessor have a separate fault test. [Sync contract](../publish/sdk.md)
+
+Run the control driver with `--workload writer-seals` at the baseline revision and `--workload mixed` at the candidate. Keep the other arguments identical. Run the SDK probe with the benchmark targets built in Release mode.
+
+```bash
+python3 tests/benchmarks/metaserver_node_postgres.py --build "$BUILD_DIR" --workload mixed \
+  --clients 16 --blobs 384 --stripe-kib 512 --physical-workers 16 --rpc-workers 32 \
+  --ms-pool-size 8 --rounds 3 --output worker-control.csv
+python3 tests/benchmarks/sdk_writers_postgres.py --build "$BUILD_DIR" --writers 8 --waves 4 \
+  --total-mib 1024 --append-kib 512 --sync-before-close --rounds 3 --output worker-sdk.csv
+```
 
 <a id="seal-process-log"></a>
 
@@ -135,7 +178,7 @@ The six trials contained 12,204 accepted report transactions. Each began at `REA
 
 On 2026-11-30 (UTC+8), production revision `5f54c94` ran on a 32-vCPU Xeon Platinum 8582C Linux VM, built with Clang 16 and libc++ in Release mode. A real RS, one MS with four foreground RPC workers and 16 physical workers, and PostgreSQL 15.19 shared the host. PostgreSQL used an ext4 virtual disk, eight MS connections, 32 MiB shared buffers, fsync, full-page writes and synchronous commit. Each trial started with an empty namespace and 128 registered disk sessions across eight nodes. The three short worker-first trials preceded the three short writer-assisted trials. All performance trials ran sequentially.
 
-Each writer created and closed a 4 GiB EC_UAW 4+2 Blob with a default private grant of 16 Groups, a 512 KiB stripe and 64 MiB physical Chunks. The control driver supplied full-stripe write evidence and modeled zero CS storage time. The worker arm used the worker-first Close and separate session retirement. The writer arm called the production `CloseHandle` RPC. Each simulated disk sent its returned Seal decisions to the real MS over loopback, with one sender and at most 128 pending receipts per disk. A failed report left tickets for the ordinary five-second MS fallback. The simulated disks used native socket clients and a cold SDK endpoint cache on the first report. The fixture exercised RS lookup, MS validation and PostgreSQL commits. Device I/O, SDK-to-CS transfer and inter-host bandwidth require separate tests. [Driver](../../tests/benchmarks/metaserver_node_bench.cc) · [Disk sender](../../tests/benchmarks/metaserver_disk_reports.h)
+Each writer created and closed a 4 GiB EC_UAW 4+2 Blob with a default private grant of 16 Groups, a 512 KiB stripe and 64 MiB physical Chunks. The control driver supplied full-stripe write evidence and modeled zero CS storage time. The worker arm used the worker-first Close and separate session retirement. The writer arm called the production `CloseHandle` RPC. Each simulated disk sent its returned Seal decisions to the real MS over loopback, with one sender and at most 128 pending receipts per disk. A failed report left tickets for the ordinary five-second MS fallback. The simulated disks used native socket clients and a cold SDK endpoint cache on the first report. The fixture exercised RS lookup, MS validation and PostgreSQL commits. Device I/O, SDK-to-CS transfer and inter-host bandwidth require separate tests. The historical sender is available with `git show d00c2f9:tests/benchmarks/metaserver_disk_reports.h`. [Driver](../../tests/benchmarks/metaserver_node_bench.cc)
 
 | First Seal delivery | Concurrent writers | Blobs per trial | Foreground Blobs/s | Close P99 (ms) | Committed Seals/s including drain | Tickets pending at last foreground completion | Worker receipts across three trials |
 |---|---:|---:|---:|---:|---:|---:|---:|
