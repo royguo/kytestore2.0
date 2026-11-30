@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 1cbecd1, PG schema 15 | [Single-node MS throughput against the EC_UAW 4+2 target](#single-ms-uaw4-2) | 2026-11-30 |
 | 5f3cd2f, PG schema 15 | [EC_UAW 4+2 capacity and Seal throughput](#uaw4-2-capacity) | 2026-11-30 |
 | a5c86c1, PG schema 15 | [Group-local lifecycle revisions and transaction costs](#group-local-decisions) | 2026-11-30 |
 | e3c28ae, PG schema 14 | [Successor command costs and lifecycle decision scope](#postgres-group-command-audit) | 2026-11-30 |
@@ -31,6 +32,37 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="single-ms-uaw4-2"></a>
+
+## One MS serving the EC_UAW 4+2 write budget
+
+On 2026-11-30 (UTC+8), one networked MS ran its default four RPC workers, eight-connection foreground PostgreSQL pool and one physical worker. The benchmark used Release Clang 16 and libc++ on the 32-vCPU Xeon Platinum 8582C VM. The MS and a private PostgreSQL 15.19 primary shared the host. PostgreSQL used disk-backed ext4, 32 MiB shared buffers, fsync, full-page writes and synchronous commit. One local RS advertised eight nodes with 16 disk identities each. The SDK control client discovered the sole MS through RS and sent production RPCs over loopback. Lifecycle, ticket scheduling and receipt validation ran through the normal MS host. The simulated CS supplied allocation and Append evidence and returned valid Seal receipts immediately. Device bandwidth, data transfer and waits for CS are excluded. [Benchmark driver](../../tests/benchmarks/metaserver_node_bench.cc) · [Raw samples](samples/metaserver/1cbecd1-single-ms-uaw4-2.csv)
+
+The target is 256 GiB/s of sequential, full-stripe logical writes to 4 GiB Blobs. A 64 MiB physical Chunk and four data units give 256 MiB per Group for either 256 or 512 KiB stripes. A Blob uses 16 Groups, 15 explicit preparations and 128 physical unit Seals, including 32 redo unit Seals. Each foreground RPC rate below is the median of three fresh-catalog trials with 32 SDK clients, 160 independent Blobs per trial and 512 KiB stripes. Phases exercise one foreground method at a time while the normal MS maintenance threads continue running. [Capacity calculation](#uaw4-2-capacity)
+
+| Operation | Required/s | One MS/s | Measured / required |
+|---|---:|---:|---:|
+| CreateBlob | 64 | 1,455 | 22.7× |
+| CreateSession | 64 | 1,313 | 20.5× |
+| OpenWrite, including the first private Group | 64 | 1,224 | 19.1× |
+| Publish the first Group | 64 | 2,130 | 33.3× |
+| Prepare a successor | 960 | 2,319 | 2.42× |
+| Publish a successor and enqueue predecessor Seal work | 960 | 1,174 | 1.22× |
+| CloseWriter and enqueue final Seal work | 64 | 1,133 | 17.7× |
+| EndSession | 64 | 2,122 | 33.2× |
+
+In the mixed trials, 32 SDK clients created, opened, filled and closed 96 Blobs, including all 16 publications per Blob. Timing continued until the ready index was empty. The driver then verified the final EOF of every Blob and the durable receipt of each of its eight slots per Group. All three trials closed 1,536 Groups and recorded 12,288 physical Seals apiece. Across all 15 trials, 64,512 unit receipts were verified. There were no routine checkins, explicit Sync calls or recovery work in this workload.
+
+| Completion boundary | Required/s | One MS/s | Required / measured |
+|---|---:|---:|---:|
+| All foreground lifecycle RPCs for one full Blob, through EndSession | 64 Blobs | 40.24 Blobs | 1.59× |
+| All Groups published and all associated Seal receipts committed | 1,024 Groups | 23.46 Groups | 43.6× |
+| Physical unit Seal receipts, from the first Create through complete drain | 8,192 Seals | 187.7 Seals | 43.6× |
+
+The foreground-only completion rate corresponds to 161.0 GiB/s of logical space. Including background completion gives 5.87 GiB/s, or 2.29% of target. At the last foreground response, 11,915–12,037 of 12,288 unit tickets remained in the ready index (including active claims). The subsequent drain alone ran at 190.7 units/s. The three mixed measurement windows lasted 63.2–65.6 seconds. The complete-drain rate is a capacity estimate for this finite workload. These trials do not establish linear scaling of multiple MS instances on a shared primary. [Physical work loop](../../src/metaserver/metaserver.cc) · [Claim and receipt transactions](../../src/metaserver/maintenance.cc)
+
+Three additional 16-Blob mixed runs for each of the two stripe sizes confirmed the same 2,048 sealed units per run. To repeat the 96-Blob experiment, set `KYTE_TEST_PG_DATA_ROOT` to a directory on the intended database device. Build the `metaserver_node_bench` and `kytestore_rootserver` targets. Run `python3 tests/benchmarks/metaserver_node_postgres.py --build BUILD --output results.csv --workload mixed --clients 32 --blobs 96 --stripe-kib 512`. The runner provisions its own local PG and RS. Use `--workload phases --blobs 160` for the per-operation table. [Runner](../../tests/benchmarks/metaserver_node_postgres.py)
 
 <a id="uaw4-2-capacity"></a>
 
