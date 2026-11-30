@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 8887acc, PG schema 14 | [Foreground transaction counts for a new group](#postgres-group-transaction-counts) | 2026-11-30 |
 | 02ffad2, PG schema 14 | [Chunk Group preparation, publication and rotation](#postgres-group-operations) | 2026-11-30 |
 | 19e94a1 → bc6e478, PG schemas 13 and 14 | [PostgreSQL CreateBlob through two MetaServers](#postgres-create-rpc) | 2026-11-29 |
 | 5281f7e, MS schema 13 | [Placing ID reservations in the catalog](#allocator-placement) | 2026-11-29 |
@@ -26,6 +27,21 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="postgres-group-transaction-counts"></a>
+
+## Foreground transaction counts for a new group
+
+On 2026-11-30 (UTC+8), `metaserver_group_bench` ran against a local, disk-backed PostgreSQL 15.19 primary using the Release build at `8887acc`. Each phase exercised a different operation on the same set of independent Blobs. The three layouts were Replica 3, EC_AW 8+3 and EC_UAW 8+3 with three redo units. Each unit had 64 MiB capacity and EC used 512 KiB stripes. The production MS service consumed fixture placement and CS receipts. Each trial verified the new mapping, adopted EOF, operation replay through the other MS and predecessor Seal tickets. [Benchmark driver](../../tests/benchmarks/metaserver_group_bench.cc)
+
+| Healthy path | Placement read commands | Candidate write commands | Publication write commands | Total commands | Catalog transactions |
+|---|---:|---:|---:|---:|---:|
+| First group, starting at OpenWrite | 9 | 14 | 14 | 37 | 3 |
+| Successor, starting at PrepareChunkGroup | 7 | 14 | 21 | 42 | 3 |
+
+Each layout ran 32 operations per phase with a single caller and produced the same command counts. Counts come from complete, warmed connection checkouts in the PostgreSQL statement log. They include transaction control, authority and schema checks, and the pool's session reset. The separate CreateBlob and CreateSession operations, background ID refills and worker transactions fall outside the measured group phases. A healthy name lookup on the same build issued one guarded SELECT and one pool reset.
+
+At 32 callers, 192 independent EC_UAW successor publications completed after 4,643 PostgreSQL serialization retries. The server log identified the namespace decision key in 4,629 locking-read failures. At eight callers it identified that key in 703 of 705 failures over 128 publications. These counts cover the MS catalog phase with generated CS receipts. They measure contention when writers cross group boundaries together. [Decision counter](../../src/metaserver/service.cc) · [Seal publication](../../src/metaserver/lifecycle.cc)
 
 <a id="postgres-group-operations"></a>
 

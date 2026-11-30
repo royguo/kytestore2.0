@@ -40,6 +40,8 @@ Workers select due tickets with `FOR UPDATE SKIP LOCKED`. PostgreSQL and the usu
 
 ### Publishing a group
 
+Creating a Blob publishes its name and ID. Opening the first write handle then creates a writer session and installs the first group before returning. The same writer can append to its active group until it needs a successor. At that boundary the calling Append waits for the successor to be published. [SDK writer](../../src/sdk/blob_io.cc) · [Writer sessions](../../src/sdk/blob_sessions.cc)
+
 OpenWrite, PrepareChunkGroup and CommitChunkGroup claim their operation receipt by unique key before changing the Blob. A replay on another MS validates the argument digest and can recover the original result. When a business rejection rolls back a newly inserted claim, MS claims the key again or returns the decision already recorded by a competing request. The first candidate and its commit skip the predecessor lookup when the locked Blob still has its initial mapping revision and empty history. A previously published Blob retains the indexed lookup when it has no active group.
 
 Placement takes the exact number of new Chunk IDs from the local cache. One catalog transaction then inserts the group and its physical reverse mappings together. Replica slots share a Chunk ID. Each EC slot, including redo, receives its own physical ID. A healthy predecessor's Seal tickets, ready keys and GC membership keys are inserted together with the map change. Each ticket can still be claimed and acknowledged separately. Fenced or damaged predecessors retain the per-slot ordering of inspection, Seal and repair. ID exhaustion or a collision with an existing immutable key rolls back the transaction. [Group allocation](../../src/metaserver/groups.cc) · [Operation replay](../../src/metaserver/service.cc) · [Seal work](../../src/metaserver/lifecycle.cc)
@@ -51,17 +53,21 @@ sequenceDiagram
     participant DB as Metastore
     participant CS as Selected ChunkServers
     SDK->>MS: OpenWrite or PrepareChunkGroup
-    MS->>DB: Record the candidate, creation tag and writer epoch
+    MS->>DB: Read the operation receipt and placement inputs in one transaction
+    Note over MS: Select disks and take local IDs after releasing the connection
+    MS->>DB: Revalidate the writer and persist the private candidate and receipt
     MS-->>SDK: Candidate placement
     SDK->>CS: Create physical units in parallel
     CS-->>SDK: Per-disk instance identities
     SDK->>MS: CommitChunkGroup with the staged evidence
-    MS->>DB: Atomically publish the group and Blob boundary
+    MS->>DB: Bind the UIDs and atomically publish the new active group
     DB-->>MS: Commit confirmed
     MS-->>SDK: Active group and absolute append offset
     SDK->>CS: Append data and required protection
     CS-->>SDK: Per-unit receipts
 ```
+
+For a healthy new group with cached placement and IDs, these two SDK-to-MS calls use three catalog transactions. The first reads placement inputs, the second records the private candidate, and the third publishes the group after every physical Create succeeds. A new writer also uses a separate session transaction. During rotation the third transaction seals the predecessor in the catalog, records its offset mapping and queues its physical Seal work. The background worker claims and acknowledges that work after publication. [Transaction counts on PostgreSQL](../benchmarks/metaserver.md#postgres-group-transaction-counts)
 
 Readers observe published placements. A prepared successor becomes visible when MS commits the transition. The writer tracks acknowledged bytes locally and checks in its progress for independent readers. A repair in a sealed predecessor can advance the read-map version independently. Writer operations validate the live session and epoch, current group or transition predecessor, placement revision and sealed prefix.
 

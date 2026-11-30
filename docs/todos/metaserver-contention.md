@@ -26,13 +26,13 @@ Schema 13 gives Blob, Chunk, work tickets and session identities independent ran
 
 On 2026-11-30, 4,684 of 4,690 serialization retries on 32-way independent EC_UAW rotations failed on the same namespace decision key. First publication reached 3,995 calls/s and rotation reached 309 calls/s. Ordinary writes to an active group avoid both. [Current measurements](../benchmarks/metaserver.md#postgres-group-operations)
 
-| Priority | Candidate | Required checks |
+| Priority | Candidate | Status and verification |
 |---|---|---|
 | 1 | Shorten the transaction that holds the ordered decision key. Save predecessor progress and Seal together. Separately audit whether every safety consumer compares revisions within one group before considering per-group revisions. | Preserve the atomic predecessor EOF, new map, receipt and all work indexes. Verify rollback on a rejected write and replay through another MS. IDs from cached disjoint ranges cannot establish commit order. |
-| 2 | Combine receipt lookup and placement input preflight for OpenWrite and Prepare. Keep external RS lookup and waiting for local IDs outside the committing transaction. | Revalidate the owner, epoch, predecessor, candidate and digest at commit. A recorded operation must replay while RS is offline. Measure cold and warmed opens separately. |
-| 3 | Compare a guarded PostgreSQL name point lookup with the general read transaction. | Check namespace, schema and primary authority in the read snapshot, including missing names. Keep Stat consistent with an active group and measure it separately. |
+| 2 | Combine receipt lookup and placement inputs for OpenWrite and Prepare. | Merged on 2026-11-30 in `00b4520`. The read transaction ends before selecting disks or waiting for IDs. Tests count both foreground transactions and replay a recorded candidate through a peer while RS is unavailable. |
+| 3 | Read a Blob name with one guarded PostgreSQL point lookup. | Merged on 2026-11-30 in `8887acc`. Native tests cover concurrent changes, missing names, schema and primary checks, and corrupt values. |
 
-For each candidate, compare the same binaries and durable settings in alternating order. Review p99, correctness and retries alongside throughput. Keep a change only if its benefit justifies its complexity.
+The remaining decision concerns predecessor publication. On the merged revision, 4,629 of 4,643 serialization retries at 32 callers were attributable to the namespace decision key. Verify the ordering required by each consumer before changing that key. [Merged revision measurements](../benchmarks/metaserver.md#postgres-group-transaction-counts)
 
 ## Physical placement of ID high-water marks
 
