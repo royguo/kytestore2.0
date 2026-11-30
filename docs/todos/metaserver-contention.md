@@ -44,6 +44,10 @@ On 2026-11-30, experimental revision `a5c86c1` moved the counter into the owning
 
 The next candidate is to validate predecessor progress and candidate bindings in memory, then write the predecessor once at Seal. Exercise a rejected binding, failover after COMMIT, and stale ownership before considering a savepoint-free group fast path. Independently measure combining the final authority check with the receipt write. A shared schema lock acquired at entry lasts through COMMIT. The primary and durability check must still cover configuration changes while the transaction waited. [Real PostgreSQL regression](../../tests/ut/postgres_metastore_test.cc)
 
+### Foreground and physical-worker capacity
+
+The 4+2 UAW trial on `5f3cd2f` recorded 1,655 successor publications/s with 32 callers. One physical worker drained 102–208 Seal tickets/s with mock CS receipts across six runs. Validate concurrent foreground work and real CS Seal at 96 tickets/s for the nominal 3 GiB/s logical target and at 192 tickets/s for headroom. Record ready-queue age and the slowest dependency, then size the worker pool. Investigate OpenWrite independently: all three 32-caller trials had P99 above 1.8 s, compared with about 136 ms at eight callers. [Capacity model and raw samples](../benchmarks/metaserver.md#uaw4-2-capacity)
+
 ## Physical placement of ID high-water marks
 
 Deferred on 2026-11-29 at `5281f7e`. MS already has one logical reservation contract for Blob, Chunk, task and session IDs. MySQL keeps at most four allocator rows per namespace in a dedicated table. The common schema-version table also serves RS and has its own bootstrap lifetime. In six paired real-MS trials, moving the allocator into catalog keys changed median default Create throughput by −1.9%, with overlapping run ranges and a higher Create p99. [Service measurements](../benchmarks/metaserver.md#allocator-placement)
