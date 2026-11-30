@@ -1,0 +1,47 @@
+#pragma once
+
+#include <atomic>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+
+#include "../client/pooled_chunk_client.h"
+#include "kyte/io_deadline.h"
+#include "kyte/meta/maintenance.h"
+#include "kyte/protocol/openmetrics_counters.h"
+#include "kyte/root/client.h"
+
+namespace kyte::meta {
+// Each live entry owns the bound CS client for one disk. Cold discovery and dialing run outside the cache mutex.
+class ControlDisks {
+ public:
+  ControlDisks(root::RootServerClient& roots, std::string seeds, unsigned depth)
+      : roots_(roots), seeds_(std::move(seeds)), depth_(depth) {}
+  Status Get(const Call&, const ReplicaSlot&, const v2::local::IoDeadline&, std::shared_ptr<kytestore::ChunkSdk>&);
+  void Metrics(protocol::OpenMetricsCounters&) const;
+
+ private:
+  struct Entry {
+    kytestore_resolver_config_t resolver{};       // RS seeds and namespace retained for identity-checked reconnects.
+    kytestore::client::PooledChunkClient client;  // Closed before its resolver and the containing runtime.
+    std::condition_variable ready;                // Wakes concurrent callers after the first dial finishes.
+    Status status;                                // Shared outcome of the current opening attempt.
+    bool opening = true;                          // Entry exists before the potentially blocking RS lookup.
+    bool dependency = false;                      // Discovery failed before contacting the physical target.
+    uint64_t used = 0;                            // Monotonic access order for bounded idle eviction.
+  };
+  Status Dial(const Call&, const ReplicaSlot&, const v2::local::IoDeadline&, Entry&);
+  static constexpr size_t kMaxCachedDisks = 128;
+  static constexpr unsigned kNetworkThreads = 2;
+  root::RootServerClient& roots_;
+  const std::string seeds_;
+  const unsigned depth_;
+  std::once_flag init_;
+  std::unique_ptr<kytestore_io_pool, decltype(&kytestore_io_pool_destroy)> pool_{nullptr, kytestore_io_pool_destroy};
+  mutable std::mutex mutex_;
+  std::map<std::pair<std::string, std::string>, std::shared_ptr<Entry>> entries_;
+  uint64_t clock_ = 0;
+  std::atomic<uint64_t> hits_{}, dials_{}, evictions_{};
+};
+}  // namespace kyte::meta

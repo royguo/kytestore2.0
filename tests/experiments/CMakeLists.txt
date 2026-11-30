@@ -18,10 +18,9 @@ if(KYTE_ENABLE_MYSQL)
       set_target_properties(ec_append_receipt_shim PROPERTIES C_VISIBILITY_PRESET default
         LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
     endif()
-    kyte_experiment(kyte_metaserver_mapping_probe metaserver_mapping_probe.cc kyte_rootserver kyte_metaserver kytestore_client kytestore_chunkserver_client)
+    kyte_experiment(kyte_metaserver_mapping_probe metaserver_mapping_probe.cc kyte_rootserver kyte_meta_chunk_control)
     target_sources(kyte_metaserver_mapping_probe PRIVATE
-      "${PROJECT_SOURCE_DIR}/src/sdk/blob_directory.cc" "${PROJECT_SOURCE_DIR}/src/sdk/blob_control_executor.cc"
-      "${PROJECT_SOURCE_DIR}/src/metaserver/chunk_control.cc")
+      "${PROJECT_SOURCE_DIR}/src/sdk/blob_directory.cc" "${PROJECT_SOURCE_DIR}/src/sdk/blob_control_executor.cc")
     target_include_directories(kyte_metaserver_mapping_probe PRIVATE
       "${PROJECT_SOURCE_DIR}/src/sdk" "${PROJECT_SOURCE_DIR}/src/metaserver")
     target_compile_definitions(kyte_metaserver_mapping_probe PRIVATE KYTE_BLOB_DATA_CLIENT=1)

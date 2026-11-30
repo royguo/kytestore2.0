@@ -1,4 +1,5 @@
 #pragma once
+#include "control_disks.h"
 #include "kyte/io_deadline.h"
 #include "kyte/meta/store.h"
 #include "kyte/root/client.h"
@@ -9,7 +10,9 @@ namespace kyte::meta {
 // for the exact local instance selected by the metadata decision.
 class ChunkControl final : public ChunkControlClient {
  public:
-  explicit ChunkControl(root::RootServerClient& roots) : roots_(roots) {}
+  ChunkControl(root::RootServerClient& roots, std::string seeds, unsigned depth)
+      : roots_(roots), disks_(roots, std::move(seeds), depth) {}
+  void ConnectionMetrics(protocol::OpenMetricsCounters& out) const override { disks_.Metrics(out); }
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) override;
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override;
@@ -19,8 +22,8 @@ class ChunkControl final : public ChunkControlClient {
  private:
   static bool EndpointUnavailable(const kytestore::client::Result&);
   Status InspectBinding(const Call&, const ReplicaWork&, WorkEvidence&);
-  Status OpenDisk(const Call&, const ReplicaSlot&, const v2::local::IoDeadline&, kytestore::ChunkSdk&);
   static Status ReplicaDigest(kytestore::ChunkSdk&, uint64_t id, uint64_t uid, uint64_t begin, uint64_t end, Digest&);
   root::RootServerClient& roots_;
+  ControlDisks disks_;
 };
 }  // namespace kyte::meta

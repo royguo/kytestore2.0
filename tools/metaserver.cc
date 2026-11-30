@@ -22,6 +22,7 @@ int main(int argc, char** argv) {
   }
   v2::MetaServerNetworkOptions network;
   meta::ServiceOptions options;
+  std::string root_seeds;
   std::vector<root::ChunkServerEndpoint> metric_targets;
   for (int i = command == "schema" ? 3 : 2; i < argc; ++i) {
     std::string_view arg = argv[i];
@@ -30,8 +31,10 @@ int main(int argc, char** argv) {
     auto value = arg.substr(key.size() + 1);
     uint64_t n = 0;
     if (key == "--rootserver-endpoints" &&
-        root::MembershipPolicy::ParseEndpoints(value, network.rootserver_endpoints).ok())
+        root::MembershipPolicy::ParseEndpoints(value, network.rootserver_endpoints).ok()) {
+      root_seeds = value;
       continue;
+    }
     if (command == "metrics" && key == "--endpoint" &&
         root::MembershipPolicy::ParseEndpoints(value, metric_targets).ok() && metric_targets.size() == 1)
       continue;
@@ -113,7 +116,7 @@ int main(int argc, char** argv) {
   sigaddset(&signals, SIGINT);
   sigaddset(&signals, SIGTERM);
   if (pthread_sigmask(SIG_BLOCK, &signals, nullptr)) return 1;
-  meta::ChunkControl chunks(roots);
+  meta::ChunkControl chunks(roots, root_seeds, options.physical_workers);
   v2::MetaServer server;
   auto s = server.Initialize(db, network, chunks, options);
   if (s.ok()) s = server.Start();

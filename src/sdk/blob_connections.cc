@@ -7,15 +7,14 @@
 #include <algorithm>
 #include <bit>
 
+#include "../client/pooled_chunk_client.h"
+
 namespace kytestore::blob {
 using kyte::meta::ReadSlice;
 
-struct BlobDiskConnection : ChunkSdk {
+struct BlobDiskConnection : client::PooledChunkClient {
   memory::InstanceBudget::Lease charge;    // SDK memory reservation retained with this disk connection.
   kytestore_resolver_config_t resolver{};  // RootServer resolver configuration used on reconnect.
-  Status OpenBound(const ChunkSdkOptions& options, kytestore_io_pool* pool) {
-    return OpenWith(options, [pool](auto... args) { return kytestore_client_open_pooled(pool, args...); });
-  }
   ~BlobDiskConnection() { Close(); }
 };
 std::shared_ptr<BlobConnections::Entry> BlobConnections::RetireIdle() {

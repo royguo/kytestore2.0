@@ -20,39 +20,20 @@ class PhysicalAttempt {
  private:
   uint64_t previous_;
 };
-Status ChunkControl::OpenDisk(const Call& call, const ReplicaSlot& slot, const v2::local::IoDeadline& limit,
-                              kytestore::ChunkSdk& disk) {
-  root::ChunkServerEndpoint ep;
-  auto r = roots_.Resolve(slot.target.node_id, slot.target.disk_id, ep, limit.Remaining());
-  if (!r.ok()) {
-    if (call.reply_hint && (r.control_hint.scope != control::FailureScope::Request || r.transport_failure ||
-                            (r.code != root::Code::kUnavailable && r.code != root::Code::kNotFound)))
-      call.reply_hint->scope = control::FailureScope::Dependency;
-    return {static_cast<kytestore_status_t>(r.code), std::move(r.message)};
-  }
-  kytestore::ChunkSdkOptions options;
-  options.host = ep.ip;
-  options.port = ep.port;
-  options.target = slot.target;
-  options.max_connections = 1;
-  options.timeout_us = std::min(limit.Remaining(), options.kMaxTimeoutUs);
-  if (!options.timeout_us) return {KYTESTORE_DEADLINE_EXCEEDED, "physical maintenance deadline"};
-  return disk.Open(options);
-}
 Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEvidence& evidence) {
   if (const auto* verify = std::get_if<VerifyTailWork>(&work.action)) {
     PhysicalAttempt attempt(call.timeout_us);
     VerifiedTail proof;
     auto read = [&](const ReplicaSlot& unit, uint64_t offset, size_t length, std::string& bytes) -> Status {
-      const v2::local::IoDeadline per_disk(std::max<uint64_t>(
+      PhysicalAttempt per_disk(std::max<uint64_t>(
           1, std::min(attempt.limit.Remaining(),
                       call.timeout_us / (verify->plan.ec.data_units + verify->plan.ec.parity_units))));
-      kytestore::ChunkSdk disk;
-      auto s = OpenDisk(call, unit, per_disk, disk);
+      std::shared_ptr<kytestore::ChunkSdk> disk;
+      auto s = disks_.Get(call, unit, per_disk.limit, disk);
       if (!s.ok()) return s;
       bytes.resize(length);
       uint64_t got = 0;
-      s = disk.ReadUnitInto(unit.unit_chunk_id, unit.unique_id, offset, bytes.data(), length, got);
+      s = disk->ReadUnitInto(unit.unit_chunk_id, unit.unique_id, offset, bytes.data(), length, got);
       if (!s.ok()) return s;
       if (got != length) return {KYTESTORE_CORRUPTION, "short frozen tail source"};
       if (unit.role == UnitRole::Redo) {
@@ -79,12 +60,12 @@ Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEv
   if (!slot.unique_id && !(remove && remove->creation_tag))
     return {KYTESTORE_CONFLICT, "unbound unit requires a private creation tag"};
   PhysicalAttempt attempt(call.timeout_us);
-  kytestore::ChunkSdk disk;
-  auto s = OpenDisk(call, slot, attempt.limit, disk);
+  std::shared_ptr<kytestore::ChunkSdk> disk;
+  auto s = disks_.Get(call, slot, attempt.limit, disk);
   if (!s.ok()) return s;
   if (repair) {
     kytestore::ChunkInfo info{};
-    s = disk.GetChunkInfo(slot.unit_chunk_id, info);
+    s = disk->GetChunkInfo(slot.unit_chunk_id, info);
     if (!s.ok()) return s;
     if (info.id != slot.unit_chunk_id || !info.unique_id || info.phase != KYTESTORE_PHASE_SEALED ||
         info.health != KYTESTORE_HEALTH_HEALTHY || info.readable_end != info.observed_size ||
@@ -107,24 +88,24 @@ Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEv
   if (remove && remove->creation_tag) {
     if (slot.unique_id) return {KYTESTORE_CONFLICT, "creation probe target already bound"};
     kytestore::ChunkInfo info{};
-    s = disk.InspectCreation(slot.unit_chunk_id, remove->creation_tag, info);
+    s = disk->InspectCreation(slot.unit_chunk_id, remove->creation_tag, info);
     if (!s.ok()) return s;
     if (info.id != slot.unit_chunk_id || !info.unique_id)
       return {KYTESTORE_CONFLICT, "invalid private creation receipt"};
     receipt.target.replica.unique_id = info.unique_id;
     receipt.creation_tag = remove->creation_tag;
   } else if (remove) {
-    s = disk.DeleteChunk(slot.unit_chunk_id, slot.unique_id);
+    s = disk->DeleteChunk(slot.unit_chunk_id, slot.unique_id);
     receipt.absent = s.code == KYTESTORE_NOT_FOUND;
     if (!s.ok() && !receipt.absent) return s;
   } else {
     if (seal->admit || (seal->seal_length == 0 && !seal->freeze.Empty())) {
       kytestore::ChunkInfo info{};
-      s = disk.GetChunkInfo(slot.unit_chunk_id, info);
+      s = disk->GetChunkInfo(slot.unit_chunk_id, info);
       if (!s.ok()) return s;
       if (info.unique_id != slot.unique_id) return {KYTESTORE_CONFLICT, "returning seal target changed"};
       if (info.phase != KYTESTORE_PHASE_SEALED) {
-        s = disk.FreezeChunk(slot.unit_chunk_id, slot.unique_id, seal->freeze, info);
+        s = disk->FreezeChunk(slot.unit_chunk_id, slot.unique_id, seal->freeze, info);
         if (!s.ok()) return s;
       }
       if (seal->admit && info.health != KYTESTORE_HEALTH_HEALTHY)
@@ -139,24 +120,24 @@ Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEv
             return {KYTESTORE_CORRUPTION, "invalid returning redo window"};
           std::string window(seal->seal_length - seal->proof->begin, 0), equation;
           uint64_t got = 0;
-          s = disk.ReadUnitInto(slot.unit_chunk_id, slot.unique_id, seal->proof->begin, window.data(), window.size(),
-                                got);
+          s = disk->ReadUnitInto(slot.unit_chunk_id, slot.unique_id, seal->proof->begin, window.data(), window.size(),
+                                 got);
           if (!s.ok()) return s;
           if (got == window.size() && protocol::UawTail::Parity(window, *seal->redo, work.target.chunk.chunk_id,
                                                                 seal->layout, slot.ordinal, equation))
             observed = TailVerification::Hash(equation);
         } else {
-          s = ReplicaDigest(disk, slot.unit_chunk_id, slot.unique_id, seal->proof->begin, seal->seal_length, observed);
+          s = ReplicaDigest(*disk, slot.unit_chunk_id, slot.unique_id, seal->proof->begin, seal->seal_length, observed);
           if (!s.ok()) return s;
         }
         if (observed != seal->proof->digest)
           return {KYTESTORE_CRC_FAILED, "returning source differs from adopted bytes"};
       }
     }
-    auto result = disk.SealChunk(slot.unit_chunk_id, {seal->seal_length, work.ticket.decision_revision, seal->seal_time,
-                                                      slot.unique_id, seal->freeze});
+    auto result = disk->SealChunk(slot.unit_chunk_id, {seal->seal_length, work.ticket.decision_revision,
+                                                       seal->seal_time, slot.unique_id, seal->freeze});
     if (!result.ok()) return result;
-    receipt.physical_end = seal->seal_length;
+    receipt.physical_end = result.info.observed_eof;
   }
   evidence = std::move(receipt);
   return {};
@@ -293,11 +274,11 @@ Status ChunkControl::InspectTail(const Call& call, const ChunkPlan& plan, uint64
   uint64_t observed = 0;
   for (size_t i = 0; i < count; ++i) {
     const auto& unit = plan.replicas[i];
-    kytestore::ChunkSdk disk;
-    auto s = OpenDisk(call, unit, attempt.limit, disk);
+    std::shared_ptr<kytestore::ChunkSdk> disk;
+    auto s = disks_.Get(call, unit, attempt.limit, disk);
     if (!s.ok()) return s;
     kytestore::ChunkInfo info{};
-    s = disk.GetChunkInfo(unit.unit_chunk_id, info);
+    s = disk->GetChunkInfo(unit.unit_chunk_id, info);
     if (!s.ok()) return s;
     if (info.id != unit.unit_chunk_id || info.unique_id != unit.unique_id || info.phase != KYTESTORE_PHASE_UNSEALED ||
         info.health != KYTESTORE_HEALTH_HEALTHY ||
@@ -336,12 +317,12 @@ Status ChunkControl::FenceTail(const Call& call, const FenceRequest& request, Fe
   const auto& slot = request.target.replica;
   if (!slot.unique_id) return {KYTESTORE_CONFLICT, "unbound frozen unit"};
   PhysicalAttempt attempt(call.timeout_us);
-  kytestore::ChunkSdk disk;
-  auto s = OpenDisk(call, slot, attempt.limit, disk);
+  std::shared_ptr<kytestore::ChunkSdk> disk;
+  auto s = disks_.Get(call, slot, attempt.limit, disk);
   if (!s.ok()) return s;
   kytestore::ChunkInfo info{};
-  s = disk.FreezeChunk(slot.unit_chunk_id, slot.unique_id,
-                       {request.writer.writer_epoch, request.writer.freeze_operation_id}, info);
+  s = disk->FreezeChunk(slot.unit_chunk_id, slot.unique_id,
+                        {request.writer.writer_epoch, request.writer.freeze_operation_id}, info);
   if (!s.ok()) return s;
   if (info.id != slot.unit_chunk_id || info.unique_id != slot.unique_id || info.phase != KYTESTORE_PHASE_FROZEN ||
       info.writer_epoch != request.writer.writer_epoch ||
@@ -364,7 +345,7 @@ Status ChunkControl::FenceTail(const Call& call, const FenceRequest& request, Fe
     const uint64_t window = protocol::UawRedo::WindowLimit(layout);
     const auto n = std::min(cut, window);
     std::string bytes;
-    s = disk.ReadChunk(slot.unit_chunk_id, cut - n, n, bytes);
+    s = disk->ReadChunk(slot.unit_chunk_id, cut - n, n, bytes);
     if (!s.ok()) return s;
     protocol::UawRedo redo;
     if (bytes.size() != n || !protocol::UawRedo::DecodeWindow(bytes, cut, request.target.chunk,
@@ -374,14 +355,14 @@ Status ChunkControl::FenceTail(const Call& call, const FenceRequest& request, Fe
         FrozenRedo{redo.stripe_begin, redo.version, redo.window_start, redo.previous_end, redo.visible, redo.digest};
   } else if (request.writer.digest_from && info.health == KYTESTORE_HEALTH_HEALTHY &&
              info.observed_size > *request.writer.digest_from) {
-    s = ReplicaDigest(disk, slot.unit_chunk_id, slot.unique_id, *request.writer.digest_from, info.observed_size,
+    s = ReplicaDigest(*disk, slot.unit_chunk_id, slot.unique_id, *request.writer.digest_from, info.observed_size,
                       receipt.content_digest);
     if (!s.ok()) return s;
   }
   if (receipt.redo || receipt.content_digest != Digest{}) {
     // Ordinary reads address a logical Chunk ID. Bind those bytes to the same frozen physical instance.
     kytestore::ChunkInfo after{};
-    s = disk.FreezeChunk(slot.unit_chunk_id, slot.unique_id, {info.writer_epoch, info.freeze_operation_id}, after);
+    s = disk->FreezeChunk(slot.unit_chunk_id, slot.unique_id, {info.writer_epoch, info.freeze_operation_id}, after);
     if (!s.ok()) return s;
     if (after.id != info.id || after.unique_id != info.unique_id ||
         after.lifecycle_chunk_journal_sn != info.lifecycle_chunk_journal_sn ||
