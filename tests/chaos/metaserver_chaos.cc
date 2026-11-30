@@ -429,6 +429,17 @@ void Scenario::Trial(unsigned trial) {
                                      [&](Service& ms, auto& d) { return ms.TruncateBlob(cut, id, bytes.size(), d); });
     Check(previous.adopted_end == bytes.size(), "truncate changed an earlier byte");
     CheckRead(id, bytes);
+  } else if (trial % 3 && replacement.candidate) {
+    // A foreign client cuts at the last published EOF. A physical inspection can be lost while the old owner
+    // has additional acknowledged bytes. The pending fence still has to protect the entire retained prefix.
+    WriterPosition next_pos{replacement.owner, replacement.view.state.map_version, replacement.append_offset};
+    auto new_group = install(*replacement.candidate, {next_pos, {}});
+    f_.chunks.Write(new_group.active, std::string(aw ? geometry.stripe_size_bytes : 23, 'z'));
+    const auto cut = f_.Mut();
+    auto adopted = Wait<AdoptedEnd>("fence foreign suffix at published EOF",
+                                    [&](Service& ms, auto& d) { return ms.TruncateBlob(cut, id, bytes.size(), d); });
+    Check(adopted.adopted_end == bytes.size(), "foreign cut changed the retained extent");
+    CheckRead(id, bytes);
   }
   // The new replica may not have been physically created when Delete fences its creation.
   m = f_.Mut();
@@ -447,8 +458,9 @@ void Scenario::Trial(unsigned trial) {
     f_.store.now = std::max(f_.store.now.load(), next_cleanup);
     f_.Pump();
     return f_.store.Run(f_.call, false, [&](Transaction& tx) {
-      if (!tx.Range({Table::Reclaim}, {Table::Reclaim, UINT64_MAX}, 1).empty())
-        return Status{KYTESTORE_BUSY, "prefix reclamation is still queued"};
+      if (!tx.Range({Table::Reclaim}, {Table::Reclaim, UINT64_MAX}, 1).empty() ||
+          !tx.Range({Table::Detached}, {Table::Detached, UINT64_MAX, UINT64_MAX}, 1).empty())
+        return Status{KYTESTORE_BUSY, "range reclamation is still queued"};
       // A missing private Create might still arrive. Only a positively inspected
       // UID can be deleted. Verify every remaining ticket against the physical oracle.
       for (const auto& [key, row] : tx.Range({Table::Ready}, {Table::Ready, UINT64_MAX, UINT64_MAX}, SIZE_MAX)) {

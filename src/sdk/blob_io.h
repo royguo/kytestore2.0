@@ -21,7 +21,9 @@ class BlobIo {
         id_(id),
         writer_(writer),
         progress_(lease_->progress) {}
-  Status Open();
+  Status Open(std::weak_ptr<BlobHandleState>);
+  Status Truncate(uint64_t end);
+  Status PublishForFrontCut(uint64_t before);
   void RefreshAfterWriteFailure() noexcept;
   bool CanBatch(bool append, uint64_t offset, size_t prefix, size_t total) const;
   Status Append(std::string_view, kytestore_blob_append_result_t&);
@@ -102,8 +104,10 @@ class BlobIo {
   Status RefillPrivate();
   Status ReplacePrivate();
   Status Publish(uint64_t&);
+  Status ApplyCut();
   void AcceptPrivateSync();
-  void DispatchSeals(std::vector<kyte::meta::GroupSealNotice>, BlobDirectory::Lease) noexcept;
+  void DispatchSeals(std::vector<kyte::meta::GroupSealNotice>, BlobDirectory::Lease,
+                     uint64_t retained_end = UINT64_MAX) noexcept;
   Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
   std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
   ChunkAppendResult AppendColumn(size_t slot, uint64_t offset, std::string_view first,
@@ -160,7 +164,13 @@ class BlobIo {
   std::string tail_;
   StripeEncoder encoder_;
   kyte::meta::OperationId close_id_{}, prepare_id_{}, sync_id_{}, replacement_id_{};
-  bool published_here_ = false;  // This handle received a successful Sync at its current EOF.
+  struct TailCut {
+    uint64_t end;                  // Absolute EOF requested by this handle.
+    bool surrender;                // Include the unchanged writer receipts on every retry of a clean surrender.
+    kyte::meta::OperationId id{};  // Assigned before first transmission, reused after an ambiguous reply.
+  };
+  std::optional<TailCut> pending_cut_;  // Survives ambiguous responses until MS confirms the same decision.
+  bool published_here_ = false;         // This handle received a successful Sync at its current EOF.
   std::optional<kyte::meta::ChunkKey> replace_candidate_;
   uint64_t failed_create_slots_ = 0;
   std::optional<Activation> activation_;

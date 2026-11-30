@@ -115,6 +115,7 @@ MetadataGc::Result MetadataGc::Sweep(Transaction& tx, Table type, uint64_t id, u
     if (!b->deleted || b->state.link_count) RecordFormat::Invalid();
     if (b->owner || b->active || b->prepared || b->pending || b->last_frozen_group || b->recovering ||
         tx.Find({Table::Reclaim, id}) || tx.Find({Table::RemovalLease, id}) ||
+        !tx.Range({Table::Detached, id}, {Table::Detached, id, UINT64_MAX}, 1).empty() ||
         !tx.Range({Table::Alias, id}, {Table::Alias, id, 1}, 1).empty() ||
         !tx.Range({Table::Mapping, id}, {Table::Mapping, id, UINT64_MAX}, 1).empty() ||
         !tx.Range({Table::GcMember, id}, MemberKey(id, UINT64_MAX, UINT64_MAX), 1).empty())

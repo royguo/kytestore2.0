@@ -32,7 +32,23 @@ Status BlobSessions::Start(BlobId id, const std::shared_ptr<BlobWriterLease>& wr
   writer->expires = sent + writer->lease.remaining_lease_us;
   writer->renew_at = sent + writer->lease.remaining_lease_us / 3;
   std::lock_guard lock(mutex_);
-  writers_.push_back(writer);
+  writers_.emplace(id.low, writer);
+  return {};
+}
+void BlobSessions::Attach(BlobWriterLease& lease, std::weak_ptr<BlobHandleState> owner) {
+  std::lock_guard lock(mutex_);
+  lease.handle = std::move(owner);
+}
+std::shared_ptr<BlobHandleState> BlobSessions::Find(BlobId id) {
+  std::lock_guard lock(mutex_);
+  const auto [first, last] = writers_.equal_range(id.low);
+  for (auto it = last; it != first;) {
+    auto w = (--it)->second.lock();
+    // A stopped lease may still own an ambiguous resize. The most recently opened handle gets first refusal.
+    if (w && w->id.high == id.high) {
+      if (auto owner = w->handle.lock()) return owner;
+    }
+  }
   return {};
 }
 void BlobSessions::Maintain(BlobWriterLease& w) {
@@ -72,8 +88,10 @@ void BlobSessions::Run() {
   std::unique_lock lock(mutex_);
   while (!wake_.wait_for(lock, std::chrono::seconds(1), [&] { return stopping_.load(); })) {
     try {
-      std::erase_if(writers_, [](const auto& w) { return w.expired(); });
-      auto batch = writers_;
+      std::erase_if(writers_, [](const auto& w) { return w.second.expired(); });
+      std::vector<std::weak_ptr<BlobWriterLease>> batch;
+      batch.reserve(writers_.size());
+      for (const auto& entry : writers_) batch.push_back(entry.second);
       lock.unlock();
       for (auto& entry : batch) {
         if (stopping_.load()) break;

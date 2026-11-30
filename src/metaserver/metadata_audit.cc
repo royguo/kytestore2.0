@@ -32,6 +32,11 @@ void MetadataRemovalLog::Add(const StoreKey& key, const RemovalIdentity& identit
     case Table::Blob:
     case Table::Alias:
     case Table::Mapping:
+      subject.blob = key.owner;
+      break;
+    case Table::Detached:
+      subject.group = key.index;
+      [[fallthrough]];
     case Table::Reclaim:
     case Table::RemovalLease:
     case Table::GcMember:
@@ -61,8 +66,8 @@ void MetadataRemovalLog::Write(const Call& call, bool collection) const noexcept
   static constexpr std::array names{"sequence",      "session", "blob",      "name",     "alias",
                                     "owner_blob",    "group",   "mapping",   "physical", "operation",
                                     "work",          "ready",   "disk",      "reclaim",  "session_expiry",
-                                    "removal_lease", "gc_due",  "gc_member", "gc_state"};
-  static_assert(names.size() == size_t(Table::GcState) + 1);
+                                    "removal_lease", "gc_due",  "gc_member", "gc_state", "detached"};
+  static_assert(names.size() == size_t(Table::Detached) + 1);
   // Hex preserves arbitrary key bytes. Bound each fragment so the common logger can fit even a maximum-length name.
   constexpr char hex[] = "0123456789abcdef";
   constexpr size_t fragment = 512;

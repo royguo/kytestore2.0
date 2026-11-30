@@ -322,15 +322,35 @@ kytestore_blob_status_t kytestore_blob_stat(kytestore_blob_client_t* client, kyt
 }
 
 kytestore_blob_status_t kytestore_blob_truncate(kytestore_blob_client_t* client, kytestore_blob_id_t id, uint64_t end) {
-  return BlobClient::Metadata(client, id, [&](auto& directory) { return directory.Truncate(id, end); });
+  return BlobClient::Metadata(client, id, [&](auto&) -> kytestore::Status {
+    if (auto handle = client->runtime->sessions.Find(id)) {
+      auto status =
+          handle->Submit({.offset = end, .resize = kytestore::blob::BlobHandleState::Operation::Resize::Tail}, {});
+      if (status.code != KYTESTORE_CLOSED) return {status.code, {}, status.cause_code};
+      // A concurrent Close may already have retired this handle. Resolve the Blob by ID against MS.
+    }
+    return client->runtime->Truncate(id, end);
+  });
 }
 
 kytestore_blob_status_t kytestore_blob_ftruncate(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                                  uint64_t before, uint64_t* first_valid_offset) {
   if (!first_valid_offset) return BlobClient::Invalid;
   *first_valid_offset = 0;
-  return BlobClient::Metadata(client, id,
-                              [&](auto& directory) { return directory.FTruncate(id, before, *first_valid_offset); });
+  return BlobClient::Metadata(client, id, [&](auto& directory) -> kytestore::Status {
+    using namespace kytestore::blob;
+    BlobDeadline scope(BlobDeadline::Current().Capped(directory.TimeoutUs()));
+    auto s = client->runtime->FTruncate(id, before, *first_valid_offset);
+    if (s.code != KYTESTORE_OUT_OF_RANGE) return s;
+    if (auto handle = client->runtime->sessions.Find(id)) {
+      // The owner's acknowledged tail may not have reached MS yet. Only that owner can supply its receipts.
+      auto status =
+          handle->Submit({.offset = before, .resize = BlobHandleState::Operation::Resize::PublishForFront}, {});
+      if (status.code == KYTESTORE_OK) return client->runtime->FTruncate(id, before, *first_valid_offset);
+      if (status.code != KYTESTORE_CLOSED) return {status.code, {}, status.cause_code};
+    }
+    return s;
+  });
 }
 
 kytestore_blob_status_t kytestore_blob_delete(kytestore_blob_client_t* client, kytestore_blob_id_t id) {

@@ -4,7 +4,7 @@
 
 namespace kyte::meta::sql {
 std::string RowCodec::Key(const StoreKey& key) {
-  if (key.table > Table::GcState || key.name.size() > KYTESTORE_BLOB_NAME_MAX_BYTES)
+  if (key.table > Table::Detached || key.name.size() > KYTESTORE_BLOB_NAME_MAX_BYTES)
     throw StoreFailure{{KYTESTORE_INVALID_ARGUMENT, "invalid MS storage key"}};
   std::string out;
   out.reserve(17 + key.name.size());
@@ -17,7 +17,7 @@ std::string RowCodec::Key(const StoreKey& key) {
 
 StoreKey RowCodec::ReadKey(std::string_view key) {
   if (key.size() < 17 || key.size() > 17 + KYTESTORE_BLOB_NAME_MAX_BYTES ||
-      static_cast<uint8_t>(key.front()) > static_cast<uint8_t>(Table::GcState))
+      static_cast<uint8_t>(key.front()) > static_cast<uint8_t>(Table::Detached))
     RecordFormat::Invalid();
   StoreKey result{static_cast<Table>(key.front())};
   for (size_t i = 1; i <= 8; ++i) result.owner = (result.owner << 8) | static_cast<uint8_t>(key[i]);

@@ -40,14 +40,16 @@ enum class Fault {
   RejectedWrite,
   DiskRetryStorm,
   CorruptWriteReceipt,
-  MixedWriteRejection
+  MixedWriteRejection,
+  ResizeReplyLost
 };
 constexpr std::array kFaultNames{
     "drop_discovery",           "drop_create_ack",         "drop_read_map",         "bad_replica_crc",
     "all_replica_crc",          "handle_budget",           "drop_append_ack",       "crc_and_busy",
     "slow_disk_isolation",      "pending_removal",         "invalid_name_page",     "drop_sync_ack",
     "multipread_range_crc",     "multipread_new_map",      "late_write_receipt",    "partial_write_receipt",
-    "definite_write_rejection", "single_disk_retry_storm", "corrupt_write_receipt", "partial_write_rejection"};
+    "definite_write_rejection", "single_disk_retry_storm", "corrupt_write_receipt", "partial_write_rejection",
+    "drop_resize_ack"};
 
 // Script only the peer responses used by the SDK. No service or database runs in this suite.
 class Peers {
@@ -116,6 +118,18 @@ class Peers {
         const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
         while (notified_ != 3 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
         Require(notified_ == 3 && !operation_changed_, "SDK did not send the committed decision once to both disks");
+      } else if (fault_ == Fault::ResizeReplyLost) {
+        BlobHandle writer;
+        Check(sdk.OpenBlob(id, BlobOpenMode::Append, writer), "open resize writer");
+        BlobAppendResult result{};
+        Check(writer.Append(data_, result), "append before resize");
+        Require(sdk.TruncateBlob(id, 5).code == KYTESTORE_OUTCOME_UNKNOWN, "lost cut reply reported certainty");
+        Require(!writer.Append("stale", result).ok() && !result.length, "ambiguous cut accepted a write");
+        Require(sdk.TruncateBlob(id, 4).code == KYTESTORE_BUSY, "different cut superseded an ambiguous one");
+        Require(writer.Close().code == KYTESTORE_OUTCOME_UNKNOWN, "Close acknowledged a missing resize decision");
+        enabled_ = false;
+        Check(writer.Close(), "resolve original resize on Close");
+        Require(!operation_changed_, "receipt replay changed identity, extent or arguments");
       } else if (fault_ == Fault::PendingRemoval) {
         Check(sdk.UnlinkBlob(id, "seeded"), "wait for final unlink decision");
         const auto late = sdk.DeleteBlob(id);
@@ -751,6 +765,22 @@ class Peers {
       if (!reader.bytes.empty() || !key || end || position.owner.blob.high != kId.high || h.id != OperationId{})
         operation_changed_ = true;
       body(PublishedEnd{end, 2});
+    } else if (h.op == Op::Truncate && fault_ == Fault::ResizeReplyLost) {
+      BlobId blob;
+      uint64_t end;
+      std::optional<WriterProgress> progress;
+      RowReader reader(input);
+      reader(blob, end, progress);
+      if (!reader.bytes.empty() || blob.low != kId.low || end != 5 || !progress || !progress->tail ||
+          progress->tail->confirmed_length != data_.size() || h.id == OperationId{} ||
+          (resize_operation_ != OperationId{} && resize_operation_ != h.id))
+        operation_changed_ = true;
+      resize_operation_ = h.id;
+      if (enabled_) {
+        ++hits_;
+        return;
+      }
+      body(ResizeReply<AdoptedEnd>{AdoptedEnd{end, 3}, {}, {}});
     } else if (h.op == Op::CloseHandle) {
       WriterProgress w;
       RowReader reader(input);
@@ -908,7 +938,7 @@ class Peers {
   // Catalog requests are serialized by the single mock MS listener worker.
   bool created_ = false;
   bool removing_name_ = false;
-  kyte::meta::OperationId removal_id_{}, sync_operation_{};
+  kyte::meta::OperationId removal_id_{}, sync_operation_{}, resize_operation_{};
   std::atomic<unsigned> removals_{0};
   std::pair<uint64_t, uint64_t> operation_{};
   std::array<kyte::protocol::ControlListener, 2> disks_;

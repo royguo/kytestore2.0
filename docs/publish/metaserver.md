@@ -203,6 +203,29 @@ Seal and Freeze use bound Chunk clients indexed by node and disk identity. A pro
 
 Inspect a single MS process with `kytestore_metaserver metrics --rootserver-endpoints=127.0.0.1:9700 --endpoint=127.0.0.1:9800`. The output is OpenMetrics text. The physical-work counter uses fixed operation and outcome labels. A retry counts a failed physical attempt recorded by MS. Unconfirmed counts an attempt whose result MS could not record. Obsolete counts a local claim superseded by another decision. Stage counters expose claim, execution and report call counts and cumulative microseconds. Separate counters track outbound multi-item Seal RPCs, the number of slots sent in them, committed receipt batches, disk-client reuse, first dials and evictions. The process log includes the task, Blob, group, unit, decision revision and target identity on sampled failures.
 
+### Range publication and physical reclamation
+
+A healthy writer owner can submit its progress and relinquish its epoch in the same transaction as a shortening tail cut. MS checks the lease, epoch, Group placement and write receipts. A foreign or unresolved writer goes through the existing fence protocol. A front cut advances the first valid offset and leaves the owner and EOF in place. The published interval determines logical available capacity immediately.
+
+```mermaid
+sequenceDiagram
+    participant A as SDK
+    participant M as MS
+    participant P as PostgreSQL
+    participant C as CS
+    A->>M: Truncate with owner receipts or FTruncate with absolute offset
+    M->>P: Commit boundary, operation result and cleanup identities or prefix cursor
+    P-->>M: Commit confirmed
+    M-->>A: Boundary and bounded UID-bound cleanup hints
+    A--)C: Best-effort physical notices on SDK workers
+    M->>P: Claim pending cleanup
+    M->>C: Conditional physical work on the recorded instance
+    C-->>M: Result
+    M->>P: Confirm completion or retain outstanding work
+```
+
+A suffix can immediately reuse the same Blob offsets. MS removes the old mappings in the foreground transaction and records their original Group IDs for reclamation. Consequently tail-cut SQL work scales with the number of discarded Groups. A partial boundary Group retains all physical bytes needed for replica or EC reads. A front cut needs one monotonic cursor per Blob and examines at most four released Groups for optional SDK delivery. A reply carries at most 64 UID-bound Delete hints. Replay can omit every hint. The MS worker expands discarded Groups into durable per-slot tasks independently of SDK delivery. The CS maintainer reclaims disk blocks after logical deletion.
+
 ## SQL storage
 
 The default build enables PostgreSQL. For schema provisioning, call `RootServerClient::Discover`, construct `SqlMetadataStore(options, view.namespace_id)` and invoke `ApplySchema()`. The physical MS schema is shared across namespaces. For a network host, pass `MetaServerNetworkOptions` with the RS seeds and the MS listener address, along with the database settings and CS control Client, to `MetaServer::Initialize`. `Start()` opens the listener and schedules discovery. The host retries missing RS or storage dependencies and publishes its endpoint after binding the discovered namespace and verifying storage. Its default heartbeat interval is 60 seconds. The C++ service receives the namespace as an immutable constructor argument. [Network host](../../include/kyte/metaserver.h) · [Database settings](metastore.md)
@@ -279,7 +302,7 @@ MS persists the Blob tombstone, removes the name, captures the current writer le
 | Replica or EC_AW | One bound frozen unit. Every Append needs every replica or formal unit in these layouts. |
 | EC_UAW | All data units, or at least one formal parity unit and one redo unit. Each Append touches data. Completing a stripe needs every parity unit, while extending a partial stripe needs every redo unit. |
 
-With sufficient evidence MS retires the active group and completes the original operation atomically. If even that evidence is unavailable, the next fence decision after the captured lease expires can do the same. Failed physical attempts also drive that decision. The SDK bounds each grant on its local monotonic clock from the time it sent the request and checks the deadline before sending data and after collecting acknowledgements. Expiry-based completion relies on a continuous metastore clock. When promoting a database primary with uncertain clock continuity, drain old writers or wait their full last lease interval before enabling expiry-based decisions. Worker backoff, scheduling and an unavailable metastore can delay confirmation. A disconnected disk keeps its own retryable cleanup ticket. On return, cleanup verifies its old binding and UID and finalizes an already frozen instance with its original token. Close, Truncate and writer takeover still collect evidence for the prefix that future readers will see. [Freeze policy](../../src/metaserver/frozen_quorum.cc) · [Conditional cleanup](../../src/metaserver/chunk_control.cc)
+With sufficient evidence MS retires the active group and completes the original operation atomically. If even that evidence is unavailable, the next fence decision after the captured lease expires can do the same. Failed physical attempts also drive that decision. The SDK bounds each grant on its local monotonic clock from the time it sent the request and checks the deadline before sending data and after collecting acknowledgements. Expiry-based completion relies on a continuous metastore clock. When promoting a database primary with uncertain clock continuity, drain old writers or wait their full last lease interval before enabling expiry-based decisions. Worker backoff, scheduling and an unavailable metastore can delay confirmation. A disconnected disk keeps its own retryable cleanup ticket. On return, cleanup verifies its old binding and UID and finalizes an already frozen instance with its original token. Takeover and an unresolved Close or Truncate collect fence evidence for the prefix that future readers will see. [Freeze policy](../../src/metaserver/frozen_quorum.cc) · [Conditional cleanup](../../src/metaserver/chunk_control.cc)
 
 ## Closing an expired writer
 
@@ -325,11 +348,11 @@ An unconfirmed suffix can survive when the same evidence proves it readable. Ins
 
 UAW is enabled by default. The Blob's persisted geometry determines the roles, packet size, Reed–Solomon rows and receipt boundaries for subsequent groups. A group has `k` data units, `m` parity units and `m` redo units. Its plan binds each slot to a disk and a physical Chunk ID. Completing a stripe retires its logical redo window. The physical redo streams continue from their own EOF. A sealed unaligned group retains the redo window of its adopted tail. Successful normal appends use direct I/O. Durable physical Seal receipts are collected separately. A candidate can either use the existing durable-tail-transfer protocol or start empty at the exact end of a retained sealed predecessor. The SDK uses the latter when switching groups. [Validation and publication](../../src/metaserver/groups.cc) · [Redo format](../../include/kyte/protocol/uaw_redo.h)
 
-The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI15`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
+The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI16`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
 
 With a SQL driver and Photon enabled, the release includes `kytestore_metaserver`. Set the same metastore connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 14 persists the size hint, remaining numeric ID range, ordered writer grants, absolute staged EOF, and the creation evidence needed to inspect a private Group after owner loss. Group-local decision counters and repair authorities also use this format.
 
-This revision uses MS schema 21 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 20 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
+This revision uses MS schema 22 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 21 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
 
 ```sh
 kytestore_metaserver schema apply --rootserver-endpoints=127.0.0.1:9700

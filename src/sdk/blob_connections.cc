@@ -15,7 +15,8 @@ using kyte::meta::ReadSlice;
 struct BlobDiskConnection : client::PooledChunkClient {
   memory::InstanceBudget::Lease charge;    // SDK memory reservation retained with this disk connection.
   kytestore_resolver_config_t resolver{};  // RootServer resolver configuration used on reconnect.
-  BlobRpcSlots seal_sends{1, {}};  // Serialize one-way packets to this disk within the SDK's bounded job budget.
+  BlobRpcSlots notification_sends{1,
+                                  {}};  // Serialize one-way packets to this disk within the SDK's bounded job budget.
   ~BlobDiskConnection() { Close(); }
 };
 std::shared_ptr<BlobConnections::Entry> BlobConnections::RetireIdle() {
@@ -86,9 +87,19 @@ Status BlobConnections::NotifySeals(BlobId blob, const ChunkServerTarget& target
   auto s = Get(target, endpoint, blob, client);
   if (!s.ok()) return s;
   auto& disk = static_cast<BlobDiskConnection&>(*client);
-  BlobRpcSlots::Permit permit(&disk.seal_sends);
+  BlobRpcSlots::Permit permit(&disk.notification_sends);
   if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "Seal notification deadline"};
   return disk.NotifySeals(blob.high, seals);
+}
+
+Status BlobConnections::NotifyDelete(BlobId blob, const kyte::meta::DetachedUnit& unit) {
+  std::shared_ptr<ChunkSdk> client;
+  auto status = Get(unit.target, unit.endpoint, blob, client);
+  if (!status.ok()) return status;
+  auto& disk = static_cast<BlobDiskConnection&>(*client);
+  BlobRpcSlots::Permit permit(&disk.notification_sends);
+  if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "Delete notification deadline"};
+  return disk.NotifyDelete(unit.chunk, unit.uid);
 }
 
 unsigned BlobConnections::Prefer(const ReadSlice& slice, uint64_t candidates) {

@@ -160,12 +160,14 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               [&](const auto& progress, auto end, auto& out) { return service->SyncWriter(m, progress, end, out); });
           break;
         case Wire::Op::Truncate:
-          s = InvokeBlobMethod<Decision<AdoptedEnd>, BlobId, uint64_t>(
-              r, output, [&](auto id, auto end, auto& out) { return service->TruncateBlob(m, id, end, out); });
+          s = InvokeBlobMethod<ResizeReply<AdoptedEnd>, BlobId, uint64_t, std::optional<WriterProgress>>(
+              r, output, [&](auto id, auto end, const auto& owner, auto& out) {
+                return service->Truncate(m, id, end, owner ? &*owner : nullptr, out);
+              });
           break;
         case Wire::Op::FTruncate:
-          s = InvokeBlobMethod<Decision<RetainedStart>, BlobId, uint64_t>(
-              r, output, [&](auto id, auto before, auto& out) { return service->FTruncateBlob(m, id, before, out); });
+          s = InvokeBlobMethod<ResizeReply<RetainedStart>, BlobId, uint64_t>(
+              r, output, [&](auto id, auto before, auto& out) { return service->FTruncate(m, id, before, out); });
           break;
         case Wire::Op::QueryOperation:
           s = InvokeBlobMethod<OperationState, OperationQuery>(

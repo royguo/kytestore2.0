@@ -20,9 +20,11 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     char* output = nullptr;                            // Borrowed output buffer for a read.
     kytestore_blob_append_result_t* append = nullptr;  // Append result supplied by the caller.
     size_t* read = nullptr;                            // Read byte count supplied by the caller.
-    uint64_t offset = 0;                               // Absolute Blob offset for a read.
+    uint64_t offset = 0;                               // Absolute Blob offset for a read or resize.
     size_t bytes = 0;                                  // Requested byte count.
-    uint64_t* published_end = nullptr;                 // Caller output for the absolute published EOF.
+    enum class Resize { None, Tail, PublishForFront };
+    Resize resize = Resize::None;       // Owner operation on the admitted absolute offset, serialized with Appends.
+    uint64_t* published_end = nullptr;  // Caller output for the absolute published EOF.
     std::optional<std::span<kytestore_blob_read_range_t>>
         ranges{};  // MultiPRead descriptors borrowed until completion.
     kytestore_blob_status_t Fail(kytestore_status_t code) const {
@@ -34,16 +36,18 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
       : runtime_(std::move(runtime)), charge_(std::move(charge)), io_(runtime_, id, writer) {}
   Status Open() {
     BlobDeadline scope(BlobDeadline::Deadline(runtime_->directory.TimeoutUs()));
-    return io_.Open();
+    return io_.Open(weak_from_this());
   }
   kytestore_blob_status_t Submit(Operation op, kytestore_blob_completion_t callback, uint32_t timeout_ms = 0) {
     const bool synchronous = !callback.done;
-    const uint64_t budget = op.published_end ? runtime_->directory.TimeoutUs()
-                                             : uint64_t(timeout_ms  ? timeout_ms
-                                                        : op.append ? runtime_->write_timeout_ms
-                                                                    : runtime_->read_timeout_ms) *
-                                                   1000;
-    const BlobDeadline::Deadline deadline(budget);
+    const uint64_t budget = (op.published_end || op.resize != Operation::Resize::None)
+                                ? runtime_->directory.TimeoutUs()
+                                : uint64_t(timeout_ms  ? timeout_ms
+                                           : op.append ? runtime_->write_timeout_ms
+                                                       : runtime_->read_timeout_ms) *
+                                      1000;
+    const auto deadline =
+        op.resize == Operation::Resize::None ? BlobDeadline::Deadline(budget) : BlobDeadline::Current().Capped(budget);
     return CompletionWait::Run(callback, [&](kytestore_blob_completion_t done) -> kytestore_blob_status_t {
       bool inline_run = false;
       {
@@ -108,6 +112,10 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     if (deadline.Expired()) return op.Fail(KYTESTORE_DEADLINE_EXCEEDED);
     try {
       BlobDeadline scope(deadline, op.append ? deadline.ExpiresUs() + std::min(budget, kMaxReceiptUs) : 0);
+      if (op.resize != Operation::Resize::None) {
+        auto s = op.resize == Operation::Resize::Tail ? io_.Truncate(op.offset) : io_.PublishForFrontCut(op.offset);
+        return {s.code, s.cause_code};
+      }
       if (op.ranges) {
         auto s = io_.MultiRead(*op.ranges);
         return {s.code, s.cause_code};

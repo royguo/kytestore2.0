@@ -172,12 +172,14 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_open(kytestore_blob_cl
                                                                uint32_t mode, kytestore_blob_handle_t** empty_handle);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_stat(kytestore_blob_client_t*, kytestore_blob_id_t id,
                                                                kytestore_blob_stat_t* stat);
-// Shorten EOF within [first_valid_offset, EOF]. EC_AW requires a stripe boundary.
+// Shorten EOF within [first_valid_offset, EOF]. EC_AW requires a stripe boundary. A shorter cut retires the writer.
+// Success makes the new boundary visible through MS. Physical reclamation proceeds asynchronously.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_truncate(kytestore_blob_client_t*, kytestore_blob_id_t id,
                                                                    uint64_t new_length);
 // Release whole Chunks before the target and its predecessor. On success the
 // output is the actual retained start. Released bytes replenish logical capacity.
-// EOF and the writer's cursor keep their original absolute positions.
+// EOF and the writer's cursor keep their original absolute positions. MS commits the boundary before returning.
+// Only complete, released Groups are eligible for asynchronous physical deletion.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_ftruncate(kytestore_blob_client_t*, kytestore_blob_id_t id,
                                                                     uint64_t before_offset,
                                                                     uint64_t* first_valid_offset);

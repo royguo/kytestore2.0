@@ -35,7 +35,8 @@ enum class Table : uint8_t {
   RemovalLease = 15,  // Blob ID -> last possible writer lease expiry in store microseconds during final removal.
   GcDue = 16,         // Due time, object ID and one-byte object family. Value is the work cursor.
   GcMember = 17,      // Blob, group and ordered task ID. Task zero anchors a retired group.
-  GcState = 18        // Namespace-local collector owner, lease generation and expiry.
+  GcState = 18,       // Namespace-local collector owner, lease generation and expiry.
+  Detached = 19       // (Blob ID, old Group ID) -> Group ID awaiting conditional deletion tickets.
 };
 struct StoreKey {
   Table table;         // Logical MS table determining key interpretation.
@@ -106,7 +107,7 @@ struct BlobRecord {
   uint64_t last_frozen_group = 0;   // Placement hint until the successor binds a fresh group.
   uint64_t ConfirmedEnd() const { return staged ? staged_end : state.sealed_prefix_end; }
 };
-enum class GroupState { Prepared, Active, Sealed, Retired };
+enum class GroupState { Prepared, Active, Sealed, Retired, Detached };
 struct SlotIncident {
   uint16_t slot = 0;             // Affected group slot.
   uint64_t task_id = 0;          // Persistent inspection or repair job.

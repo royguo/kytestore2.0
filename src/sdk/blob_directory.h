@@ -30,8 +30,9 @@ class BlobDirectory {
   Status OpenRead(BlobId id, kyte::meta::BlobReadMap& map, Lease& retained);
   Status RefreshReadMap(const kyte::meta::ReadMapStamp&, kyte::meta::BlobReadMap&, Lease&, bool& unchanged);
   Status Remove(BlobId, std::optional<std::string_view> name);
-  Status Truncate(BlobId, uint64_t end);
-  Status FTruncate(BlobId, uint64_t before, uint64_t& first);
+  Status Truncate(BlobId, uint64_t end, const kyte::meta::WriterProgress*, kyte::meta::OperationId&,
+                  kyte::meta::ResizeReply<kyte::meta::AdoptedEnd>&, Lease&);
+  Status FTruncate(BlobId, uint64_t before, uint64_t& first, kyte::meta::RangeRelease&, Lease&);
   Status Sync(const kyte::meta::WriterProgress&, uint64_t end, kyte::meta::OperationId&, kyte::meta::PublishedEnd&);
   template <class Output, class... Input>
   Status Request(Wire::Op op, BlobId blob, Output& out, const Input&... input) {

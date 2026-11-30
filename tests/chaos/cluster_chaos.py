@@ -27,7 +27,7 @@ from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
           "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk", "single_disk_append_retry",
-          "lose_writer_after_close", "restart_after_close")
+          "lose_writer_after_close", "restart_after_close", "range_disk_return", "range_slow_disk", "range_restart")
 LAYOUTS = ("replica", "aw", "uaw")
 # These oracles observe bindings or an in-flight data RPC before the writer publishes its first byte.
 # Run them against the per-Group publication protocol. The other faults exercise default adaptive writers.
@@ -556,6 +556,64 @@ class Workload:
         self.run("verify-active")
         c.check_live()
 
+    def release_range(self, rng):
+        c, row = self.cluster, self.row
+        part, base = 8192, row["base_bytes"]
+        def units(at):
+            return [Binding(*line.split()) for line in self.probe("routes", c.address, row["id"], str(at))]
+        with ExitStack() as stack:
+            writer, event, _ = self.barrier(stack, "range-outage")
+            removed = units(0) + units(base) + units(base + 3 * part)
+            if row["layout"] == "aw":
+                removed += units(base + 2 * part)
+            target = rng.choice(removed)
+            victim = next(role for role, (_, disk) in c.ids.items() if disk == target.disk)
+            victims = c.disks if row["fault"] == "range_restart" else [victim]
+            row["victims"] = list(victims)
+            for role in victims:
+                disk = c.live[role]
+                disk.send_signal(signal.SIGSTOP)
+                os.waitid(os.P_PID, disk.pid, os.WSTOPPED | os.WNOWAIT)
+                stack.callback(lambda p=disk: p.poll() is None and p.send_signal(signal.SIGCONT))
+            slow = row["fault"] == "range_slow_disk"
+            if slow:
+                # Keep a real GetInfo outstanding on a live, paused disk. Check its reply after the delay.
+                start = time.monotonic()
+                check = stack.enter_context(subprocess.Popen(
+                    [c.build / "cluster_binding_probe", "physical", target.node, target.disk, target.host,
+                     target.port, target.unit], env=c.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL))
+            writer.stdin.write(b"continue\n")
+            event(b"CUT")
+            writer.kill()
+            writer.wait(6)
+            if slow:
+                time.sleep(.35)
+                if check.poll() is not None:
+                    raise AssertionError("physical probe completed on a stopped disk")
+                c.live[victim].send_signal(signal.SIGCONT)
+                answer = check.communicate(timeout=5)[0].decode().strip()
+                if check.returncode or answer not in ("present " + target.uid, "deleted " + target.uid, "deleted", "absent"):
+                    raise AssertionError(f"slow disk did not return a valid physical reply: {answer}")
+                row["slow_rpc_ms"] = round((time.monotonic() - start) * 1000)
+            else:
+                for role in victims:
+                    c.crash(role)
+                if row["fault"] == "range_restart":
+                    for ms in ("ms", "ms2"):
+                        c.crash(ms)
+                    for ms in ("ms", "ms2"):
+                        c.start(ms)
+                        c.ready(ms)
+                for role in victims:
+                    c.start(role)
+                for role in victims:
+                    c.ready(role)
+            self.run("finish-range")
+            self.wait_reclaimed(removed.copy())
+            row["physically_reclaimed_units"] = len(removed)
+            self.run("verify-range")
+            c.check_live()
+
     def trial(self, rng):
         row, c = self.row, self.cluster
         fault = row["fault"]
@@ -564,6 +622,8 @@ class Workload:
         if not match:
             raise RuntimeError(f"missing create receipt: {created}")
         row["id"], row["base_bytes"] = match[1], int(match[2])
+        if fault.startswith("range_"):
+            return self.release_range(rng)
         if fault == "namespace_reuse":
             return self.namespace_reuse(rng)
         if fault in ("lose_writer_after_close", "restart_after_close"):
@@ -727,7 +787,10 @@ def main():
             with ExitStack() as resources:
                 env = resources.enter_context(database.private_database())
                 scratch = resources.enter_context(tempfile.TemporaryDirectory(prefix="cluster-chaos.", dir=args.data_dir))
-                cluster = Cluster(build, env, Path(scratch), logs, default_chunks=args.default_chunk_boundary and n == 0)
+                # Multi-Group resize trials can retain both old and new physical instances across a restart.
+                image_mib = 256 if any(fault.startswith("range_") for fault in cases) else None
+                cluster = Cluster(build, env, Path(scratch), logs, default_chunks=args.default_chunk_boundary and n == 0,
+                                  image_mib=image_mib)
                 resources.callback(cluster.close)
                 cluster.bootstrap()
                 if cluster.default_chunks:
@@ -757,7 +820,7 @@ def main():
                         action = {"namespace_reuse": "verify-replacement", "resize_restart": "verify-resize",
                                   "lose_writer_after_close": "verify-active", "restart_after_close": "verify-active",
                                   "single_disk_append_retry": "verify-retry"}.get(row["fault"], "verify")
-                        cluster.workload(row).run(action)
+                        cluster.workload(row).run("verify-range" if row["fault"].startswith("range_") else action)
                 cluster.check_live()
         passed = [row for row in manifest["trials"] if row["passed"]]
         coverage = {layout: sorted({row["fault"] for row in passed if row["layout"] == layout}) for layout in LAYOUTS}

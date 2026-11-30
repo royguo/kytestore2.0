@@ -1,19 +1,22 @@
 #pragma once
 #include <atomic>
+#include <map>
 #include <thread>
 
 #include "blob_directory.h"
 
 namespace kytestore::blob {
+class BlobHandleState;
 struct BlobWriterLease {
-  BlobId id{};                          // Blob whose owner is being renewed.
-  kyte::meta::SessionLease lease;       // MS-issued session and acknowledged renewal sequence.
-  std::atomic<uint64_t> expires{0};     // Local monotonic lease expiry in microseconds.
-  uint64_t renew_at = 0;                // Next scheduled renewal in microseconds.
-  uint64_t reported_end = 0;            // Group-relative end already reported to MS.
-  uint64_t reported_group = 0;          // Group for which that end was reported.
-  std::mutex mutex;                     // Protects progress shared with background check-in.
-  kyte::meta::WriterProgress progress;  // Last writer position and receipt evidence.
+  std::weak_ptr<BlobHandleState> handle;  // Published under the registry lock after Open succeeds.
+  BlobId id{};                            // Blob whose owner is being renewed.
+  kyte::meta::SessionLease lease;         // MS-issued session and acknowledged renewal sequence.
+  std::atomic<uint64_t> expires{0};       // Local monotonic lease expiry in microseconds.
+  uint64_t renew_at = 0;                  // Next scheduled renewal in microseconds.
+  uint64_t reported_end = 0;              // Group-relative end already reported to MS.
+  uint64_t reported_group = 0;            // Group for which that end was reported.
+  std::mutex mutex;                       // Protects progress shared with background check-in.
+  kyte::meta::WriterProgress progress;    // Last writer position and receipt evidence.
   // Foreground ownership is serialized by the handle. Publication skips a
   // transition until its writes become visible under the short snapshot lock.
   struct Updating {
@@ -38,6 +41,8 @@ class BlobSessions {
  public:
   BlobSessions(BlobDirectory& directory, memory::InstanceBudget& memory) : directory_(directory), stack_(memory) {}
   ~BlobSessions();
+  void Attach(BlobWriterLease& lease, std::weak_ptr<BlobHandleState> owner);
+  std::shared_ptr<BlobHandleState> Find(BlobId);
   Status Start(BlobId, const std::shared_ptr<BlobWriterLease>&);
 
  private:
@@ -47,7 +52,7 @@ class BlobSessions {
   memory::InstanceBudget::Lease stack_;
   std::mutex mutex_;
   std::condition_variable wake_;
-  std::vector<std::weak_ptr<BlobWriterLease>> writers_;
+  std::multimap<uint64_t, std::weak_ptr<BlobWriterLease>> writers_;
   std::thread worker_;
   std::atomic<bool> stopping_{false};
 };

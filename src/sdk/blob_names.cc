@@ -17,27 +17,39 @@ Status BlobDirectory::Remove(BlobId blob, std::optional<std::string_view> name) 
   return Complete(std::move(s), query, decision, result);
 }
 
-Status BlobDirectory::Truncate(BlobId blob, uint64_t end) {
+Status BlobDirectory::Truncate(BlobId blob, uint64_t end, const kyte::meta::WriterProgress* writer,
+                               kyte::meta::OperationId& id, kyte::meta::ResizeReply<kyte::meta::AdoptedEnd>& reply,
+                               Lease& retained) {
   using namespace kyte::meta;
   BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));
-  OperationQuery query{{}, MutationMethod::TruncateBlob, blob, Arguments().Add(blob).Add(end).Hash()};
+  Arguments args;
+  args.Add(blob).Add(end);
+  if (writer) args.Add(*writer);
+  OperationQuery query{id, MutationMethod::TruncateBlob, blob, args.Hash()};
+  // Encode the optional progress in place, avoiding a second copy of a private writer's receipts.
+  auto s =
+      writer ? DecodeWhenReady(query.operation_id, Wire::Op::Truncate, blob, &retained, reply, blob, end, true, *writer)
+             : DecodeWhenReady(query.operation_id, Wire::Op::Truncate, blob, &retained, reply, blob, end, false);
+  id = query.operation_id;
   AdoptedEnd result;
-  Decision<AdoptedEnd> decision;
-  auto s = RequestWhenReady(query.operation_id, Wire::Op::Truncate, blob, decision, blob, end);
-  s = Complete(std::move(s), query, decision, result);
+  s = Complete(std::move(s), query, reply.decision, result);
   if (s.ok() && result.adopted_end != end)
     return {KYTESTORE_OUTCOME_UNKNOWN, "truncate decision has a different EOF", KYTESTORE_PROTOCOL_ERROR};
   return s;
 }
-Status BlobDirectory::FTruncate(BlobId blob, uint64_t before, uint64_t& first) {
+Status BlobDirectory::FTruncate(BlobId blob, uint64_t before, uint64_t& first, kyte::meta::RangeRelease& release,
+                                Lease& retained) {
   using namespace kyte::meta;
   BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));
   OperationQuery query{{}, MutationMethod::FTruncateBlob, blob, Arguments().Add(blob).Add(before).Hash()};
+  ResizeReply<RetainedStart> reply;
+  auto s = DecodeWhenReady(query.operation_id, Wire::Op::FTruncate, blob, &retained, reply, blob, before);
   RetainedStart result;
-  Decision<RetainedStart> decision;
-  auto s = RequestWhenReady(query.operation_id, Wire::Op::FTruncate, blob, decision, blob, before);
-  s = Complete(std::move(s), query, decision, result);
-  if (s.ok()) first = result.first_valid_offset;
+  s = Complete(std::move(s), query, reply.decision, result);
+  if (s.ok()) {
+    first = result.first_valid_offset;
+    release = std::move(reply.release);
+  }
   return s;
 }
 Status BlobDirectory::Sync(const kyte::meta::WriterProgress& writer, uint64_t end, kyte::meta::OperationId& id,

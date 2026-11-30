@@ -50,10 +50,19 @@ class Cluster {
     }
     return s;
   }
-  static void Read(BlobHandle& h, uint64_t at, std::string_view expected, unsigned line = __builtin_LINE()) {
+  static void Read(BlobHandle& h, uint64_t at, std::string_view expected, unsigned line = __builtin_LINE(),
+                   std::chrono::steady_clock::time_point recovery_deadline = {}) {
     std::string out(expected.size() + 1, '?');
     size_t got = 0;
-    Ok(h.PRead(at, out.data(), expected.size(), got), line);
+    for (;;) {
+      const auto s = h.PRead(at, out.data(), expected.size(), got);
+      if (s.ok()) break;
+      const bool transient =
+          s.code == KYTESTORE_UNAVAILABLE || s.code == KYTESTORE_IO_TIMEOUT || s.code == KYTESTORE_DEADLINE_EXCEEDED;
+      if (!transient || std::chrono::steady_clock::now() >= recovery_deadline) Ok(s, line);
+      assert(!got);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     assert(got == expected.size() && std::string_view(out.data(), got) == expected);
   }
   static void Write(BlobHandle& h, std::string_view bytes, uint64_t at, unsigned line = __builtin_LINE()) {
@@ -1174,7 +1183,9 @@ class Cluster {
       if (!recovered.empty() && recovered.front().seal_revision) {
         const auto end = recovered.front().mapped_length;
         assert(end == prefix || end == prefix + length);
-        FreshRead(fault, payload.substr(0, end));
+        // The catalog fence decision can precede the returning disk's availability. Require a byte-exact read
+        // within the original recovery deadline and never accept a partial result from a failed attempt.
+        FreshRead(fault, payload.substr(0, end), until);
         break;
       }
       assert(std::chrono::steady_clock::now() < until);
@@ -1494,12 +1505,12 @@ class Cluster {
         assert(decode() == (b.kind == Redo::Kind::Snapshot));
       }
   }
-  void FreshRead(BlobId id, std::string_view expected) {
+  void FreshRead(BlobId id, std::string_view expected, std::chrono::steady_clock::time_point recovery_deadline = {}) {
     Sdk sdk;
     Ok(sdk.Initialize({address_}));
     BlobHandle h;
     Ok(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, h));
-    Read(h, 0, expected);
+    Read(h, 0, expected, __LINE__, recovery_deadline);
     char out[16];
     size_t got = 100;
     Ok(h.PRead(expected.size() - 1, out, sizeof(out), got));

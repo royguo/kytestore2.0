@@ -4,7 +4,46 @@ Visibility barriers, CS flushes, MS decisions and synchronized partial pages. Ea
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| Range-publication branch on `7947c09` | [MS publication and range reclamation](#range-publication) | 2026-12-01 |
 | d9baad1 working tree, SDK and service hashes below | [Healthy Blob Sync and the following Append](#blob-sync) | 2026-11-28 |
+
+<a id="range-publication"></a>
+
+## SDK visibility and range publication
+
+On 2026-12-01, the public SDK benchmark compared `7947c09` with its range-publication changes on `perf/ms-pull-seal`.
+The four independent runs used parent, branch, branch, parent order. Each used one serial SDK, one RS, two MS
+processes, PostgreSQL 15.19 on tmpfs with synchronous commit, and four 512 MiB SPDK AIO disk images on one local
+virtual block device. Each service and library came from the matching revision. The C++ caller was identical. The
+Linux build used Clang and libc++ in Release mode with fault instrumentation compiled in and no injected faults.
+The processes inherited a 12-CPU affinity mask. Other tests on the host shared the underlying block device.
+
+Each run created 18 independent three-replica Blobs. Four 8 KiB Appends in separate Groups produced the initial
+data. The fourth writer called Sync and remained open. A front cut released the oldest Group. An owner tail cut
+retained one byte of the boundary Group and discarded the active Group. A new writer appended at the cut, closed,
+and an additional tail cut removed the final two Groups. Every sample checked all remaining bytes, EOF and the
+replacement Append offset. The first Blob in each process is excluded from the pooled percentiles. P95 uses the
+nearest rank. Timings include background activity and exclude setup and readback.
+
+| Foreground SDK call | Calls per variant | Parent P50 / P95, ms | Branch P50 / P95, ms |
+|---|---:|---:|---:|
+| Sync | 34 | 1.74 / 4.86 | 1.72 / 2.84 |
+| Close | 102 | 2.41 / 4.55 | 2.23 / 5.77 |
+| FTruncate | 34 | 2.37 / 4.90 | 1.68 / 3.39 |
+| Truncate, local writer | 34 | 4,101.11 / 6,105.79 | 2.81 / 4.89 |
+| Truncate, closed Blob | 34 | 3.41 / 5.46 | 1.77 / 2.60 |
+
+The old owner cut went through distributed fencing with a four-second session lease. The new owner surrendered
+unchanged write receipts in the cut transaction. The large difference depends on that workload and lease setting.
+Close P95 was higher in this sample. These runs measure serial control latency. Saturated SDK bandwidth and
+persistent-media PostgreSQL throughput require different workloads.
+
+```sh
+cmake --build "$BUILD" --target blob_resize_bench
+"$BUILD/blob_resize_bench" "$RS_HOST_PORT" "$NEW_NAME_PREFIX" 18
+```
+
+[Per-call samples](samples/blob-sync/range-publication.csv) · [Public benchmark](../../tests/benchmarks/blob_resize_bench.cc) · [Range contract](../publish/metaserver.md#range-publication-and-physical-reclamation)
 
 <a id="blob-sync"></a>
 

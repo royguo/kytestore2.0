@@ -74,8 +74,8 @@ struct ChunkServerClient::Impl {
     }
     if (input.size() > ClientOptions::kMaxAppendBatch) return {Code::kInvalidArgument, "too many append segments"};
     photon::scoped_lock guard(lock);
-    if (recovery_mode && !explicitly_bound)
-      return {Code::kInvalidArgument, "writer recovery requires an expected node and disk"};
+    if (!explicitly_bound && (recovery_mode || (op == Operation::Delete && offset == uint64_t(DeleteMode::Notify))))
+      return {Code::kInvalidArgument, "physical notification or recovery requires an expected node and disk"};
     if (!stream) return {Code::kUnavailable, "client disconnected", true, false};
     const auto now = SystemUtil::MonotonicMicros();
     if (IdleDisconnected(now)) {
@@ -136,7 +136,7 @@ struct ChunkServerClient::Impl {
         return result;
       }
     }
-    if (recovery_mode == SealMode::NotifyBatch) return {};
+    if (FrameCodec::OneWay(request)) return {};
     // Only a fully transmitted mutation can use this shared receipt window. Never extend admission or send.
     if (receipt_deadline_us) deadline = PhotonWireIO::Deadline(PhotonWireIO::Deadline::Until(receipt_deadline_us));
     {
@@ -336,8 +336,9 @@ Result ChunkServerClient::MarkReadOnly(uint64_t id, uint64_t unique_id, uint64_t
   std::string out;
   return impl_->Call(Operation::MarkReadOnly, id, observed_eof, unique_id, {}, out);
 }
-Result ChunkServerClient::Delete(uint64_t id, uint64_t uid) {
-  return impl_->MutateInstance(Operation::Delete, id, uid, 0, 0);
+Result ChunkServerClient::Delete(uint64_t id, uint64_t uid, bool notify) {
+  return impl_->MutateInstance(Operation::Delete, id, uid, uint64_t(notify ? DeleteMode::Notify : DeleteMode::Confirm),
+                               0);
 }
 Result ChunkServerClient::SyncChunk(uint64_t id, uint64_t uid, uint64_t end) {
   return impl_->MutateInstance(Operation::Sync, id, uid, end, 0);

@@ -30,7 +30,7 @@ void BlobIo::LogControlFailure(const char* operation, const Status& s, uint64_t 
 }
 // Readers need a published map. A writer first obtains a renewable session and exclusive epoch, then binds
 // the private candidate. Its initial position comes from MS, including any prefix adopted from an expired writer.
-Status BlobIo::Open() {
+Status BlobIo::Open(std::weak_ptr<BlobHandleState> handle) {
   if (!writer_) return runtime_->read_maps.Open(id_, read_map_);
   auto s = sessions_.Start(id_, lease_);
   if (!s.ok()) {
@@ -57,9 +57,10 @@ Status BlobIo::Open() {
       s = {KYTESTORE_PROTOCOL_ERROR, "writer received an active group without a prepared candidate"};
     if (s.ok()) s = CheckLease();
   }
-  if (s.ok())
+  if (s.ok()) {
     lease_->ready = true;
-  else {
+    sessions_.Attach(*lease_, std::move(handle));
+  } else {
     std::monostate unused;
     dir_.Request(Op::EndSession, id_, unused, lease_->lease.session_id);
   }
@@ -612,6 +613,11 @@ Status BlobIo::Publish(uint64_t& published_end) {
 // The handle FIFO has drained. A writer must resolve any pending activation, stop renewal and obtain the
 // adopted EOF from MS. Release the local view only after the decision agrees with this writer.
 Status BlobIo::Close() {
+  if (pending_cut_) {
+    // Close cannot acknowledge a lost resize reply until MS confirms the original decision.
+    BlobWriterLease::Updating update(*lease_);
+    return ApplyCut();
+  }
   if (closed_) return {};
   if (writer_) {
     BlobWriterLease::Updating update(*lease_);
@@ -650,10 +656,14 @@ Status BlobIo::Close() {
   return {};
 }
 #else
+Status BlobIo::Truncate(uint64_t) { return {KYTESTORE_UNSUPPORTED, {}}; }
+Status BlobIo::PublishForFrontCut(uint64_t) { return {KYTESTORE_UNSUPPORTED, {}}; }
 void BlobIo::RefreshAfterWriteFailure() noexcept {}
 Status BlobIo::Sync(uint64_t&) { return {KYTESTORE_UNSUPPORTED, {}}; }
 bool BlobIo::CanBatch(bool, uint64_t, size_t, size_t) const { return false; }
-Status BlobIo::Open() { return {KYTESTORE_UNSUPPORTED, "ChunkServer transport is disabled in this build"}; }
+Status BlobIo::Open(std::weak_ptr<BlobHandleState> handle) {
+  return {KYTESTORE_UNSUPPORTED, "ChunkServer transport is disabled in this build"};
+}
 Status BlobIo::Append(std::string_view, kytestore_blob_append_result_t&) { return {KYTESTORE_UNSUPPORTED, {}}; }
 Status BlobIo::Read(uint64_t, char*, size_t, size_t&, bool) { return {KYTESTORE_UNSUPPORTED, {}}; }
 Status BlobIo::Close() { return {}; }

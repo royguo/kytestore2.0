@@ -401,7 +401,10 @@ Status Service::Maintain(const Call& c, uint32_t limit) {
   if (!limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid maintenance batch size"};
   return Transact(c, Access::Write, [&](Transaction& tx) -> Status {
     ExpireSessions(tx, limit);
-    ReclaimPrefix(tx, limit);
+    // Bound ticket expansion even when a single cut released thousands of physical units.
+    const auto groups = std::min<uint32_t>(limit, 4);
+    ReclaimPrefix(tx, groups);
+    ReclaimDetached(tx, groups);
     return {};
   });
 }

@@ -38,6 +38,8 @@ class ClusterClient {
     // be reclaimed before checking the final decision. Physical source and data I/O keep their short deadlines.
     if (action == "namespace-reuse" || action == "resize" || action == "sync-outage")
       settings.request_timeout_ms = 12000;
+    // Build the multi-Group fixture on repeatedly reopened disks before arming the short control-path oracle.
+    if (action == "range-outage") settings.write_timeout_ms = 8000;
     if (action == "shared-disk-outage") {
       settings.write_timeout_ms = 450;
       settings.read_source_cooldown_ms = 1500;
@@ -90,6 +92,7 @@ class ClusterClient {
     std::string formatted;
     Check(FormatBlobId(id_, formatted), "format ID");
     Require(formatted == identity, "name resolved to a different Blob");
+    if (action == "range-outage" || action == "finish-range" || action == "verify-range") return RangeRelease(action);
     if (action == "namespace-reuse") return NamespaceReuse();
     if (action == "close-outage") {
       auto writer = Writer();
@@ -363,6 +366,92 @@ class ClusterClient {
     std::string formatted;
     Check(FormatBlobId(id_, formatted), "format replacement ID");
     std::cout << "REPLACEMENT " << formatted << std::endl;
+  }
+
+  void RangeRelease(std::string_view action) {
+    constexpr size_t part = 8192;
+    const auto payload = Payload(seed_ ^ 0xdac7, 4 * part);
+    const auto data = std::string_view(payload);
+    const size_t first = base_.size() + part;
+    const size_t cut = first + part + (options_.replica_type == ReplicaType::EcAw ? 0 : 113);
+    if (action == "range-outage") {
+      for (size_t i = 0; i < 4; ++i) {
+        auto writer = Writer();
+        Require(Write(writer, data.substr(i * part, part), i % 2) == base_.size() + i * part, "prepare resize group");
+        if (i != 3) {
+          if (i == 0) {
+            uint64_t actual = UINT64_MAX;
+            Check(sdk_.FTruncateBlob(id_, base_.size() + part, actual), "resolve front cut on locally confirmed bytes");
+            Require(actual == 0, "front cut failed to preserve the only predecessor");
+          }
+          Check(writer.Close(), "publish full group");
+          continue;
+        }
+        uint64_t published = 0;
+        Check(writer.Sync(published), "publish live tail before cutting");
+        Require(published == base_.size() + 4 * part, "unpublished chaos tail");
+        Signal("READY");
+        uint64_t actual = UINT64_MAX;
+        Check(sdk_.FTruncateBlob(id_, base_.size() + 2 * part, actual), "release prefix during a disk interruption");
+        Require(actual == first, "front release discarded the wrong predecessor");
+        Check(sdk_.TruncateBlob(id_, cut), "surrender the active writer during a disk interruption");
+        BlobAppendResult stale{};
+        Require(!writer.Append(marker_, stale).ok() && !stale.length, "surrendered writer accepted a late append");
+        BlobStat stat{};
+        Check(sdk_.StatBlob(id_, stat), "read the committed range while disks are interrupted");
+        Require(stat.first_valid_offset == first && stat.used_size_bytes == cut, "incomplete resize publication");
+        Signal("CUT");
+      }
+      return;
+    }
+    if (action == "finish-range") {
+      for (unsigned attempt = 0;; ++attempt) {
+        auto writer = Writer();
+        BlobStat adopted{};
+        Check(sdk_.StatBlob(id_, adopted), "obtain successor's adopted range");
+        Require(adopted.first_valid_offset == first && adopted.used_size_bytes >= cut &&
+                    adopted.used_size_bytes <= cut + marker_.size(),
+                "successor recovered bytes outside the proposed suffix");
+        const auto prefix = adopted.used_size_bytes - cut;
+        if (prefix) {
+          BlobHandle reader;
+          Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "verify an uncertain Append after disk return");
+          ReadExactly(reader, cut, std::string_view(marker_).substr(0, prefix), false);
+          Check(reader.Close(), "close verification reader");
+        }
+        if (prefix < marker_.size()) {
+          BlobAppendResult out{};
+          Completion done;
+          Check(writer.AppendAsync(std::string_view(marker_).substr(prefix), out, done), "queue successor Append");
+          const auto s = done.Wait();
+          if (!s.ok() && attempt < 2 &&
+              (s.code == KYTESTORE_OUTCOME_UNKNOWN || s.code == KYTESTORE_IO_TIMEOUT ||
+               s.code == KYTESTORE_UNAVAILABLE || s.code == KYTESTORE_DEADLINE_EXCEEDED)) {
+            Require(!out.length, "failed Append returned an acknowledged range");
+            // The test application releases this handle and reacquires the lease. Only verified missing bytes
+            // may be reissued, including after cold physical creation times out on the returning disk.
+            std::cerr << "reconcile successor after " << kytestore_status_label(s.code) << '\n';
+            continue;
+          }
+          Check(s, "append verified missing suffix");
+          Require(out.offset == adopted.used_size_bytes && out.length == marker_.size() - prefix,
+                  "successor reused the wrong offset");
+        }
+        Check(writer.Close(), "publish successor at retired offset");
+        break;
+      }
+    }
+    BlobStat stat{};
+    Check(sdk_.StatBlob(id_, stat), "stat released range");
+    Require(stat.first_valid_offset == first && stat.used_size_bytes == cut + marker_.size(), "resize did not persist");
+    BlobHandle reader;
+    Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "open resized blob independently");
+    size_t got = 1;
+    char byte{};
+    Require(reader.PRead(first - 1, &byte, 1, got).code == KYTESTORE_OUT_OF_RANGE && !got, "discarded prefix visible");
+    ReadExactly(reader, first, data.substr(part, cut - first), true);
+    ReadExactly(reader, cut, marker_, false);
+    Check(reader.Close(), "close resized blob");
   }
 
   void Resize(bool create, std::string_view identity) {

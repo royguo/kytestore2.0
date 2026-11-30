@@ -94,6 +94,8 @@ Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint6
       auto* id = tx.Get<uint64_t>({Table::Physical, o.info.id});
       if (!id) continue;  // An unexpected inventory entry cannot authorize placement or deletion.
       auto g = Group(tx, *id);
+      // A detached Group's persisted original identities already own its cleanup.
+      if (g.state == GroupState::Detached) continue;
       // Only the conditional creation probe may bind an unpublished instance.
       // A generic inventory entry can describe an unrelated reuse of the ID.
       if (o.slot < g.chunk.plan.replicas.size() && !g.chunk.plan.replicas[o.slot].unique_id &&
@@ -185,7 +187,8 @@ Status Service::RepairDecision(const Call& c, uint64_t id, uint16_t slot, const 
   auto s = Transact(c, Access::Read, [&](Transaction& tx) -> Status {
     auto* group = tx.Get<uint64_t>({Table::Physical, id});
     auto* g = tx.Get<GroupRecord>({Table::Group, group ? *group : id});
-    if (!g || g->state == GroupState::Retired) return {KYTESTORE_NOT_FOUND, "no retained group"};
+    if (!g || g->state == GroupState::Retired || g->state == GroupState::Detached)
+      return {KYTESTORE_NOT_FOUND, "no retained group"};
     if (g->state != GroupState::Sealed) return {KYTESTORE_CONFLICT, "repair requires a sealed group"};
     const auto& p = g->chunk.plan;
     const ReplicaSlot* spare = nullptr;

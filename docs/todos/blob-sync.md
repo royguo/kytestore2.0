@@ -44,6 +44,12 @@ Private Group Sync publishes the active tail and keeps the first used grant boun
 
 [Real Blob tests](../../tests/ut/blob_cluster_test.cc) · [MS transaction tests](../../tests/ut/metaserver_private_group_test.cc) · [Chunk RPC tests](../../tests/ut/internal_chunk_client_test.cc) · [SDK chaos](../../tests/chaos/sdk_chaos.cc) · [Cluster chaos](../../tests/chaos/cluster_chaos.py)
 
+## Range changes and background work
+
+The range-publication experiment extends the same acknowledgement boundary to Truncate and FTruncate. On December 1, 2026 the cluster fault campaigns exercised missing, returning and slow disks, loss of the caller after the MS commit and restart of both MS processes. Each trial checks both ends of the retained range, successor bytes at the reused offset and eventual physical absence of the original UIDs. The SDK peer test also drops the owner's resize reply and checks that Close replays the original operation.
+
+The next experiment should measure claim time, ready-queue age, conditional CS RPC throughput and receipt-transaction cost separately. Ordinary Seals already share disk RPCs and result transactions. Delete work still uses individual disk operations. Batch only independently authorized UID-bound decisions, preserve per-item outcomes, and retry unresolved items without delaying healthy disks. Compare the foreground P95 under a growing and a draining cleanup backlog. [MS range publication](../publish/metaserver.md#range-publication-and-physical-reclamation) · [Prior Seal worker measurements](../benchmarks/metaserver.md#worker-owned-seals)
+
 ## Earlier persistence-barrier experiments
 
 | Progress | Observation or decision |

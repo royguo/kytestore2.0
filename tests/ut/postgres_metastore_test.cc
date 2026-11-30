@@ -465,7 +465,7 @@ static void RemovalLogContract(const MetaStoreOptions& config) {
   Ok(pool.Acquire(db));
   SqlRows rows;
   Ok(db->Query("SELECT count(*) FROM ms_records WHERE namespace_id=? AND get_byte(record_key,0)>?",
-               {scope, uint64_t(Table::GcState)}, rows));
+               {scope, uint64_t(Table::Detached)}, rows));
   assert(rows.size() == 1 && rows[0][0] == "0");
 }
 

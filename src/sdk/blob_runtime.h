@@ -30,6 +30,9 @@ struct BlobRuntime : std::enable_shared_from_this<BlobRuntime> {
         sessions(directory, memory) {
     base.Grow(sizeof(BlobRuntime) + 1024 + 8 * options.rootserver_endpoints.size);
   }
+  Status Truncate(BlobId, uint64_t end);
+  Status FTruncate(BlobId, uint64_t before, uint64_t& first);
+  void DeliverReleased(BlobId, kyte::meta::RangeRelease, BlobDirectory::Lease) noexcept;
   memory::InstanceBudget memory;             // Budget shared by all handles of this SDK.
   memory::InstanceBudget::Lease base;        // Base memory charged to the runtime.
   BlobMetrics metrics;                       // SDK-local counters.

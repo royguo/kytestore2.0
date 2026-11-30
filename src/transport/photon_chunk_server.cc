@@ -200,9 +200,7 @@ struct PhotonChunkServer::Impl {
                const PhotonWireIO::Deadline& deadline, IoTrace* trace = nullptr, uint64_t assigned_offset = UINT64_MAX,
                const AppendObservation* append = nullptr, Code cause = Code::kOk) {
     // No outcome, including rejection, may leave an unsolicited frame before the next ordinary RPC reply.
-    if (FrameCodec::GetOperation(FrameCodec::Decode(request, HeaderSlot::OperationOrStatus)) == Operation::Seal &&
-        FrameCodec::Decode(request, HeaderSlot::SealMode) == uint64_t(SealMode::NotifyBatch))
-      return true;
+    if (FrameCodec::OneWay(request)) return true;
     if (code != Code::kOk && output.size() > kMaxErrorBytes) output = output.substr(0, kMaxErrorBytes);
     auto response = FrameCodec::ResponseHeader(request);
     FrameCodec::Encode(response, HeaderSlot::OperationOrStatus, static_cast<uint64_t>(code));
@@ -458,7 +456,8 @@ struct PhotonChunkServer::Impl {
           invalid = kytestore::client::ValidateRange(offset, length).code;
         else if ((op == Operation::Append || op == Operation::Read) && length > kHardLimit)
           invalid = Code::kRequestTooLarge;
-        else if (((op == Operation::Delete || op == Operation::Info) && (length || offset)) ||
+        else if ((op == Operation::Info && (length || offset)) ||
+                 (op == Operation::Delete && (length || offset > uint64_t(DeleteMode::Notify))) ||
                  (op == Operation::Create && (!create_options.SetFlags(length) || (!offset && length))))
           invalid = Code::kInvalidArgument;
         else if (op == Operation::Sync && (length || offset > uint64_t(INT64_MAX)))

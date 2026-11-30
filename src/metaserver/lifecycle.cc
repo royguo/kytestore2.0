@@ -54,21 +54,6 @@ void Service::DropCandidate(Transaction& tx, BlobRecord& b) {
     b.prepared = 0;
   }
 }
-void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
-  // A released prefix never becomes writable again. Coalesce front truncations
-  // per Blob and detach a bounded number of mappings in each maintenance turn.
-  const auto jobs = tx.Range({Table::Reclaim}, {Table::Reclaim, UINT64_MAX}, 1);
-  if (jobs.empty()) return;
-  const auto& [job, row] = jobs.front();
-  const auto end = std::get<uint64_t>(row);
-  auto mappings = tx.Range({Table::Mapping, job.owner}, {Table::Mapping, job.owner, end - 1}, group_limit);
-  for (const auto& [key, value] : mappings) {
-    auto g = Group(tx, std::get<uint64_t>(value));
-    Retire(tx, g);
-    tx.Erase(key);
-  }
-  if (mappings.size() < group_limit) tx.Erase(job);
-}
 void Service::AppendHealthySeals(Transaction& tx, const GroupRecord& g, uint64_t first_task, StorePage& tickets,
                                  std::vector<GroupSealNotice>* notices) {
   if (notices) notices->push_back({g.chunk.plan.key.chunk_id, first_task, g.chunk.seal_revision, g.chunk.seal_time});
@@ -155,7 +140,8 @@ Status Service::RecordChunkTrim(const Mutation& m, uint64_t id, uint64_t revisio
   return Decide(m, MutationMethod::RecordChunkTrim, 0, Arguments().Add(id).Add(revision).Add(ranges), out,
                 [&](Transaction& tx, Change& change) -> Status {
                   const auto* row = tx.Get<GroupRecord>({Table::Group, id});
-                  if (!row || row->state == GroupState::Retired) return {KYTESTORE_NOT_FOUND, "unknown retained chunk"};
+                  if (!row || row->state == GroupState::Retired || row->state == GroupState::Detached)
+                    return {KYTESTORE_NOT_FOUND, "unknown retained chunk"};
                   auto g = *row;
                   if (g.state != GroupState::Sealed || revision != g.chunk.seal_revision)
                     return {KYTESTORE_CONFLICT, "seal decision changed"};
@@ -329,42 +315,6 @@ void Service::FinishRecovery(Transaction& tx, BlobRecord& b) {
   ReleaseWriter(tx, b);
   ++b.state.map_version;
   Save(tx, b);
-}
-void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end) {
-  // Shortening a visible sealed extent preserves its original physical seal decision.
-  const uint64_t id = b.state.blob.low;
-  auto prior = tx.Range({Table::Mapping, id}, {Table::Mapping, id, end}, 1, true);
-  if (!prior.empty() && prior.front().first.index < end) {
-    auto g = Group(tx, std::get<uint64_t>(prior.front().second));
-    if (g.chunk.mapped_length > end - g.chunk.plan.blob_start) {
-      g.chunk.mapped_length = end - g.chunk.plan.blob_start;
-      Save(tx, g);
-    }
-  }
-  // The Blob lock covers the entire decision. Detach the exact old group identities before a new writer can
-  // reuse these offsets. Bound each mapping query and reuse the bulk group lookup for multi-group cuts.
-  for (;;) {
-    auto mappings = tx.Range({Table::Mapping, id, end}, {Table::Mapping, id, UINT64_MAX}, ReadMapBlock::kMaxGroups);
-    if (mappings.empty()) break;
-    if (mappings.size() == 1) {
-      auto group = Group(tx, std::get<uint64_t>(mappings.front().second));
-      Retire(tx, group);
-      tx.Erase(mappings.front().first);
-      break;
-    }
-    std::vector<uint64_t> ids;
-    ids.reserve(mappings.size());
-    for (const auto& entry : mappings) ids.push_back(std::get<uint64_t>(entry.second));
-    auto groups = tx.ReadGroups(ids);
-    if (groups.size() != mappings.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "missing suffix groups"}};
-    for (size_t i = 0; i < groups.size(); ++i) {
-      Retire(tx, groups[i], true);
-      tx.Erase(mappings[i].first);
-    }
-    if (mappings.size() < ReadMapBlock::kMaxGroups) break;
-  }
-  b.state.sealed_prefix_end = end;
-  b.state.published_end = std::min(b.state.published_end, end);
 }
 void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   if (!b.pending) return;
@@ -546,122 +496,5 @@ Status Service::ConfirmSync(const Call& call, const WriterPosition& position, co
   });
   if (s.ok()) out = result;
   return s;
-}
-Status Service::ProbeTail(const Call& call, BlobId id, uint64_t offset, bool tail_cut,
-                          std::optional<TailBound>& bound) {
-  BlobState state;
-  auto s = StatBlob(call, id, state);
-  if (!s.ok() || !state.open_tail || offset > state.CapacityEnd()) return s;
-  const auto& tail = *state.open_tail;
-  const auto confirmed = tail.plan.blob_start + tail.checkin_length;
-  if (offset < confirmed || (offset == confirmed && (!tail_cut || offset == state.CapacityEnd()))) return {};
-  uint64_t upper = 0;
-  s = chunks_.InspectTail(call, tail.plan, upper);
-  if (s.ok()) bound = TailBound{tail.plan.key, tail.plan.blob_start + upper};
-  // A tail cut can fall back to the durable freeze decision when a disk is offline.
-  if (tail_cut) return {};
-  if (s.code == KYTESTORE_NOT_FOUND) return {KYTESTORE_UNAVAILABLE, "physical tail is unavailable"};
-  return s;
-}
-Status Service::TruncateBlob(const Mutation& m, BlobId id, uint64_t end, Decision<AdoptedEnd>& out) {
-  std::optional<TailBound> observed;
-  return Decide(
-      m, MutationMethod::TruncateBlob, id.low, Arguments().Add(id).Add(end), out,
-      [&](Transaction& tx, Change& change) -> Status {
-        BlobRecord b;
-        auto s = Load(tx, id, b);
-        if (!s.ok()) return s;
-        if (b.state.replica_type == ReplicaType::EcAw && end % b.state.ec.stripe_size_bytes)
-          return {KYTESTORE_INVALID_ARGUMENT, "aligned EC truncation requires a stripe boundary"};
-        auto key = OpKey(id.low, m.operation_id);
-        if (b.pending == key) {
-          change.pending = true;
-          return {};
-        }
-        if (b.pending) return {KYTESTORE_BUSY, "another decision is pending"};
-        if (end < b.state.first_valid_offset || end > b.state.CapacityEnd() ||
-            (!b.active && b.grants.empty() && end > b.state.sealed_prefix_end))
-          return {KYTESTORE_OUT_OF_RANGE, "truncate outside retained range"};
-        // Publication at the maximum retained capacity proves that no private successor could contain a suffix.
-        // A no-op Truncate at this boundary must preserve the writer for a later front release and Append.
-        if (!b.recovering && b.state.published_end == end && end == b.state.CapacityEnd()) {
-          change.value = AdoptedEnd{end, b.state.map_version};
-          return {};
-        }
-        if (b.private_writer && !b.grants.empty()) {
-          b.pending = key;
-          b.requested_end = end;
-          BeginFence(tx, b);
-          Save(tx, b);
-          change.pending = true;
-          return {};
-        }
-        if (b.active) {
-          auto g = Group(tx, b.active);
-          const auto confirmed = g.chunk.plan.blob_start + g.confirmed;
-          if (observed && !b.recovering && observed->key == g.chunk.plan.key && observed->end >= confirmed) {
-            if (end > observed->end) return {KYTESTORE_OUT_OF_RANGE, "truncate exceeds local upper bound"};
-            if (end == observed->end && end == confirmed) {
-              change.value = AdoptedEnd{end, b.state.map_version};
-              return {};
-            }
-            // If only the physical upper bound reaches the target, settle the
-            // tail below. An uncertain writer may never publish another check-in.
-          }
-          b.pending = key;
-          b.requested_end = end;
-          BeginFence(tx, b);
-          Save(tx, b);
-          change.pending = true;
-          return {};
-        }
-        if (end != b.state.sealed_prefix_end) {
-          DropCandidate(tx, b);
-          Cut(tx, b, end);
-          ReleaseWriter(tx, b);
-          ++b.state.map_version;
-          Save(tx, b);
-        }
-        change.value = AdoptedEnd{end, b.state.map_version};
-        return {};
-      },
-      [&] { return ProbeTail(m.call, id, end, true, observed); });
-}
-Status Service::FTruncateBlob(const Mutation& m, BlobId id, uint64_t before, Decision<RetainedStart>& out) {
-  std::optional<TailBound> observed;
-  return Decide(
-      m, MutationMethod::FTruncateBlob, id.low, Arguments().Add(id).Add(before), out,
-      [&](Transaction& tx, Change& change) -> Status {
-        BlobRecord b;
-        auto s = Load(tx, id, b);
-        if (!s.ok()) return s;
-        if (b.pending || b.recovering) return {KYTESTORE_BUSY, "another decision is pending"};
-        uint64_t eof = b.state.sealed_prefix_end;
-        if (b.active) {
-          auto g = Group(tx, b.active);
-          if (before > eof + g.confirmed && before <= b.state.CapacityEnd() &&
-              (!observed || observed->key != g.chunk.plan.key || observed->end < eof + g.confirmed ||
-               before <= observed->end))
-            return {KYTESTORE_BUSY, "awaiting writer check-in at requested offset"};
-          eof += g.confirmed;
-        }
-        if (before > eof) return {KYTESTORE_OUT_OF_RANGE, "front truncation beyond EOF"};
-        const auto target = std::max(before, b.state.first_valid_offset);
-        // The open group counts only if it contains data. At EOF, select the last nonempty group.
-        auto rows = tx.Range({Table::Mapping, id.low}, {Table::Mapping, id.low, target}, 2, true);
-        size_t preceding = b.active && eof > b.state.sealed_prefix_end && target >= b.state.sealed_prefix_end ? 0 : 1;
-        if (rows.size() > preceding) {
-          const auto first = rows[preceding].first.index;
-          if (first > b.state.first_valid_offset) {
-            tx.Put({Table::Reclaim, id.low}, first);
-            b.state.first_valid_offset = first;
-            ++b.state.map_version;
-            Save(tx, b);
-          }
-        }
-        change.value = RetainedStart{b.state.first_valid_offset, b.state.map_version};
-        return {};
-      },
-      [&] { return ProbeTail(m.call, id, before, false, observed); });
 }
 }  // namespace kyte::meta

@@ -7,7 +7,8 @@
 #include "kytestore/log.h"
 
 namespace kytestore::blob {
-void BlobIo::DispatchSeals(std::vector<kyte::meta::GroupSealNotice> notices, BlobDirectory::Lease charge) noexcept {
+void BlobIo::DispatchSeals(std::vector<kyte::meta::GroupSealNotice> notices, BlobDirectory::Lease charge,
+                           uint64_t retained_end) noexcept {
   if (notices.empty()) return;
   // Close has committed. Transfer ownership of the writer's original, UID-bound routes to a best-effort job.
   // Lost notifications and SDK shutdown are covered by the independent persistent MS work.
@@ -21,7 +22,7 @@ void BlobIo::DispatchSeals(std::vector<kyte::meta::GroupSealNotice> notices, Blo
     const auto slots =
         kyte::meta::BlobValidation::Slots(view_.state.replica_type, view_.state.ec, view_.state.replica_count);
     BlobExecutor::Requests().Post(
-        runtime_, [runtime = runtime_, id = id_, slots, notices = std::move(notices),
+        runtime_, [runtime = runtime_, id = id_, slots, retained_end, notices = std::move(notices),
                    history = std::move(private_history_), tail = std::move(tail),
                    tail_charge = std::move(writer_charge_), charge = std::move(charge)](bool started) mutable {
           if (!started) return;
@@ -43,6 +44,7 @@ void BlobIo::DispatchSeals(std::vector<kyte::meta::GroupSealNotice> notices, Blo
               const auto& group = pos < history.size() ? history[pos++].group : tail;
               if (group.plan.key.chunk_id != notice.group_id || !notice.first_task || !notice.revision || !notice.time)
                 return;
+              if (group.plan.blob_start >= retained_end) continue;
               if (group.plan.replicas.size() != slots) return;
               for (const auto& slot : group.plan.replicas) {
                 items.push_back({&slot,

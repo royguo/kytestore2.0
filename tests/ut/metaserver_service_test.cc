@@ -377,6 +377,49 @@ struct Cases {
     Ok(f.b->GetChunks(f.call, id, {12300, 1}, view));
     assert(view.chunks.size() == 1 && view.chunks[0].mapped_length == 1 && view.chunks[0].seal_length == 2);
   }
+  static void OwnedRangeRelease() {
+    Fixture f;
+    const auto id = Create(f, "owned-cut");
+    const auto writer = Open(f, id, Session(f).session_id);
+    auto group = writer.view.state.open_tail->plan;
+    WriterProgress p{Position(writer)};
+    std::vector<ChunkPlan> groups;
+    for (unsigned i = 0; i < 4; ++i) {
+      groups.push_back(group);
+      p.tail = f.chunks.Write(group, "1234");
+      if (i == 3) break;
+      auto next = Rotate(f, p, group.key);
+      p.position = {writer.owner, next.map_version, next.old_adopted_end};
+      group = next.active;
+    }
+    for (const auto& slot : group.replicas) f.chunks.offline_disks.insert(slot.target.disk_id);
+    ResizeReply<RetainedStart> head;
+    Ok(f.b->FTruncate(f.Mut(), id, 8, head));
+    assert(std::get<RetainedStart>(head.decision).first_valid_offset == 4);
+    assert(head.release.units.size() == groups.front().replicas.size());
+    ResizeReply<AdoptedEnd> tail;
+    auto wrong = p;
+    ++wrong.position.owner.epoch;
+    assert(f.a->Truncate(f.Mut(), id, 9, &wrong, tail).code == KYTESTORE_CONFLICT && tail.release.units.empty());
+    assert(f.a->Truncate(f.Mut(), id, 17, &p, tail).code == KYTESTORE_OUT_OF_RANGE);
+    const auto cut = f.Mut();
+    f.faults.Once("ms.store.before_commit", KYTESTORE_UNAVAILABLE);
+    assert(f.b->Truncate(cut, id, 9, &p, tail).code == KYTESTORE_UNAVAILABLE && tail.release.units.empty());
+    f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
+    assert(f.a->Truncate(cut, id, 9, &p, tail).code == KYTESTORE_OUTCOME_UNKNOWN && tail.release.units.empty());
+    f.Restart();
+    Ok(f.b->Truncate(cut, id, 9, &p, tail));
+    assert(std::get<AdoptedEnd>(tail.decision).adopted_end == 9 && tail.release.units.empty());
+    assert(f.a->Truncate(f.Mut(), id, 8, &p, tail).code == KYTESTORE_CONFLICT);
+    BlobReadMap map;
+    Ok(f.b->OpenRead(f.call, id, map));
+    assert(map.info.first == 4 && map.info.eof == 9 && map.Locate(8, 1).target);
+    f.chunks.offline_disks.clear();
+    for (unsigned i = 0; i < 3; ++i) Ok(f.Pump());
+    for (size_t i = 0; i < groups.size(); ++i)
+      for (const auto& slot : groups[i].replicas)
+        assert(f.chunks.units.contains({slot.unit_chunk_id, slot.slot}) == (i == 1 || i == 2));
+  }
   static void RetiredSuffix() {
     Fixture f;
     const auto blob = Create(f, "reused-suffix");
@@ -400,6 +443,16 @@ struct Cases {
     f.Restart();
     Ok(f.b->TruncateBlob(truncate, blob, 1, end));
     assert(std::get<AdoptedEnd>(end).adopted_end == 1);
+    Ok(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
+      auto jobs = tx.Range({Table::Detached, blob.low}, {Table::Detached, blob.low, UINT64_MAX}, 16);
+      assert(jobs.size() == removed.size());
+      for (const auto& [key, record] : jobs) assert(key.index == std::get<uint64_t>(record));
+      return {};
+    }));
+    for (const auto& old : removed) {
+      RepairView repair;
+      assert(f.b->GetRepairTopology(f.call, old.key.chunk_id, 0, {}, repair).code == KYTESTORE_NOT_FOUND);
+    }
     const auto replacement = Open(f, blob, Session(f).session_id);
     const auto& fresh = replacement.view.state.open_tail->plan;
     assert(fresh.blob_start == 1);
@@ -1454,6 +1507,7 @@ int Entry(int, char**) {
   PrivateGroupContract();
   Fixture replicated;
   ReplicaContract(replicated);
+  Cases::OwnedRangeRelease();
   Cases::RetiredSuffix();
   Cases::Recovery();
   Cases::PartitionedRemoval(ReplicaType::Replica, 3, true, true);

@@ -63,6 +63,7 @@ class BlobConnections {
   Status Get(const ChunkServerTarget&, const ChunkServerEndpoint&, BlobId, std::shared_ptr<ChunkSdk>&,
              bool* dialed = nullptr);
   Status NotifySeals(BlobId, const ChunkServerTarget&, const ChunkServerEndpoint&, std::span<const protocol::DiskSeal>);
+  Status NotifyDelete(BlobId, const kyte::meta::DetachedUnit&);
   unsigned Prefer(const kyte::meta::ReadSlice&, uint64_t candidates);
 
  private:

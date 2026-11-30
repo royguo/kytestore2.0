@@ -76,6 +76,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status ConfirmSync(const Call&, const WriterPosition&, const std::optional<ChunkKey>&, uint64_t,
                      PublishedEnd&) override;
   Status TruncateBlob(const Mutation&, BlobId, uint64_t new_length, Decision<AdoptedEnd>&) override;
+  Status Truncate(const Mutation&, BlobId, uint64_t, const WriterProgress*, ResizeReply<AdoptedEnd>&);
+  Status FTruncate(const Mutation&, BlobId, uint64_t, ResizeReply<RetainedStart>&);
   Status FTruncateBlob(const Mutation&, BlobId, uint64_t before_offset, Decision<RetainedStart>&) override;
   Status QueryOperation(const Call&, const OperationQuery&, OperationState&) override;
   Status Heartbeat(const Call&, const DiskSession&) override;
@@ -139,6 +141,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   struct Change {
     OperationValue value;                  // Result to persist for replay.
     bool pending = false;                  // Deferred decision awaiting completion.
+    RangeRelease release;                  // Optional UID-bound deletion hints, discarded on rollback and replay.
     std::vector<GroupSealNotice> notices;  // First delivery from the committed transaction attempt only.
   };
   using Action = std::function<Status(Transaction&, Change&)>;
@@ -240,6 +243,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
                           uint64_t cap_us = ServiceOptions::kWorkRetryMaxUs);
   static void RecheckFence(Transaction&, const GroupRecord&, size_t slot, uint64_t redo_end, bool backoff);
   bool RecoverUaw(Transaction&, GroupRecord&);
+  void ReclaimDetached(Transaction&, size_t group_limit);
   void ReclaimPrefix(Transaction&, size_t group_limit);
   void Seal(Transaction&, BlobRecord&, uint64_t mapped_length, std::vector<GroupSealNotice>* notices = nullptr);
   void FinalizeActiveGroup(Transaction&, BlobRecord&, GroupRecord&, uint64_t mapped, std::vector<GroupSealNotice>*);
@@ -253,8 +257,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     ChunkKey key{};    // Bound group identity.
     uint64_t end = 0;  // Exclusive extent boundary in bytes.
   };
-  Status ProbeTail(const Call&, BlobId, uint64_t offset, bool tail_cut, std::optional<TailBound>&);
-  void Cut(Transaction&, BlobRecord&, uint64_t end);
+  void Cut(Transaction&, BlobRecord&, uint64_t end, RangeRelease* release = nullptr);
   void FinishPending(Transaction&, BlobRecord&);
   Status Remove(const Mutation&, BlobId, std::optional<std::string_view>, Decision<std::monostate>&);
   static Status BindObservation(GroupRecord&, const kytestore::ChunkServerTarget&, const ReplicaObservation&);

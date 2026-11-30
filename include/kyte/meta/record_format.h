@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 14;
+  static constexpr uint8_t kVersion = 15;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -151,6 +151,15 @@ class RecordFormat {
       io(v.adopted_end, v.map_version);
     else if constexpr (std::is_same_v<U, GroupSealNotice>)
       io(v.group_id, v.first_task, v.revision, v.time);
+    else if constexpr (std::is_same_v<U, DetachedUnit>)
+      io(v.target.node_id, v.target.disk_id, v.endpoint.ip, v.endpoint.port, v.chunk, v.uid);
+    else if constexpr (std::is_same_v<U, RangeRelease>) {
+      io(v.units);
+      if (v.units.size() > RangeRelease::kUnits) Invalid();
+      for (const auto& unit : v.units)
+        if (!unit.chunk || !unit.uid || !unit.target.Valid()) Invalid();
+    } else if constexpr (std::is_same_v<U, ResizeReply<AdoptedEnd>> || std::is_same_v<U, ResizeReply<RetainedStart>>)
+      io(v.decision, v.release, v.seals);
     else if constexpr (std::is_same_v<U, WriterCloseReply>)
       io(v.decision, v.seals);
     else if constexpr (std::is_same_v<U, PublishedEnd>)
@@ -463,6 +472,7 @@ class RowReader {
     v.resize(n);
     for (auto& item : v) Read(item);
   }
+  void Read(std::vector<DetachedUnit>& units) { ReadBounded(units, RangeRelease::kUnits); }
   void Read(std::vector<ReplicaSlot>& slots) { ReadBounded(slots, ReadMapInfo::kMaxSlots); }
   void Read(GroupGrant& v) {
     const auto prefix = bytes.substr(0, GroupGrant::kMaxEncodedBytes);

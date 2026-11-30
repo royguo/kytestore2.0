@@ -65,7 +65,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  // Version 15 publishes readable EOF and carries best-effort physical Seal notices in Close replies.
-  static constexpr std::string_view kMagic = "KBI15";
+  // Version 16 binds range release notifications and optional writer surrender to the resize decision.
+  static constexpr std::string_view kMagic = "KBI16";
 };
 }  // namespace kyte::protocol

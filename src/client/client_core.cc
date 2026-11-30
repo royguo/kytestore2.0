@@ -502,7 +502,7 @@ struct ClientCore::Impl : ClientCoreUtil {
             rpc.Seal(first.id, *first.seal_info, first.freeze_token ? *first.freeze_token : ChunkFreezeToken{}));
         break;
       case Operation::Delete:
-        result = Normalize(rpc.Delete(first.id, first.unique_id));
+        result = Normalize(rpc.Delete(first.id, first.unique_id, first.offset != 0));
         break;
       default:
         return {Code::kInternal, "invalid scheduled operation"};
@@ -1054,5 +1054,7 @@ Result ClientCore::Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreez
   return impl_->Submit(Operation::Seal, id, 0, 0, {}, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
                        &decision, token.Empty() ? nullptr : &token);
 }
-Result ClientCore::Delete(uint64_t id, uint64_t uid) { return impl_->Submit(Operation::Delete, id, 0, 0, {}, uid); }
+Result ClientCore::Delete(uint64_t id, uint64_t uid, bool notify) {
+  return impl_->Submit(Operation::Delete, id, notify, 0, {}, uid);
+}
 }  // namespace kytestore::client
