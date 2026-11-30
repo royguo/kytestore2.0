@@ -3,6 +3,8 @@
 #include <barrier>
 #include <chrono>
 #include <iostream>
+#include <map>
+#include <numeric>
 #include <stdexcept>
 #include <thread>
 
@@ -64,15 +66,23 @@ struct Handle {
   SessionLease session;          // Exclusive writer session for this Blob.
   WriterProgress writer;         // Last published position and synthetic whole-group evidence.
   PreparedChunkGroup candidate;  // Private candidate awaiting publication.
+  GroupGrant grant;              // Current private window for the experimental workload.
+  size_t next = 0;               // First unconsumed plan in this window.
+  size_t refills = 0;            // Actual group-specific refill RPCs.
   std::vector<uint64_t> groups;  // Published Group IDs in file order, checked after the timed phases.
+  std::map<std::string_view, std::vector<double>> rpc_us;  // Per-method wall time in microseconds for this writer.
 };
 
 class Workload {
  public:
-  Workload(blob::BlobDirectory& directory, unsigned stripe_kib) : directory_(directory), stripe_(stripe_kib << 10) {}
+  Workload(blob::BlobDirectory& directory, unsigned stripe_kib, uint64_t expected)
+      : directory_(directory), stripe_(stripe_kib << 10), expected_(expected) {}
   void Create(Handle& h, size_t i) {
     const auto name = "node-bench/" + std::to_string(i);
-    auto result = directory_.Catalog(CatalogOp::Create, {kBlob, ReplicaType::EcUaw, name, {4, 2, stripe_}}, h.id);
+    auto begin = Clock::now();
+    auto result =
+        directory_.Catalog(CatalogOp::Create, {kBlob, ReplicaType::EcUaw, name, {4, 2, stripe_}, 0, expected_}, h.id);
+    h.rpc_us["rpc_create"].push_back(Micros(begin));
     Check(result);
   }
   void Session(Handle& h) { Request(Op::Session, h, h.session, std::string("node-bench")); }
@@ -80,16 +90,42 @@ class Workload {
     Decision<WriteView> response;
     Request(Op::OpenWrite, h, response, h.id, h.session.session_id);
     const auto& view = std::get<WriteView>(response);
-    Require(view.candidate.has_value() && !view.append_offset, "first private group missing");
-    h.candidate = *view.candidate;
+    Require(!view.append_offset, "incorrect initial EOF");
+    if (view.grant) {
+      h.grant = *view.grant;
+      h.writer.unpublished.emplace();
+      Require(!h.grant.groups.empty(), "missing private grant");
+    } else {
+      Require(view.candidate.has_value(), "missing first group");
+      h.candidate = *view.candidate;
+    }
     h.writer.position = {view.owner, view.view.state.map_version, 0};
   }
   void Prepare(Handle& h) {
+    if (h.writer.unpublished) {
+      h.writer.unpublished->completed.push_back(std::move(*h.writer.tail));
+      h.writer.tail.reset();
+      if (h.next == h.grant.groups.size()) {
+        const std::optional cursor{h.grant.groups.back().plan.key};
+        Request(Op::RefillGroups, h, h.grant, h.writer, cursor);
+        ++h.refills;
+        h.next = 0;
+        h.writer.unpublished.emplace();
+      }
+      return;
+    }
     const PrepareChunkGroupRequest request{h.writer.position, h.writer.tail->key};
     Request(Op::PrepareChunkGroup, h, h.candidate, request);
     Require(h.candidate.predecessor == request.predecessor, "incorrect successor");
   }
   void Commit(Handle& h) {
+    if (h.writer.unpublished) {
+      const auto& p = h.grant.groups.at(h.next++).plan;
+      h.writer.unpublished->started = h.next;
+      h.writer.tail = TailProgress{p.key, kGroup, {}, ReadyDisks::Proof(p, true)};
+      h.groups.push_back(p.key.chunk_id);
+      return;
+    }
     const auto& c = h.candidate;
     const CommitChunkGroupRequest request{h.writer, c.plan.key, c.predecessor, ReadyDisks::Proof(c.plan, false), true};
     CommittedChunkGroup reply;
@@ -114,14 +150,21 @@ class Workload {
   }
 
  private:
+  static double Micros(Clock::time_point begin) {
+    return std::chrono::duration<double, std::micro>(Clock::now() - begin).count();
+  }
   template <class Out, class... In>
   void Request(Op op, Handle& h, Out& reply, const In&... input) {
     OperationId id{};
-    const auto limit = Clock::now() + std::chrono::seconds(10);
+    const auto begin = Clock::now();
+    const auto limit = begin + std::chrono::seconds(10);
     for (;;) {
       auto s = directory_.RequestWithId(id, op, h.id, reply, input...);
       if (s.code != KYTESTORE_BUSY || Clock::now() >= limit) {
         Check(s);
+        if (op == Op::OpenWrite) h.rpc_us["rpc_open"].push_back(Micros(begin));
+        if (op == Op::Close) h.rpc_us["rpc_close"].push_back(Micros(begin));
+        if (op == Op::RefillGroups) h.rpc_us["rpc_refill"].push_back(Micros(begin));
         return;
       }
       std::this_thread::sleep_for(std::chrono::microseconds(250));
@@ -129,6 +172,7 @@ class Workload {
   }
   blob::BlobDirectory& directory_;
   uint32_t stripe_;
+  uint64_t expected_;
 };
 
 // Start the clock before releasing the clients. Per-call latency includes any retry and server queueing.
@@ -166,7 +210,7 @@ static void Measure(std::string_view phase, size_t callers, size_t count, auto a
 // Bind a single MS to an empty catalog and wait for RS discovery before starting the clock. The phased case
 // measures one RPC at a time. The mixed case drives complete 4 GiB Blobs and lets the host drain their Seal work.
 static int Run(std::string_view root, bool mixed, unsigned clients, unsigned count, unsigned stripe_kib,
-               unsigned workers) {
+               unsigned workers, unsigned window, uint64_t expected) {
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   Require(options.backend == "postgres" && options.pool_size == 8,
@@ -193,6 +237,7 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
   network.port = 0;
   ServiceOptions service;
   service.physical_workers = workers;
+  service.writer_group_window = window;
   Check(host.Initialize(options, network, disks, service, &store));
   Check(host.Start());
   const auto startup = Clock::now() + std::chrono::seconds(20);
@@ -205,7 +250,7 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
           "expected one local MS");
   memory::InstanceBudget memory(256u << 20);
   blob::BlobDirectory directory(memory, seeds, 5000);
-  Workload work(directory, stripe_kib);
+  Workload work(directory, stripe_kib, expected);
   Handle warm;
   work.Create(warm, count);
   std::vector<Handle> writers(count);
@@ -262,6 +307,17 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
   for (const auto& w : writers) {
     Check(store.Run(call, false, [&](Transaction& tx) -> Status {
       const auto& b = tx.Required<BlobRecord>({Table::Blob, w.id.low});
+      Require(b.grants.empty() && !b.staged && !b.private_writer, "private grant survived Close");
+      if (window) {
+        uint64_t granted = 0, batches = 0;
+        while (granted < w.groups.size()) {
+          const auto end = granted * kGroup;
+          const auto horizon = expected > end ? std::min(kBlob - end, expected - end) : kBlob - end;
+          granted += std::min<uint64_t>(window, 1 + (horizon - 1) / kGroup);
+          ++batches;
+        }
+        Require(w.refills + 1 == batches, "unexpected private refill count");
+      }
       Require(b.state.sealed_prefix_end == w.groups.size() * kGroup && !b.active && !b.prepared,
               "published Blob incomplete");
       for (auto id : w.groups) {
@@ -273,6 +329,15 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
       return {};
     }));
   }
+  std::map<std::string_view, std::vector<double>> samples;
+  for (const auto& h : writers)
+    for (const auto& [op, times] : h.rpc_us) samples[op].insert(samples[op].end(), times.begin(), times.end());
+  for (auto& [op, times] : samples) {
+    std::ranges::sort(times);
+    const double seconds = std::accumulate(times.begin(), times.end(), 0.0) / 1e6;
+    std::cout << op << ',' << times.size() << ',' << seconds << ",," << times[(times.size() - 1) / 2] << ','
+              << times[(99 * times.size() - 1) / 100] << '\n';
+  }
   std::cerr << host.Api()->WorkMetricsText();
   host.Close();
   return 0;
@@ -280,17 +345,23 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
 }  // namespace kytestore::benchmarks::ms_node
 
 int main(int argc, char** argv) try {
-  uint64_t callers = 0, count = 0, stripe = 0, workers = kyte::meta::ServiceOptions{}.physical_workers;
-  if ((argc != 6 && argc != 7) || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
+  const kyte::meta::ServiceOptions defaults;
+  uint64_t callers = 0, count = 0, stripe = 0, workers = defaults.physical_workers,
+           window = defaults.writer_group_window, expected_mib = 0;
+  if ((argc < 6 || argc > 9) || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 512 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
-      (argc == 7 && (!kytestore::SystemUtil::ParseUnsigned(argv[6], workers) || !workers ||
-                     workers > kyte::meta::ServiceOptions::kMaxPhysicalWorkers)))
+      (argc >= 7 && (!kytestore::SystemUtil::ParseUnsigned(argv[6], workers) || !workers ||
+                     workers > kyte::meta::ServiceOptions::kMaxPhysicalWorkers)) ||
+      (argc >= 8 &&
+       (!kytestore::SystemUtil::ParseUnsigned(argv[7], window) || window > kyte::meta::GroupGrant::kMaxWindow)) ||
+      (argc == 9 && (!kytestore::SystemUtil::ParseUnsigned(argv[8], expected_mib) || expected_mib > (128U << 10))))
     throw std::invalid_argument(
-        "expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_WORKERS]");
+        "expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_WORKERS [GROUP_WINDOW "
+        "[EXPECTED_MIB]]]");
   return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]) == "mixed", callers, count, stripe,
-                                             workers);
+                                             workers, window, expected_mib << 20);
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';
   return 1;

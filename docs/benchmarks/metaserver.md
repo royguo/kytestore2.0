@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| e15f2f5 and f1c2ab6, PG schema 18 | [Adaptive Group reservations and physical Seal capacity](#adaptive-group-reservation) | 2026-11-30 |
 | 73fa787 and ab5b345, PG schema 15 | [Physical Seal claims, worker count and disk client reuse](#batched-physical-seal) | 2026-11-30 |
 | 1cbecd1, PG schema 15 | [Single-node MS throughput against the EC_UAW 4+2 target](#single-ms-uaw4-2) | 2026-11-30 |
 | 5f3cd2f, PG schema 15 | [EC_UAW 4+2 capacity and Seal throughput](#uaw4-2-capacity) | 2026-11-30 |
@@ -33,6 +34,39 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="adaptive-group-reservation"></a>
+
+## Concurrent writer Group reservations and physical Seal capacity
+
+On 2026-11-30 (UTC+8), runtime `e15f2f5` and driver `f1c2ab6` ran on a single 32-vCPU host with Clang 16, libc++ and release settings. The main-based review commit `79e307d` contains the same runtime. A shared SDK control client drove 32 concurrent writers against one MS with four foreground RPC workers, eight SQL connections and one real RS advertising 128 disks on eight nodes. PostgreSQL 15.19 used disk-backed storage, 32 MiB shared buffers, fsync, full-page writes and synchronous commit. Fresh databases and rotated run order were used for three trials per setting.
+
+Each mixed trial created 96 four-GiB Blobs with 64 MiB physical Chunks, EC_UAW 4+2 and 512 KiB stripes. Each Blob filled 16 Groups and closed once. The physical adapter supplied immediate healthy CS responses and full-Group writer evidence. MS still had to place each Group, validate receipts, publish mappings, claim every Seal task and commit each physical receipt. Timing for full completion starts at the first Create and ends at the last durable Seal. An independent check then verified final EOF, all 1,536 Groups, all 12,288 receipts and the absence of private grants. Values below are medians of three individual trial statistics. [Benchmark driver](../../tests/benchmarks/metaserver_node_bench.cc) · [All timed samples](samples/metaserver/f1c2ab6-adaptive-grants-ms.csv) · [Worker counters](samples/metaserver/f1c2ab6-adaptive-grants-worker.csv)
+
+| Writer policy and physical workers | Refills per Blob | Foreground Blobs/s | Open P50 (ms) | Close P50 / P99 (ms) | Pending Seals after writers finished | Completed Groups/s | Committed Seals/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Per-Group publication, 16 | 0 | 39.13 | 16.36 | 15.11 / 66.45 | 11,157 | 82.95 | 663.60 |
+| Adaptive 4 GiB horizon, 16 | 0 | 62.03 | 44.38 | 200.49 / 828.71 | 12,080 | 57.23 | 457.86 |
+| Adaptive 512 MiB hint, 16 | 1 | 64.60 | 35.73 | 181.55 / 633.76 | 12,103 | 59.41 | 475.27 |
+| Adaptive 4 GiB horizon, 32 | 0 | 63.77 | 41.38 | 239.52 / 676.00 | 11,925 | 114.65 | 917.22 |
+
+At 16 workers, the four-GiB grant changed foreground throughput by +58.5% and fully drained receipt throughput by -31.0%. The per-Group writer makes 15 successor Prepare calls and 16 Commit calls per Blob. The four-GiB grant avoids all 31. The underestimated hint uses one refill. All three policies still generate 128 independent durable physical receipts. With 32 physical workers the four-GiB grant completed 2.00 times the 16-worker receipt rate.
+
+The 16-worker adaptive trials accumulated median stage times of 19.98 s for claims, 5.96 s for reports and 0.034 s across the immediate physical calls. These elapsed counters include SQL and scheduling. The coordinator reports each completed batch before issuing the next claim. Measure due-index scanning, distinct Group fetches, claim rewrites, SQL lock waits and commit time separately to target the largest contributor. [Physical coordinator](../../src/metaserver/physical_worker.cc) · [Claim transaction](../../src/metaserver/maintenance.cc) · [Receipt transaction](../../src/metaserver/seal_receipts.cc)
+
+For a four-GiB UAW Blob, a healthy Close publishes 16 mappings, 128 reverse unit bindings and three task/index rows per physical Seal, totaling 528 inserted logical records plus Group, Blob and operation updates. SQL already batches the rows. Fresh receipts first pass through StagePrivate and then SealStaged reads and saves those same Groups in the same transaction. A candidate change would validate and finalize each newly confirmed Group once during a publishing barrier, retaining private staging on a refill and atomic visibility for the entire barrier. [Private publication](../../src/metaserver/private_groups.cc)
+
+The phased workload used only 512 MiB of each four-GiB Blob and synchronized the 32 callers between operations. Both arms issued zero refill calls and verified 1,536 physical receipts per trial.
+
+| Size hint for 512 MiB actually written | Assigned / unopened Groups per Blob | Open P50 (ms) | Close P50 (ms) | Committed Seals/s |
+|---|---:|---:|---:|---:|
+| Omitted | 16 / 14 | 29.01 | 52.38 | 662.29 |
+| 512 MiB | 2 / 0 | 23.28 | 40.58 | 615.35 |
+
+A full four-GiB Blob at 3 GiB/s of aggregate logical payload needs 0.75 Blobs/s, 12 Groups/s and 96 physical Seal receipts/s. The 16-worker adaptive result provides 4.77 times that receipt rate in this control-plane workload. At the separate 256 GiB/s sizing target, demand reaches 8,192 receipts/s, or 17.89 times the measured rate. Real device and network service times, periodic Sync, degraded operation and multi-MS scaling require separate measurements. The SDK creates physical Chunks at first use.
+
+
+The separate Clang/libc++ validation passed all 72 unit cases, the five chaos suites and installed C and C++ examples. The real SPDK AIO flow verified byte-for-byte takeover with an interrupted UAW writer and a suspended disk. Of the 14 process-level cluster chaos scenarios, nine ran with adaptive writers and five retained per-Group publication to observe active mappings. The benchmark itself substitutes ready physical receipts.
 
 <a id="batched-physical-seal"></a>
 
