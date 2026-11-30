@@ -24,6 +24,8 @@ Schema 13 gives Blob, Chunk, work tickets and session identities independent ran
 
 ### PostgreSQL priorities after the one-command CreateBlob
 
+Prefer an optimistic catalog operation when MS can verify its assumptions in the transaction that publishes the result. Keep blocking discovery and refill outside that transaction, carry the original operation ID and recheck ownership after waiting.
+
 On 2026-11-30, 4,684 of 4,690 serialization retries on 32-way independent EC_UAW rotations failed on the same namespace decision key. First publication reached 3,995 calls/s and rotation reached 309 calls/s. Ordinary writes to an active group avoid both. [Current measurements](../benchmarks/metaserver.md#postgres-group-operations)
 
 | Priority | Candidate | Status and verification |
@@ -31,6 +33,8 @@ On 2026-11-30, 4,684 of 4,690 serialization retries on 32-way independent EC_UAW
 | 1 | Shorten the transaction that holds the ordered decision key. Save predecessor progress and Seal together. Separately audit whether every safety consumer compares revisions within one group before considering per-group revisions. | Preserve the atomic predecessor EOF, new map, receipt and all work indexes. Verify rollback on a rejected write and replay through another MS. IDs from cached disjoint ranges cannot establish commit order. |
 | 2 | Combine receipt lookup and placement inputs for OpenWrite and Prepare. | Merged on 2026-11-30 in `00b4520`. The read transaction ends before selecting disks or waiting for IDs. Tests count both foreground transactions and replay a recorded candidate through a peer while RS is unavailable. |
 | 3 | Read a Blob name with one guarded PostgreSQL point lookup. | Merged on 2026-11-30 in `8887acc`. Native tests cover concurrent changes, missing names, schema and primary checks, and corrupt values. |
+
+On 2026-11-30, candidate `e3c28ae` removed the read-only preflight from healthy successor preparation. Local placement and a cached ID span let the registering transaction check ownership, predecessor and the operation receipt together. On a cache miss, it releases the connection before discovery or refill and then rechecks the same operation. A concurrent directory refresh can retire an index. Its last reference is released after the catalog transaction. PostgreSQL regression tests exercise a lost COMMIT reply and a writer fenced during an actual ID-row lock wait. The candidate is awaiting a merge decision. [Paired measurements](../benchmarks/metaserver.md#optimistic-successor-prepare)
 
 The remaining decision concerns predecessor publication. On the merged revision, 4,629 of 4,643 serialization retries at 32 callers were attributable to the namespace decision key. Verify the ordering required by each consumer before changing that key. [Merged revision measurements](../benchmarks/metaserver.md#postgres-group-transaction-counts)
 

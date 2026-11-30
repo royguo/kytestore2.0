@@ -52,10 +52,23 @@ sequenceDiagram
     participant MS as MetaServer
     participant DB as Metastore
     participant CS as Selected ChunkServers
-    SDK->>MS: OpenWrite or PrepareChunkGroup
-    MS->>DB: Read the operation receipt and placement inputs in one transaction
-    Note over MS: Select disks and take local IDs after releasing the connection
-    MS->>DB: Revalidate the writer and persist the private candidate and receipt
+    alt First group on OpenWrite
+        SDK->>MS: OpenWrite with session and Blob ID
+        MS->>DB: Read receipt and placement inputs
+        Note over MS: Select disks and obtain Chunk IDs outside the transaction
+        MS->>DB: Revalidate and persist the candidate and receipt
+    else Successor on PrepareChunkGroup
+        SDK->>MS: PrepareChunkGroup with writer position and predecessor
+        MS->>DB: Claim or replay operation, validate writer and predecessor
+        alt Live placement snapshot and local IDs available for a healthy successor
+            Note over MS: Select slots and take IDs locally
+            MS->>DB: Register private group and complete receipt in the same transaction
+        else Discovery, ID refill or replacement placement needed
+            MS->>DB: Roll back the provisional claim and release locks
+            Note over MS: Obtain placement and IDs within the remaining deadline
+            MS->>DB: Recheck ownership and register or reuse the candidate
+        end
+    end
     MS-->>SDK: Candidate placement
     SDK->>CS: Create physical units in parallel
     CS-->>SDK: Per-disk instance identities
@@ -67,7 +80,9 @@ sequenceDiagram
     CS-->>SDK: Per-unit receipts
 ```
 
-For a healthy new group with cached placement and IDs, these two SDK-to-MS calls use three catalog transactions. The first reads placement inputs, the second records the private candidate, and the third publishes the group after every physical Create succeeds. A new writer also uses a separate session transaction. During rotation the third transaction seals the predecessor in the catalog, records its offset mapping and queues its physical Seal work. The background worker claims and acknowledges that work after publication. [Transaction counts on PostgreSQL](../benchmarks/metaserver.md#postgres-group-transaction-counts)
+A healthy successor requires two foreground catalog transactions from reservation to publication. Prepare validates the writer against the authoritative Blob and session, selects from the immutable live directory and reserves the private group in one transaction. After the SDK creates the units, Commit binds their actual instance IDs, adopts the predecessor EOF, publishes the map and queues Seal work in the other transaction. A concurrent Prepare can reuse the existing private candidate. A replay returns its stored group and creation tag even when RS is unavailable. [Group registration](../../src/metaserver/groups.cc)
+
+When placement needs discovery, a blocking ID refill or a search for replacement disks, Prepare rolls back its provisional claim before waiting. The subsequent transaction checks the operation, writer and predecessor again. A failed refresh leaves the prior private candidate intact. IDs consumed by an aborted registration can leave gaps in the allocator. First-group OpenWrite has a separate placement-input read and candidate write, followed by Commit. These counts exclude writer session creation and background ID range reservations. [Transaction measurements](../benchmarks/metaserver.md#optimistic-successor-prepare)
 
 Readers observe published placements. A prepared successor becomes visible when MS commits the transition. The writer tracks acknowledged bytes locally and checks in its progress for independent readers. A repair in a sealed predecessor can advance the read-map version independently. Writer operations validate the live session and epoch, current group or transition predecessor, placement revision and sealed prefix.
 
@@ -127,7 +142,7 @@ All MS instances sharing a namespace reserve IDs in `ms_id_allocator(namespace_i
 | Kind | What one allocation identifies | Where the ID is taken |
 |---|---|---|
 | Blob | The low word of a BlobId | Create takes one local ID before opening its catalog write. The high word is the namespace. |
-| Chunk | A group, its physical EC units, or a replacement unit | Placement takes a contiguous local span before the catalog write. Replica slots share the group ID. EC needs one group ID plus one per slot, including UAW redo. A replacement takes one ID. |
+| Chunk | A group, its physical EC units, or a replacement unit | A healthy successor takes an available local span during registration. A blocking placement refill runs outside the catalog transaction. Replica slots share the group ID. EC needs one group ID plus one per slot, including UAW redo. A replacement takes one ID. |
 | Task | A maintenance ticket | A healthy seal can take all its ticket IDs in one span. The due-time index determines execution order. |
 | Session | An SDK session | Session creation takes one ID. The writer epoch controls ownership. |
 

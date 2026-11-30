@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 43a0ced and e3c28ae, PG schema 14 | [Optimistic successor registration](#optimistic-successor-prepare) | 2026-11-30 |
 | 8887acc, PG schema 14 | [Foreground transaction counts for a new group](#postgres-group-transaction-counts) | 2026-11-30 |
 | 02ffad2, PG schema 14 | [Chunk Group preparation, publication and rotation](#postgres-group-operations) | 2026-11-30 |
 | 19e94a1 → bc6e478, PG schemas 13 and 14 | [PostgreSQL CreateBlob through two MetaServers](#postgres-create-rpc) | 2026-11-29 |
@@ -27,6 +28,46 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="optimistic-successor-prepare"></a>
+
+## Optimistic successor registration
+
+On 2026-11-30 (UTC+8), `metaserver_group_bench` compared `main@43a0ced` with `e3c28ae`. The baseline uses the same sources and build files as `8887acc`. The intervening commit changed documentation. Both used Clang 16.0.6, libc++ and Release on a 32-vCPU Xeon Platinum 8582C VM. PostgreSQL 15.19 used disk-backed ext4, 32 MiB shared buffers, 8 KiB blocks, fsync, synchronous commits and full-page writes. Two production MS service instances had separate connection pools. Each caller rotated a different Blob. The RS directory and CS creation receipts came from fixtures. Units were 64 MiB and EC stripes were 512 KiB. The timer includes database work and retries on serialization conflicts. SDK networking and physical CS Create were exercised separately by the cluster tests. [Benchmark driver](../../tests/benchmarks/metaserver_group_bench.cc)
+
+Four paired rounds alternated the binaries' order and used a fresh database per trial. Each binary ran 96 operations per phase at one caller, 192 at eight and 256 at 32. Each trial checked the published map, adopted EOF, receipt replay through the other MS and the predecessor's Seal work. The table shows median trial throughput and median trial p99 for PrepareChunkGroup. [Individual trials](samples/metaserver/e3c28ae-postgres-prepare.csv)
+
+| Layout | Callers | Main calls/s | Candidate calls/s | Change | Main p99 ms | Candidate p99 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| EC_UAW 8+3 | 1 | 169 | 413 | +144.7% | 11.59 | 7.72 |
+| Replica 3 | 8 | 1,633 | 2,590 | +58.6% | 18.16 | 15.01 |
+| EC_AW 8+3 | 8 | 1,539 | 2,477 | +61.0% | 20.37 | 17.12 |
+| EC_UAW 8+3 | 8 | 1,524 | 2,503 | +64.3% | 20.23 | 17.14 |
+| EC_UAW 8+3 | 32 | 4,373 | 6,088 | +39.2% | 34.65 | 24.52 |
+
+Disk-backed single-caller measurements had the most variation. Six additional alternating pairs at 256 operations per phase measured 191 versus 302 Prepare calls/s (+57.9%) and p99 of 11.42 versus 7.67 ms. One of these six pairs favored main. The corresponding Commit control measured 193 versus 180 calls/s (−6.6%), with individual paired changes from −39% to +60%.
+
+A separate PostgreSQL statement trace followed complete foreground connection uses at one caller. Commands include transaction controls, schema and authority checks, savepoints and connection reset. The CS creation step occurs between Prepare and Commit. Background ID range grants and session creation are outside these counts.
+
+| Healthy operation | Main transactions / commands | Candidate transactions / commands |
+|---|---:|---:|
+| OpenWrite with first candidate | 2 / 23 | 2 / 23 |
+| Commit first group | 1 / 14 | 1 / 14 |
+| Prepare successor | 2 / 21 | 1 / 14 |
+| Commit successor and schedule predecessor Seal | 1 / 21 | 1 / 21 |
+| Total for successor reservation and publication | 3 / 42 | 2 / 35 |
+
+At eight callers, Commit throughput changed by +3.2% for Replica, −1.8% for EC_AW and +0.7% for EC_UAW. At 32 EC_UAW callers, Commit measured 309 versus 312 calls/s. In a separate candidate trace, 4,637 of 4,639 serialization failures in that phase occurred while locking the namespace decision key. To estimate the effect across both MS phases, divide completed rotations by the sum of the observed Prepare and Commit phase durations within each trial. At 32 callers the median was 288.1 versus 297.2 groups/s (+3.2%). This estimate covers MS and PostgreSQL. The SDK also waits for physical CS Create between the measured phases.
+
+The candidate passed all 72 unit cases, five chaos suites and the installed C and C++ SDK examples in local CI. The cluster suite exercised 14 fault scenarios and verified a full readback across two groups at the default 64 MiB unit boundary. The PostgreSQL regression also replayed a lost Prepare COMMIT reply through a second MS and closed the writer while its ID refill was blocked on a row lock. [PostgreSQL regression](../../tests/ut/postgres_metastore_test.cc) · [Cluster scenarios](../../tests/chaos/cluster_chaos.py)
+
+To repeat one trial with PostgreSQL integration enabled, set `PG_BENCH_DIR` to a writable directory on the intended storage volume. Start each binary with a fresh database.
+
+```sh
+cmake --build build --target metaserver_group_bench
+KYTE_TEST_PG_DATA_ROOT="$PG_BENCH_DIR" python3 tests/ut/with_postgres.py \
+  python3 tests/ut/postgres_fixture.py build/metaserver_group_bench uaw8_3 8 192
+```
 
 <a id="postgres-group-transaction-counts"></a>
 
