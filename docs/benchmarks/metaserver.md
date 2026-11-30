@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| a5c86c1, PG schema 15 | [Group-local lifecycle revisions and transaction costs](#group-local-decisions) | 2026-11-30 |
 | e3c28ae, PG schema 14 | [Successor command costs and lifecycle decision scope](#postgres-group-command-audit) | 2026-11-30 |
 | 43a0ced and e3c28ae, PG schema 14 | [Optimistic successor registration](#optimistic-successor-prepare) | 2026-11-30 |
 | 8887acc, PG schema 14 | [Foreground transaction counts for a new group](#postgres-group-transaction-counts) | 2026-11-30 |
@@ -29,6 +30,60 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="group-local-decisions"></a>
+
+## Group-local lifecycle revisions during successor rotation
+
+On 2026-11-30 (UTC+8), the baseline at `e3c28ae` used one namespace-wide lifecycle counter. Candidate `a5c86c1` (PG schema 15) persisted the counter on each logical Group row. A new Group starts at zero. Its first Seal can use revision 1 even if other groups have already issued revision 1. Repair authority includes the namespace and Group ID. A lifecycle decision and its tickets commit together. [Contract](../publish/metaserver.md#group-decision-revisions) · [Regression cases](../../tests/ut/metaserver_group_decision_test.cc)
+
+### Rotation throughput
+
+Two independent MS service instances used separate connection pools against PostgreSQL 15.19 on local disk-backed ext4. The 32-vCPU Xeon Platinum 8582C VM ran Release Clang 16 with libc++. PostgreSQL used 32 MiB shared buffers with fsync, full-page writes and synchronous commit enabled. Each caller owned its own Blob. A full predecessor, warm ID ranges and cached placement exercise a healthy successor rotation. Each unit has 64 MiB capacity and both EC cases use a 512 KiB stripe. RS discovery and CS Create evidence came from the test fixture. The driver checked the published read map, EOF, Seal work and replay by the other MS. [Benchmark driver](../../tests/benchmarks/metaserver_group_bench.cc)
+
+The table gives the median of per-run rates and per-run P99s. UAW has five alternating baseline/candidate pairs per concurrency with 192 calls per arm at 1 and 8 callers and 224 at 32. The other layouts have three pairs of 192 calls. Each arm used a fresh database. A timed phase includes database retries. CS allocation, data transfer and instrumentation are outside these timing windows. [Per-run throughput and latency](samples/metaserver/a5c86c1-group-decisions-trials.csv)
+
+| Layout | Callers | Prepare/s before → after | Commit/s before → after | Commit P99 before → after | Commit retries per run before → after |
+|---|---:|---:|---:|---:|---:|
+| EC_UAW 8+3 | 1 | 420 → 320 | 210 → 239 | 11.3 → 9.8 ms | 0 → 0 |
+| EC_UAW 8+3 | 8 | 2,401 → 2,499 | 306 → 1,096 | 259.7 → 32.2 ms | 916 → 177 |
+| EC_UAW 8+3 | 32 | 5,600 → 5,647 | 310 → 1,874 | 462.8 → 60.1 ms | 5,441 → 513 |
+| EC_AW 8+3 | 8 | 2,404 → 2,233 | 383 → 1,079 | 181.7 → 34.5 ms | 842 → 203 |
+| Replica 3 | 8 | 2,753 → 2,187 | 444 → 1,535 | 181.0 → 23.2 ms | 754 → 110 |
+
+At 32 callers, UAW publications reached 6.05 times the baseline rate. The median publication P99 fell by 87%. Prepare retained all 14 commands and showed mixed rates. In particular, single-caller UAW and eight-caller Replica Prepare were 24% and 21% lower in this set. PostgreSQL serialization retries remain observable after removing the counter. In the instrumented 32-caller candidate runs, 576 publications had 1,418 serialization failures, 575 of which surfaced at a Group upsert. The failing statement identifies where PostgreSQL detected a conflict. It does not identify the transaction on the other side. [Command traces](samples/metaserver/a5c86c1-group-decisions-traces.csv)
+
+Four additional balanced-order A/B pairs ran on the same host after local CI finished, with 384 calls per arm. Single-caller UAW Prepare again slowed from 401 to 295/s (P99 6.95 to 7.79 ms), while Commit rose from 204 to 236/s. Eight-caller Replica Prepare moved from 3,475 to 3,362/s (−3.3%, P99 7.55 to 7.35 ms), while Commit rose from 455 to 1,962/s. The single-caller UAW Prepare regression reproduced across the two sets. Its cause remains open. [Prepare control trials](samples/metaserver/a5c86c1-group-decisions-prepare-control.csv)
+
+### Commands paid by a healthy rotation
+
+The profiler timed libpq send through result on separate runs. Three trials completed 384 calls per phase at one caller and 576 per phase at 32 callers. Every successful transaction had the shape below. Each number is an MS-to-PG command, including pool reset. The commit path removed both the namespace decision read and its upsert. An independent SDK-to-CS Create boundary separates the two transactions. [Per-command distributions](samples/metaserver/a5c86c1-group-decisions-commands.csv)
+
+| Ordinal | PrepareChunkGroup | CommitChunkGroup |
+|---|---|---|
+| 1 | Begin a serializable transaction | Same |
+| 2 | Verify writable primary and WAL settings, and lock the compatible schema version for sharing | Same |
+| 3–4 | Set a savepoint on first mutation, then claim the scoped operation receipt | Same, with this Commit's operation ID |
+| 5–8 | Lock/read Blob and Session, sample PG time after lock acquisition and lock/read the predecessor Group | Same, using fresh writer and map state |
+| 9 | Strict batch insert of the private Group and its unit reverse bindings (15 rows for UAW 8+3) | Lock and read candidate Group |
+| 10 | Save Blob with the prepared Group | Save the predecessor progress validated so far |
+| 11 | Save the complete Prepare receipt | Strict batch insert of predecessor Seal tasks and work/ready/GC indexes (42 rows) |
+| 12 | Recheck authority and schema | Save the predecessor start in the published map |
+| 13 | Durable COMMIT | Save the sealed predecessor and its new decision revision together |
+| 14 | Reset the pooled connection | Save the active candidate with its physical UIDs and adopted bytes |
+| 15–16 | | Switch the Blob to its new group and save the Commit receipt |
+| 17–19 | | Recheck authority and schema, durable COMMIT, then reset the connection |
+
+Median times below cover successful transactions from submission of BEGIN through completion of DISCARD ALL. Prefix time includes the first eight commands and the application work between them. The authority column sums the two authority queries within each transaction before taking the median. A SQL COMMIT timing includes the database exchange and any synchronous durability wait. The trace does not separate device flush time.
+
+| Callers | Phase | Whole SQL transaction and reset | First eight commands | Two authority queries | SAVEPOINT | COMMIT |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 | Prepare | 2,669 µs | 992 µs | 373 µs | 33 µs | 548 µs |
+| 1 | Commit | 5,351 µs | 1,641 µs | 520 µs | 63 µs | 854 µs |
+| 32 | Prepare | 2,621 µs | 862 µs | 374 µs | 38 µs | 778 µs |
+| 32 | Commit | 4,121 µs | 897 µs | 393 µs | 39 µs | 780 µs |
+
+A real PostgreSQL regression changes synchronous_commit after business writes start. The final authority check rejects the transaction and the candidate stays private. Another regression submits an invalid candidate UID after tentative predecessor progress. The service rolls back to the savepoint, persists the rejection and returns the same rejection when the other MS retries. Dropping the successful COMMIT reply separately exercises durable success replay. These cases bound future attempts to combine SQL commands. [PostgreSQL tests](../../tests/ut/postgres_metastore_test.cc) · [PostgreSQL savepoints](https://www.postgresql.org/docs/15/sql-savepoint.html)
 
 <a id="postgres-group-command-audit"></a>
 

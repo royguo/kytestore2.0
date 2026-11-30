@@ -1,0 +1,13 @@
+round,callers,phase,completed,serialization_retries,commands_including_retries,successful_commands
+1,1,commit_next,128,0,2432,19
+1,1,prepare_next,128,0,1792,14
+1,32,commit_next,192,427,10303,19
+1,32,prepare_next,192,186,5110,14
+2,1,commit_next,128,0,2432,19
+2,1,prepare_next,128,0,1792,14
+2,32,commit_next,192,530,11887,19
+2,32,prepare_next,192,167,4837,14
+3,1,commit_next,128,0,2432,19
+3,1,prepare_next,128,0,1792,14
+3,32,commit_next,192,461,10850,19
+3,32,prepare_next,192,179,4996,14
