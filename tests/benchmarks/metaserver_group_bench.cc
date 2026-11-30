@@ -46,7 +46,7 @@ struct Writer {
 static Mutation Operation(const Call& call, size_t blob, unsigned step) { return {call, {blob + 1, step + 1}}; }
 
 // Use the fixture's receipt format and actual bound UIDs. Extend one complete stripe to the full unit EOF
-// outside the timer so the study can measure a 512 MiB group boundary without generating its user bytes.
+// outside the timer so the study can measure a full group boundary without generating its user bytes.
 static TailProgress FullProgress(Faults& faults, const ChunkPlan& plan) {
   ChunkClient chunks(faults);
   const auto bytes = plan.replica_type == ReplicaType::Replica ? 4096u : plan.ec.stripe_size_bytes;
@@ -103,16 +103,18 @@ static void Measure(std::string_view phase, Fixture& f, unsigned callers, size_t
             << seconds << std::endl;
 }
 
-static int Run(std::string_view layout, unsigned callers, size_t count) {
+static int Run(std::string_view layout, unsigned callers, size_t count, bool drain_seals) {
   ReplicaType type;
+  kytestore::EcLayout ec{};
   if (layout == "replica3")
     type = ReplicaType::Replica;
   else if (layout == "aw8_3")
     type = ReplicaType::EcAw;
-  else if (layout == "uaw8_3")
+  else if (layout == "uaw8_3" || layout == "uaw4_2") {
     type = ReplicaType::EcUaw;
-  else
-    throw std::invalid_argument("expected replica3, aw8_3 or uaw8_3");
+    if (layout == "uaw4_2") ec = {4, 2, 512u << 10};
+  } else
+    throw std::invalid_argument("expected replica3, aw8_3, uaw8_3 or uaw4_2");
   kyte::metastore::MetaStoreOptions opts;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(opts));
   Require(opts.backend == "postgres", "the group benchmark requires PostgreSQL");
@@ -120,6 +122,15 @@ static int Run(std::string_view layout, unsigned callers, size_t count) {
   SqlMetadataStore first(opts, 7), second(opts, 7);
   Check(first.ApplySchema());
   Fixture f(first, second, 7);
+  if (layout == "uaw4_2") {
+    // Each of the eight UAW slots must select a different host even when each host advertises 16 disks.
+    f.root.disks.clear();
+    for (unsigned i = 0; i < 128; ++i)
+      f.root.disks.push_back({"node" + std::to_string(i / 16),
+                              "disk" + std::to_string(100 + i),
+                              {"127.0.0.1", static_cast<uint16_t>(2000 + i)},
+                              i + 1});
+  }
   Check(first.Run(f.call, false, [](Transaction& tx) -> Status {
     Require(tx.Keys({Table::Blob}, {Table::Blob, UINT64_MAX}, 1).empty(), "benchmark namespace already contains Blobs");
     return {};
@@ -130,12 +141,13 @@ static int Run(std::string_view layout, unsigned callers, size_t count) {
   f.call.timeout_us = 30'000'000;
   f.Restart();
 
+  const uint64_t blob_capacity = (layout == "uaw4_2" ? UINT64_C(4) : UINT64_C(2)) << 30;
   std::vector<Writer> writers(count + 2);
   for (size_t i = 0; i < writers.size(); ++i) {
     auto& ms = i % 2 ? *f.b : *f.a;
     auto& w = writers[i];
     const auto name = "rotation/" + std::to_string(i);
-    const BlobCreateOptions options{UINT64_C(2) << 30, type, name, {}, uint16_t(type == ReplicaType::Replica ? 3 : 0)};
+    const BlobCreateOptions options{blob_capacity, type, name, ec, uint16_t(type == ReplicaType::Replica ? 3 : 0)};
     RetryBusy(i, [&] { return ms.CreateBlob(Operation(f.call, i, 0), options, w.blob); });
     RetryBusy(i, [&] { return ms.CreateSession(Operation(f.call, i, 1), name, w.lease); });
   }
@@ -215,16 +227,42 @@ static int Run(std::string_view layout, unsigned callers, size_t count) {
       Require(tx.Keys({table}, {table, UINT64_MAX}, expected + 1).size() == expected, "missing Seal work or index");
     return {};
   }));
+  if (drain_seals) {
+    // Present the same unit EOFs as the foreground proof. Only metadata and the mock CS receipt are under test.
+    for (const auto& w : writers)
+      for (const auto& unit : w.first.active.replicas)
+        f.chunks.units.at({unit.unit_chunk_id, unit.slot}).length =
+            w.progress.uaw ? w.progress.uaw->units[unit.slot].valid_end : w.first.active.unit_capacity_bytes;
+    // A deployed MS runs one physical worker and immediately claims the next ticket while the queue is nonempty.
+    const size_t expected = writers.size() * writers.front().first.active.replicas.size();
+    Measure("seal_work", f, 1, expected, [&](Service& ms, size_t) {
+      uint32_t processed = 0;
+      auto s = ms.ProcessReplicaWork(f.call, "bench-seal", 1, processed);
+      if (s.ok()) Require(processed == 1, "worker did not claim a predecessor Seal");
+      return s;
+    });
+    Check(second.Run(f.call, false, [&](Transaction& tx) -> Status {
+      Require(tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1).empty(), "Seal work remains ready");
+      for (const auto& w : writers) {
+        const auto& group = tx.Required<GroupRecord>({Table::Group, w.first.active.key.chunk_id});
+        Require(group.durable.size() == w.first.active.replicas.size() &&
+                    std::ranges::all_of(group.durable, [](bool done) { return done; }),
+                "missing durable unit Seal receipt");
+      }
+      return {};
+    }));
+  }
   return 0;
 }
 }  // namespace kytestore::benchmarks::groups
 
 int main(int argc, char** argv) try {
   uint64_t callers = 0, count = 0;
-  if (argc != 4 || !kytestore::SystemUtil::ParseUnsigned(argv[2], callers) || !callers || callers > 128 ||
+  if ((argc != 4 && (argc != 5 || std::string_view(argv[4]) != "--drain-seals")) ||
+      !kytestore::SystemUtil::ParseUnsigned(argv[2], callers) || !callers || callers > 128 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], count) || count < callers || count > 4096)
-    throw std::invalid_argument("expected LAYOUT CALLERS(1..128) BLOBS(CALLERS..4096) in an empty test database");
-  return kytestore::benchmarks::groups::Run(argv[1], callers, count);
+    throw std::invalid_argument("expected LAYOUT CALLERS(1..128) BLOBS(CALLERS..4096) [--drain-seals] in an empty DB");
+  return kytestore::benchmarks::groups::Run(argv[1], callers, count, argc == 5);
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';
   return 1;
