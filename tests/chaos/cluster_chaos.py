@@ -38,10 +38,10 @@ def shuffled_cycles(values, rng, count):
 
 class Cluster:
     def __init__(self, build, env, scratch, output, default_chunks=False, *, disk_options=(), image_mib=None,
-                 format_timeout_s=40, disk_count=7):
+                 format_timeout_s=40, disk_count=7, second_metaserver=True):
         self.build, self.env, self.scratch, self.output = build, env, scratch, output
         self.disks = [f"cs{i}" for i in range(disk_count)]
-        self.roles = ["rs", "ms", "ms2", *self.disks]
+        self.roles = ["rs", "ms", *(["ms2"] if second_metaserver else []), *self.disks]
         self.live, self.ids, self.generations = {}, {}, {}
         self.reservations = {}
         self.ports = {}
@@ -93,8 +93,9 @@ class Cluster:
                                stdout=log, stderr=log, check=True, timeout=20)
             self.start(role)
             self.ready(role)
-        self.start("ms2")
-        self.ready("ms2")
+        if "ms2" in self.roles:
+            self.start("ms2")
+            self.ready("ms2")
         for role in self.disks:
             create_image(self.scratch / role / "data", self.image_mib)
             self.start(role)
