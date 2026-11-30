@@ -4,14 +4,14 @@ Visibility barriers, CS flushes, MS decisions and synchronized partial pages. Ea
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
-| Range-publication branch on `7947c09` | [MS publication and range reclamation](#range-publication) | 2026-12-01 |
+| `7947c09` and `679dbc6` | [MS publication and range reclamation](#range-publication) | 2026-12-01 |
 | d9baad1 working tree, SDK and service hashes below | [Healthy Blob Sync and the following Append](#blob-sync) | 2026-11-28 |
 
 <a id="range-publication"></a>
 
 ## SDK visibility and range publication
 
-On 2026-12-01, the public SDK benchmark compared `7947c09` with its range-publication changes on `perf/ms-pull-seal`.
+On 2026-12-01, the public SDK benchmark compared `7947c09` with `679dbc6` on `perf/ms-pull-seal`.
 The four independent runs used parent, branch, branch, parent order. Each used one serial SDK, one RS, two MS
 processes, PostgreSQL 15.19 on tmpfs with synchronous commit, and four 512 MiB SPDK AIO disk images on one local
 virtual block device. Each service and library came from the matching revision. The C++ caller was identical. The

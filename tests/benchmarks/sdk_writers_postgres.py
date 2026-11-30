@@ -1,4 +1,4 @@
-"""Run one public SDK against real RS/MS, PostgreSQL and eight volatile ChunkServers over TCP."""
+"""Measure a public SDK against RS, MS, PostgreSQL and eight SPDK AIO or volatile ChunkServers over TCP."""
 import argparse
 import csv
 import os
@@ -22,7 +22,8 @@ from with_postgres import TemporaryPostgres
 def trial(build, args, writers, size, env, tmp):
     cpus = sorted(os.sched_getaffinity(0))
     with patch.dict(os.environ, env), ExitStack() as stack:
-        rs, ms, cs = (build / name for name in ("kytestore_rootserver", "kytestore_metaserver", "sdk_writer_mock_cs"))
+        rs, ms = build / "kytestore_rootserver", build / "kytestore_metaserver"
+        cs = build / ("kytestore_chunkserver" if args.spdk_aio_disk_mib else "sdk_writer_mock_cs")
         subprocess.run([rs, "schema", "apply", f"--cluster-id={TEST_SCOPE}"], check=True, stdout=sys.stderr)
         port = stack.enter_context(running(rs))
         rs_addr = f"127.0.0.1:{port}"
@@ -58,8 +59,8 @@ def trial(build, args, writers, size, env, tmp):
         expected = set()
         for i in range(8):
             data = tmp / f"disk{i}"
-            # The host sizes capacity from this sparse file. The RAM backend never opens it.
-            create_image(data, 1 << 20)
+            # The volatile fixture uses the file size for placement only. A production CS opens its own AIO image.
+            create_image(data, args.spdk_aio_disk_mib or (1 << 20))
             owner = cpus[-1-i % len(cpus)]
             helper = cpus[(cpus.index(owner)-8) % len(cpus)]
             command = [cs, "0", f"--disk-data-dir={data}", f"--disk-meta-dir={tmp}/meta{i}",
@@ -78,6 +79,7 @@ def trial(build, args, writers, size, env, tmp):
         cmd = [build / "sdk_writer_bench", rs_addr, writers, count, size, args.append_kib, args.io_threads, args.lanes]
         if args.sync_before_close:
             env["KYTE_BENCH_SYNC_BEFORE_CLOSE"] = "1"
+        env["KYTE_BENCH_VERIFY_READ_RETRY_MS"] = str(args.verify_read_retry_ms)
         with (tmp / "sdk.log").open("w") as sdk_log:
             result = subprocess.run(list(map(str, cmd)), stdout=subprocess.PIPE, stderr=sdk_log,
                                     text=True, cwd=tmp, env=env, timeout=600)
@@ -119,6 +121,10 @@ def main():
     p.add_argument("--output", type=Path, required=True)
     p.add_argument("--log-dir", type=Path, help="retain per-process logs for diagnosis")
     p.add_argument("--writers", default="1,2,4,8,16,32,64")
+    p.add_argument("--spdk-aio-disk-mib", type=int,
+                   help="use a real CS with a private disk image of this size per process")
+    p.add_argument("--verify-read-retry-ms", type=int, default=0,
+                   help="post-timing recovery window for each verification read, zero requires first-attempt success")
     p.add_argument("--sync-before-close", action="store_true", help="verify the explicit Sync EOF and record Sync P99")
     p.add_argument("--rounds", type=int, default=3)
     p.add_argument("--waves", type=int, default=1)
@@ -131,6 +137,10 @@ def main():
     writers = list(map(int, args.writers.split(",")))
     if min(writers) < 1 or min(args.rounds, args.waves, args.total_mib, args.max_blob_mib) < 1:
         p.error("counts and sizes must be positive")
+    if not 0 <= args.verify_read_retry_ms <= 60000:
+        p.error("verification read retry window must be within 0..60000 milliseconds")
+    if args.spdk_aio_disk_mib is not None and args.spdk_aio_disk_mib <= 0:
+        p.error("SPDK AIO disk size must be positive")
     build = args.build.resolve()
     with args.output.open("x") as out, TemporaryPostgres() as pg:
         writer = None
@@ -139,7 +149,10 @@ def main():
                 size = min(args.max_blob_mib, max(1, (args.total_mib+n*args.waves-1)//(n*args.waves)))
                 with private_database(pg.env) as env, tempfile.TemporaryDirectory(prefix="sdk-writers.") as tmp:
                     try:
-                        row = dict(round=trial_id, **trial(build, args, n, size, env, Path(tmp)))
+                        sample = trial(build, args, n, size, env, Path(tmp))
+                        row = dict(round=trial_id, storage="spdk-aio" if args.spdk_aio_disk_mib else "volatile",
+                                   spdk_aio_disk_mib=args.spdk_aio_disk_mib,
+                                   verify_read_retry_ms=args.verify_read_retry_ms, **sample)
                     finally:
                         if args.log_dir:
                             dest = args.log_dir / f"r{trial_id}-w{n}"

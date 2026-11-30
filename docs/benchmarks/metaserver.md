@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 679dbc6, PostgreSQL schema 22 | [Foreground publication and physical work under load](#range-worker-capacity) | 2026-12-01 |
 | 97258ad and ad8343e, PostgreSQL schema 19 | [MS-owned physical Seal after Close](#worker-owned-seals) | 2026-11-30 |
 | d00c2f9 working tree, PostgreSQL schema 19 | [Seal receipts with process-only deletion logging](#seal-process-log) | 2026-11-30 |
 | d00c2f9, PostgreSQL schema 18 | [SQL commands and row waits in a disk Seal report](#disk-seal-sql) | 2026-11-30 |
@@ -40,6 +41,42 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="range-worker-capacity"></a>
+
+## Foreground publication and physical work under load
+
+On 2026-12-01, `679dbc6` ran three times with one real RS, one MS and PostgreSQL 15.19 on tmpfs.
+WAL, fsync, full-page writes and synchronous commit were enabled. The Release build used Clang 16 and libc++.
+Each fresh catalog placed 384 four-GiB Blobs over 128 simulated disks on eight nodes, with 16 concurrent writers,
+32 MS RPC workers, eight SQL connections and 16 physical workers. Each 4+2 EC_UAW Blob used sixteen 256 MiB
+Groups, each with eight 64 MiB units including redo. The benchmark supplied acknowledged progress and an immediate
+response from the disk adapter. Every run checked the published EOF, writer release, all 49,152 durable Seal
+confirmations and an empty physical work queue.
+
+| Measure | Median of three runs | Observed range |
+|---|---:|---:|
+| Foreground Blob lifecycles per second | 61.55 | 57.42–63.00 |
+| Foreground Close RPC P99 | 820 ms | 754–893 ms |
+| Physical Seals confirmed per second, including final drain | 1,805 | 1,795–1,870 |
+| Pending physical slots at last foreground response | 41,995 | 41,989–42,248 |
+| Time to drain remaining work | 20.46 s | 19.96–20.75 s |
+| Oldest sampled due ticket during drain | 20.64 s | 20.13–20.93 s |
+| Accumulated claim / disk adapter / result recording time | 21.76 / 0.049 / 3.92 s | Three independently sampled stage counters |
+
+At 256 GiB/s of logical full-stripe writes, 4 GiB Blobs require 64 closes and 8,192 physical confirmations
+per second. The measured foreground covered 96.2% of that lifecycle rate. Physical completion covered 22.0%,
+a 4.54-fold throughput gap. The lower aggregate target of 3 GiB/s needs 96 confirmations/s under the same geometry.
+These are conversions for a finite control-plane workload. They exclude payload transmission and hardware latency.
+
+Ready-to-lease transitions already share an indexed scan. They still load the current tasks and Groups, validate
+the exact decisions, move ready keys to lease expiry and persist claim generations. Each completion validates the
+original claim again before it updates the Group and removes that ready key. Claiming consumed the most measured
+coordinator time. This includes SQL, locking, encoding and process logging. The measured stages do not isolate
+PostgreSQL media latency. Evaluate grouped claim and result updates with a sustained arrival rate, oldest-ready age
+and foreground Close P95/P99. A large tail cut also detaches each removed mapping in its foreground transaction.
+
+[Raw MS samples](samples/metaserver/679dbc6-worker-capacity.csv) · [Range latency samples](blob-sync.md#range-publication) · [Reproduction command](#worker-owned-seals)
 
 <a id="worker-owned-seals"></a>
 

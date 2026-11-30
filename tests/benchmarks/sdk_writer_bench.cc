@@ -133,7 +133,9 @@ static int Run(int argc, char** argv) {
     }
     append_window_ms += Ms(last - first);
   }
-  unsigned retries = 0;
+  unsigned retries = 0, verification_retries = 0;
+  const char* recheck = std::getenv("KYTE_BENCH_VERIFY_READ_RETRY_MS");
+  const auto retry_window = std::chrono::milliseconds(recheck ? std::stoul(recheck) : 0);
   std::vector<double> closes, syncs, appends;
   // Time only acknowledged user bytes. Reopen every Blob and check both ends, outside the throughput window.
   for (unsigned i = 0; i < count; ++i) {
@@ -149,7 +151,19 @@ static int Run(int argc, char** argv) {
     for (uint64_t at : {uint64_t{0}, size - 4096}) {
       char bytes[4096];
       size_t got = 0;
-      Check(reader.PRead(at, bytes, sizeof(bytes), got), "read");
+      // The default verifies the first reply. An optional recovery window counts explicit application retries
+      // outside the timed workload. Even a transient error must expose zero valid bytes.
+      const auto until = Clock::now() + retry_window;
+      for (;;) {
+        const auto status = reader.PRead(at, bytes, sizeof(bytes), got);
+        if (status.ok()) break;
+        if (got != 0) throw std::runtime_error("failed verification read exposed partial bytes");
+        const bool transient = status.code == KYTESTORE_UNAVAILABLE || status.code == KYTESTORE_IO_TIMEOUT ||
+                               status.code == KYTESTORE_DEADLINE_EXCEEDED;
+        if (!transient || Clock::now() >= until) Check(status, "read");
+        ++verification_retries;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      }
       if (got != sizeof(bytes) ||
           std::string_view(bytes, got) != std::string_view(data[i % writers]).substr(at % block, got))
         throw std::runtime_error("incorrect published bytes");
@@ -159,11 +173,12 @@ static int Run(int argc, char** argv) {
   const double mib = double(size) * count / (1U << 20);
   std::printf(
       "writers,blobs,blob_mib,append_kib,io_threads,lanes,logical_mib,append_window_ms,foreground_ms,append_mib_s,blob_"
-      "mib_s,append_p99_ms,close_p99_ms,control_busy_retries,sdk_cpu_cores,sync_p99_ms\n");
-  std::printf("%u,%u,%llu,%llu,%u,%u,%.0f,%.3f,%.3f,%.2f,%.2f,%.3f,%.3f,%u,%.2f,%.3f\n", writers, count,
+      "mib_s,append_p99_ms,close_p99_ms,control_busy_retries,sdk_cpu_cores,sync_p99_ms,verification_read_retries\n");
+  std::printf("%u,%u,%llu,%llu,%u,%u,%.0f,%.3f,%.3f,%.2f,%.2f,%.3f,%.3f,%u,%.2f,%.3f,%u\n", writers, count,
               (unsigned long long)(size >> 20), (unsigned long long)(block >> 10), threads,
               options.connections_per_disk, mib, append_window_ms, Ms(end - begin), mib * 1000 / append_window_ms,
-              mib * 1000 / Ms(end - begin), P99(appends), P99(closes), retries, cpu_cores, P99(syncs));
+              mib * 1000 / Ms(end - begin), P99(appends), P99(closes), retries, cpu_cores, P99(syncs),
+              verification_retries);
   std::fflush(stdout);
   return 0;
 }

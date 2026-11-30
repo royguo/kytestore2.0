@@ -48,7 +48,23 @@ Private Group Sync publishes the active tail and keeps the first used grant boun
 
 The range-publication experiment extends the same acknowledgement boundary to Truncate and FTruncate. On December 1, 2026 the cluster fault campaigns exercised missing, returning and slow disks, loss of the caller after the MS commit and restart of both MS processes. Each trial checks both ends of the retained range, successor bytes at the reused offset and eventual physical absence of the original UIDs. The SDK peer test also drops the owner's resize reply and checks that Close replays the original operation.
 
-The next experiment should measure claim time, ready-queue age, conditional CS RPC throughput and receipt-transaction cost separately. Ordinary Seals already share disk RPCs and result transactions. Delete work still uses individual disk operations. Batch only independently authorized UID-bound decisions, preserve per-item outcomes, and retry unresolved items without delaying healthy disks. Compare the foreground P95 under a growing and a draining cleanup backlog. [MS range publication](../publish/metaserver.md#range-publication-and-physical-reclamation) · [Prior Seal worker measurements](../benchmarks/metaserver.md#worker-owned-seals)
+At `679dbc6`, the focused cluster run used seed 830317, two fresh clusters and nine faults per cluster.
+Each of Replica, EC_AW and EC_UAW saw each fault twice. All 18 trials passed and verified physical removal of
+276 original unit bindings. A stopped but connected disk answered its outstanding request after 359–363 ms in the
+six slow-disk trials. The restart trials held all seven disks offline through publication, killed the writer SDK,
+and restarted both MS processes against the same PostgreSQL catalog. The delay simulates an unresponsive CS
+process. Real controller stalls and device power loss require separate hardware qualification.
+[Fault campaign](../../tests/chaos/cluster_chaos.py) · [Public SDK assertions](../../tests/chaos/cluster_chaos_client.cc)
+
+The range scheduler currently expands at most four prefix Groups and four suffix Groups per MS maintenance turn. A turn sleeps one second after its transaction. A workload that continuously releases more Groups can accumulate physical space debt while catalog changes still succeed. Measure the oldest pending range alongside free physical space. When a backlog persists, a bounded extra turn can reuse the existing worker and yield at a SQL time budget.
+
+The next experiment should measure claim time, ready-queue age, conditional CS RPC throughput and receipt-transaction cost separately. Ordinary Seals already share disk RPCs and result transactions. Delete work still uses individual disk operations. Batch only independently authorized UID-bound decisions, preserve per-item outcomes, and retry unresolved items without delaying healthy disks. Compare the foreground P95 under a growing and a draining cleanup backlog. [MS range publication](../publish/metaserver.md#range-publication-and-physical-reclamation) · [Measured worker stages](../benchmarks/metaserver.md#range-worker-capacity)
+
+Track time to the first successful PRead after a wave of Close calls as well as foreground Close latency. On eight
+SPDK AIO images sharing one block device, two strict runs returned `IoTimeout` on the immediate readback.
+All eight CS processes logged a pending SPDK metadata callback during the same interval. Break down waiting for the
+SDK connection, CS admission, and device completion before attributing the timeout. Compare with the identical load
+on independent devices. [Concurrent writer evidence](../benchmarks/blob-foreground.md#range-worker-sdk)
 
 ## Earlier persistence-barrier experiments
 

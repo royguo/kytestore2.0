@@ -4,10 +4,48 @@ Application-to-disk comparisons across layouts, copies, CPU and frame compressio
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 679dbc6 | [Concurrent SDK writers on SPDK AIO after range publication](#range-worker-sdk) | 2026-12-01 |
 | d00c2f9 | [Independent SDK processes writing to one cluster](#shared-cluster-writers) | 2026-11-30 |
 | 53a35d6 and 6c677b5 | [Single-SDK concurrent Blob writers](#concurrent-writers) | 2026-11-30 |
 | 2b3c58c and allocation candidate | [Blob foreground I/O](#blob-foreground-path) | 2026-11-26 |
 | 7e54e04 and accepted SDK path changes | [Scatter reads, repeated Sync, EOF and tail truncation](#accepted-sdk-paths) | 2026-11-29 |
+
+<a id="range-worker-sdk"></a>
+
+## Concurrent SDK writers on SPDK AIO after range publication
+
+The 2026-12-01 Release build of `679dbc6` used Clang 16 and libc++, one SDK, one RS, one MS, PostgreSQL 15.19
+on tmpfs with synchronous commit, and eight real CS processes over loopback. Each CS had its own 1 GiB SPDK AIO
+image. All images shared one virtual block device. Eight concurrent writers produced two waves of eight 32 MiB
+Blobs. Each writer used 512 KiB Appends, a 512 KiB EC_UAW 4+2 stripe, an explicit Sync and a Close.
+The SDK used eight I/O threads and two connections per disk. CS bandwidth caps and the background page scrub
+were disabled. Each repetition used a fresh cluster. Readback and the final Seal queue check ran after timing.
+
+| Public SDK metric | Median of three completed runs | Range |
+|---|---:|---:|
+| Logical throughput during Append windows | 226.58 MiB/s | 225.95–227.81 MiB/s |
+| Logical throughput including Create, Open, Sync and Close | 207.20 MiB/s | 206.43–208.00 MiB/s |
+| Append P99 | 92.98 ms | 91.00–93.26 ms |
+| Sync P99 | 12.02 ms | 11.67–13.02 ms |
+| Close P99 | 31.86 ms | 30.29–34.05 ms |
+
+Two additional runs with strict verification exited on a 4 KiB PRead timeout immediately after the Close wave.
+They are recorded separately and contribute no throughput sample. All eight CS processes logged a pending SPDK
+metadata callback in the same interval. This setup cannot isolate the cost of shared storage, CS scheduling or
+queued Seal work. A successful Close made the EOF visible even when a first physical read timed out.
+
+In the three completed runs, the verification client allowed explicit retries of temporary read errors for at most
+15 seconds per 4 KiB read. This affected only post-timing verification. The foreground Append, Sync and Close
+deadlines stayed fixed. Each run needed one additional PRead. All 96 first/last-block reads returned the expected
+bytes, failed attempts exposed zero valid bytes, and the MS confirmed all 384 physical units over the three runs.
+The default benchmark still requires a successful first read. Repeat on independent devices to size a deployment.
+[Completed samples](samples/sdk-rpc/679dbc6-spdk-aio-writers.csv) · [Strict failures](samples/sdk-rpc/679dbc6-spdk-aio-first-reads.csv) · [Single-call range timings](blob-sync.md#range-publication)
+
+```sh
+python3 tests/benchmarks/sdk_writers_postgres.py --build "$BUILD" --writers 8 --waves 2 \
+  --total-mib 512 --append-kib 512 --sync-before-close --spdk-aio-disk-mib 1024 \
+  --verify-read-retry-ms 15000 --rounds 3 --output sdk-spdk-aio.csv
+```
 
 <a id="shared-cluster-writers"></a>
 
