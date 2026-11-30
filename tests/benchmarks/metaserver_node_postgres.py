@@ -23,6 +23,8 @@ def run_trial(build, env, output, options):
             expect(port, disk.fields())
         command = [build / "metaserver_node_bench", f"127.0.0.1:{port}", options.workload,
                    str(options.clients), str(options.blobs), str(options.stripe_kib)]
+        if options.physical_workers is not None:
+            command.append(str(options.physical_workers))
         with tempfile.TemporaryDirectory(dir=output.parent) as audit_dir:
             result = subprocess.run(command, cwd=audit_dir, env=env, stdout=subprocess.PIPE,
                                     text=True, check=True, timeout=240)
@@ -37,6 +39,7 @@ def main():
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
+    parser.add_argument("--physical-workers", choices=range(1, 33), type=int)
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
     if args.rounds < 1 or not 1 <= args.clients <= 128 or not 1 <= args.blobs <= 512:
@@ -51,6 +54,8 @@ def main():
             for row in rows:
                 entry = dict(round=trial, workload=args.workload, clients=args.clients, blobs=args.blobs,
                              stripe_kib=args.stripe_kib, **row)
+                if args.physical_workers is not None:
+                    entry["physical_workers"] = args.physical_workers
                 if writer is None:
                     writer = csv.DictWriter(results, fieldnames=list(entry), lineterminator="\n")
                     writer.writeheader()

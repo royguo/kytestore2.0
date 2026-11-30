@@ -165,7 +165,8 @@ static void Measure(std::string_view phase, size_t callers, size_t count, auto a
 
 // Bind a single MS to an empty catalog and wait for RS discovery before starting the clock. The phased case
 // measures one RPC at a time. The mixed case drives complete 4 GiB Blobs and lets the host drain their Seal work.
-static int Run(std::string_view root, bool mixed, unsigned clients, unsigned count, unsigned stripe_kib) {
+static int Run(std::string_view root, bool mixed, unsigned clients, unsigned count, unsigned stripe_kib,
+               unsigned workers) {
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   Require(options.backend == "postgres" && options.pool_size == 8,
@@ -190,7 +191,9 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
   kyte::v2::MetaServerNetworkOptions network;
   network.rootserver_endpoints = seeds;
   network.port = 0;
-  Check(host.Initialize(options, network, disks, {}, &store));
+  ServiceOptions service;
+  service.physical_workers = workers;
+  Check(host.Initialize(options, network, disks, service, &store));
   Check(host.Start());
   const auto startup = Clock::now() + std::chrono::seconds(20);
   do {
@@ -277,13 +280,17 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
 }  // namespace kytestore::benchmarks::ms_node
 
 int main(int argc, char** argv) try {
-  uint64_t callers = 0, count = 0, stripe = 0;
-  if (argc != 6 || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
+  uint64_t callers = 0, count = 0, stripe = 0, workers = kyte::meta::ServiceOptions{}.physical_workers;
+  if ((argc != 6 && argc != 7) || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 512 ||
-      !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512))
-    throw std::invalid_argument("expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512)");
-  return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]) == "mixed", callers, count, stripe);
+      !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
+      (argc == 7 && (!kytestore::SystemUtil::ParseUnsigned(argv[6], workers) || !workers ||
+                     workers > kyte::meta::ServiceOptions::kMaxPhysicalWorkers)))
+    throw std::invalid_argument(
+        "expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_WORKERS]");
+  return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]) == "mixed", callers, count, stripe,
+                                             workers);
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';
   return 1;
