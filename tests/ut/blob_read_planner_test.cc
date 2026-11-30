@@ -3,7 +3,7 @@
 #include <cassert>
 #include <vector>
 
-#include "../../src/sdk/blob_read_slots.h"
+#include "../../src/sdk/blob_read_activity.h"
 
 namespace kytestore::tests::blob_read_planner {
 using blob::BlobReadPlanner;

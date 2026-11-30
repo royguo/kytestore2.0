@@ -714,8 +714,8 @@ class Peers {
       if (!reader.bytes.empty() || !key || end || position.owner.blob.high != kId.high || h.id != OperationId{})
         operation_changed_ = true;
       body(DurableEnd{end, 2});
-    } else if (h.op == Op::Close)
-      body(Decision<AdoptedEnd>{Pending{1000}});
+    } else if (h.op == Op::CloseHandle)
+      body(WriterCloseReply{Pending{1000}, {}});
     else if (h.op == Op::EndSession)
       body(std::monostate{});
     else

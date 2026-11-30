@@ -72,7 +72,7 @@ void Service::MaterializeBindings(Transaction& tx, const GroupRecord& g) {
 }
 
 Status Service::ApplyPrivateGroups(Transaction& tx, BlobRecord& b, PrivateGroupUpdate update,
-                                   const WriterProgress* writer) {
+                                   const WriterProgress* writer, std::vector<WriterSeal>* first_attempts) {
   if (b.staged > b.grants.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "staged prefix exceeds private grants"}};
   if (!b.private_writer || (writer && !writer->unpublished)) return {KYTESTORE_CONFLICT, "missing private grant"};
   const size_t fresh = writer ? writer->PublishablePrivateGroups() : 0;
@@ -108,7 +108,7 @@ Status Service::ApplyPrivateGroups(Transaction& tx, BlobRecord& b, PrivateGroupU
       if (!s.ok()) return s;
       at += tail.confirmed_length;
     }
-    if (publish) SealPrivateBatch(tx, b, groups);
+    if (publish) SealPrivateBatch(tx, b, groups, first_attempts);
     tx.SaveGroups(std::move(groups));
     first += count;
   }
@@ -217,7 +217,8 @@ Status Service::ReplaceGrant(const Mutation& m, const PrepareChunkGroupRequest& 
         return s.ok() ? ReadPlacement(tx, b, inputs, r.replace_candidate, r.failed_create_slots) : s;
       });
 }
-void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRecord> groups) {
+void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRecord> groups,
+                               std::vector<WriterSeal>* first_attempts) {
   const size_t slots = groups.front().chunk.plan.replicas.size();
   uint64_t first_task = ids_.TakeInTransaction(tx, IdKind::Task, groups.size() * slots);
   StorePage rows;
@@ -228,7 +229,7 @@ void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRe
       throw StoreFailure{{KYTESTORE_CORRUPTION, "noncontiguous staged group"}};
     g.MarkSealed(g.confirmed, tx.NowMicros());
     AppendBindings(rows, g);
-    AppendHealthySeals(tx, g, first_task, rows);
+    AppendHealthySeals(tx, g, first_task, rows, first_attempts);
     first_task += slots;
     rows.emplace_back(StoreKey{Table::Mapping, b.state.blob.low, g.chunk.plan.blob_start}, g.chunk.plan.key.chunk_id);
     b.state.sealed_prefix_end += g.confirmed;
@@ -252,10 +253,10 @@ void Service::RetireGrants(Transaction& tx, BlobRecord& b, size_t started) {
 }
 
 Status Service::PublishPrivate(Transaction& tx, BlobRecord& b, const WriterProgress& w, bool closing,
-                               uint64_t flushed_slots, uint64_t end) {
+                               uint64_t flushed_slots, uint64_t end, std::vector<WriterSeal>* first_attempts) {
   if (w.outcome_unknown) return {KYTESTORE_OUTCOME_UNKNOWN, "private write requires fencing"};
   const auto previous = b.state.sealed_prefix_end;
-  auto s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, &w);
+  auto s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, &w, first_attempts);
   if (!s.ok()) return s;
   const size_t unconfirmed = w.unpublished->started - w.PublishablePrivateGroups();
   if (closing) {

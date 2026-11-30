@@ -3,12 +3,15 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <span>
 
 #include "kyte/crc32c.h"
 #include "kytestore/c/io_limits.h"
 #include "kytestore/client/types.h"
+#include "kytestore/protocol/disk_seal.h"
 namespace kytestore::wire {
-inline constexpr uint64_t kMagic = 0x4b59544500000013ULL;
+inline constexpr uint64_t kMagic = 0x4b59544500000014ULL;
 inline constexpr size_t kHardLimit = KYTESTORE_IO_HARD_LIMIT;
 inline constexpr size_t kMaxErrorBytes = 4096;
 inline constexpr size_t kWorkQuantum = 1U << 20;
@@ -24,7 +27,7 @@ enum class AppendSlot : size_t {
 inline constexpr size_t kMaxAppendPrefix = AppendFields{}.size() + KYTESTORE_NODE_ID_MAX + KYTESTORE_DISK_ID_MAX;
 using InstanceFields = std::array<unsigned char, 8>;
 enum class InstanceSlot : size_t { UniqueId };
-enum class SealMode : uint64_t { FinalizeAtSize, FreezeAtLocalEnd };
+enum class SealMode : uint64_t { FinalizeAtSize, FreezeAtLocalEnd, WriterBatch };
 using SealFields = std::array<unsigned char, 40>;
 enum class SealSlot : size_t {
   Revision,           // Authority revision of the seal decision.
@@ -33,6 +36,8 @@ enum class SealSlot : size_t {
   WriterEpoch,        // Writer epoch contained in the freeze token.
   FreezeOperationId,  // Persistent freeze decision consumed by final seal.
 };
+using DiskSealFields = std::array<unsigned char, protocol::kDiskSealBytes>;
+enum class DiskSealSlot : size_t { Task, Chunk, Uid, Revision, Time, End };
 using RepairFields = std::array<unsigned char, 32>;
 using RepairReply = std::array<unsigned char, 24>;
 enum class RepairSlot : size_t {
@@ -207,6 +212,32 @@ class FrameCodec {
     Encode(f, ReplicaSlot::ReadableEnd, descriptor.readable_end);
     Encode(f, ReplicaSlot::SealRevision, descriptor.seal_revision);
     return f;
+  }
+  static bool ValidSealBatchSize(size_t bytes) {
+    return bytes && bytes <= sizeof(DiskSealFields) * protocol::kDiskSealBatch && bytes % sizeof(DiskSealFields) == 0;
+  }
+  static std::string EncodeSealBatch(std::span<const protocol::DiskSeal> seals) {
+    if (seals.empty() || seals.size() > protocol::kDiskSealBatch) return {};
+    std::string body(seals.size() * sizeof(DiskSealFields), 0);
+    size_t at = 0;
+    for (const auto& s : seals) {
+      DiskSealFields fields;
+      Encode(fields, DiskSealSlot::Task, s.task);
+      Encode(fields, DiskSealSlot::Chunk, s.chunk);
+      Encode(fields, DiskSealSlot::Uid, s.uid);
+      Encode(fields, DiskSealSlot::Revision, s.revision);
+      Encode(fields, DiskSealSlot::Time, s.time);
+      Encode(fields, DiskSealSlot::End, s.end);
+      std::memcpy(body.data() + at, fields.data(), fields.size());
+      at += fields.size();
+    }
+    return body;
+  }
+  static protocol::DiskSeal DecodeDiskSeal(const char* bytes) {
+    DiskSealFields f;
+    std::memcpy(f.data(), bytes, f.size());
+    return {Decode(f, DiskSealSlot::Task),     Decode(f, DiskSealSlot::Chunk), Decode(f, DiskSealSlot::Uid),
+            Decode(f, DiskSealSlot::Revision), Decode(f, DiskSealSlot::Time),  Decode(f, DiskSealSlot::End)};
   }
   static SealFields EncodeSeal(uint64_t uid, uint64_t revision, uint64_t time, ChunkFreezeToken token) {
     SealFields fields{};

@@ -518,6 +518,11 @@ Status SqlMetadataStore::Background(const Call& call, bool writable,
                                     const std::function<Status(Transaction&)>& action) {
   return Execute(call, writable ? Access::GcWrite : Access::GcRead, action);
 }
+Status SqlMetadataStore::RunSealReceipts(const Call& call, const std::function<Status(Transaction&)>& action) {
+  // A CS confirms existing keys. After a competing disk updates the same Group, read its committed mask under
+  // FOR UPDATE and add our slots. No range or absence check participates in this decision.
+  return Execute(call, Access::SealReceipts, action, SqlSession::Isolation::ReadCommittedWrite);
+}
 Status SqlMetadataStore::RunWorkClaim(const Call& call, const std::function<Status(Transaction&)>& action) {
   return Execute(call, Access::ClaimWork, action);
 }

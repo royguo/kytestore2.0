@@ -1,51 +1,22 @@
 #pragma once
 
-#include <array>
-#include <atomic>
 #include <mutex>
 
 #include "blob_condition.h"
 #include "blob_deadline.h"
 #include "kytestore/memory/instance_budget.h"
-#include "kytestore/splitmix64.h"
 
 namespace kytestore::blob {
-// Only multi-packet EC ranges enter this SDK-local table. A hash collision conservatively shares a scheduling
-// hint with another group. It cannot change a data address, a deadline or the set of permitted sources.
-class BlobReadActivity {
+// Cooperative limit on physical submissions. Acquire only for the RPC. A waiting decoder or a foreground
+// request on the same disk can continue on its existing worker.
+class BlobRpcSlots {
  public:
-  class Scan {
-   public:
-    Scan(BlobReadActivity& activity, uint64_t group, bool ec) {
-      if (!ec) return;
-      active_ = &activity.counts_[SplitMix64::Mix(group) % activity.counts_.size()];
-      active_->fetch_add(1, std::memory_order_relaxed);
-    }
-    Scan(const Scan&) = delete;
-    Scan& operator=(const Scan&) = delete;
-    ~Scan() {
-      if (active_) active_->fetch_sub(1, std::memory_order_relaxed);
-    }
-    size_t Count() const { return active_ ? active_->load(std::memory_order_relaxed) : 1; }
-
-   private:
-    std::atomic<uint32_t>* active_ = nullptr;
-  };
-
- private:
-  std::array<std::atomic<uint32_t>, 256> counts_{};
-};
-
-// A donor can outlive its coordinator. All direct reads, retries and donors of one parallel PRead share this window.
-// Only a task about to issue an actual RPC takes a slot; a worker waiting for decoding inputs never holds one.
-class BlobReadSlots {
- public:
-  BlobReadSlots(size_t limit, memory::InstanceBudget::Lease charge)
+  BlobRpcSlots(size_t limit, memory::InstanceBudget::Lease charge)
       : limit_(limit), free_(limit), charge_(std::move(charge)) {}
   size_t Limit() const { return limit_; }
   class Permit {
    public:
-    explicit Permit(BlobReadSlots* slots) : slots_(slots) {
+    explicit Permit(BlobRpcSlots* slots) : slots_(slots) {
       if (!slots_) return;
       std::unique_lock lock(slots_->mutex_);
       if (!slots_->free_) {
@@ -73,7 +44,7 @@ class BlobReadSlots {
     bool Expired() const { return expired_; }
 
    private:
-    BlobReadSlots* slots_;
+    BlobRpcSlots* slots_;
     bool expired_ = false;
   };
 

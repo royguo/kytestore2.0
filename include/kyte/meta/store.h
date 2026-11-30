@@ -314,9 +314,10 @@ class MetadataStore {
  public:
   // ClaimWork only selects due tickets and changes their claims. It may skip busy tickets and observe
   // concurrent enqueues on the next poll. All catalog decisions still use serializable transactions.
-  enum class Access { Read, Write, ReadMap, ClaimWork, GcRead, GcWrite };
+  enum class Access { Read, Write, ReadMap, ClaimWork, SealReceipts, GcRead, GcWrite };
   static constexpr bool Writable(Access access) {
-    return access == Access::Write || access == Access::ClaimWork || access == Access::GcWrite;
+    return access == Access::Write || access == Access::ClaimWork || access == Access::SealReceipts ||
+           access == Access::GcWrite;
   }
   static constexpr bool Collection(Access access) { return access == Access::GcRead || access == Access::GcWrite; }
   virtual ~MetadataStore() = default;
@@ -342,6 +343,10 @@ class MetadataStore {
   // GC discovery uses dedicated, bounded capacity. Its destructive decisions remain serializable.
   virtual Status Background(const Call& c, bool writable, const std::function<Status(Transaction&)>& fn) {
     return Run(c, writable, fn);
+  }
+  // Only existing tickets and their exact Group keys are touched. Hold exclusive locks through acknowledgement.
+  virtual Status RunSealReceipts(const Call& c, const std::function<Status(Transaction&)>& fn) {
+    return Run(c, true, fn);
   }
   virtual Status RunWorkClaim(const Call& c, const std::function<Status(Transaction&)>& fn) { return Run(c, true, fn); }
   // Resolve the Blob, mapping and groups from one committed catalog view for the entire read.

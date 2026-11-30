@@ -91,6 +91,14 @@ class ClusterClient {
     Check(FormatBlobId(id_, formatted), "format ID");
     Require(formatted == identity, "name resolved to a different Blob");
     if (action == "namespace-reuse") return NamespaceReuse();
+    if (action == "close-outage") {
+      auto writer = Writer();
+      Require(Write(writer, step_, false) == base_.size(), "write before losing the Seal target");
+      Signal("READY");
+      Check(writer.Close(), "publish the acknowledged EOF with an offline disk");
+      Signal("PUBLISHED");
+      return;
+    }
     if (action == "sync-outage") {
       auto writer = Writer();
       Require(Write(writer, step_, false) == base_.size(), "write before failed barrier");

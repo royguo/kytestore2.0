@@ -4,8 +4,31 @@ Application-to-disk comparisons across layouts, copies, CPU and frame compressio
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| Writer-assisted Close | [Single-SDK concurrent Blob writers](#concurrent-writers) | 2026-11-30 |
 | 2b3c58c and allocation candidate | [Blob foreground I/O](#blob-foreground-path) | 2026-11-26 |
 | 7e54e04 and accepted SDK path changes | [Scatter reads, repeated Sync, EOF and tail truncation](#accepted-sdk-paths) | 2026-11-29 |
+
+<a id="concurrent-writers"></a>
+
+## Single SDK with concurrent Blob writers
+
+One public SDK instance served independent writer handles over TCP. Each application thread created and opened one Blob, synchronously appended 512 KiB at a time, checked every acknowledged offset and length, then closed its handle. Every Blob used EC_UAW 4+2, a 512 KiB stripe and 64 MiB physical Chunks. Each 4 GiB Blob filled 16 Groups and generated 128 physical Seal tickets. The SDK used eight physical RPC threads, two connections per disk, 256 in-flight RPCs, a 4 GiB memory budget and a five-second Append deadline. The driver recorded definitive control-plane Busy retries and failed the trial on any unsuccessful Append.
+
+The 32-vCPU Intel Xeon Platinum 8582C host ran Clang 16 with libc++ in release mode, one RS, one MS, PostgreSQL 15.19 on tmpfs and eight registered CS processes. Each CS ran its production TCP, CRC, local Chunk and lifecycle journal paths. A benchmark-only ChunkFS used RAM for payload writes, retaining the first two and last 64 pages of each physical unit. The driver reopened each Blob and verified its first and last 4 KiB. It then required MS to confirm every physical ticket. This measures one host with shared CPU and loopback bandwidth; the experiment does not measure NVMe persistence or cross-host bandwidth.
+
+**Append** counts logical user bytes over the interval from the first writer's first Append to the last writer's final acknowledgement. **Create through Close** counts the same bytes from concurrent Create to the last successful Close, including Open and Group creation. Verification and physical receipt drain run after the timed foreground interval. CPU cores denote process CPU seconds per elapsed foreground second and include SDK and application callers. Each reported percentile is computed within a trial.
+
+### Reproduction
+
+Build the release targets with PostgreSQL, Photon and benchmarks enabled. The driver requires Linux and the PostgreSQL server tools used by the test fixtures. Use a new CSV path for each invocation. Optional `--log-dir` retains each server's logs and `--worker-only` selects the earlier MS metrics contract for the control build.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKYTE_BUILD_BENCHMARKS=ON \
+  -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DPHOTON_ROOT="$PHOTON_ROOT" -DSPDK_ROOT="$SPDK_ROOT"
+cmake --build build --parallel --target sdk_writer_bench sdk_writer_mock_cs kytestore_rootserver kytestore_metaserver
+python3 tests/benchmarks/sdk_writers_postgres.py --build build --output writers.csv \
+  --writers 1,8,16,32,64 --rounds 3 --total-mib 262144 --max-blob-mib 4096
+```
 
 <a id="accepted-sdk-paths"></a>
 

@@ -63,7 +63,7 @@ An additional three alternating pairs kept the 256 KiB per-column target and com
 
 ### Concurrent scans of one group
 
-Three additional passes rotated the baseline, the byte-window-only SDK and the integrated SDK. In the last implementation a table of 256 counters (1 KiB on this build) estimates the number of concurrent multi-packet scans sharing a group in one SDK. A competing scan falls back to single natural packets at the next planning boundary. Each handle can continue submitting work while other handles wait for independent disks. Single-packet reads bypass the counters. [Group activity](../../src/sdk/blob_read_slots.h)
+Three additional passes rotated the baseline, the byte-window-only SDK and the integrated SDK. In the last implementation a table of 256 counters (1 KiB on this build) estimates the number of concurrent multi-packet scans sharing a group in one SDK. A competing scan falls back to single natural packets at the next planning boundary. Each handle can continue submitting work while other handles wait for independent disks. Single-packet reads bypass the counters. [Group activity](../../src/sdk/blob_read_activity.h)
 
 | Workload | Baseline | Byte window only | With group activity |
 |---|---:|---:|---:|

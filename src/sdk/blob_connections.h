@@ -12,7 +12,7 @@
 #include "blob_disk_health.h"
 #include "blob_metrics.h"
 #include "blob_read_health.h"
-#include "blob_read_slots.h"
+#include "blob_rpc_slots.h"
 #include "kytestore/chunk_sdk.h"
 
 namespace kytestore::blob {
@@ -48,9 +48,11 @@ class BlobConnections {
 #endif
   }
   Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, char* output, size_t length, bool probe,
-              bool& skipped, BlobReadSlots* slots = nullptr);
+              bool& skipped, BlobRpcSlots* slots = nullptr);
   Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, std::span<const iovec> output, size_t length,
-              bool probe, bool& skipped, BlobReadSlots* slots, bool localize_range_fault = false);
+              bool probe, bool& skipped, BlobRpcSlots* slots, bool localize_range_fault = false);
+  Status SealBatch(BlobId, const ChunkServerTarget&, const ChunkServerEndpoint&, std::span<const protocol::DiskSeal>,
+                   uint64_t& confirmed);
   bool HasCoolingDisks() const noexcept { return disk_health_.Cooling(); }
   using Unit = kyte::meta::ReadSlice::Unit;
   Status CheckDisk(BlobId, const Unit&, const std::shared_ptr<ChunkSdk>& bound = {}, bool last_read_source = false);

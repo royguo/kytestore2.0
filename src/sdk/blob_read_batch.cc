@@ -40,7 +40,7 @@ void BlobReadBatch::Run(size_t i) {
   try {
     const size_t waves = (inputs_.size() + BlobExecutor::kUnitWorkers - 1) / BlobExecutor::kUnitWorkers;
     BlobDeadline scope(deadline_.Capped(deadline_.Remaining() / waves));
-    BlobReadSlots::Permit permit(slots_.get());
+    BlobRpcSlots::Permit permit(slots_.get());
     {
       std::lock_guard lock(mutex_);
       if (finished_) return;

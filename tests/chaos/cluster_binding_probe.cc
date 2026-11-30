@@ -58,6 +58,10 @@ class BindingProbe {
       return;
     }
     Check(status, "inspect original physical unit");
+    if (std::string_view(argv[1]) == "physical-sealed") {
+      std::cout << (info.phase == KYTESTORE_PHASE_SEALED ? "sealed " : "pending ") << info.unique_id << '\n';
+      return;
+    }
     std::cout << (info.phase == KYTESTORE_PHASE_LOGICAL_DELETED ? "deleted " : "present ") << info.unique_id << '\n';
   }
 };
@@ -70,7 +74,7 @@ int main(int argc, char** argv) {
       BindingProbe::Routes(argv, false);
     else if (argc == 6 && std::string_view(argv[1]) == "hint")
       BindingProbe::Routes(argv, true);
-    else if (argc == 7 && std::string_view(argv[1]) == "physical")
+    else if (argc == 7 && (std::string_view(argv[1]) == "physical" || std::string_view(argv[1]) == "physical-sealed"))
       BindingProbe::Physical(argv);
     else
       return 2;

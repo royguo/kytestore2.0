@@ -9,6 +9,7 @@
 #include "kytestore/chunk_options.h"
 #include "kytestore/client/control_hint.h"
 #include "kytestore/protocol/chunk_pages.h"
+#include "kytestore/protocol/disk_seal.h"
 #include "kytestore/sdk_status.h"
 
 namespace kyte::meta {
@@ -399,6 +400,15 @@ struct Pending {
 template <class T>
 using Decision = std::variant<Pending, T>;
 
+struct WriterSeal {
+  kytestore::ChunkServerTarget target;      // Stable node and disk bound to this unit.
+  kytestore::ChunkServerEndpoint endpoint;  // Placement hint checked by the Chunk Client handshake.
+  kytestore::protocol::DiskSeal seal;       // Decision committed in the same transaction as the final mapping.
+};
+struct WriterCloseReply {
+  Decision<AdoptedEnd> decision;  // Authoritative outcome, available on replay even after the first delivery expires.
+  std::vector<WriterSeal> seals;  // Bounded first attempts for this reply only. MS retains all outstanding tickets.
+};
 enum class MutationMethod {
   Unknown,
   CreateSession,

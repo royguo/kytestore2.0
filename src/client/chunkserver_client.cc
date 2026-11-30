@@ -265,7 +265,8 @@ struct ChunkServerClient::Impl {
       seal->observed_eof = actual;
       seal->server_replied = 1;
     }
-    if (freezing && !code && actual_offset) *actual_offset = FrameCodec::Decode(response, HeaderSlot::Offset);
+    if ((freezing || recovery_mode == SealMode::WriterBatch) && !code && actual_offset)
+      *actual_offset = FrameCodec::Decode(response, HeaderSlot::Offset);
     if (code) {
       const bool rejected_crc =
           code == static_cast<uint64_t>(Code::kCrcFailed) && body.starts_with("RPC request CRC32C mismatch");
@@ -398,6 +399,19 @@ Result ChunkServerClient::FreezeChunk(uint64_t id, uint64_t uid, ChunkFreezeToke
   }
   observation = info;
   return {};
+}
+Result ChunkServerClient::SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t& mask) {
+  mask = 0;
+  if (!scope || !FrameCodec::ValidSealBatchSize(body.size())) return {Code::kInvalidArgument, "invalid Seal batch"};
+  std::string output;
+  auto s = impl_->Call(Operation::Seal, id, scope, body.size(), {&body, 1}, output, nullptr, nullptr, false, &mask,
+                       nullptr, {}, 0, 0, nullptr, SealMode::WriterBatch);
+  if (!s.ok()) mask = 0;
+  if (mask >> (body.size() / sizeof(DiskSealFields))) {
+    mask = 0;
+    return UnknownMutation({Code::kProtocolError, "invalid Seal confirmation mask"});
+  }
+  return s;
 }
 Result ChunkServerClient::Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreezeToken token) {
   if (!token.Empty() && !token.Valid()) return {Code::kInvalidArgument, "incomplete writer freeze identity"};

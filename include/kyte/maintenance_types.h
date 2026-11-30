@@ -17,19 +17,20 @@ enum class MaintenanceTask : size_t {
   RepairScrub,
   RootHeartbeat,
   MetaHeartbeat,
+  DiskSealReceipts,
   Count
 };
 struct MaintenanceSchedule {
   static constexpr uint64_t kWatchdogUs = 100000, kRetryUs = 5000000;
   static constexpr std::array<const char*, size_t(MaintenanceTask::Count)> kNames = {
-      "chunk_meta_checkpoint", "recovery",       "metrics",       "rpc_watchdog", "retention", "blob_audit",
-      "repair_scrub",          "root_heartbeat", "meta_heartbeat"};
+      "chunk_meta_checkpoint", "recovery",       "metrics",        "rpc_watchdog",      "retention", "blob_audit",
+      "repair_scrub",          "root_heartbeat", "meta_heartbeat", "disk_seal_receipts"};
   std::array<uint64_t, kNames.size()> intervals;  // Periods in microseconds indexed by maintenance task.
   static constexpr MaintenanceSchedule Host(uint64_t chunk_meta_checkpoint_us, uint64_t metrics_seconds, bool spdk,
                                             uint64_t scrub_us = ChunkRepairOptions{}.scrub_interval_us,
                                             uint64_t heartbeat_seconds = MembershipOptions::kDefaultIntervalSeconds) {
     return {{chunk_meta_checkpoint_us, kRetryUs, metrics_seconds * 1000000, kWatchdogUs, 30000000,
-             spdk ? 30000000ULL : 0, scrub_us, heartbeat_seconds * 1000000, heartbeat_seconds * 1000000}};
+             spdk ? 30000000ULL : 0, scrub_us, heartbeat_seconds * 1000000, heartbeat_seconds * 1000000, 0}};
   }
   constexpr uint64_t operator[](MaintenanceTask task) const { return intervals[size_t(task)]; }
   constexpr size_t Enabled() const {
@@ -37,7 +38,7 @@ struct MaintenanceSchedule {
     for (size_t i = 0; i < intervals.size(); ++i) {
       // Keep a timer and owner fiber for tasks that can be enabled at runtime.
       if (intervals[i] || i == size_t(MaintenanceTask::ChunkMetaCheckpoint) ||
-          i == size_t(MaintenanceTask::RepairScrub))
+          i == size_t(MaintenanceTask::RepairScrub) || i == size_t(MaintenanceTask::DiskSealReceipts))
         ++count;
     }
     return count;

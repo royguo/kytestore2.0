@@ -41,7 +41,9 @@ Status Service::Transact(const Call& call, Access access, const std::function<St
   if (auto invalid = ValidateCall(call); !invalid.ok()) return invalid;
   try {
     Status status;
-    if (access == Access::ClaimWork)
+    if (access == Access::SealReceipts)
+      status = store_.RunSealReceipts(call, fn);
+    else if (access == Access::ClaimWork)
       status = store_.RunWorkClaim(call, fn);
     else if (access == Access::ReadMap)
       status = store_.ReadMapSnapshot(call, fn);
@@ -226,19 +228,21 @@ Status Service::RenewSession(const Call& c, BlobId blob, uint64_t id, uint64_t s
   if (s.ok()) out = lease;
   return s;
 }
+void Service::EndSession(Transaction& tx, uint64_t id, const SessionRecord& session) {
+  if (session.closed) return;
+  auto closed = session;
+  closed.closed = true;
+  tx.Erase({Table::SessionExpiry, closed.expires, id});
+  tx.Put({Table::Session, id}, closed);
+  tx.Put({Table::SessionExpiry, tx.NowMicros(), id}, uint64_t{0});
+}
 Status Service::CloseSession(const Mutation& m, uint64_t id) {
   std::monostate ignored;
   return Decide(m, MutationMethod::CloseSession, 0, Arguments().Add(id), ignored,
                 [&](Transaction& tx, Change&) -> Status {
                   const auto* session = tx.Get<SessionRecord>({Table::Session, id});
                   if (!session) return {KYTESTORE_NOT_FOUND, "unknown session"};
-                  if (!session->closed) {
-                    tx.Erase({Table::SessionExpiry, session->expires, id});
-                    auto closed = *session;
-                    closed.closed = true;
-                    tx.Put({Table::Session, id}, closed);
-                    tx.Put({Table::SessionExpiry, tx.NowMicros(), id}, uint64_t{0});
-                  }
+                  EndSession(tx, id, *session);
                   return {};
                 });
 }

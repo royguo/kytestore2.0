@@ -15,6 +15,7 @@
 #include "kyte/file_chunk_fs.h"
 #include "kyte/photon_chunk.h"
 #include "kyte/protocol/chunk_format.h"
+#include "kytestore/protocol/chunk_rpc.h"
 namespace kytestore::tests::internal_chunk_client {
 
 using namespace kyte::v2::local;
@@ -270,7 +271,10 @@ void FileChain(const std::string& directory) {
   Check(journal.Ready());
   LocalChunkStore store(fs);
   store.SetLifecycle(&journal);
-  PhotonChunkServer server(store);
+  PhotonChunkServerOptions rpc;
+  rpc.node_id = "seal-node";
+  rpc.disk_id = "seal-disk";
+  PhotonChunkServer server(store, rpc);
   Check(server.Start());
   PhotonChunkClient sdk;
   InternalChunkClient internal;
@@ -298,6 +302,26 @@ void FileChain(const std::string& directory) {
   Check(internal.Seal(42, seal));
   assert(seal.server_replied && seal.observed_eof == data.size());
   Check(internal.Seal(42, seal));
+  // A target-bound batch can confirm a replay and an empty unit despite a stale UID in the same frame.
+  Check(internal.Create(43));
+  ChunkInfo empty;
+  Check(internal.GetInfo(43, empty));
+  PhotonChunkClient bound;
+  Check(bound.Connect("127.0.0.1", server.port(), 2000000, {rpc.node_id, rpc.disk_id}));
+  const protocol::DiskSeal batch[] = {{1, 42, target.unique_id, 1, 123456, data.size()},
+                                      {2, 43, empty.unique_id + 1, 2, 123457, 0},
+                                      {3, 43, empty.unique_id, 2, 123457, 0}};
+  std::array<protocol::DiskSeal, protocol::kDiskSealBatch + 1> oversized{};
+  assert(wire::FrameCodec::EncodeSealBatch({}).empty() && wire::FrameCodec::EncodeSealBatch(oversized).empty());
+  const auto body = wire::FrameCodec::EncodeSealBatch(batch);
+  uint64_t mask = 0;
+  Check(bound.SealBatch(42, 7, body, mask));
+  assert(mask == 5);
+  const auto sequence = journal.LastChunkJournalSn();
+  Check(bound.SealBatch(42, 7, body, mask));
+  assert(mask == 5 && sequence == journal.LastChunkJournalSn());
+  Check(internal.GetInfo(43, empty));
+  assert(empty.disposition.phase == ChunkPhase::Sealed && empty.length == 0 && empty.seal_revision == 2);
   InternalChunkClient donor;
   Check(donor.Connect("127.0.0.1", server.port()));
   const auto foreground_config = server.GetAdmissionConfig();

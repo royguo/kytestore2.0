@@ -1,5 +1,6 @@
 #pragma once
 #include "blob_connections.h"
+#include "blob_read_activity.h"
 #include "blob_read_maps.h"
 #include "blob_sessions.h"
 

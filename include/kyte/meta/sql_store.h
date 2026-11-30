@@ -18,6 +18,7 @@ class SqlMetadataStore final : public MetadataStore {
   Status CheckSchema();
   Status Run(const Call&, bool writable, const std::function<Status(Transaction&)>&) override;
   Status Background(const Call&, bool writable, const std::function<Status(Transaction&)>&) override;
+  Status RunSealReceipts(const Call&, const std::function<Status(Transaction&)>&) override;
   Status RunWorkClaim(const Call&, const std::function<Status(Transaction&)>&) override;
   Status ReadOne(const Call&, const StoreKey&, std::optional<StoreRow>&) override;
   Status ReadMapSnapshot(const Call&, const std::function<Status(Transaction&)>&) override;

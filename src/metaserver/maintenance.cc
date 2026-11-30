@@ -24,7 +24,8 @@ void Service::StoreWork(Transaction& tx, ReplicaWork work, uint64_t ready_at, St
       tx.Put(std::move(key), std::move(value));
   };
   put(MetadataGc::MemberKey(work.blob.low, work.target.chunk.chunk_id, id), id);
-  put({Table::Work, id}, TaskRecord{std::move(work)});
+  const auto expires = work.ticket.claim_generation ? ready_at : 0;
+  put({Table::Work, id}, TaskRecord{std::move(work), expires});
   put({Table::Ready, ready_at, id}, id);
 }
 bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
@@ -460,6 +461,8 @@ std::string Service::WorkMetricsText() const {
   out.Sample(healthy_batches_.load(), {});
   out.Family("kytestore_metaserver_batched_seal_receipts");
   out.Sample(healthy_receipts_.load(), {});
+  out.Family("kytestore_metaserver_writer_seal_receipts");
+  out.Sample(writer_seal_receipts_.load(), {});
   out.GaugeFamily("kytestore_metaserver_last_due_page_age_microseconds");
   out.Sample(last_due_age_us_.load());
   chunks_.ConnectionMetrics(out);

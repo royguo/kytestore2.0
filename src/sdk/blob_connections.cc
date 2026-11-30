@@ -15,6 +15,7 @@ using kyte::meta::ReadSlice;
 struct BlobDiskConnection : client::PooledChunkClient {
   memory::InstanceBudget::Lease charge;    // SDK memory reservation retained with this disk connection.
   kytestore_resolver_config_t resolver{};  // RootServer resolver configuration used on reconnect.
+  BlobRpcSlots background_seals{1, {}};    // At most one writer Seal batch can compete with foreground RPCs.
   ~BlobDiskConnection() { Close(); }
 };
 std::shared_ptr<BlobConnections::Entry> BlobConnections::RetireIdle() {
@@ -77,6 +78,17 @@ Status BlobConnections::Get(const ChunkServerTarget& target, const ChunkServerEn
   }
   entry->ready.notify_all();
   return entry->status;
+}
+
+Status BlobConnections::SealBatch(BlobId blob, const ChunkServerTarget& target, const ChunkServerEndpoint& endpoint,
+                                  std::span<const protocol::DiskSeal> seals, uint64_t& confirmed) {
+  std::shared_ptr<ChunkSdk> client;
+  auto s = Get(target, endpoint, blob, client);
+  if (!s.ok()) return s;
+  auto& disk = static_cast<BlobDiskConnection&>(*client);
+  BlobRpcSlots::Permit permit(&disk.background_seals);
+  if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "writer Seal delivery expired"};
+  return disk.SealBatch(blob.high, seals, confirmed);
 }
 
 unsigned BlobConnections::Prefer(const ReadSlice& slice, uint64_t candidates) {
@@ -234,16 +246,16 @@ void BlobConnections::ObserveDiskFailure(BlobId blob, const Unit& unit, kytestor
 }
 
 Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_t offset, char* output, size_t length,
-                             bool last_resort, bool& skipped, BlobReadSlots* slots) {
+                             bool last_resort, bool& skipped, BlobRpcSlots* slots) {
   const iovec segment{output, length};
   return Read(blob, source, offset, {&segment, 1}, length, last_resort, skipped, slots);
 }
 Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_t offset, std::span<const iovec> output,
-                             size_t length, bool last_resort, bool& skipped, BlobReadSlots* slots,
+                             size_t length, bool last_resort, bool& skipped, BlobRpcSlots* slots,
                              bool localize_range_fault) {
   skipped = false;
   if (!source.uid) return {KYTESTORE_CONFLICT, "unbound Blob read source"};
-  BlobReadSlots::Permit permit(slots);
+  BlobRpcSlots::Permit permit(slots);
   if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "read window deadline", KYTESTORE_BUSY};
   BlobDeadline attempt(BlobDeadline::Current().Capped(timeout_us_));
   if (BlobDeadline::Current().Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, {}};

@@ -44,16 +44,16 @@ struct PhotonChunkServer::Impl {
     }
   };
 
-  LocalChunkStore& store;                             // Storage service handling data requests.
-  ChunkRepairer* repairer = nullptr;                  // Optional internal repair executor.
-  const ChunkServerMembership* membership = nullptr;  // Optional source of verified node and disk identity.
-  PhotonChunkServerOptions options;                   // Frontend resource and admission settings.
-  kyte::AdmissionController admission;                // Frontend rate and concurrency controller.
-  RpcAdmissionStats admission_stats;                  // Counters classifying admission outcomes.
-  RpcMetricsSnapshot metrics;                         // Sampled RPC and I/O measurements.
-  kytestore::metrics::QueueTracker writer_waiters;    // Queue waiting for per-Chunk writer access.
-  kytestore::metrics::QueueTracker repair_requests;   // Internal repair request queue.
-  uint64_t sample_state = 0x6a09e667f3bcc909ULL;      // Pseudo-random state for request sampling.
+  LocalChunkStore& store;                            // Storage service handling data requests.
+  ChunkRepairer* repairer = nullptr;                 // Optional internal repair executor.
+  ChunkServerMembership* membership = nullptr;       // Optional source of verified node and disk identity.
+  PhotonChunkServerOptions options;                  // Frontend resource and admission settings.
+  kyte::AdmissionController admission;               // Frontend rate and concurrency controller.
+  RpcAdmissionStats admission_stats;                 // Counters classifying admission outcomes.
+  RpcMetricsSnapshot metrics;                        // Sampled RPC and I/O measurements.
+  kytestore::metrics::QueueTracker writer_waiters;   // Queue waiting for per-Chunk writer access.
+  kytestore::metrics::QueueTracker repair_requests;  // Internal repair request queue.
+  uint64_t sample_state = 0x6a09e667f3bcc909ULL;     // Pseudo-random state for request sampling.
   bool Sample() noexcept {
     if (!options.metrics_sample_every) return false;
     sample_state ^= sample_state << 13;
@@ -427,6 +427,7 @@ struct PhotonChunkServer::Impl {
       const auto op = FrameCodec::GetOperation(wire_op);
       const bool valid_operation = FrameCodec::ValidOperation(wire_op);
       const auto seal_mode = SealMode(FrameCodec::Decode(request, HeaderSlot::SealMode));
+      const bool batch_seal = op == Operation::Seal && seal_mode == SealMode::WriterBatch;
       const bool freezing = op == Operation::Seal && seal_mode == SealMode::FreezeAtLocalEnd;
       const bool sample_io = valid_operation && (op == Operation::Append || op == Operation::Read) && Sample();
       RequestMetrics observed(metrics, valid_operation ? op : Operation{}, sample_io, first_byte_us,
@@ -463,7 +464,10 @@ struct PhotonChunkServer::Impl {
                   op == Operation::ScheduleInstall) &&
                  (offset || length != (op == Operation::Repair ? RepairFields{}.size() : 0)))
           invalid = Code::kInvalidArgument;
-        else if (op == Operation::Seal && (length != SealFields{}.size() || seal_mode > SealMode::FreezeAtLocalEnd ||
+        else if (op == Operation::Seal && ((batch_seal ? !FrameCodec::ValidSealBatchSize(length) || !offset ||
+                                                             source != uint64_t(RpcRequestSource::Internal)
+                                                       : length != SealFields{}.size()) ||
+                                           seal_mode > SealMode::WriterBatch ||
                                            (freezing && (source != uint64_t(RpcRequestSource::Internal) || offset))))
           invalid = Code::kInvalidArgument;
         else if (view.id && (op != Operation::Read || source != uint64_t(RpcRequestSource::Internal) ||
@@ -602,7 +606,12 @@ struct PhotonChunkServer::Impl {
             !PhotonWireIO::Receive(stream, instance_fields.data(), instance_fields.size(), deadline, &crc, trace))
           break;
         SealFields seal_fields{};
-        if (op == Operation::Seal &&
+        std::string batch_body;
+        if (batch_seal) {
+          batch_body.resize(length);
+          if (!PhotonWireIO::Receive(stream, batch_body.data(), length, deadline, &crc, trace)) break;
+        }
+        if (op == Operation::Seal && !batch_seal &&
             !PhotonWireIO::Receive(stream, seal_fields.data(), seal_fields.size(), deadline, &crc, trace))
           break;
         RepairFields repair_fields{};
@@ -633,6 +642,25 @@ struct PhotonChunkServer::Impl {
           result = IoDeadline::Rejected();
         else if (repair_rpc && membership && !membership->MayServe(kytestore::SystemUtil::MonotonicMicros())) {
           result = {Code::kUnavailable, "RootServer registration expired before dispatch"};
+        } else if (batch_seal) {
+          // The whole bounded body passed CRC. Each item acquires only its own writer guard and reports after the
+          // local journal is durable. A failed item cannot prevent later independent items from succeeding.
+          assigned_offset = 0;
+          for (size_t i = 0; i < length / sizeof(DiskSealFields); ++i) {
+            const auto seal = FrameCodec::DecodeDiskSeal(batch_body.data() + i * sizeof(DiskSealFields));
+            if (!seal.task || !seal.chunk || !seal.uid || !seal.revision || !seal.time || seal.end > INT64_MAX)
+              continue;
+            WriterGuard guard(*this, seal.chunk);
+            if (!guard.Acquire(deadline, trace, 0).ok()) continue;
+            const auto now = kytestore::SystemUtil::MonotonicMicros();
+            if (stopping || deadline.ExpiredAt(now) || (membership && !membership->MayServe(now))) break;
+            uint64_t observed_end = UINT64_MAX;
+            if (store.FinalizeSeal(seal.chunk, seal.uid, {seal.revision, seal.end, seal.time}, observed_end).ok() &&
+                observed_end == seal.end) {
+              assigned_offset |= UINT64_C(1) << i;
+              if (membership) membership->Sealed(offset, seal);
+            }
+          }
         } else if (op == Operation::ReplicaInfo || op == Operation::OpenReplica) {
           ChunkState state;
           result = op == Operation::OpenReplica ? store.OpenReplicaView(id, state) : store.ReplicaInfo(id, state);
@@ -819,7 +847,7 @@ Result PhotonChunkServer::InspectRequests() {
   return {};
 }
 void PhotonChunkServer::SetRepairer(ChunkRepairer* repairer) { impl_->repairer = repairer; }
-void PhotonChunkServer::SetMembership(const ChunkServerMembership* membership) { impl_->membership = membership; }
+void PhotonChunkServer::SetMembership(ChunkServerMembership* membership) { impl_->membership = membership; }
 Result PhotonChunkServer::Start(uint16_t port) { return StartImpl(port, true); }
 Result PhotonChunkServer::StartListener(uint16_t port) { return StartImpl(port, false); }
 Result PhotonChunkServer::StartImpl(uint16_t port, bool embedded_watchdog) try {

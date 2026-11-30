@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "kytestore/c/client_metrics.h"
+#include "kytestore/c/disk_seal.h"
 #include "kytestore/c/io_limits.h"
 #include "kytestore/c/status.h"
 #include "kytestore/replica_type.h"
@@ -298,6 +299,10 @@ typedef struct kytestore_seal_info {
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_seal(kytestore_client_t*, uint64_t id, uint64_t final_size,
                                                              uint64_t revision, uint64_t seal_time, uint64_t unique_id,
                                                              kytestore_seal_info_t*, kytestore_error_t*);
+// Apply independent MS-issued decisions to one bound disk. Bit i confirms item i. MS owns all missing receipts.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_seal_batch(kytestore_client_t*, uint64_t namespace_id,
+                                                                   const kytestore_disk_seal_t*, size_t count,
+                                                                   uint64_t* confirmed, kytestore_error_t*);
 // Recovery operations require an explicitly bound node/disk and two nonzero identifiers.
 // Freeze returns the local observation only after the write barrier is durable.
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_freeze(kytestore_client_t*, uint64_t id, uint64_t unique_id,

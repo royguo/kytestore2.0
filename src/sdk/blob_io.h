@@ -37,6 +37,7 @@ class BlobIo {
   Status Sync(uint64_t&);
 
  private:
+  void DispatchSeals(std::vector<kyte::meta::WriterSeal>, BlobDirectory::Lease) noexcept;
   using Op = BlobDirectory::Wire::Op;
   class MultiReadPass;
   struct ReadAttempt {
@@ -52,12 +53,12 @@ class BlobIo {
     explicit ReadAttempt(memory::InstanceBudget& memory) : charge(memory) {}
     memory::InstanceBudget::Lease charge;  // Reservation for this read attempt.
     std::vector<Fault> faults;             // Source failures retained for retry decisions.
-    std::shared_ptr<BlobReadSlots> slots;  // Optional per-PRead admission shared with groups and late donors.
+    std::shared_ptr<BlobRpcSlots> slots;   // Optional per-PRead admission shared with groups and late donors.
     bool TryLimitRpcs(size_t limit) {
       if (slots) return true;
       auto reservation = charge.Sibling();
-      if (!reservation.TryGrow(sizeof(BlobReadSlots) + 64)) return false;
-      slots = std::make_shared<BlobReadSlots>(limit, std::move(reservation));
+      if (!reservation.TryGrow(sizeof(BlobRpcSlots) + 64)) return false;
+      slots = std::make_shared<BlobRpcSlots>(limit, std::move(reservation));
       return true;
     }
     size_t inherited = 0;  // Number of failure entries inherited from the parent read.

@@ -364,7 +364,84 @@ static void UncertainClosePublishesConfirmedPredecessors() {
   assert(f.a->OpenRead(f.call, id, map).ok() && map.Valid(id) && map.info.eof == 4);
 }
 
+static void WriterCloseRecovery(bool lost_reply) {
+  Fixture f;
+  f.options.writer_group_window = 1;
+  f.Restart();
+  BlobId id, other;
+  SessionLease owner;
+  assert(f.a->CreateBlob(f.Mut(), {1024, ReplicaType::Replica, "closing", {}, 3}, id).ok());
+  assert(f.a->CreateSession(f.Mut(), "writer", owner).ok());
+  Decision<WriteView> opened;
+  if (!lost_reply) {
+    assert(f.a->CreateBlob(f.Mut(), {1024, ReplicaType::Replica, "shared", {}, 3}, other).ok());
+    assert(f.a->OpenWrite(f.Mut(), other, owner.session_id, opened).ok());
+  }
+  assert(f.a->OpenWrite(f.Mut(), id, owner.session_id, opened).ok());
+  const auto& view = std::get<WriteView>(opened);
+  const auto& g = view.grant->groups.front();
+  f.chunks.CreateUnits(g);
+  WriterProgress writer{{view.owner, view.view.state.map_version, 0}};
+  writer.unpublished.emplace().started = 1;
+  writer.tail = f.chunks.Write(g.plan, "ready");
+  const auto op = f.Mut();
+  WriterCloseReply reply;
+  if (lost_reply) f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
+  auto status = f.a->CloseHandle(op, writer, reply);
+  assert(status.code == (lost_reply ? KYTESTORE_OUTCOME_UNKNOWN : KYTESTORE_OK));
+  f.Restart();
+  WriterCloseReply replay;
+  assert(f.b->CloseHandle(op, writer, replay).ok() && std::get<AdoptedEnd>(replay.decision).adopted_end == 5);
+  assert(replay.seals.empty());
+  assert(f.store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    assert(tx.Required<SessionRecord>({Table::Session, owner.session_id}).closed == lost_reply);
+                    return {};
+                  })
+             .ok());
+  if (!lost_reply) {
+    assert(reply.seals.size() == 3);
+    auto& a = reply.seals.front();
+    auto disk = f.root.SessionFor(a.target);
+    auto stale = disk;
+    ++stale.session_id;
+    assert(f.b->ConfirmDiskSeals(f.call, stale, {&a.seal, 1}).code == KYTESTORE_CONFLICT);
+    auto wrong = a.seal;
+    ++wrong.uid;
+    assert(f.b->ConfirmDiskSeals(f.call, disk, {&wrong, 1}).ok());
+    assert(f.b->ConfirmDiskSeals(f.call, f.root.SessionFor(reply.seals[1].target), {&a.seal, 1}).ok());
+    assert(f.store
+               .Run(f.call, false,
+                    [&](Transaction& tx) -> Status {
+                      assert(!tx.Required<TaskRecord>({Table::Work, a.seal.task}).complete);
+                      return {};
+                    })
+               .ok());
+    const kytestore::protocol::DiskSeal both[] = {wrong, a.seal, a.seal};
+    assert(f.b->ConfirmDiskSeals(f.call, disk, both).ok());
+    assert(f.a->ConfirmDiskSeals(f.call, disk, both).ok());
+  }
+  std::vector<ReplicaWork> pending;
+  assert(f.a->ClaimWork(f.call, "worker", 64, pending).ok() && pending.empty());
+  f.ExpireClaims();
+  assert(f.b->ClaimWork(f.call, "worker", 64, pending).ok() && pending.size() == (lost_reply ? 3 : 2));
+  for (const auto& job : pending) assert(job.ticket.claim_generation == 2);
+  f.ExpireClaims();
+  assert(f.Pump().ok());
+  assert(f.store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    const auto& stored = tx.Required<GroupRecord>({Table::Group, g.plan.key.chunk_id});
+                    assert(std::ranges::all_of(stored.durable, [](bool done) { return done; }));
+                    return {};
+                  })
+             .ok());
+}
+
 void PrivateGroupContract() {
+  WriterCloseRecovery(false);
+  WriterCloseRecovery(true);
   AdaptiveGrantSizing();
   AdaptiveGrantReplayAndCleanup();
   PublishGroupBatch(false);

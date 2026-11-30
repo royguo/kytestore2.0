@@ -210,6 +210,12 @@ class RecordFormat {
       io(v.request, v.writer_epoch, v.observe_installation);
     else if constexpr (std::is_same_v<U, kytestore::client::ChunkRepairRequest>)
       io(v.chunk_id, v.kind, v.first_page, v.page_count, v.timeout_us);
+    else if constexpr (std::is_same_v<U, WriterSeal>)
+      io(v.target, v.endpoint.ip, v.endpoint.port, v.seal);
+    else if constexpr (std::is_same_v<U, WriterCloseReply>)
+      io(v.decision, v.seals);
+    else if constexpr (std::is_same_v<U, kytestore::protocol::DiskSeal>)
+      io(v.task, v.chunk, v.uid, v.revision, v.time, v.end);
     else if constexpr (std::is_same_v<U, WorkTicket>)
       io(v.task_id, v.claim_generation, v.decision_revision);
     else if constexpr (std::is_same_v<U, ReplicaWork>)
@@ -464,6 +470,8 @@ class RowReader {
     v.resize(n);
     for (auto& item : v) Read(item);
   }
+  void Read(std::vector<WriterSeal>& v) { ReadBounded(v, GroupGrant::kMaxTargets); }
+  void Read(std::vector<kytestore::protocol::DiskSeal>& v) { ReadBounded(v, kytestore::protocol::kDiskSealReport); }
   void Read(std::vector<ReplicaSlot>& slots) { ReadBounded(slots, ReadMapInfo::kMaxSlots); }
   void Read(GroupGrant& v) {
     const auto prefix = bytes.substr(0, GroupGrant::kMaxEncodedBytes);

@@ -17,7 +17,7 @@ class PhotonChunkServer {
   explicit PhotonChunkServer(LocalChunkStore& store, PhotonChunkServerOptions options = {});
   ~PhotonChunkServer();
   void SetRepairer(class ChunkRepairer* repairer);
-  void SetMembership(const class ChunkServerMembership* membership);
+  void SetMembership(class ChunkServerMembership* membership);
   Result Start(uint16_t port = 0);
   Result StartListener(uint16_t port = 0);  // Host registers InspectRequests with its scheduler.
   Result InspectRequests();

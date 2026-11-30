@@ -585,6 +585,7 @@ int Entry(int, char**) {
     SqlMetadataStore writer(config, scope), peer(config, scope);
     Fixture f(writer, peer, scope);
     metaserver_service::GroupDecisionContract(f, writer);
+    metaserver_service::ConcurrentDiskSealContract(f, writer);
   }
   NameLookupContract(config);
   TransactionContract(first, second, call);

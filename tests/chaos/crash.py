@@ -12,7 +12,7 @@ import struct
 import subprocess
 import time
 
-MAGIC = 0x4B59544500000013
+MAGIC = 0x4B59544500000014
 HEADER = struct.Struct("!10Q")
 PAGE = 4096
 DATA_HEADER = 14

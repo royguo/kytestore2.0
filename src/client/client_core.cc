@@ -494,6 +494,10 @@ struct ClientCore::Impl : ClientCoreUtil {
         result = Normalize(rpc.FreezeChunk(first.id, first.unique_id, *first.freeze_token, *first.info_output));
         break;
       case Operation::Seal:
+        if (!first.input.empty()) {
+          result = Normalize(rpc.SealBatch(first.id, first.offset, first.input, *first.assigned_offset));
+          break;
+        }
         result = Normalize(
             rpc.Seal(first.id, *first.seal_info, first.freeze_token ? *first.freeze_token : ChunkFreezeToken{}));
         break;
@@ -1042,6 +1046,9 @@ Result ClientCore::SyncChunk(uint64_t id, uint64_t uid, uint64_t end) {
 Result ClientCore::FreezeChunk(uint64_t id, uint64_t uid, ChunkFreezeToken token, ChunkInfo& info) {
   return impl_->Submit(Operation::Freeze, id, 0, 0, {}, uid, nullptr, &info, nullptr, nullptr, nullptr, nullptr,
                        nullptr, &token);
+}
+Result ClientCore::SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t& mask) {
+  return impl_->Submit(Operation::Seal, id, scope, body.size(), body, 0, nullptr, nullptr, &mask);
 }
 Result ClientCore::Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreezeToken token) {
   return impl_->Submit(Operation::Seal, id, 0, 0, {}, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,

@@ -1,5 +1,5 @@
 #pragma once
-
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -174,6 +174,11 @@ class ChunkSdk {
   }
   Status TrimChunk(uint64_t id, uint64_t unique_id, uint64_t offset, uint64_t length) {
     return Invoke([&](auto* e) { return kytestore_chunk_trim(client_, id, unique_id, offset, length, e); });
+  }
+  Status SealBatch(uint64_t scope, std::span<const kytestore_disk_seal_t> decisions, uint64_t& confirmed) {
+    return Invoke([&](auto* e) {
+      return kytestore_chunk_seal_batch(client_, scope, decisions.data(), decisions.size(), &confirmed, e);
+    });
   }
   ChunkSealResult SealChunk(uint64_t id, const ChunkSealOptions& options) {
     ChunkSealResult result;

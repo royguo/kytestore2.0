@@ -6,6 +6,7 @@
 
 #include "kytestore/c/client.h"
 #include "kytestore/client/client_core.h"
+#include "kytestore/protocol/chunk_rpc.h"
 #include "kytestore/request_context.h"
 #include "sdk_runtime.h"
 
@@ -376,6 +377,17 @@ kytestore_status_t kytestore_chunk_seal(kytestore_client_t* client, uint64_t id,
   return ClientCUtil::Guard(error, [&] {
     return client && info && uid && revision && size <= uint64_t(INT64_MAX) ? client->core->Seal(id, *info)
                                                                             : ClientCUtil::Invalid();
+  });
+}
+kytestore_status_t kytestore_chunk_seal_batch(kytestore_client_t* client, uint64_t scope,
+                                              const kytestore_disk_seal_t* seals, size_t count, uint64_t* confirmed,
+                                              kytestore_error_t* error) {
+  if (confirmed) *confirmed = 0;
+  return ClientCUtil::Guard(error, [&] {
+    if (!client || !scope || !confirmed || !seals || !count || count > kytestore::protocol::kDiskSealBatch)
+      return ClientCUtil::Invalid();
+    auto body = kytestore::wire::FrameCodec::EncodeSealBatch({seals, count});
+    return client->core->SealBatch(seals[0].chunk, scope, body, *confirmed);
   });
 }
 kytestore_status_t kytestore_chunk_seal_frozen(kytestore_client_t* client, uint64_t id, uint64_t size,

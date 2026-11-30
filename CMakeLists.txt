@@ -89,7 +89,7 @@ set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kytestore_sdk_cpp SHARED
   src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_control_executor.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
-  src/sdk/blob_io.cc src/sdk/blob_private_groups.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
+  src/sdk/blob_io.cc src/sdk/blob_close.cc src/sdk/blob_private_groups.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
   src/sdk/blob_reader.cc src/sdk/blob_recovery_read.cc src/sdk/blob_read_batch.cc
   src/sdk/blob_read_maps.cc)
 add_library(KyteStore::sdk ALIAS kytestore_sdk_cpp)
@@ -263,6 +263,7 @@ find_package(CURL 7.85 REQUIRED)
   endif()
   install(TARGETS kytestore_client EXPORT KyteStoreClientTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
   install(FILES include/kytestore/c/client_metrics.h include/kytestore/c/client.h include/kytestore/c/io_limits.h
+    include/kytestore/c/disk_seal.h
     DESTINATION ${chunk_client_headers}/kytestore/c)
   install(FILES include/kytestore/chunk_sdk.h include/kytestore/chunk_options.h DESTINATION ${chunk_client_headers}/kytestore)
 
