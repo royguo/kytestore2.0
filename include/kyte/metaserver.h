@@ -74,6 +74,6 @@ class MetaServer {
   std::thread membership_thread_, scheduler_, physical_worker_, gc_worker_;
   std::mutex stop_mutex_;
   std::condition_variable stop_cv_;
-  bool stopping_ = false;
+  std::atomic<bool> stopping_{false};
 };
 }  // namespace kyte::v2

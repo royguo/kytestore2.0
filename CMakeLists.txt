@@ -75,7 +75,7 @@ target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver
   src/metaserver/id_allocator.cc src/metaserver/placement.cc src/metaserver/placement_directory.cc
   src/metaserver/catalog.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/lifecycle.cc
   src/metaserver/lease_closer.cc src/metaserver/frozen_quorum.cc src/metaserver/tail_verification.cc src/metaserver/replica_health.cc src/metaserver/replica_isolation.cc src/metaserver/replicas.cc src/metaserver/maintenance.cc
-  src/metaserver/metadata_gc.cc src/metaserver/metadata_audit.cc)
+  src/metaserver/metadata_gc.cc src/metaserver/metadata_audit.cc src/metaserver/seal_receipts.cc src/metaserver/physical_worker.cc)
 target_link_libraries(kyte_metaserver PRIVATE OpenSSL::Crypto)
 # Only our executables select a process allocator. The installable Client .so
 # deliberately does not interpose malloc/new in an embedding application.

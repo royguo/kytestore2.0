@@ -2,6 +2,7 @@
 
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
+#include "physical_worker.h"
 #ifdef KYTE_META_SQL
 #include "kyte/meta/sql_store.h"
 #endif
@@ -168,7 +169,7 @@ void MetaServer::RunMembershipLoop() {
       const auto wake = std::min(
           next_heartbeat, std::chrono::steady_clock::now() + std::chrono::microseconds(settings_.placement_refresh_us));
       std::unique_lock lock(stop_mutex_);
-      if (stop_cv_.wait_until(lock, wake, [this] { return stopping_; })) return;
+      if (stop_cv_.wait_until(lock, wake, [this] { return stopping_.load(); })) return;
     } while (std::chrono::steady_clock::now() < next_heartbeat);
   }
 }
@@ -176,22 +177,25 @@ void MetaServer::RunMaintenanceLoop(bool physical) {
   constexpr uint32_t batch = 16;
   const uint64_t attempt_us = physical ? std::min<uint64_t>(4'000'000, settings_.claim_lease_us / 2 + 1) : 1'000'000;
   for (;;) {
-    uint32_t processed = 0;
     if (auto* service = Api()) {
       const meta::Call call{namespace_id_, attempt_us};
       try {
-        auto s = physical ? service->ProcessReplicaWork(call, report_.instance_id, 1, processed)
-                          : service->Maintain(call, batch);
-        if (!s.ok() && (!physical || !processed))
-          LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s code=%s detail=%s",
-                              physical ? "physical" : "scheduler", kytestore_status_label(s.code), s.message.c_str());
+        if (physical) {
+          meta::PhysicalWorker worker(*service, call, report_.instance_id, settings_.physical_workers);
+          worker.Run(stopping_);
+          return;
+        }
+        auto s = service->Maintain(call, batch);
+        if (!s.ok())
+          LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s code=%s detail=%s", "scheduler",
+                              kytestore_status_label(s.code), s.message.c_str());
       } catch (const std::exception& e) {
         LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s error=%s", physical ? "physical" : "scheduler",
                             e.what());
       }
     }
     std::unique_lock lock(stop_mutex_);
-    if (stop_cv_.wait_for(lock, std::chrono::milliseconds(processed ? 0 : 1000), [this] { return stopping_; })) return;
+    if (stop_cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_.load(); })) return;
   }
 }
 void MetaServer::RunGcLoop() {
@@ -221,7 +225,7 @@ void MetaServer::RunGcLoop() {
                                   : std::chrono::milliseconds(1000ULL * network_->metadata_gc_interval_seconds);
     }
     std::unique_lock lock(stop_mutex_);
-    if (stop_cv_.wait_for(lock, wait, [this] { return stopping_; })) return;
+    if (stop_cv_.wait_for(lock, wait, [this] { return stopping_.load(); })) return;
   }
 }
 meta::Service* MetaServer::Api() noexcept { return ready_.load(); }

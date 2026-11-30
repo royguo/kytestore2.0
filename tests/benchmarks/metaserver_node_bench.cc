@@ -270,6 +270,7 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
       return {};
     }));
   }
+  std::cerr << host.Api()->WorkMetricsText();
   host.Close();
   return 0;
 }

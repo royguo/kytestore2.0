@@ -1440,6 +1440,7 @@ int Entry(int, char**) {
   IdAllocatorContract();
   Fixture decisions;
   GroupDecisionContract(decisions, decisions.store);
+  SealWorkerContract();
   Fixture batch;
   GroupBatchContract(batch, batch.store);
   Fixture gc;

@@ -9,6 +9,9 @@
 
 #include "kyte/meta/maintenance.h"
 
+namespace kyte::protocol {
+class OpenMetricsCounters;
+}
 namespace kyte::meta {
 // The numeric tag is the first byte of a version 1 MS storage key.
 enum class Table : uint8_t {
@@ -234,6 +237,14 @@ class Transaction {
     return groups;
   }
   virtual void Put(StoreKey, StoreRow) = 0;
+  // Batch maintenance ticket I/O. Each Ready deletion still produces its own audit event.
+  virtual void PrefetchTasks(std::span<const StoreKey>) const {}
+  virtual void PutTickets(StorePage rows) {
+    for (auto& [key, row] : rows) Put(std::move(key), std::move(row));
+  }
+  virtual void EraseReady(std::span<const StoreKey> keys) {
+    for (const auto& key : keys) Erase(key);
+  }
   // Claim a unique key without changing its current owner. A false result retains the existing row.
   virtual bool InsertIfAbsent(const StoreKey& key, const StoreRow& row) {
     if (Find(key)) return false;
@@ -271,6 +282,7 @@ class Transaction {
   }
 
  protected:
+  void RecordErase(const StoreKey&, AuditIdentity);
   virtual bool RemoveRow(const StoreKey&) = 0;
   virtual void RollbackWrites() = 0;
 
@@ -319,6 +331,7 @@ class MetadataStore {
 
 class ChunkControlClient : public ReplicaInspectionClient {
  public:
+  virtual void ConnectionMetrics(protocol::OpenMetricsCounters&) const {}
   virtual Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) = 0;
   // Validate the plan/instance at the CS. For an unbound instance, verify its persisted
   // creation plan before acting. Physical effects must be idempotent across claim generations.

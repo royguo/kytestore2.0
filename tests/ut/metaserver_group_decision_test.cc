@@ -10,6 +10,29 @@ namespace kytestore::tests::metaserver_service {
 using namespace meta_fixture;
 
 void GroupDecisionContract(Fixture& f, MetadataStore& store) {
+  // One catalog commit may confirm multiple independent groups. Each donor advances its own revision once.
+  std::array<uint64_t, 2> batched;
+  for (size_t i = 0; i < batched.size(); ++i) {
+    auto id = f.SeedSealedGroup("batch-receipts-" + std::to_string(i));
+    ReadView view;
+    assert(f.a->GetChunks(f.call, id, {0, 1}, view).ok());
+    batched[i] = view.chunks.at(0).plan.key.chunk_id;
+  }
+  uint32_t count = 0;
+  assert(f.b->ProcessReplicaWork(f.call, "grouped", 6, count).ok() && count == 6);
+  const auto metrics = f.b->WorkMetricsText();
+  assert(metrics.find("kytestore_metaserver_healthy_seal_batches_total 1\n") != std::string::npos);
+  assert(metrics.find("kytestore_metaserver_batched_seal_receipts_total 6\n") != std::string::npos);
+  assert(store
+             .ReadMapSnapshot(f.call,
+                              [&](Transaction& tx) -> Status {
+                                for (auto id : batched) {
+                                  const auto& g = tx.Required<GroupRecord>({Table::Group, id});
+                                  assert(g.durable == std::vector<bool>({true, true, true}) && g.source_revision == 4);
+                                }
+                                return {};
+                              })
+             .ok());
   const auto first = f.SeedSealedGroup("local-decision-a");
   const auto second = f.SeedSealedGroup("local-decision-b");
   const auto group = [&](BlobId id) {

@@ -16,7 +16,10 @@ std::vector<StoreKey> Transaction::Keys(const StoreKey& first, const StoreKey& l
   return keys;
 }
 void Transaction::Erase(const StoreKey& key, AuditIdentity subject) {
-  if (!RemoveRow(key) || key.table == Table::GcAuditBatch) return;
+  if (RemoveRow(key)) RecordErase(key, std::move(subject));
+}
+void Transaction::RecordErase(const StoreKey& key, AuditIdentity subject) {
+  if (key.table == Table::GcAuditBatch) return;
   switch (key.table) {
     case Table::Blob:
     case Table::Alias:

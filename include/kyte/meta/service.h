@@ -13,6 +13,7 @@
 #include "kytestore/client/chunk_profile.h"
 
 namespace kyte::meta {
+class PhysicalWorker;
 struct ServiceOptions {
   uint64_t session_lease_us = 60000000;  // Writer session lifetime in microseconds.
   uint64_t claim_lease_us = 5000000;     // Lifetime of a worker claim in microseconds.
@@ -27,6 +28,9 @@ struct ServiceOptions {
   uint64_t id_batch_size =
       1'000'000;  // IDs per background refill. A wider contiguous request raises that refill's size.
   uint64_t id_low_watermark = 100'000;  // Remaining IDs that trigger prefetch. Zero refills on exhaustion.
+  static constexpr unsigned kMaxPhysicalWorkers = 32;
+  unsigned physical_workers = 16;  // Maximum concurrent blocking control calls per MS, independent of SDK workers.
+  static constexpr unsigned kPhysicalPerDisk = 2;  // Concurrent maintenance calls admitted per healthy target disk.
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
   static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;
   static constexpr uint64_t kUnboundProbeRetryMaxUs = 1'800'000'000;
@@ -98,6 +102,24 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
                           uint32_t limit, InventoryPage&);
 
  private:
+  friend class PhysicalWorker;
+  struct WorkResult {
+    ReplicaWork work;       // Claimed decision and bound local instance.
+    Status executed;        // Physical attempt outcome, including dependency failures.
+    WorkEvidence evidence;  // CS observation attached to this attempt.
+  };
+  struct ClaimWindow {
+    std::vector<kytestore::ChunkServerTarget> busy;  // Disks occupying execution lanes, including this claim.
+    StoreKey next{Table::Ready};                     // Inclusive continuation after a saturated disk or full page.
+  };
+  void ExecuteWork(const Call&, WorkResult&);
+  Status ReportResults(const Call&, std::span<WorkResult>);
+  Status RecordSeals(const Call&, std::span<WorkResult>);
+  static bool SameClaim(const TaskRecord&, const WorkTicket&, const ReplicaWorkTarget&);
+  static bool ValidReceipt(const UnitWorkReceipt*, const WorkTicket&, const ReplicaWorkTarget&, const ReplicaSlot&,
+                           bool deletion);
+  static void ConfirmSeal(GroupRecord&, size_t slot, bool admitting);
+  void CountWork(const Call&, const WorkResult&, const Status& reported, bool obsolete = false);
   struct Change {
     OperationValue value;  // Result to persist for replay.
     bool pending = false;  // Deferred decision awaiting completion.
@@ -197,7 +219,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   void ScheduleRepair(Transaction&, GroupRecord&, size_t);
   Status AdoptRepair(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWorkTarget&, const RepairWork&,
                      const ReplicaObservation*);
-  Status ClaimReady(const Call&, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>&, bool& advanced);
+  Status ClaimReady(const Call&, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>&, bool& advanced,
+                    ClaimWindow* window = nullptr);
   static bool ValidFence(const FenceReceipt&, const ReplicaWorkTarget&, const FenceWork&);
   Status RepairDecision(const Call&, uint64_t, uint16_t, const kytestore::ChunkServerTarget*,
                         const std::optional<ReplicaRevisions>&, RepairView&);
@@ -208,13 +231,16 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   bool ApplyProbe(Transaction&, BlobRecord&, GroupRecord&, TaskRecord&, const ChunkProbe&, const PlacementPolicy*);
   Status PublishInstall(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWork&, const ReplicaObservation*);
   Status RecordWork(const Call&, const WorkTicket&, const ReplicaWorkTarget&, const Status&, const WorkEvidence&,
-                    const PlacementPolicy*);
+                    bool* obsolete);
   static bool TaskCurrent(const GroupRecord&, const ReplicaWork&);
   enum RouteChange { Isolate, Restore, Relocate, RouteChangeCount };
   static constexpr std::array<std::string_view, RouteChangeCount> kRouteChanges{"isolate", "restore", "relocate"};
   std::array<std::atomic<uint64_t>, RouteChangeCount> route_changes_{};
-  enum WorkOutcome { Complete, Retry, Unconfirmed, OutcomeCount };
+  enum WorkOutcome { Complete, Retry, Unconfirmed, Obsolete, OutcomeCount };
   std::array<std::array<std::atomic<uint64_t>, OutcomeCount>, ReplicaWork::Count> work_attempts_{};
+  enum WorkStage { Claim, Execute, Report, StageCount };
+  std::array<std::atomic<uint64_t>, StageCount> work_stage_us_{}, work_stage_calls_{};
+  std::atomic<uint64_t> healthy_batches_{}, healthy_receipts_{}, last_due_age_us_{};
   MetadataStore& store_;
   MetadataGc gc_;
   root::Membership& roots_;

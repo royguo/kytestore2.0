@@ -181,27 +181,40 @@ class SqlTransaction final : public Transaction {
     if (affected) cache_.insert_or_assign(key, row);
     return affected != 0;
   }
-  void InsertNew(StorePage rows) override {
-    if (rows.empty()) return;
-    std::string sql = "INSERT INTO ms_records(namespace_id,record_key,body) VALUES";
-    std::vector<std::pair<std::string, std::string>> bytes;
+  void InsertNew(StorePage rows) override { WriteRows(std::move(rows), false); }
+  void PutTickets(StorePage rows) override {
+    for (const auto& [key, row] : rows)
+      if (key.table != Table::Work && key.table != Table::Ready) RecordFormat::Invalid();
+    WriteRows(std::move(rows), true);
+  }
+  void PrefetchTasks(std::span<const StoreKey> keys) const override {
+    if (keys.empty()) return;
+    std::vector<std::string> encoded;
     std::vector<metastore::SqlParam> params;
-    bytes.reserve(rows.size());  // Bound string views must remain stable until the statement returns.
-    params.reserve(rows.size() * 3);
-    for (const auto& [key, row] : rows) {
-      BeforeWrite(key);
-      auto& [encoded, body] = bytes.emplace_back();
-      encoded = RowCodec::Key(key);
-      body = RowCodec::Encode(ns_, encoded, row);
-      params.insert(params.end(), {ns_, SqlBytes{encoded}, SqlBytes{body}});
-      sql += "(?,?,?),";
+    auto predicate = KeyList(Table::Work, keys, encoded, params);
+    SqlRows rows;
+    Require(db_.QueryBytesBound(
+        "SELECT record_key,body FROM ms_records WHERE " + predicate + " ORDER BY record_key FOR UPDATE", params, rows));
+    for (const auto& row : rows) {
+      if (row.size() != 2 || !row[0] || !row[1]) RecordFormat::Invalid();
+      const auto key = RowCodec::ReadKey(*row[0]);
+      cache_.insert_or_assign(key, Decode(key, *row[0], *row[1]));
     }
-    sql.pop_back();
-    auto result = db_.WriteBound(sql, params);
-    if (result.code == metastore::Code::kAlreadyExists)
-      throw StoreFailure{{KYTESTORE_CORRUPTION, "new catalog key already exists"}};
-    Require(std::move(result));
-    for (auto& [key, row] : rows) cache_.insert_or_assign(std::move(key), std::move(row));
+  }
+  void EraseReady(std::span<const StoreKey> keys) override {
+    if (keys.empty()) return;
+    std::vector<std::string> encoded;
+    std::vector<metastore::SqlParam> params;
+    auto predicate = KeyList(Table::Ready, keys, encoded, params);
+    for (const auto& key : keys) BeforeWrite(key);
+    uint64_t affected = 0;
+    Require(db_.WriteBound("DELETE FROM ms_records WHERE " + predicate, params, &affected));
+    // Each selected index belongs to a locked ticket. A mismatch must roll back both the claim and its audit.
+    if (affected != keys.size()) throw StoreFailure{{KYTESTORE_CONFLICT, "ready index changed during batch"}};
+    for (const auto& key : keys) {
+      cache_.insert_or_assign(key, std::nullopt);
+      RecordErase(key, {});
+    }
   }
   Status ReserveIds(IdKind kind, uint64_t count, IdRange& range) override {
     range = {};
@@ -244,6 +257,45 @@ class SqlTransaction final : public Transaction {
   }
 
  private:
+  std::string KeyList(Table table, std::span<const StoreKey> keys, std::vector<std::string>& encoded,
+                      std::vector<metastore::SqlParam>& params) const {
+    std::string predicate = "namespace_id=? AND record_key IN (";
+    encoded.reserve(keys.size());
+    params.reserve(keys.size() + 1);
+    params.emplace_back(ns_);
+    for (const auto& key : keys) {
+      if (key.table != table) RecordFormat::Invalid();
+      params.emplace_back(SqlBytes{encoded.emplace_back(RowCodec::Key(key))});
+      predicate += "?,";
+    }
+    predicate.back() = ')';
+    return predicate;
+  }
+  void WriteRows(StorePage rows, bool replace) {
+    if (rows.empty()) return;
+    std::string sql = "INSERT INTO ms_records(namespace_id,record_key,body) VALUES";
+    std::vector<std::pair<std::string, std::string>> bytes;
+    std::vector<metastore::SqlParam> params;
+    bytes.reserve(rows.size());  // Bound string views must remain stable until the statement returns.
+    params.reserve(rows.size() * 3);
+    for (const auto& [key, row] : rows) {
+      BeforeWrite(key);
+      auto& [encoded, body] = bytes.emplace_back();
+      encoded = RowCodec::Key(key);
+      body = RowCodec::Encode(ns_, encoded, row);
+      params.insert(params.end(), {ns_, SqlBytes{encoded}, SqlBytes{body}});
+      sql += "(?,?,?),";
+    }
+    sql.pop_back();
+    if (replace)
+      sql += db_.Postgres() ? " ON CONFLICT(namespace_id,record_key) DO UPDATE SET body=excluded.body"
+                            : " AS new ON DUPLICATE KEY UPDATE body=new.body";
+    auto result = db_.WriteBound(sql, params);
+    if (result.code == metastore::Code::kAlreadyExists)
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "new catalog key already exists"}};
+    Require(std::move(result));
+    for (auto& [key, row] : rows) cache_.insert_or_assign(std::move(key), std::move(row));
+  }
   std::string_view RangeSql(bool reverse) const {
     struct Statements {
       std::string snapshot;  // Consistent read of the map or the GC index.
