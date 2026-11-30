@@ -1,0 +1,289 @@
+#include <algorithm>
+#include <atomic>
+#include <barrier>
+#include <chrono>
+#include <iostream>
+#include <stdexcept>
+#include <thread>
+
+#include "../../src/sdk/blob_directory.h"
+#include "kyte/meta/sql_store.h"
+#include "kyte/metaserver.h"
+#include "kytestore/system_util.h"
+
+namespace kytestore::benchmarks::ms_node {
+using namespace kyte::meta;
+using Clock = std::chrono::steady_clock;
+using Op = kyte::protocol::MetaIoWire::Op;
+using CatalogOp = kyte::protocol::MetaCatalogWire::Op;
+static constexpr uint64_t kUnit = UINT64_C(64) << 20, kGroup = 4 * kUnit, kBlob = 16 * kGroup;
+
+static void Require(bool condition, const char* reason) {
+  if (!condition) throw std::runtime_error(reason);
+}
+static void Check(const auto& status) {
+  if (!status.ok()) throw std::runtime_error(status.message);
+}
+
+// The data-plane dependency immediately attests to the expected physical end. The production MS still
+// has to claim every ticket, validate its identity, store the receipt and advance the durable slot state.
+class ReadyDisks final : public ChunkControlClient {
+ public:
+  static uint64_t Uid(const ReplicaSlot& slot) { return 16 * slot.unit_chunk_id + slot.slot + 1; }
+  Status ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& evidence) override {
+    const auto* seal = std::get_if<SealWork>(&w.action);
+    const auto& slot = w.target.replica;
+    if (!seal || slot.unique_id != Uid(slot) || !w.ticket.decision_revision ||
+        seal->seal_length != (slot.role == UnitRole::Redo ? 0 : kUnit))
+      return {KYTESTORE_CONFLICT, "unexpected physical seal decision"};
+    evidence = UnitWorkReceipt{w.target, w.ticket.decision_revision, seal->seal_length, true, false};
+    return {};
+  }
+  Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override { return {KYTESTORE_UNSUPPORTED}; }
+  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
+                              InventoryPage&) override {
+    return {KYTESTORE_UNSUPPORTED};
+  }
+  Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }
+  static UawProgress Proof(const ChunkPlan& plan, bool full) {
+    Require(plan.capacity_bytes == kGroup && plan.replicas.size() == 8, "unexpected group capacity or placement width");
+    const auto end = full ? kGroup : 0;
+    UawProgress p{uint64_t(full), end, end};
+    for (auto slot : plan.replicas) {
+      if (!slot.unique_id) slot.unique_id = Uid(slot);
+      Require(slot.unique_id == Uid(slot), "candidate UID changed");
+      p.units.push_back(
+          {plan.key, slot, plan.writer_epoch, p.version, full && slot.role != UnitRole::Redo ? kUnit : 0});
+    }
+    return p;
+  }
+};
+
+struct Handle {
+  BlobId id;                     // Identity returned by the SDK catalog RPC.
+  SessionLease session;          // Exclusive writer session for this Blob.
+  WriterProgress writer;         // Last published position and synthetic whole-group evidence.
+  PreparedChunkGroup candidate;  // Private candidate awaiting publication.
+  std::vector<uint64_t> groups;  // Published Group IDs in file order, checked after the timed phases.
+};
+
+class Workload {
+ public:
+  Workload(blob::BlobDirectory& directory, unsigned stripe_kib) : directory_(directory), stripe_(stripe_kib << 10) {}
+  void Create(Handle& h, size_t i) {
+    const auto name = "node-bench/" + std::to_string(i);
+    auto result = directory_.Catalog(CatalogOp::Create, {kBlob, ReplicaType::EcUaw, name, {4, 2, stripe_}}, h.id);
+    Check(result);
+  }
+  void Session(Handle& h) { Request(Op::Session, h, h.session, std::string("node-bench")); }
+  void Open(Handle& h) {
+    Decision<WriteView> response;
+    Request(Op::OpenWrite, h, response, h.id, h.session.session_id);
+    const auto& view = std::get<WriteView>(response);
+    Require(view.candidate.has_value() && !view.append_offset, "first private group missing");
+    h.candidate = *view.candidate;
+    h.writer.position = {view.owner, view.view.state.map_version, 0};
+  }
+  void Prepare(Handle& h) {
+    const PrepareChunkGroupRequest request{h.writer.position, h.writer.tail->key};
+    Request(Op::PrepareChunkGroup, h, h.candidate, request);
+    Require(h.candidate.predecessor == request.predecessor, "incorrect successor");
+  }
+  void Commit(Handle& h) {
+    const auto& c = h.candidate;
+    const CommitChunkGroupRequest request{h.writer, c.plan.key, c.predecessor, ReadyDisks::Proof(c.plan, false), true};
+    CommittedChunkGroup reply;
+    Request(Op::CommitChunkGroup, h, reply, request);
+    const auto end = h.groups.size() * kGroup;
+    Require(reply.active.key == c.plan.key && reply.old_adopted_end == end && reply.append_offset == end &&
+                reply.active.blob_start == end,
+            "incorrect published end");
+    h.groups.push_back(reply.active.key.chunk_id);
+    h.writer.position.map_version = reply.map_version;
+    h.writer.position.sealed_prefix_end = end;
+    h.writer.tail = TailProgress{reply.active.key, kGroup, {}, ReadyDisks::Proof(reply.active, true)};
+  }
+  void Close(Handle& h) {
+    Decision<AdoptedEnd> end;
+    Request(Op::Close, h, end, h.writer);
+    Require(std::get<AdoptedEnd>(end).adopted_end == h.groups.size() * kGroup, "incorrect closed EOF");
+  }
+  void EndSession(Handle& h) {
+    std::monostate ack;
+    Request(Op::EndSession, h, ack, h.session.session_id);
+  }
+
+ private:
+  template <class Out, class... In>
+  void Request(Op op, Handle& h, Out& reply, const In&... input) {
+    OperationId id{};
+    const auto limit = Clock::now() + std::chrono::seconds(10);
+    for (;;) {
+      auto s = directory_.RequestWithId(id, op, h.id, reply, input...);
+      if (s.code != KYTESTORE_BUSY || Clock::now() >= limit) {
+        Check(s);
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::microseconds(250));
+    }
+  }
+  blob::BlobDirectory& directory_;
+  uint32_t stripe_;
+};
+
+// Start the clock before releasing the clients. Per-call latency includes any retry and server queueing.
+static void Measure(std::string_view phase, size_t callers, size_t count, auto action) {
+  std::vector<std::thread> workers;
+  std::vector<std::exception_ptr> errors(callers);
+  std::vector<uint64_t> us(count);
+  std::barrier gate(callers + 1);
+  std::atomic<size_t> next{0};
+  for (size_t t = 0; t != callers; ++t) {
+    workers.emplace_back([&, t] {
+      gate.arrive_and_wait();
+      try {
+        for (size_t i; (i = next.fetch_add(1)) < count;) {
+          auto begin = Clock::now();
+          action(i);
+          us[i] = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count();
+        }
+      } catch (...) {
+        errors[t] = std::current_exception();
+      }
+    });
+  }
+  auto begin = Clock::now();
+  gate.arrive_and_wait();
+  for (auto& worker : workers) worker.join();
+  for (const auto& error : errors)
+    if (error) std::rethrow_exception(error);
+  double sec = std::chrono::duration<double>(Clock::now() - begin).count();
+  std::ranges::sort(us);
+  std::cout << phase << ',' << count << ',' << sec << ',' << count / sec << ',' << us[(count - 1) / 2] << ','
+            << us[(99 * count - 1) / 100] << std::endl;
+}
+
+// Bind a single MS to an empty catalog and wait for RS discovery before starting the clock. The phased case
+// measures one RPC at a time. The mixed case drives complete 4 GiB Blobs and lets the host drain their Seal work.
+static int Run(std::string_view root, bool mixed, unsigned clients, unsigned count, unsigned stripe_kib) {
+  kyte::metastore::MetaStoreOptions options;
+  Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
+  Require(options.backend == "postgres" && options.pool_size == 8,
+          "requires a private PostgreSQL database with default pool 8");
+  std::vector<ChunkServerEndpoint> seeds;
+  Check(kyte::root::MembershipPolicy::ParseEndpoints(root, seeds));
+  kyte::root::RootServerClient rs(seeds);
+  kyte::root::ServiceDirectory membership;
+  Check(rs.Discover(membership));
+  Require(membership.metaservers.empty(), "benchmark namespace already has a MetaServer");
+  const Call call{membership.namespace_id, 3000000};
+  SqlMetadataStore store(options, call.namespace_id);
+  Check(store.ApplySchema());
+  Check(store.Run(call, false, [](Transaction& tx) -> Status {
+    Require(tx.Keys({Table::Blob}, {Table::Blob, UINT64_MAX}, 1).empty() &&
+                tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, 1).empty(),
+            "benchmark requires a private empty catalog");
+    return {};
+  }));
+  ReadyDisks disks;
+  kyte::v2::MetaServer host;
+  kyte::v2::MetaServerNetworkOptions network;
+  network.rootserver_endpoints = seeds;
+  network.port = 0;
+  Check(host.Initialize(options, network, disks, {}, &store));
+  Check(host.Start());
+  const auto startup = Clock::now() + std::chrono::seconds(20);
+  do {
+    if (Clock::now() >= startup) throw std::runtime_error("MS failed to register");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    Check(rs.Discover(membership));
+  } while (membership.metaservers.empty());
+  Require(membership.metaservers.size() == 1 && membership.metaservers.front().port == host.port(),
+          "expected one local MS");
+  memory::InstanceBudget memory(256u << 20);
+  blob::BlobDirectory directory(memory, seeds, 5000);
+  Workload work(directory, stripe_kib);
+  Handle warm;
+  work.Create(warm, count);
+  std::vector<Handle> writers(count);
+  std::cout << "phase,completed,seconds,per_second,p50_us,p99_us\n";
+  const auto start = Clock::now();
+  if (mixed) {
+    Measure("blob_lifecycle", clients, count, [&](size_t i) {
+      auto& w = writers[i];
+      work.Create(w, i);
+      work.Session(w);
+      work.Open(w);
+      work.Commit(w);
+      for (unsigned group = 1; group < 16; ++group) {
+        work.Prepare(w);
+        work.Commit(w);
+      }
+      work.Close(w);
+      work.EndSession(w);
+    });
+  } else {
+    Measure("create_blob", clients, count, [&](size_t i) { work.Create(writers[i], i); });
+    Measure("session", clients, count, [&](size_t i) { work.Session(writers[i]); });
+    Measure("open_first", clients, count, [&](size_t i) { work.Open(writers[i]); });
+    Measure("commit_first", clients, count, [&](size_t i) { work.Commit(writers[i]); });
+    Measure("prepare_next", clients, count, [&](size_t i) { work.Prepare(writers[i]); });
+    Measure("commit_next", clients, count, [&](size_t i) { work.Commit(writers[i]); });
+    Measure("close", clients, count, [&](size_t i) { work.Close(writers[i]); });
+    Measure("end_session", clients, count, [&](size_t i) { work.EndSession(writers[i]); });
+  }
+  // Ready includes live claims until the receipt commits. Sample backlog once at foreground completion,
+  // then verify every published group and every unit's durable receipt outside the clock.
+  const size_t groups = count * (mixed ? 16 : 2), tickets = groups * 8;
+  auto ready = [&](size_t limit) {
+    size_t n = 0;
+    Check(store.Run(call, false, [&](Transaction& tx) -> Status {
+      n = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, limit).size();
+      return {};
+    }));
+    return n;
+  };
+  auto remaining = ready(tickets + 1);
+  const auto after_foreground = Clock::now();
+  Require(remaining <= tickets, "unexpected ready work");
+  while (ready(1)) {
+    if (Clock::now() - start > std::chrono::minutes(3)) throw std::runtime_error("Seal drain timed out");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  auto end = Clock::now();
+  const double total = std::chrono::duration<double>(end - start).count();
+  const double drain = std::chrono::duration<double>(end - after_foreground).count();
+  std::cout << "complete_groups," << groups << ',' << total << ',' << groups / total << ",,\n"
+            << "complete_seals," << tickets << ',' << total << ',' << tickets / total << ",,\n";
+  if (remaining) std::cout << "drain_backlog," << remaining << ',' << drain << ',' << remaining / drain << ",,\n";
+  for (const auto& w : writers) {
+    Check(store.Run(call, false, [&](Transaction& tx) -> Status {
+      const auto& b = tx.Required<BlobRecord>({Table::Blob, w.id.low});
+      Require(b.state.sealed_prefix_end == w.groups.size() * kGroup && !b.active && !b.prepared,
+              "published Blob incomplete");
+      for (auto id : w.groups) {
+        const auto& g = tx.Required<GroupRecord>({Table::Group, id});
+        Require(g.state == GroupState::Sealed && g.durable.size() == 8 &&
+                    std::ranges::all_of(g.durable, [](bool x) { return x; }),
+                "missing durable Seal");
+      }
+      return {};
+    }));
+  }
+  host.Close();
+  return 0;
+}
+}  // namespace kytestore::benchmarks::ms_node
+
+int main(int argc, char** argv) try {
+  uint64_t callers = 0, count = 0, stripe = 0;
+  if (argc != 6 || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
+      !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
+      !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 512 ||
+      !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512))
+    throw std::invalid_argument("expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512)");
+  return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]) == "mixed", callers, count, stripe);
+} catch (const std::exception& e) {
+  std::cerr << e.what() << '\n';
+  return 1;
+}
