@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| ec1f489 and 2f97550, PG schema 18 | [Single-pass private Group publication at Close](#single-pass-group-publication) | 2026-11-30 |
 | e15f2f5 and f1c2ab6, PG schema 18 | [Adaptive Group reservations and physical Seal capacity](#adaptive-group-reservation) | 2026-11-30 |
 | 73fa787 and ab5b345, PG schema 15 | [Physical Seal claims, worker count and disk client reuse](#batched-physical-seal) | 2026-11-30 |
 | 1cbecd1, PG schema 15 | [Single-node MS throughput against the EC_UAW 4+2 target](#single-ms-uaw4-2) | 2026-11-30 |
@@ -34,6 +35,33 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="single-pass-group-publication"></a>
+
+## Single-pass private Group publication at Close
+
+On 2026-11-30 (UTC+8), `ec1f489` and `2f97550` ran on the same 32-vCPU Linux host with Clang 16, libc++ and disk-backed PostgreSQL 15.19. Each trial started a fresh database with fsync, full-page writes and synchronous commit enabled. One real RS and one MS served 32 concurrent writers with eight SQL connections and 16 physical workers. The Chunk control adapter supplied full writer evidence and immediate healthy Seal receipts. Each trial closed 96 four-GiB Blobs with 64 MiB physical Chunks, EC_UAW 4+2 and 512 KiB stripes. The driver verified the final EOFs, 1,536 Groups, 12,288 durable slot receipts and the released writer grants. Run order varied across three trials per revision and size hint. [Driver](../../tests/benchmarks/metaserver_node_bench.cc) · [Twelve individual trials](samples/metaserver/2f97550-group-publication.csv)
+
+| Size hint | Version | Foreground Blobs/s | Close P50 (ms) | Close P99 (ms) | Committed Seals/s |
+|---|---|---:|---:|---:|---:|
+| Default, 16 fresh Groups | ec1f489 | 63.69 | 211.10 | 808.74 | 457.81 |
+| Default, 16 fresh Groups | 2f97550 | 66.30 | 189.41 | 830.36 | 451.82 |
+| 512 MiB, 2 staged and 14 fresh | ec1f489 | 59.51 | 196.07 | 670.65 | 460.16 |
+| 512 MiB, 2 staged and 14 fresh | 2f97550 | 65.99 | 188.68 | 620.90 | 468.37 |
+
+Values are medians of the three trial statistics. With the default grant, one Close already carried all 16 Groups in one RPC and one catalog transaction. The update reduces the Group-body SQL from two batch reads and two batch writes to one of each. Mappings, reverse bindings and independent Seal tickets still commit in that transaction. At the default hint, median foreground throughput rose 4.1% and Close P50 fell 10.3%. Each trial had 96 Close calls. The median P99 rose 2.7%, with overlapping trial ranges. A 512 MiB hint forced one early refill and increased foreground throughput by 10.9% after the change.
+
+Physical completion stayed within 2% of the baseline in both workloads. At the default hint the new version still had a median 12,165 of 12,288 Seals pending when foreground work finished. The coordinator recorded a median 20.47 seconds in claiming work and 5.78 seconds in reporting completion per run. These counters include database round trips and waiting. The benchmark measures catalog capacity with an immediate CS adapter. For the separate question of sending physical Seals from the writer, see the [four-disk transport measurements](#batched-physical-seal) and [delegation proposal](../todos/metaserver-contention.md#sdk-execution-of-physical-seal-after-close).
+
+A PostgreSQL regression submitted a bad receipt for Group 17 and checked from a second MS connection that the first page left zero mappings and zero physical tickets. After correcting the receipt, it discarded the database COMMIT reply and replayed Close on the peer. The peer observed exactly 17 mappings and 51 replica Seal tickets. [PostgreSQL regression](../../tests/ut/postgres_metastore_test.cc)
+
+To reproduce each arm, build `metaserver_node_bench` and `kytestore_rootserver` at the indicated revision, then run the command below with a fresh output filename. Use `--expected-mib 512` for the early-refill arm.
+
+```sh
+KYTE_TEST_PG_DATA_ROOT="$PG_SCRATCH" python3 tests/benchmarks/metaserver_node_postgres.py \
+  --build "$BUILD" --output "$RESULT_CSV" --workload mixed --clients 32 --blobs 96 \
+  --stripe-kib 512 --physical-workers 16 --group-window 64 --expected-mib 0 --rounds 3
+```
 
 <a id="adaptive-group-reservation"></a>
 
