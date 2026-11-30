@@ -39,7 +39,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--workload", choices=("phases", "mixed"), required=True)
+    parser.add_argument("--workload", choices=("phases", "mixed", "writer-seals"), required=True)
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)

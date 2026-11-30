@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 5f54c94, PostgreSQL schema 18 | [Writer Seal receipts at the 128-disk target](#writer-seal-capacity) | 2026-11-30 |
 | ec1f489 and 2f97550, PG schema 18 | [Single-pass private Group publication at Close](#single-pass-group-publication) | 2026-11-30 |
 | e15f2f5 and f1c2ab6, PG schema 18 | [Adaptive Group reservations and physical Seal capacity](#adaptive-group-reservation) | 2026-11-30 |
 | 73fa787 and ab5b345, PG schema 15 | [Physical Seal claims, worker count and disk client reuse](#batched-physical-seal) | 2026-11-30 |
@@ -35,6 +36,47 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="writer-seal-capacity"></a>
+
+## Writer Seal receipts at the 128-disk target
+
+On 2026-11-30 (UTC+8), production revision `5f54c94` ran on a 32-vCPU Xeon Platinum 8582C Linux VM, built with Clang 16 and libc++ in Release mode. A real RS, one MS with four foreground RPC workers and 16 physical workers, and PostgreSQL 15.19 shared the host. PostgreSQL used an ext4 virtual disk, eight MS connections, 32 MiB shared buffers, fsync, full-page writes and synchronous commit. Each trial started with an empty namespace and 128 registered disk sessions across eight nodes. The three short worker-first trials preceded the three short writer-assisted trials. All performance trials ran sequentially.
+
+Each writer created and closed a 4 GiB EC_UAW 4+2 Blob with a default private grant of 16 Groups, a 512 KiB stripe and 64 MiB physical Chunks. The control driver supplied full-stripe write evidence and modeled zero CS storage time. The worker arm used the worker-first Close and separate session retirement. The writer arm called the production `CloseHandle` RPC. Each simulated disk sent its returned Seal decisions to the real MS over loopback, with one sender and at most 128 pending receipts per disk. A failed report left tickets for the ordinary five-second MS fallback. The simulated disks used native socket clients and a cold SDK endpoint cache on the first report. The fixture exercised RS lookup, MS validation and PostgreSQL commits. Device I/O, SDK-to-CS transfer and inter-host bandwidth require separate tests. [Driver](../../tests/benchmarks/metaserver_node_bench.cc) · [Disk sender](../../tests/benchmarks/metaserver_disk_reports.h)
+
+| First Seal delivery | Concurrent writers | Blobs per trial | Foreground Blobs/s | Close P99 (ms) | Committed Seals/s including drain | Tickets pending at last foreground completion | Worker receipts across three trials |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| MS worker | 32 | 96 | 68.20 | 721 | 438 | 12,175 | 36,864 / 36,864 |
+| Writer-assisted | 32 | 96 | 26.65 | 3,381 | 2,286 | 433 | 86 / 36,864 |
+| Writer-assisted | 8 | 384 | 22.46 | 469 | 2,853 | 402 | 0 / 147,456 |
+| Writer-assisted | 16 | 384 | 31.61 | 596 | 3,158 | 1,506 | 708 / 147,456 |
+| Writer-assisted | 32 | 384 | — | — | — | — | Both extended attempts exceeded a foreground control deadline |
+
+Rates, P99 and pending counts are medians of three completed trials. The Seal clock starts at the first foreground call and ends after disk senders finish and the durable Ready index is empty. Every completed trial also checked final Blob EOF, cleared reservations and all eight durable slots in every Group. Neither aborted trial contributes a throughput sample. One identified Create as the call that exceeded its deadline. At equal short-burst load, writer-first delivery improved fully drained throughput by 5.22× while foreground Close P99 rose from 0.72 to 3.38 seconds. At 16 writers in the extended run, the median trial sent 49,152 confirmations in 12,325 disk reports (3.99 per report), and PostgreSQL reported serialization conflicts. If that batch occupancy carries over, 8,192 confirmations/s would need about 2,050 disk reports/s. Each production report discovers MS through RS and MS checks the disk session against RS. Each Group places its eight slots on distinct disks. A report from one disk can therefore confirm at most one distinct slot for that Group, so several receipt transactions can touch the same Group row. The relative costs of listener queueing, session validation and those updates still need measurement. [Per-trial measurements and aborted attempts](samples/metaserver/5f54c94-writer-seal-capacity.csv)
+
+### Sizing the cluster
+
+With 128 SSDs sustaining 3 GiB/s of physical writes each, full-stripe EC 4+2 has an ideal user rate of 256 GiB/s. A 4 GiB Blob fills 16 Groups of 256 MiB and produces 128 physical Creates and 128 Seal receipts, including the two redo Chunks per Group. Thus MS must publish 1,024 Group records and retire 8,192 receipts each second, while handling 64 Blob creates and closes per second. The 16-Group grant allows one healthy Close to publish all 16 Groups together. These record counts are independent of how many fit into one RPC or transaction. At a separate target of 3 GiB/s of user writes across the entire cluster, the same calculation gives 0.75 Blobs, 12 Groups and 96 Seals per second.
+
+| Layer | 256 GiB/s target | Measured or configured on this revision |
+|---|---:|---|
+| SDK payload | 524,288 logical 512 KiB Appends/s | One SDK with eight writers reached 4.18 GiB/s Append and 4.06 GiB/s Create through Close with RAM-backed CS payloads. Linear extrapolation gives 64 independent SDK instances for the full lifecycle. Multi-SDK scaling remains to be measured. |
+| MS foreground | 64 four-GiB Blobs/s | 31.61 Blobs/s on the best repeatable extended writer-assisted workload tested, 49.4% of target. |
+| MS fully drained | 1,024 Groups/s and 8,192 Seals/s | 395 Groups/s and 3,158 Seals/s in the same workload, 38.5% of target. Its metadata work rate corresponds to 98.7 GiB/s of logical writes. This fixture transferred no Blob payload. |
+| CS write admission | 3,072 MiB/s of encoded payload per SSD | The default per-CS 500 MiB/s limits ideal aggregate user throughput to 41.7 GiB/s. Benchmark a higher per-disk limit with foreground and repair traffic before choosing a deployment setting. |
+| Physical path | 48 GiB/s of incoming encoded payload per host on average | With remote writers this requires about 412 Gbit/s per host before network overhead. A 512 KiB stripe produces six 128 KiB unit payloads. A 256 KiB stripe produces six 64 KiB payloads and has the same Group rate. Actual device request sizes depend on coalescing and page layout. |
+
+At least nine eligible storage nodes are needed to continue allocating eight-distinct-node Groups after losing one host. The eight-host trial topology has 1 PiB of raw capacity. A 1 EiB raw deployment at 128 TiB per host would have 8,192 storage hosts. A bandwidth test on the smaller set cannot validate that catalog size or failure behavior. [Placement and device assumptions](#single-ms-uaw4-2) · [Single-SDK payload measurements](blob-foreground.md#concurrent-writers) · [CS admission defaults](../../include/kyte/admission.h)
+
+For the next control-plane test, measure the time spent waiting for an MS worker, validating the RS disk session, and committing each receipt batch. Compare bounded receipt concurrency and Group-update contention while keeping foreground callers and the same shared PostgreSQL primary under load. The nominal gate is 64 completed Blob lifecycles/s and 8,192 durable Seals/s with bounded oldest ticket age and no foreground timeouts. The headroom test doubles both rates, then removes an MS and repeats at nominal load. [Disk session validation](../../src/metaserver/replicas.cc) · [Receipt transaction](../../src/metaserver/seal_receipts.cc)
+
+```sh
+# Use a writable disk-backed directory for PostgreSQL.
+KYTE_TEST_PG_DATA_ROOT="$PG_DATA_ROOT" python3 tests/benchmarks/metaserver_node_postgres.py \
+  --build "$BUILD_DIR" --output writer-seals.csv --workload writer-seals --clients 16 --blobs 384 \
+  --stripe-kib 512 --physical-workers 16 --group-window 64 --expected-mib 0 --rounds 3
+```
 
 <a id="single-pass-group-publication"></a>
 

@@ -60,6 +60,8 @@ Disk placement limits the benefit of coalescing within a single Close. At `2f975
 
 Reopen transport tuning when real storage and multi-host measurements show sustained expired tickets or foreground stalls. Record per-disk queueing and receipt-transaction latency alongside physical IOPS. [Earlier preconnected transport samples](../benchmarks/samples/metaserver/7b8f39b-preconnected-seal.csv)
 
+On 2026-11-30, the 128-disk control benchmark at `5f54c94` reached 3,158 durable Seals/s at 16 concurrent writers. Two longer 32-writer runs exceeded a foreground deadline. Instrument foreground worker wait, RS session lookup and the PostgreSQL receipt transaction separately. Compare bounded report concurrency and shared-Group update contention at fixed offered load, then exercise multiple MS instances against one primary. Track Close P99, foreground failures, completed receipts and oldest eligible ticket together. The nominal gate is 8,192 receipts/s at 64 four-GiB Blob lifecycles/s. [Capacity report and trial data](../benchmarks/metaserver.md#writer-seal-capacity)
+
 ## Physical placement of ID high-water marks
 
 Deferred on 2026-11-29 at `5281f7e`. MS already has one logical reservation contract for Blob, Chunk, task and session IDs. MySQL keeps at most four allocator rows per namespace in a dedicated table. The common schema-version table also serves RS and has its own bootstrap lifetime. In six paired real-MS trials, moving the allocator into catalog keys changed median default Create throughput by −1.9%, with overlapping run ranges and a higher Create p99. [Service measurements](../benchmarks/metaserver.md#allocator-placement)

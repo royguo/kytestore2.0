@@ -12,6 +12,7 @@
 #include "kyte/meta/sql_store.h"
 #include "kyte/metaserver.h"
 #include "kytestore/system_util.h"
+#include "metaserver_disk_reports.h"
 
 namespace kytestore::benchmarks::ms_node {
 using namespace kyte::meta;
@@ -83,7 +84,7 @@ class Workload {
     auto result =
         directory_.Catalog(CatalogOp::Create, {kBlob, ReplicaType::EcUaw, name, {4, 2, stripe_}, 0, expected_}, h.id);
     h.rpc_us["rpc_create"].push_back(Micros(begin));
-    Check(result);
+    if (!result.ok()) throw std::runtime_error("Create: " + result.message);
   }
   void Session(Handle& h) { Request(Op::Session, h, h.session, std::string("node-bench")); }
   void Open(Handle& h) {
@@ -139,7 +140,15 @@ class Workload {
     h.writer.position.sealed_prefix_end = end;
     h.writer.tail = TailProgress{reply.active.key, kGroup, {}, ReadyDisks::Proof(reply.active, true)};
   }
-  void Close(Handle& h) {
+  void Close(Handle& h, DiskReports* reports = nullptr) {
+    if (reports) {
+      // Only a committed Close supplies decisions. Dispatch them after checking EOF and let disk reports race MS retry.
+      WriterCloseReply reply;
+      Request(Op::CloseHandle, h, reply, h.writer);
+      Require(std::get<AdoptedEnd>(reply.decision).adopted_end == h.groups.size() * kGroup, "incorrect closed EOF");
+      reports->Submit(reply.seals);
+      return;
+    }
     Decision<AdoptedEnd> end;
     Request(Op::Close, h, end, h.writer);
     Require(std::get<AdoptedEnd>(end).adopted_end == h.groups.size() * kGroup, "incorrect closed EOF");
@@ -161,9 +170,9 @@ class Workload {
     for (;;) {
       auto s = directory_.RequestWithId(id, op, h.id, reply, input...);
       if (s.code != KYTESTORE_BUSY || Clock::now() >= limit) {
-        Check(s);
+        if (!s.ok()) throw std::runtime_error("MS RPC " + std::to_string(static_cast<unsigned>(op)) + ": " + s.message);
         if (op == Op::OpenWrite) h.rpc_us["rpc_open"].push_back(Micros(begin));
-        if (op == Op::Close) h.rpc_us["rpc_close"].push_back(Micros(begin));
+        if (op == Op::Close || op == Op::CloseHandle) h.rpc_us["rpc_close"].push_back(Micros(begin));
         if (op == Op::RefillGroups) h.rpc_us["rpc_refill"].push_back(Micros(begin));
         return;
       }
@@ -207,10 +216,12 @@ static void Measure(std::string_view phase, size_t callers, size_t count, auto a
             << us[(99 * count - 1) / 100] << std::endl;
 }
 
-// Bind a single MS to an empty catalog and wait for RS discovery before starting the clock. The phased case
-// measures one RPC at a time. The mixed case drives complete 4 GiB Blobs and lets the host drain their Seal work.
-static int Run(std::string_view root, bool mixed, unsigned clients, unsigned count, unsigned stripe_kib,
+// Bind one MS to an empty catalog and wait for RS discovery before starting the clock. Timed mixed workloads drive
+// complete 4 GiB Blobs. The writer-seals variant lets registered disks submit the first physical confirmations.
+static int Run(std::string_view root, std::string_view workload, unsigned clients, unsigned count, unsigned stripe_kib,
                unsigned workers, unsigned window, uint64_t expected) {
+  const bool assisted = workload == "writer-seals";
+  const bool mixed = assisted || workload == "mixed";
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   Require(options.backend == "postgres" && options.pool_size == 8,
@@ -250,6 +261,13 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
           "expected one local MS");
   memory::InstanceBudget memory(256u << 20);
   blob::BlobDirectory directory(memory, seeds, 5000);
+  DiskReports reports(memory, seeds, call.namespace_id);
+  if (assisted) {
+    std::vector<kyte::root::LiveDisk> live;
+    Check(rs.ListDisks({{}, kyte::root::DiskPage::kMaxEntries}, live));
+    Require(live.size() == 128 && window, "writer Seal experiment requires 128 disks and private grants");
+    reports.Start(std::move(live));
+  }
   Workload work(directory, stripe_kib, expected);
   Handle warm;
   work.Create(warm, count);
@@ -267,8 +285,8 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
         work.Prepare(w);
         work.Commit(w);
       }
-      work.Close(w);
-      work.EndSession(w);
+      work.Close(w, assisted ? &reports : nullptr);
+      if (!assisted) work.EndSession(w);
     });
   } else {
     Measure("create_blob", clients, count, [&](size_t i) { work.Create(writers[i], i); });
@@ -294,6 +312,7 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
   auto remaining = ready(tickets + 1);
   const auto after_foreground = Clock::now();
   Require(remaining <= tickets, "unexpected ready work");
+  if (assisted) reports.Finish(tickets);
   while (ready(1)) {
     if (Clock::now() - start > std::chrono::minutes(3)) throw std::runtime_error("Seal drain timed out");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -338,7 +357,20 @@ static int Run(std::string_view root, bool mixed, unsigned clients, unsigned cou
     std::cout << op << ',' << times.size() << ',' << seconds << ",," << times[(times.size() - 1) / 2] << ','
               << times[(99 * times.size() - 1) / 100] << '\n';
   }
-  std::cerr << host.Api()->WorkMetricsText();
+  const auto metrics = host.Api()->WorkMetricsText();
+  if (assisted) {
+    auto counter = [&](std::string_view name) {
+      const auto pos = metrics.find(std::string(name) + " ");
+      Require(pos != std::string::npos, "missing Seal counter");
+      return std::stoull(metrics.substr(pos + name.size() + 1));
+    };
+    const auto confirmed = counter("kytestore_metaserver_batched_seal_receipts_total");
+    const auto writer = counter("kytestore_metaserver_writer_seal_receipts_total");
+    Require(confirmed == tickets && writer <= confirmed, "inconsistent MS receipt accounting");
+    std::cout << "writer_seals," << writer << ",,,,\n"
+              << "fallback_seals," << confirmed - writer << ",,,,\n";
+  }
+  std::cerr << metrics;
   host.Close();
   return 0;
 }
@@ -348,7 +380,9 @@ int main(int argc, char** argv) try {
   const kyte::meta::ServiceOptions defaults;
   uint64_t callers = 0, count = 0, stripe = 0, workers = defaults.physical_workers,
            window = defaults.writer_group_window, expected_mib = 0;
-  if ((argc < 6 || argc > 9) || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
+  if ((argc < 6 || argc > 9) ||
+      (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed" &&
+       std::string_view(argv[2]) != "writer-seals") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 512 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
@@ -358,10 +392,11 @@ int main(int argc, char** argv) try {
        (!kytestore::SystemUtil::ParseUnsigned(argv[7], window) || window > kyte::meta::GroupGrant::kMaxWindow)) ||
       (argc == 9 && (!kytestore::SystemUtil::ParseUnsigned(argv[8], expected_mib) || expected_mib > (128U << 10))))
     throw std::invalid_argument(
-        "expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_WORKERS [GROUP_WINDOW "
+        "expected RS_ENDPOINT phases|mixed|writer-seals CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_WORKERS "
+        "[GROUP_WINDOW "
         "[EXPECTED_MIB]]]");
-  return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]) == "mixed", callers, count, stripe,
-                                             workers, window, expected_mib << 20);
+  return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]), callers, count, stripe, workers,
+                                             window, expected_mib << 20);
 } catch (const std::exception& e) {
   std::cerr << e.what() << '\n';
   return 1;
