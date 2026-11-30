@@ -92,8 +92,7 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, const MetaServ
   auto status = Configure(options, *roots, chunks, settings, store);
   if (!status.ok()) return status;
   if (!network.metadata_gc_interval_seconds ||
-      network.metadata_gc_interval_seconds > meta::MetadataGc::kMaxIntervalSeconds ||
-      network.metadata_audit_file.empty())
+      network.metadata_gc_interval_seconds > meta::MetadataGc::kMaxIntervalSeconds)
     return Status::InvalidConfig("invalid metadata GC settings");
   root_ = std::move(roots);
   network_ = network;
@@ -204,21 +203,15 @@ void MetaServer::RunGcLoop() {
     if (auto* service = Api()) {
       const auto started = std::chrono::steady_clock::now();
       meta::GcRound round;
-      const auto s = service->Collector().Run(
-          {namespace_id_, 1'500'000}, report_.instance_id,
-          [&](uint64_t ns, const meta::StoreKey& key, const meta::AuditBatch& batch) {
-            return meta::MetadataGc::AppendAuditFile(network_->metadata_audit_file, ns, key, batch);
-          },
-          round);
+      const auto s = service->Collector().Run({namespace_id_, 1'500'000}, report_.instance_id, round);
       if (!s.ok()) {
         LOG_EVERY_N_SECONDS(WARNING, 30, "MS metadata GC namespace=%llu code=%s detail=%s",
                             static_cast<unsigned long long>(namespace_id_), kytestore_status_label(s.code),
                             s.message.c_str());
-      } else if (round.examined || round.audited) {
-        LOG_EVERY_N_SECONDS(INFO, 60,
-                            "MS metadata GC namespace=%llu examined=%u collected=%u deferred=%u audit_events=%u",
+      } else if (round.examined) {
+        LOG_EVERY_N_SECONDS(INFO, 60, "MS metadata GC namespace=%llu examined=%u collected=%u deferred=%u",
                             static_cast<unsigned long long>(namespace_id_), round.examined, round.collected,
-                            round.deferred, round.audited);
+                            round.deferred);
       }
       wait = s.ok() && round.busy ? meta::MetadataGc::NextDelay(std::chrono::duration_cast<std::chrono::microseconds>(
                                         std::chrono::steady_clock::now() - started))

@@ -11,7 +11,12 @@ import tempfile
 
 
 class TemporaryPostgres:
-    def __init__(self):
+    DEFAULT_SHARED_BUFFERS_MIB = 32
+    DEFAULT_MAX_WAL_MIB = 128
+
+    def __init__(self, *, shared_buffers_mib=DEFAULT_SHARED_BUFFERS_MIB, max_wal_mib=DEFAULT_MAX_WAL_MIB):
+        self.shared_buffers_mib = shared_buffers_mib
+        self.max_wal_mib = max_wal_mib
         bindir = os.environ.get("KYTE_TEST_PG_BINDIR")
         if not bindir:
             initdb = shutil.which("initdb")
@@ -43,7 +48,7 @@ class TemporaryPostgres:
             self.env.update(KYTE_TEST_PG_HOST="127.0.0.1", KYTE_TEST_PG_USER="kyte", KYTE_TEST_PG_PASSWORD=secret)
             with (self.data / "postgresql.conf").open("a") as config:
                 config.write("\nlisten_addresses='127.0.0.1'\nunix_socket_directories=''\n"
-                             "shared_buffers='32MB'\nmax_wal_size='128MB'\n"
+                             f"shared_buffers='{self.shared_buffers_mib:d}MB'\nmax_wal_size='{self.max_wal_mib:d}MB'\n"
                              "fsync=on\nsynchronous_commit=on\nfull_page_writes=on\n")
             # PostgreSQL binds its own socket. Retry only a port race with another local test.
             for attempt in range(3):

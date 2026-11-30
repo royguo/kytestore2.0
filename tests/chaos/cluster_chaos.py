@@ -118,7 +118,7 @@ class Cluster:
             args = ["kytestore_rootserver", "serve", f"--port={port}", f"--cluster-id={TEST_SCOPE}"]
         elif role in ("ms", "ms2"):
             args = ["kytestore_metaserver", "serve", f"--port={port}", self.seeds, "--session-lease-ms=4000",
-                    "--metadata-gc-interval-seconds=1", f"--metadata-audit-file={self.scratch / (role + '-audit.log')}"]
+                    "--metadata-gc-interval-seconds=1"]
             args.extend(self.ms_options)
             if not self.default_chunks:
                 args.extend(["--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250"])

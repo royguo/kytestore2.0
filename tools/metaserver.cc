@@ -10,13 +10,15 @@
 
 int main(int argc, char** argv) {
   using namespace kyte;
+  // A disconnected process log collector must leave catalog decisions and service availability intact.
+  if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
   const std::string_view command = argc > 1 ? argv[1] : "";
   if (command != "serve" && command != "schema" && command != "metrics") {
     std::cout << "Usage: kytestore_metaserver schema {apply|check} | serve --rootserver-endpoints=IPv4:port[,..] "
                  "[--listen=IPv4] [--port=N] [--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
                  "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N] "
                  "[--writer-group-window=0..64] [--physical-workers=N] [--id-batch-size=N] [--id-low-watermark=N] "
-                 "[--metadata-gc-interval-seconds=N] [--metadata-audit-file=PATH]\n       "
+                 "[--metadata-gc-interval-seconds=N]\n       "
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n";
     return command == "--help" ? 0 : 2;
   }
@@ -41,8 +43,6 @@ int main(int argc, char** argv) {
     if (command != "serve") return 2;
     if (key == "--listen")
       network.address = value;
-    else if (key == "--metadata-audit-file" && !value.empty())
-      network.metadata_audit_file = value;
     else if (!kytestore::SystemUtil::ParseUnsigned(value, n))
       return 2;
     else if (key == "--port" && n <= UINT16_MAX)

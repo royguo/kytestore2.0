@@ -4,6 +4,9 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| d00c2f9 working tree, PostgreSQL schema 19 | [Seal receipts with process-only deletion logging](#seal-process-log) | 2026-11-30 |
+| d00c2f9, PostgreSQL schema 18 | [SQL commands and row waits in a disk Seal report](#disk-seal-sql) | 2026-11-30 |
+| d00c2f9, PostgreSQL schema 18 | [MetaServer capacity with PostgreSQL on disk and tmpfs](#ms-postgres-capacity) | 2026-11-30 |
 | 5f54c94, PostgreSQL schema 18 | [Writer Seal receipts at the 128-disk target](#writer-seal-capacity) | 2026-11-30 |
 | ec1f489 and 2f97550, PG schema 18 | [Single-pass private Group publication at Close](#single-pass-group-publication) | 2026-11-30 |
 | e15f2f5 and f1c2ab6, PG schema 18 | [Adaptive Group reservations and physical Seal capacity](#adaptive-group-reservation) | 2026-11-30 |
@@ -36,6 +39,95 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="seal-process-log"></a>
+
+## Seal receipt commands with process-only deletion logging
+
+On 2026-11-30 (UTC+8), the schema-19 working tree based on `d00c2f9` repeated the command trace on the same 32-vCPU VM. The Release Clang 16/libc++ benchmark used a real MS listener, RS and PostgreSQL 15.19 with data and WAL on tmpfs. Ordinary INFO logs went to a local file through stderr. Each of three fresh databases served 16 concurrent writers, 48 four-GiB Blobs and 128 simulated healthy disks. Geometry was EC_UAW 4+2 with 512 KiB stripes and 64 MiB physical Chunks. The MS used 32 RPC workers, eight foreground SQL connections and 16 physical workers. PostgreSQL used 32 MiB shared buffers, a 128 MiB WAL target and synchronous commit. Each run included the full receipt drain. Benchmark executable SHA-256 was `6b383b7b68b0dfd1790feec53a865f2d20fe8defcae74fac1dd3348b998a0335`.
+
+| Trial | Disk reports | One-slot reports | Confirmed slots | Receipt SQL commands including pool reset | Group locking read share of PG Execute time |
+|---|---:|---:|---:|---:|---:|
+| 1 | 2,341 | 846 | 6,144 | 33,357 | 51.22% |
+| 2 | 2,379 | 809 | 6,144 | 33,699 | 50.29% |
+| 3 | 2,279 | 849 | 6,144 | 32,799 | 57.25% |
+
+All 18,432 slots were confirmed by their writer-assisted path. Each of the 2,504 one-slot reports issued 11 commands, down from 13 in schema 18. Across all batches the observed shape was `9 + 2 × distinct Groups`. Receipt transactions no longer sampled the database clock for logging or inserted a deletion manifest. The measurements count commands and time inside PostgreSQL Execute. Application throughput under a slow stderr collector was outside this experiment. [Stage totals per trial](samples/metaserver/d00c2f9-pg19-seal-log-only.csv) · [Schema-18 baseline](#disk-seal-sql) · [Benchmark runner](../../tests/benchmarks/metaserver_node_postgres.py)
+
+A separate sink-failure check ran eight writers and 16 Blobs with stderr redirected to Linux `/dev/full`, which rejects writes with `ENOSPC`. All 256 Groups and 2,048 physical Seal receipts completed, with zero failed disk-report frames and zero fallback Seals. A standalone MS with a disconnected stderr pipe also served four Create, Lookup and Delete cycles against a real RS and PostgreSQL. The name disappeared after each deletion and every recreation received a fresh ID.
+
+<a id="ms-postgres-capacity"></a>
+
+## MetaServer capacity with PostgreSQL on disk and tmpfs
+
+On 2026-11-30 (UTC+8), the writer-assisted control benchmark at production revision `d00c2f9` compared three storage configurations on the same 32-vCPU Xeon Platinum 8582C Linux VM using Clang 16 and libc++ in Release mode. One RS, one MS and 128 simulated disks on eight logical nodes used loopback TCP. Every independent writer created, opened and closed a 4 GiB EC_UAW 4+2 Blob, obtained one 16-Group grant and supplied full-stripe evidence for 64 MiB physical Chunks. Each successful trial checked every published EOF, all eight durable slot flags per Group and an empty Ready index. The rate includes the time to finish the last physical confirmation. This workload measures control operations with immediate simulated disk I/O. [Control benchmark](../../tests/benchmarks/metaserver_node_bench.cc) · [SDK payload scaling](blob-foreground.md#shared-cluster-writers)
+
+* **Disk PG** ran PostgreSQL 15.19 with data and WAL on an ext4 virtual disk.
+* **Tmpfs PG** ran the same server on tmpfs. Both PostgreSQL configurations used fsync, synchronous commit and full-page writes, with 32 MiB shared buffers and a 128 MiB WAL target unless specified. Tmpfs removes persistent storage latency and loses contents on host power loss.
+* **Volatile MS catalog** injected the unit-test transactional memory store at the MS storage boundary and advanced its transaction clock with wall time. All clients, wire calls, disk-session validation at RS, Seal scheduling and final catalog checks still ran. RS continued to use PostgreSQL on tmpfs. This diagnostic removes MS SQL round trips, database concurrency control and persistent writes together. [Memory store](../../tests/ut/metaserver_fixture.cc)
+
+The instrumented runs sampled PostgreSQL activity, backend CPU, WAL timing and `pg_stat_statements` at roughly 220 ms intervals. Samples nearest the common start and fully drained end supply counter differences. SQL execution and WAL sync times can overlap across database workers. The RPC worker and SQL pool settings below apply to MS. RS kept its normal settings. Each run used a fresh namespace and the same 16 MS physical workers. Across 68 instrumented trials, 67 validated all 7,913,472 expected Seal slots. One Close failed in a concurrency sweep. Its error is retained in the per-trial CSV and its throughput is left blank.
+
+Each 4 GiB Blob fills 16 Groups. Every Group has four data, two parity and two redo Chunks. Both empty redo Chunks need a Seal confirmation. This costs 32 confirmations per logical GiB. At 3 GiB/s of physical bandwidth per SSD, full-stripe 4+2 writes deliver at most 2 GiB/s of logical data per SSD. The 128-disk target therefore needs **64 Blobs, 1,024 Groups and 8,192 confirmations per second**. For a measured run, divide the lower of foreground Blobs/s × 4 and completed confirmations/s ÷ 32 by two to estimate full-speed SSD equivalents. This conversion assumes balanced I/O, full Blobs and one publication at Close. A capacity limit on the number of idle disks or stored Blobs requires a separate catalog-size test.
+
+Each row is the median of three independent trials. Volatile-catalog rates describe the control path with transaction state in memory. The last two columns are throughput equivalents calculated from the simulated workload.
+
+| MS catalog | RPC workers / PG connections | Writers | Blobs per trial | Foreground Blobs/s | Close P99 ms | Fully confirmed Seals/s | Logical GiB/s equivalent | Full-speed SSD equivalents |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Disk PG | 4 / 8 | 16 | 384 | 30.94 | 653 | 3,111 | 97.2 | 48.6 |
+| Tmpfs PG | 4 / 8 | 16 | 384 | 37.65 | 589 | 3,783 | 118.2 | 59.1 |
+| Disk PG | 32 / 8 | 16 | 1,536 | 46.64 | 663 | 5,953 | 186.0 | 93.0 |
+| Tmpfs PG | 32 / 8 | 16 | 1,536 | 51.04 | 746 | 6,508 | 203.4 | 101.7 |
+| Volatile MS catalog | 32 / — | 16 | 1,536 | 259.59 | 30 | 33,059 | 1,033.1 | 516.5 |
+| Tmpfs PG | 32 / 8 | 24 | 1,536 | 54.63 | 1,039 | 6,951 | 217.2 | 108.6 |
+| Disk PG | 64 / 8 | 48 | 1,536 | 57.14 | 1,114 | 7,264 | 227.0 | 113.5 |
+| Tmpfs PG | 64 / 8 | 48 | 1,536 | 63.55 | 1,180 | 8,068 | 252.1 | 126.1 |
+| Disk PG, 256 MiB buffers and 2 GiB WAL target | 64 / 8 | 48 | 1,536 | 57.24 | 985 | 7,265 | 227.0 | 113.5 |
+| Tmpfs PG, 256 MiB buffers and 2 GiB WAL target | 64 / 8 | 48 | 1,536 | 65.35 | 981 | 8,324 | 260.1 | 130.1 |
+| Volatile MS catalog | 64 / — | 48 | 1,536 | 282.84 | 74 | 36,055 | 1,126.7 | 563.4 |
+
+With 64 RPC workers, eight SQL connections and 48 writers on tmpfs, the three 1,536-Blob runs processed 7,699, 8,068 and 8,465 confirmations/s. One run crossed 8,192/s. The median Close P99 was 1.18 s, and every slot was confirmed by its disk without a fallback worker. With 256 MiB shared buffers and a 2 GiB WAL target, tmpfs produced 7,623, 8,324 and 8,780/s. Two trials crossed the target. The median foreground rate was 65.35 Blobs/s with a 981 ms Close P99. Single-setting trials measured 8,166/s with the larger buffers only and 8,342/s with the larger WAL target only. Their results overlap the baseline three-run range. On ext4, the larger profile completed 7,093 to 7,519 confirmations/s with a median of 7,265/s, effectively matching the 7,264/s median of the smaller profile. Validate service latency objectives, sustained arrivals, a persistent primary, failover and a populated catalog before using the peak for deployment sizing.
+
+Holding 32 MS RPC workers, eight MS connections and 16 callers constant, each run closed 1,536 Blobs and confirmed 196,608 slots. Moving PostgreSQL from ext4 to tmpfs raised median completions from 5,953 to 6,508/s. Cumulative WAL sync time across database backends fell from 20,950 ms to 1.1 ms per run. Replacing the MS SQL store with the volatile catalog at the same concurrency raised completions to 33,059/s and reduced median per-run Close P99 from 746 to 30 ms. RS still validated the same disk sessions against PostgreSQL. The difference includes SQL generation, protocol round trips, database execution, concurrency control and persistence.
+
+Two interventions exposed the effect of SQL concurrency.
+
+* On tmpfs, limiting only the PostgreSQL server and its children to four and then eight vCPUs raised median throughput from 3,349 to 5,248 confirmations/s over two 768-Blob runs per setting. The MS, RS and senders retained the same CPU affinity, with 32 MS RPC workers, eight SQL connections and 16 callers throughout. The PG CPU limit applies to both RS and MS queries on the shared server.
+* With 16 MS RPC workers and 16 callers, increasing MS connections from eight to 16 reduced throughput from 6,352 to 4,971/s in paired 384-Blob trials. Database rollbacks rose from 1,118 to 3,788 and sampled active sessions waiting on transaction IDs increased from 0.86 to 1.27. The logs also contained SQLSTATE `40001`. The rollback counter includes all rollbacks in the measured database. With the same 16-worker, 16-connection setup, one 32-caller trial failed to receive a Close response.
+
+The longer 32-worker tmpfs trials executed a median 321,823 catalog SELECTs, 403,357 INSERT or UPSERT calls and 92,899 DELETEs against `ms_records` for 196,608 completed slots. At 64 workers and 48 writers on tmpfs, natural batching increased the median confirmations per disk report from 2.33 to 6.49. The same 196,608 confirmations took a median 266,837 SELECTs, 298,514 INSERT or UPSERT calls and 40,375 DELETEs. A disk currently confirms a batch in one transaction. Reports arriving from different disks can re-read and update the same Group. Measure bounded batches of already queued reports from multiple disks. Verify each session and ticket, update each Group once and acknowledge the disks only after commit. Send a lone report immediately. Use a persistent primary to test latency, retries, oldest Ready age and failover under mixed foreground load. [Receipt implementation](../../src/metaserver/seal_receipts.cc) · [Per-trial rates, waits and WAL counters](samples/metaserver/d00c2f9-pg-media-capacity.csv)
+
+To reproduce the 32-worker storage comparison, set `BUILD_DIR` to the directory containing the benchmark and RS binaries, and `PG_DISK_DIR` to a private writable directory on the target disk. Both filesystems need space for the catalog and WAL. Use fresh output filenames for each campaign.
+
+```sh
+for medium in disk tmpfs; do
+  pg_root="$PG_DISK_DIR"
+  if [ "$medium" = tmpfs ]; then pg_root=/dev/shm; fi
+  KYTE_TEST_PG_DATA_ROOT="$pg_root" python3 tests/benchmarks/metaserver_node_postgres.py \
+    --build "$BUILD_DIR" --output "ms-writer-capacity-$medium.csv" --workload writer-seals \
+    --clients 16 --blobs 1536 --rpc-workers 32 --ms-pool-size 8 --physical-workers 16 \
+    --group-window 64 --expected-mib 0 --stripe-kib 512 --rounds 3
+done
+```
+
+For the 48-writer comparison, set `--clients 48 --rpc-workers 64`. Supply `--pg-shared-buffers-mib 256 --pg-max-wal-mib 2048` for the larger PostgreSQL profile. The runner records its settings and each phase in the output CSV. Enable `pg_stat_statements`, `track_io_timing` and `track_wal_io_timing` separately when collecting database counters.
+
+<a id="disk-seal-sql"></a>
+
+## SQL commands and row waits in a disk Seal report
+
+On 2026-11-30, the writer-assisted benchmark at `d00c2f9` ran three trials each on tmpfs and ext4 PostgreSQL 15.19. Each trial used 48 four-GiB EC_UAW 4+2 Blobs, 16 writers, 32 MS RPC workers, eight MS database connections and the same 128 simulated disk senders. PostgreSQL logged every statement's Execute duration and lock waits crossing 2 ms. Its diagnostic log was on tmpfs for both media. Each trial verified 768 Groups, all 6,144 Seal slots and an empty Ready index, with zero worker fallback. [Host and storage configuration](#ms-postgres-capacity) · [Per-stage samples](samples/metaserver/d00c2f9-seal-receipt-statements.csv)
+
+| Receipt SQL metric, median of three trials | Disk PG | Tmpfs PG |
+|---|---:|---:|
+| Read and lock the Group row | 51.8% | 55.2% |
+| Write the updated Group row | 13.7% | 23.0% |
+| Commit | 24.8% | 3.4% |
+| Group locking read P50 / P99 | 0.017 / 5.407 ms | 0.018 / 3.117 ms |
+
+Every logged lock acquisition crossing the threshold within these receipt commands occurred during the Group locking read. Percentages divide each stage’s cumulative Execute time by the total for accepted receipt commands in the same trial. Group read timings include lookup, row fetch and any lock wait. Execute times can overlap across connections and exclude client transport, database connection acquisition, RS resolution, and PostgreSQL Parse and Bind time. Detailed logging was enabled for attribution. Use the separate capacity measurements for sizing.
+
+The six trials contained 12,204 accepted report transactions. Each began at `READ COMMITTED`, checked primary and schema, locked the requested Work tickets in one query, then read and rewrote each touched Group. The first write created a savepoint. The transaction deleted the Ready index entries, saved the completed Work tickets, sampled the database clock, inserted the deletion audit manifest, checked primary and schema again and committed. The pooled connection then issued `DISCARD ALL`. For a batch of `N` valid new receipts touching `G` distinct Groups, all transactions matched `10 + 2 × G + ceil(N / 32)` sequential SQL commands including connection reset. A single receipt took 13 commands. Each Group occupied eight distinct disks and underwent eight Group row updates across independent disk reports. [Receipt application](../../src/metaserver/seal_receipts.cc) · [SQL transaction](../../src/metaserver/sql/store.cc) · [Audit manifest](../../src/metaserver/metadata_audit.cc)
 
 <a id="writer-seal-capacity"></a>
 

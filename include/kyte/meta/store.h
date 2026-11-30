@@ -33,8 +33,7 @@ enum class Table : uint8_t {
   RemovalLease = 15,  // Blob ID -> last possible writer lease expiry in store microseconds during final removal.
   GcDue = 16,         // Due time, object ID and one-byte object family. Value is the work cursor.
   GcMember = 17,      // Blob, group and ordered task ID. Task zero anchors a retired group.
-  GcState = 18,       // Namespace-local collector owner, lease generation and expiry.
-  GcAuditBatch = 19   // Immutable committed audit manifest. Acknowledgement removes it.
+  GcState = 18        // Namespace-local collector owner, lease generation and expiry.
 };
 struct StoreKey {
   Table table;         // Logical MS table determining key interpretation.
@@ -191,7 +190,7 @@ struct GcStateRecord {
   uint64_t generation = 0;  // Increments when another process acquires the lease.
   uint64_t expires_us = 0;  // Metastore time at which another worker may take over.
 };
-struct AuditIdentity {
+struct RemovalIdentity {
   uint64_t blob = 0;                    // Namespace-local Blob ID if known.
   uint64_t group = 0;                   // Logical group ID if known.
   uint64_t task = 0;                    // Physical work ticket ID if applicable.
@@ -199,19 +198,23 @@ struct AuditIdentity {
   uint64_t revision = 0;                // Physical decision revision if applicable.
   kytestore::ChunkServerTarget target;  // Node and disk for physical work when known.
 };
-struct AuditEvent {
-  StoreKey key;            // Complete original metadata key, including arbitrary name bytes.
-  AuditIdentity subject;   // Related business identities available to the deleting operation.
-  bool tombstone = false;  // True for the last unlink, false for an actual row erasure.
-};
-struct AuditBatch {
-  std::string origin;              // Unique process incarnation that executed the deleting transaction.
-  uint64_t trace_id = 0;           // Request trace, zero for calls without tracing.
-  bool collection = false;         // True when the collector owned the erasing transaction.
-  std::vector<AuditEvent> events;  // Durable order within this immutable outbox entry.
+// A transaction owns these diagnostics until its commit is confirmed. They never enter a catalog row.
+class MetadataRemovalLog {
+ public:
+  void Add(const StoreKey&, const RemovalIdentity&, bool tombstone = false) noexcept;
+  void Write(const Call&, bool collection) const noexcept;
+
+ private:
+  struct Entry {
+    StoreKey key;             // Byte-exact key of the erased row or the logically deleted Blob.
+    RemovalIdentity subject;  // Business identities known at the point of removal.
+    bool tombstone;           // True for a final unlink, false for an actual row erasure.
+  };
+  std::vector<Entry> entries_;
+  size_t dropped_ = 0;
 };
 using StoreRow = std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, OperationRecord, TaskRecord, DiskRecord,
-                              GcStateRecord, AuditBatch>;
+                              GcStateRecord>;
 using StorePage = std::vector<std::pair<StoreKey, StoreRow>>;
 
 struct BlobCreateRows {
@@ -258,7 +261,7 @@ class Transaction {
       Put(key, std::move(g));
     }
   }
-  // Batch maintenance ticket I/O. Each Ready deletion still produces its own audit event.
+  // Batch maintenance ticket I/O. Each removed Ready key is logged after commit.
   virtual void PrefetchTasks(std::span<const StoreKey>) const {}
   virtual void PutTickets(StorePage rows) {
     for (auto& [key, row] : rows) Put(std::move(key), std::move(row));
@@ -284,10 +287,10 @@ class Transaction {
   virtual size_t ReadBytes() const { return 0; }
   virtual std::vector<StoreKey> Keys(const StoreKey& first, const StoreKey& last, size_t limit,
                                      bool reverse = false) const;
-  void Erase(const StoreKey&, AuditIdentity = {});
+  void Erase(const StoreKey&, const RemovalIdentity& = {});
   void LogicalRemoval(uint64_t blob);
   void DiscardWrites();
-  void PersistAudit(const Call&, bool collection);
+  MetadataRemovalLog TakeRemovalLog() noexcept { return std::move(removals_); }
 
   template <class T>
   const T* Get(const StoreKey& key) const {
@@ -303,12 +306,12 @@ class Transaction {
   }
 
  protected:
-  void RecordErase(const StoreKey&, AuditIdentity);
+  void RecordErase(const StoreKey& key, const RemovalIdentity& subject) { removals_.Add(key, subject); }
   virtual bool RemoveRow(const StoreKey&) = 0;
   virtual void RollbackWrites() = 0;
 
  private:
-  std::vector<AuditEvent> audit_;
+  MetadataRemovalLog removals_;
 };
 class MetadataStore {
  public:

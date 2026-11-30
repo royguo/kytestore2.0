@@ -2,7 +2,7 @@
 
 Reviewed on 2026-11-28 against the schema-11 working tree based on `130b876`. The serving backend stores 20 logical record families in one InnoDB table, `ms_records(namespace_id BIGINT UNSIGNED, record_key VARBINARY(1041), body MEDIUMBLOB)`. Its clustered primary key is `(namespace_id, record_key)`. Within a namespace the key orders a one-byte family and two big-endian 64-bit numbers before an optional suffix. Names can use up to 1,024 bytes, while most numeric keys occupy 17 bytes plus the eight-byte namespace. The separate schema registry is keyed by component. RootServer owns its own tables. The earlier relational schema in the API design was a proposal. [Current DDL](../../src/metaserver/sql/store.cc) · [Key codec](../../src/metaserver/sql/row_codec.cc) · [Families](../../include/kyte/meta/store.h)
 
-The comparisons below identify the schema used for each measurement. The current schema uses one catalog table and one allocator table with independent Blob, Chunk, task and session rows. [Current MS schema](../publish/metaserver.md#namespace-id-reservations)
+The comparisons below describe their historical schema. The deletion outbox described for schema 11 was retired on 2026-11-30. Confirmed removals now go directly to the MS process log. The current schema uses one catalog table and one allocator table with independent Blob, Chunk, task and session rows. [Current MS schema](../publish/metaserver.md#namespace-id-reservations)
 
 ## What the MS actually stores
 

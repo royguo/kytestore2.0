@@ -66,15 +66,11 @@ class Scenario {
   std::mt19937_64 rng_;
 };
 void Scenario::CollectHistory() {
-  // Let service restarts, lost commits and temporary audit outages race with retention of offline private units.
-  const auto sink = [&](uint64_t, const StoreKey&, const AuditBatch& batch) -> Status {
-    Check(!batch.events.empty(), "empty deletion audit");
-    return f_.faults.Check("ms.gc.audit");
-  };
+  // Race collection against service restarts, lost commits and retention of offline private units.
   for (unsigned turn = 0; turn < 4; ++turn) {
     GcRound round;
     Run("metadata garbage collection",
-        [&](Service& service) { return service.Collector().Run(f_.call, "chaos-collector", sink, round); });
+        [&](Service& service) { return service.Collector().Run(f_.call, "chaos-collector", round); });
     if (!round.busy) break;
   }
 }
@@ -500,7 +496,6 @@ int Run(int argc, char** argv) {
                                        {"ms.rs.list", ppm, 0, UINT64_MAX, client::Code::kDeadlineExceeded},
                                        {"ms.cs.inspect", ppm, 0, UINT64_MAX, client::Code::kIoTimeout},
                                        {"ms.cs.inventory", ppm, 0, UINT64_MAX, client::Code::kUnavailable},
-                                       {"ms.gc.audit", ppm, 0, UINT64_MAX, client::Code::kIoError},
                                        {"ms.cs.apply", ppm, 0, UINT64_MAX, client::Code::kIoError},
                                        {"ms.cs.after_apply", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown},
                                        {"ms.cs.fence", ppm, 0, UINT64_MAX, client::Code::kUnavailable},

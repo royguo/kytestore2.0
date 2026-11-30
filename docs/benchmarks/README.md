@@ -7,11 +7,11 @@ Choose a test direction to compare revisions. Each report keeps measurements, me
 | [Blob Sync and the next Append](blob-sync.md) | Visibility barriers, CS flushes, MS decisions and synchronized partial pages. |
 | [Blob read routing and EC read planning](blob-reads.md) | Replica selection, cross-group reads, EC planning and foreground reads during repair. |
 | [SDK RPC admission and scheduling](sdk-rpc.md) | Queueing, fairness, contention and healthy requests sharing a runtime with stalled disks. |
-| [Blob foreground I/O](blob-foreground.md) | Single-SDK concurrent writers, Close and physical Seal delivery, layout, copies, CPU and frame compression. |
+| [Blob foreground I/O](blob-foreground.md) | Independent SDK processes, concurrent writers, Close and physical Seal delivery, layout, copies, CPU and frame compression. |
 | [EC encoding and small Appends](ec-encoding.md) | CPU cost of encoding and end-to-end SDK Append latency. |
 | [Large EC Append packing](ec-append-packing.md) | Physical RPC count, completion latency and competing small reads. |
 | [UAW redo and tail recovery](uaw-tail.md) | Redo window geometry, physical writes and read fan-out across healthy and degraded layouts. |
-| [MetaServer metadata access](metaserver.md) | Blob creation, typed ID ranges, group publication, MySQL/PostgreSQL/FoundationDB transaction comparisons, routing snapshots, work claiming, GC interference and InnoDB index costs. |
+| [MetaServer metadata access](metaserver.md) | Disk and tmpfs PostgreSQL capacity, Blob creation, typed ID ranges, group publication, backend transaction comparisons, routing snapshots, work claiming, GC interference and InnoDB index costs. |
 | [Metastore backends](metastore.md) | Repeatable durable CreateBlob, name lookup, two-transaction Chunk Group rotation and map reads on MySQL, PostgreSQL and embedded RocksDB. |
 | [RootServer topology](rootserver.md) | Directory size and enumeration across synthetic disk populations. |
 | [ChunkServer foreground I/O](chunkserver-io.md) | End-to-end disk performance, request semantics, concurrency and historical build provenance. |

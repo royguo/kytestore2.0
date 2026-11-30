@@ -21,7 +21,7 @@ void Service::ConfirmSeal(GroupRecord& g, size_t slot, bool admitting) {
 }
 
 // The caller groups completions by Blob and Group. Validate against the locked tickets and current instance before
-// changing donor eligibility. Commit each touched group once, together with its tickets, indexes and deletion audit.
+// changing donor eligibility. Commit each touched group once, together with its tickets and indexes.
 Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed) {
   return Transact(c, Access::SealReceipts, [&](Transaction& tx) -> Status {
     std::vector<StoreKey> tasks;

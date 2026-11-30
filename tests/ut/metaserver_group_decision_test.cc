@@ -17,7 +17,8 @@ void ConcurrentDiskSealContract(Fixture& f, MetadataStore& store) {
   SessionLease owner;
   Decision<WriteView> opened;
   assert(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "concurrent-disk-receipts", {}, 8}, id).ok());
-  assert(f.a->CreateSession(f.Mut(), "sdk", owner).ok());
+  const auto session_op = f.Mut();
+  assert(RetryConcurrentUpdate([&] { return f.a->CreateSession(session_op, "sdk", owner); }).ok());
   assert(f.a->OpenWrite(f.Mut(), id, owner.session_id, opened).ok());
   const auto& v = std::get<WriteView>(opened);
   const auto& plan = v.grant->groups.front();

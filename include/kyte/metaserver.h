@@ -18,8 +18,7 @@ struct MetaServerNetworkOptions {
   std::string address = "127.0.0.1";                            // Listen address for the MS service.
   uint16_t port = 9800;                                         // TCP port for the MS service.
   unsigned metadata_gc_interval_seconds = meta::MetadataGc::kDefaultIntervalSeconds;  // Idle wake interval in seconds.
-  std::string metadata_audit_file = "kytestore-ms-audit.log";  // Durable append-only deletion log on this MS host.
-  unsigned workers = 4;                                        // Control request worker count.
+  unsigned workers = 4;                                                               // Control request worker count.
   uint64_t heartbeat_interval_seconds =
       root::LeasePolicy::kDefaultIntervalSeconds;  // Service publication period in seconds.
 };

@@ -4,9 +4,26 @@ Application-to-disk comparisons across layouts, copies, CPU and frame compressio
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| d00c2f9 | [Independent SDK processes writing to one cluster](#shared-cluster-writers) | 2026-11-30 |
 | 53a35d6 and 6c677b5 | [Single-SDK concurrent Blob writers](#concurrent-writers) | 2026-11-30 |
 | 2b3c58c and allocation candidate | [Blob foreground I/O](#blob-foreground-path) | 2026-11-26 |
 | 7e54e04 and accepted SDK path changes | [Scatter reads, repeated Sync, EOF and tail truncation](#accepted-sdk-paths) | 2026-11-29 |
+
+<a id="shared-cluster-writers"></a>
+
+## Independent SDK processes writing to one cluster
+
+On 2026-11-30 (UTC+8), one, two and four independent SDK processes at `d00c2f9` shared one RS, one MS, PostgreSQL 15.19 on tmpfs and eight RAM-backed CS processes on a 32-vCPU Xeon Platinum 8582C host. The Release build used Clang 16 and libc++. Each SDK wrote independent 4 GiB Blobs using EC_UAW 4+2, 512 KiB stripes and 512 KiB synchronous Appends. Each opened eight RPC threads with two connections per disk. The CS bandwidth limits were disabled. Writes used loopback TCP, real EC encoding, the CS protocol and a volatile payload backend. The production defaults for MS and its PostgreSQL connection pool applied. [Single-process setup](#concurrent-writers)
+
+The harness launched a copy of the public SDK writer driver per process, waited until all instances initialized, then released them together. Aggregate bytes were divided by the common monotonic interval from the earliest Create to the last successful Close. The Append interval ran from the earliest Append to the last validated Append acknowledgement. Each instance reopened its Blobs and verified the first and last 4 KiB. The harness checked the complete Seal count and the empty MS Ready index before releasing the clients. All 18 independent trials passed, covering 189 Blobs, 756 GiB and 24,192 physical Seal receipts. Each table cell is the median of three fresh clusters, with configuration order varied across rounds. [Writer driver](../../tests/benchmarks/sdk_writer_bench.cc) · [Per-trial data](samples/sdk-rpc/d00c2f9-multi-sdk-writers.csv)
+
+| SDK processes | Full lifecycle GiB/s, one writer per SDK | Full lifecycle GiB/s, eight writers per SDK | Append GiB/s, eight writers per SDK | MS cores during Append, eight writers per SDK | Combined CS cores during Append, eight writers per SDK |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 0.42 | 4.09 | 4.22 | 0.021 | 3.46 |
+| 2 | 1.34 | 7.33 | 7.63 | 0.023 | 6.16 |
+| 4 | 5.22 | 7.95 | 8.15 | 0.070 | 6.58 |
+
+At eight writers per SDK, adding a second SDK raised full lifecycle throughput by 79%. Doubling again raised it by 8%. The four-SDK rate implies about 254 physical Seals/s. With four MS RPC workers and eight database connections, the independent 128-disk workload on tmpfs PostgreSQL processed a median 3,783 Seals/s. The shared-host plateau occurred well below that measured metadata load. CPU measurements cover the Append interval, while acceptance of physical receipts can continue after Close. Locating the data-path limit requires varying CS placement or placing the clients and servers on separate hosts. [MS control workload](metaserver.md#ms-postgres-capacity)
 
 <a id="concurrent-writers"></a>
 

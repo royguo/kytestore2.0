@@ -1,6 +1,7 @@
 """Run the public SDK against real RS, MS, a SQL primary and 16 private SPDK AIO disks across 15 node identities."""
 from contextlib import ExitStack
 from pathlib import Path
+import os
 import re
 import select
 import signal
@@ -50,6 +51,12 @@ def main(ut, rs, ms, cs):
         wait_ready(port)
         addr = f"127.0.0.1:{port}"
         seeds = "--rootserver-endpoints=" + addr
+        # A disconnected stderr collector must preserve the ordinary missing-schema status.
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(write_end, "wb") as disconnected:
+            check = subprocess.run([ms, "schema", "check", seeds], stderr=disconnected, timeout=10)
+        assert check.returncode == 1, check.returncode
         subprocess.run([ms, "schema", "apply", seeds], check=True)
         ms_args = [ms, "serve", "--writer-group-window=0", "--port=0", seeds, "--session-lease-ms=6000",
                    "--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250", "--missing-chunk-grace-ms=1200"]

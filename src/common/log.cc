@@ -58,7 +58,8 @@ void WriteV(Level level, const char* file, int line, const Fields& fields, const
   const size_t start = std::min<size_t>(prefix, sizeof(message) - 2);
   const int n = std::vsnprintf(message + start, sizeof(message) - start - 1, format, args);
   const size_t size = start + (n < 0 ? 0 : std::min<size_t>(n, sizeof(message) - start - 2));
-  for (size_t i = start; i < size; ++i)
+  // Node and disk identifiers appear in the prefix and may also contain line breaks.
+  for (size_t i = 0; i < size; ++i)
     if (message[i] == '\n' || message[i] == '\r') message[i] = ' ';
   message[size] = '\n';
   std::fwrite(message, 1, size + 1, stderr);  // One bounded write; only elected callers reach it.

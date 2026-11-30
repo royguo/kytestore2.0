@@ -5,7 +5,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
@@ -14,7 +13,7 @@ from run_rootserver import TEST_SCOPE, Report, expect, running
 from with_postgres import TemporaryPostgres
 
 
-def run_trial(build, env, output, options):
+def run_trial(build, env, options):
     root = build / "kytestore_rootserver"
     subprocess.run([root, "schema", "apply", f"--cluster-id={TEST_SCOPE}"], env=env, check=True)
     with patch.dict(os.environ, env), running(root) as port:
@@ -29,9 +28,13 @@ def run_trial(build, env, output, options):
             command.append(str(options.group_window))
         if options.expected_mib is not None:
             command.append(str(options.expected_mib))
-        with tempfile.TemporaryDirectory(dir=output.parent) as audit_dir:
-            result = subprocess.run(command, cwd=audit_dir, env=env, stdout=subprocess.PIPE,
-                                    text=True, check=True, timeout=240)
+        # Vary only the MS. The independently started RS retains its normal database pool.
+        benchmark_env = env.copy()
+        if options.rpc_workers is not None:
+            benchmark_env["KYTE_BENCH_MS_RPC_WORKERS"] = str(options.rpc_workers)
+        if options.ms_pool_size is not None:
+            benchmark_env["KYTE_PG_POOL_SIZE"] = str(options.ms_pool_size)
+        result = subprocess.run(command, env=benchmark_env, stdout=subprocess.PIPE, text=True, check=True, timeout=240)
     return list(csv.DictReader(result.stdout.splitlines()))
 
 
@@ -44,26 +47,40 @@ def main():
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
     parser.add_argument("--physical-workers", choices=range(1, 33), type=int)
+    parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
+    parser.add_argument("--ms-pool-size", type=int, help="MS PostgreSQL connection pool size")
+    parser.add_argument("--pg-shared-buffers-mib", type=int, default=TemporaryPostgres.DEFAULT_SHARED_BUFFERS_MIB)
+    parser.add_argument("--pg-max-wal-mib", type=int, default=TemporaryPostgres.DEFAULT_MAX_WAL_MIB)
     parser.add_argument("--group-window", choices=range(65), type=int)
     parser.add_argument("--expected-mib", type=int, help="Blob size hint in MiB, requires an explicit group window")
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
     if args.expected_mib is not None and (args.group_window is None or not 0 <= args.expected_mib <= 128 * 1024):
         parser.error("a size hint requires a group window and must be between zero and 131072 MiB")
-    if args.rounds < 1 or not 1 <= args.clients <= 128 or not 1 <= args.blobs <= 512:
-        parser.error("expected positive rounds, 1..128 clients and 1..512 Blobs")
+    if args.ms_pool_size is not None and args.ms_pool_size < 1:
+        parser.error("MS PostgreSQL pool size must be positive")
+    if args.pg_shared_buffers_mib < 1 or args.pg_max_wal_mib < 32:
+        parser.error("the private PostgreSQL primary needs at least 1 MiB of buffers and two 16 MiB WAL segments")
+    if args.rounds < 1 or not 1 <= args.clients <= 128 or not 1 <= args.blobs <= 4096:
+        parser.error("expected positive rounds, 1..128 clients and 1..4096 Blobs")
     build, output = args.build.resolve(), args.output.resolve()
     # The operator can select a disk-backed directory with KYTE_TEST_PG_DATA_ROOT.
-    with output.open("x") as results, TemporaryPostgres() as pg:
+    with output.open("x") as results, TemporaryPostgres(shared_buffers_mib=args.pg_shared_buffers_mib,
+                                                       max_wal_mib=args.pg_max_wal_mib) as pg:
         writer = None
         for trial in range(1, args.rounds + 1):
             with private_database(pg.env) as env:
-                rows = run_trial(build, env, output, args)
+                rows = run_trial(build, env, args)
             for row in rows:
                 entry = dict(round=trial, workload=args.workload, clients=args.clients, blobs=args.blobs,
-                             stripe_kib=args.stripe_kib, **row)
+                             stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,
+                             pg_max_wal_mib=args.pg_max_wal_mib, **row)
                 if args.physical_workers is not None:
                     entry["physical_workers"] = args.physical_workers
+                if args.rpc_workers is not None:
+                    entry["rpc_workers"] = args.rpc_workers
+                if args.ms_pool_size is not None:
+                    entry["ms_pool_size"] = args.ms_pool_size
                 if args.group_window is not None:
                     entry["group_window"] = args.group_window
                 if args.expected_mib is not None:

@@ -11,6 +11,7 @@
 #include "kyte/root/store.h"
 #include "metaserver_fixture.h"
 #include "sql_transactions.h"
+#include "stderr_capture.h"
 
 namespace kytestore::tests::postgres_metastore_driver {
 using namespace kyte::metastore;
@@ -313,7 +314,10 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
       db->Admin("CREATE TRIGGER abort_test_seal BEFORE INSERT ON ms_records FOR EACH ROW WHEN "
                 "(get_byte(NEW.record_key,0)=" +
                 std::to_string(static_cast<unsigned>(Table::Work)) + ") EXECUTE FUNCTION abort_test_seal()"));
-  const auto rejected = f.a->CommitChunkGroup(op, request, committed);
+  auto publish = [&](Service& ms) {
+    return RetryConcurrentUpdate([&] { return ms.CommitChunkGroup(op, request, committed); });
+  };
+  const auto rejected = publish(*f.a);
   assert(rejected.code == KYTESTORE_BUSY && rejected.cause_code == KYTESTORE_CONFLICT &&
          rejected.message.find("test Seal serialization") != std::string::npos && !committed.active.key.chunk_id);
   OperationState state;
@@ -345,14 +349,14 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   Ok(
       db->Admin("CREATE OR REPLACE FUNCTION abort_test_seal() RETURNS trigger LANGUAGE plpgsql AS "
                 "$$ BEGIN PERFORM set_config('synchronous_commit','off',true); RETURN NEW; END $$"));
-  assert(f.b->CommitChunkGroup(op, request, committed).code == KYTESTORE_UNAVAILABLE);
+  assert(publish(*f.b).code == KYTESTORE_UNAVAILABLE);
   Ok(f.a->QueryOperation(
       f.call, {op.operation_id, MutationMethod::CommitChunkGroup, id, Arguments().Add(request).Hash()}, state));
   assert(std::holds_alternative<OperationNotRecorded>(state));
   verify(false);
   Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER abort_test_seal"));
   lose_commit_reply = true;
-  assert(f.b->CommitChunkGroup(op, request, committed).code == KYTESTORE_OUTCOME_UNKNOWN);
+  assert(publish(*f.b).code == KYTESTORE_OUTCOME_UNKNOWN);
   assert(!lose_commit_reply && !committed.active.key.chunk_id);
   Ok(f.a->CommitChunkGroup(op, request, committed));
   CommittedChunkGroup replay;
@@ -420,6 +424,49 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
     assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, count * 3 + 1).size() == count * 3);
     return {};
   }));
+}
+
+static void RemovalLogContract(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 77;
+  SqlMetadataStore store(config, scope), peer(config, scope);
+  Fixture f(store, peer, scope);
+  metaserver_service::MetadataGcContract(f, store);
+
+  const StoreKey key{Table::Sequence, 0, 0, "commit-reply"};
+  auto put = [&] {
+    Ok(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+      tx.Put(key, uint64_t{1});
+      return {};
+    }));
+  };
+  auto remove = [&] {
+    return store.Run(f.call, true, [&](Transaction& tx) -> Status {
+      tx.Erase(key);
+      return {};
+    });
+  };
+  put();
+  StderrCapture uncertain;
+  lose_commit_reply = true;
+  assert(remove().code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply);
+  Ok(remove());
+  assert(uncertain.Finish().find("event=metadata_removed ") == std::string::npos);
+  put();
+  unsigned commands = 0;
+  command_count = &commands;
+  auto status = remove();
+  command_count = nullptr;
+  Ok(status);
+  // BEGIN, authority, SAVEPOINT, DELETE, authority, COMMIT and pool reset. Logging issues no SQL.
+  assert(commands == 7);
+
+  SqlPool pool(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(pool.Acquire(db));
+  SqlRows rows;
+  Ok(db->Query("SELECT count(*) FROM ms_records WHERE namespace_id=? AND get_byte(record_key,0)>?",
+               {scope, uint64_t(Table::GcState)}, rows));
+  assert(rows.size() == 1 && rows[0][0] == "0");
 }
 
 static void NameLookupContract(const MetaStoreOptions& config) {
@@ -588,6 +635,7 @@ int Entry(int, char**) {
     metaserver_service::ConcurrentDiskSealContract(f, writer);
   }
   NameLookupContract(config);
+  RemovalLogContract(config);
   TransactionContract(first, second, call);
   IdRange ids;
   Ok(first.ReserveIds(call, IdKind::Chunk, UINT64_MAX, ids));

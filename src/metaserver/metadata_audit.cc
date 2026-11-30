@@ -1,12 +1,7 @@
-#include <fcntl.h>
-#include <sys/file.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include <cinttypes>
 
-#include <cerrno>
-#include <filesystem>
-
-#include "kyte/meta/metadata_gc.h"
+#include "kyte/meta/store.h"
+#include "kytestore/log.h"
 #include "kytestore/system_util.h"
 
 namespace kyte::meta {
@@ -15,11 +10,24 @@ std::vector<StoreKey> Transaction::Keys(const StoreKey& first, const StoreKey& l
   for (auto& [key, value] : Range(first, last, limit, reverse)) keys.push_back(std::move(key));
   return keys;
 }
-void Transaction::Erase(const StoreKey& key, AuditIdentity subject) {
-  if (RemoveRow(key)) RecordErase(key, std::move(subject));
+void Transaction::Erase(const StoreKey& key, const RemovalIdentity& subject) {
+  if (RemoveRow(key)) RecordErase(key, subject);
 }
-void Transaction::RecordErase(const StoreKey& key, AuditIdentity subject) {
-  if (key.table == Table::GcAuditBatch) return;
+void Transaction::LogicalRemoval(uint64_t blob) { removals_.Add({Table::Blob, blob}, {blob}, true); }
+void Transaction::DiscardWrites() {
+  RollbackWrites();
+  removals_ = {};
+}
+
+void MetadataRemovalLog::Add(const StoreKey& key, const RemovalIdentity& identity, bool tombstone) noexcept {
+  if (!kytestore::logging::Enabled(kytestore::logging::Level::INFO)) return;
+  try {
+    entries_.push_back({key, identity, tombstone});
+  } catch (const std::bad_alloc&) {
+    ++dropped_;
+    return;
+  }
+  auto& subject = entries_.back().subject;
   switch (key.table) {
     case Table::Blob:
     case Table::Alias:
@@ -44,97 +52,46 @@ void Transaction::RecordErase(const StoreKey& key, AuditIdentity subject) {
     default:
       break;
   }
-  audit_.push_back({key, std::move(subject)});
-}
-void Transaction::LogicalRemoval(uint64_t blob) { audit_.push_back({{Table::Blob, blob}, {blob}, true}); }
-void Transaction::DiscardWrites() {
-  RollbackWrites();
-  audit_.clear();
-}
-void Transaction::PersistAudit(const Call& call, bool collection) {
-  if (audit_.empty()) return;
-  static const std::string origin = [] {
-    std::string id;
-    if (!kytestore::SystemUtil::RandomStorageId(id)) throw StoreFailure{{KYTESTORE_IO_ERROR, "audit process identity"}};
-    return id;
-  }();
-  std::string id;
-  if (!kytestore::SystemUtil::RandomStorageId(id)) throw StoreFailure{{KYTESTORE_IO_ERROR, "audit event identity"}};
-  // The same immutable key and event ordinal survive a crash between file sync and SQL acknowledgement.
-  const auto now = NowMicros();
-  constexpr size_t entries = 32;
-  for (size_t offset = 0; offset < audit_.size(); offset += entries) {
-    AuditBatch batch{origin, call.trace_id, collection};
-    const auto count = std::min(entries, audit_.size() - offset);
-    batch.events.assign(std::make_move_iterator(audit_.begin() + offset),
-                        std::make_move_iterator(audit_.begin() + offset + count));
-    Put({Table::GcAuditBatch, now, offset / entries, id}, std::move(batch));
-  }
-  audit_.clear();
 }
 
-static std::string AuditHex(std::string_view bytes) {
-  constexpr char digits[] = "0123456789abcdef";
-  std::string hex;
-  hex.reserve(2 * bytes.size());
-  for (unsigned char c : bytes) {
-    hex.push_back(digits[c >> 4]);
-    hex.push_back(digits[c & 15]);
-  }
-  return hex;
-}
-Status MetadataGc::AppendAuditFile(std::string_view path, uint64_t ns, const StoreKey& key, const AuditBatch& batch) {
+void MetadataRemovalLog::Write(const Call& call, bool collection) const noexcept {
+  if (dropped_)
+    LOG(WARNING, "event=metadata_removal_log_dropped namespace_id=%" PRIu64 " count=%zu", call.namespace_id, dropped_);
+  if (entries_.empty() || !kytestore::logging::Enabled(kytestore::logging::Level::INFO)) return;
   static constexpr std::array names{"sequence",      "session", "blob",      "name",     "alias",
                                     "owner_blob",    "group",   "mapping",   "physical", "operation",
                                     "work",          "ready",   "disk",      "reclaim",  "session_expiry",
-                                    "removal_lease", "gc_due",  "gc_member", "gc_state", "gc_audit_batch"};
-  std::string lines;
-  for (size_t i = 0; i < batch.events.size(); ++i) {
-    const auto& [k, s, tombstone] = batch.events[i];
-    if (size_t(k.table) >= names.size()) return {KYTESTORE_CORRUPTION, "invalid MS audit family"};
-    const bool index = k.table == Table::Ready || k.table == Table::SessionExpiry || k.table == Table::GcDue;
-    lines += "event=" + std::string(tombstone ? "blob_logically_deleted" : "metadata_removed") +
-             " namespace_id=" + std::to_string(ns) + " time_us=" + std::to_string(key.owner) + " batch=" + key.name +
-             " part=" + std::to_string(key.index) + " entry=" + std::to_string(i) + " origin=" + batch.origin +
-             " trace_id=" + std::to_string(batch.trace_id) + " family=" + names[size_t(k.table)] +
-             " owner=" + std::to_string(k.owner) + " index=" + std::to_string(k.index) +
-             " suffix_hex=" + AuditHex(k.name) + " reason=" +
-             (batch.collection ? "collection"
-              : index          ? "index_update"
-                               : "lifecycle") +
-             " blob_id=" + std::to_string(s.blob) + " group_id=" + std::to_string(s.group) +
-             " task_id=" + std::to_string(s.task) + " unique_id=" + std::to_string(s.uid) +
-             " revision=" + std::to_string(s.revision) + " node_id_hex=" + AuditHex(s.target.node_id) +
-             " disk_id_hex=" + AuditHex(s.target.disk_id) + "\n";
+                                    "removal_lease", "gc_due",  "gc_member", "gc_state"};
+  static_assert(names.size() == size_t(Table::GcState) + 1);
+  // Hex preserves arbitrary key bytes. Bound each fragment so the common logger can fit even a maximum-length name.
+  constexpr char hex[] = "0123456789abcdef";
+  constexpr size_t fragment = 512;
+  static std::atomic<uint64_t> next_fragmented_key{1};
+  const auto now = kytestore::SystemUtil::UnixMicros();
+  for (const auto& [key, subject, tombstone] : entries_) {
+    const bool index = key.table == Table::Ready || key.table == Table::SessionExpiry || key.table == Table::GcDue;
+    const char* reason = collection ? "collection" : index ? "index_update" : "lifecycle";
+    const auto parts = std::max<size_t>(1, (key.name.size() + fragment - 1) / fragment);
+    // Distinguish interleaved fragments for different names with identical numeric keys in this MS process.
+    const auto key_id = parts > 1 ? next_fragmented_key.fetch_add(1, std::memory_order_relaxed) : 0;
+    for (size_t i = 0; i < parts; ++i) {
+      const auto bytes = std::string_view(key.name).substr(i * fragment, fragment);
+      char suffix[2 * fragment + 1];
+      auto* pos = suffix;
+      for (unsigned char byte : bytes) {
+        *pos++ = hex[byte >> 4];
+        *pos++ = hex[byte & 15];
+      }
+      *pos = 0;
+      const kytestore::logging::Fields fields{subject.uid, subject.target.node_id, subject.target.disk_id};
+      LOG(INFO, fields,
+          "event=%s namespace_id=%" PRIu64 " time_us=%" PRIu64 " trace_id=%" PRIu64 " family=%s owner=%" PRIu64
+          " index=%" PRIu64 " reason=%s blob_id=%" PRIu64 " group_id=%" PRIu64 " task_id=%" PRIu64 " revision=%" PRIu64
+          " key_id=%" PRIu64 " key_part=%zu/%zu suffix_hex=%s",
+          tombstone ? "blob_logically_deleted" : "metadata_removed", call.namespace_id, now, call.trace_id,
+          names[size_t(key.table)], key.owner, key.index, reason, subject.blob, subject.group, subject.task,
+          subject.revision, key_id, i + 1, parts, suffix);
+    }
   }
-  const std::filesystem::path file(path);
-  const auto parent = file.has_parent_path() ? file.parent_path() : std::filesystem::path(".");
-  const auto name = file.filename();
-  const int dir = ::open(parent.c_str(), O_DIRECTORY | O_RDONLY | O_CLOEXEC);
-  if (dir < 0) return {KYTESTORE_IO_ERROR, "cannot open MS audit directory errno=" + std::to_string(errno)};
-  const int fd = ::openat(dir, name.c_str(), O_RDWR | O_APPEND | O_CREAT | O_CLOEXEC, 0640);
-  // Multiple processes may use the same configured file. A failed/partial last line stays distinguishable on retry.
-  bool ok = fd >= 0 && ::flock(fd, LOCK_EX | LOCK_NB) == 0;
-  struct stat statbuf {};
-  ok = ok && ::fstat(fd, &statbuf) == 0 && S_ISREG(statbuf.st_mode);
-  if (ok && statbuf.st_size) {
-    char last;
-    ok = ::pread(fd, &last, 1, statbuf.st_size - 1) == 1;
-    if (ok && last != '\n') ok = ::write(fd, "\n", 1) == 1;
-  }
-  for (std::string_view remaining(lines); ok && !remaining.empty();) {
-    auto n = ::write(fd, remaining.data(), remaining.size());
-    if (n < 0 && errno == EINTR) continue;
-    if (n <= 0)
-      ok = false;
-    else
-      remaining.remove_prefix(static_cast<size_t>(n));
-  }
-  ok = ok && ::fdatasync(fd) == 0 && ::fsync(dir) == 0;
-  const int error = errno;
-  if (fd >= 0) ::close(fd);
-  ::close(dir);
-  return ok ? Status{}
-            : Status{KYTESTORE_IO_ERROR, "MS deletion audit append or sync failed errno=" + std::to_string(error)};
 }
 }  // namespace kyte::meta

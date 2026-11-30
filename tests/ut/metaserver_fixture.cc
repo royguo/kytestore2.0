@@ -130,15 +130,17 @@ Status MemoryStore::Background(const Call& call, bool write, const std::function
 Status MemoryStore::Execute(const Call& call, bool write, bool gc, const std::function<Status(Transaction&)>& fn) {
   auto s = faults_.Check(write ? "ms.store.begin" : "ms.store.read");
   if (!s.ok()) return s;
-  std::lock_guard lock(mutex_);
+  std::unique_lock lock(mutex_);
   Batch tx(*this, call.namespace_id, write);
   s = fn(tx);
   if (!s.ok() || !write) return s;
-  tx.PersistAudit(call, gc);
   s = faults_.Check("ms.store.before_commit");
   if (!s.ok()) return s;
   tx.Commit();
-  return faults_.Check("ms.store.after_commit");
+  s = faults_.Check("ms.store.after_commit");
+  lock.unlock();
+  if (s.ok()) tx.TakeRemovalLog().Write(call, gc);
+  return s;
 }
 RootClient::RootClient(Faults& faults) : faults_(faults) {
   for (unsigned i = 0; i < 15; ++i) {

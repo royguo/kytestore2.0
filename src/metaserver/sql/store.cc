@@ -157,10 +157,9 @@ class SqlTransaction final : public Transaction {
     BeforeWrite(key);
     auto encoded = RowCodec::Key(key);
     auto value = RowCodec::Encode(ns_, encoded, row);
-    const auto sql =
-        key.table == Table::GcAuditBatch ? "INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?)"
-        : db_.Postgres()                 ? "INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?) "
-                                           "ON CONFLICT(namespace_id,record_key) DO UPDATE SET body=excluded.body"
+    const auto sql = db_.Postgres()
+                         ? "INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?) "
+                           "ON CONFLICT(namespace_id,record_key) DO UPDATE SET body=excluded.body"
                          : "INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?) AS new ON DUPLICATE KEY "
                            "UPDATE body=new.body";
     Require(db_.Write(sql, {ns_, SqlBytes{encoded}, SqlBytes{value}}));
@@ -215,7 +214,7 @@ class SqlTransaction final : public Transaction {
     for (const auto& key : keys) BeforeWrite(key);
     uint64_t affected = 0;
     Require(db_.WriteBound("DELETE FROM ms_records WHERE " + predicate, params, &affected));
-    // Each selected index belongs to a locked ticket. A mismatch must roll back both the claim and its audit.
+    // Each selected index belongs to a locked ticket. A mismatch must roll back the claim.
     if (affected != keys.size()) throw StoreFailure{{KYTESTORE_CONFLICT, "ready index changed during batch"}};
     for (const auto& key : keys) {
       cache_.insert_or_assign(key, std::nullopt);
@@ -341,9 +340,8 @@ class SqlTransaction final : public Transaction {
   }
   void BeforeWrite(const StoreKey& key) {
     if (!writable_) throw StoreFailure{{KYTESTORE_CONFLICT, "write in a read-only MS transaction"}};
-    if (access_ == MetadataStore::Access::ClaimWork && key.table != Table::Ready && key.table != Table::Work &&
-        key.table != Table::GcAuditBatch)
-      throw StoreFailure{{KYTESTORE_INTERNAL, "work claim may only update tickets and their audit records"}};
+    if (access_ == MetadataStore::Access::ClaimWork && key.table != Table::Ready && key.table != Table::Work)
+      throw StoreFailure{{KYTESTORE_INTERNAL, "work claim may only update tickets and their ready indexes"}};
     if (!savepoint_) {
       Require(db_.Savepoint());
       savepoint_ = true;
@@ -400,7 +398,7 @@ void SqlMetadataStore::LogFailure(const Call& call, bool writable, const char* s
 
 Status SqlMetadataStore::Schema(bool apply) {
   using namespace metastore;
-  static_assert(RecordFormat::kVersion == 12, "Bump the MS schema version when changing stored rows");
+  static_assert(RecordFormat::kVersion == 13, "Bump the MS schema version when changing stored rows");
   static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 1041);
   static constexpr SqlColumn columns[] = {
       {"namespace_id", "bigint unsigned"}, {"record_key", "varbinary(1041)"}, {"body", "mediumblob"}};
@@ -555,9 +553,10 @@ Status SqlMetadataStore::Execute(const Call& call, Access access, const Action& 
   };
   const auto timeout = Status{KYTESTORE_DEADLINE_EXCEEDED, "MS deadline expired before commit"};
   if (expired()) return timeout;
-  std::unique_ptr<SqlSession> db;
+  MetadataRemovalLog removals;
   const char* stage = "acquire";
   try {
+    std::unique_ptr<SqlSession> db;
     SqlTransaction::Require((background ? background_pool_ : pool_).Acquire(db));
     stage = "begin";
     if (access == Access::GcWrite) isolation = SqlSession::Isolation::Serializable;
@@ -573,7 +572,6 @@ Status SqlMetadataStore::Execute(const Call& call, Access access, const Action& 
     SqlTransaction tx(*db, namespace_id_, access);
     stage = "records";
     auto result = action(tx);
-    if (result.ok() && writable) tx.PersistAudit(call, background);
     // Check the primary again after lock waits, before publishing either data or a business rejection.
     stage = "authority";
     SqlTransaction::Authority(*db, pin_schema);
@@ -595,12 +593,15 @@ Status SqlMetadataStore::Execute(const Call& call, Access access, const Action& 
       if (!writable && committed.code == KYTESTORE_OUTCOME_UNKNOWN) committed.code = KYTESTORE_UNAVAILABLE;
       throw StoreFailure{std::move(committed)};
     }
-    return {};
+    removals = tx.TakeRemovalLog();
   } catch (const StoreFailure& failure) {
     LogFailure(call, writable, stage, failure);
     return failure.status;
   } catch (const std::bad_alloc&) {
     return {KYTESTORE_OUT_OF_MEMORY, "MS metastore transaction allocation failed"};
   }
+  // The database lease and row locks are released before writing to the process log.
+  removals.Write(call, background);
+  return {};
 }
 }  // namespace kyte::meta

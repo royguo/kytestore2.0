@@ -74,9 +74,9 @@ MetadataGc::Result MetadataGc::SweepGroup(Transaction& tx, uint64_t id, uint64_t
         continue;
       }
     }
-    AuditIdentity who{blob, id, task_id, unit.unique_id, w.ticket.decision_revision, unit.target};
+    const RemovalIdentity who{blob, id, task_id, unit.unique_id, w.ticket.decision_revision, unit.target};
     tx.Erase(ticket, who);
-    tx.Erase(member, std::move(who));
+    tx.Erase(member, who);
   }
   if (members.size() == kTaskPage) return Result::More;
   cursor = 0;
@@ -124,43 +124,9 @@ MetadataGc::Result MetadataGc::Sweep(Transaction& tx, Table type, uint64_t id, u
     RecordFormat::Invalid();
   return Result::Done;
 }
-Status MetadataGc::Relay(const Call& c, const GcStateRecord& held, const Sink& sink, GcRound& round) {
-  std::vector<StoreKey> keys;
-  auto s = store_.Background(c, false, [&](Transaction& tx) -> Status {
-    keys = tx.Keys({Table::GcAuditBatch}, {Table::GcAuditBatch, UINT64_MAX, UINT64_MAX}, kAuditPage);
-    return {};
-  });
-  if (!s.ok()) return s;
-  audit_depth_.store(keys.size(), std::memory_order_relaxed);
-  if (keys.empty()) return {};
-  std::vector<StoreKey> written;
-  uint32_t count = 0;
-  for (const auto& key : keys) {
-    AuditBatch batch;
-    s = store_.Background(c, false, [&](Transaction& tx) -> Status {
-      if (const auto* row = tx.Get<AuditBatch>(key)) batch = *row;
-      return {};
-    });
-    if (!s.ok()) return s;
-    if (batch.events.empty()) continue;
-    s = sink(c.namespace_id, key, batch);
-    if (!s.ok()) return s;
-    written.push_back(key);
-    count += batch.events.size();
-  }
-  s = store_.Background(c, true, [&](Transaction& tx) -> Status {
-    if (!Authorized(held, tx.Required<GcStateRecord>(kLeaseKey), tx.NowMicros()))
-      return {KYTESTORE_BUSY, "MS GC lease changed during audit delivery"};
-    for (const auto& key : written) tx.Erase(key);
-    return {};
-  });
-  if (s.ok()) round.audited = count;
-  round.busy = keys.size() == kAuditPage;
-  return s;
-}
-Status MetadataGc::Run(const Call& c, std::string_view worker, const Sink& sink, GcRound& round) {
+Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
   round = {};
-  if (worker.empty() || !sink || !c.timeout_us) return {KYTESTORE_INVALID_ARGUMENT, "invalid MS GC round"};
+  if (worker.empty() || !c.timeout_us) return {KYTESTORE_INVALID_ARGUMENT, "invalid MS GC round"};
   const auto start = std::chrono::steady_clock::now();
   GcStateRecord held;
   auto execute = [&]() -> Status {
@@ -179,8 +145,6 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, const Sink& sink,
       return {};
     });
     if (!s.ok() || held.worker != worker) return s;
-    s = Relay(c, held, sink, round);
-    if (!s.ok() || round.busy) return s;  // Drain audit pressure before producing more deletion events.
     std::vector<StoreKey> keys;
     s = store_.Background(c, false, [&](Transaction& tx) -> Status {
       const auto now = tx.NowMicros();
@@ -228,7 +192,7 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, const Sink& sink,
           ++round.collected;
         else
           ++round.deferred;
-        round.busy = true;  // A committed erasure also leaves an audit batch to deliver.
+        if (result == Result::More) round.busy = true;
       }
     }
     return {};
@@ -246,7 +210,6 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, const Sink& sink,
   collected_ += round.collected;
   deferred_ += round.deferred;
   contended_ += round.contended;
-  delivered_ += round.audited;
   if (!s.ok()) ++failed_;
   elapsed_us_ +=
       std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
@@ -254,15 +217,12 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, const Sink& sink,
 }
 void MetadataGc::Metrics(protocol::OpenMetricsCounters& out) const {
   out.Gauge("kytestore_metaserver_metadata_gc_oldest_due_age_microseconds", oldest_due_age_us_.load());
-  out.Gauge("kytestore_metaserver_metadata_gc_audit_backlog_lower_bound", audit_depth_.load());
   out.Family("kytestore_metaserver_metadata_gc_candidates");
   out.Sample(collected_.load(), {{"result", "collected"}});
   out.Sample(deferred_.load(), {{"result", "deferred"}});
   out.Sample(contended_.load(), {{"result", "contended"}});
   out.Family("kytestore_metaserver_metadata_gc_errors");
   out.Sample(failed_.load());
-  out.Family("kytestore_metaserver_metadata_gc_audit_events");
-  out.Sample(delivered_.load());
   out.Family("kytestore_metaserver_metadata_gc_elapsed_microseconds");
   out.Sample(elapsed_us_.load());
 }

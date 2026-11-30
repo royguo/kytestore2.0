@@ -1,15 +1,13 @@
 #include "kytestore/log.h"
 
-#include <unistd.h>
-
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <filesystem>
 #include <thread>
 #include <vector>
+
+#include "stderr_capture.h"
 namespace kytestore::tests::log {
 int Entry(int, char**) {
   using namespace kytestore::logging;
@@ -25,13 +23,7 @@ int Entry(int, char**) {
     });
   for (auto& thread : threads) thread.join();
   assert(accepted == 1);
-  auto path = (std::filesystem::temp_directory_path() / "kytestore-log-XXXXXX").string();
-  const int fd = ::mkstemp(path.data());
-  assert(fd >= 0 && ::unlink(path.c_str()) == 0);
-  FILE* captured = ::fdopen(fd, "w+");
-  assert(captured);
-  const int old = dup(STDERR_FILENO);
-  assert(old >= 0 && dup2(fileno(captured), STDERR_FILENO) >= 0);
+  StderrCapture capture;
   unsigned formatted = 0;
   for (unsigned i = 0; i < 1000; ++i) LOG_EVERY_N_SECONDS(WARNING, 30, "sparse message %u", ++formatted);
   assert(formatted == 1);
@@ -39,15 +31,12 @@ int Entry(int, char**) {
   LOG_EVERY_N_SECONDS(WARNING, 30, "disabled %u", ++formatted);
   assert(formatted == 1);
   SetLevel(Level::INFO);
-  std::fflush(stderr);
-  assert(dup2(old, STDERR_FILENO) >= 0);
-  close(old);
-  std::rewind(captured);
-  char line[4096];
-  assert(std::fgets(line, sizeof(line), captured));
-  assert(std::strstr(line, "WARNING") && std::strstr(line, "sparse message 1"));
-  assert(!std::fgets(line, sizeof(line), captured));
-  std::fclose(captured);
+  const Fields target{1, "node\nA", "disk\rB"};
+  LOG(INFO, target, "target logged");
+  const auto text = capture.Finish();
+  assert(text.find("WARNING") != text.npos && text.find("sparse message 1") != text.npos);
+  assert(text.find("node_id=node A disk_id=disk B unique_id=1") != text.npos);
+  assert(std::count(text.begin(), text.end(), '\n') == 2);
   std::puts("PASS log rate boundary, concurrent election, suppressed formatting, disabled level");
   return 0;
 }

@@ -2,6 +2,7 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <numeric>
@@ -224,8 +225,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   const bool mixed = assisted || workload == "mixed";
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
-  Require(options.backend == "postgres" && options.pool_size == 8,
-          "requires a private PostgreSQL database with default pool 8");
+  Require(options.backend == "postgres", "requires a private PostgreSQL database");
   std::vector<ChunkServerEndpoint> seeds;
   Check(kyte::root::MembershipPolicy::ParseEndpoints(root, seeds));
   kyte::root::RootServerClient rs(seeds);
@@ -244,6 +244,12 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   ReadyDisks disks;
   kyte::v2::MetaServer host;
   kyte::v2::MetaServerNetworkOptions network;
+  if (const auto* value = std::getenv("KYTE_BENCH_MS_RPC_WORKERS")) {
+    uint64_t parsed = 0;
+    Require(kytestore::SystemUtil::ParseUnsigned(value, parsed) && parsed > 0 && parsed <= 128,
+            "MS needs between 1 and 128 RPC workers");
+    network.workers = static_cast<unsigned>(parsed);
+  }
   network.rootserver_endpoints = seeds;
   network.port = 0;
   ServiceOptions service;
@@ -384,7 +390,7 @@ int main(int argc, char** argv) try {
       (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed" &&
        std::string_view(argv[2]) != "writer-seals") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
-      !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 512 ||
+      !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 4096 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
       (argc >= 7 && (!kytestore::SystemUtil::ParseUnsigned(argv[6], workers) || !workers ||
                      workers > kyte::meta::ServiceOptions::kMaxPhysicalWorkers)) ||

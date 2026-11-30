@@ -11,6 +11,18 @@
 namespace kytestore::tests::meta_fixture {
 using namespace kyte::meta;
 
+// A cold ID-range refill can win a row after a SERIALIZABLE transaction took its snapshot.
+// Retry only this native PostgreSQL conflict. Callers capture a single operation ID across attempts.
+template <class Fn>
+Status RetryConcurrentUpdate(const Fn& fn) {
+  for (unsigned attempt = 0;; ++attempt) {
+    auto s = fn();
+    if (attempt == 3 || s.code != KYTESTORE_BUSY || s.cause_code != KYTESTORE_CONFLICT ||
+        s.message.find("could not serialize access due to concurrent update") == std::string::npos)
+      return s;
+  }
+}
+
 class Faults {
  public:
   void Once(std::string site, kytestore_status_t code);

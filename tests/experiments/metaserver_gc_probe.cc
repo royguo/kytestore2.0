@@ -27,7 +27,7 @@ static void Inventory(kyte::metastore::MysqlPool& pool, std::string_view phase) 
                 {}, rows));
   for (const auto& row : rows) std::cout << phase << ',' << *row[0] << ',' << *row[1] << ',' << *row[2] << '\n';
 }
-static int Churn(const char* audit_file) {
+static int Churn() {
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   SqlMetadataStore store(options, 7);
@@ -64,15 +64,12 @@ static int Churn(const char* audit_file) {
   std::cout << "phase,family,rows,encoded_key_and_body_bytes\n";
   Inventory(sql, "before");
   const auto started = Clock::now();
-  const auto sink = [&](uint64_t ns, const StoreKey& key, const AuditBatch& batch) {
-    return MetadataGc::AppendAuditFile(audit_file, ns, key, batch);
-  };
   for (;;) {
     if (Clock::now() - started > std::chrono::minutes(5)) throw std::runtime_error("GC backlog did not drain");
     Check(f.a->Maintain(f.call, 16));
     GcRound r;
-    Check(f.b->Collector().Run(f.call, "probe", sink, r));
-    if (!r.busy && !r.audited) {
+    Check(f.b->Collector().Run(f.call, "probe", r));
+    if (!r.busy) {
       bool done = false;
       Check(store.Run(f.call, false, [&](Transaction& tx) -> Status {
         done = tx.Range({Table::Session}, {Table::Physical, UINT64_MAX}, 1).empty() &&
@@ -154,17 +151,14 @@ static int ConcurrentCreates() {
   return 0;
 }
 // Each invocation needs a fresh private schema. Both arms create the same durable backlog and use the actual MS API.
-static int Run(bool enabled, const char* audit_file) {
+static int Run(bool enabled) {
   kyte::metastore::MetaStoreOptions db;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(db));
   SqlMetadataStore store(db, 7);
   Check(store.ApplySchema());
   Fixture f(store, store, 7);
-  const auto sink = [audit_file](uint64_t ns, const StoreKey& key, const AuditBatch& batch) {
-    return MetadataGc::AppendAuditFile(audit_file, ns, key, batch);
-  };
   GcRound pass;
-  for (unsigned i = 0; i < 4; ++i) Check(f.a->Collector().Run(f.call, "probe", sink, pass));
+  for (unsigned i = 0; i < 4; ++i) Check(f.a->Collector().Run(f.call, "probe", pass));
   // Old tombstones and their due keys are injected directly to isolate GC contention from physical deletion cost.
   constexpr size_t backlog = 4096, samples = 320;
   for (size_t page = 0; page < backlog; page += 64)
@@ -194,14 +188,13 @@ static int Run(bool enabled, const char* audit_file) {
   uint64_t end = 0;
   Check(f.a->CheckinChunk(f.call, pos, data, end));
   std::atomic<bool> stop{false};
-  uint64_t collected = 0, audited = 0, errors = 0;
+  uint64_t collected = 0, errors = 0;
   std::thread worker([&] {
     while (enabled && !stop.load()) {
       const auto started = Clock::now();
-      const auto s = f.b->Collector().Run(f.call, "probe", sink, pass);
+      const auto s = f.b->Collector().Run(f.call, "probe", pass);
       errors += !s.ok();
       collected += pass.collected;
-      audited += pass.audited;
       std::this_thread::sleep_for(
           MetadataGc::NextDelay(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started)));
     }
@@ -231,16 +224,16 @@ static int Run(bool enabled, const char* audit_file) {
     auto& us = latencies[k];
     std::ranges::sort(us);
     std::cout << (enabled ? "on" : "off") << ',' << ops[k] << ',' << samples << ',' << us[samples / 2] << ','
-              << us[(99 * samples - 1) / 100] << ',' << samples * 3 / elapsed << ',' << collected << ',' << audited
-              << ',' << errors << '\n';
+              << us[(99 * samples - 1) / 100] << ',' << samples * 3 / elapsed << ',' << collected << ',' << errors
+              << '\n';
   }
-  return errors || (enabled && (!collected || !audited));
+  return errors || (enabled && !collected);
 }
 }  // namespace kytestore::experiments::metadata_gc
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "create-contention")
     return kytestore::experiments::metadata_gc::ConcurrentCreates();
-  if (argc == 3 && std::string_view(argv[1]) == "churn") return kytestore::experiments::metadata_gc::Churn(argv[2]);
-  if (argc != 3 || (std::string_view(argv[1]) != "on" && std::string_view(argv[1]) != "off")) return 2;
-  return kytestore::experiments::metadata_gc::Run(std::string_view(argv[1]) == "on", argv[2]);
+  if (argc == 2 && std::string_view(argv[1]) == "churn") return kytestore::experiments::metadata_gc::Churn();
+  if (argc != 2 || (std::string_view(argv[1]) != "on" && std::string_view(argv[1]) != "off")) return 2;
+  return kytestore::experiments::metadata_gc::Run(std::string_view(argv[1]) == "on");
 }

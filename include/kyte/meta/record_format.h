@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 12;
+  static constexpr uint8_t kVersion = 13;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -32,12 +32,6 @@ class RecordFormat {
       io(v.table, v.owner, v.index, v.name);
     else if constexpr (std::is_same_v<U, GcStateRecord>)
       io(v.worker, v.generation, v.expires_us);
-    else if constexpr (std::is_same_v<U, AuditIdentity>)
-      io(v.blob, v.group, v.task, v.uid, v.revision, v.target.node_id, v.target.disk_id);
-    else if constexpr (std::is_same_v<U, AuditEvent>)
-      io(v.key, v.subject, v.tombstone);
-    else if constexpr (std::is_same_v<U, AuditBatch>)
-      io(v.origin, v.trace_id, v.collection, v.events);
     else if constexpr (std::is_same_v<U, SessionRecord>)
       io(v.expires, v.renew_sn, v.closed);
     else if constexpr (std::is_same_v<U, OperationRecord>)
@@ -248,8 +242,6 @@ class RecordFormat {
         return 6;
       case Table::GcState:
         return 7;
-      case Table::GcAuditBatch:
-        return 8;
       default:
         return 0;
     }
