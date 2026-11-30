@@ -311,6 +311,9 @@ Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequ
   const v2::local::IoDeadline deadline(m.call.timeout_us);
   PlacementInputs deferred;
   GroupPlacement placement;
+  // A directory refresh can retire this snapshot during selection. Drop the last reference after the
+  // transaction releases its locks so destroying a large cluster directory cannot stall catalog writers.
+  std::shared_ptr<const PlacementPolicy> snapshot;
   Arguments args;
   args.Add(r.position).Add(r.predecessor).Add(r.replace_candidate).Add(r.failed_create_slots);
   // Decide claims or replays the operation before touching the writer or consulting placement.
@@ -339,8 +342,9 @@ Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequ
       if (!s.ok()) return s;
       // A healthy group selects from an immutable index. Recovery placement can search for spares and runs outside.
       if (b.active && !b.last_frozen_group && !r.replace_candidate) {
-        if (auto policy = placement_.Cached(inputs.slots)) {
-          s = inputs.Select(*policy, id, m.operation_id, placement.disks);
+        snapshot = placement_.Cached(inputs.slots);
+        if (snapshot) {
+          s = inputs.Select(*snapshot, id, m.operation_id, placement.disks);
           if (!s.ok()) return s;
           placement.first_id = ids_.TryNext(IdKind::Chunk, inputs.id_count);
         }
@@ -357,6 +361,7 @@ Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequ
   };
   auto s = Decide(m, MutationMethod::PrepareChunkGroup, id.low, args, out, prepare);
   if (!deferred.slots || s.code != KYTESTORE_CANCELLED) return s;
+  snapshot.reset();
   // The local cancellation rolled back the provisional operation receipt. Refill or contact RS with no catalog
   // locks, then replay the same operation and recheck the writer, predecessor and replacement within the original
   // budget.

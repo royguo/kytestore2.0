@@ -70,6 +70,7 @@ void DirectoryRefresh() {
   root.disks = Directory(nodes, 2);
   PlacementDirectory cache(root, 5'000'000);
   const Call call{7, 1'000'000};
+  assert(!cache.Cached(1) && !root.list_calls);
   std::barrier gate(8);
   std::vector<std::thread> threads;
   for (unsigned i = 0; i < 8; ++i) {
@@ -83,6 +84,7 @@ void DirectoryRefresh() {
   assert(root.list_calls == 3);
   std::shared_ptr<const PlacementPolicy> view;
   assert(cache.Refresh(call).ok() && cache.Get(call, 14, view).ok() && root.list_calls == 3);
+  assert(cache.Cached(nodes) == view && !cache.Cached(nodes + 1) && root.list_calls == 3);
   Disks plan;
   assert(view->Select(14, 42, plan).ok());
   const auto stable = view;
@@ -96,9 +98,13 @@ void DirectoryRefresh() {
   root.disks[0].remaining_lease_us = 20'000;
   PlacementDirectory expiring(root, 5'000'000);
   assert(expiring.Get(call, 2, view).ok() && view->NodeCount() == 2);
+  const auto pinned = view;
+  const auto fetches = root.list_calls.load();
   root.disks[0].accepts_new_groups = false;
   std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  assert(!expiring.Cached(1) && root.list_calls == fetches);
   assert(expiring.Get(call, 2, view).ok());
+  assert(pinned != view && pinned->NodeCount() == 2 && expiring.Cached(1) == view && !expiring.Cached(2));
   assert(view->Select(2, 1, plan).code == KYTESTORE_UNAVAILABLE);
   assert(view->Select(1, 1, plan).ok() && plan.front().disk_id == root.disks.back().disk_id);
 }
