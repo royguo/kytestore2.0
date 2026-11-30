@@ -69,7 +69,9 @@ void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
   }
   if (mappings.size() < group_limit) tx.Erase(job);
 }
-void Service::AppendHealthySeals(Transaction& tx, const GroupRecord& g, uint64_t first_task, StorePage& tickets) {
+void Service::AppendHealthySeals(Transaction& tx, const GroupRecord& g, uint64_t first_task, StorePage& tickets,
+                                 std::vector<GroupSealNotice>* notices) {
+  if (notices) notices->push_back({g.chunk.plan.key.chunk_id, first_task, g.chunk.seal_revision, g.chunk.seal_time});
   for (const auto& slot : g.chunk.plan.replicas) {
     SealWork seal{BlobValidation::SealedUnitEnd(g.chunk, slot.slot), g.chunk.seal_time};
     const auto task = first_task + slot.slot;
@@ -78,8 +80,13 @@ void Service::AppendHealthySeals(Transaction& tx, const GroupRecord& g, uint64_t
               g.chunk.seal_time, &tickets);
   }
 }
-void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
+void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped, std::vector<GroupSealNotice>* notices) {
   auto g = Group(tx, b.active);
+  FinalizeActiveGroup(tx, b, g, mapped, notices);
+  if (mapped) Save(tx, g);
+}
+void Service::FinalizeActiveGroup(Transaction& tx, BlobRecord& b, GroupRecord& g, uint64_t mapped,
+                                  std::vector<GroupSealNotice>* notices) {
   if (g.freeze_operation_id) b.last_frozen_group = b.active;
   b.active = 0;
   b.state.sealed_prefix_end = g.chunk.plan.blob_start + mapped;
@@ -98,7 +105,7 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
   if (batch) {
     StorePage tickets;
     tickets.reserve(3 * slots.size());
-    AppendHealthySeals(tx, g, ids_.TakeInTransaction(tx, IdKind::Task, slots.size()), tickets);
+    AppendHealthySeals(tx, g, ids_.TakeInTransaction(tx, IdKind::Task, slots.size()), tickets, notices);
     tx.InsertNew(std::move(tickets));
   } else {
     for (size_t i = 0; i < slots.size(); ++i) {
@@ -137,7 +144,6 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
   g.fences.clear();
   g.fence_tasks.clear();
   tx.Put({Table::Mapping, b.state.blob.low, g.chunk.plan.blob_start}, g.chunk.plan.key.chunk_id);
-  Save(tx, g);
 }
 Status Service::RecordChunkTrim(const Mutation& m, uint64_t id, uint64_t revision,
                                 std::span<const DiscardedPages> ranges, TrimDecision& out) {
@@ -191,6 +197,8 @@ Status Service::RecordChunkTrim(const Mutation& m, uint64_t id, uint64_t revisio
 }
 
 void Service::ReleaseWriter(Transaction& tx, BlobRecord& b) {
+  // The final mapping and adopted EOF are installed before ownership is released, including after takeover.
+  b.state.published_end = b.state.sealed_prefix_end;
   tx.Erase({Table::OwnerBlob, b.owner, b.state.blob.low});
   b.owner = 0;
   b.private_writer = false;
@@ -199,7 +207,7 @@ void Service::ReleaseWriter(Transaction& tx, BlobRecord& b) {
 }
 void Service::BeginFence(Transaction& tx, BlobRecord& b) {
   if (b.recovering) return;
-  if (b.private_writer && !b.active) {
+  if (b.private_writer) {
     if (b.staged) {
       // Refill receipts already prove this contiguous prefix. Readers can observe it while the next
       // unfenced group is still being inspected, so publish a distinct routing revision now.
@@ -207,7 +215,9 @@ void Service::BeginFence(Transaction& tx, BlobRecord& b) {
       if (!s.ok()) throw StoreFailure{s};
       ++b.state.map_version;
     }
-    if (!b.grants.empty()) FenceNextGrant(tx, b);
+    if (b.active && !b.grants.empty() && b.grants.front() == b.active)
+      b.grants.erase(b.grants.begin());  // The already visible tail is now owned by the fence cursor.
+    if (!b.active && !b.grants.empty()) FenceNextGrant(tx, b);
   }
   if (!b.active) {
     DropCandidate(tx, b);
@@ -320,34 +330,6 @@ void Service::FinishRecovery(Transaction& tx, BlobRecord& b) {
   ++b.state.map_version;
   Save(tx, b);
 }
-bool Service::DurableThrough(Transaction& tx, const BlobRecord& b, uint64_t end) {
-  auto start = std::max(b.state.synced_end, b.state.first_valid_offset);
-  if (start >= end) return true;
-  auto floor = tx.Range({Table::Mapping, b.state.blob.low}, {Table::Mapping, b.state.blob.low, start}, 1, true);
-  if (floor.empty()) return false;
-  auto begin = floor.front().first;
-  while (start < end) {
-    const auto rows = tx.Range(begin, {Table::Mapping, b.state.blob.low, end - 1}, ReadMapBlock::kMaxGroups);
-    std::vector<uint64_t> ids;
-    ids.reserve(rows.size());
-    for (const auto& [key, row] : rows) ids.push_back(std::get<uint64_t>(row));
-    const auto groups = tx.ReadGroups(ids);
-    if (groups.empty() || groups.size() != rows.size())
-      throw StoreFailure{{KYTESTORE_CORRUPTION, "missing sealed groups in barrier range"}};
-    for (size_t i = 0; i < groups.size(); ++i) {
-      const auto& g = groups[i];
-      const auto at = rows[i].first.index;
-      if (g.state != GroupState::Sealed || g.chunk.plan.blob_start != at || at > start ||
-          g.chunk.mapped_length <= start - at || g.chunk.mapped_length > UINT64_MAX - at || g.durable.empty() ||
-          g.durable.size() != g.chunk.plan.replicas.size())
-        throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid sealed group in barrier range"}};
-      if (!std::all_of(g.durable.begin(), g.durable.end(), [](bool value) { return value; })) return false;
-      start = at + g.chunk.mapped_length;
-    }
-    begin = {Table::Mapping, b.state.blob.low, start};
-  }
-  return true;
-}
 void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end) {
   // Shortening a visible sealed extent preserves its original physical seal decision.
   const uint64_t id = b.state.blob.low;
@@ -382,7 +364,7 @@ void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end) {
     if (mappings.size() < ReadMapBlock::kMaxGroups) break;
   }
   b.state.sealed_prefix_end = end;
-  b.state.synced_end = std::min(b.state.synced_end, end);
+  b.state.published_end = std::min(b.state.published_end, end);
 }
 void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   if (!b.pending) return;
@@ -418,95 +400,106 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   Save(tx, b);
 }
 Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out) {
-  return CloseWriter(m, w, out, false);
+  return CloseWriter(m, w, out, nullptr);
 }
-Status Service::CloseHandle(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out) {
-  return CloseWriter(m, w, out, true);
+Status Service::CloseHandle(const Mutation& m, const WriterProgress& w, WriterCloseReply& out) {
+  out = {};
+  auto status = CloseWriter(m, w, out.decision, &out.seals);
+  if (!status.ok() || std::holds_alternative<Pending>(out.decision)) out.seals.clear();
+  return status;
 }
 Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out,
-                            bool close_idle_session) {
+                            std::vector<GroupSealNotice>* notices) {
+  out = {};
   const auto owner = w.position.owner.session_id;
   auto close_idle = [&](Transaction& tx) {
     // SDK write handles own a session. A shared control session can still have other live Blobs.
-    if (close_idle_session && tx.Range({Table::OwnerBlob, owner}, {Table::OwnerBlob, owner, UINT64_MAX}, 1).empty()) {
+    if (notices && tx.Range({Table::OwnerBlob, owner}, {Table::OwnerBlob, owner, UINT64_MAX}, 1).empty()) {
       const auto session = tx.Required<SessionRecord>({Table::Session, owner});
       EndSession(tx, owner, session);
     }
   };
-  return Decide(m, MutationMethod::CloseWriter, w.position.owner.blob.low, Arguments().Add(w).Add(close_idle_session),
-                out, [&](Transaction& tx, Change& change) -> Status {
-                  BlobRecord b;
-                  auto key = OpKey(w.position.owner.blob.low, m.operation_id);
-                  const auto* prior = tx.Get<BlobRecord>({Table::Blob, w.position.owner.blob.low});
-                  if (prior && prior->pending == key) {
-                    change.pending = true;
-                    return {};
-                  }
-                  auto s = WriterCheck(tx, w.position, b);
-                  if (!s.ok()) return s;
-                  if (b.private_writer != w.unpublished.has_value())
-                    return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
-                  if (b.private_writer) {
-                    if (w.outcome_unknown) {
-                      // Publish only the confirmed predecessors. Fence the uncertain group, preserving its last
-                      // confirmed extent as a floor. Both changes become visible in the same writer decision.
-                      const auto previous = b.state.sealed_prefix_end;
-                      s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, &w);
-                      if (!s.ok()) return s;
-                      if (b.state.sealed_prefix_end != previous) ++b.state.map_version;
-                      if (w.tail && w.tail->confirmed_length) {
-                        if (b.grants.empty()) return {KYTESTORE_CONFLICT, "uncertain private tail is missing"};
-                        auto tail = Group(tx, b.grants.front());
-                        s = Progress(tail, *w.tail);
+  Change committed;
+  auto status =
+      ChangeState(m, MutationMethod::CloseWriter, w.position.owner.blob.low, Arguments().Add(w).Add(bool(notices)),
+                  committed, [&](Transaction& tx, Change& change) -> Status {
+                    auto* hints = notices ? &change.notices : nullptr;
+                    BlobRecord b;
+                    auto key = OpKey(w.position.owner.blob.low, m.operation_id);
+                    const auto* prior = tx.Get<BlobRecord>({Table::Blob, w.position.owner.blob.low});
+                    if (prior && prior->pending == key) {
+                      change.pending = true;
+                      return {};
+                    }
+                    auto s = WriterCheck(tx, w.position, b);
+                    if (!s.ok()) return s;
+                    if (b.private_writer != w.unpublished.has_value())
+                      return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
+                    if (b.private_writer) {
+                      if (w.outcome_unknown) {
+                        // Publish only the confirmed predecessors. Fence the uncertain group, preserving its last
+                        // confirmed extent as a floor. Both changes become visible in the same writer decision.
+                        const auto previous = b.state.sealed_prefix_end;
+                        s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, &w);
                         if (!s.ok()) return s;
-                        Save(tx, tail);
+                        if (b.state.sealed_prefix_end != previous) ++b.state.map_version;
+                        if (w.tail && w.tail->confirmed_length) {
+                          if (b.grants.empty()) return {KYTESTORE_CONFLICT, "uncertain private tail is missing"};
+                          auto tail = Group(tx, b.grants.front());
+                          s = Progress(tail, *w.tail);
+                          if (!s.ok()) return s;
+                          Save(tx, tail);
+                        }
+                        b.pending = key;
+                        BeginFence(tx, b);
+                        change.pending = true;
+                      } else {
+                        s = PublishPrivate(tx, b, w, true, 0, hints);
+                        if (s.ok()) {
+                          close_idle(tx);
+                          change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
+                        }
+                      }
+                      return s;
+                    }
+                    // With an unresolved Append, persist the close intent so maintenance can fence the group
+                    // and finish this same operation after collecting the ChunkServers' observed lengths.
+                    if (w.outcome_unknown && b.active) {
+                      if (!w.tail && w.position.map_version != b.state.map_version)
+                        return {KYTESTORE_CONFLICT, "unbound close refers to an older active-group view"};
+                      if (w.tail) {
+                        auto g = Group(tx, b.active);
+                        s = Progress(g, *w.tail);
+                        if (!s.ok()) return s;
+                        Save(tx, g);
                       }
                       b.pending = key;
+                      b.requested_end = 0;
                       BeginFence(tx, b);
                       change.pending = true;
-                    } else {
-                      s = PublishPrivate(tx, b, w, true, 0, 0);
-                      if (s.ok()) {
-                        close_idle(tx);
-                        change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
-                      }
+                      return {};
                     }
-                    return s;
-                  }
-                  // With an unresolved Append, persist the close intent so maintenance can fence the group
-                  // and finish this same operation after collecting the ChunkServers' observed lengths.
-                  if (w.outcome_unknown && b.active) {
-                    if (!w.tail && w.position.map_version != b.state.map_version)
-                      return {KYTESTORE_CONFLICT, "unbound close refers to an older active-group view"};
-                    if (w.tail) {
-                      auto g = Group(tx, b.active);
-                      s = Progress(g, *w.tail);
-                      if (!s.ok()) return s;
-                      Save(tx, g);
-                    }
-                    b.pending = key;
-                    b.requested_end = 0;
-                    BeginFence(tx, b);
-                    change.pending = true;
+                    // A clean close can publish the acknowledged prefix and release the lease together.
+                    s = SetProgress(tx, b, w);
+                    if (!s.ok()) return s;
+                    if (b.active) Seal(tx, b, w.tail->confirmed_length, hints);
+                    DropCandidate(tx, b);
+                    ReleaseWriter(tx, b);
+                    close_idle(tx);
+                    ++b.state.map_version;
+                    Save(tx, b);
+                    change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
                     return {};
-                  }
-                  // A clean close can publish the acknowledged prefix and release the lease together.
-                  s = SetProgress(tx, b, w);
-                  if (!s.ok()) return s;
-                  if (b.active) Seal(tx, b, w.tail->confirmed_length);
-                  DropCandidate(tx, b);
-                  ReleaseWriter(tx, b);
-                  close_idle(tx);
-                  ++b.state.map_version;
-                  Save(tx, b);
-                  change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
-                  return {};
-                });
+                  });
+  if (status.ok()) {
+    Output(committed, out);
+    if (notices && !committed.pending) *notices = std::move(committed.notices);
+  }
+  return status;
 }
-Status Service::SyncWriter(const Mutation& m, const WriterProgress& w, uint64_t end, uint64_t flushed_slots,
-                           Decision<DurableEnd>& out) {
+Status Service::SyncWriter(const Mutation& m, const WriterProgress& w, uint64_t end, Decision<PublishedEnd>& out) {
   const auto id = w.position.owner.blob;
-  return Decide(m, MutationMethod::SyncWriter, id.low, Arguments().Add(w).Add(end).Add(flushed_slots), out,
+  return Decide(m, MutationMethod::SyncWriter, id.low, Arguments().Add(w).Add(end), out,
                 [&](Transaction& tx, Change& change) -> Status {
                   BlobRecord b;
                   auto s = Load(tx, id, b);
@@ -516,41 +509,30 @@ Status Service::SyncWriter(const Mutation& m, const WriterProgress& w, uint64_t 
                   if (b.private_writer != w.unpublished.has_value())
                     return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
                   if (b.private_writer) {
-                    s = PublishPrivate(tx, b, w, false, flushed_slots, end);
-                    if (s.ok()) change.value = DurableEnd{end, b.state.map_version};
+                    s = PublishPrivate(tx, b, w, false, end);
+                    if (s.ok()) change.value = PublishedEnd{end, b.state.map_version};
                     return s;
                   }
                   s = SetProgress(tx, b, w);
                   if (!s.ok()) return s;
                   uint64_t eof = b.state.sealed_prefix_end + (w.tail ? w.tail->confirmed_length : 0);
-                  if (w.outcome_unknown)
-                    return {KYTESTORE_OUTCOME_UNKNOWN, "unresolved writer cannot attest a durable prefix"};
-                  if (end != eof) return {KYTESTORE_OUT_OF_RANGE, "barrier must match the confirmed writer EOF"};
-                  const auto required = end > b.state.sealed_prefix_end
-                                            ? protocol::ReadSources::Mask(BlobValidation::Slots(
-                                                  b.state.replica_type, b.state.ec, b.state.replica_count))
-                                            : 0;
-                  if (flushed_slots != required)
-                    return {KYTESTORE_CONFLICT, "missing or unexpected physical flush receipts"};
-                  // The active tail is attested at its exact per-unit EOFs. Earlier
-                  // groups use MS-owned, durable physical Seal receipts.
-                  if (!DurableThrough(tx, b, std::min(end, b.state.sealed_prefix_end)))
-                    return {KYTESTORE_BUSY, "waiting for earlier groups' durable Seal receipts"};
-                  b.state.synced_end = std::max(b.state.synced_end, end);
-                  change.value = DurableEnd{b.state.synced_end, b.state.map_version};
+                  if (end != eof) return {KYTESTORE_OUT_OF_RANGE, "Sync must match the confirmed writer EOF"};
+                  // Append receipts bind this contiguous prefix to its units. Device Seal evidence belongs to repair.
+                  b.state.published_end = std::max(b.state.published_end, end);
+                  change.value = PublishedEnd{b.state.published_end, b.state.map_version};
                   Save(tx, b);
                   return {};
                 });
 }
 Status Service::ConfirmSync(const Call& call, const WriterPosition& position, const std::optional<ChunkKey>& key,
-                            uint64_t end, DurableEnd& out) {
-  DurableEnd result;
+                            uint64_t end, PublishedEnd& out) {
+  PublishedEnd result;
   auto s = Transact(call, Access::ReadMap, [&](Transaction& tx) -> Status {
     BlobRecord b;
     auto status = WriterCheck(tx, position, b);
     if (!status.ok()) return status;
     // Read fencing, the published group and its certified boundary from one database snapshot.
-    if (b.state.synced_end != end || end < b.state.sealed_prefix_end || (key ? key->chunk_id : 0) != b.active)
+    if (b.state.published_end != end || end < b.state.sealed_prefix_end || (key ? key->chunk_id : 0) != b.active)
       return {KYTESTORE_CONFLICT, "certified Blob boundary or active group changed"};
     if (key) {
       const auto& g = tx.Required<GroupRecord>({Table::Group, b.active});
@@ -572,7 +554,7 @@ Status Service::ProbeTail(const Call& call, BlobId id, uint64_t offset, bool tai
   if (!s.ok() || !state.open_tail || offset > state.CapacityEnd()) return s;
   const auto& tail = *state.open_tail;
   const auto confirmed = tail.plan.blob_start + tail.checkin_length;
-  if (offset < confirmed || (!tail_cut && offset == confirmed)) return {};
+  if (offset < confirmed || (offset == confirmed && (!tail_cut || offset == state.CapacityEnd()))) return {};
   uint64_t upper = 0;
   s = chunks_.InspectTail(call, tail.plan, upper);
   if (s.ok()) bound = TailBound{tail.plan.key, tail.plan.blob_start + upper};
@@ -600,6 +582,12 @@ Status Service::TruncateBlob(const Mutation& m, BlobId id, uint64_t end, Decisio
         if (end < b.state.first_valid_offset || end > b.state.CapacityEnd() ||
             (!b.active && b.grants.empty() && end > b.state.sealed_prefix_end))
           return {KYTESTORE_OUT_OF_RANGE, "truncate outside retained range"};
+        // Publication at the maximum retained capacity proves that no private successor could contain a suffix.
+        // A no-op Truncate at this boundary must preserve the writer for a later front release and Append.
+        if (!b.recovering && b.state.published_end == end && end == b.state.CapacityEnd()) {
+          change.value = AdoptedEnd{end, b.state.map_version};
+          return {};
+        }
         if (b.private_writer && !b.grants.empty()) {
           b.pending = key;
           b.requested_end = end;

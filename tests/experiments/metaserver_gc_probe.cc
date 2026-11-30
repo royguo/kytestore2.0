@@ -212,8 +212,8 @@ static int Run(bool enabled) {
     time(0, [&] { return f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, name, {}, 3}, id); });
     BlobReadMap map;
     time(1, [&] { return f.a->OpenRead(f.call, routed, map); });
-    Decision<DurableEnd> sync;
-    time(2, [&] { return f.a->SyncWriter(f.Mut(), {pos, data}, 4096, 7, sync); });
+    Decision<PublishedEnd> sync;
+    time(2, [&] { return f.a->SyncWriter(f.Mut(), {pos, data}, 4096, sync); });
     std::this_thread::sleep_until(start + std::chrono::milliseconds(15 * (i + 1)));
   }
   const auto elapsed = std::chrono::duration<double>(Clock::now() - start).count();

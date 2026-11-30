@@ -109,7 +109,13 @@ class Peers {
         Require(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && !end, "missing MS receipt published a barrier");
         enabled_ = false;
         Check(writer.Sync(end), "replay barrier");
-        Require(!end && !operation_changed_, "barrier retry changed the original decision");
+        Require(!end && !operation_changed_, "Sync replay changed the publication");
+        BlobAppendResult appended{};
+        Check(writer.Append(data_, appended), "append on published writer");
+        Check(writer.Close(), "finish Close with silent Seal targets");
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (notified_ != 3 && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        Require(notified_ == 3 && !operation_changed_, "SDK did not send the committed decision once to both disks");
       } else if (fault_ == Fault::PendingRemoval) {
         Check(sdk.UnlinkBlob(id, "seeded"), "wait for final unlink decision");
         const auto late = sdk.DeleteBlob(id);
@@ -426,6 +432,28 @@ class Peers {
         BlobHandle clean;
         Check(fresh.OpenBlob(id, BlobOpenMode::ReadOnly, clean), "reopen healthy source");
         ReadExactly(clean, at, expected, false);
+        // The catalog publishes this byte. A physical short read must identify its unit, even if a sibling serves it.
+        short_end_ = at + 1;
+        short_disk_ = -1;
+        ReadExactly(clean, at, expected.substr(0, 1), false);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (!check_hints_ && std::chrono::steady_clock::now() < until) std::this_thread::yield();
+        Require(check_hints_ == 1 && !operation_changed_, "short published unit was not reported with its identity");
+        ReadExactly(clean, at, expected.substr(0, 1), false);
+        Require(clean.PRead(data_.size() + 1, out.data(), 1, got).code == KYTESTORE_OUT_OF_RANGE && !got &&
+                    check_hints_ == 1,
+                "caller overflow or a cooled source produced another inspection");
+        short_all_ = true;
+        auto exhausted = clean.PRead(at, out.data(), 1, got);
+        const bool short_source =
+            exhausted.code == KYTESTORE_READ_PAST_END ||
+            (exhausted.code == KYTESTORE_UNAVAILABLE && exhausted.cause_code == KYTESTORE_READ_PAST_END);
+        Require(short_source && !got, "missing published byte: " + std::string(kytestore_status_label(exhausted.code)) +
+                                          " cause=" + kytestore_status_label(exhausted.cause_code) +
+                                          " bytes=" + std::to_string(got));
+        const auto until_all = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (short_reports_ != 3 && std::chrono::steady_clock::now() < until_all) std::this_thread::yield();
+        Require(short_reports_ == 3 && !operation_changed_, "missing replica did not get its own inspection");
       } else if (fault_ == Fault::CrcAndBusy) {
         std::string out(length, '?');
         size_t got = 123;
@@ -686,17 +714,26 @@ class Peers {
       ChunkCheckHint hint;
       RowReader reader(input);
       reader(hint);
-      if (hint.blob.high != kId.high || hint.group_id != hint.blob.low - kId.low + 1 || hint.unit_id != hint.group_id ||
-          hint.slot != 1 || hint.target != Target(1) || hint.unique_id != 2 || !reader.bytes.empty())
+      if (hint.read_end) {
+        if (hint.blob.high != kId.high || hint.blob.low != kId.low || hint.group_id != 1 || hint.unit_id != 1 ||
+            hint.slot >= disks_.size() || (!short_all_ && hint.slot != short_disk_) ||
+            hint.target != Target(hint.slot) || hint.unique_id != unsigned(hint.slot) + 1 ||
+            hint.read_end != short_end_ || !reader.bytes.empty())
+          operation_changed_ = true;
+        else
+          short_reports_.fetch_or(1U << hint.slot);
+      } else if (hint.blob.high != kId.high || hint.group_id != hint.blob.low - kId.low + 1 ||
+                 hint.unit_id != hint.group_id || hint.slot != 1 || hint.target != Target(1) || hint.unique_id != 2 ||
+                 !reader.bytes.empty())
         operation_changed_ = true;
       ++check_hints_;
       body(std::monostate{});
     } else if (h.op == Op::Sync) {
       WriterProgress w;
-      uint64_t end, slots;
+      uint64_t end;
       RowReader reader(input);
-      reader(w, end, slots);
-      if (!reader.bytes.empty() || end || slots || !w.tail || w.tail->confirmed_length ||
+      reader(w, end);
+      if (!reader.bytes.empty() || end || !w.tail || w.tail->confirmed_length ||
           (sync_operation_ != OperationId{} && sync_operation_ != h.id))
         operation_changed_ = true;
       sync_operation_ = h.id;
@@ -704,7 +741,7 @@ class Peers {
         ++hits_;
         return;
       }
-      body(Decision<DurableEnd>{DurableEnd{end, 2}});
+      body(Decision<PublishedEnd>{PublishedEnd{end, 2}});
     } else if (h.op == Op::ConfirmSync) {
       WriterPosition position;
       std::optional<ChunkKey> key;
@@ -713,10 +750,16 @@ class Peers {
       reader(position, key, end);
       if (!reader.bytes.empty() || !key || end || position.owner.blob.high != kId.high || h.id != OperationId{})
         operation_changed_ = true;
-      body(DurableEnd{end, 2});
-    } else if (h.op == Op::CloseHandle)
-      body(Decision<AdoptedEnd>{Pending{1000}});
-    else if (h.op == Op::EndSession)
+      body(PublishedEnd{end, 2});
+    } else if (h.op == Op::CloseHandle) {
+      WriterProgress w;
+      RowReader reader(input);
+      reader(w);
+      if (fault_ == Fault::SyncReply && w.tail && w.tail->confirmed_length == data_.size())
+        body(WriterCloseReply{AdoptedEnd{data_.size(), 3}, {{w.tail->key.chunk_id, 42, 2, 1000}}});
+      else
+        body(WriterCloseReply{Pending{1000}, {}});
+    } else if (h.op == Op::EndSession)
       body(std::monostate{});
     else
       return;
@@ -745,6 +788,18 @@ class Peers {
         body.resize(len);
         if (!Socket::Transfer(fd, body, false, deadline)) return;
         body = Codec::EncodeTarget(Target(i));
+      } else if (op == wire::Operation::Seal && fault_ == Fault::SyncReply) {
+        if (Codec::Decode(h, Slot::SealMode) != static_cast<unsigned>(wire::SealMode::NotifyBatch) ||
+            Codec::Decode(h, Slot::Offset) != kId.high || len != sizeof(wire::DiskSealFields))
+          return;
+        body.resize(len);
+        if (!Socket::Transfer(fd, body, false, deadline)) return;
+        const auto seal = Codec::DecodeDiskSeal(body.data());
+        if (seal.task != 42 + i || seal.chunk != 1 || seal.uid != i + 1 || seal.revision != 2 || seal.time != 1000 ||
+            seal.end != data_.size() || (notified_.fetch_or(1U << i) & (1U << i)))
+          operation_changed_ = true;
+        if (i) return;  // Drop this connection before performing any physical work.
+        continue;       // The other target processes the notification without sending a reply.
       } else if (op == wire::Operation::Create) {
         Codec::Encode(reply, Slot::CreatedUid, i + 1);
       } else if (op == wire::Operation::Info && fault_ == Fault::DiskRetryStorm) {
@@ -799,7 +854,12 @@ class Peers {
         // Corrupt the first selected replica regardless of the SDK's affinity seed.
         int unset = -1;
         if (fault_ == Fault::ReadCrc) bad_disk_.compare_exchange_strong(unset, static_cast<int>(i));
-        if (fault_ == Fault::MultiReadCrc && at <= 4096 && 4096 < at + len) {
+        int no_short = -1;
+        if (short_end_ && at + len == short_end_) short_disk_.compare_exchange_strong(no_short, static_cast<int>(i));
+        if (short_end_ && (short_all_ || short_disk_ == static_cast<int>(i))) {
+          Codec::Encode(reply, Slot::OperationOrStatus, KYTESTORE_READ_PAST_END);
+          body.clear();
+        } else if (fault_ == Fault::MultiReadCrc && at <= 4096 && 4096 < at + len) {
           ++hits_;
           if (at == 4080 && len == 48) ++merged_crc_;
           corrupt = true;
@@ -837,10 +897,13 @@ class Peers {
   std::atomic<unsigned> map_reads_{0};
   std::atomic<bool> reject_stat_{false};
   std::atomic<unsigned> disk_probes_{0}, check_hints_{0};
-  std::atomic<unsigned> replacements_{0};
+  std::atomic<unsigned> replacements_{0}, notified_{0};
   std::atomic<unsigned> merged_crc_{0};
   std::atomic<bool> publish_last_byte_{false};
-  std::atomic<int> bad_disk_{-1};
+  std::atomic<int> bad_disk_{-1}, short_disk_{-1};
+  std::atomic<uint64_t> short_end_{0};
+  std::atomic<bool> short_all_{false};
+  std::atomic<unsigned> short_reports_{0};
   std::array<std::atomic<unsigned>, 2> append_calls_{};
   // Catalog requests are serialized by the single mock MS listener worker.
   bool created_ = false;

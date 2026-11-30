@@ -70,12 +70,11 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status CheckinChunk(const Call&, const WriterPosition&, const TailProgress&, uint64_t& checkin_end) override;
   Status PrepareChunkGroup(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&) override;
   Status CommitChunkGroup(const Mutation&, const CommitChunkGroupRequest&, CommittedChunkGroup&) override;
-  Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots,
-                    Decision<DurableEnd>&) override;
-  Status CloseHandle(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&);
+  Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t end, Decision<PublishedEnd>&) override;
+  Status CloseHandle(const Mutation&, const WriterProgress&, WriterCloseReply&);
   Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) override;
   Status ConfirmSync(const Call&, const WriterPosition&, const std::optional<ChunkKey>&, uint64_t,
-                     DurableEnd&) override;
+                     PublishedEnd&) override;
   Status TruncateBlob(const Mutation&, BlobId, uint64_t new_length, Decision<AdoptedEnd>&) override;
   Status FTruncateBlob(const Mutation&, BlobId, uint64_t before_offset, Decision<RetainedStart>&) override;
   Status QueryOperation(const Call&, const OperationQuery&, OperationState&) override;
@@ -138,8 +137,9 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static void ConfirmSeal(GroupRecord&, size_t slot, bool admitting);
   void CountWork(const Call&, const WorkResult&, const Status& reported, bool obsolete = false);
   struct Change {
-    OperationValue value;  // Result to persist for replay.
-    bool pending = false;  // Deferred decision awaiting completion.
+    OperationValue value;                  // Result to persist for replay.
+    bool pending = false;                  // Deferred decision awaiting completion.
+    std::vector<GroupSealNotice> notices;  // First delivery from the committed transaction attempt only.
   };
   using Action = std::function<Status(Transaction&, Change&)>;
   using Before = std::function<Status()>;                  // External work after returning the preflight connection.
@@ -207,16 +207,20 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status PlaceWindow(const Mutation&, BlobId, const PlacementInputs&, const v2::local::IoDeadline&, PlacementWindow&);
   GroupGrant Grant(Transaction&, BlobRecord&, const PlacementWindow&, std::optional<ChunkKey>);
   static void AppendBindings(StorePage&, const GroupRecord&);
-  Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&, bool close_idle_session);
+  Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&,
+                     std::vector<GroupSealNotice>* notices);
   static void EndSession(Transaction&, uint64_t id, const SessionRecord&);
-  void AppendHealthySeals(Transaction&, const GroupRecord&, uint64_t first_task, StorePage&);
+  void AppendHealthySeals(Transaction&, const GroupRecord&, uint64_t first_task, StorePage&,
+                          std::vector<GroupSealNotice>*);
   static void MaterializeBindings(Transaction&, const GroupRecord&);
   static constexpr size_t kGrantSqlBatch = 16;  // Groups per catalog statement inside the atomic writer decision.
-  enum class PrivateGroupUpdate { Stage, Publish };
-  Status ApplyPrivateGroups(Transaction&, BlobRecord&, PrivateGroupUpdate, const WriterProgress* writer);
-  void SealPrivateBatch(Transaction&, BlobRecord&, std::span<GroupRecord>);
+  enum class PrivateGroupUpdate { Stage, Publish, Sync };
+  Status ApplyPrivateGroups(Transaction&, BlobRecord&, PrivateGroupUpdate, const WriterProgress* writer,
+                            std::vector<GroupSealNotice>* notices = nullptr);
+  void SealPrivateBatch(Transaction&, BlobRecord&, std::span<GroupRecord>, std::vector<GroupSealNotice>*);
   void RetireGrants(Transaction&, BlobRecord&, size_t started);
-  Status PublishPrivate(Transaction&, BlobRecord&, const WriterProgress&, bool closing, uint64_t flush, uint64_t end);
+  Status PublishPrivate(Transaction&, BlobRecord&, const WriterProgress&, bool closing, uint64_t end,
+                        std::vector<GroupSealNotice>* notices = nullptr);
   Status ReplaceGrant(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&);
   void FenceNextGrant(Transaction&, BlobRecord&);
   bool AdvancePrivateFence(Transaction&, BlobRecord&, uint64_t end);
@@ -237,7 +241,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static void RecheckFence(Transaction&, const GroupRecord&, size_t slot, uint64_t redo_end, bool backoff);
   bool RecoverUaw(Transaction&, GroupRecord&);
   void ReclaimPrefix(Transaction&, size_t group_limit);
-  void Seal(Transaction&, BlobRecord&, uint64_t mapped_length);
+  void Seal(Transaction&, BlobRecord&, uint64_t mapped_length, std::vector<GroupSealNotice>* notices = nullptr);
+  void FinalizeActiveGroup(Transaction&, BlobRecord&, GroupRecord&, uint64_t mapped, std::vector<GroupSealNotice>*);
   void DropCandidate(Transaction&, BlobRecord&);
   static void ReleaseWriter(Transaction&, BlobRecord&);
   void BeginFence(Transaction&, BlobRecord&);
@@ -250,7 +255,6 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   };
   Status ProbeTail(const Call&, BlobId, uint64_t offset, bool tail_cut, std::optional<TailBound>&);
   void Cut(Transaction&, BlobRecord&, uint64_t end);
-  static bool DurableThrough(Transaction&, const BlobRecord&, uint64_t end);
   void FinishPending(Transaction&, BlobRecord&);
   Status Remove(const Mutation&, BlobId, std::optional<std::string_view>, Decision<std::monostate>&);
   static Status BindObservation(GroupRecord&, const kytestore::ChunkServerTarget&, const ReplicaObservation&);

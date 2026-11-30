@@ -72,7 +72,7 @@ void Service::MaterializeBindings(Transaction& tx, const GroupRecord& g) {
 }
 
 Status Service::ApplyPrivateGroups(Transaction& tx, BlobRecord& b, PrivateGroupUpdate update,
-                                   const WriterProgress* writer) {
+                                   const WriterProgress* writer, std::vector<GroupSealNotice>* notices) {
   if (b.staged > b.grants.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "staged prefix exceeds private grants"}};
   if (!b.private_writer || (writer && !writer->unpublished)) return {KYTESTORE_CONFLICT, "missing private grant"};
   const size_t fresh = writer ? writer->PublishablePrivateGroups() : 0;
@@ -86,7 +86,12 @@ Status Service::ApplyPrivateGroups(Transaction& tx, BlobRecord& b, PrivateGroupU
   // A refill only stages new receipts. A barrier also publishes earlier refills. Pack both parts into the
   // same ordered batches so each Group is locked, decoded and saved once in this decision. With no writer,
   // takeover can publish only the prefix already confirmed by a refill.
-  const bool publish = update == PrivateGroupUpdate::Publish;
+  const bool publish = update != PrivateGroupUpdate::Stage;
+  const bool keep_tail = update == PrivateGroupUpdate::Sync && writer->tail && writer->tail->confirmed_length;
+  // A visible private tail remains the first grant until its writer rotates or closes. Its published prefix
+  // cannot disappear when a caller omits receipts. A takeover instead fences the persisted active Group.
+  if (writer && !writer->outcome_unknown && b.active && !b.staged && !fresh)
+    return {KYTESTORE_CONFLICT, "writer omitted the published private tail"};
   const size_t staged = b.staged;
   const size_t end = staged + fresh;
   uint64_t at = b.ConfirmedEnd();
@@ -99,22 +104,51 @@ Status Service::ApplyPrivateGroups(Transaction& tx, BlobRecord& b, PrivateGroupU
       const auto& tail = index < completed.size() ? completed[index] : *writer->tail;
       auto& g = groups[i - first];
       auto& p = g.chunk.plan;
-      if (g.state != GroupState::Prepared || p.writer_epoch != b.epoch || p.key != tail.key || !tail.confirmed_length ||
-          at > b.state.CapacityEnd() || tail.confirmed_length > b.state.CapacityEnd() - at)
+      const bool active_head = i == 0 && b.active && b.active == p.key.chunk_id && g.state == GroupState::Active;
+      if ((!active_head && g.state != GroupState::Prepared) || p.writer_epoch != b.epoch || p.key != tail.key ||
+          !tail.confirmed_length || at > b.state.CapacityEnd() || tail.confirmed_length > b.state.CapacityEnd() - at)
         return {KYTESTORE_CONFLICT, "private receipts do not identify the next authorized group"};
       p.blob_start = at;
       p.capacity_bytes = std::min(p.capacity_bytes, b.state.CapacityEnd() - at);
-      auto s = Progress(g, tail);
-      if (!s.ok()) return s;
+      if (!publish && active_head && tail.confirmed_length > g.confirmed) {
+        // Refill can stage the suffix of a visible Group. Readers still need the last published EOF and UAW proof.
+        auto pending = g;
+        if (auto s = Progress(pending, tail); !s.ok()) return s;
+        g.staged_progress = tail;
+      } else if (auto s = Progress(g, tail); !s.ok())
+        return s;
       at += tail.confirmed_length;
     }
-    if (publish) SealPrivateBatch(tx, b, groups);
+    if (publish) {
+      const bool active_tail = keep_tail && first + count == end;
+      auto finished = std::span(groups).first(count - active_tail);
+      if (!finished.empty() && finished.front().state == GroupState::Active) {
+        auto& old = finished.front();
+        if (b.active != old.chunk.plan.key.chunk_id)
+          throw StoreFailure{{KYTESTORE_CORRUPTION, "private tail lost its active binding"}};
+        if (old.staged_progress) {
+          if (auto s = Progress(old, *old.staged_progress); !s.ok()) return s;
+          old.staged_progress.reset();
+        }
+        FinalizeActiveGroup(tx, b, old, old.confirmed, notices);
+        finished = finished.subspan(1);
+      }
+      if (!finished.empty()) SealPrivateBatch(tx, b, finished, notices);
+      if (active_tail) {
+        auto& tail = groups.back();
+        if (tail.state == GroupState::Prepared) MaterializeBindings(tx, tail);
+        tail.state = GroupState::Active;
+        b.active = tail.chunk.plan.key.chunk_id;
+      }
+    }
     tx.SaveGroups(std::move(groups));
     first += count;
   }
   if (publish) {
-    if (b.state.sealed_prefix_end != at) throw StoreFailure{{KYTESTORE_CORRUPTION, "staged EOF differs from map"}};
-    b.grants.erase(b.grants.begin(), b.grants.begin() + end);
+    const auto tail_length = keep_tail ? writer->tail->confirmed_length : 0;
+    if (b.state.sealed_prefix_end > at || at - b.state.sealed_prefix_end != tail_length)
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "staged EOF differs from map"}};
+    b.grants.erase(b.grants.begin(), b.grants.begin() + (end - keep_tail));
     b.staged = 0;
     b.staged_end = 0;
   } else if (fresh) {
@@ -217,7 +251,8 @@ Status Service::ReplaceGrant(const Mutation& m, const PrepareChunkGroupRequest& 
         return s.ok() ? ReadPlacement(tx, b, inputs, r.replace_candidate, r.failed_create_slots) : s;
       });
 }
-void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRecord> groups) {
+void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRecord> groups,
+                               std::vector<GroupSealNotice>* notices) {
   const size_t slots = groups.front().chunk.plan.replicas.size();
   uint64_t first_task = ids_.TakeInTransaction(tx, IdKind::Task, groups.size() * slots);
   StorePage rows;
@@ -228,7 +263,7 @@ void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRe
       throw StoreFailure{{KYTESTORE_CORRUPTION, "noncontiguous staged group"}};
     g.MarkSealed(g.confirmed, tx.NowMicros());
     AppendBindings(rows, g);
-    AppendHealthySeals(tx, g, first_task, rows);
+    AppendHealthySeals(tx, g, first_task, rows, notices);
     first_task += slots;
     rows.emplace_back(StoreKey{Table::Mapping, b.state.blob.low, g.chunk.plan.blob_start}, g.chunk.plan.key.chunk_id);
     b.state.sealed_prefix_end += g.confirmed;
@@ -251,34 +286,31 @@ void Service::RetireGrants(Transaction& tx, BlobRecord& b, size_t started) {
   b.grants.clear();
 }
 
-Status Service::PublishPrivate(Transaction& tx, BlobRecord& b, const WriterProgress& w, bool closing,
-                               uint64_t flushed_slots, uint64_t end) {
+Status Service::PublishPrivate(Transaction& tx, BlobRecord& b, const WriterProgress& w, bool closing, uint64_t end,
+                               std::vector<GroupSealNotice>* notices) {
   if (w.outcome_unknown) return {KYTESTORE_OUTCOME_UNKNOWN, "private write requires fencing"};
   const auto previous = b.state.sealed_prefix_end;
-  auto s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, &w);
+  auto s = ApplyPrivateGroups(tx, b, closing ? PrivateGroupUpdate::Publish : PrivateGroupUpdate::Sync, &w, notices);
   if (!s.ok()) return s;
   const size_t unconfirmed = w.unpublished->started - w.PublishablePrivateGroups();
   if (closing) {
     RetireGrants(tx, b, unconfirmed);
     ReleaseWriter(tx, b);
   } else {
-    const auto required = b.state.sealed_prefix_end > previous
-                              ? protocol::ReadSources::Mask(
-                                    BlobValidation::Slots(b.state.replica_type, b.state.ec, b.state.replica_count))
-                              : 0;
-    if (end != b.state.sealed_prefix_end || flushed_slots != required)
-      return {KYTESTORE_CONFLICT, "barrier lacks complete private group flushes"};
-    if (!DurableThrough(tx, b, previous)) return {KYTESTORE_BUSY, "waiting for earlier physical seals"};
+    const uint64_t tail_length = w.tail ? w.tail->confirmed_length : 0;
+    if (end < b.state.sealed_prefix_end || end - b.state.sealed_prefix_end != tail_length)
+      return {KYTESTORE_CONFLICT, "Sync does not match the confirmed private prefix"};
     if (unconfirmed) {
+      if (b.active) return {KYTESTORE_CONFLICT, "unconfirmed grant follows the active tail"};
       // SDK has drained this Create and attests that no payload was accepted. Keep later unused grants for Append.
       auto empty = Group(tx, b.grants.front());
       MaterializeBindings(tx, empty);
       Retire(tx, empty);
       b.grants.erase(b.grants.begin());
     }
-    b.state.synced_end = end;
+    b.state.published_end = end;
   }
-  if (closing || previous != b.state.sealed_prefix_end) ++b.state.map_version;
+  if (closing || previous != b.state.sealed_prefix_end || (w.tail && w.tail->confirmed_length)) ++b.state.map_version;
   Save(tx, b);
   return {};
 }

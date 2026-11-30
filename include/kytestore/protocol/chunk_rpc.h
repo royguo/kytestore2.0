@@ -11,7 +11,7 @@
 #include "kytestore/client/types.h"
 #include "kytestore/protocol/disk_seal.h"
 namespace kytestore::wire {
-inline constexpr uint64_t kMagic = 0x4b59544500000015ULL;
+inline constexpr uint64_t kMagic = 0x4b59544500000016ULL;
 inline constexpr size_t kHardLimit = KYTESTORE_IO_HARD_LIMIT;
 inline constexpr size_t kMaxErrorBytes = 4096;
 inline constexpr size_t kWorkQuantum = 1U << 20;
@@ -27,7 +27,7 @@ enum class AppendSlot : size_t {
 inline constexpr size_t kMaxAppendPrefix = AppendFields{}.size() + KYTESTORE_NODE_ID_MAX + KYTESTORE_DISK_ID_MAX;
 using InstanceFields = std::array<unsigned char, 8>;
 enum class InstanceSlot : size_t { UniqueId };
-enum class SealMode : uint64_t { FinalizeAtSize, FreezeAtLocalEnd, PhysicalBatch };
+enum class SealMode : uint64_t { FinalizeAtSize, FreezeAtLocalEnd, PhysicalBatch, NotifyBatch };
 using SealFields = std::array<unsigned char, 40>;
 enum class SealSlot : size_t {
   Revision,           // Authority revision of the seal decision.

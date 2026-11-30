@@ -221,11 +221,12 @@ struct Cases {
     p.position = {w.owner, rotation.map_version, 12300};
     p.tail = f.chunks.Write(rotation.active, "bb");
     auto sync = f.Mut();
-    Decision<DurableEnd> barrier;
-    DurableEnd repeat{};
+    Decision<PublishedEnd> barrier;
+    PublishedEnd repeat{};
     assert(f.a->ConfirmSync(f.call, p.position, rotation.active.key, 12302, repeat).code == KYTESTORE_CONFLICT);
-    assert(f.a->SyncWriter(f.Mut(), p, 12302, 3, barrier).code == KYTESTORE_CONFLICT);
-    assert(f.a->SyncWriter(sync, p, 12302, 7, barrier).code == KYTESTORE_BUSY);
+    assert(f.a->SyncWriter(f.Mut(), p, 12303, barrier).code == KYTESTORE_OUT_OF_RANGE);
+    Ok(f.a->SyncWriter(sync, p, 12302, barrier));
+    assert(std::get<PublishedEnd>(barrier).published_end == 12302);
     // An unavailable historical receipt must never take ownership of the writer.
     Ok(f.a->CheckinChunk(f.call, p.position, *p.tail, confirmed));
     std::vector<ReplicaWork> tasks, claimed;
@@ -245,10 +246,10 @@ struct Cases {
       Ok(f.a->ReportWork(f.call, task.ticket, task.target, {}, e));
     }
     f.Restart();
-    Ok(f.b->SyncWriter(sync, p, 12302, 7, barrier));
-    assert(std::get<DurableEnd>(barrier).synced_end == 12302);
+    Ok(f.b->SyncWriter(sync, p, 12302, barrier));
+    assert(std::get<PublishedEnd>(barrier).published_end == 12302);
     Ok(f.a->ConfirmSync(f.call, p.position, rotation.active.key, 12302, repeat));
-    assert(repeat.synced_end == 12302 && repeat.map_version == std::get<DurableEnd>(barrier).map_version);
+    assert(repeat.published_end == 12302 && repeat.map_version == std::get<PublishedEnd>(barrier).map_version);
     assert(f.b->ConfirmSync(f.call, p.position, first.key, 12302, repeat).code == KYTESTORE_CONFLICT);
     assert(f.b->ConfirmSync(f.call, p.position, rotation.active.key, 12303, repeat).code == KYTESTORE_CONFLICT);
     auto old_writer = p.position;
@@ -272,7 +273,7 @@ struct Cases {
     assert(!same && replacement.info.first == map.info.first);
     ReadView view;
     Ok(f.a->GetChunks(f.call, id, {0, UINT64_MAX}, view));
-    assert(view.chunks.size() == 1 && view.state.synced_end == 12302 &&
+    assert(view.chunks.size() == 1 && view.state.published_end == 12302 &&
            view.state.open_tail->plan.key == rotation.active.key);
     const auto& disk = first.replicas[0].target;
     auto d = f.root.SessionFor(disk);

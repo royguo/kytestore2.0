@@ -40,9 +40,10 @@ class BlobReadHealth {
     return {candidate->id, KYTESTORE_OK};
   }
 
-  void Finish(Probe probe, const Unit& unit, uint64_t at, uint64_t length, kytestore_status_t code, uint64_t now = 0) {
+  // True admits one inspection hint for a newly observed or still-failing range per cooldown interval.
+  bool Finish(Probe probe, const Unit& unit, uint64_t at, uint64_t length, kytestore_status_t code, uint64_t now = 0) {
     const bool remember = code != KYTESTORE_DEADLINE_EXCEEDED && kyte::protocol::ReadSources::SourceFailure(code);
-    if (!probe.id && !remember) return;
+    if (!probe.id && !remember) return false;
     std::lock_guard lock(mutex_);
     if (probe.id) {
       auto it = std::find_if(entries_.begin(), entries_.end(), [&](const auto& e) { return e.id == probe.id; });
@@ -57,7 +58,7 @@ class BlobReadHealth {
         }
       }
     }
-    if (!remember) return;
+    if (!remember) return false;
     if (!now) now = SystemUtil::MonotonicMicros();
     const auto scope = kyte::protocol::ReadSources::Scope(code);
     for (auto& e : entries_) {
@@ -67,19 +68,21 @@ class BlobReadHealth {
           e.offset = std::min(e.offset, at);
           e.length = end - e.offset;
         }
+        const bool report = now >= e.next_report || code != e.code;
+        if (report) e.next_report = now + cooldown_;
         e.until = now + cooldown_;
         e.code = code;
-        return;
+        return report;
       }
     }
     // Evict the earliest non-probing entry when the optional cache is full.
     try {
       constexpr size_t capacity = 256;
-      Entry fresh{unit.target, unit.id, unit.uid, at, length, scope, code, ++serial_, now + cooldown_};
+      Entry fresh{unit.target, unit.id, unit.uid, at, length, scope, code, ++serial_, now + cooldown_, now + cooldown_};
       if (entries_.size() < capacity) {
         if (entries_.size() == entries_.capacity()) {
           const auto next = entries_.empty() ? 1 : 2 * entries_.size();
-          if (!charge_.TryGrow((next - entries_.size()) * (2 * sizeof(Entry) + 320))) return;
+          if (!charge_.TryGrow((next - entries_.size()) * (2 * sizeof(Entry) + 320))) return false;
           entries_.reserve(next);
         }
         entries_.push_back(std::move(fresh));
@@ -88,13 +91,14 @@ class BlobReadHealth {
         auto oldest = std::min_element(entries_.begin(), entries_.end(), [](const auto& a, const auto& b) {
           return a.probing != b.probing ? !a.probing : a.until < b.until;
         });
-        if (!oldest->probing) {
-          *oldest = std::move(fresh);
-          RefreshDisks();
-        }
+        if (oldest->probing) return false;
+        *oldest = std::move(fresh);
+        RefreshDisks();
       }
+      return true;
     } catch (const std::bad_alloc&) {
       // Failure to remember a route must preserve the underlying read result.
+      return false;
     }
   }
 
@@ -109,6 +113,7 @@ class BlobReadHealth {
     kytestore_status_t code;   // Failure that triggered cooldown.
     uint64_t id;               // Identity guarding concurrent probes.
     uint64_t until;            // Cooldown expiry time.
+    uint64_t next_report;      // Earliest monotonic time in microseconds for another inspection hint.
     bool probing = false;      // One caller is currently testing recovery.
     bool Matches(const Unit& unit, uint64_t at, uint64_t bytes) const {
       return target == unit.target &&

@@ -101,6 +101,8 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     if (!s.ok()) return s;
   }
   auto s = Transact(m.call, Access::Write, [&](Transaction& tx) -> Status {
+    out = {};  // Discard unpublished outputs, including Close hints, on a transaction retry.
+    completed = false;
     OperationRecord record{method, digest, Pending{1000}};
     const bool group_change = method == MutationMethod::OpenWrite || method == MutationMethod::PrepareChunkGroup ||
                               method == MutationMethod::CommitChunkGroup || method == MutationMethod::RefillGroups;

@@ -35,7 +35,7 @@ class ChunkServerClient {
   // observation. Retry an uncertain outcome with the same UID and token.
   Result SyncChunk(uint64_t id, uint64_t uid, uint64_t end);
   Result FreezeChunk(uint64_t id, uint64_t unique_id, ChunkFreezeToken token, ChunkInfo& observation);
-  Result SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t& mask);
+  Result SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t* mask);
   Result Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreezeToken token = {});
   Result ScheduleInstall(uint64_t id);
   Result Quarantine(uint64_t id, uint64_t logical_revision, uint64_t observed_journal_sn);

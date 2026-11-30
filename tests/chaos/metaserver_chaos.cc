@@ -301,13 +301,10 @@ void Scenario::Trial(unsigned trial) {
   auto next = f_.chunks.Write(active, carried + suffix, 2);
   bytes += suffix;
   auto sync = f_.Mut();
-  auto durable = Wait<DurableEnd>("sync", [&](Service& ms, auto& d) {
-    auto s =
-        ms.SyncWriter(sync, {pos, next}, bytes.size(), kyte::protocol::ReadSources::Mask(active.replicas.size()), d);
-    if (s.code == KYTESTORE_BUSY) f_.Pump();
-    return s;
+  auto durable = Wait<PublishedEnd>("sync", [&](Service& ms, auto& d) {
+    return ms.SyncWriter(sync, {pos, next}, bytes.size(), d);
   });
-  Check(durable.synced_end == bytes.size(), "Sync advanced to wrong byte");
+  Check(durable.published_end == bytes.size(), "Sync advanced to wrong byte");
   CheckRead(id, bytes);
 
   const auto& original_slot = original.replicas.front();

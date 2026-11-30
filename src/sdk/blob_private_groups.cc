@@ -6,7 +6,8 @@
 namespace kytestore::blob {
 using namespace kyte::meta;
 
-// Keep a budgeted map for private reads and flushes. The next refill only needs receipts from this window.
+// Keep a budgeted map for private reads and post-Close Seal notifications. The next refill only needs receipts from
+// this window.
 Status BlobIo::ArchivePrivate() {
   if (!progress_.tail) return {};
   auto& current = *progress_.tail;
@@ -92,61 +93,21 @@ Status BlobIo::RotatePrivate() {
   return s;
 }
 
-Status BlobIo::FlushPrivate(const ChunkPlan& plan, uint64_t length, const std::optional<UawProgress>& proof) {
-  return BlobExecutor::Parallel(runtime_, plan.replicas.size(), [&](size_t i) -> Status {
-    const auto& unit = plan.replicas[i];
-    std::shared_ptr<ChunkSdk> disk;
-    auto s = disks_.Get(unit.target, unit.endpoint, id_, disk);
-    if (!s.ok()) return s;
-    const auto end = proof ? proof->units[i].valid_end : BlobValidation::FormalEnd(plan, length);
-    return disk->SyncChunk(unit.unit_chunk_id, unit.unique_id, end);
-  });
-}
-
-Status BlobIo::SyncPrivate(uint64_t& synced) {
-  if (replacement_id_.high || replacement_id_.low) {
-    auto s = ReplacePrivate();
-    if (!s.ok()) return s;
-  }
-  if (prepare_id_.high || prepare_id_.low) {
-    auto s = RefillPrivate();
-    if (!s.ok()) return s;
-  }
-  const bool data = end_ > progress_.position.sealed_prefix_end;
-  if (!sync_id_.high && !sync_id_.low) {
-    for (const auto& extent : private_history_) {
-      const auto& group = extent.group;
-      auto s = FlushPrivate(group.plan, group.mapped_length, group.uaw);
-      if (!s.ok()) return s;
-    }
-    if (progress_.tail && progress_.tail->confirmed_length) {
-      auto s = FlushPrivate(plan_, progress_.tail->confirmed_length, progress_.tail->uaw);
-      if (!s.ok()) return s;
-    }
-  }
-  const auto slots = BlobValidation::Slots(view_.state.replica_type, view_.state.ec, view_.state.replica_count);
-  DurableEnd result;
-  auto s = dir_.Sync(progress_, end_, data ? kyte::protocol::ReadSources::Mask(slots) : 0, sync_id_, result);
-  if (!s.ok()) return s;
-  if (result.synced_end != end_ || result.map_version < progress_.position.map_version)
-    return {KYTESTORE_OUTCOME_UNKNOWN, "invalid private Sync decision", KYTESTORE_PROTOCOL_ERROR};
-  view_.state.map_version = progress_.position.map_version = result.map_version;
-  view_.state.sealed_prefix_end = progress_.position.sealed_prefix_end = synced = end_;
-  view_.state.synced_end = end_;
-  const auto consumed = progress_.unpublished->started;
-  progress_.tail.reset();
-  progress_.unpublished.emplace();
-  plan_ = {};
-  active_.clear();
-  std::vector<PrivateExtent>().swap(private_history_);
+void BlobIo::AcceptPrivateSync() {
+  const bool keep = progress_.tail && progress_.tail->confirmed_length;
+  const auto consumed = progress_.unpublished->started - keep;
   grant_.groups.erase(grant_.groups.begin(), grant_.groups.begin() + consumed);
-  failed_create_slots_ = 0;
-  replace_candidate_.reset();
   if (grant_.groups.empty()) last_grant_.reset();
-  next_grant_ = 0;
-  sync_id_ = {};
-  certified_here_ = true;
-  return {};
+  next_grant_ = keep;
+  progress_.unpublished.emplace();
+  progress_.unpublished->started = next_grant_;
+  std::vector<PrivateExtent>().swap(private_history_);
+  if (!keep) {
+    progress_.tail.reset();
+    plan_ = {};
+    active_.clear();
+  }
+  view_.state.sealed_prefix_end = progress_.position.sealed_prefix_end = keep ? plan_.blob_start : end_;
 }
 }  // namespace kytestore::blob
 #endif

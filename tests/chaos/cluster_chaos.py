@@ -576,18 +576,23 @@ class Workload:
         elif fault == "sync_missing_disk":
             with ExitStack() as stack:
                 writer, event, log = self.barrier(stack, "sync-outage")
-                victim = rng.choice(c.connected_disks(writer.pid))
-                row["victims"] = [victim]
-                c.live[victim].send_signal(signal.SIGSTOP)
+                row["victims"] = list(c.disks)
+                stopped = []
                 try:
+                    for target in c.disks:
+                        disk = c.live[target]
+                        disk.send_signal(signal.SIGSTOP)
+                        stopped.append(disk)
+                        os.waitid(os.P_PID, disk.pid, os.WSTOPPED | os.WNOWAIT)
                     writer.stdin.write(b"continue\n")
-                    event(b"REJECTED")
+                    event(b"PUBLISHED")
                 finally:
-                    c.live[victim].send_signal(signal.SIGCONT)
-                output, _ = writer.communicate(b"continue\n", timeout=15)
+                    for disk in stopped:
+                        disk.send_signal(signal.SIGCONT)
+                output, _ = writer.communicate(b"continue\n", timeout=20)
                 log.write(output)
                 if writer.returncode:
-                    raise RuntimeError("failed to resume barrier on restored disk")
+                    raise RuntimeError("failed to read the publication or continue the writer after disk return")
                 result = output.decode().splitlines()
         elif fault == "transient_disk":
             result = self.transient_disk(rng)

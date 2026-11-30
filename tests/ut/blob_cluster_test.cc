@@ -134,10 +134,28 @@ class Cluster {
       assert(end == bytes.size());
       Read(reader, 0, bytes);
       Ok(writer.Sync(end));
+      uint64_t active_group = 0;
+      auto check_active = [&](uint64_t visible) {
+        Ok(store.Run({id.high, 3'000'000}, false, [&](Transaction& tx) -> Status {
+          const auto& blob = tx.Required<BlobRecord>({Table::Blob, id.low});
+          assert(blob.active && !blob.grants.empty() && blob.grants.front() == blob.active);
+          if (!active_group) active_group = blob.active;
+          const auto& group = tx.Required<GroupRecord>({Table::Group, active_group});
+          assert(blob.active == active_group && group.state == GroupState::Active);
+          assert(blob.state.published_end == visible && blob.state.sealed_prefix_end + group.confirmed == visible);
+          assert(std::ranges::none_of(group.durable, [](bool sealed) { return sealed; }));
+          return {};
+        }));
+      };
+      check_active(end);
       const std::string more(type == ReplicaType::EcAw ? 16384 : 4096, 'z');
       Write(writer, more, end);
+      const auto original_end = end;
+      Ok(writer.Sync(end));
+      check_active(original_end + more.size());
+      Read(reader, original_end, more);
       Ok(writer.Close());
-      Read(reader, end, more);
+      Read(reader, original_end, more);
       FreshRead(id, bytes + more);
       Ok(reader.Close());
     }

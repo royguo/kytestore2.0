@@ -14,6 +14,7 @@
 #include "blob_read_health.h"
 #include "blob_rpc_slots.h"
 #include "kytestore/chunk_sdk.h"
+#include "kytestore/protocol/disk_seal.h"
 
 namespace kytestore::blob {
 struct BlobRuntime;
@@ -61,6 +62,7 @@ class BlobConnections {
   }
   Status Get(const ChunkServerTarget&, const ChunkServerEndpoint&, BlobId, std::shared_ptr<ChunkSdk>&,
              bool* dialed = nullptr);
+  Status NotifySeals(BlobId, const ChunkServerTarget&, const ChunkServerEndpoint&, std::span<const protocol::DiskSeal>);
   unsigned Prefer(const kyte::meta::ReadSlice&, uint64_t candidates);
 
  private:
@@ -75,6 +77,7 @@ class BlobConnections {
     BlobCondition ready;                   // Notifies concurrent callers waiting for the dial.
     bool connecting = true;                // One caller is establishing the connection.
   };
+  void RequestCheck(BlobId, const Unit&, uint64_t read_end) noexcept;
   std::shared_ptr<Entry> RetireIdle();  // Caller holds mutex_; destroy the result outside the lock.
   Status Connect(const ChunkServerTarget&, ChunkServerEndpoint, BlobId, std::shared_ptr<ChunkSdk>&, bool*);
   BlobRuntime& owner_;

@@ -136,6 +136,7 @@ struct ChunkServerClient::Impl {
         return result;
       }
     }
+    if (recovery_mode == SealMode::NotifyBatch) return {};
     // Only a fully transmitted mutation can use this shared receipt window. Never extend admission or send.
     if (receipt_deadline_us) deadline = PhotonWireIO::Deadline(PhotonWireIO::Deadline::Until(receipt_deadline_us));
     {
@@ -400,15 +401,16 @@ Result ChunkServerClient::FreezeChunk(uint64_t id, uint64_t uid, ChunkFreezeToke
   observation = info;
   return {};
 }
-Result ChunkServerClient::SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t& mask) {
-  mask = 0;
+Result ChunkServerClient::SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t* mask) {
+  if (mask) *mask = 0;
   if (!scope || !FrameCodec::ValidSealBatchSize(body.size())) return {Code::kInvalidArgument, "invalid Seal batch"};
   std::string output;
-  auto s = impl_->Call(Operation::Seal, id, scope, body.size(), {&body, 1}, output, nullptr, nullptr, false, &mask,
-                       nullptr, {}, 0, 0, nullptr, SealMode::PhysicalBatch);
-  if (!s.ok()) mask = 0;
-  if (mask >> (body.size() / sizeof(DiskSealFields))) {
-    mask = 0;
+  auto s = impl_->Call(Operation::Seal, id, scope, body.size(), {&body, 1}, output, nullptr, nullptr, false, mask,
+                       nullptr, {}, 0, 0, nullptr, mask ? SealMode::PhysicalBatch : SealMode::NotifyBatch);
+  if (!mask) return s;
+  if (!s.ok()) *mask = 0;
+  if (*mask >> (body.size() / sizeof(DiskSealFields))) {
+    *mask = 0;
     return UnknownMutation({Code::kProtocolError, "invalid Seal confirmation mask"});
   }
   return s;

@@ -22,7 +22,7 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
     size_t* read = nullptr;                            // Read byte count supplied by the caller.
     uint64_t offset = 0;                               // Absolute Blob offset for a read.
     size_t bytes = 0;                                  // Requested byte count.
-    uint64_t* synced_end = nullptr;                    // Caller output for the durable Sync end.
+    uint64_t* published_end = nullptr;                 // Caller output for the absolute published EOF.
     std::optional<std::span<kytestore_blob_read_range_t>>
         ranges{};  // MultiPRead descriptors borrowed until completion.
     kytestore_blob_status_t Fail(kytestore_status_t code) const {
@@ -38,11 +38,11 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
   }
   kytestore_blob_status_t Submit(Operation op, kytestore_blob_completion_t callback, uint32_t timeout_ms = 0) {
     const bool synchronous = !callback.done;
-    const uint64_t budget = op.synced_end ? runtime_->directory.TimeoutUs()
-                                          : uint64_t(timeout_ms  ? timeout_ms
-                                                     : op.append ? runtime_->write_timeout_ms
-                                                                 : runtime_->read_timeout_ms) *
-                                                1000;
+    const uint64_t budget = op.published_end ? runtime_->directory.TimeoutUs()
+                                             : uint64_t(timeout_ms  ? timeout_ms
+                                                        : op.append ? runtime_->write_timeout_ms
+                                                                    : runtime_->read_timeout_ms) *
+                                                   1000;
     const BlobDeadline::Deadline deadline(budget);
     return CompletionWait::Run(callback, [&](kytestore_blob_completion_t done) -> kytestore_blob_status_t {
       bool inline_run = false;
@@ -112,8 +112,8 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
         auto s = io_.MultiRead(*op.ranges);
         return {s.code, s.cause_code};
       }
-      if (op.synced_end) {
-        auto s = io_.Sync(*op.synced_end);
+      if (op.published_end) {
+        auto s = io_.Sync(*op.published_end);
         return {s.code, s.cause_code};
       }
       auto s = op.append ? io_.Append({op.input, op.bytes}, *op.append)

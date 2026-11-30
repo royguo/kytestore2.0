@@ -199,6 +199,10 @@ struct PhotonChunkServer::Impl {
   bool Respond(photon::net::ISocketStream* stream, Code code, const Header& request, std::string_view output,
                const PhotonWireIO::Deadline& deadline, IoTrace* trace = nullptr, uint64_t assigned_offset = UINT64_MAX,
                const AppendObservation* append = nullptr, Code cause = Code::kOk) {
+    // No outcome, including rejection, may leave an unsolicited frame before the next ordinary RPC reply.
+    if (FrameCodec::GetOperation(FrameCodec::Decode(request, HeaderSlot::OperationOrStatus)) == Operation::Seal &&
+        FrameCodec::Decode(request, HeaderSlot::SealMode) == uint64_t(SealMode::NotifyBatch))
+      return true;
     if (code != Code::kOk && output.size() > kMaxErrorBytes) output = output.substr(0, kMaxErrorBytes);
     auto response = FrameCodec::ResponseHeader(request);
     FrameCodec::Encode(response, HeaderSlot::OperationOrStatus, static_cast<uint64_t>(code));
@@ -427,7 +431,8 @@ struct PhotonChunkServer::Impl {
       const auto op = FrameCodec::GetOperation(wire_op);
       const bool valid_operation = FrameCodec::ValidOperation(wire_op);
       const auto seal_mode = SealMode(FrameCodec::Decode(request, HeaderSlot::SealMode));
-      const bool batch_seal = op == Operation::Seal && seal_mode == SealMode::PhysicalBatch;
+      const bool batch_seal =
+          op == Operation::Seal && (seal_mode == SealMode::PhysicalBatch || seal_mode == SealMode::NotifyBatch);
       const bool freezing = op == Operation::Seal && seal_mode == SealMode::FreezeAtLocalEnd;
       const bool sample_io = valid_operation && (op == Operation::Append || op == Operation::Read) && Sample();
       RequestMetrics observed(metrics, valid_operation ? op : Operation{}, sample_io, first_byte_us,
@@ -467,7 +472,7 @@ struct PhotonChunkServer::Impl {
         else if (op == Operation::Seal && ((batch_seal ? !FrameCodec::ValidSealBatchSize(length) || !offset ||
                                                              source != uint64_t(RpcRequestSource::Internal)
                                                        : length != SealFields{}.size()) ||
-                                           seal_mode > SealMode::PhysicalBatch ||
+                                           seal_mode > SealMode::NotifyBatch ||
                                            (freezing && (source != uint64_t(RpcRequestSource::Internal) || offset))))
           invalid = Code::kInvalidArgument;
         else if (view.id && (op != Operation::Read || source != uint64_t(RpcRequestSource::Internal) ||

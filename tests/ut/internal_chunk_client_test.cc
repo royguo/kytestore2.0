@@ -314,11 +314,15 @@ void FileChain(const std::string& directory) {
   std::array<protocol::DiskSeal, protocol::kDiskSealBatch + 1> oversized{};
   assert(wire::FrameCodec::EncodeSealBatch({}).empty() && wire::FrameCodec::EncodeSealBatch(oversized).empty());
   const auto body = wire::FrameCodec::EncodeSealBatch(batch);
+  // The next request on exactly this stream must receive its own reply, even when one notification item fails.
+  Check(bound.SealBatch(42, 7, body, nullptr));
+  Check(bound.GetInfo(43, empty));
+  assert(empty.disposition.phase == ChunkPhase::Sealed && empty.seal_revision == 2);
   uint64_t mask = 0;
-  Check(bound.SealBatch(42, 7, body, mask));
+  Check(bound.SealBatch(42, 7, body, &mask));
   assert(mask == 5);
   const auto sequence = journal.LastChunkJournalSn();
-  Check(bound.SealBatch(42, 7, body, mask));
+  Check(bound.SealBatch(42, 7, body, &mask));
   assert(mask == 5 && sequence == journal.LastChunkJournalSn());
   Check(internal.GetInfo(43, empty));
   assert(empty.disposition.phase == ChunkPhase::Sealed && empty.length == 0 && empty.seal_revision == 2);

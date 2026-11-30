@@ -384,10 +384,10 @@ kytestore_status_t kytestore_chunk_seal_batch(kytestore_client_t* client, uint64
                                               kytestore_error_t* error) {
   if (confirmed) *confirmed = 0;
   return ClientCUtil::Guard(error, [&] {
-    if (!client || !scope || !confirmed || !seals || !count || count > kytestore::protocol::kDiskSealBatch)
+    if (!client || !scope || !seals || !count || count > kytestore::protocol::kDiskSealBatch)
       return ClientCUtil::Invalid();
     auto body = kytestore::wire::FrameCodec::EncodeSealBatch({seals, count});
-    return client->core->SealBatch(seals[0].chunk, scope, body, *confirmed);
+    return client->core->SealBatch(seals[0].chunk, scope, body, confirmed);
   });
 }
 kytestore_status_t kytestore_chunk_seal_frozen(kytestore_client_t* client, uint64_t id, uint64_t size,

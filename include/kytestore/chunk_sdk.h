@@ -180,6 +180,12 @@ class ChunkSdk {
       return kytestore_chunk_seal_batch(client_, scope, decisions.data(), decisions.size(), &confirmed, e);
     });
   }
+  // Completes after the local send. MS checks physical completion independently.
+  Status NotifySeals(uint64_t scope, std::span<const kytestore_disk_seal_t> decisions) {
+    return Invoke([&](auto* e) {
+      return kytestore_chunk_seal_batch(client_, scope, decisions.data(), decisions.size(), nullptr, e);
+    });
+  }
   ChunkSealResult SealChunk(uint64_t id, const ChunkSealOptions& options) {
     ChunkSealResult result;
     kytestore_error_t error{};

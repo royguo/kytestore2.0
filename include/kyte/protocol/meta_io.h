@@ -65,7 +65,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  // Version 14 returns the published writer decision. Physical Seal execution belongs to MS.
-  static constexpr std::string_view kMagic = "KBI14";
+  // Version 15 publishes readable EOF and carries best-effort physical Seal notices in Close replies.
+  static constexpr std::string_view kMagic = "KBI15";
 };
 }  // namespace kyte::protocol

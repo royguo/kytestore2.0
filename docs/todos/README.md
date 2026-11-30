@@ -4,7 +4,7 @@ Each row links to the working record for a decision. Update the record when evid
 
 | Topic | Status | What would justify another round? |
 |---|---|---|
-| [Blob Sync visibility](blob-sync.md) | Proposed | Confirm the published-EOF contract. Verify cross-client reads and continued Append with physical Seal paused. |
+| [Blob Sync visibility](blob-sync.md) | Implemented on the experiment branch | Check published EOF, reuse of the active Group, one-way Close delivery and catch-up after disk outages. |
 | [SDK writer lease renewal](sdk-writers.md#lease-renewal) | Deferred | Healthy writers lose leases at representative handle counts and configured lease durations. |
 | [Preparing one successor group](sdk-writers.md#preparing-one-successor-group) | Deferred | The latency of a group-boundary Append matters to callers at the production Chunk size. |
 | [Small reads from a degraded UAW tail](uaw-tail-read.md) | Deferred | Multi-host measurements show frequent degraded partial-tail reads, or a new plan reduces bytes without penalizing slow or inconsistent donors. |

@@ -141,7 +141,8 @@ class BlobHandle {
     return detail::BlobStatus(
         kytestore_blob_multipread_with_timeout(handle_, ranges, count, timeout_ms, done.Native()));
   }
-  Status Sync(uint64_t& synced_end) { return detail::BlobStatus(kytestore_blob_sync(handle_, &synced_end)); }
+  // Publish the acknowledged EOF for other readers and keep the writer and its active tail open.
+  Status Sync(uint64_t& published_end) { return detail::BlobStatus(kytestore_blob_sync(handle_, &published_end)); }
   Status Close() { return detail::BlobStatus(kytestore_blob_close(handle_)); }
 
  private:

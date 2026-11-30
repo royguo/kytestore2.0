@@ -30,6 +30,13 @@ Status Service::RequestChunkCheck(const Call& c, const ChunkCheckHint& hint) {
         hint.target != plan.replicas[i].target || hint.unit_id != plan.replicas[i].unit_chunk_id ||
         hint.unique_id != plan.replicas[i].unique_id)
       return {KYTESTORE_CONFLICT, "inspection hint names a superseded binding"};
+    if (hint.read_end) {
+      const auto expected =
+          row->chunk.uaw ? row->chunk.uaw->units.at(i).valid_end
+                         : BlobValidation::FormalEnd(
+                               plan, row->state == GroupState::Sealed ? row->chunk.mapped_length : row->confirmed);
+      if (hint.read_end > expected) return {KYTESTORE_OUT_OF_RANGE, "read hint exceeds the published unit range"};
+    }
     auto group = *row;
     ScheduleCheck(tx, group, i);
     return {};

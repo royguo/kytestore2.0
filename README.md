@@ -25,7 +25,7 @@ A Blob is a named, append-only byte stream. Open it by its stable ID after creat
 
 Create accepts an optional `expected_blob_size_bytes` hint for writer placement. An omitted hint plans up to 4 GiB at a time. Append can grow beyond the estimate up to the Blob capacity.
 
-In C, a null completion callback makes Append and the read calls synchronous. A successful writer Sync or Close publishes the latest EOF to other readers. [Completion and visibility rules](docs/publish/sdk.md#blob-interface)
+In C, a null completion callback makes Append and the read calls synchronous. Sync publishes the acknowledged EOF and keeps the writer open. Close publishes the final EOF and releases the writer. Readers can fetch either publication immediately. [Completion and visibility rules](docs/publish/sdk.md#blob-interface)
 
 ### Asynchronous random read
 

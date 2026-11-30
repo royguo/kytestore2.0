@@ -149,16 +149,15 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               r, output, [&](auto id, auto& out) { return service->DeleteBlob(m, id, out); });
           break;
         case Wire::Op::ConfirmSync:
-          s = InvokeBlobMethod<DurableEnd, WriterPosition, std::optional<ChunkKey>, uint64_t>(
+          s = InvokeBlobMethod<PublishedEnd, WriterPosition, std::optional<ChunkKey>, uint64_t>(
               r, output, [&](const auto& position, const auto& group, auto end, auto& out) {
                 return service->ConfirmSync(call, position, group, end, out);
               });
           break;
         case Wire::Op::Sync:
-          s = InvokeBlobMethod<Decision<DurableEnd>, WriterProgress, uint64_t, uint64_t>(
-              r, output, [&](const auto& progress, auto end, auto slots, auto& out) {
-                return service->SyncWriter(m, progress, end, slots, out);
-              });
+          s = InvokeBlobMethod<Decision<PublishedEnd>, WriterProgress, uint64_t>(
+              r, output,
+              [&](const auto& progress, auto end, auto& out) { return service->SyncWriter(m, progress, end, out); });
           break;
         case Wire::Op::Truncate:
           s = InvokeBlobMethod<Decision<AdoptedEnd>, BlobId, uint64_t>(
@@ -219,7 +218,7 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               r, output, [&](auto& pos, auto& tail, auto& out) { return service->CheckinChunk(call, pos, tail, out); });
           break;
         case Wire::Op::CloseHandle:
-          s = InvokeBlobMethod<Decision<AdoptedEnd>, WriterProgress>(
+          s = InvokeBlobMethod<WriterCloseReply, WriterProgress>(
               r, output, [&](auto& req, auto& out) { return service->CloseHandle(m, req, out); });
           break;
         case Wire::Op::Close:

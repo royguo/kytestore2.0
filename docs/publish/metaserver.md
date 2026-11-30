@@ -7,7 +7,7 @@ MetaServer owns Blob names, writer leases, mappings, seal decisions, authoritati
 | Namespace | `CreateBlob`, `LookupBlobId`, `HardLinkBlob`, `RenameBlob`, `UnlinkBlob`, `ListBlobNames`, `DeleteBlob` | Create atomically publishes a reserved ID and its first name without contacting a disk. Names can share one Blob. Delete requires a single remaining name. Removing the last name hides the Blob and starts reclamation. |
 | Sessions | `CreateSession`, `RenewSession`, `CloseSession` | Leases use store time. Replaying a renewal returns the remaining lifetime. Session loss fences previously authorized writers. |
 | Reads | `OpenRead`, `RefreshReadMap` (wire), `StatBlob`, `GetChunks` | OpenRead returns a complete read-routing snapshot through the last confirmed active-tail byte. RefreshReadMap checks the Blob ID, retained start, EOF and map revision in one snapshot. It returns an unchanged indication or the complete new map in the same RPC. Large maps use consecutive CRC-checked frames after commit. GetChunks pages detailed group records. Stat reports the visible boundaries. |
-| Writes and barriers | `OpenWrite`, `CheckinChunk`, `SyncWriter`, `ConfirmSync`, `CloseWriter` | One writer epoch controls an active group. Checkin validates per-slot evidence. Rotation records a boundary and successor together. Sync validates the active-unit flush mask and records a durable watermark once all earlier groups have their required Seal receipts. Pending receipts return Busy. ConfirmSync revalidates the live writer, active group and previously certified EOF in one read-only transaction. A close with an uncertain append starts tail recovery. |
+| Writer publication | `OpenWrite`, `CheckinChunk`, `SyncWriter`, `ConfirmSync`, `CloseWriter` | One writer epoch controls an active group. Checkin validates per-slot evidence. Rotation records a boundary and successor together. Sync validates the acknowledged writer prefix and atomically publishes its read map and EOF. ConfirmSync revalidates the live writer, active Group and unchanged published EOF in one read-only transaction. A close with an uncertain append starts tail recovery. |
 | Per-Group publication mode | `PrepareChunkGroup`, `CommitChunkGroup` | Stage at most one private candidate. Commit validates the previous group and atomically installs the successor. It can retain the sealed predecessor with its protected tail or adopt a verified copy of the tail in the successor. |
 | Range changes and retries | `TruncateBlob`, `FTruncateBlob`, `QueryOperation` | Tail truncation uses an absolute EOF. Front truncation keeps the target group and its predecessor and returns the actual retained start. Query recovers a control decision by operation identity and arguments. |
 | Disk observations and work | `Heartbeat`, `RequestChunkCheck`, `ReportReplicaState`, `GetRepairTopology`, `GetDiskRepairTopology`, `WatchInstallation`, `AuthorizeInstall`, `RecordChunkTrim`, `ClaimWork`, `ReportWork` | Validate disk sessions, report sequence, seal and trim revisions, target identity and worker claim generation. Repair consumes the current sealed plan, eligible sources and complete trim ranges. |
@@ -114,18 +114,14 @@ sequenceDiagram
         W->>M: Refill with current window's receipts
         M-->>W: Next private plans
     end
-    opt Explicit Sync
-        W->>C: Flush every used private Group
-        C-->>W: Durable per-unit ends
-    end
     W->>M: Sync or Close with final receipts and dispatch count
-    M->>M: Commit all mappings, EOF and physical Seal tickets together
+    M->>M: Commit readable routes and EOF, plus Seal tickets for finished Groups
     M-->>W: Published EOF and decision
     R->>M: Refresh at cached EOF
     M-->>R: Published map
 ```
 
-The writer can read acknowledged private bytes. Other readers see them when Sync or clean Close publishes their contiguous map and EOF. A refill checkpoints receipts while preserving the previous reader view. Sync flushes every newly covered Group, keeps the lease and finishes the current Group, including a partial one. The next Append starts a fresh Group. Clean writer Close publishes confirmed progress, releases the lease and retires the handle session if it has no other writer. MS returns the adopted EOF and map version. Its durable ready index drives physical Seal. Physical receipts control durable donor eligibility. [Publication](../../src/metaserver/private_groups.cc) · [Barrier](../../src/sdk/blob_private_groups.cc)
+The writer can read acknowledged private bytes. Other readers see them when Sync or clean Close publishes their contiguous map and EOF. A refill checkpoints receipts while preserving the previous reader view. Sync publishes the confirmed active Group, including its UAW tail proof, and keeps its original bindings and lease. The next Append can extend it. A subsequent grant refill stages receipts for any unpublished extension separately until publication. Clean writer Close publishes confirmed progress, releases the lease and retires the handle session if it has no other writer. MS returns the adopted EOF and map version. Its durable ready index drives physical Seal. Physical receipts control durable donor eligibility. [Publication](../../src/metaserver/private_groups.cc) · [Writer grant cursor](../../src/sdk/blob_private_groups.cc)
 
 Untouched plans consume metadata and IDs until release. A clean Close erases their Group rows and logs each confirmed erasure. It issues zero CS requests for them. Issued IDs remain gaps. The stored Open/refill decision still carries its replay result. A Create with an uncertain result follows conditional cleanup by creation tag and instance UID. When a writer disappears, MS uses the staged receipts, inspects the remaining plans in order, freezes instances and validates quorum and UAW tail evidence before allowing takeover. A missing target stays excluded from read routing. [Recovery](../../src/metaserver/lifecycle.cc) · [Grant and reclamation tests](../../tests/ut/metaserver_private_group_test.cc)
 
@@ -172,7 +168,7 @@ MS records one random nonzero creation tag with each private placement before th
 
 ### Physical Seal and Freeze execution
 
-Clean writer Close commits the final Group mappings, public EOF, writer release, idle session retirement, replay result and physical tickets in one MS transaction. The SDK can release its handle after receiving the adopted EOF and map version. Each physical ticket becomes eligible at the canonical Seal time. Deploy the matching SDK, MS and CS wire versions together. A new MS process can discover every outstanding ticket through the ready index. [Close transaction](../../src/metaserver/lifecycle.cc) · [SDK Close](../../src/sdk/blob_io.cc)
+Clean writer Close commits the final Group mappings, public EOF, writer release, idle session retirement, replay result and physical tickets in one MS transaction. The SDK can release its handle after receiving the adopted EOF and map version. After the catalog reply, the writer may send the same decision to its bound disks in one-way batches. Only the MS worker records verified completion. Each physical ticket becomes eligible at the canonical Seal time. Deploy the matching SDK, MS and CS wire versions together. A new MS process can discover every outstanding ticket through the ready index. [Close transaction](../../src/metaserver/lifecycle.cc) · [SDK Close](../../src/sdk/blob_io.cc)
 
 ```mermaid
 sequenceDiagram
@@ -182,7 +178,10 @@ sequenceDiagram
     participant D as ChunkServer
     W->>M: CloseHandle with acknowledged progress and operation ID
     M->>DB: Commit EOF, map, writer release, replay result and ready Seal tickets
-    M-->>W: Adopted EOF and map version
+    M-->>W: Adopted EOF, map version and optional Group Seal decisions
+    opt Writer SDK still running
+        W-)D: One-way Seal batch per disk with bound UID and canonical decision
+    end
     M->>DB: Claim a bounded page of due tickets
     M->>D: Seal matching Chunk UIDs at canonical EOF, revision and time
     D->>D: Journal each successful physical decision
@@ -326,11 +325,11 @@ An unconfirmed suffix can survive when the same evidence proves it readable. Ins
 
 UAW is enabled by default. The Blob's persisted geometry determines the roles, packet size, Reed–Solomon rows and receipt boundaries for subsequent groups. A group has `k` data units, `m` parity units and `m` redo units. Its plan binds each slot to a disk and a physical Chunk ID. Completing a stripe retires its logical redo window. The physical redo streams continue from their own EOF. A sealed unaligned group retains the redo window of its adopted tail. Successful normal appends use direct I/O. Durable physical Seal receipts are collected separately. A candidate can either use the existing durable-tail-transfer protocol or start empty at the exact end of a retained sealed predecessor. The SDK uses the latter when switching groups. [Validation and publication](../../src/metaserver/groups.cc) · [Redo format](../../include/kyte/protocol/uaw_redo.h)
 
-The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI10`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
+The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI15`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
 
-With a SQL driver and Photon enabled, the release includes `kytestore_metaserver`. Set the same metastore connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 12 persists the size hint, remaining numeric ID range, ordered writer grants, absolute staged EOF, and the creation evidence needed to inspect a private Group after owner loss. Group-local decision counters and repair authorities also use this format.
+With a SQL driver and Photon enabled, the release includes `kytestore_metaserver`. Set the same metastore connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 14 persists the size hint, remaining numeric ID range, ordered writer grants, absolute staged EOF, and the creation evidence needed to inspect a private Group after owner loss. Group-local decision counters and repair authorities also use this format.
 
-This revision uses MS schema 19 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 18 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
+This revision uses MS schema 21 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 20 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
 
 ```sh
 kytestore_metaserver schema apply --rootserver-endpoints=127.0.0.1:9700

@@ -259,7 +259,6 @@ Status BlobIo::Activate() {
   progress_.position.sealed_prefix_end = end_;
   plan_ = std::move(committed.active);
   active_ = std::move(pending.disks);
-  protect_partial_tail_ = false;
   writer_read_slots_ = UINT64_MAX;
   progress_.tail = std::move(pending.tail);
   activation_.reset();
@@ -467,8 +466,8 @@ bool BlobIo::CanBatch(bool append, uint64_t offset, size_t prefix, size_t total)
     return offset >= first && offset <= eof && total <= eof - offset;
   }
   if (!writer_ || !progress_.tail || activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low ||
-      progress_.outcome_unknown || protect_partial_tail_ || end_ > view_.state.CapacityEnd() ||
-      total > view_.state.CapacityEnd() - end_ || total > plan_.capacity_bytes - progress_.tail->confirmed_length)
+      progress_.outcome_unknown || end_ > view_.state.CapacityEnd() || total > view_.state.CapacityEnd() - end_ ||
+      total > plan_.capacity_bytes - progress_.tail->confirmed_length)
     return false;
   if (plan_.replica_type == ReplicaType::Replica) return true;
   const auto stripe = plan_.ec.stripe_size_bytes;
@@ -502,15 +501,15 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
       (end_ % view_.state.ec.stripe_size_bytes || bytes.size() % view_.state.ec.stripe_size_bytes))
     return {KYTESTORE_INVALID_ARGUMENT, "aligned EC append requires a full-stripe offset and length"};
   // Sync only publishes a monotonic watermark. A lost reply can be retried at
-  // the same EOF; a new Append takes a new snapshot and retains tail protection.
+  // the same EOF before an Append changes the receipt snapshot.
   if (!bytes.empty()) {
-    if (progress_.unpublished && (sync_id_.high || sync_id_.low)) {
+    if (sync_id_.high || sync_id_.low) {
       uint64_t confirmed = 0;
-      auto s = SyncPrivate(confirmed);
+      auto s = Publish(confirmed);
       if (!s.ok()) return s;
     }
     sync_id_ = {};
-    certified_here_ = false;
+    published_here_ = false;
   }
   // A public Append can cross both stripe and group boundaries. Retain its start until every step has receipts.
   // Once any step has advanced the writer, a later failure leaves the application with an uncertain outcome.
@@ -520,8 +519,8 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
     while (!bytes.empty()) {
       auto s = CheckLease();
       if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
-      if (activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low || protect_partial_tail_ ||
-          !plan_.capacity_bytes || progress_.tail->confirmed_length == plan_.capacity_bytes) {
+      if (activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low || !plan_.capacity_bytes ||
+          progress_.tail->confirmed_length == plan_.capacity_bytes) {
         s = Rotate();
         if (!s.ok()) return end_ != start ? Fail(std::move(s)) : s;
       }
@@ -558,67 +557,57 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
   result = {start, length};
   return {};
 }
-Status BlobIo::FinishSync() {
-  const uint64_t slots =
-      progress_.tail && progress_.tail->confirmed_length ? kyte::protocol::ReadSources::Mask(active_.size()) : 0;
-  DurableEnd result;
-  auto s = dir_.Sync(progress_, end_, slots, sync_id_, result);
-  if (s.ok() && (result.synced_end != end_ || result.map_version < progress_.position.map_version))
-    return {KYTESTORE_OUTCOME_UNKNOWN, "unexpected durable Blob boundary", KYTESTORE_PROTOCOL_ERROR};
-  if (s.ok()) {
-    view_.state.synced_end = result.synced_end;
-    view_.state.map_version = progress_.position.map_version = result.map_version;
-  }
-  if (s.code != KYTESTORE_OUTCOME_UNKNOWN) sync_id_ = {};
-  return s;
-}
-// Flush the physical ends of the current units before asking MS to publish a durable logical end. Reuse the
-// mutation ID across ambiguous replies so a retry cannot certify a different barrier.
-Status BlobIo::Sync(uint64_t& synced_end) {
+// Publish only the acknowledged prefix after preceding handle operations have drained. A retry must submit
+// the identical snapshot until MS confirms it. The tail remains writable and the physical Seal worker is independent.
+Status BlobIo::Sync(uint64_t& published_end) {
   if (closed_) return {KYTESTORE_CLOSED, {}};
   if (!writer_) return {KYTESTORE_INVALID_ARGUMENT, "Sync requires an append handle"};
   BlobWriterLease::Updating update(*lease_);
+  return Publish(published_end);
+}
+Status BlobIo::Publish(uint64_t& published_end) {
   if (progress_.outcome_unknown) return failure_.ok() ? Status{KYTESTORE_OUTCOME_UNKNOWN, {}} : failure_;
   if (auto s = CheckLease(); !s.ok()) return s;
-  if (progress_.unpublished && !certified_here_) return SyncPrivate(synced_end);
   if (activation_) {
     auto s = Activate();
     if (!s.ok()) return s;
   }
-  if (certified_here_) {
-    // The same handle has kept this EOF since its last successful barrier. MS still checks the live owner.
-    DurableEnd confirmed;
+  if (published_here_) {
+    // The same handle has kept this EOF since it last published. MS still checks the live owner.
+    PublishedEnd confirmed;
     const auto key = progress_.tail ? std::optional{progress_.tail->key} : std::nullopt;
     auto s = dir_.Request(Op::ConfirmSync, id_, confirmed, progress_.position, key, end_);
     if (!s.ok()) return s;
-    if (confirmed.synced_end != end_ || confirmed.map_version < progress_.position.map_version)
+    if (confirmed.published_end != end_ || confirmed.map_version < progress_.position.map_version)
       return {KYTESTORE_PROTOCOL_ERROR, "invalid repeated Sync confirmation"};
     view_.state.map_version = progress_.position.map_version = confirmed.map_version;
-    synced_end = end_;
+    published_end = end_;
     return {};
   }
-  if (!sync_id_.high && !sync_id_.low && progress_.tail && progress_.tail->confirmed_length &&
-      end_ > view_.state.synced_end) {
-    const auto& t = *progress_.tail;
-    const auto unit_end = [&](size_t i) {
-      return t.uaw ? t.uaw->units[i].valid_end : BlobValidation::FormalEnd(plan_, t.confirmed_length);
-    };
-    auto s = BlobExecutor::Parallel(runtime_, active_.size(), [&](size_t i) {
-      const auto& slot = plan_.replicas[i];
-      return active_[i]->SyncChunk(slot.unit_chunk_id, slot.unique_id, unit_end(i));
-    });
-    if (!s.ok()) return s;
-    // A later direct write can tear a shared partial physical page. Keep that
-    // group immutable on the next Append; full physical pages can stay in place.
-    for (size_t i = 0; i < active_.size(); ++i)
-      if (unit_end(i) % protocol::kPayloadBytes) protect_partial_tail_ = true;
+  if (progress_.unpublished) {
+    if (replacement_id_.high || replacement_id_.low) {
+      auto s = ReplacePrivate();
+      if (!s.ok()) return s;
+    }
+    if (prepare_id_.high || prepare_id_.low) {
+      auto s = RefillPrivate();
+      if (!s.ok()) return s;
+    }
   }
-  auto s = FinishSync();
-  if (s.ok()) {
-    certified_here_ = true;
-    synced_end = end_;
+  PublishedEnd result;
+  auto s = dir_.Sync(progress_, end_, sync_id_, result);
+  if (!s.ok()) {
+    if (s.code != KYTESTORE_OUTCOME_UNKNOWN) sync_id_ = {};
+    return s;
   }
-  return s;
+  if (result.published_end != end_ || result.map_version < progress_.position.map_version)
+    return {KYTESTORE_OUTCOME_UNKNOWN, "invalid Sync publication", KYTESTORE_PROTOCOL_ERROR};
+  if (progress_.unpublished) AcceptPrivateSync();
+  view_.state.map_version = progress_.position.map_version = result.map_version;
+  view_.state.published_end = published_end = end_;
+  sync_id_ = {};
+  published_here_ = true;
+  return {};
 }
 // The handle FIFO has drained. A writer must resolve any pending activation, stop renewal and obtain the
 // adopted EOF from MS. Release the local view only after the decision agrees with this writer.
@@ -638,18 +627,21 @@ Status BlobIo::Close() {
       auto s = RefillPrivate();
       if (!s.ok()) return s;
     }
-    if (progress_.unpublished && (sync_id_.high || sync_id_.low)) {
+    if (sync_id_.high || sync_id_.low) {
       uint64_t confirmed = 0;
-      auto s = SyncPrivate(confirmed);
+      auto s = Publish(confirmed);
       if (!s.ok()) return s;
     }
     lease_->closed = true;
-    Decision<AdoptedEnd> decision;
-    auto s = dir_.RequestWhenReady(close_id_, Op::CloseHandle, id_, decision, progress_);
+    WriterCloseReply reply;
+    BlobDirectory::Lease charge(runtime_->memory);
+    auto s = dir_.DecodeWhenReady(close_id_, Op::CloseHandle, id_, &charge, reply, progress_);
+    const auto& decision = reply.decision;
     if (!s.ok()) return s;
     if (std::holds_alternative<Pending>(decision))
       return {KYTESTORE_OUTCOME_UNKNOWN, "writer close awaits fencing", failure_.cause_code};
     if (std::get<AdoptedEnd>(decision).adopted_end != end_) return {KYTESTORE_OUTCOME_UNKNOWN, "adopted end changed"};
+    DispatchSeals(std::move(reply.seals), std::move(charge));
   }
   closed_ = true;
   read_map_ = {};

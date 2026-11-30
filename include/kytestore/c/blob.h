@@ -223,9 +223,10 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_multipread_with_timeou
                                                                                   kytestore_blob_read_range_t* ranges,
                                                                                   size_t count, uint32_t timeout_ms,
                                                                                   kytestore_blob_completion_t);
-// Ordered after admitted handle I/O. Return the writer's absolute durable end,
-// or zero on failure. An unresolved Append returns OUTCOME_UNKNOWN.
-KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_sync(kytestore_blob_handle_t*, uint64_t* synced_end);
+// Ordered after admitted handle I/O. Publish the writer's confirmed prefix through MS and return its absolute EOF,
+// or zero on failure. Data retains Append durability. An unresolved Append returns OUTCOME_UNKNOWN.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_sync(kytestore_blob_handle_t*, uint64_t* published_end);
+// A successful writer Close publishes EOF and releases the lease at MS. Physical Seal continues asynchronously.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_close(kytestore_blob_handle_t*);
 
 #ifdef __cplusplus

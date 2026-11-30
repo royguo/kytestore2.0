@@ -96,7 +96,7 @@ struct BlobRecord {
   uint64_t active = 0;           // Committed active group ID, zero when absent.
   uint32_t staged = 0;           // Leading grants with validated, privately checkpointed write receipts.
   bool private_writer = false;   // The owner may acknowledge data in its ordered grants before publication.
-  std::vector<uint64_t> grants;  // Unpublished Group IDs in order, scoped to this owner and epoch.
+  std::vector<uint64_t> grants;  // Ordered private grants. The first may be the active tail already published by Sync.
   uint64_t prepared = 0;         // Private candidate group ID, zero when absent.
   bool deleted = false;          // Last name has been retired.
   bool recovering = false;       // Writer fencing and EOF recovery are in progress.
@@ -142,6 +142,8 @@ struct GroupRecord {
   uint64_t installation_watches = 0;       // One durable post-install observation per physical slot.
   std::vector<uint64_t> repair_revisions;  // Most recent repair decision per slot.
   std::vector<uint64_t> delete_revisions;  // Conditional deletion decision per slot.
+  // A private refill may finish an already published tail. Keep its newer receipt separate until publication.
+  std::optional<TailProgress> staged_progress;
   void MarkSealed(uint64_t mapped, uint64_t now) {
     state = GroupState::Sealed;
     chunk.mapped_length = mapped;

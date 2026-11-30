@@ -27,7 +27,7 @@ void ConcurrentWorkerSealContract(Fixture& f, MetadataStore& store) {
   w.unpublished.emplace().started = 1;
   f.chunks.CreateUnits(plan);
   w.tail = f.chunks.Write(plan.plan, "confirmed");
-  Decision<AdoptedEnd> close;
+  WriterCloseReply close;
   assert(f.a->CloseHandle(f.Mut(), w, close).ok());
   // Each real coordinator claims four tickets from this private namespace and commits the ordinary Seal batch.
   std::barrier start(2);

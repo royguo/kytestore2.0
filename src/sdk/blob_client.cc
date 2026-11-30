@@ -400,15 +400,15 @@ kytestore_blob_status_t kytestore_blob_multipread_with_timeout(kytestore_blob_ha
   });
 }
 
-kytestore_blob_status_t kytestore_blob_sync(kytestore_blob_handle_t* handle, uint64_t* synced_end) {
-  if (!synced_end) return BlobClient::Invalid;
-  *synced_end = 0;
+kytestore_blob_status_t kytestore_blob_sync(kytestore_blob_handle_t* handle, uint64_t* published_end) {
+  if (!published_end) return BlobClient::Invalid;
+  *published_end = 0;
   if (!handle) return BlobClient::Closed;
   return BlobClient::Guard([&] {
     auto state = std::atomic_load(&handle->state);
     if (!state) return BlobClient::Closed;
     kytestore::blob::BlobHandleState::Operation op;
-    op.synced_end = synced_end;
+    op.published_end = published_end;
     return state->Submit(op, {});
   });
 }

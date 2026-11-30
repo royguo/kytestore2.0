@@ -495,7 +495,7 @@ struct ClientCore::Impl : ClientCoreUtil {
         break;
       case Operation::Seal:
         if (!first.input.empty()) {
-          result = Normalize(rpc.SealBatch(first.id, first.offset, first.input, *first.assigned_offset));
+          result = Normalize(rpc.SealBatch(first.id, first.offset, first.input, first.assigned_offset));
           break;
         }
         result = Normalize(
@@ -1047,8 +1047,8 @@ Result ClientCore::FreezeChunk(uint64_t id, uint64_t uid, ChunkFreezeToken token
   return impl_->Submit(Operation::Freeze, id, 0, 0, {}, uid, nullptr, &info, nullptr, nullptr, nullptr, nullptr,
                        nullptr, &token);
 }
-Result ClientCore::SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t& mask) {
-  return impl_->Submit(Operation::Seal, id, scope, body.size(), body, 0, nullptr, nullptr, &mask);
+Result ClientCore::SealBatch(uint64_t id, uint64_t scope, std::string_view body, uint64_t* mask) {
+  return impl_->Submit(Operation::Seal, id, scope, body.size(), body, 0, nullptr, nullptr, mask);
 }
 Result ClientCore::Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreezeToken token) {
   return impl_->Submit(Operation::Seal, id, 0, 0, {}, 0, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,

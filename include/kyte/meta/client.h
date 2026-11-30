@@ -45,11 +45,10 @@ class BlobMetadataClient : public BlobCatalog {
   virtual Status PrepareChunkGroup(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&) = 0;
   // Bind the staged units and publish the successor and the adopted predecessor boundary in one transaction.
   virtual Status CommitChunkGroup(const Mutation&, const CommitChunkGroupRequest&, CommittedChunkGroup&) = 0;
-  virtual Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t barrier_end, uint64_t flushed_slots,
-                            Decision<DurableEnd>&) = 0;
-  // Revalidate an already certified barrier against the live writer and current physical group.
+  virtual Status SyncWriter(const Mutation&, const WriterProgress&, uint64_t end, Decision<PublishedEnd>&) = 0;
+  // Revalidate the published EOF against the current writer epoch and active Group.
   virtual Status ConfirmSync(const Call&, const WriterPosition&, const std::optional<ChunkKey>&, uint64_t end,
-                             DurableEnd&) = 0;
+                             PublishedEnd&) = 0;
   virtual Status CloseWriter(const Mutation&, const WriterProgress&, Decision<AdoptedEnd>&) = 0;
 
   virtual Status TruncateBlob(const Mutation&, BlobId, uint64_t new_length, Decision<AdoptedEnd>&) = 0;

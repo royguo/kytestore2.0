@@ -299,7 +299,8 @@ typedef struct kytestore_seal_info {
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_seal(kytestore_client_t*, uint64_t id, uint64_t final_size,
                                                              uint64_t revision, uint64_t seal_time, uint64_t unique_id,
                                                              kytestore_seal_info_t*, kytestore_error_t*);
-// Apply independent MS-issued decisions to one bound disk. Bit i confirms item i. MS owns all missing receipts.
+// Apply independent MS-issued decisions to one bound disk. A mask receives per-item confirmations. A null mask selects
+// one-way delivery.
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_chunk_seal_batch(kytestore_client_t*, uint64_t namespace_id,
                                                                    const kytestore_disk_seal_t*, size_t count,
                                                                    uint64_t* confirmed, kytestore_error_t*);

@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 13;
+  static constexpr uint8_t kVersion = 14;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -50,7 +50,10 @@ class RecordFormat {
       io(v.blob, v.state, v.chunk, v.confirmed, v.last_request_sn, v.last_decision_revision, v.source_revision,
          v.durable, v.freeze_operation_id, v.previous_redo_end, v.fence_tasks, v.fences, v.observations,
          v.installation_watches, v.repair_revisions, v.delete_revisions, v.creation_tag, v.isolated_slots,
-         v.binding_revision, v.incidents, v.verify_task, v.seal_digest, v.verified_tail);
+         v.binding_revision, v.incidents, v.verify_task, v.seal_digest, v.verified_tail, v.staged_progress);
+      if (v.staged_progress && (v.state != GroupState::Active || v.staged_progress->key != v.chunk.plan.key ||
+                                v.staged_progress->confirmed_length <= v.confirmed))
+        Invalid();
       if (!v.ValidDecisionRevisions()) Invalid();
     } else if constexpr (std::is_same_v<U, SlotIncident>)
       io(v.slot, v.task_id, v.first_failed_us, v.spare, v.authority, v.failed_spare_node, v.avoid_until_us);
@@ -114,7 +117,7 @@ class RecordFormat {
       io(v.plan, v.checkin_length, v.uaw, v.eligible_slots);
     else if constexpr (std::is_same_v<U, BlobState>)
       io(v.blob, v.capacity_bytes, v.first_valid_offset, v.sealed_prefix_end, v.map_version, v.replica_type,
-         v.link_count, v.open_tail, v.synced_end, v.ec, v.replica_count);
+         v.link_count, v.open_tail, v.published_end, v.ec, v.replica_count);
     else if constexpr (std::is_same_v<U, MapCursor>)
       io(v.blob, v.map_version, v.next_offset);
     else if constexpr (std::is_same_v<U, ReadMapStamp>)
@@ -146,8 +149,12 @@ class RecordFormat {
       io(v.groups);
     else if constexpr (std::is_same_v<U, AdoptedEnd>)
       io(v.adopted_end, v.map_version);
-    else if constexpr (std::is_same_v<U, DurableEnd>)
-      io(v.synced_end, v.map_version);
+    else if constexpr (std::is_same_v<U, GroupSealNotice>)
+      io(v.group_id, v.first_task, v.revision, v.time);
+    else if constexpr (std::is_same_v<U, WriterCloseReply>)
+      io(v.decision, v.seals);
+    else if constexpr (std::is_same_v<U, PublishedEnd>)
+      io(v.published_end, v.map_version);
     else if constexpr (std::is_same_v<U, RetainedStart>)
       io(v.first_valid_offset, v.map_version);
     else if constexpr (std::is_same_v<U, CommittedChunkGroup>)
@@ -179,7 +186,7 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, kytestore::client::ChunkCreateProfile>)
       io(v.capacity, v.preallocate, v.replica_type, v.ec_shard_index);
     else if constexpr (std::is_same_v<U, ChunkCheckHint>)
-      io(v.blob, v.group_id, v.slot, v.target, v.unit_id, v.unique_id);
+      io(v.blob, v.group_id, v.slot, v.target, v.unit_id, v.unique_id, v.read_end);
     else if constexpr (std::is_same_v<U, ReplicaWorkTarget>)
       io(v.chunk, v.replica);
     else if constexpr (std::is_same_v<U, kytestore::ChunkFreezeToken>)

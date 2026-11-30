@@ -101,15 +101,21 @@ class ClusterClient {
     }
     if (action == "sync-outage") {
       auto writer = Writer();
-      Require(Write(writer, step_, false) == base_.size(), "write before failed barrier");
+      BlobHandle reader;
+      Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "cache previously published EOF");
+      Require(Write(writer, step_, false) == base_.size(), "append before taking every disk offline");
       Signal("READY");
-      uint64_t end = 9;
-      Require(!writer.Sync(end).ok() && !end, "one unavailable unit produced a durable watermark");
-      Signal("REJECTED");
-      Check(writer.Sync(end), "retry Sync after disk return");
-      Require(end == base_.size() + step_.size(), "retry used the wrong durable EOF");
-      Require(Write(writer, marker_, false) == end, "Sync retry duplicated an Append");
-      Check(writer.Close(), "close after barrier retry");
+      uint64_t end = 0;
+      Check(writer.Sync(end), "publish while every CS is stopped");
+      Require(end == base_.size() + step_.size(), "wrong published EOF");
+      BlobStat state{};
+      Check(sdk_.StatBlob(id_, state), "read catalog while the data plane is stopped");
+      Require(state.used_size_bytes == end, "published EOF is missing from MS");
+      Signal("PUBLISHED");
+      ReadExactly(reader, base_.size(), step_, true);
+      Check(reader.Close(), "close refreshed reader");
+      Require(Write(writer, marker_, false) == end, "append after visibility publication");
+      Check(writer.Close(), "publish continued writer");
       std::cout << "ADOPTED " << step_.size() << std::endl;
       return;
     }

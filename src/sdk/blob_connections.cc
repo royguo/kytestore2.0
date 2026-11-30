@@ -15,6 +15,7 @@ using kyte::meta::ReadSlice;
 struct BlobDiskConnection : client::PooledChunkClient {
   memory::InstanceBudget::Lease charge;    // SDK memory reservation retained with this disk connection.
   kytestore_resolver_config_t resolver{};  // RootServer resolver configuration used on reconnect.
+  BlobRpcSlots seal_sends{1, {}};  // Serialize one-way packets to this disk within the SDK's bounded job budget.
   ~BlobDiskConnection() { Close(); }
 };
 std::shared_ptr<BlobConnections::Entry> BlobConnections::RetireIdle() {
@@ -77,6 +78,17 @@ Status BlobConnections::Get(const ChunkServerTarget& target, const ChunkServerEn
   }
   entry->ready.notify_all();
   return entry->status;
+}
+
+Status BlobConnections::NotifySeals(BlobId blob, const ChunkServerTarget& target, const ChunkServerEndpoint& endpoint,
+                                    std::span<const protocol::DiskSeal> seals) {
+  std::shared_ptr<ChunkSdk> client;
+  auto s = Get(target, endpoint, blob, client);
+  if (!s.ok()) return s;
+  auto& disk = static_cast<BlobDiskConnection&>(*client);
+  BlobRpcSlots::Permit permit(&disk.seal_sends);
+  if (permit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "Seal notification deadline"};
+  return disk.NotifySeals(blob.high, seals);
 }
 
 unsigned BlobConnections::Prefer(const ReadSlice& slice, uint64_t candidates) {
@@ -202,9 +214,17 @@ void BlobConnections::ObserveDiskFailure(BlobId blob, const Unit& unit, kytestor
                         "SDK disk cooldown opened namespace=%llu blob=%llu group=%llu chunk=%llu cause=%s",
                         (unsigned long long)blob.high, (unsigned long long)blob.low, (unsigned long long)unit.group_id,
                         (unsigned long long)unit.id, kytestore_status_label(cause));
-    if (!unit.uid || !unit.group_id) return;
+    RequestCheck(blob, unit, 0);
+  } catch (...) {
+    metrics_.Disk(BlobMetrics::CheckFailed);
+  }
+}
+
+void BlobConnections::RequestCheck(BlobId blob, const Unit& unit, uint64_t read_end) noexcept {
+  if (!unit.uid || !unit.group_id) return;
+  try {
     auto runtime = owner_.shared_from_this();
-    kyte::meta::ChunkCheckHint hint{blob, unit.group_id, unit.slot, unit.target, unit.id, unit.uid};
+    kyte::meta::ChunkCheckHint hint{blob, unit.group_id, unit.slot, unit.target, unit.id, unit.uid, read_end};
     // One best-effort hint per outage. MS verifies the bound identity and owns every isolation decision.
     const auto rejected = BlobExecutor::Requests().Post(runtime, [runtime, hint = std::move(hint)](bool started) {
       kytestore_status_t status = KYTESTORE_OUT_OF_MEMORY;
@@ -289,7 +309,9 @@ Status BlobConnections::Read(BlobId blob, const ReadSlice::Unit& source, uint64_
                            Sources::Scope(status.code) == Sources::FaultScope::Range;
     if ((disk || dialed) && (status.code == KYTESTORE_UNAVAILABLE || status.code == KYTESTORE_IO_TIMEOUT))
       ObserveDiskFailure(blob, source, status.code);
-    health_.Finish(probe, source, offset, length, (disk || dialed) && !ambiguous ? status.code : KYTESTORE_BUSY);
+    if (health_.Finish(probe, source, offset, length, (disk || dialed) && !ambiguous ? status.code : KYTESTORE_BUSY) &&
+        status.code == KYTESTORE_READ_PAST_END)
+      RequestCheck(blob, source, offset + length);
     return status;
   } catch (...) {
     health_.Finish(probe, source, offset, length, KYTESTORE_INTERNAL);

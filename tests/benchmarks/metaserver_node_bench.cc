@@ -154,7 +154,13 @@ class Workload {
   }
   void Close(Handle& h, bool release_session = true) {
     Decision<AdoptedEnd> end;
-    Request(release_session ? Op::CloseHandle : Op::Close, h, end, h.writer);
+    if (release_session) {
+      WriterCloseReply closed;
+      Request(Op::CloseHandle, h, closed, h.writer);
+      end = std::move(closed.decision);
+    } else {
+      Request(Op::Close, h, end, h.writer);
+    }
     Require(std::get<AdoptedEnd>(end).adopted_end == h.groups.size() * kGroup, "incorrect closed EOF");
   }
   void EndSession(Handle& h) {

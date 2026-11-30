@@ -101,9 +101,9 @@ class BlobIo {
   Status ArchivePrivate();
   Status RefillPrivate();
   Status ReplacePrivate();
-  Status SyncPrivate(uint64_t&);
-  Status FlushPrivate(const kyte::meta::ChunkPlan&, uint64_t, const std::optional<kyte::meta::UawProgress>&);
-  Status FinishSync();
+  Status Publish(uint64_t&);
+  void AcceptPrivateSync();
+  void DispatchSeals(std::vector<kyte::meta::GroupSealNotice>, BlobDirectory::Lease) noexcept;
   Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
   std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
   ChunkAppendResult AppendColumn(size_t slot, uint64_t offset, std::string_view first,
@@ -134,7 +134,7 @@ class BlobIo {
   BlobSessions& sessions_;
   BlobDirectory::Lease view_charge_, writer_charge_, history_charge_;
   struct PrivateExtent {
-    kyte::meta::SealedChunk group;  // Immutable local read map and the flush targets for this completed group.
+    kyte::meta::SealedChunk group;  // Immutable local read map and Seal notification targets for this completed Group.
     BlobDirectory::Lease charge;    // SDK memory reservation released with the extent.
   };
   BlobDirectory::Lease grant_charge_;
@@ -160,8 +160,7 @@ class BlobIo {
   std::string tail_;
   StripeEncoder encoder_;
   kyte::meta::OperationId close_id_{}, prepare_id_{}, sync_id_{}, replacement_id_{};
-  bool certified_here_ = false;  // This handle received a successful Sync at its current EOF.
-  bool protect_partial_tail_ = false;
+  bool published_here_ = false;  // This handle received a successful Sync at its current EOF.
   std::optional<kyte::meta::ChunkKey> replace_candidate_;
   uint64_t failed_create_slots_ = 0;
   std::optional<Activation> activation_;

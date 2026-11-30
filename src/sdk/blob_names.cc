@@ -40,16 +40,16 @@ Status BlobDirectory::FTruncate(BlobId blob, uint64_t before, uint64_t& first) {
   if (s.ok()) first = result.first_valid_offset;
   return s;
 }
-Status BlobDirectory::Sync(const kyte::meta::WriterProgress& writer, uint64_t end, uint64_t slots,
-                           kyte::meta::OperationId& id, kyte::meta::DurableEnd& result) {
+Status BlobDirectory::Sync(const kyte::meta::WriterProgress& writer, uint64_t end, kyte::meta::OperationId& id,
+                           kyte::meta::PublishedEnd& result) {
   using namespace kyte::meta;
   auto blob = writer.position.owner.blob;
-  OperationQuery query{id, MutationMethod::SyncWriter, blob, Arguments().Add(writer).Add(end).Add(slots).Hash()};
-  Decision<DurableEnd> decision;
-  auto s = RequestWhenReady(query.operation_id, Wire::Op::Sync, blob, decision, writer, end, slots);
+  OperationQuery query{id, MutationMethod::SyncWriter, blob, Arguments().Add(writer).Add(end).Hash()};
+  Decision<PublishedEnd> decision;
+  auto s = RequestWhenReady(query.operation_id, Wire::Op::Sync, blob, decision, writer, end);
   id = query.operation_id;
   if (s.code == KYTESTORE_BUSY && BlobDeadline::Current().Expired())
-    return {KYTESTORE_DEADLINE_EXCEEDED, "durability barrier still waiting for receipts"};
+    return {KYTESTORE_DEADLINE_EXCEEDED, "Sync decision deadline expired"};
   return Complete(std::move(s), query, decision, result);
 }
 

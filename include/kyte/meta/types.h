@@ -77,6 +77,7 @@ struct ChunkCheckHint {
   kytestore::ChunkServerTarget target;  // Expected node and disk identity.
   uint64_t unit_id = 0;                 // Expected physical Chunk ID.
   uint64_t unique_id = 0;               // Expected disk-local incarnation.
+  uint64_t read_end = 0;                // Exclusive physical end of a short read. Zero means a reachability hint.
 };
 
 struct ChunkPlan {
@@ -152,7 +153,7 @@ struct BlobState {
   constexpr uint64_t CapacityEnd() const noexcept {
     return first_valid_offset > UINT64_MAX - capacity_bytes ? UINT64_MAX : first_valid_offset + capacity_bytes;
   }
-  uint64_t synced_end = 0;     // Absolute end of the last certified durable prefix.
+  uint64_t published_end = 0;  // Absolute EOF of the last Sync or writer release, clipped by truncation.
   kytestore::EcLayout ec{};    // Configured stripe geometry.
   uint16_t replica_count = 0;  // Configured copies, zero for EC.
 };
@@ -382,9 +383,9 @@ struct CommittedChunkGroup {
   uint64_t append_offset = 0;    // Absolute starting position for further appends.
   uint64_t map_version = 0;      // Published revision after activation.
 };
-struct DurableEnd {
-  uint64_t synced_end = 0;   // Absolute durable end in bytes.
-  uint64_t map_version = 0;  // Published map revision certifying that end.
+struct PublishedEnd {
+  uint64_t published_end = 0;  // Absolute readable EOF committed by MS, in Blob bytes.
+  uint64_t map_version = 0;    // Published map revision certifying that end.
 };
 struct RetainedStart {
   uint64_t first_valid_offset = 0;  // Actual first retained absolute byte.
@@ -399,6 +400,17 @@ struct Pending {
 template <class T>
 using Decision = std::variant<Pending, T>;
 
+// A healthy Close returns one decision per finalized Group. Slot ordinals identify its contiguous task IDs.
+struct GroupSealNotice {
+  uint64_t group_id = 0;    // Logical Group whose local write receipts the SDK still owns.
+  uint64_t first_task = 0;  // MS task ID for slot zero. Add the slot ordinal for other units.
+  uint64_t revision = 0;    // Authoritative Seal revision shared by the physical units.
+  uint64_t time = 0;        // MS Seal time in microseconds, identical on notification and retry.
+};
+struct WriterCloseReply {
+  Decision<AdoptedEnd> decision;       // Persistent Close outcome, including on replay.
+  std::vector<GroupSealNotice> seals;  // Optional first delivery. The MS worker owns eventual completion.
+};
 enum class MutationMethod {
   Unknown,
   CreateSession,
@@ -428,7 +440,7 @@ struct OperationQuery {
 
 struct CompletedOperation {
   Status status;  // The original business status, even when QueryOperation itself succeeds.
-  std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd, DurableEnd, RetainedStart, TrimDecision,
+  std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd, PublishedEnd, RetainedStart, TrimDecision,
                PreparedChunkGroup, CommittedChunkGroup, GroupGrant>
       value;  // Typed result of the completed mutation.
 };
