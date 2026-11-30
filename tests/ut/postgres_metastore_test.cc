@@ -375,6 +375,53 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   SuccessorPrepareRetry(f, view.owner, committed, second, *db);
 }
 
+static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 75;
+  constexpr size_t count = 17;  // One full Group batch and one Group in the second statement.
+  SqlMetadataStore first(config, scope), peer(config, scope);
+  Fixture f(first, peer, scope);
+  f.options.writer_group_window = count;
+  f.Restart();
+  BlobId id;
+  Ok(f.a->CreateBlob(f.Mut(), {2U << 20, ReplicaType::Replica, "private-publication", {}, 3}, id));
+  SessionLease lease;
+  Decision<WriteView> opened;
+  Ok(f.a->CreateSession(f.Mut(), "owner", lease));
+  Ok(f.a->OpenWrite(f.Mut(), id, lease.session_id, opened));
+  const auto& view = std::get<WriteView>(opened);
+  assert(view.grant && view.grant->groups.size() == count);
+  WriterProgress w{{view.owner, view.view.state.map_version, 0}};
+  w.unpublished.emplace();
+  w.unpublished->started = count;
+  for (const auto& group : view.grant->groups) {
+    f.chunks.CreateUnits(group);
+    w.unpublished->completed.push_back(f.chunks.Write(group.plan, "x"));
+  }
+  Decision<AdoptedEnd> closed;
+  ++w.unpublished->completed.back().key.index;
+  assert(f.a->CloseWriter(f.Mut(), w, closed).code == KYTESTORE_CONFLICT);
+  Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
+    const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
+    assert(b.state.sealed_prefix_end == 0 && b.grants.size() == count);
+    assert(tx.Required<GroupRecord>({Table::Group, b.grants.front()}).state == GroupState::Prepared);
+    assert(tx.Keys({Table::Mapping, id.low}, {Table::Mapping, id.low, UINT64_MAX}, 1).empty());
+    assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, 1).empty());
+    return {};
+  }));
+  // Drop the actual PostgreSQL COMMIT reply after the server has committed. Another MS must return that decision.
+  --w.unpublished->completed.back().key.index;
+  const auto close = f.Mut();
+  lose_commit_reply = true;
+  assert(f.a->CloseWriter(close, w, closed).code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply);
+  Ok(f.b->CloseWriter(close, w, closed));
+  assert(std::get<AdoptedEnd>(closed).adopted_end == count);
+  Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(tx.Keys({Table::Mapping, id.low}, {Table::Mapping, id.low, UINT64_MAX}, count + 1).size() == count);
+    assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, count * 3 + 1).size() == count * 3);
+    return {};
+  }));
+}
+
 static void NameLookupContract(const MetaStoreOptions& config) {
   constexpr uint64_t scope = 73;
   SqlMetadataStore store(config, scope);
@@ -532,6 +579,7 @@ int Entry(int, char**) {
   Ok(second.CheckSchema());
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
+  AtomicPrivateGroupPublication(config);
   {
     constexpr uint64_t scope = 74;
     SqlMetadataStore writer(config, scope), peer(config, scope);

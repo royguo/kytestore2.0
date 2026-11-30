@@ -202,7 +202,8 @@ void Service::BeginFence(Transaction& tx, BlobRecord& b) {
     if (b.staged) {
       // Refill receipts already prove this contiguous prefix. Readers can observe it while the next
       // unfenced group is still being inspected, so publish a distinct routing revision now.
-      SealStaged(tx, b);
+      auto s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, nullptr);
+      if (!s.ok()) throw StoreFailure{s};
       ++b.state.map_version;
     }
     if (!b.grants.empty()) FenceNextGrant(tx, b);
@@ -431,17 +432,15 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
                     return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
                   if (b.private_writer) {
                     if (w.outcome_unknown) {
-                      // Completed groups can be staged. Keep the final uncertain group active for physical fencing,
-                      // using the writer's last confirmed extent as a floor for the existing quorum decision.
-                      auto prefix = w;
-                      prefix.tail.reset();
-                      prefix.unpublished->started = prefix.unpublished->completed.size();
-                      s = StagePrivate(tx, b, prefix);
+                      // Publish only the confirmed predecessors. Fence the uncertain group, preserving its last
+                      // confirmed extent as a floor. Both changes become visible in the same writer decision.
+                      const auto previous = b.state.sealed_prefix_end;
+                      s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, &w);
                       if (!s.ok()) return s;
+                      if (b.state.sealed_prefix_end != previous) ++b.state.map_version;
                       if (w.tail && w.tail->confirmed_length) {
-                        if (b.staged >= b.grants.size())
-                          return {KYTESTORE_CONFLICT, "uncertain private tail is missing"};
-                        auto tail = Group(tx, b.grants[b.staged]);
+                        if (b.grants.empty()) return {KYTESTORE_CONFLICT, "uncertain private tail is missing"};
+                        auto tail = Group(tx, b.grants.front());
                         s = Progress(tail, *w.tail);
                         if (!s.ok()) return s;
                         Save(tx, tail);

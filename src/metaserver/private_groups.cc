@@ -71,22 +71,33 @@ void Service::MaterializeBindings(Transaction& tx, const GroupRecord& g) {
   tx.InsertNew(std::move(rows));
 }
 
-// A refill checkpoints the confirmed prefix privately. Only the current window's receipts cross the wire.
-// The last group's actual length determines the next absolute start, including after early UAW redo rotation.
-Status Service::StagePrivate(Transaction& tx, BlobRecord& b, const WriterProgress& w) {
-  if (!b.private_writer || !w.unpublished || b.staged > b.grants.size())
-    return {KYTESTORE_CONFLICT, "missing private grant or owner"};
-  const auto& evidence = *w.unpublished;
-  const size_t count = evidence.completed.size() + (w.tail && w.tail->confirmed_length ? 1 : 0);
-  if (evidence.started > b.grants.size() - b.staged || count > evidence.started || evidence.started - count > 1 ||
-      count > GroupGrant::kMaxWindow)
-    return {KYTESTORE_CONFLICT, "invalid dispatched or confirmed private prefix"};
+Status Service::ApplyPrivateGroups(Transaction& tx, BlobRecord& b, PrivateGroupUpdate update,
+                                   const WriterProgress* writer) {
+  if (b.staged > b.grants.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "staged prefix exceeds private grants"}};
+  if (!b.private_writer || (writer && !writer->unpublished)) return {KYTESTORE_CONFLICT, "missing private grant"};
+  const size_t fresh = writer ? writer->PublishablePrivateGroups() : 0;
+  if (writer) {
+    // An uncertain writer cannot attest which remaining Creates reached a CS. Its suffix goes through fencing.
+    const size_t started = writer->outcome_unknown ? fresh : writer->unpublished->started;
+    if (started > b.grants.size() - b.staged || fresh > started || started - fresh > 1 ||
+        fresh > GroupGrant::kMaxWindow)
+      return {KYTESTORE_CONFLICT, "invalid dispatched or confirmed private prefix"};
+  }
+  // A refill only stages new receipts. A barrier also publishes earlier refills. Pack both parts into the
+  // same ordered batches so each Group is locked, decoded and saved once in this decision. With no writer,
+  // takeover can publish only the prefix already confirmed by a refill.
+  const bool publish = update == PrivateGroupUpdate::Publish;
+  const size_t staged = b.staged;
+  const size_t end = staged + fresh;
   uint64_t at = b.ConfirmedEnd();
-  size_t i = 0;
-  while (i < count) {
-    auto groups = tx.ReadGroups(std::span(b.grants).subspan(b.staged, std::min(kGrantSqlBatch, count - i)));
-    for (auto& g : groups) {
-      const auto& tail = i < evidence.completed.size() ? evidence.completed[i] : *w.tail;
+  for (size_t first = publish ? 0 : staged; first < end;) {
+    const size_t count = std::min(kGrantSqlBatch, end - first);
+    auto groups = tx.ReadGroups(std::span(b.grants).subspan(first, count));
+    for (size_t i = std::max(first, staged); i < first + count; ++i) {
+      const size_t index = i - staged;
+      const auto& completed = writer->unpublished->completed;
+      const auto& tail = index < completed.size() ? completed[index] : *writer->tail;
+      auto& g = groups[i - first];
       auto& p = g.chunk.plan;
       if (g.state != GroupState::Prepared || p.writer_epoch != b.epoch || p.key != tail.key || !tail.confirmed_length ||
           at > b.state.CapacityEnd() || tail.confirmed_length > b.state.CapacityEnd() - at)
@@ -95,11 +106,19 @@ Status Service::StagePrivate(Transaction& tx, BlobRecord& b, const WriterProgres
       p.capacity_bytes = std::min(p.capacity_bytes, b.state.CapacityEnd() - at);
       auto s = Progress(g, tail);
       if (!s.ok()) return s;
-      ++i;
-      ++b.staged;
       at += tail.confirmed_length;
     }
+    if (publish) SealPrivateBatch(tx, b, groups);
     tx.SaveGroups(std::move(groups));
+    first += count;
+  }
+  if (publish) {
+    if (b.state.sealed_prefix_end != at) throw StoreFailure{{KYTESTORE_CORRUPTION, "staged EOF differs from map"}};
+    b.grants.erase(b.grants.begin(), b.grants.begin() + end);
+    b.staged = 0;
+    b.staged_end = 0;
+  } else if (fresh) {
+    b.staged = end;
     b.staged_end = at;
   }
   return {};
@@ -120,7 +139,7 @@ Status Service::RefillGroups(const Mutation& m, const WriterProgress& w, const s
         if (w.outcome_unknown || !b.private_writer ||
             (b.grants.empty() ? last.has_value() : !last || Group(tx, b.grants.back()).chunk.plan.key != *last))
           return {KYTESTORE_CONFLICT, "private grant cursor changed"};
-        s = StagePrivate(tx, b, w);
+        s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Stage, &w);
         if (!s.ok()) return s;
         if (b.staged != b.grants.size()) return {KYTESTORE_CONFLICT, "unconsumed private grant"};
         change.value = Grant(tx, b, window, last ? last : Predecessor(tx, b));
@@ -133,7 +152,7 @@ Status Service::RefillGroups(const Mutation& m, const WriterProgress& w, const s
         auto s = WriterCheck(tx, w.position, b);
         if (!s.ok()) return s;
         if (!b.private_writer || !w.unpublished) return {KYTESTORE_CONFLICT, "missing private grant"};
-        // This estimate sizes the read-only preflight. StagePrivate independently checks all receipts and
+        // This estimate sizes the read-only preflight. The writer transaction checks all receipts and
         // their order in the transaction before any new placement or EOF can be recorded.
         auto end = b.ConfirmedEnd();
         const auto add = [&](uint64_t bytes) {
@@ -198,34 +217,23 @@ Status Service::ReplaceGrant(const Mutation& m, const PrepareChunkGroupRequest& 
         return s.ok() ? ReadPlacement(tx, b, inputs, r.replace_candidate, r.failed_create_slots) : s;
       });
 }
-void Service::SealStaged(Transaction& tx, BlobRecord& b) {
-  // Each SQL statement covers a bounded set of groups. All pages share the enclosing publication transaction.
-  auto pending = std::span<const uint64_t>(b.grants).first(b.staged);
-  while (!pending.empty()) {
-    const auto n = std::min(pending.size(), kGrantSqlBatch);
-    auto groups = tx.ReadGroups(pending.first(n));
-    const size_t slots = groups.front().chunk.plan.replicas.size();
-    uint64_t first_task = ids_.TakeInTransaction(tx, IdKind::Task, n * slots);
-    StorePage rows;
-    rows.reserve(n * (4 * slots + 1));
-    for (auto& g : groups) {
-      if (g.state != GroupState::Prepared || !g.confirmed || g.chunk.plan.blob_start != b.state.sealed_prefix_end ||
-          g.chunk.plan.replicas.size() != slots || g.chunk.plan.writer_epoch != b.epoch)
-        throw StoreFailure{{KYTESTORE_CORRUPTION, "noncontiguous staged group"}};
-      g.MarkSealed(g.confirmed, tx.NowMicros());
-      AppendBindings(rows, g);
-      AppendHealthySeals(tx, g, first_task, rows);
-      first_task += slots;
-      rows.emplace_back(StoreKey{Table::Mapping, b.state.blob.low, g.chunk.plan.blob_start}, g.chunk.plan.key.chunk_id);
-      b.state.sealed_prefix_end += g.confirmed;
-    }
-    tx.InsertNew(std::move(rows));
-    tx.SaveGroups(std::move(groups));
-    pending = pending.subspan(n);
+void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRecord> groups) {
+  const size_t slots = groups.front().chunk.plan.replicas.size();
+  uint64_t first_task = ids_.TakeInTransaction(tx, IdKind::Task, groups.size() * slots);
+  StorePage rows;
+  rows.reserve(groups.size() * (4 * slots + 1));
+  for (auto& g : groups) {
+    if (g.state != GroupState::Prepared || !g.confirmed || g.chunk.plan.blob_start != b.state.sealed_prefix_end ||
+        g.chunk.plan.replicas.size() != slots || g.chunk.plan.writer_epoch != b.epoch)
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "noncontiguous staged group"}};
+    g.MarkSealed(g.confirmed, tx.NowMicros());
+    AppendBindings(rows, g);
+    AppendHealthySeals(tx, g, first_task, rows);
+    first_task += slots;
+    rows.emplace_back(StoreKey{Table::Mapping, b.state.blob.low, g.chunk.plan.blob_start}, g.chunk.plan.key.chunk_id);
+    b.state.sealed_prefix_end += g.confirmed;
   }
-  b.grants.erase(b.grants.begin(), b.grants.begin() + b.staged);
-  b.staged = 0;
-  b.staged_end = 0;
+  tx.InsertNew(std::move(rows));
 }
 
 void Service::RetireGrants(Transaction& tx, BlobRecord& b, size_t started) {
@@ -246,12 +254,10 @@ void Service::RetireGrants(Transaction& tx, BlobRecord& b, size_t started) {
 Status Service::PublishPrivate(Transaction& tx, BlobRecord& b, const WriterProgress& w, bool closing,
                                uint64_t flushed_slots, uint64_t end) {
   if (w.outcome_unknown) return {KYTESTORE_OUTCOME_UNKNOWN, "private write requires fencing"};
-  const size_t staged_before = b.staged;
-  auto s = StagePrivate(tx, b, w);
-  if (!s.ok()) return s;
-  const size_t unconfirmed = w.unpublished->started - (b.staged - staged_before);
   const auto previous = b.state.sealed_prefix_end;
-  SealStaged(tx, b);
+  auto s = ApplyPrivateGroups(tx, b, PrivateGroupUpdate::Publish, &w);
+  if (!s.ok()) return s;
+  const size_t unconfirmed = w.unpublished->started - w.PublishablePrivateGroups();
   if (closing) {
     RetireGrants(tx, b, unconfirmed);
     ReleaseWriter(tx, b);

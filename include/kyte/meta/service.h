@@ -195,9 +195,10 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static void AppendBindings(StorePage&, const GroupRecord&);
   static void AppendHealthySeals(Transaction&, const GroupRecord&, uint64_t first_task, StorePage&);
   static void MaterializeBindings(Transaction&, const GroupRecord&);
-  static Status StagePrivate(Transaction&, BlobRecord&, const WriterProgress&);
   static constexpr size_t kGrantSqlBatch = 16;  // Groups per catalog statement inside the atomic writer decision.
-  void SealStaged(Transaction&, BlobRecord&);
+  enum class PrivateGroupUpdate { Stage, Publish };
+  Status ApplyPrivateGroups(Transaction&, BlobRecord&, PrivateGroupUpdate, const WriterProgress* writer);
+  void SealPrivateBatch(Transaction&, BlobRecord&, std::span<GroupRecord>);
   void RetireGrants(Transaction&, BlobRecord&, size_t started);
   Status PublishPrivate(Transaction&, BlobRecord&, const WriterProgress&, bool closing, uint64_t flush, uint64_t end);
   Status ReplaceGrant(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&);

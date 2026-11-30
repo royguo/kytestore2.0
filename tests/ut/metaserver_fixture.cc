@@ -43,6 +43,14 @@ class MemoryStore::Batch final : public Transaction {
     return {};
   }
   uint64_t NowMicros() const override { return now_; }
+  std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const override {
+    ++store_.group_read_batches;
+    return Transaction::ReadGroups(ids);
+  }
+  void SaveGroups(std::vector<GroupRecord> groups) override {
+    ++store_.group_save_batches;
+    Transaction::SaveGroups(std::move(groups));
+  }
   const StoreRow* Find(const StoreKey& k) const override {
     if (auto i = updates_.find(k); i != updates_.end()) return &i->second;
     if (removed_.contains(k)) return nullptr;

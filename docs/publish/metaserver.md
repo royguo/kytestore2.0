@@ -96,6 +96,8 @@ The default `--writer-group-window=64` bounds the count per batch. Each batch al
 
 The SDK creates the physical units of each Group concurrently on its first extending Append. A writer can open an existing readable prefix while placement is unavailable. Its next extension requires a complete placement. With plans left in the grant, ordinary rollover needs zero Group RPCs to MS. The writer still renews its session and publishes at Sync or Close. [Grant sizing](../../include/kyte/meta/group_grant_policy.h) · [MS registration](../../src/metaserver/private_groups.cc) · [SDK rotation](../../src/sdk/blob_private_groups.cc)
 
+A single Sync or Close carries the ordered receipts for all newly confirmed Groups, including a partially filled last Group. MS combines these with earlier refill receipts, reads up to 16 Group records at a time and saves each final state once. A short batch proceeds immediately. All batches share one transaction with the offsets, Blob EOF, map revision, physical Seal tickets and operation result. A rejected receipt rolls the entire publication back. Replaying an accepted Close with the same operation ID returns the recorded decision. If an Append outcome is unknown, MS publishes the confirmed predecessors and fences the unresolved suffix. [Writer decision](../../src/metaserver/lifecycle.cc) · [Publication and recovery tests](../../tests/ut/metaserver_private_group_test.cc)
+
 ```mermaid
 sequenceDiagram
     participant W as Writer SDK
@@ -117,6 +119,7 @@ sequenceDiagram
         C-->>W: Durable per-unit ends
     end
     W->>M: Sync or Close with final receipts and dispatch count
+    M->>M: Commit all mappings, EOF and physical Seal tickets together
     M-->>W: Published EOF and decision
     R->>M: Refresh at cached EOF
     M-->>R: Published map

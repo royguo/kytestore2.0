@@ -105,6 +105,84 @@ static void AdaptiveGrantReplayAndCleanup() {
              .ok());
 }
 
+static void PublishGroupBatch(bool has_staged_prefix) {
+  constexpr size_t window = 16;
+  Fixture f;
+  f.options.writer_group_window = window;
+  f.Restart();
+  BlobId id;
+  assert(
+      f.a->CreateBlob(f.Mut(), {2U << 20, ReplicaType::Replica, "batch", {}, 3, has_staged_prefix ? 1U : 0U}, id).ok());
+  SessionLease lease;
+  Decision<WriteView> open;
+  assert(f.a->CreateSession(f.Mut(), "writer", lease).ok());
+  assert(f.a->OpenWrite(f.Mut(), id, lease.session_id, open).ok());
+  auto& view = std::get<WriteView>(open);
+  GroupGrant grant = *view.grant;
+  WriterProgress w{{view.owner, view.view.state.map_version, 0}};
+  w.unpublished.emplace();
+  if (has_staged_prefix) {
+    assert(grant.groups.size() == 1);
+    const auto first = grant.groups.front();
+    f.chunks.CreateUnits(first);
+    w.unpublished->started = 1;
+    w.unpublished->completed.push_back(f.chunks.Write(first.plan, "a"));
+    assert(f.a->RefillGroups(f.Mut(), w, first.plan.key, grant).ok());
+    w.unpublished.emplace();
+  }
+  assert(grant.groups.size() == window);
+  for (const auto& group : grant.groups) {
+    f.chunks.CreateUnits(group);
+    w.unpublished->completed.push_back(f.chunks.Write(group.plan, "b"));
+  }
+  w.tail = std::move(w.unpublished->completed.back());
+  w.unpublished->completed.pop_back();
+  w.unpublished->started = window;
+  const size_t end = window + has_staged_prefix;
+  Decision<DurableEnd> synced;
+  Decision<AdoptedEnd> closed;
+  if (has_staged_prefix) {
+    // The last receipt falls in the second SQL page. Rejecting it must also roll back the first page's Seal work.
+    ++w.tail->key.index;
+    assert(f.a->SyncWriter(f.Mut(), w, end, 7, synced).code == KYTESTORE_CONFLICT);
+    --w.tail->key.index;
+    assert(f.store
+               .Run(f.call, false,
+                    [&](Transaction& tx) -> Status {
+                      const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
+                      assert(b.staged == 1 && b.staged_end == 1 && b.state.sealed_prefix_end == 0);
+                      assert(tx.Keys({Table::Mapping, id.low}, {Table::Mapping, id.low, UINT64_MAX}, 1).empty());
+                      assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, 1).empty());
+                      assert(tx.Required<GroupRecord>({Table::Group, b.grants.front()}).state == GroupState::Prepared);
+                      return {};
+                    })
+               .ok());
+  }
+  const auto op = f.Mut();
+  const auto reads = f.store.group_read_batches.load();
+  const auto writes = f.store.group_save_batches.load();
+  if (has_staged_prefix) {
+    assert(f.b->SyncWriter(op, w, end, 7, synced).ok() && std::get<DurableEnd>(synced).synced_end == end);
+  } else {
+    f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
+    assert(f.a->CloseWriter(op, w, closed).code == KYTESTORE_OUTCOME_UNKNOWN);
+    assert(f.b->CloseWriter(op, w, closed).ok() && std::get<AdoptedEnd>(closed).adopted_end == end);
+  }
+  const size_t batches = has_staged_prefix ? 2 : 1;
+  assert(f.store.group_read_batches == reads + batches && f.store.group_save_batches == writes + batches);
+  BlobReadMap map;
+  assert(f.b->OpenRead(f.call, id, map).ok() && map.Valid(id) && map.info.eof == end);
+  assert(
+      f.store
+          .Run(f.call, false,
+               [&](Transaction& tx) -> Status {
+                 assert(tx.Keys({Table::Mapping, id.low}, {Table::Mapping, id.low, UINT64_MAX}, end + 1).size() == end);
+                 assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, end * 3 + 1).size() == end * 3);
+                 return {};
+               })
+          .ok());
+}
+
 static void LargeHintReservesNumbersAcrossFailover() {
   constexpr uint64_t gib = UINT64_C(1) << 30;
   Fixture f;
@@ -237,12 +315,64 @@ static void PrivateTakeover() {
   assert(!(block.groups.back().eligible_slots & (UINT64_C(1) << lost.slot)));
   assert(!block.unique_ids[9 + lost.slot]);
 }
+
+static void UncertainClosePublishesConfirmedPredecessors() {
+  Fixture f;
+  f.options.writer_group_window = 2;
+  f.Restart();
+  BlobId id;
+  assert(f.a->CreateBlob(f.Mut(), {1U << 20, ReplicaType::Replica, "uncertain-private-tail", {}, 3}, id).ok());
+  SessionLease lease;
+  Decision<WriteView> opened;
+  assert(f.a->CreateSession(f.Mut(), "writer", lease).ok());
+  assert(f.a->OpenWrite(f.Mut(), id, lease.session_id, opened).ok());
+  const auto& view = std::get<WriteView>(opened);
+  const auto& grants = view.grant->groups;
+  assert(grants.size() == 2);
+  for (const auto& grant : grants) f.chunks.CreateUnits(grant);
+  WriterProgress w{{view.owner, view.view.state.map_version, 0}};
+  w.unpublished.emplace();
+  w.unpublished->started = 2;
+  w.unpublished->completed.push_back(f.chunks.Write(grants[0].plan, "A"));
+  w.tail = f.chunks.Write(grants[1].plan, "B");
+  // All disks accepted "CD" after the last confirmed byte, but its Append reply was lost.
+  f.chunks.Write(grants[1].plan, "BCD", 2);
+  w.outcome_unknown = true;
+  const auto close = f.Mut();
+  Decision<AdoptedEnd> result;
+  assert(f.a->CloseWriter(close, w, result).ok() && std::holds_alternative<Pending>(result));
+  assert(f.store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
+                    assert(b.state.sealed_prefix_end == 1 && b.state.map_version == view.view.state.map_version + 1);
+                    assert(b.recovering && b.active == grants[1].plan.key.chunk_id);
+                    assert(tx.Required<GroupRecord>({Table::Group, b.active}).confirmed == 1);
+                    assert(!tx.Find({Table::Mapping, id.low, 1}));
+                    return {};
+                  })
+             .ok());
+  f.Restart();
+  // The private Create lease must expire before its final disk observations become authoritative.
+  f.store.now += f.options.session_lease_us + 1;
+  for (unsigned i = 0; i < 64 && std::holds_alternative<Pending>(result); ++i) {
+    assert(f.Pump().ok());
+    assert(f.b->CloseWriter(close, w, result).ok());
+  }
+  assert(std::get<AdoptedEnd>(result).adopted_end == 4);
+  BlobReadMap map;
+  assert(f.a->OpenRead(f.call, id, map).ok() && map.Valid(id) && map.info.eof == 4);
+}
+
 void PrivateGroupContract() {
   AdaptiveGrantSizing();
   AdaptiveGrantReplayAndCleanup();
+  PublishGroupBatch(false);
+  PublishGroupBatch(true);
   LargeHintReservesNumbersAcrossFailover();
   OpenWithoutSparePlacement();
   PrivateTakeover();
+  UncertainClosePublishesConfirmedPredecessors();
   Fixture f;
   f.options.writer_group_window = 4;
   f.Restart();

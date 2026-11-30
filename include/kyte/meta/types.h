@@ -351,6 +351,10 @@ struct WriterProgress {
   std::optional<TailProgress> tail;            // Present while a group is active on this writer.
   bool outcome_unknown = false;                // Some issued bytes have no definitive completion.
   std::optional<PrivateProgress> unpublished;  // Present only for the writer-owned grant protocol.
+  // An empty or uncertain tail stays outside the publishable prefix until the writer or MS resolves it.
+  size_t PublishablePrivateGroups() const {
+    return unpublished ? unpublished->completed.size() + (!outcome_unknown && tail && tail->confirmed_length != 0) : 0;
+  }
 };
 
 struct AdoptedEnd {

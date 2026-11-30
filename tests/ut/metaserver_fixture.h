@@ -27,6 +27,8 @@ class MemoryStore final : public MetadataStore {
   Status Run(const Call&, bool, const std::function<Status(Transaction&)>&) override;
   Status Background(const Call&, bool, const std::function<Status(Transaction&)>&) override;
   std::atomic<uint64_t> now{100};
+  std::atomic<uint64_t> group_read_batches{0};  // Calls to the ordered Group batch reader.
+  std::atomic<uint64_t> group_save_batches{0};  // Calls to the existing Group batch writer.
 
  private:
   std::map<std::pair<uint64_t, IdKind>, uint64_t> id_high_;
