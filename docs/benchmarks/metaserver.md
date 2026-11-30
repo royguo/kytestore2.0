@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| e3c28ae, PG schema 14 | [Successor command costs and lifecycle decision scope](#postgres-group-command-audit) | 2026-11-30 |
 | 43a0ced and e3c28ae, PG schema 14 | [Optimistic successor registration](#optimistic-successor-prepare) | 2026-11-30 |
 | 8887acc, PG schema 14 | [Foreground transaction counts for a new group](#postgres-group-transaction-counts) | 2026-11-30 |
 | 02ffad2, PG schema 14 | [Chunk Group preparation, publication and rotation](#postgres-group-operations) | 2026-11-30 |
@@ -28,6 +29,108 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="postgres-group-command-audit"></a>
+
+## PostgreSQL commands inside a successor rotation
+
+Measured on 2026-11-30 (UTC+8) at `eccb04b` (runtime code `e3c28ae`, PG schema 14). Two MS service instances used independent connection pools against PostgreSQL 15.19 on the same 32-vCPU Xeon Platinum 8582C VM. The database was on disk-backed ext4, with 32 MiB shared buffers, 8 KiB blocks, fsync, full-page writes and synchronous commit. The Release build used Clang 16 and libc++. Each writer owned a separate Blob and session. The predecessor was full, the placement snapshot and ID ranges were warm, each physical unit had 64 MiB capacity, and the 8+3 EC geometry used a 512 KiB stripe. [Benchmark driver](../../tests/benchmarks/metaserver_group_bench.cc)
+
+**Prepare** registers a private successor. **Commit** publishes its verified physical bindings and seals the predecessor in the same transaction as the map switch. Between them, the SDK contacts the candidate CS disks in parallel. A CS reserves local capacity, creates the instance and its header, persists the Create journal record, and returns the local UID. The database benchmark supplies placement and CS receipts through fixtures. Physical allocation, SDK networking, and Append within an active group are outside the timings. OpenWrite with the first candidate and Commit with no predecessor follow shorter, different paths. [SDK unit creation](../../src/sdk/blob_io.cc) · [CS Create](../../src/chunkserver/local_chunk.cc) · [First group counts](#optimistic-successor-prepare)
+
+### Commands on a successful first attempt
+
+Each ordinal below is one client-to-PostgreSQL command, through return of the connection to the pool. Each phase has one durable transaction. Business keys use the primary key `(namespace_id, record_key)` in `ms_records`. A locking point read uses `SELECT body … FOR UPDATE`. An upsert uses `INSERT … ON CONFLICT(namespace_id,record_key) DO UPDATE SET body=excluded.body`. A strict batch insert raises an error if a supposedly new key already exists. [PostgreSQL transaction boundary and row access](../../src/metaserver/sql/store.cc) · [Operation receipt](../../src/metaserver/service.cc)
+
+| Ordinal in both phases | PostgreSQL command | Purpose |
+|---:|---|---|
+| 1 | `BEGIN ISOLATION LEVEL SERIALIZABLE` | Start the metadata decision. |
+| 2 | One `SELECT` of primary and WAL settings, with a subquery on `kyte_schema_versions … FOR SHARE` | Verify write authority, fsync, full-page writes and synchronous commit. Pin the compatible schema until transaction end. |
+| 3 | `SAVEPOINT kyte_changes` | Allow a definitive business rejection to discard speculative changes and persist a replayable rejection. |
+| 4 | Insert the pending Operation receipt `ON CONFLICT DO NOTHING` | Claim the caller's operation ID under this Blob. A competing claim follows the replay path. |
+| 5 | Lock and read Blob | Obtain the active and prepared group IDs, writer epoch, prefix and map version. |
+| 6 | Lock and read Session | Check ownership and session liveness. |
+| 7 | `SELECT … statement_timestamp()` | Sample PG time after the prior row reads have returned. MS caches this time for the transaction. |
+| 8 | Lock and read predecessor Group | Match the caller's predecessor against the current active group. Subsequent reads of this key use the transaction cache. |
+
+| Prepare ordinal | PostgreSQL command | Purpose |
+|---:|---|---|
+| 9 | One strict multi-row `INSERT` of Physical bindings and the prepared Group | Register the destination slots and creation tag. Placement selection and taking IDs from the local MS range use no SQL on this path. |
+| 10 | Upsert Blob | Set the private `prepared` pointer and advance the next group ordinal. |
+| 11 | Upsert Operation | Record the exact candidate, predecessor and creation tag for retries. |
+| 12 | Repeat the primary, WAL and schema check | Verify authority after business work and any lock waits. |
+| 13 | `COMMIT` | Make the private plan and its receipt durable together. |
+| 14 | `DISCARD ALL` | Reset the leased connection before pool reuse. |
+
+| Commit ordinal | PostgreSQL command | Purpose |
+|---:|---|---|
+| 9 | Lock and read the prepared Group | Check the candidate identity against the Blob and request. |
+| 10 | Upsert predecessor Group | Store the writer's validated progress in the transaction. This intermediate version is overwritten at step 15. |
+| 11 | Lock and read `Sequence(0, 0, "decision")` | Obtain the last lifecycle revision in this namespace. All Blobs use this key. |
+| 12 | Upsert the incremented Sequence | Commit or roll back the revision with the decision. |
+| 13 | One strict multi-row `INSERT` of Seal tasks and their indexes | Insert one Work, one Ready and one GcMember entry per slot. Workers send the physical Seal RPCs after publication. |
+| 14 | Upsert Mapping | Bind the predecessor's absolute Blob start to its logical group ID. |
+| 15 | Upsert predecessor Group | Store the final Sealed state, mapped and seal lengths, seal time and revision. |
+| 16 | Upsert candidate Group | Publish Active state, actual start, adopted length and bound unit UIDs or verified UAW proof. |
+| 17 | Upsert Blob | Switch `active`, clear `prepared`, advance the sealed prefix and map version. |
+| 18 | Upsert Operation | Persist the published plan, append offset and map version for replay. |
+| 19 | Repeat the primary, WAL and schema check | Verify authority immediately before the decision commits. |
+| 20 | `COMMIT` | Publish the entire map switch, Seal work and result atomically. |
+| 21 | `DISCARD ALL` | Return the cleaned connection to the pool. |
+
+MS also checks the writer's reported EOF, the candidate UID count, and UAW suffix coverage and digest as applicable. These checks execute in the service between the listed database commands. On a cold Prepare, MS releases its transaction before waiting for discovery or Chunk IDs and revalidates on re-entry. Replayed operations, an empty predecessor, frozen or damaged slots and suffix adoption can take different paths. [Group operations](../../src/metaserver/groups.cc) · [Seal](../../src/metaserver/lifecycle.cc) · [Work indexes](../../src/metaserver/maintenance.cc)
+
+| Layout | Physical CS targets | Rows in Prepare #9 | Rows in Commit #13 | Predecessor body bytes per write at Commit #10 and #15 |
+|---|---:|---:|---:|---:|
+| Replica 3 | 3 | 2 | 9 | 503 |
+| EC_AW 8+3 | 11 | 12 | 33 | 1,119 |
+| EC_UAW 8+3 | 14 | 15 | 42 | 3,378 |
+
+Replica slots share one physical Chunk ID on different disks. Each EC formal or redo slot has its own physical ID. Body bytes are bound binary values in this fixture. PostgreSQL row overhead, indexes, WAL and disk bytes have their own sizes.
+
+### Command time and contention
+
+Three EC_UAW trials per concurrency used 192, 160 and 192 logical rotations per trial at 1, 8 and 32 callers respectively. The probe captured each libpq parameterized query from submission to final result drain on a monotonic clock, before writing the trace at exit. Timers include the local socket, scheduling and database execution. Each successful operation matched its receipt, map, EOF and persisted Seal task indexes. Counts of failed attempts matched the benchmark's Busy retries. [Per-command costs](samples/metaserver/e3c28ae-postgres-group-command-costs.csv) · [Per-trial counts and latencies](samples/metaserver/e3c28ae-postgres-group-phase-totals.csv)
+
+| Callers | Completed calls per phase | Prepare calls/s | Commit calls/s | Commit serialization failures | Failures on the decision-key read | PG commands per completed Commit, including retries |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 576 | 268 | 194 | 0 | 0 | 21.0 |
+| 8 | 480 | 2,303 | 283 | 2,293 | 2,284 | 83.1 |
+| 32 | 576 | 4,807 | 300 | 13,674 | 13,651 | 329.6 |
+
+Throughputs are medians of trial rates. Failure and command counts are pooled over the three runs. At one caller, the pooled command p50 was 144 µs for the intermediate predecessor write, 335 µs for the 42-row Seal batch and 659 µs for the publication COMMIT round trip. At 32 callers, the median interval on a successful attempt from receiving the decision row until receiving COMMIT was 2.00 ms. This interval includes task construction, subsequent SQL and durable commit. The other 23 Commit serialization failures at 32 callers surfaced at a Group upsert. Prepare encountered 470 serialization failures over the same 576 calls and never read the decision key. PostgreSQL can reject a serializable transaction whose snapshot predates a competing update, even if it requests the row lock late. [PostgreSQL serializable isolation](https://www.postgresql.org/docs/15/transaction-iso.html#XACT-SERIALIZABLE)
+
+### Experiments and design implications
+
+Two independent experiments used temporary Release binaries and a fresh database for each trial. Both kept Prepare, physical Create and Commit as distinct steps. The first carried validated predecessor progress in the MS request until the final Seal save, removing the intermediate upsert and extra Group copies. A separate trace of 48 publications per layout confirmed **20 commands** in every successful Commit for Replica, EC_AW and EC_UAW. Prepare still took 14. The second experiment preserved the stock 21-command Commit and changed only the Seal counter key's owner to `1 + blob_id.low % 64`. Its purpose was to measure contention at fixed query count. Counters in different buckets can issue the same number. Only the healthy rollover path used buckets in this diagnostic. Both experiments exercised cross-MS receipt replay, published EOF, read map and ticket-index counts. [Uninstrumented paired trials](samples/metaserver/e3c28ae-postgres-group-experiments.csv)
+
+| Experiment | Callers | Pairs | Commit calls/s, baseline → probe | Throughput change | Commit p99 ms, baseline → probe |
+|---|---:|---:|---:|---:|---:|
+| Carry progress into final Seal | 1 | 6 | 210 → 223 | +6.5% | 11.6 → 10.4 |
+| Carry progress into final Seal | 8 | 6 | 309 → 336 | +8.9% | 260 → 267 |
+| Carry progress into final Seal | 32 | 6 | 305 → 338 | +11.0% | 491 → 443 |
+| Distribute Seal counter access over 64 keys | 8 | 4 | 317 → 808 | +155.0% | 283 → 36 |
+| Distribute Seal counter access over 64 keys | 32 | 4 | 311 → 1,411 | +353.6% | 500 → 73 |
+
+Rates and percent changes use medians of trial rates before rounding. Each pair alternated binary order across rounds. The staging experiment ran 192 operations per phase at 1 and 8 callers and 224 at 32. Five of six pairs favored staging at one caller and all six did at 8 and 32. The counter experiment ran 224 operations per phase at both concurrency levels. All eight pairs favored the partitioned keys. At 8 callers the median call p50 increased from 2.93 to 7.31 ms even as p99 fell. At 32 callers both p50 and p99 fell. An additional 8-caller command trace confirmed 21 commands on each successful attempt in the counter experiment. These two experiments have independent controls and their speedups cannot be added.
+
+**Request identity and decision scope.** For a group mutation the SDK already generates a 128-bit operation ID and retains it across transport retries. MS keys the receipt by namespace, Blob scope and operation ID, and checks the method and arguments on replay. Lifecycle work can originate in MS after that SDK has exited. Its decision revision currently comes from the namespace Sequence row. All 16 `NextDecision(tx)` call sites in this revision operate on a known Group. The inspected consumers match a ticket and target ChunkKey, slot or physical UID, then the relevant stored revision. CS Seal also checks the physical UID, freeze token and exact retained Seal decision. GC locates tickets by Blob, Group and task ID. The inspected paths showed no comparison of revision magnitudes across different groups. [SDK operation ID](../../src/sdk/blob_directory.cc) · [Work completion](../../src/metaserver/maintenance.cc) · [CS Seal](../../src/chunkserver/local_chunk.cc) · [GC ticket validation](../../src/metaserver/metadata_gc.cc)
+
+A candidate production design would use the existing namespace and logical group ID as the stable decision scope, and allocate the next revision on its locked GroupRecord in the transaction that publishes the decision and task records. Zero would remain reserved. The counter would allocate revisions. Existing per-action and per-slot fields would still determine which work is current. A new Trim can have revision 8 while a Seal ticket for revision 7 still matches the recorded Seal. All slots affected by one Seal share its revision and retain separate task IDs. Retrying the same committed request would return the original receipt and revision. Independent groups could both use revision 7. Blob-level ownership and map publication would retain their existing epoch and map checks. A per-Blob revision on the locked Blob row would also isolate unrelated Blobs, at the cost of a shared counter for maintenance on different groups of a single Blob. The 64-bucket result measures the cost of sharing a row. A production group-local counter, the durable record version change, and recovery under writer takeover were outside these experiments.
+
+| Priority | Candidate | Acceptance condition |
+|---|---|---|
+| 1 | Scope lifecycle revisions to the logical Group. The existing Group write could absorb Commit #11 and #12. | Exercise independent groups using identical numeric revisions, same-group concurrent decisions through two MS instances, the same receipt after a lost COMMIT reply, late worker/CS replies to old bindings, writer takeover, repair and GC after restart. Keep revisions with the stable Group through replacement and audit every path that persists a new revision. |
+| 2 | Carry predecessor progress into its final Seal or retirement. | Keep validation, sealed bytes, UAW suffix adoption and the atomic result across empty and nonempty predecessors. The isolated prototype exercised healthy full predecessors. |
+| 3 | Batch final upserts. Prepare #10–11 could become one command. Commit #14–18 could become one command after staging the final values. | Preserve exact upsert versus strict-insert behavior, rollback-to-savepoint, receipt replay and transaction cache semantics. The respective savings of one and four commands are estimates. Preserve the already-batched ticket insert. |
+| 4 | Consider coalescing a session read with its clock sample, or a clean-session SQL fast path, only after measuring the remaining cost. | Sample time **after** any blocking session read. `statement_timestamp()` represents statement start. A pool shortcut must retain the session cleanup and final schema and primary checks provided by the general path. [PostgreSQL time functions](https://www.postgresql.org/docs/15/functions-datetime.html#FUNCTIONS-DATETIME-CURRENT) · [PostgreSQL DISCARD](https://www.postgresql.org/docs/15/sql-discard.html) |
+
+To repeat the unmodified workload, build `metaserver_group_bench` with PostgreSQL enabled and run it through the fixture below. For individual command counts a PostgreSQL statement log on a separate run also captures transaction control and pool reset. Instrumented time distributions and uninstrumented throughput were measured separately.
+
+```sh
+KYTE_TEST_PG_DATA_ROOT="$PG_BENCH_DIR" python3 tests/ut/with_postgres.py \
+  python3 tests/ut/postgres_fixture.py build/metaserver_group_bench uaw8_3 32 224
+```
 
 <a id="optimistic-successor-prepare"></a>
 
