@@ -152,9 +152,12 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     unsigned id_count = 0;                             // Consecutive Chunk IDs required for this layout.
     std::vector<kytestore::ChunkServerTarget> avoid;   // Isolated targets from the predecessor.
     std::vector<kytestore::ChunkServerTarget> failed;  // Failed creates or previously observed disk failures.
+    Status Select(const PlacementPolicy& policy, BlobId blob, OperationId operation, Targets& disks) const {
+      return policy.Select(slots, PlacementPolicy::Seed(blob, operation), disks, avoid, failed);
+    }
   };
-  Status ReadPlacement(Transaction&, BlobId, PlacementInputs&, std::optional<uint64_t> opening_session,
-                       const std::optional<ChunkKey>& replacement = {}, uint64_t failed_create_slots = 0);
+  static Status ReadPlacement(Transaction&, const BlobRecord&, PlacementInputs&,
+                              const std::optional<ChunkKey>& replacement = {}, uint64_t failed_create_slots = 0);
   Status Place(const Mutation&, BlobId, const PlacementInputs&, const v2::local::IoDeadline&, GroupPlacement&);
   PreparedChunkGroup Allocate(Transaction&, BlobRecord&, const GroupPlacement&, std::optional<ChunkKey> predecessor);
   static std::optional<ChunkKey> Predecessor(Transaction&, const BlobRecord&);

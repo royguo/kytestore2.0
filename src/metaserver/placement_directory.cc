@@ -50,6 +50,12 @@ Status PlacementDirectory::Fetch(uint64_t deadline, std::shared_ptr<const Placem
   return {};
 }
 
+std::shared_ptr<const PlacementPolicy> PlacementDirectory::Cached(size_t required_nodes) {
+  std::lock_guard lock(mutex_);
+  if (view_ && SystemUtil::MonotonicMicros() < valid_until_ && view_->NodeCount() >= required_nodes) return view_;
+  return {};
+}
+
 Status PlacementDirectory::Get(const Call& call, size_t required, std::shared_ptr<const PlacementPolicy>& out) {
   out.reset();
   const auto start = SystemUtil::MonotonicMicros();

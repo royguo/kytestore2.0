@@ -12,6 +12,8 @@ namespace kyte::meta {
 class PlacementDirectory {
  public:
   PlacementDirectory(root::Membership& roots, uint64_t refresh_us) : roots_(roots), refresh_us_(refresh_us) {}
+  // Return a live snapshot with enough distinct nodes. A miss never waits for or starts RS discovery.
+  std::shared_ptr<const PlacementPolicy> Cached(size_t required_nodes);
   Status Get(const Call&, size_t required_nodes, std::shared_ptr<const PlacementPolicy>& out);
   Status Refresh(const Call& call) {
     std::shared_ptr<const PlacementPolicy> ignored;

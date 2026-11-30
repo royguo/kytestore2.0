@@ -8,18 +8,8 @@
 #include "kyte/protocol/uaw_redo.h"
 
 namespace kyte::meta {
-Status Service::ReadPlacement(Transaction& tx, BlobId id, PlacementInputs& inputs,
-                              std::optional<uint64_t> opening_session, const std::optional<ChunkKey>& replacement,
-                              uint64_t failed_create_slots) {
-  BlobRecord b;
-  auto status = Load(tx, id, b);
-  if (!status.ok()) return status;
-  bool needed;
-  if (opening_session)
-    needed = Live(tx, *opening_session) && !b.pending && !(b.owner && (b.active || Live(tx, b.owner)));
-  else
-    needed = replacement ? b.prepared == replacement->chunk_id : !b.prepared;
-  if (!needed || b.state.sealed_prefix_end == b.state.CapacityEnd()) return {};
+Status Service::ReadPlacement(Transaction& tx, const BlobRecord& b, PlacementInputs& inputs,
+                              const std::optional<ChunkKey>& replacement, uint64_t failed_create_slots) {
   if (b.last_frozen_group) {
     const auto& group = tx.Required<GroupRecord>({Table::Group, b.last_frozen_group});
     const auto missing = group.isolated_slots | ~group.chunk.eligible_slots;
@@ -52,10 +42,9 @@ Status Service::Place(const Mutation& m, BlobId id, const PlacementInputs& input
   std::shared_ptr<const PlacementPolicy> policy;
   auto s = placement_.Get(call, inputs.slots, policy);
   if (!s.ok()) return s;
-  s = policy->Select(inputs.slots, PlacementPolicy::Seed(id, m.operation_id), placement.disks, inputs.avoid,
-                     inputs.failed);
+  s = inputs.Select(*policy, id, m.operation_id, placement.disks);
   if (!s.ok()) return s;
-  // Both RS lookup and the local ID wait run after returning the read connection to its pool.
+  // Discovery and the ID refill may block. Neither can hold a catalog connection.
   return ids_.WaitNext(IdKind::Chunk, inputs.id_count, deadline, placement.first_id);
 }
 PreparedChunkGroup Service::Allocate(Transaction& tx, BlobRecord& b, const GroupPlacement& placement,
@@ -284,7 +273,15 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         return s;
       },
       [&] { return Place(m, id, inputs, deadline, placement); },
-      [&](Transaction& tx) { return ReadPlacement(tx, id, inputs, session); });
+      [&](Transaction& tx) -> Status {
+        BlobRecord b;
+        auto s = Load(tx, id, b);
+        if (!s.ok()) return s;
+        if (!Live(tx, session) || b.pending || (b.owner && (b.active || Live(tx, b.owner))) ||
+            b.state.sealed_prefix_end == b.state.CapacityEnd())
+          return {};
+        return ReadPlacement(tx, b, inputs);
+      });
 }
 Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailProgress& t, uint64_t& out) {
   out = 0;
@@ -307,42 +304,67 @@ Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailP
 }
 Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequest& r, PreparedChunkGroup& out) {
   const auto id = r.position.owner.blob;
-  if (r.failed_create_slots && !r.replace_candidate)
+  if (r.failed_create_slots && !r.replace_candidate) {
+    out = {};
     return {KYTESTORE_INVALID_ARGUMENT, "failed Create slots require a private candidate"};
+  }
   const v2::local::IoDeadline deadline(m.call.timeout_us);
-  PlacementInputs inputs;
+  PlacementInputs deferred;
   GroupPlacement placement;
-  return Decide(
-      m, MutationMethod::PrepareChunkGroup, id.low,
-      Arguments().Add(r.position).Add(r.predecessor).Add(r.replace_candidate).Add(r.failed_create_slots), out,
-      [&](Transaction& tx, Change& change) -> Status {
-        BlobRecord b;
-        auto s = WriterCheck(tx, r.position, b);
-        if (!s.ok()) return s;
-        if (Predecessor(tx, b) != r.predecessor) return {KYTESTORE_CONFLICT, "predecessor changed"};
-        if (b.prepared) {
-          auto old = Group(tx, b.prepared);
-          if (!r.replace_candidate) {
-            change.value = PreparedChunkGroup{old.chunk.plan, r.predecessor, old.creation_tag};
-            return {};
-          }
-          if (old.chunk.plan.replicas.size() < 64 && (r.failed_create_slots >> old.chunk.plan.replicas.size()))
-            return {KYTESTORE_INVALID_ARGUMENT, "failed Create slot outside private placement"};
-          if (*r.replace_candidate != old.chunk.plan.key) return {KYTESTORE_CONFLICT, "candidate already changed"};
-          DropCandidate(tx, b);
-        } else if (r.replace_candidate)
-          return {KYTESTORE_CONFLICT, "candidate already committed or retired"};
-        if (b.state.sealed_prefix_end == b.state.CapacityEnd())
-          return {KYTESTORE_OUT_OF_RANGE, "blob capacity reached"};
-        if (!placement.first_id) return {KYTESTORE_BUSY, "placement must be refreshed"};
-        change.value = Allocate(tx, b, placement, r.predecessor);
-        Save(tx, b);
+  Arguments args;
+  args.Add(r.position).Add(r.predecessor).Add(r.replace_candidate).Add(r.failed_create_slots);
+  // Decide claims or replays the operation before touching the writer or consulting placement.
+  // The same transaction validates the authoritative predecessor and registers at most one private successor.
+  const Action prepare = [&](Transaction& tx, Change& change) -> Status {
+    BlobRecord b;
+    auto s = WriterCheck(tx, r.position, b);
+    if (!s.ok()) return s;
+    if (Predecessor(tx, b) != r.predecessor) return {KYTESTORE_CONFLICT, "predecessor changed"};
+    if (b.prepared) {
+      const auto& old = tx.Required<GroupRecord>({Table::Group, b.prepared});
+      if (!r.replace_candidate) {
+        change.value = PreparedChunkGroup{old.chunk.plan, r.predecessor, old.creation_tag};
         return {};
-      },
-      [&] { return Place(m, id, inputs, deadline, placement); },
-      [&](Transaction& tx) {
-        return ReadPlacement(tx, id, inputs, std::nullopt, r.replace_candidate, r.failed_create_slots);
-      });
+      }
+      if (old.chunk.plan.replicas.size() < 64 && (r.failed_create_slots >> old.chunk.plan.replicas.size()))
+        return {KYTESTORE_INVALID_ARGUMENT, "failed Create slot outside private placement"};
+      if (*r.replace_candidate != old.chunk.plan.key) return {KYTESTORE_CONFLICT, "candidate already changed"};
+    } else if (r.replace_candidate) {
+      return {KYTESTORE_CONFLICT, "candidate already committed or retired"};
+    }
+    if (b.state.sealed_prefix_end == b.state.CapacityEnd()) return {KYTESTORE_OUT_OF_RANGE, "blob capacity reached"};
+    if (!placement.first_id) {
+      PlacementInputs inputs;
+      s = ReadPlacement(tx, b, inputs, r.replace_candidate, r.failed_create_slots);
+      if (!s.ok()) return s;
+      // A healthy group selects from an immutable index. Recovery placement can search for spares and runs outside.
+      if (b.active && !b.last_frozen_group && !r.replace_candidate) {
+        if (auto policy = placement_.Cached(inputs.slots)) {
+          s = inputs.Select(*policy, id, m.operation_id, placement.disks);
+          if (!s.ok()) return s;
+          placement.first_id = ids_.TryNext(IdKind::Chunk, inputs.id_count);
+        }
+      }
+      if (!placement.first_id) {
+        deferred = std::move(inputs);
+        return {KYTESTORE_CANCELLED, "defer placement until the transaction releases its connection"};
+      }
+    }
+    if (b.prepared) DropCandidate(tx, b);
+    change.value = Allocate(tx, b, placement, r.predecessor);
+    Save(tx, b);
+    return {};
+  };
+  auto s = Decide(m, MutationMethod::PrepareChunkGroup, id.low, args, out, prepare);
+  if (!deferred.slots || s.code != KYTESTORE_CANCELLED) return s;
+  // The local cancellation rolled back the provisional operation receipt. Refill or contact RS with no catalog
+  // locks, then replay the same operation and recheck the writer, predecessor and replacement within the original
+  // budget.
+  s = Place(m, id, deferred, deadline, placement);
+  if (!s.ok()) return s;
+  auto retry = m;
+  retry.call.timeout_us = deadline.Remaining();
+  return Decide(retry, MutationMethod::PrepareChunkGroup, id.low, args, out, prepare);
 }
 // Validate the owner, predecessor and staged slot identities against the prepared group. The transaction
 // adopts the old end and publishes the new mapping together so readers cannot observe a gap.

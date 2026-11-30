@@ -3,6 +3,7 @@
 
 #include <barrier>
 #include <cassert>
+#include <chrono>
 #include <iostream>
 #include <thread>
 
@@ -142,8 +143,115 @@ static void AtomicCreateContract(MetaStoreOptions config) {
   metaserver_service::ContentionContract(f);
 }
 
-static void GroupPublicationRetry(const MetaStoreOptions& config) {
+static void FenceDuringPlacement(Fixture& f, const PrepareChunkGroupRequest& replacement, SqlSession& admin,
+                                 SqlMetadataStore& store) {
+  const auto& owner = replacement.position.owner;
+  Ok(f.a->RefreshPlacement(f.call));
+  SqlRows rows;
+  Ok(admin.Begin());
+  Ok(admin.Query("SELECT reserved_through FROM ms_id_allocator WHERE namespace_id=? AND id_kind=? FOR UPDATE",
+                 {owner.blob.high, uint64_t(IdKind::Chunk)}, rows));
+  assert(rows.size() == 1);
+
+  // Hold the cold peer's external refill so the writer can lose its lease before registration resumes.
+  const auto mutation = f.Mut();
+  PreparedChunkGroup candidate;
+  Status status;
+  std::thread prepare([&] { status = f.a->PrepareChunkGroup(mutation, replacement, candidate); });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  do {
+    Ok(admin.Query("SELECT 1 FROM pg_locks WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(pid)) LIMIT 1",
+                   {}, rows));
+    if (!rows.empty()) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  } while (std::chrono::steady_clock::now() < deadline);
+  assert(!rows.empty());
+  Ok(f.b->CloseSession(f.Mut(), owner.session_id));
+  Ok(admin.Commit());
+  prepare.join();
+  assert(status.code == KYTESTORE_CONFLICT && !candidate.plan.key.chunk_id);
+  Ok(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(tx.Required<BlobRecord>({Table::Blob, owner.blob.low}).prepared == replacement.replace_candidate->chunk_id);
+    return {};
+  }));
+}
+
+static void SuccessorPrepareRetry(Fixture& f, const Writer& owner, const CommittedChunkGroup& current,
+                                  SqlMetadataStore& store, SqlSession& admin) {
+  WriterPosition pos{owner, current.map_version, current.active.blob_start};
+  const PrepareChunkGroupRequest request{pos, current.active.key};
+  const auto op = f.Mut();
+  PreparedChunkGroup next;
+  // The previous receipt replay left an RS failure armed. A cold peer must release its connection
+  // before discovery and leave neither a decision nor a candidate on a failed refresh.
+  auto status = f.b->PrepareChunkGroup(op, request, next);
+  assert(status.code == KYTESTORE_UNAVAILABLE && !next.plan.key.chunk_id);
+  OperationState state;
+  Ok(f.a->QueryOperation(f.call,
+                         {op.operation_id, MutationMethod::PrepareChunkGroup, owner.blob,
+                          Arguments()
+                              .Add(pos)
+                              .Add(request.predecessor)
+                              .Add(request.replace_candidate)
+                              .Add(request.failed_create_slots)
+                              .Hash()},
+                         state));
+  assert(std::holds_alternative<OperationNotRecorded>(state));
+  Ok(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Required<BlobRecord>({Table::Blob, owner.blob.low}).prepared);
+    return {};
+  }));
+
+  f.Restart();
+  Ok(f.b->RefreshPlacement(f.call));  // Directory hit, empty local ID range, one connection per MS.
+  auto retry = op;
+  kyte::control::ReplyHint hint;
+  retry.call.reply_hint = &hint;
+  unsigned transactions = 0;
+  begin_count = &transactions;
+  status = f.b->PrepareChunkGroup(retry, request, next);
+  begin_count = nullptr;
+  Ok(status);
+  assert(transactions == 2 && next.creation_tag && hint.scope == kyte::control::FailureScope::Request &&
+         hint.execution == kyte::control::Execution::OperationDecided);
+  CommittedChunkGroup committed;
+  Ok(f.b->CommitChunkGroup(
+      f.Mut(),
+      {{pos, f.chunks.Write(current.active, "more")}, next.plan.key, current.active.key, f.chunks.CreateUnits(next)},
+      committed));
+  pos = {owner, committed.map_version, committed.active.blob_start};
+  const PrepareChunkGroupRequest successor{pos, committed.active.key};
+  const auto lost = f.Mut();
+  transactions = 0;
+  begin_count = &transactions;
+  lose_commit_reply = true;
+  status = f.b->PrepareChunkGroup(lost, successor, next);
+  begin_count = nullptr;
+  assert(!lose_commit_reply && transactions == 1 && status.code == KYTESTORE_OUTCOME_UNKNOWN &&
+         !next.plan.key.chunk_id);
+  const auto lists = f.root.list_calls.load();
+  Ok(f.a->PrepareChunkGroup(lost, successor, next));
+  assert(f.root.list_calls == lists && next.creation_tag && next.predecessor == successor.predecessor);
+  Ok(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    const auto group_id = next.plan.key.chunk_id;
+    assert(tx.Required<BlobRecord>({Table::Blob, owner.blob.low}).prepared == group_id);
+    assert(tx.Required<GroupRecord>({Table::Group, group_id}).creation_tag == next.creation_tag);
+    for (const auto& slot : next.plan.replicas)
+      assert(tx.Required<uint64_t>({Table::Physical, slot.unit_chunk_id}) == group_id);
+    return {};
+  }));
+  auto replacement = successor;
+  replacement.replace_candidate = next.plan.key;
+  auto stale = successor;
+  ++stale.position.owner.epoch;
+  assert(f.a->PrepareChunkGroup(f.Mut(), stale, next).code == KYTESTORE_CONFLICT && !next.plan.key.chunk_id &&
+         f.root.list_calls == lists);
+  FenceDuringPlacement(f, replacement, admin, store);
+}
+
+static void GroupPublicationRetry(MetaStoreOptions config) {
   constexpr uint64_t scope = 72;
+  config.pool_size = 1;
   SqlMetadataStore first(config, scope), second(config, scope);
   Fixture f(first, second, scope);
   BlobId id{};
@@ -171,7 +279,7 @@ static void GroupPublicationRetry(const MetaStoreOptions& config) {
   auto prepared = f.a->PrepareChunkGroup(prepare_op, {pos, active.active.key}, next);
   begin_count = nullptr;
   Ok(prepared);
-  assert(transactions == 2);
+  assert(transactions == 1);  // A healthy successor uses the cached directory and Chunk ID range.
 
   // A peer with no cached placement must return durable receipts even when its RS is unavailable.
   const auto list_calls = f.root.list_calls.load();
@@ -227,6 +335,7 @@ static void GroupPublicationRetry(const MetaStoreOptions& config) {
   assert(replay.active.key == next.plan.key && replay.map_version == committed.map_version &&
          replay.append_offset == 5);
   verify(true);
+  SuccessorPrepareRetry(f, view.owner, committed, second, *db);
 }
 
 static void NameLookupContract(const MetaStoreOptions& config) {

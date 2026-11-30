@@ -1323,6 +1323,17 @@ void ContentionContract(Fixture& f) {
   PreparedChunkGroup active;
   Cases::Ok(f.b->PrepareChunkGroup(f.Mut(), request, active));
   assert(active.plan.key == candidates[won].plan.key && active.plan.key != writer.candidate->plan.key);
+
+  // Independent operation IDs racing to reserve a normal successor must return the same private group.
+  CommittedChunkGroup published;
+  Cases::Ok(f.a->CommitChunkGroup(f.Mut(), {{request.position, {}}, active.plan.key, {}, f.chunks.CreateUnits(active)},
+                                  published));
+  mutations = {f.Mut(), f.Mut()};
+  request = {{writer.owner, published.map_version, published.active.blob_start}, published.active.key};
+  statuses = race([&](size_t i, Service& svc) { return svc.PrepareChunkGroup(mutations[i], request, candidates[i]); });
+  for (const auto& status : statuses) Cases::Ok(status);
+  assert(candidates[0].plan.key == candidates[1].plan.key && candidates[0].plan.key != published.active.key &&
+         candidates[0].creation_tag && candidates[0].creation_tag == candidates[1].creation_tag);
 }
 void GroupBatchContract(Fixture& f, MetadataStore& store) {
   const auto session = Cases::Session(f);
