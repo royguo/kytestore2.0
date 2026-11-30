@@ -35,22 +35,23 @@ class MetaCatalogWire : public ControlFrame {
 
  private:
   struct Header {
-    char magic[8];               // Magic and version signature for the catalog frame.
-    uint64_t op;                 // Catalog operation code.
-    uint64_t scope;              // Namespace of the requested Blob.
-    uint64_t timeout;            // Remaining RPC budget in microseconds.
-    uint64_t operation_high;     // High operation-ID word.
-    uint64_t operation_low;      // Low operation-ID word.
-    uint64_t capacity;           // Requested retained capacity in bytes.
-    uint64_t name_bytes;         // Encoded name size in bytes.
-    uint16_t replica_type;       // Protection scheme tag.
-    uint16_t replica_count;      // Number of copies for replication.
-    uint32_t reserved;           // Reserved wire bits.
-    uint16_t data_units;         // Number of EC data rows.
-    uint16_t parity_units;       // Number of EC parity rows.
-    uint32_t stripe_size_bytes;  // Logical stripe size in bytes.
+    char magic[8];                // Magic and version signature for the catalog frame.
+    uint64_t op;                  // Catalog operation code.
+    uint64_t scope;               // Namespace of the requested Blob.
+    uint64_t timeout;             // Remaining RPC budget in microseconds.
+    uint64_t operation_high;      // High operation-ID word.
+    uint64_t operation_low;       // Low operation-ID word.
+    uint64_t capacity;            // Requested retained capacity in bytes.
+    uint64_t expected_blob_size;  // Expected retained user bytes, zero for automatic sizing.
+    uint64_t name_bytes;          // Encoded name size in bytes.
+    uint16_t replica_type;        // Protection scheme tag.
+    uint16_t replica_count;       // Number of copies for replication.
+    uint32_t reserved;            // Reserved wire bits.
+    uint16_t data_units;          // Number of EC data rows.
+    uint16_t parity_units;        // Number of EC parity rows.
+    uint32_t stripe_size_bytes;   // Logical stripe size in bytes.
   };
   static constexpr size_t kInlineNameBytes = kBytes - sizeof(Header);
-  static constexpr std::string_view kMagic = "KMC5";
+  static constexpr std::string_view kMagic = "KMC6";
 };
 }  // namespace kyte::protocol

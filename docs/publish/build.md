@@ -89,7 +89,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client --prefix "$PWD/sdk-install"
 ```
 
-The version 13 `KyteStoreClient` CMake package exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.13`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
+The version 14 `KyteStoreClient` CMake package exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.14`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## Build the ChunkServer
 

@@ -69,6 +69,14 @@ void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
   }
   if (mappings.size() < group_limit) tx.Erase(job);
 }
+void Service::AppendHealthySeals(Transaction& tx, const GroupRecord& g, uint64_t first_task, StorePage& tickets) {
+  for (const auto& slot : g.chunk.plan.replicas) {
+    SealWork seal{BlobValidation::SealedUnitEnd(g.chunk, slot.slot), g.chunk.seal_time};
+    StoreWork(tx,
+              {{first_task + slot.slot, 0, g.chunk.seal_revision}, g.blob, {g.chunk.plan.key, slot}, std::move(seal)},
+              g.chunk.seal_time, &tickets);
+  }
+}
 void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
   auto g = Group(tx, b.active);
   if (g.freeze_operation_id) b.last_frozen_group = b.active;
@@ -78,11 +86,7 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
     Retire(tx, g);
     return;
   }
-  g.state = GroupState::Sealed;
-  g.chunk.mapped_length = mapped;
-  g.chunk.seal_length = g.confirmed;
-  g.chunk.seal_revision = g.NextDecision();
-  g.chunk.seal_time = tx.NowMicros();
+  g.MarkSealed(mapped, tx.NowMicros());
   const auto& slots = g.chunk.plan.replicas;
   // A healthy group needs exactly one Seal per slot. Publish every ticket and both indexes in the map transaction.
   // Recovery and damaged slots interleave inspection, Seal and repair tickets in their existing dependency order.
@@ -90,41 +94,41 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped) {
                      std::ranges::none_of(g.observations, [](const auto& observation) {
                        return observation && observation->info.disposition.health != kytestore::ReplicaHealth::Healthy;
                      });
-  const uint64_t first_task = batch ? ids_.TakeInTransaction(tx, IdKind::Task, slots.size()) : 0;
-  StorePage tickets;
-  if (batch) tickets.reserve(3 * slots.size());
-  for (size_t i = 0; i < slots.size(); ++i) {
-    const auto& slot = slots[i];
-    SealWork seal{BlobValidation::SealedUnitEnd(g.chunk, slot.slot), g.chunk.seal_time,
-                  g.freeze_operation_id ? kytestore::ChunkFreezeToken{g.chunk.plan.writer_epoch, g.freeze_operation_id}
-                                        : kytestore::ChunkFreezeToken{}};
-    if (batch) {
-      StoreWork(tx, {{first_task + i, 0, g.chunk.seal_revision}, g.blob, {g.chunk.plan.key, slot}, std::move(seal)},
-                g.chunk.seal_time, &tickets);
-      continue;
-    }
-    if (g.freeze_operation_id && !(g.chunk.eligible_slots & (UINT64_C(1) << slot.slot))) {
-      seal.admit = true;
-      seal.proof = g.seal_digest;
-      if (g.verified_tail) {
-        const auto& p = g.chunk.plan;
-        const auto& cut = *g.chunk.uaw;
-        if (slot.role == UnitRole::Data && seal.seal_length > cut.parity_prefix / p.ec.data_units)
-          seal.proof = FrozenRange{cut.parity_prefix / p.ec.data_units, g.verified_tail->hashes.at(slot.ordinal)};
-        if (slot.role == UnitRole::Redo) {
-          seal.redo = ReadTail::From(0, p, cut);
-          seal.layout = p.ec;
-          seal.proof = FrozenRange{cut.redo_window_start, g.verified_tail->hashes.at(p.ec.data_units + slot.ordinal)};
+  if (batch) {
+    StorePage tickets;
+    tickets.reserve(3 * slots.size());
+    AppendHealthySeals(tx, g, ids_.TakeInTransaction(tx, IdKind::Task, slots.size()), tickets);
+    tx.InsertNew(std::move(tickets));
+  } else {
+    for (size_t i = 0; i < slots.size(); ++i) {
+      const auto& slot = slots[i];
+      SealWork seal{BlobValidation::SealedUnitEnd(g.chunk, slot.slot), g.chunk.seal_time,
+                    g.freeze_operation_id
+                        ? kytestore::ChunkFreezeToken{g.chunk.plan.writer_epoch, g.freeze_operation_id}
+                        : kytestore::ChunkFreezeToken{}};
+      if (g.freeze_operation_id && !(g.chunk.eligible_slots & (UINT64_C(1) << slot.slot))) {
+        seal.admit = true;
+        if (!slot.unique_id) seal.creation_tag = g.creation_tag;
+        seal.proof = g.seal_digest;
+        if (g.verified_tail) {
+          const auto& p = g.chunk.plan;
+          const auto& cut = *g.chunk.uaw;
+          if (slot.role == UnitRole::Data && seal.seal_length > cut.parity_prefix / p.ec.data_units)
+            seal.proof = FrozenRange{cut.parity_prefix / p.ec.data_units, g.verified_tail->hashes.at(slot.ordinal)};
+          if (slot.role == UnitRole::Redo) {
+            seal.redo = ReadTail::From(0, p, cut);
+            seal.layout = p.ec;
+            seal.proof = FrozenRange{cut.redo_window_start, g.verified_tail->hashes.at(p.ec.data_units + slot.ordinal)};
+          }
         }
+        const auto& fence = tx.Required<TaskRecord>({Table::Work, g.fence_tasks[slot.slot]});
+        ScheduleCheck(tx, g, slot.slot, fence.target_failed_since_us);
       }
-      const auto& fence = tx.Required<TaskRecord>({Table::Work, g.fence_tasks[slot.slot]});
-      ScheduleCheck(tx, g, slot.slot, fence.target_failed_since_us);
+      Enqueue(tx, g, slot, std::move(seal), g.chunk.seal_revision);
+      // An observation from the active writer becomes actionable at the seal decision.
+      ScheduleRepair(tx, g, slot.slot);
     }
-    Enqueue(tx, g, slot, std::move(seal), g.chunk.seal_revision);
-    // An observation from the active writer becomes actionable at the seal decision.
-    ScheduleRepair(tx, g, slot.slot);
   }
-  if (batch) tx.InsertNew(std::move(tickets));
   g.verify_task = 0;
   g.verified_tail.reset();
   g.seal_digest.reset();
@@ -188,10 +192,21 @@ Status Service::RecordChunkTrim(const Mutation& m, uint64_t id, uint64_t revisio
 void Service::ReleaseWriter(Transaction& tx, BlobRecord& b) {
   tx.Erase({Table::OwnerBlob, b.owner, b.state.blob.low});
   b.owner = 0;
+  b.private_writer = false;
+  b.reserved_chunk_ids = {};
   b.recovering = false;
 }
 void Service::BeginFence(Transaction& tx, BlobRecord& b) {
   if (b.recovering) return;
+  if (b.private_writer && !b.active) {
+    if (b.staged) {
+      // Refill receipts already prove this contiguous prefix. Readers can observe it while the next
+      // unfenced group is still being inspected, so publish a distinct routing revision now.
+      SealStaged(tx, b);
+      ++b.state.map_version;
+    }
+    if (!b.grants.empty()) FenceNextGrant(tx, b);
+  }
   if (!b.active) {
     DropCandidate(tx, b);
     ReleaseWriter(tx, b);
@@ -202,6 +217,8 @@ void Service::BeginFence(Transaction& tx, BlobRecord& b) {
     g.fences.resize(g.chunk.plan.replicas.size());
     g.fence_tasks.resize(g.fences.size());
     FenceWork fence{b.epoch, g.freeze_operation_id, g.chunk.plan.ec};
+    if (b.private_writer) fence.creation_tag = g.creation_tag;
+    const auto lease_end = b.private_writer ? tx.Required<SessionRecord>({Table::Session, b.owner}).expires : 0;
     if (!b.deleted && g.chunk.plan.replica_count > 1) fence.digest_from = g.confirmed;
     // A known isolated disk keeps its inspection backoff. Reachable voters get
     // the first physical tickets, including when several MS workers claim concurrently.
@@ -213,7 +230,7 @@ void Service::BeginFence(Transaction& tx, BlobRecord& b) {
           auto issue = std::ranges::find(g.incidents, slot.slot, &SlotIncident::slot);
           if (issue != g.incidents.end()) due = tx.Required<TaskRecord>({Table::Work, issue->task_id}).expires;
         }
-        g.fence_tasks[slot.slot] = Enqueue(tx, g, slot, fence, g.freeze_operation_id, due);
+        g.fence_tasks[slot.slot] = Enqueue(tx, g, slot, fence, g.freeze_operation_id, std::max(due, lease_end));
       }
     }
     Save(tx, g);
@@ -250,6 +267,16 @@ bool Service::Fenced(Transaction& tx, BlobRecord& b, uint64_t& end) {
       g.fence_tasks.size() != g.fences.size())
     throw StoreFailure{{KYTESTORE_CORRUPTION, "missing active writer recovery tickets"}};
   if (b.deleted) return RemovalFenced(tx, b, g);
+  if (b.private_writer) {
+    // Give reachable slots their first identity lookup before choosing a quorum. A failed device does not
+    // hold up voters on other disks. Its grant remains ineligible until a verified return or replacement.
+    for (size_t i = 0; i < g.fences.size(); ++i)
+      if (!g.fences[i] && !tx.Required<TaskRecord>({Table::Work, g.fence_tasks[i]}).failures) return false;
+  }
+  if (b.private_writer && FrozenQuorum::EmptyPrivate(g)) {
+    end = p.blob_start;
+    return true;
+  }
   if (p.replica_type == ReplicaType::EcUaw) {
     if (!RecoverUaw(tx, g)) return false;
   } else {
@@ -284,7 +311,7 @@ void Service::FinishRecovery(Transaction& tx, BlobRecord& b) {
   }
   if (!b.recovering) return;
   uint64_t end;
-  if (!Fenced(tx, b, end)) return;
+  if (!Fenced(tx, b, end) || AdvancePrivateFence(tx, b, end)) return;
   if (b.active) Seal(tx, b, end - b.state.sealed_prefix_end);
   DropCandidate(tx, b);
   ReleaseWriter(tx, b);
@@ -364,8 +391,9 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
     throw StoreFailure{{KYTESTORE_CORRUPTION, "unexpected pending writer fence"}};
   CompletedOperation done;
   uint64_t end = 0;
-  if (!Fenced(tx, b, end)) return;
+  if (!Fenced(tx, b, end) || AdvancePrivateFence(tx, b, end)) return;
   if (b.deleted) {
+    if (b.private_writer) RetireGrants(tx, b, b.grants.size());
     if (b.active) {
       auto g = Group(tx, b.active);
       Retire(tx, g);
@@ -399,6 +427,34 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
                   }
                   auto s = WriterCheck(tx, w.position, b);
                   if (!s.ok()) return s;
+                  if (b.private_writer != w.unpublished.has_value())
+                    return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
+                  if (b.private_writer) {
+                    if (w.outcome_unknown) {
+                      // Completed groups can be staged. Keep the final uncertain group active for physical fencing,
+                      // using the writer's last confirmed extent as a floor for the existing quorum decision.
+                      auto prefix = w;
+                      prefix.tail.reset();
+                      prefix.unpublished->started = prefix.unpublished->completed.size();
+                      s = StagePrivate(tx, b, prefix);
+                      if (!s.ok()) return s;
+                      if (w.tail && w.tail->confirmed_length) {
+                        if (b.staged >= b.grants.size())
+                          return {KYTESTORE_CONFLICT, "uncertain private tail is missing"};
+                        auto tail = Group(tx, b.grants[b.staged]);
+                        s = Progress(tail, *w.tail);
+                        if (!s.ok()) return s;
+                        Save(tx, tail);
+                      }
+                      b.pending = key;
+                      BeginFence(tx, b);
+                      change.pending = true;
+                    } else {
+                      s = PublishPrivate(tx, b, w, true, 0, 0);
+                      if (s.ok()) change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
+                    }
+                    return s;
+                  }
                   // With an unresolved Append, persist the close intent so maintenance can fence the group
                   // and finish this same operation after collecting the ChunkServers' observed lengths.
                   if (w.outcome_unknown && b.active) {
@@ -438,6 +494,13 @@ Status Service::SyncWriter(const Mutation& m, const WriterProgress& w, uint64_t 
                   if (!s.ok()) return s;
                   s = WriterCheck(tx, w.position, b);
                   if (!s.ok()) return s;
+                  if (b.private_writer != w.unpublished.has_value())
+                    return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
+                  if (b.private_writer) {
+                    s = PublishPrivate(tx, b, w, false, flushed_slots, end);
+                    if (s.ok()) change.value = DurableEnd{end, b.state.map_version};
+                    return s;
+                  }
                   s = SetProgress(tx, b, w);
                   if (!s.ok()) return s;
                   uint64_t eof = b.state.sealed_prefix_end + (w.tail ? w.tail->confirmed_length : 0);
@@ -516,8 +579,16 @@ Status Service::TruncateBlob(const Mutation& m, BlobId id, uint64_t end, Decisio
         }
         if (b.pending) return {KYTESTORE_BUSY, "another decision is pending"};
         if (end < b.state.first_valid_offset || end > b.state.CapacityEnd() ||
-            (!b.active && end > b.state.sealed_prefix_end))
+            (!b.active && b.grants.empty() && end > b.state.sealed_prefix_end))
           return {KYTESTORE_OUT_OF_RANGE, "truncate outside retained range"};
+        if (b.private_writer && !b.grants.empty()) {
+          b.pending = key;
+          b.requested_end = end;
+          BeginFence(tx, b);
+          Save(tx, b);
+          change.pending = true;
+          return {};
+        }
         if (b.active) {
           auto g = Group(tx, b.active);
           const auto confirmed = g.chunk.plan.blob_start + g.confirmed;

@@ -73,7 +73,7 @@ else()
 endif()
 target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver/control_rpc.cc src/metaserver/service.cc
   src/metaserver/id_allocator.cc src/metaserver/placement.cc src/metaserver/placement_directory.cc
-  src/metaserver/catalog.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/lifecycle.cc
+  src/metaserver/catalog.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/private_groups.cc src/metaserver/lifecycle.cc
   src/metaserver/lease_closer.cc src/metaserver/frozen_quorum.cc src/metaserver/tail_verification.cc src/metaserver/replica_health.cc src/metaserver/replica_isolation.cc src/metaserver/replicas.cc src/metaserver/maintenance.cc
   src/metaserver/metadata_gc.cc src/metaserver/metadata_audit.cc src/metaserver/seal_receipts.cc src/metaserver/physical_worker.cc)
 target_link_libraries(kyte_metaserver PRIVATE OpenSSL::Crypto)
@@ -89,7 +89,7 @@ set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kytestore_sdk_cpp SHARED
   src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_control_executor.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
-  src/sdk/blob_io.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
+  src/sdk/blob_io.cc src/sdk/blob_private_groups.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
   src/sdk/blob_reader.cc src/sdk/blob_recovery_read.cc src/sdk/blob_read_batch.cc
   src/sdk/blob_read_maps.cc)
 add_library(KyteStore::sdk ALIAS kytestore_sdk_cpp)
@@ -98,7 +98,7 @@ target_compile_features(kytestore_sdk_cpp PUBLIC cxx_std_17)
 target_include_directories(kytestore_sdk_cpp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_root_client kyte_stripe_encoder kyte_recovery_read_planner)
-set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 13.1.0 SOVERSION 13
+set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 14.0.0 SOVERSION 14
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON INSTALL_RPATH "$ORIGIN")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(kytestore_sdk_cpp PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
@@ -111,7 +111,7 @@ install(FILES include/kytestore/c/blob.h include/kytestore/c/status.h DESTINATIO
 configure_package_config_file(cmake/KyteStoreClientConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
-  VERSION 13.1.0 COMPATIBILITY SameMajorVersion)
+  VERSION 14.0.0 COMPATIBILITY SameMajorVersion)
 install(EXPORT KyteStoreClientTargets NAMESPACE KyteStore:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)

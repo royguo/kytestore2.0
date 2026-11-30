@@ -16,7 +16,42 @@ static_assert(std::is_same_v<decltype(&BlobCatalog::CreateBlob), CreateMethod>);
 static_assert(std::is_base_of_v<BlobCatalog, BlobMetadataClient>);
 static_assert(std::is_abstract_v<MaintenanceClient> && std::is_abstract_v<ReplicaInspectionClient>);
 
+static void GrantWireLimits() {
+  GroupGrant grant;
+  grant.groups.resize(GroupGrant::kMaxWindow);
+  for (auto& group : grant.groups) group.plan.replicas.resize(GroupGrant::kMaxTargets / GroupGrant::kMaxWindow);
+  RowWriter encoded;
+  encoded(grant, uint32_t{42});
+  RowReader reader(encoded.data);
+  GroupGrant decoded;
+  uint32_t marker = 0;
+  reader(decoded, marker);
+  assert(decoded.groups.size() == GroupGrant::kMaxWindow && marker == 42 && reader.bytes.empty());
+
+  // Encode a raw vector to exercise the consumer independently of the producer's cardinality checks.
+  auto rejected = [](const GroupGrant& malformed) {
+    RowWriter raw;
+    raw(malformed.groups);
+    try {
+      GroupGrant result;
+      RowReader input(raw.data);
+      input(result);
+    } catch (const StoreFailure& failure) {
+      return failure.status.code == KYTESTORE_CORRUPTION;
+    }
+    return false;
+  };
+  grant.groups.back().plan.replicas.emplace_back();
+  assert(rejected(grant));
+  grant.groups.emplace_back();
+  assert(rejected(grant));
+  grant.groups.resize(1);
+  grant.groups.front().plan.replicas.front().target.node_id.resize(GroupGrant::kMaxEncodedBytes, 'x');
+  assert(rejected(grant));
+}
+
 int Entry(int, char**) {
+  GrantWireLimits();
   using Wire = kyte::protocol::MetaIoWire;
   const ReplicaRevisions expected{7, 42, 3, 1, 0, 4};
   RowWriter body;

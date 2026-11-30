@@ -180,11 +180,11 @@ class Sdk {
     return status;
   }
   Status CreateBlob(const BlobCreateOptions& options, BlobId& id) const {
-    return detail::BlobStatus(
-        kytestore_blob_create(client_,
-                              {options.capacity_bytes, static_cast<uint16_t>(options.replica_type),
-                               detail::BlobView(options.blob_name), options.ec, options.replica_count},
-                              &id));
+    return detail::BlobStatus(kytestore_blob_create(
+        client_,
+        {options.capacity_bytes, static_cast<uint16_t>(options.replica_type), detail::BlobView(options.blob_name),
+         options.ec, options.replica_count, options.expected_blob_size_bytes},
+        &id));
   }
   Status LookupBlobId(std::string_view blob_name, BlobId& id) const {
     return detail::BlobStatus(kytestore_blob_lookup_id(client_, detail::BlobView(blob_name), &id));

@@ -28,6 +28,7 @@ Arguments& Arguments::Add(const kytestore::BlobCreateOptions& o) {
   const auto ec = BlobValidation::Layout(o.replica_type, o.ec);
   return Add(o.blob_name)
       .Add(o.capacity_bytes)
+      .Add(o.expected_blob_size_bytes)
       .Add(static_cast<uint64_t>(o.replica_type))
       .Add(BlobValidation::ResolveReplicaCount(o.replica_type, o.replica_count))
       .Add(ec.data_units)
@@ -80,8 +81,15 @@ Arguments& Arguments::Add(const UawProgress& p) {
 }
 Arguments& Arguments::Add(const WriterProgress& p) {
   Add(p.position).Add(p.outcome_unknown).Add(p.tail.has_value());
-  if (!p.tail) return *this;
-  const auto& t = *p.tail;
+  if (p.tail) Add(*p.tail);
+  Add(p.unpublished.has_value());
+  if (p.unpublished) {
+    Add(p.unpublished->started).Add(p.unpublished->completed.size());
+    for (const auto& group : p.unpublished->completed) Add(group);
+  }
+  return *this;
+}
+Arguments& Arguments::Add(const TailProgress& t) {
   Add(t.key).Add(t.confirmed_length).Add(t.receipts.size());
   for (const auto& r : t.receipts) {
     const auto& a = r.append;

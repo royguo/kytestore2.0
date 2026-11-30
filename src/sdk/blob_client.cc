@@ -178,7 +178,8 @@ kytestore_blob_status_t kytestore_blob_create(kytestore_blob_client_t* client, k
                               static_cast<kytestore::ReplicaType>(options.replica_type),
                               {options.blob_name.data, options.blob_name.size},
                               options.ec,
-                              options.replica_count},
+                              options.replica_count,
+                              options.expected_blob_size_bytes},
                              *id);
 }
 

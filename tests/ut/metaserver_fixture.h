@@ -118,6 +118,7 @@ namespace kytestore::tests::metaserver_service {
 void IdAllocatorContract();
 void SealWorkerContract();
 void GroupDecisionContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);
+void PrivateGroupContract();
 void GroupBatchContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);
 void MetadataGcContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);
 void MetadataGcRecoveryAndFaults();

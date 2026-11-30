@@ -5,6 +5,7 @@
 
 #include "kyte/meta/arguments.h"
 #include "kyte/meta/client.h"
+#include "kyte/meta/group_grant_policy.h"
 #include "kyte/meta/id_allocator.h"
 #include "kyte/meta/metadata_gc.h"
 #include "kyte/meta/placement_directory.h"
@@ -21,8 +22,9 @@ struct ServiceOptions {
       kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;  // Default usable bytes in one physical Chunk.
   uint64_t redo_capacity =
       kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;  // Maximum bytes available to one redo Chunk.
-  uint32_t page_size = 64;                                           // Default number of entries in a metadata page.
-  bool enable_uaw = true;                                            // Allow EC_UAW allocations.
+  uint32_t writer_group_window = GroupGrant::kMaxWindow;  // Upper bound on adaptive grants. Zero publishes each Group.
+  uint32_t page_size = 64;                                // Default number of entries in a metadata page.
+  bool enable_uaw = true;                                 // Allow EC_UAW allocations.
   uint64_t missing_chunk_grace_us = 60'000'000;  // Minimum failure duration before spare replacement in microseconds.
   uint64_t placement_refresh_us = 5'000'000;     // Interval between placement-directory refreshes in microseconds.
   uint64_t id_batch_size =
@@ -63,6 +65,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status StatBlob(const Call&, BlobId, BlobState&) override;
   Status GetChunks(const Call&, BlobId, const ChunkRange&, ReadView& view) override;
   Status OpenWrite(const Mutation&, BlobId, uint64_t session_id, Decision<WriteView>&) override;
+  Status RefillGroups(const Mutation&, const WriterProgress&, const std::optional<ChunkKey>& last, GroupGrant&);
   Status CheckinChunk(const Call&, const WriterPosition&, const TailProgress&, uint64_t& checkin_end) override;
   Status PrepareChunkGroup(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&) override;
   Status CommitChunkGroup(const Mutation&, const CommitChunkGroupRequest&, CommittedChunkGroup&) override;
@@ -168,6 +171,11 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     Targets disks;          // Ordered disk binding for each slot in the candidate.
     uint64_t first_id = 0;  // First locally reserved Chunk ID, zero when placement was unnecessary.
   };
+  struct PlacementWindow {
+    GroupGrantPolicy::Size size{1, 1};  // The per-Group protocol needs exactly one placement and its identifiers.
+    IdRange ids;  // Numeric range copied from the current owner. Placement consumes its leading IDs.
+    std::vector<GroupPlacement> plans;  // Materialized placements for this decision, in dispatch order.
+  };
   struct PlacementInputs {
     unsigned slots = 0;                                // Number of physical targets needed. Zero skips placement.
     unsigned id_count = 0;                             // Consecutive Chunk IDs required for this layout.
@@ -180,7 +188,21 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   static Status ReadPlacement(Transaction&, const BlobRecord&, PlacementInputs&,
                               const std::optional<ChunkKey>& replacement = {}, uint64_t failed_create_slots = 0);
   Status Place(const Mutation&, BlobId, const PlacementInputs&, const v2::local::IoDeadline&, GroupPlacement&);
-  PreparedChunkGroup Allocate(Transaction&, BlobRecord&, const GroupPlacement&, std::optional<ChunkKey> predecessor);
+  PreparedChunkGroup Allocate(Transaction&, BlobRecord&, const GroupPlacement&, std::optional<ChunkKey> predecessor,
+                              StorePage* grant_rows = nullptr, std::optional<uint64_t> replacement_index = {});
+  Status PlaceWindow(const Mutation&, BlobId, const PlacementInputs&, const v2::local::IoDeadline&, PlacementWindow&);
+  GroupGrant Grant(Transaction&, BlobRecord&, const PlacementWindow&, std::optional<ChunkKey>);
+  static void AppendBindings(StorePage&, const GroupRecord&);
+  static void AppendHealthySeals(Transaction&, const GroupRecord&, uint64_t first_task, StorePage&);
+  static void MaterializeBindings(Transaction&, const GroupRecord&);
+  static Status StagePrivate(Transaction&, BlobRecord&, const WriterProgress&);
+  static constexpr size_t kGrantSqlBatch = 16;  // Groups per catalog statement inside the atomic writer decision.
+  void SealStaged(Transaction&, BlobRecord&);
+  void RetireGrants(Transaction&, BlobRecord&, size_t started);
+  Status PublishPrivate(Transaction&, BlobRecord&, const WriterProgress&, bool closing, uint64_t flush, uint64_t end);
+  Status ReplaceGrant(const Mutation&, const PrepareChunkGroupRequest&, PreparedChunkGroup&);
+  void FenceNextGrant(Transaction&, BlobRecord&);
+  bool AdvancePrivateFence(Transaction&, BlobRecord&, uint64_t end);
   static std::optional<ChunkKey> Predecessor(Transaction&, const BlobRecord&);
   static bool SameUnit(const ReplicaSlot&, const ReplicaSlot&, bool allow_unbound = false);
   static Status Progress(GroupRecord&, const TailProgress&);

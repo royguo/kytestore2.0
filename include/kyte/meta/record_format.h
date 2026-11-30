@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 10;
+  static constexpr uint8_t kVersion = 12;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -25,7 +25,7 @@ class RecordFormat {
     if constexpr (std::is_same_v<U, std::monostate> || std::is_same_v<U, OperationNotRecorded>)
       return;
     else if constexpr (std::is_same_v<U, CleanupWork>)
-      io(v.final_seal, v.seal_revision);
+      io(v.final_seal, v.seal_revision, v.creation_tag);
     else if constexpr (std::is_same_v<U, DeleteWork>)
       io(v.creation_tag);
     else if constexpr (std::is_same_v<U, StoreKey>)
@@ -42,10 +42,17 @@ class RecordFormat {
       io(v.expires, v.renew_sn, v.closed);
     else if constexpr (std::is_same_v<U, OperationRecord>)
       io(v.method, v.arguments, v.state);
-    else if constexpr (std::is_same_v<U, BlobRecord>)
+    else if constexpr (std::is_same_v<U, BlobRecord>) {
       io(v.state, v.owner, v.epoch, v.next_index, v.active, v.prepared, v.deleted, v.recovering, v.pending,
-         v.requested_end, v.last_frozen_group);
-    else if constexpr (std::is_same_v<U, GroupRecord>) {
+         v.requested_end, v.last_frozen_group, v.private_writer, v.grants, v.staged, v.expected_blob_size_bytes,
+         v.staged_end, v.reserved_chunk_ids.last, v.reserved_chunk_ids.remaining);
+      if (v.reserved_chunk_ids.remaining > v.reserved_chunk_ids.last ||
+          (!v.private_writer && v.reserved_chunk_ids.remaining) ||
+          v.expected_blob_size_bytes > v.state.capacity_bytes || v.staged > v.grants.size() ||
+          (v.staged ? v.staged_end <= v.state.sealed_prefix_end || v.staged_end > v.state.CapacityEnd()
+                    : v.staged_end != 0))
+        Invalid();
+    } else if constexpr (std::is_same_v<U, GroupRecord>) {
       io(v.blob, v.state, v.chunk, v.confirmed, v.last_request_sn, v.last_decision_revision, v.source_revision,
          v.durable, v.freeze_operation_id, v.previous_redo_end, v.fence_tasks, v.fences, v.observations,
          v.installation_watches, v.repair_revisions, v.delete_revisions, v.creation_tag, v.isolated_slots,
@@ -77,9 +84,11 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, TailProgress>)
       io(v.key, v.confirmed_length, v.receipts, v.uaw);
     else if constexpr (std::is_same_v<U, WriterProgress>)
-      io(v.position, v.tail, v.outcome_unknown);
+      io(v.position, v.tail, v.outcome_unknown, v.unpublished);
+    else if constexpr (std::is_same_v<U, PrivateProgress>)
+      io(v.started, v.completed);
     else if constexpr (std::is_same_v<U, PrepareChunkGroupRequest>)
-      io(v.position, v.predecessor, v.replace_candidate, v.failed_create_slots);
+      io(v.position, v.predecessor, v.replace_candidate, v.failed_create_slots, v.private_grant);
     else if constexpr (std::is_same_v<U, CommitChunkGroupRequest>)
       io(v.writer, v.candidate, v.predecessor, v.staged, v.keep_sealed_tail);
     else if constexpr (std::is_same_v<U, BlobId>)
@@ -138,7 +147,9 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, PreparedChunkGroup>)
       io(v.plan, v.predecessor, v.creation_tag);
     else if constexpr (std::is_same_v<U, WriteView>)
-      io(v.owner, v.append_offset, v.view, v.candidate);
+      io(v.owner, v.append_offset, v.view, v.candidate, v.grant);
+    else if constexpr (std::is_same_v<U, GroupGrant>)
+      io(v.groups);
     else if constexpr (std::is_same_v<U, AdoptedEnd>)
       io(v.adopted_end, v.map_version);
     else if constexpr (std::is_same_v<U, DurableEnd>)
@@ -180,7 +191,7 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, kytestore::ChunkFreezeToken>)
       io(v.writer_epoch, v.freeze_operation_id);
     else if constexpr (std::is_same_v<U, FenceWork>)
-      io(v.writer_epoch, v.freeze_operation_id, v.layout, v.redo_end, v.digest_from);
+      io(v.writer_epoch, v.freeze_operation_id, v.layout, v.redo_end, v.digest_from, v.creation_tag);
     else if constexpr (std::is_same_v<U, FrozenRedo>)
       io(v.stripe_begin, v.version, v.window_start, v.previous_end, v.visible, v.digest);
     else if constexpr (std::is_same_v<U, FenceRequest>)
@@ -194,7 +205,7 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, VerifiedTail>)
       io(v.matching, v.hashes);
     else if constexpr (std::is_same_v<U, SealWork>)
-      io(v.seal_length, v.seal_time, v.freeze, v.admit, v.proof, v.redo, v.layout);
+      io(v.seal_length, v.seal_time, v.freeze, v.admit, v.proof, v.redo, v.layout, v.creation_tag);
     else if constexpr (std::is_same_v<U, RepairWork>)
       io(v.request, v.writer_epoch, v.observe_installation);
     else if constexpr (std::is_same_v<U, kytestore::client::ChunkRepairRequest>)
@@ -248,6 +259,12 @@ class RowWriter {
   }
 
  private:
+  void Write(const GroupGrant& grant) {
+    if (!grant.WithinLimits()) RecordFormat::Invalid();
+    const auto start = data.size();
+    Write(grant.groups);
+    if (data.size() - start > GroupGrant::kMaxEncodedBytes) RecordFormat::TooLarge();
+  }
   void Bytes(std::string_view bytes) {
     if (bytes.size() > RecordFormat::kMaxBytes - data.size()) RecordFormat::TooLarge();
     data.append(bytes);
@@ -446,6 +463,19 @@ class RowReader {
     Charge(size_t(n) * sizeof(T));
     v.resize(n);
     for (auto& item : v) Read(item);
+  }
+  void Read(std::vector<ReplicaSlot>& slots) { ReadBounded(slots, ReadMapInfo::kMaxSlots); }
+  void Read(GroupGrant& v) {
+    const auto prefix = bytes.substr(0, GroupGrant::kMaxEncodedBytes);
+    RowReader grant(prefix, memory_);
+    grant.ReadBounded(v.groups, GroupGrant::kMaxWindow);
+    if (!v.WithinLimits()) RecordFormat::Invalid();
+    bytes.remove_prefix(prefix.size() - grant.bytes.size());
+  }
+  void Read(PrivateProgress& v) {
+    Read(v.started);
+    if (v.started > GroupGrant::kMaxWindow) RecordFormat::Invalid();
+    ReadBounded(v.completed, v.started);
   }
   void Read(ReadMapBlock& v) {
     ReadBounded(v.groups, ReadMapBlock::kMaxGroups);

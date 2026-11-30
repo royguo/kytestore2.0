@@ -27,6 +27,10 @@ FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
           "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk", "single_disk_append_retry")
 LAYOUTS = ("replica", "aw", "uaw")
+# These oracles observe bindings or an in-flight data RPC before the writer publishes its first byte.
+# Run them against the per-Group publication protocol. The other faults exercise default adaptive writers.
+PUBLISHED_ACTIVE_FAULTS = {"stall_append", "takeover_missing_disk", "transient_disk", "namespace_reuse",
+                           "single_disk_append_retry"}
 
 
 def shuffled_cycles(values, rng, count):
@@ -38,7 +42,7 @@ def shuffled_cycles(values, rng, count):
 
 class Cluster:
     def __init__(self, build, env, scratch, output, default_chunks=False, *, disk_options=(), image_mib=None,
-                 format_timeout_s=40, disk_count=7, second_metaserver=True):
+                 format_timeout_s=40, disk_count=7, second_metaserver=True, ms_options=()):
         self.build, self.env, self.scratch, self.output = build, env, scratch, output
         self.disks = [f"cs{i}" for i in range(disk_count)]
         self.roles = ["rs", "ms", *(["ms2"] if second_metaserver else []), *self.disks]
@@ -47,6 +51,7 @@ class Cluster:
         self.ports = {}
         self.client_calls = 0
         self.default_chunks = default_chunks
+        self.ms_options = ms_options
         self.disk_options = disk_options
         self.format_timeout_s = format_timeout_s
         self.image_mib = image_mib if image_mib is not None else (256 if default_chunks else 64)
@@ -114,6 +119,7 @@ class Cluster:
         elif role in ("ms", "ms2"):
             args = ["kytestore_metaserver", "serve", f"--port={port}", self.seeds, "--session-lease-ms=4000",
                     "--metadata-gc-interval-seconds=1", f"--metadata-audit-file={self.scratch / (role + '-audit.log')}"]
+            args.extend(self.ms_options)
             if not self.default_chunks:
                 args.extend(["--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250"])
         else:
@@ -655,6 +661,7 @@ def main():
             seed = args.seed + n
             rng = random.Random(seed)
             cases = shuffled_cycles(faults, rng, args.trials)
+            cases.sort(key=lambda fault: fault in PUBLISHED_ACTIVE_FAULTS)
             logs = output / f"round-{n}"
             logs.mkdir()
             with ExitStack() as resources:
@@ -667,10 +674,16 @@ def main():
                     probe = cluster.workload(dict(trial="capacity", layout="replica", name="default-capacity", data_seed=seed))
                     manifest["default_chunk_boundary"] = probe.default_capacity_boundary()
                 for i, fault in enumerate(cases):
+                    if fault in PUBLISHED_ACTIVE_FAULTS and not cluster.ms_options:
+                        cluster.ms_options = ("--writer-group-window=0",)
+                        for ms in ("ms", "ms2"):
+                            cluster.crash(ms)
+                            cluster.start(ms)
+                            cluster.ready(ms)
                     layout = LAYOUTS[(LAYOUTS.index(initial[fault]) + occurrences[fault]) % len(LAYOUTS)]
                     occurrences[fault] += 1
                     row = dict(round=n, trial=i, seed=seed, fault=fault, layout=layout, data_seed=rng.getrandbits(64),
-                               name=f"chaos-{i}", passed=False)
+                               name=f"chaos-{i}", writer_policy="per-group" if cluster.ms_options else "adaptive", passed=False)
                     if fault == "transient_disk": row["return_delay_seconds"] = args.return_delay_seconds
                     if fault == "single_disk_append_retry": row["retry_seconds"] = args.retry_storm_seconds
                     manifest["trials"].append(row)

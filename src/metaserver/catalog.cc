@@ -63,6 +63,7 @@ Status Service::CreateBlob(const Mutation& m, const kytestore::BlobCreateOptions
     BlobRecord blob;
     blob.state.blob = candidate;
     blob.state.capacity_bytes = o.capacity_bytes;
+    blob.expected_blob_size_bytes = std::min(o.expected_blob_size_bytes, o.capacity_bytes);
     blob.state.replica_type = o.replica_type;
     blob.state.replica_count = BlobValidation::ResolveReplicaCount(o.replica_type, o.replica_count);
     blob.state.ec = ec;
@@ -261,7 +262,7 @@ Status Service::Remove(const Mutation& m, BlobId id, std::optional<std::string_v
       tx.LogicalRemoval(id.low);
       MetadataGc::Schedule(tx, Table::Blob, id.low);
       ++b.state.map_version;
-      if (b.active) {
+      if (b.active || !b.grants.empty()) {
         b.pending = operation;
         BeginFence(tx, b);
         change.pending = true;

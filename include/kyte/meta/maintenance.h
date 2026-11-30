@@ -56,6 +56,7 @@ struct FenceWork {
   kytestore::EcLayout layout{};         // EC geometry used to interpret frozen units.
   uint64_t redo_end = 0;                // Verify the record ending at this common frozen offset.
   std::optional<uint64_t> digest_from;  // Replicated writers already checked in the prefix before this byte.
+  uint64_t creation_tag = 0;            // An unbound private unit must prove this creation tag before Freeze.
 };
 struct FenceRequest {
   ReplicaWorkTarget target;  // Bound unit to freeze.
@@ -106,6 +107,7 @@ struct SealWork {
   std::optional<FrozenRange> proof;      // Hash and start of the suffix to verify.
   std::optional<ReadTail> redo;          // Expected tail identity for UAW verification.
   kytestore::EcLayout layout{};          // EC geometry for interpreting the proof.
+  uint64_t creation_tag = 0;             // Require this tag before binding an unobserved private unit for Seal.
 };
 struct RepairWork {
   kytestore::client::ChunkRepairRequest request;  // Physical repair operation and requested range.
@@ -128,6 +130,7 @@ struct CleanupWork {
   // A detached Frozen unit must first consume the controller's original final seal.
   std::optional<SealWork> final_seal;  // Final decision a detached frozen unit must consume before removal.
   uint64_t seal_revision = 0;          // Authoritative seal generation for the detached binding.
+  uint64_t creation_tag = 0;           // Require this private tag when the detached incarnation UID is unknown.
 };
 struct ResolutionFailed {};          // The control plane could not resolve the target.
 struct InstallTargetUnavailable {};  // Direct target failure, distinct from a source or an RS outage.

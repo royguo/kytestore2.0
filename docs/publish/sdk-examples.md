@@ -227,7 +227,7 @@ To build the random reader on its own, save the example as `random_read.cc` next
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(blob_examples LANGUAGES CXX)
-find_package(KyteStoreClient 13 CONFIG REQUIRED)
+find_package(KyteStoreClient 14 CONFIG REQUIRED)
 find_package(Threads REQUIRED)
 add_executable(random_read random_read.cc)
 target_compile_features(random_read PRIVATE cxx_std_17)

@@ -92,7 +92,8 @@ class BlobValidation {
                                                           static_cast<uint16_t>(options.replica_type),
                                                           {options.blob_name.data(), options.blob_name.size()},
                                                           options.ec,
-                                                          options.replica_count},
+                                                          options.replica_count,
+                                                          options.expected_blob_size_bytes},
                           uaw);
   }
 };

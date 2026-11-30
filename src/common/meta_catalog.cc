@@ -21,7 +21,7 @@ std::span<char> MetaCatalogWire::NameBody(const Frame& frame, NameBuffer& buffer
   return std::span(buffer).first(size);
 }
 Result MetaCatalogWire::Encode(const Request& req, Frame& frame, NameBuffer& buffer) {
-  static_assert(sizeof(Header) == 80 && sizeof(Header) < kBytes);
+  static_assert(sizeof(Header) == 88 && sizeof(Header) < kBytes);
   const auto name = req.blob.blob_name;
   if (!req.namespace_id || !req.timeout_us || !meta::BlobValidation::ValidName({name.data(), name.size()}) ||
       (req.op != Op::Lookup && req.op != Op::Create) ||
@@ -35,6 +35,7 @@ Result MetaCatalogWire::Encode(const Request& req, Frame& frame, NameBuffer& buf
   header.operation_high = htobe64(req.operation_high);
   header.operation_low = htobe64(req.operation_low);
   header.capacity = htobe64(req.blob.capacity_bytes);
+  header.expected_blob_size = htobe64(req.blob.expected_blob_size_bytes);
   header.replica_type = htobe16(static_cast<uint16_t>(req.blob.replica_type));
   header.replica_count = htobe16(req.blob.replica_count);
   header.name_bytes = htobe64(name.size());
@@ -65,7 +66,8 @@ Result MetaCatalogWire::Decode(const Frame& frame, std::span<const char> body, R
                static_cast<kytestore::ReplicaType>(be16toh(h.replica_type)),
                std::string_view(external ? body.data() : frame.data() + sizeof(h), size),
                {be16toh(h.data_units), be16toh(h.parity_units), be32toh(h.stripe_size_bytes)},
-               be16toh(h.replica_count)}};
+               be16toh(h.replica_count),
+               be64toh(h.expected_blob_size)}};
   if (!req.namespace_id || !req.timeout_us || !meta::BlobValidation::ValidName({req.blob.blob_name.data(), size}) ||
       (req.op != Op::Lookup && req.op != Op::Create) ||
       (req.op == Op::Create && !req.operation_high && !req.operation_low))

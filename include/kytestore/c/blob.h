@@ -76,6 +76,7 @@ typedef struct {
   kytestore_blob_string_view_t blob_name;  // Required, byte-exact, with no embedded NUL.
   kytestore_ec_layout_t ec;                // Data rows, parity rows and stripe size for EC modes.
   uint16_t replica_count;                  // Replica: 1..64, or zero for the default of three. EC requires zero.
+  uint64_t expected_blob_size_bytes;       // Estimated retained bytes. Zero uses 4 GiB. Capacity always bounds writes.
 } kytestore_blob_create_options_t;
 typedef struct {
   uint64_t capacity_bytes;      // Capacity in retained logical bytes.

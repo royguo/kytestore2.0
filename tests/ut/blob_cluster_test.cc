@@ -91,6 +91,99 @@ class Cluster {
       assert(skipped.last == kScaleChunkCount - 1);
     }
   }
+  void PrivateWriter(BlobId id, BlobHandle& handle) {
+    const auto deadline = SystemUtil::MonotonicMicros() + 30'000'000;
+    for (;;) {
+      auto s = sdk_.OpenBlob(id, BlobOpenMode::Append, handle);
+      if (s.ok()) return;
+      // RS may still advertise the stopped MS while the successor is fencing. Open has sent no user data.
+      const bool retry = s.code == KYTESTORE_BUSY || s.code == KYTESTORE_UNAVAILABLE ||
+                         s.code == KYTESTORE_IO_TIMEOUT || s.code == KYTESTORE_DEADLINE_EXCEEDED;
+      if (!retry || SystemUtil::MonotonicMicros() >= deadline) Ok(s);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
+  void PrivateGroups() {
+    for (const auto type : {ReplicaType::Replica, ReplicaType::EcAw, ReplicaType::EcUaw}) {
+      const bool ec = type != ReplicaType::Replica;
+      const auto name = "private-window/" + std::to_string(static_cast<unsigned>(type));
+      const auto group = (128U << 10) * (ec ? 4 : 1);
+      const auto bytes = Payload(5 * group + (type == ReplicaType::EcAw ? 16384 : 3541));
+      BlobId id;
+      Ok(sdk_.CreateBlob(
+          {8U << 20, type, name, ec ? EcLayout{4, 2, 16384} : EcLayout{}, static_cast<uint16_t>(ec ? 0 : 3), group + 1},
+          id));
+      BlobHandle writer, reader;
+      Ok(sdk_.OpenBlob(id, BlobOpenMode::ReadOnly, reader));
+      PrivateWriter(id, writer);
+      kyte::metastore::MetaStoreOptions config;
+      Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
+      SqlMetadataStore store(config, id.high);
+      Ok(store.Run({id.high, 3'000'000}, false, [&](Transaction& tx) -> Status {
+        const auto& blob = tx.Required<BlobRecord>({Table::Blob, id.low});
+        assert(blob.expected_blob_size_bytes == group + 1 && blob.grants.size() == 2 && !blob.staged);
+        return {};
+      }));
+      Write(writer, bytes, 0);
+      Read(writer, group - 29, std::string_view(bytes).substr(group - 29, 70));
+      BlobStat stat;
+      Ok(sdk_.StatBlob(id, stat));
+      assert(stat.used_size_bytes == 0);
+      uint64_t end = 0;
+      Ok(writer.Sync(end));
+      assert(end == bytes.size());
+      Read(reader, 0, bytes);
+      Ok(writer.Sync(end));
+      const std::string more(type == ReplicaType::EcAw ? 16384 : 4096, 'z');
+      Write(writer, more, end);
+      Ok(writer.Close());
+      Read(reader, end, more);
+      FreshRead(id, bytes + more);
+      Ok(reader.Close());
+    }
+  }
+  void LostPrivate(bool recover) {
+    const auto bytes = Payload(5 * (512U << 10) + 3741);
+    BlobId id;
+    BlobHandle writer;
+    if (!recover) {
+      Ok(sdk_.CreateBlob({16U << 20, ReplicaType::EcUaw, "private-ack-before-exit", {4, 2, 16384}, 0, 4 * (512U << 10)},
+                         id));
+      PrivateWriter(id, writer);
+      Write(writer, bytes, 0);
+      // The fixture kills this process before a barrier. No destructor or clean Close may run.
+      kyte::metastore::MetaStoreOptions options;
+      Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
+      SqlMetadataStore store(options, id.high);
+      std::string disk;
+      Ok(store.Run({id.high, 3'000'000}, false, [&](Transaction& tx) -> Status {
+        const auto& blob = tx.Required<BlobRecord>({Table::Blob, id.low});
+        assert(blob.staged == 4 && blob.staged_end == 4 * (512U << 10) && blob.grants.size() == 32 &&
+               !blob.state.sealed_prefix_end);
+        disk = tx.Required<GroupRecord>({Table::Group, blob.grants[5]}).chunk.plan.replicas[0].target.disk_id;
+        return {};
+      }));
+      Pause("ACK_PRIVATE " + disk);
+      std::abort();
+    }
+    Ok(sdk_.LookupBlobId("private-ack-before-exit", id));
+    PrivateWriter(id, writer);
+    Read(writer, 0, bytes);
+    Pause("RECOVERED_PRIVATE");
+    // With exactly eight targets the old prefix is readable before a new 4+2 UAW placement is possible.
+    // The caller can retry a rejected allocation once the returning disk has renewed its RS membership.
+    const auto placement_deadline = SystemUtil::MonotonicMicros() + 15'000'000;
+    BlobAppendResult appended{};
+    for (;;) {
+      auto s = writer.Append("verified", appended);
+      if (s.ok()) break;
+      if (s.code != KYTESTORE_UNAVAILABLE || SystemUtil::MonotonicMicros() >= placement_deadline) Ok(s);
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    assert(appended.offset == bytes.size() && appended.length == 8);
+    Ok(writer.Close());
+    FreshRead(id, bytes + "verified");
+  }
   void Run() {
     SeedLargeIds();
     const auto bytes = Payload(2 * 1024 * 1024 + 511);
@@ -1406,6 +1499,12 @@ int Entry(int argc, char** argv) {
   Cluster cluster(argv[1]);
   if (argc == 3 && std::string_view(argv[2]) == "creating-writer")
     cluster.CreatingWriter();
+  else if (argc == 3 && std::string_view(argv[2]) == "private-groups")
+    cluster.PrivateGroups();
+  else if (argc == 3 && std::string_view(argv[2]) == "private-writer")
+    cluster.LostPrivate(false);
+  else if (argc == 3 && std::string_view(argv[2]) == "private-takeover")
+    cluster.LostPrivate(true);
   else if (argc == 3) {
     assert(std::string_view(argv[2]) == "lost-writer");
     cluster.LostWriter();

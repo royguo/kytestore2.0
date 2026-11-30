@@ -48,27 +48,28 @@ Status Service::Place(const Mutation& m, BlobId id, const PlacementInputs& input
   return ids_.WaitNext(IdKind::Chunk, inputs.id_count, deadline, placement.first_id);
 }
 PreparedChunkGroup Service::Allocate(Transaction& tx, BlobRecord& b, const GroupPlacement& placement,
-                                     std::optional<ChunkKey> predecessor) {
+                                     std::optional<ChunkKey> predecessor, StorePage* grant_rows,
+                                     std::optional<uint64_t> replacement_index) {
   ChunkPlan p;
   const bool ec = BlobValidation::IsEc(b.state.replica_type);
   // Replicas share the group ID. Each EC slot also needs a physical ID, including UAW redo slots.
   const uint64_t group_id = placement.first_id;
   const auto& targets = placement.disks;
-  p.key = {group_id, b.next_index++, 1};
+  // Replacing one placement keeps its position before any already-granted successors.
+  p.key = {group_id, replacement_index ? *replacement_index : b.next_index++, 1};
   p.writer_epoch = b.epoch;
   p.blob_start = b.state.sealed_prefix_end;
   p.replica_type = b.state.replica_type;
   p.replica_count = b.state.replica_count;
   p.unit_capacity_bytes = options_.unit_capacity;
-  uint64_t capacity = options_.unit_capacity;
   if (ec) {
     p.layout_version = BlobValidation::EcLayoutVersion(p.replica_type);
     p.ec = b.state.ec;
     p.packet_bytes = p.ec.stripe_size_bytes / p.ec.data_units;
     if (p.replica_type == ReplicaType::EcUaw) p.redo_capacity_bytes = options_.redo_capacity;
-    capacity = (capacity / p.packet_bytes) * p.packet_bytes * p.ec.data_units;
   }
-  p.capacity_bytes = std::min(capacity, b.state.CapacityEnd() - p.blob_start);
+  p.capacity_bytes =
+      std::min(GroupGrantPolicy::PayloadBytes(b.state, options_.unit_capacity), b.state.CapacityEnd() - p.blob_start);
   p.replicas.reserve(targets.size());
   StorePage rows;
   rows.reserve(ec ? targets.size() + 1 : 2);
@@ -85,7 +86,7 @@ PreparedChunkGroup Service::Allocate(Transaction& tx, BlobRecord& b, const Group
       slot.role = i < parity ? UnitRole::Data : i < redo ? UnitRole::Parity : UnitRole::Redo;
       slot.ordinal = static_cast<uint16_t>(i < parity ? i : i < redo ? i - parity : i - redo);
     }
-    if (ec || i == 0) rows.emplace_back(StoreKey{Table::Physical, slot.unit_chunk_id}, group_id);
+    if (!grant_rows && (ec || i == 0)) rows.emplace_back(StoreKey{Table::Physical, slot.unit_chunk_id}, group_id);
     p.replicas.push_back(std::move(slot));
   }
   GroupRecord g;
@@ -99,9 +100,14 @@ PreparedChunkGroup Service::Allocate(Transaction& tx, BlobRecord& b, const Group
   g.repair_revisions.resize(targets.size());
   g.delete_revisions.resize(targets.size());
   const auto creation_tag = g.creation_tag;
-  rows.emplace_back(StoreKey{Table::Group, group_id}, std::move(g));
-  tx.InsertNew(std::move(rows));
-  b.prepared = group_id;
+  if (grant_rows) {
+    grant_rows->emplace_back(StoreKey{Table::Group, group_id}, std::move(g));
+    b.grants.push_back(group_id);
+  } else {
+    rows.emplace_back(StoreKey{Table::Group, group_id}, std::move(g));
+    tx.InsertNew(std::move(rows));
+    b.prepared = group_id;
+  }
   return {std::move(p), predecessor, creation_tag};
 }
 std::optional<ChunkKey> Service::Predecessor(Transaction& tx, const BlobRecord& b) {
@@ -232,12 +238,13 @@ Status Service::SetProgress(Transaction& tx, BlobRecord& b, const WriterProgress
   if (s.ok()) Save(tx, g);
   return s;
 }
-// Grant an epoch only after checking the session and resolving any previous owner. Prepared placement
-// is private to that writer until the physical bindings are confirmed through CommitChunkGroup.
+// Grant an epoch only after resolving the previous owner. A private writer can take over an existing
+// prefix even when RS has too few targets for the next allocation. Its next Append must obtain a full plan.
 Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decision<WriteView>& out) {
   const v2::local::IoDeadline deadline(m.call.timeout_us);
   PlacementInputs inputs;
-  GroupPlacement placement;
+  PlacementWindow window;
+  bool readable_prefix = false, defer_placement = false;
   return Decide(
       m, MutationMethod::OpenWrite, id.low, Arguments().Add(id).Add(session), out,
       [&](Transaction& tx, Change& change) -> Status {
@@ -261,10 +268,15 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         WriteView view;
         view.owner = {id, session, b.epoch};
         view.append_offset = b.state.sealed_prefix_end;
-        if (view.append_offset < b.state.CapacityEnd()) {
-          if (!placement.first_id) return {KYTESTORE_BUSY, "placement must be refreshed"};
+        b.private_writer = options_.writer_group_window != 0;
+        if (b.private_writer) view.grant.emplace();
+        if (view.append_offset < b.state.CapacityEnd() && !defer_placement) {
+          if (window.plans.empty()) return {KYTESTORE_BUSY, "placement must be refreshed"};
           auto prior = Predecessor(tx, b);
-          view.candidate = Allocate(tx, b, placement, prior);
+          if (b.private_writer)
+            view.grant = Grant(tx, b, window, prior);
+          else
+            view.candidate = Allocate(tx, b, window.plans.front(), prior);
         }
         Save(tx, b);
         const auto start = b.state.first_valid_offset;
@@ -272,14 +284,22 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
         if (s.ok()) change.value = std::move(view);
         return s;
       },
-      [&] { return Place(m, id, inputs, deadline, placement); },
+      [&] {
+        auto s = PlaceWindow(m, id, inputs, deadline, window);
+        defer_placement = readable_prefix && s.code == KYTESTORE_UNAVAILABLE;
+        return defer_placement ? Status{} : s;
+      },
       [&](Transaction& tx) -> Status {
         BlobRecord b;
         auto s = Load(tx, id, b);
         if (!s.ok()) return s;
-        if (!Live(tx, session) || b.pending || (b.owner && (b.active || Live(tx, b.owner))) ||
+        if (!Live(tx, session) || b.pending || (b.owner && (b.active || !b.grants.empty() || Live(tx, b.owner))) ||
             b.state.sealed_prefix_end == b.state.CapacityEnd())
           return {};
+        readable_prefix = options_.writer_group_window && b.state.sealed_prefix_end > b.state.first_valid_offset;
+        if (options_.writer_group_window)
+          window.size = GroupGrantPolicy::Plan(b.state, b.expected_blob_size_bytes, b.state.sealed_prefix_end,
+                                               options_.unit_capacity, options_.writer_group_window);
         return ReadPlacement(tx, b, inputs);
       });
 }
@@ -303,6 +323,7 @@ Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailP
   return s;
 }
 Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequest& r, PreparedChunkGroup& out) {
+  if (r.private_grant) return ReplaceGrant(m, r, out);
   const auto id = r.position.owner.blob;
   if (r.failed_create_slots && !r.replace_candidate) {
     out = {};
@@ -315,13 +336,14 @@ Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequ
   // transaction releases its locks so destroying a large cluster directory cannot stall catalog writers.
   std::shared_ptr<const PlacementPolicy> snapshot;
   Arguments args;
-  args.Add(r.position).Add(r.predecessor).Add(r.replace_candidate).Add(r.failed_create_slots);
+  args.Add(r.position).Add(r.predecessor).Add(r.replace_candidate).Add(r.failed_create_slots).Add(r.private_grant);
   // Decide claims or replays the operation before touching the writer or consulting placement.
   // The same transaction validates the authoritative predecessor and registers at most one private successor.
   const Action prepare = [&](Transaction& tx, Change& change) -> Status {
     BlobRecord b;
     auto s = WriterCheck(tx, r.position, b);
     if (!s.ok()) return s;
+    if (b.private_writer) return {KYTESTORE_CONFLICT, "private writer requires its granted placement"};
     if (Predecessor(tx, b) != r.predecessor) return {KYTESTORE_CONFLICT, "predecessor changed"};
     if (b.prepared) {
       const auto& old = tx.Required<GroupRecord>({Table::Group, b.prepared});

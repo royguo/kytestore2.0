@@ -7,8 +7,8 @@
 
 namespace kyte::meta {
 bool ServiceOptions::Valid() const {
-  return physical_workers && physical_workers <= kMaxPhysicalWorkers && session_lease_us && claim_lease_us &&
-         unit_capacity && unit_capacity <= UINT64_MAX / ReadMapInfo::kMaxSlots &&
+  return writer_group_window <= GroupGrant::kMaxWindow && physical_workers && physical_workers <= kMaxPhysicalWorkers &&
+         session_lease_us && claim_lease_us && unit_capacity && unit_capacity <= UINT64_MAX / ReadMapInfo::kMaxSlots &&
          (!enable_uaw || redo_capacity > protocol::UawRedo::kBytes) && missing_chunk_grace_us && page_size &&
          page_size <= 256 && id_batch_size && id_low_watermark < id_batch_size && placement_refresh_us &&
          placement_refresh_us <= kMaxPlacementRefreshUs;
@@ -101,7 +101,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
   auto s = Transact(m.call, Access::Write, [&](Transaction& tx) -> Status {
     OperationRecord record{method, digest, Pending{1000}};
     const bool group_change = method == MutationMethod::OpenWrite || method == MutationMethod::PrepareChunkGroup ||
-                              method == MutationMethod::CommitChunkGroup;
+                              method == MutationMethod::CommitChunkGroup || method == MutationMethod::RefillGroups;
     // Claim a new group operation by unique key before locking its Blob. Reading an absent receipt
     // FOR UPDATE here would lock the same index gap for unrelated writers. A competing claim sees
     // the original decision or resumes its pending operation after validating the argument digest.
@@ -206,6 +206,8 @@ Status Service::RenewSession(const Call& c, BlobId blob, uint64_t id, uint64_t s
     if (blob.high != namespace_id_ || !blob.low) return {KYTESTORE_INVALID_ARGUMENT, "invalid BlobId"};
     const auto* owner = tx.Get<BlobRecord>({Table::Blob, blob.low});
     if (!owner || owner->deleted) return {KYTESTORE_NOT_FOUND, "blob does not exist"};
+    if (owner->private_writer && owner->owner == id && (owner->pending || owner->recovering))
+      return {KYTESTORE_CONFLICT, "private writer is being fenced"};
     if (!Live(tx, id)) return {KYTESTORE_NOT_FOUND, "inactive session"};
     auto record = tx.Required<SessionRecord>({Table::Session, id});
     if (sn < record.renew_sn) return {KYTESTORE_CONFLICT, "stale renewal sequence"};

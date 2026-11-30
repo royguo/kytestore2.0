@@ -36,7 +36,8 @@ class MetaIoWire {
     FTruncate,
     ConfirmSync,
     RefreshReadMap,
-    ListBlobs
+    ListBlobs,
+    RefillGroups
   };
   struct Header {
     Op op{};                  // Metadata data-path opcode.
@@ -64,6 +65,6 @@ class MetaIoWire {
 
  private:
   // Repair authority carries its namespace and logical Group ID.
-  static constexpr std::string_view kMagic = "KBI10";
+  static constexpr std::string_view kMagic = "KBI12";
 };
 }  // namespace kyte::protocol

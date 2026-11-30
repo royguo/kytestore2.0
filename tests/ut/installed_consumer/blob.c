@@ -25,7 +25,7 @@ int main(void) {
                                                     .max_memory_bytes = 64U << 20};
   assert(kytestore_blob_client_init(sdk_options, &client).code == KYTESTORE_OK);
   const kytestore_blob_string_view_t name = {"logs/current", 12};
-  kytestore_blob_create_options_t options = {4096, KYTESTORE_REPLICA, name, {0}, 6};
+  kytestore_blob_create_options_t options = {4096, KYTESTORE_REPLICA, name, {0}, 6, 4096};
   kytestore_blob_id_t id = {3, 4};
   assert(kytestore_blob_create(client, options, &id).code == KYTESTORE_UNAVAILABLE);
   options.replica_count = KYTESTORE_BLOB_MAX_GROUP_UNITS + 1;

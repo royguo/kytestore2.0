@@ -44,7 +44,9 @@ class InternalChunkClient final {
   Result ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers) {
     return rpc_.ReadIntoV(id, offset, buffers);
   }
-  Result GetInfo(uint64_t id, ChunkInfo& info) { return rpc_.GetInfo(id, info); }
+  Result GetInfo(uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0) {
+    return rpc_.GetInfo(id, info, creation_tag);
+  }
   Result Trim(uint64_t id, uint64_t unique_id, uint64_t offset, uint64_t length) {
     return rpc_.Trim(id, unique_id, offset, length);
   }

@@ -33,10 +33,11 @@ bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
   if (std::holds_alternative<VerifyTailWork>(w.action))
     return g.state == GroupState::Active && g.verify_task == w.ticket.task_id &&
            w.ticket.decision_revision == g.freeze_operation_id;
-  if (std::holds_alternative<CleanupWork>(w.action))
-    return w.target.replica.unique_id && (!SameUnit(w.target.replica, g.chunk.plan.replicas[slot]) ||
-                                          ((g.state == GroupState::Sealed || g.state == GroupState::Retired) &&
-                                           g.delete_revisions[slot] == w.ticket.decision_revision));
+  if (const auto* cleanup = std::get_if<CleanupWork>(&w.action))
+    return (w.target.replica.unique_id || (cleanup->creation_tag && cleanup->creation_tag == g.creation_tag)) &&
+           (!SameUnit(w.target.replica, g.chunk.plan.replicas[slot]) ||
+            ((g.state == GroupState::Sealed || g.state == GroupState::Retired) &&
+             g.delete_revisions[slot] == w.ticket.decision_revision));
   if (auto* install = std::get_if<InstallWork>(&w.action)) {
     const auto it = std::ranges::find(g.incidents, slot, &SlotIncident::slot);
     return g.state == GroupState::Sealed && it != g.incidents.end() && it->task_id == w.ticket.task_id && it->spare &&
@@ -148,10 +149,11 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
 }
 bool Service::ValidFence(const FenceReceipt& receipt, const ReplicaWorkTarget& target, const FenceWork& work) {
   const auto& observed = receipt.fence.writer;
-  if (!receipt.fence_revision || observed.freeze_operation_id != work.freeze_operation_id ||
-      observed.writer_epoch != work.writer_epoch || observed.redo_end != work.redo_end ||
-      observed.digest_from != work.digest_from || !BlobValidation::SameLayout(observed.layout, work.layout) ||
-      receipt.fence.target.chunk != target.chunk || !SameUnit(target.replica, receipt.fence.target.replica))
+  if ((!receipt.fence_revision && !receipt.absent) || observed.creation_tag != work.creation_tag ||
+      observed.freeze_operation_id != work.freeze_operation_id || observed.writer_epoch != work.writer_epoch ||
+      observed.redo_end != work.redo_end || observed.digest_from != work.digest_from ||
+      !BlobValidation::SameLayout(observed.layout, work.layout) || receipt.fence.target.chunk != target.chunk ||
+      !SameUnit(target.replica, receipt.fence.target.replica))
     return false;
   const auto& unit = receipt.stable;
   if (receipt.absent)
@@ -262,7 +264,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       tx.Put({Table::Ready, task.expires, ticket.task_id}, ticket.task_id);
       // Even an entirely partitioned group gets another decision after its writer's final grant expires.
       const bool reconsider = (repeat_check || w.Operation() == ReplicaWork::VerifyTail ||
-                               (w.Operation() == ReplicaWork::Fence && b.deleted)) &&
+                               (w.Operation() == ReplicaWork::Fence && (b.deleted || b.private_writer))) &&
                               b.recovering;
       tx.Put(key, std::move(task));
       if (reconsider) FinishRecovery(tx, b);
@@ -297,6 +299,8 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (!f || !b.recovering || b.active != target.chunk.chunk_id || b.epoch != fence->writer_epoch ||
           !ValidFence(*f, target, *fence))
         return {KYTESTORE_CONFLICT, "invalid durable fence evidence"};
+      if (bound.unique_id && (f->absent || f->stable.unique_id != bound.unique_id))
+        return {KYTESTORE_CONFLICT, "private freeze instance changed"};
       if (!f->absent) bound.unique_id = f->stable.unique_id;
       g.fences[i] = *f;
     } else if (auto* repair = std::get_if<RepairWork>(&w.action)) {
@@ -311,6 +315,9 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
           (!deletion->creation_tag || deletion->creation_tag != g.creation_tag ||
            receipt->creation_tag != g.creation_tag || receipt->absent))
         return {KYTESTORE_CONFLICT, "missing private creation evidence"};
+      if (const auto* seal = std::get_if<SealWork>(&w.action);
+          seal && !bound.unique_id && (!seal->admit || !seal->creation_tag || receipt->creation_tag != g.creation_tag))
+        return {KYTESTORE_CONFLICT, "unbound Seal lacks authorized creation evidence"};
       if (!receipt->absent) bound.unique_id = receipt->target.replica.unique_id;
       if (deletion) {
         if (deletion->creation_tag) {

@@ -16,7 +16,8 @@ struct BlobCreateOptions {
   ReplicaType replica_type = ReplicaType::Replica;  // Protection scheme selected at creation.
   std::string_view blob_name{};                     // Required and borrowed for the duration of CreateBlob.
   EcLayout ec{};                                    // Zero selects the default 8+3 layout with 64 KiB packets.
-  uint16_t replica_count = 0;  // Replica: 1..64, or zero for the default of three. EC requires zero.
+  uint16_t replica_count = 0;             // Replica: 1..64, or zero for the default of three. EC requires zero.
+  uint64_t expected_blob_size_bytes = 0;  // Anticipated retained bytes. Zero uses a 4 GiB placement horizon.
 };
 
 struct BlobBinding {

@@ -255,7 +255,7 @@ Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& 
   auto i = units.find({r.target.replica.unit_chunk_id, r.target.replica.slot});
   if (i == units.end()) {
     if (r.target.replica.unique_id) return {KYTESTORE_UNAVAILABLE, "bound instance unavailable"};
-    fenced_creates.emplace(r.target.replica.unit_chunk_id, r.target.replica.slot);
+    if (!r.writer.creation_tag) fenced_creates.emplace(r.target.replica.unit_chunk_id, r.target.replica.slot);
     out = {};
     out.fence = r;
     out.fence_revision = r.writer.freeze_operation_id;
@@ -264,6 +264,7 @@ Status ChunkClient::FenceTail(const Call&, const FenceRequest& r, FenceReceipt& 
   }
   auto& unit = i->second;
   if (unit.group != r.target.chunk || unit.epoch != r.writer.writer_epoch ||
+      (r.writer.creation_tag && !r.target.replica.unique_id && r.writer.creation_tag != unit.creation_tag) ||
       (r.target.replica.unique_id && unit.slot.unique_id != r.target.replica.unique_id))
     return {KYTESTORE_CONFLICT, "wrong fence target"};
   const ChunkFreezeToken token{r.writer.writer_epoch, r.writer.freeze_operation_id};
@@ -425,6 +426,8 @@ Status ChunkClient::ListReplicaInventory(const Call&, const DiskSession& disk, u
 }
 ServiceOptions Fixture::Options() {
   ServiceOptions options;
+  // These fixtures exercise the per-Group Prepare/Commit protocol. Private-writer cases select their own limit.
+  options.writer_group_window = 0;
   options.unit_capacity = 16384;
   options.session_lease_us = 100000000;
   options.claim_lease_us = 100;

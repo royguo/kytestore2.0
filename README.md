@@ -23,6 +23,8 @@ A Blob is a named, append-only byte stream. Open it by its stable ID after creat
 | Unlink or delete | `UnlinkBlob`, `DeleteBlob` | `kytestore_blob_unlink`, `kytestore_blob_delete` |
 | Release local resources | `BlobHandle` and `Sdk` destructors | `kytestore_blob_handle_release`, `kytestore_blob_client_release` |
 
+Create accepts an optional `expected_blob_size_bytes` hint for writer placement. An omitted hint plans up to 4 GiB at a time. Append can grow beyond the estimate up to the Blob capacity.
+
 In C, a null completion callback makes Append and the read calls synchronous. A successful writer Sync or Close publishes the latest EOF to other readers. [Completion and visibility rules](docs/publish/sdk.md#blob-interface)
 
 ### Asynchronous random read

@@ -40,6 +40,24 @@ bool FrozenQuorum::BlocksAppend(const GroupRecord& g) {
   // UAW writes data on every Append, all parity on stripe completion and all redo on a partial stripe.
   return p.replica_type == ReplicaType::EcUaw && (all_data || (parity && redo));
 }
+// A healthy empty instance or a tag lookup returning NotFound on the planned disk is an explicit zero vote.
+// A timeout contributes no vote. Any observed payload sends recovery through ordinary data/redo verification.
+bool FrozenQuorum::EmptyPrivate(const GroupRecord& g) {
+  const auto& p = g.chunk.plan;
+  if (g.confirmed || g.fences.empty() || g.fences.size() != p.replicas.size()) return false;
+  uint64_t empty = 0;
+  for (size_t i = 0; i < g.fences.size(); ++i) {
+    const auto& f = g.fences[i];
+    if (!f) continue;
+    if (f->stable.length) return false;
+    if (f->absent || Healthy(g, i)) empty |= UINT64_C(1) << i;
+  }
+  if (p.replica_type == ReplicaType::Replica) return std::popcount(empty) > p.replica_count / 2;
+  const size_t formal = p.ec.data_units + p.ec.parity_units;
+  const auto mask = protocol::ReadSources::Mask(formal);
+  if (std::popcount(empty & mask) < p.ec.data_units) return false;
+  return p.replica_type == ReplicaType::EcAw || ((empty & 1) && (empty & ~mask));
+}
 bool FrozenQuorum::Replicas(const GroupRecord& g, uint64_t& end, uint64_t& eligible, Digest& digest) {
   const size_t count = g.fences.size();
   const auto& p = g.chunk.plan;

@@ -68,19 +68,42 @@ struct OperationRecord {
     return {};
   }
 };
+struct IdRange {
+  uint64_t last = 0;       // Inclusive upper bound of this permanently reserved namespace-local range.
+  uint64_t remaining = 0;  // Number of unused IDs ending at last. Zero denotes an empty range.
+  static constexpr IdRange After(uint64_t high, uint64_t requested) {
+    const auto count = std::min(requested, UINT64_MAX - high);
+    return {high + count, count};
+  }
+  // Return the first of count consecutive IDs, or zero without consuming a partial span.
+  constexpr uint64_t Take(uint64_t count = 1) {
+    if (!count || remaining < count) return 0;
+    const auto first = last - remaining + 1;
+    remaining -= count;
+    return first;
+  }
+};
+
 struct BlobRecord {
-  BlobState state;          // Published Blob metadata.
-  uint64_t owner = 0;       // Session ID currently holding write ownership.
-  uint64_t epoch = 0;       // Monotonic writer generation.
-  uint64_t next_index = 0;  // Next group index to allocate.
-  uint64_t active = 0;      // Committed active group ID, zero when absent.
-  uint64_t prepared = 0;    // Private candidate group ID, zero when absent.
-  bool deleted = false;     // Last name has been retired.
-  bool recovering = false;  // Writer fencing and EOF recovery are in progress.
+  BlobState state;                        // Published Blob metadata.
+  uint64_t expected_blob_size_bytes = 0;  // Retained-byte planning hint clamped to capacity. Zero selects the default.
+  uint64_t staged_end = 0;       // Absolute EOF of the validated private prefix. Zero when no receipts are staged.
+  IdRange reserved_chunk_ids;    // Unissued numeric IDs for this writer epoch. They have no target or physical binding.
+  uint64_t owner = 0;            // Session ID currently holding write ownership.
+  uint64_t epoch = 0;            // Monotonic writer generation.
+  uint64_t next_index = 0;       // Next group index to allocate.
+  uint64_t active = 0;           // Committed active group ID, zero when absent.
+  uint32_t staged = 0;           // Leading grants with validated, privately checkpointed write receipts.
+  bool private_writer = false;   // The owner may acknowledge data in its ordered grants before publication.
+  std::vector<uint64_t> grants;  // Unpublished Group IDs in order, scoped to this owner and epoch.
+  uint64_t prepared = 0;         // Private candidate group ID, zero when absent.
+  bool deleted = false;          // Last name has been retired.
+  bool recovering = false;       // Writer fencing and EOF recovery are in progress.
   // A pending destructive decision excludes new writers while CS evidence is collected.
   std::optional<StoreKey> pending;  // Persisted control mutation awaiting its decision.
   uint64_t requested_end = 0;       // Requested boundary of the pending operation.
   uint64_t last_frozen_group = 0;   // Placement hint until the successor binds a fresh group.
+  uint64_t ConfirmedEnd() const { return staged ? staged_end : state.sealed_prefix_end; }
 };
 enum class GroupState { Prepared, Active, Sealed, Retired };
 struct SlotIncident {
@@ -118,6 +141,13 @@ struct GroupRecord {
   uint64_t installation_watches = 0;       // One durable post-install observation per physical slot.
   std::vector<uint64_t> repair_revisions;  // Most recent repair decision per slot.
   std::vector<uint64_t> delete_revisions;  // Conditional deletion decision per slot.
+  void MarkSealed(uint64_t mapped, uint64_t now) {
+    state = GroupState::Sealed;
+    chunk.mapped_length = mapped;
+    chunk.seal_length = confirmed;
+    chunk.seal_revision = NextDecision();
+    chunk.seal_time = now;
+  }
   // Advance on the locked group and persist it with its work. Existing tickets remain valid against their own
   // action and slot revisions. Replacing a physical binding preserves this counter.
   uint64_t NextDecision() {
@@ -202,22 +232,6 @@ enum class IdKind : uint8_t {
 inline constexpr auto kIdNames = std::to_array<std::string_view>({"blob", "chunk", "task", "session"});
 static_assert(kIdNames.size() == size_t(IdKind::Count));
 
-struct IdRange {
-  uint64_t last = 0;       // Inclusive upper bound of this permanently reserved namespace-local range.
-  uint64_t remaining = 0;  // Number of unused IDs ending at last. Zero denotes an empty range.
-  static constexpr IdRange After(uint64_t high, uint64_t requested) {
-    const auto count = std::min(requested, UINT64_MAX - high);
-    return {high + count, count};
-  }
-  // Return the first of count consecutive IDs, or zero without consuming a partial span.
-  constexpr uint64_t Take(uint64_t count = 1) {
-    if (!count || remaining < count) return 0;
-    const auto first = last - remaining + 1;
-    remaining -= count;
-    return first;
-  }
-};
-
 // The store entry point selects isolation for point and range reads. Use the store clock for leases.
 // Views returned by Find remain valid until that key is written or the transaction ends.
 class Transaction {
@@ -237,6 +251,13 @@ class Transaction {
     return groups;
   }
   virtual void Put(StoreKey, StoreRow) = 0;
+  // Persist a bounded batch of groups whose identity and current state the caller locked and validated.
+  virtual void SaveGroups(std::vector<GroupRecord> groups) {
+    for (auto& g : groups) {
+      const StoreKey key{Table::Group, g.chunk.plan.key.chunk_id};
+      Put(key, std::move(g));
+    }
+  }
   // Batch maintenance ticket I/O. Each Ready deletion still produces its own audit event.
   virtual void PrefetchTasks(std::span<const StoreKey>) const {}
   virtual void PutTickets(StorePage rows) {

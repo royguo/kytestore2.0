@@ -1450,6 +1450,7 @@ int Entry(int, char**) {
   Cases::Catalog();
   Cases::NamePrefixPages();
   Cases::PrivateCreation();
+  PrivateGroupContract();
   Fixture replicated;
   ReplicaContract(replicated);
   Cases::RetiredSuffix();

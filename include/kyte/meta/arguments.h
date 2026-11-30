@@ -25,6 +25,7 @@ class Arguments {
 
  private:
   Arguments& Add(const Digest&);
+  Arguments& Add(const TailProgress&);
   std::string bytes_;
 };
 }  // namespace kyte::meta

@@ -17,6 +17,7 @@ class BlobIo {
         view_charge_(runtime_->memory),
         writer_charge_(runtime_->memory),
         history_charge_(runtime_->memory),
+        grant_charge_(runtime_->memory),
         id_(id),
         writer_(writer),
         progress_(lease_->progress) {}
@@ -96,6 +97,12 @@ class BlobIo {
   };
   Status Activate();
   Status Rotate();
+  Status RotatePrivate();
+  Status ArchivePrivate();
+  Status RefillPrivate();
+  Status ReplacePrivate();
+  Status SyncPrivate(uint64_t&);
+  Status FlushPrivate(const kyte::meta::ChunkPlan&, uint64_t, const std::optional<kyte::meta::UawProgress>&);
   Status FinishSync();
   Status WriterSlice(uint64_t offset, uint64_t length, kyte::meta::ReadSlice&, bool fetch);
   std::pair<uint64_t, uint64_t> ReadableRange() const noexcept;
@@ -126,6 +133,15 @@ class BlobIo {
   BlobConnections& disks_;
   BlobSessions& sessions_;
   BlobDirectory::Lease view_charge_, writer_charge_, history_charge_;
+  struct PrivateExtent {
+    kyte::meta::SealedChunk group;  // Immutable local read map and the flush targets for this completed group.
+    BlobDirectory::Lease charge;    // SDK memory reservation released with the extent.
+  };
+  BlobDirectory::Lease grant_charge_;
+  kyte::meta::GroupGrant grant_;
+  size_t next_grant_ = 0;
+  std::optional<kyte::meta::ChunkKey> last_grant_;  // Cursor for an idempotent refill, including after early Sync.
+  std::vector<PrivateExtent> private_history_;      // Confirmed writer-readable extents until Sync or Close.
   BlobId id_;
   bool writer_, closed_ = false;
   static constexpr uint64_t kFailureRefreshIntervalUs = 1'000'000;
@@ -143,7 +159,7 @@ class BlobIo {
   std::vector<std::shared_ptr<ChunkSdk>> active_;
   std::string tail_;
   StripeEncoder encoder_;
-  kyte::meta::OperationId close_id_{}, prepare_id_{}, sync_id_{};
+  kyte::meta::OperationId close_id_{}, prepare_id_{}, sync_id_{}, replacement_id_{};
   bool certified_here_ = false;  // This handle received a successful Sync at its current EOF.
   bool protect_partial_tail_ = false;
   std::optional<kyte::meta::ChunkKey> replace_candidate_;

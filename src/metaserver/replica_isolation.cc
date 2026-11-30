@@ -6,7 +6,8 @@
 
 namespace kyte::meta {
 void Service::ScheduleCheck(Transaction& tx, GroupRecord& g, uint16_t slot, uint64_t first_failed_us) {
-  if ((g.state != GroupState::Sealed && g.state != GroupState::Active) || !g.chunk.plan.replicas[slot].unique_id ||
+  if ((g.state != GroupState::Sealed && g.state != GroupState::Active) ||
+      (!g.chunk.plan.replicas[slot].unique_id && !g.creation_tag) ||
       std::ranges::find(g.incidents, slot, &SlotIncident::slot) != g.incidents.end())
     return;
   const auto id =
@@ -150,6 +151,7 @@ void Service::CancelInstalls(Transaction& tx, GroupRecord& g) {
 
 void Service::EnqueueBindingCleanup(Transaction& tx, const GroupRecord& g, size_t i, uint64_t revision) {
   CleanupWork cleanup;
+  if (!g.chunk.plan.replicas[i].unique_id) cleanup.creation_tag = g.creation_tag;
   if (g.freeze_operation_id) {
     cleanup.final_seal = SealWork{BlobValidation::SealedUnitEnd(g.chunk, i),
                                   g.chunk.seal_time,

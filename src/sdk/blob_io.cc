@@ -47,7 +47,11 @@ Status BlobIo::Open() {
     view_ = std::move(w.view);
     acknowledged_ = end_ = w.append_offset;
     progress_.position = {w.owner, view_.state.map_version, view_.state.sealed_prefix_end};
-    if (w.candidate)
+    if (w.grant) {
+      grant_ = std::move(*w.grant);
+      progress_.unpublished.emplace();
+      if (!grant_.groups.empty()) last_grant_ = grant_.groups.back().plan.key;
+    } else if (w.candidate)
       s = InstallOrReplace(std::move(*w.candidate), true);
     else if (view_.state.open_tail)
       s = {KYTESTORE_PROTOCOL_ERROR, "writer received an active group without a prepared candidate"};
@@ -88,7 +92,7 @@ void BlobIo::RefreshAfterWriteFailure() noexcept {
     if (state.blob.high != id_.high || state.blob.low != id_.low || state.map_version < view_.state.map_version) return;
     if (terminal) next_failure_refresh_us_ = UINT64_MAX;
     view_.state.first_valid_offset = std::max(view_.state.first_valid_offset, state.first_valid_offset);
-    if (!plan_.key.chunk_id || activation_) return;
+    if (!plan_.key.chunk_id || activation_ || progress_.unpublished) return;
     const auto& tail = state.open_tail;
     if (!tail || tail->plan.key != plan_.key || tail->plan.writer_epoch != plan_.writer_epoch ||
         tail->plan.replicas.size() != active_.size()) {
@@ -156,6 +160,7 @@ Status BlobIo::Install(PreparedChunkGroup candidate, bool reserve_retry) {
     }
     if (!first.ok()) return first;
   }
+  if (progress_.unpublished) progress_.unpublished->started = static_cast<uint32_t>(next_grant_ + 1);
   std::vector<std::shared_ptr<ChunkSdk>> disks(p.replicas.size());
   std::atomic<uint64_t> failed{};
   s = BlobExecutor::Parallel(runtime_, disks.size(), [&](size_t i) -> Status {
@@ -172,6 +177,14 @@ Status BlobIo::Install(PreparedChunkGroup candidate, bool reserve_retry) {
       const uint16_t shard = BlobValidation::IsEc(p.replica_type) ? slot.slot : KYTESTORE_NO_EC_SHARD;
       result = disks[i]->CreateUnit(slot.unit_chunk_id, capacity, p.replica_type, shard, slot.unique_id,
                                     candidate.creation_tag);
+    }
+    if (progress_.unpublished && result.code == KYTESTORE_ALREADY_EXISTS) {
+      ChunkInfo existing{};
+      result = disks[i]->InspectCreation(slot.unit_chunk_id, candidate.creation_tag, existing);
+      if (result.ok() && (existing.id != slot.unit_chunk_id || !existing.unique_id || existing.observed_size ||
+                          existing.phase != KYTESTORE_PHASE_UNSEALED || existing.health != KYTESTORE_HEALTH_HEALTHY))
+        result = {KYTESTORE_CONFLICT, "private Create retry found a changed unit"};
+      if (result.ok()) slot.unique_id = existing.unique_id;
     }
     if (!result.ok()) {
       LOG_EVERY_N_SECONDS(
@@ -191,6 +204,21 @@ Status BlobIo::Install(PreparedChunkGroup candidate, bool reserve_retry) {
   // MS owns cleanup after retirement, including when this caller loses a Create reply.
   if (!s.ok()) return s;
   TailProgress next{p.key, 0};
+  if (progress_.unpublished) {
+    if (p.replica_type == ReplicaType::EcUaw) {
+      next.uaw.emplace();
+      for (const auto& slot : p.replicas) next.uaw->units.push_back({p.key, slot, p.writer_epoch});
+      tail_.reserve(p.ec.stripe_size_bytes);
+    }
+    plan_ = std::move(p);
+    progress_.tail = std::move(next);
+    active_ = std::move(disks);
+    replace_candidate_.reset();
+    writer_read_slots_ = UINT64_MAX;
+    tail_.clear();
+    window_ = 0;
+    return {};
+  }
   CommitChunkGroupRequest request{progress_, p.key, candidate.predecessor, {}, true};
   if (p.replica_type == ReplicaType::EcUaw) {
     auto& proof = next.uaw.emplace();
@@ -255,6 +283,7 @@ void BlobIo::RememberGroup() {
   view_.chunks.push_back(std::move(chunk));
 }
 Status BlobIo::Rotate() {
+  if (progress_.unpublished) return RotatePrivate();
   Status s;
   if (activation_) {
     s = Activate();
@@ -454,6 +483,7 @@ bool BlobIo::CanBatch(bool append, uint64_t offset, size_t prefix, size_t total)
 Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& result) {
   if (closed_) return {KYTESTORE_CLOSED, {}};
   if (!writer_) return {KYTESTORE_CONFLICT, "append requires a write handle"};
+  if (lease_->closed) return {KYTESTORE_CLOSED, "writer is closing"};
   BlobWriterLease::Updating update(*lease_);
   if (progress_.outcome_unknown) return failure_.ok() ? Status{KYTESTORE_OUTCOME_UNKNOWN, {}} : failure_;
   if (write_route_stale_) return {KYTESTORE_CONFLICT, "writer group changed on MS; reopen the writer"};
@@ -474,6 +504,11 @@ Status BlobIo::Append(std::string_view bytes, kytestore_blob_append_result_t& re
   // Sync only publishes a monotonic watermark. A lost reply can be retried at
   // the same EOF; a new Append takes a new snapshot and retains tail protection.
   if (!bytes.empty()) {
+    if (progress_.unpublished && (sync_id_.high || sync_id_.low)) {
+      uint64_t confirmed = 0;
+      auto s = SyncPrivate(confirmed);
+      if (!s.ok()) return s;
+    }
     sync_id_ = {};
     certified_here_ = false;
   }
@@ -545,6 +580,7 @@ Status BlobIo::Sync(uint64_t& synced_end) {
   BlobWriterLease::Updating update(*lease_);
   if (progress_.outcome_unknown) return failure_.ok() ? Status{KYTESTORE_OUTCOME_UNKNOWN, {}} : failure_;
   if (auto s = CheckLease(); !s.ok()) return s;
+  if (progress_.unpublished && !certified_here_) return SyncPrivate(synced_end);
   if (activation_) {
     auto s = Activate();
     if (!s.ok()) return s;
@@ -592,6 +628,19 @@ Status BlobIo::Close() {
     BlobWriterLease::Updating update(*lease_);
     if (activation_) {
       auto s = Activate();
+      if (!s.ok()) return s;
+    }
+    if (progress_.unpublished && (replacement_id_.high || replacement_id_.low)) {
+      auto s = ReplacePrivate();
+      if (!s.ok()) return s;
+    }
+    if (progress_.unpublished && (prepare_id_.high || prepare_id_.low)) {
+      auto s = RefillPrivate();
+      if (!s.ok()) return s;
+    }
+    if (progress_.unpublished && (sync_id_.high || sync_id_.low)) {
+      uint64_t confirmed = 0;
+      auto s = SyncPrivate(confirmed);
       if (!s.ok()) return s;
     }
     lease_->closed = true;

@@ -51,7 +51,7 @@ def main(ut, rs, ms, cs):
         addr = f"127.0.0.1:{port}"
         seeds = "--rootserver-endpoints=" + addr
         subprocess.run([ms, "schema", "apply", seeds], check=True)
-        ms_args = [ms, "serve", "--port=0", seeds, "--session-lease-ms=6000",
+        ms_args = [ms, "serve", "--writer-group-window=0", "--port=0", seeds, "--session-lease-ms=6000",
                    "--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250", "--missing-chunk-grace-ms=1200"]
         meta = start("ms", ms_args)
         meta_port = watch("ms", meta, r"listening 127\.0\.0\.1 (\d+)")
@@ -156,6 +156,34 @@ def main(ut, rs, ms, cs):
             print(line, flush=True)
             driver.stdin.write("continue\n")
             driver.stdin.flush()
+
+        # Exercise the default adaptive-grant path on the same real disks and PostgreSQL catalog. Fix the MS endpoint so
+        # an existing RS membership entry leads to the new process immediately.
+        meta.terminate()
+        meta.wait(10)
+        private_args = [arg if arg != "--port=0" else f"--port={meta_port}" for arg in ms_args
+                        if not arg.startswith("--writer-group-window=")]
+        meta = start("private-ms", private_args)
+        watch("private-ms", meta, r"MetaServer bound namespace_id=(\d+)")
+        for mode in ("private-groups", "private-writer", "private-takeover"):
+            child = start(mode, [ut, "--case", "blob_cluster_driver", addr, mode], mode != "private-groups")
+            if mode == "private-writer":
+                assert select.select([child.stdout], [], [], 35)[0]
+                ack = child.stdout.readline().strip().split()
+                assert len(ack) == 2 and ack[0] == "ACK_PRIVATE", (path / (mode + ".log")).read_text()[-4000:]
+                child.kill()
+                child.wait(5)
+                missing = disks[ack[1]]
+                missing.send_signal(signal.SIGSTOP)
+                continue
+            if mode == "private-takeover":
+                assert select.select([child.stdout], [], [], 45)[0]
+                assert child.stdout.readline().strip() == "RECOVERED_PRIVATE", (path / (mode + ".log")).read_text()[-4000:]
+                missing.send_signal(signal.SIGCONT)
+                child.stdin.write("continue\n")
+                child.stdin.flush()
+            if child.wait(45):
+                raise AssertionError((mode, (path / (mode + ".log")).read_text()[-4000:]))
 
 
 if __name__ == "__main__":

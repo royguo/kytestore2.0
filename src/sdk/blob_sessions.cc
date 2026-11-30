@@ -55,8 +55,8 @@ void BlobSessions::Maintain(BlobWriterLease& w) {
   kyte::meta::WriterProgress progress;
   {
     std::unique_lock lock(w.mutex, std::try_to_lock);
-    if (!lock || w.updating || !w.ready || w.closed || w.progress.outcome_unknown || !w.progress.tail ||
-        !w.progress.tail->confirmed_length ||
+    if (!lock || w.updating || !w.ready || w.closed || w.progress.outcome_unknown || w.progress.unpublished ||
+        !w.progress.tail || !w.progress.tail->confirmed_length ||
         (w.reported_group == w.progress.tail->key.chunk_id && w.reported_end == w.progress.tail->confirmed_length))
       return;
     progress = w.progress;

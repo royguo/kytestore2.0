@@ -37,7 +37,8 @@ class ReadMapBuilder {
     }
     block.groups.push_back({p.blob_start, id, ReplicaHealthPolicy::ReadableSlots(group)});
     for (const auto& slot : p.replicas) {
-      if (!slot.unique_id) return {KYTESTORE_CORRUPTION, "published read route has no bound instance"};
+      if (!slot.unique_id && (block.groups.back().eligible_slots & (UINT64_C(1) << slot.slot)))
+        return {KYTESTORE_CORRUPTION, "published read route has no bound instance"};
       auto [it, inserted] = disks_.try_emplace(slot.target.disk_id, static_cast<uint16_t>(block.targets.size()));
       if (inserted)
         block.targets.push_back({slot.target, slot.endpoint});

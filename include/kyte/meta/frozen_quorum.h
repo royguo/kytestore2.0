@@ -21,6 +21,7 @@ class FrozenQuorum {
   static bool Healthy(const GroupRecord&, size_t slot);
   // True once every possible nonempty Append must touch a durably frozen unit of this writer.
   static bool BlocksAppend(const GroupRecord&);
+  static bool EmptyPrivate(const GroupRecord&);
   static bool Replicas(const GroupRecord&, uint64_t& end, uint64_t& eligible, Digest& digest);
   static FrozenTailPlan Uaw(const GroupRecord&);
   static bool CoversTail(const ChunkPlan&, const ReadTail&, uint64_t sources);

@@ -297,11 +297,28 @@ struct PreparedChunkGroup {
   std::optional<ChunkKey> predecessor;  // Preceding group expected at commit.
   uint64_t creation_tag = 0;            // Persisted before dispatch. Only private units use it.
 };
+struct GroupGrant {
+  static constexpr uint32_t kMaxWindow = 64;    // Maximum number of placements or progress entries in one grant.
+  static constexpr uint32_t kMaxTargets = 256;  // Total physical slots across this grant.
+  static constexpr size_t kMaxEncodedBytes = 256U << 10;  // Maximum encoded placement bytes in one grant.
+  std::vector<PreparedChunkGroup>
+      groups;  // Ordered placements granted to this writer. No physical storage is reserved.
+  bool WithinLimits() const {
+    size_t targets = 0;
+    for (const auto& group : groups) {
+      const auto n = group.plan.replicas.size();
+      if (!n || n > ReadMapInfo::kMaxSlots || n > kMaxTargets - targets) return false;
+      targets += n;
+    }
+    return groups.size() <= kMaxWindow;
+  }
+};
 struct WriteView {
-  Writer owner;                                 // Exclusive writer identity.
-  uint64_t append_offset = 0;                   // Absolute next append position in bytes.
-  ReadView view;                                // Previously published extents. Only Commit activates a prepared group.
+  Writer owner;                // Exclusive writer identity.
+  uint64_t append_offset = 0;  // Absolute next append position in bytes.
+  ReadView view;               // Published extents visible to an independent reader when the writer opened.
   std::optional<PreparedChunkGroup> candidate;  // Private successor available for preparation.
+  std::optional<GroupGrant> grant;  // Present for a writer allowed to create and use these plans before publication.
 };
 
 struct SlotReceipt {
@@ -325,10 +342,15 @@ struct WriterPosition {
   uint64_t sealed_prefix_end = 0;  // Absolute sealed prefix end used as a precondition.
 };
 
+struct PrivateProgress {
+  uint32_t started = 0;  // Number of plans in this unpublished suffix for which Create may have been dispatched.
+  std::vector<TailProgress> completed;  // Confirmed predecessor groups in order, excluding WriterProgress::tail.
+};
 struct WriterProgress {
-  WriterPosition position;           // Writer identity and published boundary.
-  std::optional<TailProgress> tail;  // Present while a group is active on this writer.
-  bool outcome_unknown = false;      // Some issued bytes have no definitive completion.
+  WriterPosition position;                     // Writer identity and published boundary.
+  std::optional<TailProgress> tail;            // Present while a group is active on this writer.
+  bool outcome_unknown = false;                // Some issued bytes have no definitive completion.
+  std::optional<PrivateProgress> unpublished;  // Present only for the writer-owned grant protocol.
 };
 
 struct AdoptedEnd {
@@ -340,6 +362,7 @@ struct PrepareChunkGroupRequest {
   std::optional<ChunkKey> predecessor;        // Group expected immediately before the candidate.
   std::optional<ChunkKey> replace_candidate;  // Request a fresh placement instead of reusing the private candidate.
   uint64_t failed_create_slots = 0;           // Placement preference confined to this private candidate.
+  bool private_grant = false;  // Replace a failed, undispatched-for-data ordinal inside a writer-owned window.
 };
 struct CommitChunkGroupRequest {
   WriterProgress writer;                // Progress the writer wants MS to publish.
@@ -388,7 +411,8 @@ enum class MutationMethod {
   FTruncateBlob,
   RecordChunkTrim,
   PrepareChunkGroup,
-  CommitChunkGroup
+  CommitChunkGroup,
+  RefillGroups
 };
 
 struct OperationQuery {
@@ -401,7 +425,7 @@ struct OperationQuery {
 struct CompletedOperation {
   Status status;  // The original business status, even when QueryOperation itself succeeds.
   std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd, DurableEnd, RetainedStart, TrimDecision,
-               PreparedChunkGroup, CommittedChunkGroup>
+               PreparedChunkGroup, CommittedChunkGroup, GroupGrant>
       value;  // Typed result of the completed mutation.
 };
 using OperationValue = decltype(CompletedOperation::value);

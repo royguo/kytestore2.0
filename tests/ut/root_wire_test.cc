@@ -101,14 +101,16 @@ int Entry(int, char**) {
   assert(verified && ack.cause == Code::kUnavailable && ack.control_hint.scope == FailureScope::Dependency);
   using Catalog = kyte::protocol::MetaCatalogWire;
   Catalog::NameBuffer names;
-  Catalog::Request create{Catalog::Op::Create, 7, 1000, 1, 2, {1024, ReplicaType::Replica, "mirrors", {}, 5}};
+  Catalog::Request create{
+      Catalog::Op::Create, 7, 1000, 1, 2, {1024, ReplicaType::Replica, "mirrors", {}, 5, 0x0102030405060708ULL}};
   Catalog::Request catalog_request;
   assert(Catalog::Encode(create, frame, names).ok() && Catalog::Decode(frame, {}, catalog_request).ok());
   assert(catalog_request.blob.replica_type == ReplicaType::Replica && catalog_request.blob.replica_count == 5 &&
-         catalog_request.blob.blob_name == "mirrors");
+         catalog_request.blob.blob_name == "mirrors" &&
+         catalog_request.blob.expected_blob_size_bytes == 0x0102030405060708ULL);
   frame[3] = '3';
   assert(Catalog::Decode(frame, {}, catalog_request).code == Code::kProtocolError);
-  for (size_t size : {304, 305, 1024, 1025}) {
+  for (size_t size : {296, 297, 304, 305, 1024, 1025}) {
     const std::string name(size, 'n');
     create.blob.blob_name = name;
     const auto status = Catalog::Encode(create, frame, names);
@@ -117,7 +119,7 @@ int Entry(int, char**) {
       continue;
     }
     auto body = Catalog::NameBody(frame, names);
-    assert(status.ok() && body.size() == (size > 304 ? size : 0));
+    assert(status.ok() && body.size() == (size > 296 ? size : 0));
     assert(Catalog::Decode(frame, body, catalog_request).ok() && catalog_request.blob.blob_name == name);
     if (!body.empty()) {
       assert(Catalog::Decode(frame, body.first(size - 1), catalog_request).code == Code::kProtocolError);

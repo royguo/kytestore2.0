@@ -182,6 +182,12 @@ class SqlTransaction final : public Transaction {
     return affected != 0;
   }
   void InsertNew(StorePage rows) override { WriteRows(std::move(rows), false); }
+  void SaveGroups(std::vector<GroupRecord> groups) override {
+    StorePage rows;
+    rows.reserve(groups.size());
+    for (auto& g : groups) rows.emplace_back(StoreKey{Table::Group, g.chunk.plan.key.chunk_id}, std::move(g));
+    WriteRows(std::move(rows), true);
+  }
   void PutTickets(StorePage rows) override {
     for (const auto& [key, row] : rows)
       if (key.table != Table::Work && key.table != Table::Ready) RecordFormat::Invalid();
@@ -394,7 +400,7 @@ void SqlMetadataStore::LogFailure(const Call& call, bool writable, const char* s
 
 Status SqlMetadataStore::Schema(bool apply) {
   using namespace metastore;
-  static_assert(RecordFormat::kVersion == 10, "Bump the MS schema version when changing stored rows");
+  static_assert(RecordFormat::kVersion == 12, "Bump the MS schema version when changing stored rows");
   static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 1041);
   static constexpr SqlColumn columns[] = {
       {"namespace_id", "bigint unsigned"}, {"record_key", "varbinary(1041)"}, {"body", "mediumblob"}};

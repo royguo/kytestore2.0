@@ -58,7 +58,9 @@ bool BlobReadMap::Valid(BlobId expected) const noexcept {
       last_tail = t.group_index;
     }
     for (size_t i = 0; i < b.chunk_ids.size(); ++i)
-      if (!b.chunk_ids[i] || !b.unique_ids[i] || b.target_indices[i] >= b.targets.size()) return false;
+      if (!b.chunk_ids[i] || b.target_indices[i] >= b.targets.size() ||
+          (!b.unique_ids[i] && (b.groups[i / slots].eligible_slots & (UINT64_C(1) << (i % slots)))))
+        return false;
   }
   return true;
 }

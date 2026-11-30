@@ -23,6 +23,15 @@ Status BlobIo::WriterSlice(uint64_t at, uint64_t length, ReadSlice& slice, bool 
     const auto mask = tail && tail->plan.key == plan_.key ? tail->eligible_slots : UINT64_MAX;
     find(plan_, progress_.tail->confirmed_length, progress_.tail->uaw, mask & writer_read_slots_);
   }
+  if (!plan && !private_history_.empty()) {
+    auto it =
+        std::upper_bound(private_history_.begin(), private_history_.end(), at,
+                         [](uint64_t pos, const PrivateExtent& extent) { return pos < extent.group.plan.blob_start; });
+    if (it != private_history_.begin()) {
+      const auto& c = std::prev(it)->group;
+      find(c.plan, c.mapped_length, c.uaw, c.eligible_slots);
+    }
+  }
   if (!plan) {
     for (const auto& c : view_.chunks) {
       find(c.plan, c.mapped_length, c.uaw, c.eligible_slots);

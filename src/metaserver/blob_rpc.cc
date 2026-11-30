@@ -184,6 +184,10 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<PreparedChunkGroup, PrepareChunkGroupRequest>(
               r, output, [&](auto& req, auto& out) { return service->PrepareChunkGroup(m, req, out); });
           break;
+        case Wire::Op::RefillGroups:
+          s = InvokeBlobMethod<GroupGrant, WriterProgress, std::optional<ChunkKey>>(
+              r, output, [&](auto& pos, auto& last, auto& out) { return service->RefillGroups(m, pos, last, out); });
+          break;
         case Wire::Op::CommitChunkGroup:
           s = InvokeBlobMethod<CommittedChunkGroup, CommitChunkGroupRequest>(
               r, output, [&](auto& req, auto& out) { return service->CommitChunkGroup(m, req, out); });
