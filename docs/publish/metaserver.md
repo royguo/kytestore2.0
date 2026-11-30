@@ -182,7 +182,7 @@ sequenceDiagram
     W->>M: Close with acknowledged Group receipts and operation ID
     M->>M: Commit public EOF, release ownership, persist decision and tickets
     M-->>W: Adopted EOF and bounded healthy Seal assignments
-    Note over W: Release handle and return success
+    Note over W: Schedule delivery, release handle and return without waiting for CS
     W-)D: Submit canonical decisions in disk batches
     D->>D: Seal matching local Chunk incarnations and persist decisions
     D-)M: Confirm successful units under the registered disk session

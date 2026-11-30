@@ -52,7 +52,7 @@ On 2026-11-30, single-host MS RPC trials at `1cbecd1` measured 1,224 OpenWrite/s
 
 ### SDK execution of physical Seal after Close
 
-Implemented on 2026-11-30. Clean Close commits the final map, EOF, idle session retirement and durable tickets together. The SDK delivers bounded per-disk batches after the caller receives the decision. Each registered disk confirms its own completed slots. The MS worker claims outstanding tickets after the first claim expires. Same-Group completions serialize on one exact Group row and retain sibling confirmations. [Protocol and failure handling](../publish/metaserver.md#physical-seal-and-freeze-execution) · [Single-SDK throughput](../benchmarks/blob-foreground.md#concurrent-writers)
+Implemented on 2026-11-30. Clean Close commits the final map, EOF, idle session retirement and durable tickets together. On receiving the committed decision, the SDK schedules bounded per-disk batches and returns to the caller. Each registered disk confirms its own completed slots. The MS worker claims outstanding tickets after the first claim expires. Same-Group completions serialize on one exact Group row and retain sibling confirmations. [Protocol and failure handling](../publish/metaserver.md#physical-seal-and-freeze-execution) · [Single-SDK throughput](../benchmarks/blob-foreground.md#concurrent-writers)
 
 The real-process regression suspends a target disk after Append succeeds, closes the Blob, kills the SDK and restarts the disk. It requires MS to finalize the original UID and a fresh reader to reproduce the published bytes. Keep the single-SDK concurrency sweep as a regression check on foreground latency while many independent Blobs close. [Cluster chaos](../../tests/chaos/cluster_chaos.py)
 

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
 from aio_image import create_image
-from postgres_fixture import private_database
+from postgres_fixture import private_database, sql
 from run_rootserver import TEST_SCOPE, running, wait_placement_disks
 from with_postgres import TemporaryPostgres
 
@@ -108,8 +108,17 @@ def trial(build, args, writers, size, env, tmp):
                 return int(re.search("^" + name + r" (\d+)$", metrics, re.M)[1])
             confirmed = counter("kytestore_metaserver_batched_seal_receipts_total")
             delivered = 0 if args.worker_only else counter("kytestore_metaserver_writer_seal_receipts_total")
+            if confirmed > wanted or delivered > confirmed:
+                raise RuntimeError(f"excess Seal confirmations {delivered}/{confirmed}/{wanted}")
             if confirmed == wanted:
-                break
+                # This fresh namespace has only Seal tickets. Table::Ready occupies the indexed [0x0b, 0x0c) range.
+                # A duplicate counter increment cannot hide an unfinished ticket, including one due in the future.
+                pending = sql(env, f"SELECT EXISTS (SELECT 1 FROM ms_records WHERE namespace_id={TEST_SCOPE} "
+                                   "AND record_key >= decode('0b','hex') AND record_key < decode('0c','hex'))")
+                if pending == "f":
+                    break
+                if time.monotonic() >= deadline:
+                    raise RuntimeError("MS still has outstanding work after reporting all expected Seal receipts")
             if time.monotonic() >= deadline:
                 raise RuntimeError(f"missing durable confirmations {confirmed}/{wanted}")
             time.sleep(.05)

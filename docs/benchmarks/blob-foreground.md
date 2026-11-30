@@ -4,7 +4,7 @@ Application-to-disk comparisons across layouts, copies, CPU and frame compressio
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
-| Writer-assisted Close | [Single-SDK concurrent Blob writers](#concurrent-writers) | 2026-11-30 |
+| 53a35d6 and 6c677b5 | [Single-SDK concurrent Blob writers](#concurrent-writers) | 2026-11-30 |
 | 2b3c58c and allocation candidate | [Blob foreground I/O](#blob-foreground-path) | 2026-11-26 |
 | 7e54e04 and accepted SDK path changes | [Scatter reads, repeated Sync, EOF and tail truncation](#accepted-sdk-paths) | 2026-11-29 |
 
@@ -16,11 +16,50 @@ One public SDK instance served independent writer handles over TCP. Each applica
 
 The 32-vCPU Intel Xeon Platinum 8582C host ran Clang 16 with libc++ in release mode, one RS, one MS, PostgreSQL 15.19 on tmpfs and eight registered CS processes. Each CS ran its production TCP, CRC, local Chunk and lifecycle journal paths. A benchmark-only ChunkFS used RAM for payload writes, retaining the first two and last 64 pages of each physical unit. The driver reopened each Blob and verified its first and last 4 KiB. It then required MS to confirm every physical ticket. This measures one host with shared CPU and loopback bandwidth; the experiment does not measure NVMe persistence or cross-host bandwidth.
 
-**Append** counts logical user bytes over the interval from the first writer's first Append to the last writer's final acknowledgement. **Create through Close** counts the same bytes from concurrent Create to the last successful Close, including Open and Group creation. Verification and physical receipt drain run after the timed foreground interval. CPU cores denote process CPU seconds per elapsed foreground second and include SDK and application callers. Each reported percentile is computed within a trial.
+**Append** counts logical user bytes over the interval from the first writer's first Append to the last writer's final acknowledgement. **Create through Close** counts the same bytes from concurrent Create to the last successful Close, including Open and Group creation. Verification and physical receipt drain run after the timed foreground interval. CPU cores denote process CPU seconds per elapsed foreground second and include SDK and application callers. Each reported percentile is computed within a trial. Close contributes one sample per writer; the single-writer Close entry is the median of three individual calls. Each trial starts new RS, MS and CS processes with an empty database on the campaign’s PostgreSQL instance.
+
+### Four-GiB Blobs with 512 KiB Append
+
+The throughput and latency columns are medians of three fresh clusters per configuration on 2026-11-30. The Seal columns sum all three runs. Production build `6c677b5` includes the per-disk background limit. Every configuration passed immediate post-Close readback and eventually confirmed every physical decision. [Per-run throughput, latencies, CPU and receipts](samples/sdk-rpc/6c677b5-concurrent-writers.csv) · [Measured binaries](samples/sdk-rpc/6c677b5-concurrent-writers-binaries.csv)
+
+| Concurrent writers | Append GiB/s | Create through Close GiB/s | Append p99 ms | Close p99 ms | CS receipts following SDK submission | MS fallback receipts |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.43 | 0.43 | 1.93 | 13.6 | 384 | 0 |
+| 8 | 4.18 | 4.06 | 3.62 | 73.9 | 3,072 | 0 |
+| 16 | 3.91 | 3.84 | 7.12 | 115.5 | 6,144 | 0 |
+| 32 | 3.86 | 3.81 | 12.38 | 268.2 | 12,288 | 0 |
+| 64 | 3.87 | 3.83 | 21.09 | 445.7 | 23,709 | 867 |
+
+Eight writers sustained 4.17–4.21 GiB/s of acknowledged Append and used about 5.7 SDK process CPU cores. Increasing concurrency to 64 raised tail latency and produced 867 worker receipts out of 24,576 after the five-second first claim expired. Across the 15 trials the SDK acknowledged 1,452 GiB and MS confirmed all 46,464 expected physical decisions. A separate 512 MiB-per-Blob sweep reached 96 writers. At 96 the median was 4.06 GiB/s for Append and 3.91 GiB/s for the full lifecycle. This shorter sweep included normal host activity; use the repeated 4 GiB workload for steady-state sizing.
+
+Before the per-disk submission limit, an eight-writer pilot timed out on a post-Close read. The SDK now lets at most one background Seal batch per bound disk compete with foreground I/O. Other Seal submissions wait on their existing cooperatively scheduled jobs. Repeating the same 4 GiB workload passed immediate readback at 8, 16, 32 and 64 writers.
+
+The previous `53a35d6` baseline used the same SDK driver and CS fixture compiled against its original SDK and servers. It already finalized physical units asynchronously. The measured change retires the idle writer session in the publication transaction and moves initial physical delivery to the SDK. Both paths use the real MS store and require eventual durable confirmation. [Baseline and candidate samples](samples/sdk-rpc/6c677b5-concurrent-writers.csv)
+
+| Writers | Previous → updated full lifecycle GiB/s | Previous → updated Close p99 ms | Change in Close p99 |
+|---:|---:|---:|---:|
+| 8 | 3.96 → 4.06 | 81.0 → 73.9 | −8.7% |
+| 16 | 3.79 → 3.84 | 166.9 → 115.5 | −30.8% |
+| 32 | 3.75 → 3.81 | 290.8 → 268.2 | −7.8% |
+
+The baseline issued all 21,504 Seals from the MS worker across these runs. The updated path recorded all 21,504 at the reporting disks before worker takeover at these same writer counts. Foreground throughput increased by 1.2–2.4% across the matched medians. The larger effects were reduced worker traffic and shorter Close latency.
+
+### SDK network concurrency
+
+A second sweep kept 16 writers and a 512 KiB Append, with 1 GiB per Blob and three fresh clusters per setting. The request policy and EC worker pools were unchanged. Moving from one to two connections per disk at eight network threads raised the median Append rate by 15.0%. Increasing the network thread count to 16 produced a lower median on this host. Each run also queried the PostgreSQL ready index after acknowledgement and required it to be empty. [Per-run configuration samples](samples/sdk-rpc/6c677b5-concurrent-writers.csv)
+
+| SDK network threads | Connections per disk | Append GiB/s | Create through Close GiB/s |
+|---:|---:|---:|---:|
+| 4 | 2 | 2.54 | 2.45 |
+| 8 | 1 | 3.30 | 3.14 |
+| 8 | 2 | 3.79 | 3.59 |
+| 16 | 2 | 3.66 | 3.43 |
+
+A separate 4 GiB verification repeated 8 and 64 writers with the same indexed database check. Eight writers reached 4.25 GiB/s Append and 4.12 GiB/s through Close. At 64, the rates were 3.87 and 3.83 GiB/s. All 9,216 expected physical tickets were confirmed, including 238 completed on fallback, and the ready index held zero entries in both runs. These independent runs are recorded under `ready_index_4g` and are excluded from the three-trial medians. [Verification samples](samples/sdk-rpc/6c677b5-concurrent-writers.csv)
 
 ### Reproduction
 
-Build the release targets with PostgreSQL, Photon and benchmarks enabled. The driver requires Linux and the PostgreSQL server tools used by the test fixtures. Use a new CSV path for each invocation. Optional `--log-dir` retains each server's logs and `--worker-only` selects the earlier MS metrics contract for the control build.
+Build the release targets using the Photon and SPDK dependency prefixes from the build guide. The CS benchmark uses the production CS host linked to a RAM payload backend. The driver requires Linux and the PostgreSQL server tools used by the test fixtures. Use a new CSV path for each invocation. Optional `--log-dir` retains each server's logs and `--worker-only` selects the earlier MS metrics contract for the control build.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DKYTE_BUILD_BENCHMARKS=ON \
