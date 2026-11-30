@@ -46,7 +46,7 @@ The next candidate is to validate predecessor progress and candidate bindings in
 
 ### Foreground and physical-worker capacity
 
-The 4+2 UAW trial on `5f3cd2f` recorded 1,655 successor publications/s with 32 callers. One physical worker drained 102–208 Seal tickets/s with mock CS receipts across six runs. Validate concurrent foreground work and real CS Seal at 96 tickets/s for the nominal 3 GiB/s logical target and at 192 tickets/s for headroom. Record ready-queue age and the slowest dependency, then size the worker pool. Investigate OpenWrite independently: all three 32-caller trials had P99 above 1.8 s, compared with about 136 ms at eight callers. [Capacity model and raw samples](../benchmarks/metaserver.md#uaw4-2-capacity)
+The 4+2 UAW trial on `5f3cd2f` recorded 1,655 successor publications/s with 32 callers. One physical worker drained 102–208 Seal tickets/s with mock CS receipts across six runs. The sizing target assumes 128 SSDs rated at 3 GiB/s each with 512 KiB physical I/O. Validate mixed foreground and real CS Seal incrementally toward 1,024 group publications/s and 8,192 Seal completions/s. Measure ready-queue age and the slowest dependency before sizing the worker pool. Investigate OpenWrite independently. All three 32-caller trials had P99 above 1.8 s, compared with about 136 ms at eight callers. [Capacity model and raw samples](../benchmarks/metaserver.md#uaw4-2-capacity)
 
 ## Physical placement of ID high-water marks
 
