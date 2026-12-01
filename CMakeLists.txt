@@ -179,7 +179,7 @@ if(KYTE_ENABLE_POSTGRES OR KYTE_ENABLE_MYSQL)
   install(TARGETS kytestore_rootserver RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
-add_library(kytestore_util STATIC src/common/crc32c.cc src/common/uaw_tail.cc src/common/rs_codec.cc src/common/log.cc src/common/request_context.cc src/common/fault_injection.cc src/common/memory_budget.cc src/common/thread_placement.cc src/common/system_memory.cc)
+add_library(kytestore_util STATIC src/common/crc32c.cc src/common/uaw_tail.cc src/common/rs_codec.cc src/common/log.cc src/common/request_context.cc src/common/fault_injection.cc src/common/memory_budget.cc src/common/thread_placement.cc)
 target_link_libraries(kytestore_util PRIVATE OpenSSL::Crypto)
 target_sources(kytestore_process_allocator INTERFACE ${PROJECT_SOURCE_DIR}/src/common/process_memory.cc)
 target_link_libraries(kytestore_process_allocator INTERFACE kytestore_util)

@@ -30,9 +30,7 @@ class SlowDiscovery final : public root::Membership {
 
 static void CheckColdDisks(bool one_cached_disk) {
   SlowDiscovery directory;
-  ServiceOptions options;
-  options.memory_limit_mib = (one_cached_disk ? 1 : 3) * ServiceOptions::kProcessMiBPerSlot;
-  ControlDisks disks(directory, "127.0.0.1:1", options.PhysicalLimits(std::nullopt));
+  ControlDisks disks(directory, "127.0.0.1:1", 3, one_cached_disk ? 1 : 3);
   struct Lookup {
     SlowDiscovery& directory;     // Owns the test gate for the first slow lookup.
     ControlDisks& disks;          // Production cache shared by the three callers.

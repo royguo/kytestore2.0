@@ -53,8 +53,6 @@ def run_trial(build, env, options, pg_pid):
             command.append(str(options.expected_mib))
         # Vary only the MS. The independently started RS retains its normal database pool.
         benchmark_env = env.copy()
-        if options.memory_limit_mib is not None:
-            benchmark_env["KYTE_BENCH_MS_MEMORY_MIB"] = str(options.memory_limit_mib)
         if options.rpc_workers is not None:
             benchmark_env["KYTE_BENCH_MS_RPC_WORKERS"] = str(options.rpc_workers)
         if options.ms_pool_size is not None:
@@ -92,8 +90,7 @@ def main():
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
-    parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 129), type=int)
-    parser.add_argument("--memory-limit-mib", type=int, help="per-MS memory estimate used to size physical work")
+    parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 257), type=int)
     parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
     parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
     parser.add_argument("--ms-pool-size", type=int, help="MS PostgreSQL connection pool size")
@@ -132,8 +129,6 @@ def main():
                 entry["disk_delay_us"] = args.disk_delay_us
                 if args.physical_max_inflight is not None:
                     entry["physical_max_inflight"] = args.physical_max_inflight
-                if args.memory_limit_mib is not None:
-                    entry["memory_limit_mib"] = args.memory_limit_mib
                 if args.rpc_workers is not None:
                     entry["rpc_workers"] = args.rpc_workers
                 if args.ms_pool_size is not None:

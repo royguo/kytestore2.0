@@ -190,7 +190,9 @@ static void PartialBatchContract() {
   Service service(f.call.namespace_id, f.store, f.root, disks, f.options);
   const auto run = [&](unsigned expected) {
     // One lane must drain multiple disks from the same bounded page, across a worker restart.
-    PhysicalWorker worker(service, service.Executor(), f.call, "ms-partial", 1, f.options.claim_lease_us);
+    auto options = f.options;
+    options.physical_max_inflight = 1;
+    PhysicalWorker worker(service, service.Executor(), f.call, "ms-partial", options);
     std::atomic<bool> stop{};
     std::thread thread([&] { worker.Run(stop); });
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -261,7 +263,7 @@ class ParkedDisks final : public PhysicalWorkQueue, public ChunkControlClient {
       progress.notify_all();
     }
     if (task == 1) {
-      // A blocking transport dependency must leave the Photon owner free to issue the other 127 packets.
+      // A blocking transport dependency must leave the Photon owner free to issue packets for healthy disks.
       auto result = kytestore::client::NativeControl::Call([&]() -> Status {
         assert(!kytestore_io_current() && std::this_thread::get_id() != owner);
         std::unique_lock lock(mutex);
@@ -312,9 +314,8 @@ class ParkedDisks final : public PhysicalWorkQueue, public ChunkControlClient {
 static void InflightContract(unsigned expected_depth) {
   ParkedDisks disks;
   PhysicalExecutor execute(disks);
-  ServiceOptions options;
-  options.memory_limit_mib = expected_depth * ServiceOptions::kProcessMiBPerSlot;
-  PhysicalWorker worker(disks, execute, {1, 1000000}, "depth", options.PhysicalLimits(std::nullopt).inflight, 1000000);
+  PhysicalWorker worker(disks, execute, {1, 1000000}, "depth",
+                        {.claim_lease_us = 1000000, .physical_max_inflight = expected_depth});
   std::atomic<bool> stop{};
   std::thread pump([&] { worker.Run(stop); });
   std::unique_lock lock(disks.mutex);
@@ -330,37 +331,29 @@ static void InflightContract(unsigned expected_depth) {
   assert(!execute.Inflight() && execute.PeakInflight() == expected_depth);
 }
 #endif
-static void PhysicalMemoryContract() {
+static void PhysicalDepthContract() {
   ServiceOptions options;
-  constexpr uint64_t mib = 1U << 20;
-  assert(options.PhysicalLimits(std::nullopt).inflight == ServiceOptions::PhysicalExecutionCeiling());
-  assert(options.PhysicalLimits(511 * mib).inflight == 7);
-  assert(options.PhysicalLimits(63 * mib).inflight == 0);
-  assert(options.PhysicalLimits(0).inflight == 0);
-  options.memory_limit_mib = 512;
-  assert(options.PhysicalLimits(UINT64_MAX).inflight == 8);
-  auto limits = options.PhysicalLimits(256 * mib);
-  assert(limits.memory_mib == 256 && limits.inflight == 4 && limits.cached_disks == 4);
-  options.physical_max_inflight = 2;
-  limits = options.PhysicalLimits(std::nullopt);
-  assert(limits.inflight == 2 && limits.cached_disks == 8);
-  options.memory_limit_mib = UINT32_MAX;
-  assert(options.PhysicalLimits(UINT64_MAX).cached_disks == ServiceOptions::kMaxPhysicalInflight);
-  options.memory_limit_mib = 64;
-  assert(options.Valid() && options.PhysicalLimits(std::nullopt).inflight == 1);
-  options.memory_limit_mib = 63;
-  assert(!options.Valid() && !options.PhysicalLimits(std::nullopt).inflight);
+  assert(options.Valid() && options.physical_max_inflight == 128);
+  options.physical_max_inflight = 1;
+  assert(options.Valid() && options.PhysicalDepth() == 1);
+  options.physical_max_inflight = ServiceOptions::kMaxPhysicalInflight;
+  assert(options.Valid());
+  ++options.physical_max_inflight;
+  assert(!options.Valid());
+  options.physical_max_inflight = 0;
+  assert(!options.Valid());
 }
 #ifdef KYTE_TEST_METASERVER
 void ColdDiskContract();
 #endif
 void SealWorkerContract() {
-  PhysicalMemoryContract();
+  PhysicalDepthContract();
 #ifdef KYTE_TEST_METASERVER
   ColdDiskContract();
 #endif
 #ifdef KYTE_HAS_PHOTON
   InflightContract(ServiceOptions::kMaxPhysicalInflight);
+  InflightContract(ServiceOptions::kDefaultPhysicalInflight);
   InflightContract(4);
 #endif
   DispatchPlanContract();
@@ -386,7 +379,9 @@ void SealWorkerContract() {
   };
   DelayedSeals disks;
   Service service(f.call.namespace_id, f.store, f.root, disks, f.options);
-  PhysicalWorker worker(service, service.Executor(), f.call, "slow-ms", 3, f.options.claim_lease_us);
+  auto options = f.options;
+  options.physical_max_inflight = 3;
+  PhysicalWorker worker(service, service.Executor(), f.call, "slow-ms", options);
   std::atomic<bool> stopping{};
   std::thread pump([&] { worker.Run(stopping); });
   {

@@ -10,8 +10,8 @@ namespace kyte::meta {
 // for the exact local instance selected by the metadata decision.
 class ChunkControl final : public ChunkControlClient {
  public:
-  ChunkControl(root::RootServerClient& roots, std::string seeds, PhysicalWorkLimits limits)
-      : roots_(roots), disks_(roots, std::move(seeds), limits) {}
+  ChunkControl(root::RootServerClient& roots, std::string seeds, unsigned depth)
+      : roots_(roots), disks_(roots, std::move(seeds), depth) {}
   void ConnectionMetrics(protocol::OpenMetricsCounters& out) const override { disks_.Metrics(out); }
   Status SealBatch(const Call&, const ReplicaSlot&, std::span<const kytestore::protocol::DiskSeal>, uint64_t&) override;
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;

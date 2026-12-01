@@ -785,7 +785,7 @@ class Cluster {
     Ok(kyte::root::MembershipPolicy::ParseEndpoints(address_, seeds));
     kyte::root::RootServerClient roots(seeds);
     const ServiceOptions options{.physical_max_inflight = 1};
-    ChunkControl disks(roots, address_, options.PhysicalLimits());
+    ChunkControl disks(roots, address_, options.PhysicalDepth());
     kyte::metastore::MetaStoreOptions config;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
     SqlMetadataStore store(config, id.high);

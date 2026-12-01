@@ -49,6 +49,8 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 ## Automatic physical depth by MS memory budget
 
+This historical experiment used the automatic memory option on `cebef77`. On current builds set the packet depth explicitly with `--physical-max-inflight`. The reproduction commands in this section target the measured revision.
+
 On 2026-12-01, revision `cebef77` ran on a Linux VM with 32 logical CPUs, Clang 16 and libc++. Each trial started one RS, one MS listener and a private PostgreSQL 15.19 primary on tmpfs with 32 MiB shared buffers, a 128 MiB WAL target and synchronous commits. The disk adapter represented 128 disks on eight nodes and waited 20 ms per physical packet. Sixteen clients drove 128 unpaced 4 GiB EC_UAW 4+2 Blob lifecycles each trial, with 64 MiB physical units, 512 KiB stripes, 32 foreground workers and eight foreground PG connections. The operator set only the MS memory estimate. The driver verified all 2,048 Groups and 16,384 durable Seal decisions per trial.
 
 | Per-MS estimate | Automatic / observed peak packets | Durable Seals/s | Foreground Blobs/s | Close p99 (ms) | MS cores | PG cores |

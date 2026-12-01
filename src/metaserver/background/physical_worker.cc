@@ -24,11 +24,11 @@ struct PhysicalWorker::Lane {
 };
 
 PhysicalWorker::PhysicalWorker(PhysicalWorkQueue& queue, PhysicalExecutor& executor, Call call,
-                               std::string_view instance, unsigned max_inflight, uint64_t lease_us)
-    : queue_(queue), executor_(executor), lease_us_(lease_us), call_(call), instance_(instance) {
-  if (!max_inflight || max_inflight > ServiceOptions::kMaxPhysicalInflight)
+                               std::string_view instance, const ServiceOptions& options)
+    : queue_(queue), executor_(executor), lease_us_(options.claim_lease_us), call_(call), instance_(instance) {
+  if (!options.physical_max_inflight || options.physical_max_inflight > ServiceOptions::kMaxPhysicalInflight)
     throw std::invalid_argument("invalid physical in-flight limit");
-  max_inflight = std::min(max_inflight, ServiceOptions::PhysicalExecutionCeiling());
+  const unsigned max_inflight = options.PhysicalDepth();
   lanes_ = std::vector<Lane>(max_inflight);
   try {
 #ifdef KYTE_META_PHOTON

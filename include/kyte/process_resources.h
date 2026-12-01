@@ -2,6 +2,8 @@
 #include <sched.h>
 
 #include <array>
+#include <filesystem>
+#include <optional>
 
 #include "kyte/chunkserver_config.h"
 namespace kyte::v2::local {
@@ -13,6 +15,9 @@ class ProcessResources {
   ProcessResources& operator=(const ProcessResources&) = delete;
   // Read-only: no disk formatting, directory creation or affinity changes.
   static Result Inspect(ChunkServerConfig&, ProcessResourceReport&);
+  // Smallest visible cgroup v2 memory.max in bytes, or empty when no finite limit is available.
+  static std::optional<uint64_t> CgroupMemoryLimit(const std::filesystem::path& root = "/sys/fs/cgroup",
+                                                   const std::filesystem::path& membership = "/proc/self/cgroup");
   static std::string Describe(const ProcessResourceReport&);
   Result Apply(const ChunkServerConfig&, const ProcessResourceReport&);
 

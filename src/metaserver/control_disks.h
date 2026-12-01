@@ -17,8 +17,9 @@ namespace kyte::meta {
 // Each live entry owns the bound CS client for one disk. Cold discovery and dialing run outside the cache mutex.
 class ControlDisks {
  public:
-  ControlDisks(root::Membership& roots, std::string seeds, PhysicalWorkLimits limits)
-      : roots_(roots), seeds_(std::move(seeds)), limits_(limits) {}
+  ControlDisks(root::Membership& roots, std::string seeds, unsigned depth,
+               size_t cache_capacity = ServiceOptions::kMaxCachedDisks)
+      : roots_(roots), seeds_(std::move(seeds)), depth_(depth), cache_capacity_(cache_capacity) {}
   Status Get(const Call&, const ReplicaSlot&, const v2::local::IoDeadline&, std::shared_ptr<kytestore::ChunkSdk>&);
   void Metrics(protocol::OpenMetricsCounters&) const;
 
@@ -36,7 +37,8 @@ class ControlDisks {
   static constexpr unsigned kNetworkThreads = 2;
   root::Membership& roots_;
   const std::string seeds_;
-  const PhysicalWorkLimits limits_;
+  const unsigned depth_;
+  const size_t cache_capacity_;
   std::once_flag init_;
   std::unique_ptr<kytestore_io_pool, decltype(&kytestore_io_pool_destroy)> pool_{nullptr, kytestore_io_pool_destroy};
   mutable std::mutex mutex_;

@@ -349,7 +349,7 @@ void Run(bool check_only, unsigned calls = 0) {
   net.port = 0;
   net.rootserver_endpoints = {{"127.0.0.1", rs.port()}};
   kyte::root::RootServerClient roots(net.rootserver_endpoints);
-  ChunkControl chunks(roots, "127.0.0.1:" + std::to_string(rs.port()), ServiceOptions{}.PhysicalLimits());
+  ChunkControl chunks(roots, "127.0.0.1:" + std::to_string(rs.port()), ServiceOptions{}.PhysicalDepth());
   kyte::v2::MetaServer ms;
   Check(ms.Initialize(db, net, chunks));
   Check(ms.Start());

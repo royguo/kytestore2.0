@@ -7,11 +7,11 @@
 struct kytestore_io_pool;
 
 namespace kyte::meta {
+struct ServiceOptions;
 // One coordinator owns catalog transactions. Physical packets park independently on one Photon scheduler.
 class PhysicalWorker {
  public:
-  PhysicalWorker(PhysicalWorkQueue&, PhysicalExecutor&, Call, std::string_view instance, unsigned max_inflight,
-                 uint64_t lease_us);
+  PhysicalWorker(PhysicalWorkQueue&, PhysicalExecutor&, Call, std::string_view instance, const ServiceOptions&);
   ~PhysicalWorker();
   void Run(const std::atomic<bool>& stopping);
 
