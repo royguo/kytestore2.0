@@ -317,24 +317,20 @@ class SqlTransaction final : public Transaction {
   }
   void WriteRows(StorePage rows, bool replace) {
     if (rows.empty()) return;
-    std::string sql = "INSERT INTO ms_records(namespace_id,record_key,body) VALUES";
-    std::vector<std::pair<std::string, std::string>> bytes;
-    std::vector<metastore::SqlParam> params;
-    bytes.reserve(rows.size());  // Bound string views must remain stable until the statement returns.
-    params.reserve(rows.size() * 3);
+    static constexpr std::string_view prefix = "INSERT INTO ms_records(namespace_id,record_key,body)";
+    static const metastore::SqlKeyValueStatement insert(prefix);
+    static const metastore::SqlKeyValueStatement upsert(
+        prefix, " ON CONFLICT(namespace_id,record_key) DO UPDATE SET body=excluded.body",
+        " AS new ON DUPLICATE KEY UPDATE body=new.body");
+    std::vector<metastore::SqlKeyValue> bytes;
+    bytes.reserve(rows.size());
     for (const auto& [key, row] : rows) {
       BeforeWrite(key);
       auto& [encoded, body] = bytes.emplace_back();
       encoded = RowCodec::Key(key);
       body = RowCodec::Encode(ns_, encoded, row);
-      params.insert(params.end(), {ns_, SqlBytes{encoded}, SqlBytes{body}});
-      sql += "(?,?,?),";
     }
-    sql.pop_back();
-    if (replace)
-      sql += db_.Postgres() ? " ON CONFLICT(namespace_id,record_key) DO UPDATE SET body=excluded.body"
-                            : " AS new ON DUPLICATE KEY UPDATE body=new.body";
-    auto result = db_.WriteBound(sql, params);
+    auto result = db_.WriteKeyValues(replace ? upsert : insert, ns_, bytes);
     if (result.code == metastore::Code::kAlreadyExists)
       throw StoreFailure{{KYTESTORE_CORRUPTION, "new catalog key already exists"}};
     Require(std::move(result));
@@ -662,7 +658,7 @@ Status SqlMetadataStore::Execute(const Call& call, Access access, const Action& 
     stage = "commit";
     // The business callback has already executed. Losing the COMMIT reply can leave a durable decision;
     // the operation ID is the authority for replay after reconnect.
-    auto committed = SqlTransaction::Storage(db->Commit());
+    auto committed = SqlTransaction::Storage(db->CommitTransactionLocal());
     if (!committed.ok()) {
       if (!writable && committed.code == KYTESTORE_OUTCOME_UNKNOWN) committed.code = KYTESTORE_UNAVAILABLE;
       throw StoreFailure{std::move(committed)};

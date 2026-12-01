@@ -21,6 +21,121 @@ static thread_local bool lose_commit_reply = false;
 static thread_local bool lose_create_reply = false;
 static thread_local unsigned* command_count = nullptr;
 static thread_local unsigned* begin_count = nullptr;
+struct BatchCalls {
+  unsigned prepares = 0;    // Server-side Parse requests made by the caller under observation.
+  unsigned executions = 0;  // Named three-parameter writes made by that caller.
+};
+static thread_local BatchCalls* batch_calls = nullptr;
+
+static void PreparedCatalogWrites(MetaStoreOptions config) {
+  config.pool_size = 1;
+  constexpr uint64_t scope = 7473;
+  const Call call{scope, 3'000'000};
+  SqlMetadataStore store(config, scope), peer(config, scope);
+  const StoreKey first{Table::Name, 0, 0, "first"}, second{Table::Name, 0, 0, "second"},
+      third{Table::Name, 0, 0, "third"}, sibling{Table::Name, 0, 0, "sibling"};
+  const auto insert = [&](StorePage rows) {
+    return store.Run(call, true, [&](Transaction& tx) -> Status {
+      tx.InsertNew(std::move(rows));
+      return {};
+    });
+  };
+  BatchCalls calls;
+  batch_calls = &calls;
+  Ok(insert({}));
+  assert(!calls.prepares && !calls.executions);
+  Ok(insert({{first, uint64_t(1)}}));
+  Ok(insert({{second, uint64_t(2)}, {third, uint64_t(3)}}));
+  assert(calls.prepares == 1 && calls.executions == 2);
+  // The sibling comes first. A later duplicate must roll back the whole named write, including the sibling.
+  assert(insert({{sibling, uint64_t(4)}, {first, uint64_t(5)}}).code == KYTESTORE_CORRUPTION);
+  Ok(peer.Run(call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Find(sibling) && tx.Required<uint64_t>(first) == 1 && tx.Required<uint64_t>(third) == 3);
+    return {};
+  }));
+  // Rollback resets the backend. A lost COMMIT reply retires it and never replays the statement implicitly.
+  lose_commit_reply = true;
+  assert(insert({{sibling, uint64_t(4)}}).code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply);
+  assert(calls.prepares == 2 && calls.executions == 4);
+  Ok(peer.Run(call, false, [&](Transaction& tx) -> Status {
+    assert(tx.Required<uint64_t>(sibling) == 4);
+    return {};
+  }));
+  Ok(insert({{{Table::Name, 0, 0, "after-reconnect"}, uint64_t(6)}}));
+  assert(calls.prepares == 3 && calls.executions == 5);
+  batch_calls = nullptr;
+}
+
+static void PreparedBinaryColumns(MetaStoreOptions config) {
+  config.pool_size = 1;
+  SqlPool pool(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(pool.Acquire(db));
+  Ok(db->Admin("CREATE TABLE batch_probe(scope NUMERIC(20),k BYTEA,v BYTEA NOT NULL,PRIMARY KEY(scope,k))"));
+  db.reset();
+  const SqlKeyValueStatement insert("INSERT INTO batch_probe(scope,k,v)");
+  const SqlKeyValueStatement upsert("INSERT INTO batch_probe(scope,k,v)",
+                                    " ON CONFLICT(scope,k) DO UPDATE SET v=excluded.v");
+  const std::string binary("\0\xff'?", 4);
+  const SqlKeyValue initial[]{{"", binary}, {binary, ""}};
+  const SqlKeyValue updated[]{{binary, "changed"}};
+  constexpr uint64_t scope = UINT64_MAX;
+  Ok(pool.Acquire(db));
+  assert(db->WriteKeyValues(insert, scope, initial).code == Code::kConflict);
+  Ok(db->Begin());
+  Ok(db->WriteKeyValues(insert, scope, initial));
+  SqlRows rows;
+  Ok(db->QueryBytes("SELECT v FROM batch_probe WHERE scope=? AND k=?", {scope, SqlBytes{binary}}, rows));
+  assert(rows.size() == 1 && rows[0][0] == "");
+  Ok(db->WriteKeyValues(upsert, scope, updated));
+  Ok(db->CommitTransactionLocal());
+  db.reset();
+  Ok(pool.Acquire(db));
+  Ok(db->Begin());
+  Ok(db->WriteKeyValues(upsert, scope, updated));
+  Ok(
+      db->Query("SELECT sum(generic_plans+custom_plans),count(*) FROM pg_prepared_statements WHERE "
+                "parameter_types=ARRAY['numeric'::regtype,'bytea[]'::regtype,'bytea[]'::regtype]",
+                {}, rows));
+  assert(rows.size() == 1 && rows[0][0] == "3" && rows[0][1] == "2");
+  Ok(db->QueryBytes("SELECT k,v FROM batch_probe WHERE scope=? ORDER BY k", {scope}, rows));
+  assert(rows.size() == 2 && rows[0][0] == "" && rows[0][1] == binary && rows[1][0] == binary &&
+         rows[1][1] == "changed");
+  // An ordinary caller can change session state on the same backend. Its generic commit must clean every resource.
+  Ok(db->Query("SELECT set_config('application_name','batch_probe',false),pg_advisory_lock(719)", {}, rows));
+  Ok(db->Commit());
+  db.reset();
+  Ok(pool.Acquire(db));
+  Ok(
+      db->Query("SELECT current_setting('application_name'),(SELECT count(*) FROM pg_prepared_statements),"
+                "(SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND pid=pg_backend_pid())",
+                {}, rows));
+  assert(rows.size() == 1 && rows[0][0] == "kytestore" && rows[0][1] == "0" && rows[0][2] == "0");
+}
+
+static void ClaimBatchReuse(MetaStoreOptions config) {
+  constexpr uint64_t scope = 7474;
+  config.pool_size = 1;
+  SqlMetadataStore writer(config, scope), claimant(config, scope);
+  Fixture f(writer, claimant, scope);
+  f.options.claim_lease_us = 30'000'000;
+  f.Restart();
+  f.SeedSealedGroup("claim-batch");
+  // A fresh worker leases two tickets, then one on the same backend. The first lease prepares the single UPSERT.
+  const auto claim = [&](uint32_t limit, size_t expected_tickets, unsigned exchanges) {
+    std::vector<ReplicaWork> tickets;
+    unsigned commands = 0;
+    command_count = &commands;
+    auto result = f.b->ClaimWork(f.call, "worker", limit, tickets);
+    command_count = nullptr;
+    Ok(result);
+    assert(commands == exchanges && tickets.size() == expected_tickets);
+    for (const auto& task : tickets) assert(task.ticket.claim_generation == 1);
+  };
+  claim(2, 2, 10);
+  claim(1, 1, 9);
+  claim(1, 0, 6);
+}
 
 // A hot Group or task must leave other decisions claimable. The blocked ticket retains its original
 // generation until release. Missing dependencies are a catalog error and roll back the whole page.
@@ -684,6 +799,9 @@ int Entry(int, char**) {
   assert(!first.CheckSchema().ok());
   Ok(first.ApplySchema());
   Ok(second.CheckSchema());
+  PreparedBinaryColumns(config);
+  PreparedCatalogWrites(config);
+  ClaimBatchReuse(config);
   IndependentWorkClaims(config);
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
@@ -763,4 +881,26 @@ extern "C" int __wrap_PQsendQueryParams(PGconn* c, const char* sql, int n, const
       count && std::string_view(sql).starts_with("BEGIN "))
     ++*count;
   return __real_PQsendQueryParams(c, sql, n, types, values, lengths, formats, result_format);
+}
+
+extern "C" int __real_PQsendPrepare(PGconn*, const char*, const char*, int, const Oid*);
+extern "C" int __wrap_PQsendPrepare(PGconn* c, const char* name, const char* sql, int n, const Oid* types) {
+  using namespace kytestore::tests::postgres_metastore_driver;
+  if (command_count) ++*command_count;
+  if (batch_calls) {
+    assert(n == 3 && types[0] == 1700 && types[1] == 1001 && types[2] == 1001);
+    ++batch_calls->prepares;
+  }
+  return __real_PQsendPrepare(c, name, sql, n, types);
+}
+extern "C" int __real_PQsendQueryPrepared(PGconn*, const char*, int, const char* const*, const int*, const int*, int);
+extern "C" int __wrap_PQsendQueryPrepared(PGconn* c, const char* name, int n, const char* const* values,
+                                          const int* lengths, const int* formats, int result_format) {
+  using namespace kytestore::tests::postgres_metastore_driver;
+  if (command_count) ++*command_count;
+  if (batch_calls) {
+    assert(n == 3 && formats[0] == 0 && formats[1] == 1 && formats[2] == 1);
+    ++batch_calls->executions;
+  }
+  return __real_PQsendQueryPrepared(c, name, n, values, lengths, formats, result_format);
 }

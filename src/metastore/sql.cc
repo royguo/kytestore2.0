@@ -8,6 +8,29 @@
 #endif
 
 namespace kyte::metastore {
+SqlKeyValueStatement::SqlKeyValueStatement(std::string_view insert, std::string_view pg_suffix,
+                                           std::string_view mysql_suffix)
+    : postgres(std::string(insert) + " SELECT $1::numeric,k,v FROM unnest($2::bytea[],$3::bytea[]) AS kv(k,v)" +
+               std::string(pg_suffix)),
+      mysql_values(std::string(insert) + " VALUES"),
+      mysql_conflict(mysql_suffix) {}
+
+Result SqlSession::WriteKeyValues(const SqlKeyValueStatement& statement, uint64_t namespace_id,
+                                  std::span<const SqlKeyValue> rows) {
+  if (rows.empty()) return {};
+  if (!InTransaction()) return {Code::kConflict, "key/value batch requires a transaction"};
+  std::string sql = statement.mysql_values;
+  std::vector<SqlParam> params;
+  params.reserve(rows.size() * 3);
+  for (const auto& row : rows) {
+    sql += "(?,?,?),";
+    params.insert(params.end(), {namespace_id, SqlBytes{row.key}, SqlBytes{row.value}});
+  }
+  sql.pop_back();
+  sql += statement.mysql_conflict;
+  return WriteBound(sql, params);
+}
+
 SqlPool::SqlPool(const MetaStoreOptions& options, Isolation isolation) {
 #ifdef KYTE_WITH_POSTGRES
   if (options.backend == "postgres") driver_ = OpenPostgresPool(options, isolation);

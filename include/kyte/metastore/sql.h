@@ -17,6 +17,19 @@ using SqlParam = std::variant<std::nullptr_t, uint64_t, std::string_view, SqlByt
 using SqlParams = std::initializer_list<SqlParam>;
 using SqlRows = std::vector<std::vector<std::optional<std::string>>>;
 
+struct SqlKeyValue {
+  std::string key;    // Exact bytes of the key within the batch's namespace.
+  std::string value;  // Exact non-NULL value paired with this key, including an empty value.
+};
+
+// Construct once per INSERT form. All batches bind a namespace and paired binary keys and values.
+struct SqlKeyValueStatement {
+  SqlKeyValueStatement(std::string_view insert, std::string_view pg_suffix = {}, std::string_view mysql_suffix = {});
+  const std::string postgres;        // Complete PostgreSQL statement with three typed parameter slots.
+  const std::string mysql_values;    // MySQL INSERT through VALUES, before the first row placeholder.
+  const std::string mysql_conflict;  // MySQL suffix after the last row, empty for insert-only writes.
+};
+
 enum class PoolIsolation { ReadCommitted, Serializable, Maintenance };
 
 // A lease pins one connection. An interrupted transaction is rolled back on release.
@@ -36,6 +49,8 @@ class SqlSession {
     return QueryBound(sql, params, rows);
   }
   virtual Result WriteBound(std::string_view, std::span<const SqlParam>, uint64_t* affected = nullptr) = 0;
+  // Execute one atomic multi-row statement inside an open transaction. Empty batches have no side effects.
+  virtual Result WriteKeyValues(const SqlKeyValueStatement&, uint64_t namespace_id, std::span<const SqlKeyValue>);
   // Invoke a trusted, transaction-local procedure on a fresh lease. Its single bool output is valid only after
   // autocommit acknowledgement. A disconnect following submission leaves the mutation outcome unknown.
   virtual Result CallAtomic(std::string_view, std::span<const SqlParam>, uint64_t, bool&) {
@@ -46,6 +61,9 @@ class SqlSession {
   virtual Result RollbackToSavepoint() = 0;
   virtual Result Begin(Isolation isolation = Isolation::SessionDefault) = 0;
   virtual Result Commit() = 0;
+  // The caller owns all SQL since checkout and guarantees transaction-local effects. A successful batch can
+  // retain its prepared statements on the connection. Generic callers use Commit and receive a full session reset.
+  virtual Result CommitTransactionLocal() { return Commit(); }
   virtual Result Rollback() = 0;
   virtual void Discard() noexcept = 0;
   virtual bool InTransaction() const noexcept = 0;

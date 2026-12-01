@@ -1,9 +1,11 @@
 #include "session.h"
 
+#include <arpa/inet.h>
 #include <libpq-fe.h>
 #include <poll.h>
 
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <charconv>
 #include <climits>
@@ -16,12 +18,19 @@ namespace kyte::metastore {
 using PgHandle = std::unique_ptr<PGconn, decltype(&PQfinish)>;
 using PgResult = std::unique_ptr<PGresult, decltype(&PQclear)>;
 
+struct PgIdleConnection {
+  static constexpr std::array kBatchNames{"kyte_kv_0", "kyte_kv_1"};  // Backend-local names for the two hot forms.
+  using BatchPlans = std::array<std::string, kBatchNames.size()>;
+  PgHandle handle;   // Pooled physical connection, exclusively leased to one caller at a time.
+  BatchPlans plans;  // Exact prepared SQL indexed by kBatchNames. An empty slot is available for preparation.
+};
+
 struct PgPoolState {
   MetaStoreOptions options;                   // Immutable endpoint, driver deadlines and connection budget.
   PoolIsolation isolation;                    // Default transaction isolation for this pool.
   std::mutex mutex;                           // Protects idle connections and the slot count.
   std::condition_variable ready;              // Wakes one waiter on connection return or retirement.
-  std::vector<PgHandle> idle;                 // Connected, reset sessions owned by the pool.
+  std::vector<PgIdleConnection> idle;         // Idle backends and the statements retained on each connection.
   unsigned slots = 0;                         // Live connections plus reservations still opening.
   kytestore::logging::RateLimit warnings[4];  // Separate connect, query, commit and authority warning budgets.
   PgPoolState(const MetaStoreOptions& config, PoolIsolation mode) : options(config), isolation(mode) {}
@@ -47,14 +56,17 @@ class PgSession final : public SqlSession {
     if (conn_ && !discard_) {
       try {
         if (PQtransactionStatus(conn_.get()) != PQTRANS_IDLE) discard_ = !Control("ROLLBACK").ok();
-        if (!discard_ && needs_reset_) discard_ = !Control("DISCARD ALL").ok();
+        if (!discard_ && needs_reset_) {
+          discard_ = !Control("DISCARD ALL").ok();
+          batch_plans_ = {};
+        }
       } catch (...) {
         discard_ = true;
       }
     }
     std::lock_guard lock(pool_->mutex);
     if (conn_ && !discard_)
-      pool_->idle.push_back(std::move(conn_));  // Capacity reserved before granting the slot.
+      pool_->idle.push_back({std::move(conn_), std::move(batch_plans_)});  // Capacity reserved before checkout.
     else
       --pool_->slots;
     pool_->ready.notify_one();
@@ -66,7 +78,8 @@ class PgSession final : public SqlSession {
       if (!pool_->ready.wait_for(lock, c.pool_wait, [&] { return !pool_->idle.empty() || pool_->slots < c.pool_size; }))
         return {Code::kBusy, "PostgreSQL pool wait expired"};
       if (!pool_->idle.empty()) {
-        conn_ = std::move(pool_->idle.back());
+        conn_ = std::move(pool_->idle.back().handle);
+        batch_plans_ = std::move(pool_->idle.back().plans);
         pool_->idle.pop_back();
         reserved_ = true;
         return {};
@@ -125,6 +138,52 @@ class PgSession final : public SqlSession {
       return {Code::kInvalidArgument, "PostgreSQL write requires DML"};
     return Execute(sql, params, nullptr, affected, !transaction_);
   }
+  Result WriteKeyValues(const SqlKeyValueStatement& statement, uint64_t namespace_id,
+                        std::span<const SqlKeyValue> rows) override {
+    if (rows.empty()) return {};
+    if (!transaction_ || failed_ || discard_) return {Code::kConflict, "key/value batch requires a usable transaction"};
+    // Both columns come from the same rows. Empty values stay distinct from NULL, including within an UPSERT.
+    std::string keys, bodies;
+    auto status = EncodeByteArray(rows, &SqlKeyValue::key, keys);
+    if (!status.ok()) return status;
+    status = EncodeByteArray(rows, &SqlKeyValue::value, bodies);
+    if (!status.ok()) return status;
+    if (keys.size() + bodies.size() > INT_MAX - 128) return {Code::kInvalidArgument, "PostgreSQL batch is too large"};
+    const auto scope = std::to_string(namespace_id);
+    const char* values[]{scope.c_str(), keys.data(), bodies.data()};
+    const int lengths[]{0, static_cast<int>(keys.size()), static_cast<int>(bodies.size())};
+    constexpr int formats[]{0, 1, 1};
+    constexpr Oid types[]{1700, 1001, 1001};  // NUMERIC and two binary BYTEAARRAY parameters.
+    const auto deadline = Clock::now() + std::chrono::seconds(pool_->options.io_timeout_seconds);
+    const char* name = nullptr;
+    for (size_t i = 0; i < batch_plans_.size(); ++i) {
+      auto& plan = batch_plans_[i];
+      if (plan == statement.postgres) {
+        name = PgIdleConnection::kBatchNames[i];
+        break;
+      }
+      if (!plan.empty()) continue;
+      // Allocate before submitting Parse. Publish the cache entry only after its acknowledgement.
+      std::string sql = statement.postgres;
+      name = PgIdleConnection::kBatchNames[i];
+      if (!PQsendPrepare(conn_.get(), name, sql.c_str(), 3, types)) return BatchSendFailure();
+      PgResult parsed{nullptr, PQclear};
+      status = Receive(deadline, false, parsed);
+      if (!status.ok()) return status;
+      plan = std::move(sql);
+      break;
+    }
+    if (Clock::now() >= deadline) return {Code::kDeadlineExceeded, "PostgreSQL batch deadline before execution"};
+    // Other table shapes can use the same bounded connection without evicting a hot plan or replaying a mutation.
+    const int sent =
+        name ? PQsendQueryPrepared(conn_.get(), name, 3, values, lengths, formats, 0)
+             : PQsendQueryParams(conn_.get(), statement.postgres.c_str(), 3, types, values, lengths, formats, 0);
+    if (!sent) return BatchSendFailure();
+    PgResult result{nullptr, PQclear};
+    status = Receive(deadline, false, result);
+    if (status.ok()) wrote_batch_ = true;
+    return status;
+  }
   Result CallAtomic(std::string_view sql, std::span<const SqlParam> params, uint64_t timeout_us,
                     bool& inserted) override {
     inserted = false;
@@ -150,6 +209,7 @@ class PgSession final : public SqlSession {
   }
   Result Begin(Isolation mode) override {
     if (transaction_ || discard_) return {Code::kConflict, "PostgreSQL session cannot start a transaction"};
+    wrote_batch_ = false;
     if (mode == Isolation::SessionDefault)
       mode = pool_->isolation == PoolIsolation::Serializable ? Isolation::Serializable : Isolation::ReadCommittedWrite;
     auto sql = mode == Isolation::Serializable     ? "BEGIN ISOLATION LEVEL SERIALIZABLE"
@@ -165,6 +225,13 @@ class PgSession final : public SqlSession {
     if (!transaction_ || failed_ || discard_) return {Code::kConflict, "PostgreSQL transaction cannot commit"};
     auto result = Execute("COMMIT", {}, nullptr, nullptr, true);
     if (result.ok()) transaction_ = false;
+    return result;
+  }
+  Result CommitTransactionLocal() override {
+    auto result = Commit();
+    // This lease used only repository-owned transaction-local effects. Keep its two plans after confirmed COMMIT.
+    // Generic leases, rollbacks and later generic statements still require DISCARD ALL.
+    if (result.ok() && wrote_batch_) needs_reset_ = false;
     return result;
   }
   Result Rollback() override {
@@ -195,6 +262,10 @@ class PgSession final : public SqlSession {
     return Control(sql);
   }
   Result Control(const char* sql) { return Execute(sql, {}, nullptr, nullptr, false, true); }
+  Result BatchSendFailure() {
+    discard_ = true;
+    return Failure(Code::kUnavailable, "PostgreSQL batch send failed", "connection", false);
+  }
   Result Failure(Code code, std::string message, const char* state, bool uncertain) {
     if (transaction_) failed_ = true;
     if (uncertain) {
@@ -273,11 +344,67 @@ class PgSession final : public SqlSession {
     }
     return out;
   }
+  // Encode one dimension of non-NULL BYTEA elements in the PostgreSQL binary array wire format.
+  static Result EncodeByteArray(std::span<const SqlKeyValue> rows, std::string SqlKeyValue::*column,
+                                std::string& encoded) {
+    if (rows.size() > (INT_MAX - 20) / 4) return {Code::kInvalidArgument, "PostgreSQL array is too large"};
+    size_t bytes = 20 + 4 * rows.size();
+    for (const auto& row : rows) {
+      if ((row.*column).size() > INT_MAX - bytes) return {Code::kInvalidArgument, "PostgreSQL array is too large"};
+      bytes += (row.*column).size();
+    }
+    encoded.reserve(bytes);
+    const auto word = [&](uint32_t value) {
+      const auto network = htonl(value);
+      encoded.append(reinterpret_cast<const char*>(&network), sizeof(network));
+    };
+    word(1);  // One dimension, no NULLs, BYTEAOID, element count and one-based lower bound.
+    word(0);
+    word(17);
+    word(static_cast<uint32_t>(rows.size()));
+    word(1);
+    for (const auto& row : rows) {
+      const auto& value = row.*column;
+      word(static_cast<uint32_t>(value.size()));
+      encoded.append(value);
+    }
+    return {};
+  }
+  Result Receive(Clock::time_point deadline, bool mutation, PgResult& result) {
+    for (int pending; (pending = PQflush(conn_.get())) != 0;) {
+      if (pending < 0) {
+        discard_ = true;
+        return Failure(Code::kUnavailable, "PostgreSQL flush failed", "connection", mutation);
+      }
+      auto status = Wait(POLLOUT, deadline, mutation);
+      if (!status.ok()) return status;
+    }
+    for (;;) {
+      while (PQisBusy(conn_.get())) {
+        auto status = Wait(POLLIN, deadline, mutation);
+        if (!status.ok()) return status;
+        if (!PQconsumeInput(conn_.get())) {
+          discard_ = true;
+          return Failure(Code::kUnavailable, "PostgreSQL receive failed", "connection", mutation);
+        }
+      }
+      PgResult next{PQgetResult(conn_.get()), PQclear};
+      if (!next) break;
+      result = std::move(next);
+    }
+    if (!result) {
+      discard_ = true;
+      return Failure(Code::kUnavailable, "missing PostgreSQL response", "connection", mutation);
+    }
+    const auto status = PQresultStatus(result.get());
+    if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) return SqlError(result.get(), mutation);
+    return {};
+  }
   Result Execute(std::string_view sql, std::span<const SqlParam> params, SqlRows* rows, uint64_t* affected,
                  bool mutation = false, bool control = false, bool binary_rows = false, AtomicCall* atomic = nullptr) {
     if (discard_ || (failed_ && !control)) return {Code::kUnavailable, "PostgreSQL session requires rollback"};
-    // Generic SQL can acquire session locks or change settings. Only a verified transaction-local CALL may
-    // return its clean connection without a second exchange. A later generic operation still requires a reset.
+    // Generic SQL can acquire session locks or change settings. A local CALL or a confirmed catalog batch
+    // may return a clean connection. Every subsequent generic operation requires a reset again.
     if (!atomic) needs_reset_ = true;
     if (params.size() > 65535) return {Code::kInvalidArgument, "too many PostgreSQL parameters"};
     std::vector<std::string> text(params.size());
@@ -313,34 +440,10 @@ class PgSession final : public SqlSession {
       discard_ = true;
       return Failure(Code::kUnavailable, "PostgreSQL send failed", "connection", mutation);
     }
-    for (int pending; (pending = PQflush(conn_.get())) != 0;) {
-      if (pending < 0) {
-        discard_ = true;
-        return Failure(Code::kUnavailable, "PostgreSQL flush failed", "connection", mutation);
-      }
-      auto status = Wait(POLLOUT, deadline, mutation);
-      if (!status.ok()) return status;
-    }
     PgResult result{nullptr, PQclear};
-    for (;;) {
-      while (PQisBusy(conn_.get())) {
-        auto status = Wait(POLLIN, deadline, mutation);
-        if (!status.ok()) return status;
-        if (!PQconsumeInput(conn_.get())) {
-          discard_ = true;
-          return Failure(Code::kUnavailable, "PostgreSQL receive failed", "connection", mutation);
-        }
-      }
-      PgResult next{PQgetResult(conn_.get()), PQclear};
-      if (!next) break;
-      result = std::move(next);
-    }
-    if (!result) {
-      discard_ = true;
-      return Failure(Code::kUnavailable, "missing PostgreSQL response", "connection", mutation);
-    }
+    auto received = Receive(deadline, mutation, result);
+    if (!received.ok()) return received;
     const auto status = PQresultStatus(result.get());
-    if (status != PGRES_COMMAND_OK && status != PGRES_TUPLES_OK) return SqlError(result.get(), mutation);
     if (atomic) {
       // CommandComplete may precede the implicit commit. Return the decision only after ReadyForQuery
       // confirms the connection is idle. An unusable or incomplete reply cannot prove a rollback.
@@ -392,6 +495,8 @@ class PgSession final : public SqlSession {
   }
   std::shared_ptr<PgPoolState> pool_;
   PgHandle conn_{nullptr, PQfinish};
+  PgIdleConnection::BatchPlans batch_plans_;
+  bool wrote_batch_ = false;
   bool reserved_ = false, transaction_ = false, failed_ = false, discard_ = false;
   bool needs_reset_ = false;
 };
