@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <numeric>
 #include <sstream>
 #include <stdexcept>
@@ -32,10 +33,15 @@ static constexpr uint64_t kUnit = UINT64_C(64) << 20, kGroup = 4 * kUnit, kBlob 
 static void Require(bool condition, const char* reason) {
   if (!condition) throw std::runtime_error(reason);
 }
-static uint64_t Counter(const std::string& metrics, std::string_view name) {
+static uint64_t NodeCounter(const std::string& metrics, std::string_view name) {
   const auto pos = metrics.find("\n" + std::string(name) + " ");
   Require(pos != std::string::npos, "missing physical-work counter");
   return std::stoull(metrics.substr(pos + name.size() + 2));
+}
+static uint64_t Counter(const std::vector<std::string>& metrics, std::string_view name) {
+  uint64_t sum = 0;
+  for (const auto& node : metrics) sum += NodeCounter(node, name);
+  return sum;
 }
 static void Check(const auto& status) {
   if (!status.ok()) throw std::runtime_error(status.message);
@@ -134,7 +140,9 @@ class Workload {
     auto result =
         directory_.Catalog(CatalogOp::Create, {kBlob, ReplicaType::EcUaw, name, {4, 2, stripe_}, 0, expected_}, h.id);
     h.rpc_us["rpc_create"].push_back(Micros(begin));
-    if (!result.ok()) throw std::runtime_error("Create: " + result.message);
+    if (!result.ok())
+      throw std::runtime_error(std::string("CreateBlob code=") + client::CodeName(result.code) +
+                               " cause=" + client::CodeName(result.cause) + " detail=" + result.message);
   }
   void Session(Handle& h) { Request(Op::Session, h, h.session, std::string("node-bench")); }
   void Open(Handle& h) {
@@ -280,7 +288,7 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
   return std::accumulate(driver_cpu.begin(), driver_cpu.end(), 0.0);
 }
 
-// Bind one MS to an empty catalog and wait for RS discovery before starting the clock. Timed mixed workloads drive
+// Bind each MS to the same empty catalog and wait for RS discovery before starting the clock. Mixed workloads drive
 // complete 4 GiB Blobs, including all MS-owned physical Seal completions.
 static int Run(std::string_view root, std::string_view workload, unsigned clients, unsigned count, unsigned stripe_kib,
                unsigned workers, unsigned window, uint64_t expected) {
@@ -312,7 +320,10 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   if (const auto* value = std::getenv("KYTE_BENCH_DISK_DELAY_US"))
     Require(SystemUtil::ParseUnsigned(value, disk_delay_us) && disk_delay_us <= 1000000, "invalid disk latency");
   ReadyDisks disks(disk_delay_us);
-  kyte::v2::MetaServer host;
+  uint64_t instances = 1;
+  if (const auto* value = std::getenv("KYTE_BENCH_MS_INSTANCES"))
+    Require(SystemUtil::ParseUnsigned(value, instances) && instances >= 1 && instances <= 4, "expected 1..4 MS hosts");
+  std::vector<std::unique_ptr<kyte::v2::MetaServer>> hosts;
   kyte::v2::MetaServerNetworkOptions network;
   if (const auto* value = std::getenv("KYTE_BENCH_MS_RPC_WORKERS")) {
     uint64_t parsed = 0;
@@ -325,16 +336,27 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   ServiceOptions service;
   service.physical_max_inflight = workers;
   service.writer_group_window = window;
-  Check(host.Initialize(options, network, disks, service, &store));
-  Check(host.Start());
+  for (unsigned i = 0; i < instances; ++i) {
+    auto& host = hosts.emplace_back(std::make_unique<kyte::v2::MetaServer>());
+    // Each coordinator claims work from the same Ready index through its own connection and service identity.
+    Check(host->Initialize(options, network, disks, service, i == 0 ? &store : nullptr));
+    Check(host->Start());
+  }
   const auto startup = Clock::now() + std::chrono::seconds(20);
   do {
     if (Clock::now() >= startup) throw std::runtime_error("MS failed to register");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     Check(rs.Discover(membership));
-  } while (membership.metaservers.empty());
-  Require(membership.metaservers.size() == 1 && membership.metaservers.front().port == host.port(),
-          "expected one local MS");
+  } while (membership.metaservers.size() < hosts.size());
+  Require(membership.metaservers.size() == hosts.size(), "unexpected MS in benchmark namespace");
+  for (const auto& host : hosts)
+    Require(std::ranges::any_of(membership.metaservers, [&](const auto& ms) { return ms.port == host->port(); }),
+            "benchmark MS failed to register its endpoint");
+  auto work_metrics = [&] {
+    std::vector<std::string> nodes;
+    for (const auto& host : hosts) nodes.push_back(host->Api()->WorkMetricsText());
+    return nodes;
+  };
   memory::InstanceBudget memory(256u << 20);
   blob::BlobDirectory directory(memory, seeds, 5000);
   Workload work(directory, stripe_kib, expected);
@@ -391,7 +413,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   const auto foreground_end = Clock::now();
   const double foreground_seconds = std::chrono::duration<double>(foreground_end - start).count();
   const double foreground_cpu = ms_cpu();
-  const auto foreground_metrics = host.Api()->WorkMetricsText();
+  const auto foreground_metrics = work_metrics();
   // Let the external sampler separate PostgreSQL CPU before and after the last foreground reply.
   std::cout << "foreground_finished," << count << ',' << foreground_seconds << ",,," << std::endl;
   // Ready includes live claims until the receipt commits. Sample backlog once at foreground completion,
@@ -419,7 +441,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   auto end = Clock::now();
-  const auto drained_metrics = host.Api()->WorkMetricsText();
+  const auto drained_metrics = work_metrics();
   const double total = std::chrono::duration<double>(end - start).count();
   const double server_cpu = ms_cpu();
   const double tail_seconds = std::chrono::duration<double>(end - foreground_end).count();
@@ -468,11 +490,20 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     std::cout << op << ',' << times.size() << ',' << seconds << ",," << times[(times.size() - 1) / 2] << ','
               << times[(99 * times.size() - 1) / 100] << '\n';
   }
-  const auto metrics = host.Api()->WorkMetricsText();
+  const auto metrics = work_metrics();
   const auto confirmed = Counter(metrics, "kytestore_metaserver_batched_seal_receipts_total");
   Require(confirmed == tickets, "inconsistent MS receipt accounting");
   const auto depth = Counter(metrics, "kytestore_metaserver_physical_inflight_limit");
-  Require(depth == service.PhysicalDepth() && disks.Peak() <= depth, "physical work exceeded its configured depth");
+  Require(depth == instances * service.PhysicalDepth() && disks.Peak() <= depth,
+          "physical work exceeded its configured depth");
+  for (size_t i = 0; i != hosts.size(); ++i) {
+    const auto node_limit = NodeCounter(metrics[i], "kytestore_metaserver_physical_inflight_limit");
+    Require(node_limit == service.PhysicalDepth(), "unexpected per-MS physical limit");
+    Require(NodeCounter(metrics[i], "kytestore_metaserver_physical_peak_inflight_packets") <= node_limit,
+            "one MS exceeded its physical limit");
+    std::cout << "node_" << i + 1 << "_seals,"
+              << NodeCounter(metrics[i], "kytestore_metaserver_batched_seal_receipts_total") << ",,,,\n";
+  }
   std::cout << "physical_inflight_limit," << depth << ",,,,\n"
             << "worker_seals," << confirmed << ",,,,\n"
             << "seal_rpc_batches," << Counter(metrics, "kytestore_metaserver_physical_seal_rpc_batches_total")
@@ -489,8 +520,8 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
               << ",,,\n";
   }
   if (disk_delay_us) std::cout << "peak_disk_packets," << disks.Peak() << ",,,,\n";
-  std::cerr << metrics;
-  host.Close();
+  for (const auto& node : metrics) std::cerr << node;
+  for (auto& host : hosts) host->Close();
   return 0;
 }
 }  // namespace kytestore::benchmarks::ms_node

@@ -1,4 +1,4 @@
-"""Measure one MS with its real RPC listener, maintenance worker, PostgreSQL primary and simulated CS replies."""
+"""Measure MS listeners and maintenance workers sharing one PostgreSQL catalog, with simulated CS replies."""
 import argparse
 from contextlib import ExitStack, contextmanager
 import csv
@@ -74,6 +74,7 @@ def run_trial(build, env, options, pg_pid):
             command.append(str(options.expected_mib))
         # Vary only the MS. The independently started RS retains its normal database pool.
         benchmark_env = env.copy()
+        benchmark_env["KYTE_BENCH_MS_INSTANCES"] = str(options.ms_instances)
         if options.rpc_workers is not None:
             benchmark_env["KYTE_BENCH_MS_RPC_WORKERS"] = str(options.rpc_workers)
         if options.ms_pool_size is not None:
@@ -123,6 +124,8 @@ def main():
     parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 257), type=int)
     parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
     parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
+    parser.add_argument("--ms-instances", choices=range(1, 5), default=1, type=int,
+                        help="MS service instances sharing one namespace in the instrumented process")
     parser.add_argument("--ms-pool-size", type=int, help="MS PostgreSQL connection pool size")
     parser.add_argument("--pg-cpus", type=cpu_list, help="comma-separated CPU IDs for the private PostgreSQL primary")
     parser.add_argument("--ms-cpus", type=cpu_list, help="comma-separated CPU IDs for MS service threads")
@@ -166,6 +169,7 @@ def main():
                     entry["physical_max_inflight"] = args.physical_max_inflight
                 if args.rpc_workers is not None:
                     entry["rpc_workers"] = args.rpc_workers
+                entry["ms_instances"] = args.ms_instances
                 if args.ms_pool_size is not None:
                     entry["ms_pool_size"] = args.ms_pool_size
                 for key in ("pg_cpus", "ms_cpus", "driver_cpus"):
