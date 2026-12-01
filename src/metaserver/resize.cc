@@ -3,6 +3,18 @@
 #include "kyte/meta/service.h"
 
 namespace kyte::meta {
+std::vector<GroupRecord> Service::ReadReferencedGroups(Transaction& tx, const StorePage& page) {
+  if (page.empty()) return {};
+  std::vector<uint64_t> ids;
+  ids.reserve(page.size());
+  for (const auto& [key, row] : page) ids.push_back(std::get<uint64_t>(row));
+  auto groups = tx.ReadGroups(ids);
+  if (groups.size() != ids.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "missing referenced group"}};
+  for (size_t i = 0; i < ids.size(); ++i)
+    if (groups[i].chunk.plan.key.chunk_id != ids[i])
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "group identity disagrees with reference"}};
+  return groups;
+}
 void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
   // A released prefix never becomes writable again. Coalesce front truncations
   // per Blob and detach a bounded number of mappings in each maintenance turn.
@@ -10,9 +22,14 @@ void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
   if (jobs.empty()) return;
   const auto& [job, row] = jobs.front();
   const auto end = std::get<uint64_t>(row);
+  if (!end) throw StoreFailure{{KYTESTORE_CORRUPTION, "zero prefix reclamation end"}};
   auto mappings = tx.Range({Table::Mapping, job.owner}, {Table::Mapping, job.owner, end - 1}, group_limit);
-  for (const auto& [key, value] : mappings) {
-    auto g = Group(tx, std::get<uint64_t>(value));
+  auto groups = ReadReferencedGroups(tx, mappings);
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& key = mappings[i].first;
+    auto& g = groups[i];
+    if (g.blob.high != namespace_id_ || g.blob.low != job.owner || g.chunk.plan.blob_start != key.index)
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "prefix mapping ownership changed"}};
     Retire(tx, g, true);
     tx.Erase(key);
   }
@@ -20,10 +37,12 @@ void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
 }
 void Service::ReclaimDetached(Transaction& tx, size_t limit) {
   auto jobs = tx.Range({Table::Detached}, {Table::Detached, UINT64_MAX, UINT64_MAX}, limit);
-  for (const auto& [key, row] : jobs) {
-    const auto id = std::get<uint64_t>(row);
-    auto g = Group(tx, id);
-    if (id != key.index || g.blob.low != key.owner || g.state != GroupState::Detached)
+  auto groups = ReadReferencedGroups(tx, jobs);
+  for (size_t i = 0; i < groups.size(); ++i) {
+    const auto& key = jobs[i].first;
+    auto& g = groups[i];
+    if (g.chunk.plan.key.chunk_id != key.index || g.blob.high != namespace_id_ || g.blob.low != key.owner ||
+        g.state != GroupState::Detached)
       throw StoreFailure{{KYTESTORE_CORRUPTION, "detached group identity changed"}};
     Retire(tx, g, true);
     tx.Erase(key);
@@ -45,16 +64,13 @@ void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end, RangeRelease* re
   for (;;) {
     auto mappings = tx.Range({Table::Mapping, id, end}, {Table::Mapping, id, UINT64_MAX}, ReadMapBlock::kMaxGroups);
     if (mappings.empty()) break;
-    std::vector<uint64_t> ids;
-    for (const auto& entry : mappings) ids.push_back(std::get<uint64_t>(entry.second));
-    auto groups = tx.ReadGroups(ids);
-    if (groups.size() != mappings.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "missing suffix groups"}};
+    auto groups = ReadReferencedGroups(tx, mappings);
     StorePage jobs;
     std::vector<GroupRecord> detached;
     for (size_t i = 0; i < groups.size(); ++i) {
       auto& g = groups[i];
       if ((g.blob.low != id || g.blob.high != b.state.blob.high) || g.state != GroupState::Sealed ||
-          g.chunk.plan.key.chunk_id != ids[i] || g.chunk.plan.blob_start != mappings[i].first.index)
+          g.chunk.plan.blob_start != mappings[i].first.index)
         throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid suffix mapping"}};
       if (release) release->Include(g.chunk.plan);
       if (!g.incidents.empty() || std::ranges::any_of(g.delete_revisions, [](uint64_t r) { return r != 0; })) {
@@ -62,7 +78,8 @@ void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end, RangeRelease* re
         Retire(tx, g, true);
       } else {
         g.state = GroupState::Detached;
-        jobs.emplace_back(StoreKey{Table::Detached, id, ids[i]}, ids[i]);
+        const auto group_id = g.chunk.plan.key.chunk_id;
+        jobs.emplace_back(StoreKey{Table::Detached, id, group_id}, group_id);
         detached.push_back(std::move(g));
       }
       tx.Erase(mappings[i].first);
@@ -198,48 +215,46 @@ Status Service::FTruncateBlob(const Mutation& m, BlobId id, uint64_t before, Dec
 Status Service::FTruncate(const Mutation& m, BlobId id, uint64_t before, ResizeReply<RetainedStart>& out) {
   out = {};
   Change committed;
-  auto status = ChangeState(
-      m, MutationMethod::FTruncateBlob, id.low, Arguments().Add(id).Add(before), committed,
-      [&](Transaction& tx, Change& change) -> Status {
-        BlobRecord b;
-        auto s = Load(tx, id, b);
-        if (!s.ok()) return s;
-        if (b.pending || b.recovering) return {KYTESTORE_BUSY, "another decision is pending"};
-        const auto eof = b.state.sealed_prefix_end + (b.active ? Group(tx, b.active).confirmed : 0);
-        if (before > eof) return {KYTESTORE_OUT_OF_RANGE, "front truncation beyond published EOF"};
-        const auto target = std::max(before, b.state.first_valid_offset);
-        auto rows = tx.Range({Table::Mapping, id.low}, {Table::Mapping, id.low, target}, 2, true);
-        const size_t preceding =
-            b.active && eof > b.state.sealed_prefix_end && target >= b.state.sealed_prefix_end ? 0 : 1;
-        if (rows.size() > preceding) {
-          const auto first = rows[preceding].first.index;
-          if (first > b.state.first_valid_offset) {
-            // The prefix is monotonically released. Bound optional delivery work independently of the cut size.
-            auto dropped = tx.Range({Table::Mapping, id.low, b.state.first_valid_offset},
-                                    {Table::Mapping, id.low, first - 1}, RangeRelease::kGroups);
-            std::vector<uint64_t> ids;
-            for (const auto& row : dropped) ids.push_back(std::get<uint64_t>(row.second));
-            if (!ids.empty()) {
-              const auto groups = tx.ReadGroups(ids);
-              if (groups.size() != ids.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "missing prefix groups"}};
-              for (size_t i = 0; i < groups.size(); ++i) {
-                const auto& g = groups[i];
-                if (g.state != GroupState::Sealed || g.blob.low != id.low || g.blob.high != id.high ||
-                    g.chunk.plan.key.chunk_id != ids[i] || g.chunk.plan.blob_start != dropped[i].first.index ||
-                    g.chunk.mapped_length > first - g.chunk.plan.blob_start)
-                  throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid released prefix"}};
-                change.release.Include(g.chunk.plan);
-              }
-            }
-            tx.Put({Table::Reclaim, id.low}, first);
-            b.state.first_valid_offset = first;
-            ++b.state.map_version;
-            Save(tx, b);
-          }
-        }
-        change.value = RetainedStart{b.state.first_valid_offset, b.state.map_version};
-        return {};
-      });
+  auto status =
+      ChangeState(m, MutationMethod::FTruncateBlob, id.low, Arguments().Add(id).Add(before), committed,
+                  [&](Transaction& tx, Change& change) -> Status {
+                    BlobRecord b;
+                    auto s = Load(tx, id, b);
+                    if (!s.ok()) return s;
+                    if (b.pending || b.recovering) return {KYTESTORE_BUSY, "another decision is pending"};
+                    const auto eof = b.state.sealed_prefix_end + (b.active ? Group(tx, b.active).confirmed : 0);
+                    if (before > eof) return {KYTESTORE_OUT_OF_RANGE, "front truncation beyond published EOF"};
+                    const auto target = std::max(before, b.state.first_valid_offset);
+                    auto rows = tx.Range({Table::Mapping, id.low}, {Table::Mapping, id.low, target}, 2, true);
+                    const size_t preceding =
+                        b.active && eof > b.state.sealed_prefix_end && target >= b.state.sealed_prefix_end ? 0 : 1;
+                    if (rows.size() > preceding) {
+                      const auto first = rows[preceding].first.index;
+                      if (first > b.state.first_valid_offset) {
+                        // The prefix is monotonically released. Bound optional delivery work independently of the cut
+                        // size.
+                        auto dropped = tx.Range({Table::Mapping, id.low, b.state.first_valid_offset},
+                                                {Table::Mapping, id.low, first - 1}, RangeRelease::kGroups);
+                        if (!dropped.empty()) {
+                          const auto groups = ReadReferencedGroups(tx, dropped);
+                          for (size_t i = 0; i < groups.size(); ++i) {
+                            const auto& g = groups[i];
+                            if (g.state != GroupState::Sealed || g.blob.low != id.low || g.blob.high != id.high ||
+                                g.chunk.plan.blob_start != dropped[i].first.index ||
+                                g.chunk.mapped_length > first - g.chunk.plan.blob_start)
+                              throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid released prefix"}};
+                            change.release.Include(g.chunk.plan);
+                          }
+                        }
+                        tx.Put({Table::Reclaim, id.low}, first);
+                        b.state.first_valid_offset = first;
+                        ++b.state.map_version;
+                        Save(tx, b);
+                      }
+                    }
+                    change.value = RetainedStart{b.state.first_valid_offset, b.state.map_version};
+                    return {};
+                  });
   if (status.ok()) {
     Output(committed, out.decision);
     out.release = std::move(committed.release);

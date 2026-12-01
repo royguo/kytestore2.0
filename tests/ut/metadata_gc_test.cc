@@ -250,9 +250,56 @@ static void TruncatedLiveGroup() {
     return {};
   }));
 }
+
+static void ReclaimPrefixChecksOwner() {
+  Fixture f;
+  constexpr uint64_t blob = 51, first = 120, second = 121;
+  GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.Put({Table::Reclaim, blob}, uint64_t{0});
+    for (const auto id : {first, second}) {
+      GroupRecord g;
+      g.blob = {f.call.namespace_id, id == second ? blob + 1 : blob};
+      g.state = GroupState::Sealed;
+      g.chunk.plan.key.chunk_id = id;
+      g.chunk.plan.blob_start = id == first ? 0 : 4096;
+      tx.Put({Table::Mapping, blob, g.chunk.plan.blob_start}, id);
+      tx.Put({Table::Group, id}, g);
+    }
+    return {};
+  }));
+  // An invalid zero exclusive end must never wrap and retire every mapping.
+  auto status = f.a->Maintain(f.call, 16);
+  assert(status.code == KYTESTORE_CORRUPTION && status.message == "zero prefix reclamation end");
+  GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    assert(tx.Required<GroupRecord>({Table::Group, first}).state == GroupState::Sealed);
+    assert(tx.Required<uint64_t>({Table::Mapping, blob, 0}) == first);
+    tx.Put({Table::Reclaim, blob}, uint64_t{8192});
+    return {};
+  }));
+  // The second reference belongs to another Blob. Roll back the first retirement as well.
+  assert(f.a->Maintain(f.call, 16).code == KYTESTORE_CORRUPTION);
+  GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    assert(tx.Required<GroupRecord>({Table::Group, first}).state == GroupState::Sealed);
+    assert(tx.Required<uint64_t>({Table::Mapping, blob, 0}) == first);
+    auto g = tx.Required<GroupRecord>({Table::Group, second});
+    g.blob.low = blob;
+    tx.Put({Table::Group, second}, g);
+    return {};
+  }));
+  const auto reads = f.store.group_read_batches.load();
+  GcOk(f.b->Maintain(f.call, 16));
+  assert(f.store.group_read_batches == reads + 1);
+  GcOk(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Find({Table::Reclaim, blob}));
+    for (const auto id : {first, second})
+      assert(tx.Required<GroupRecord>({Table::Group, id}).state == GroupState::Retired);
+    return {};
+  }));
+}
 void MetadataGcRecoveryAndFaults() {
   RemovalLogDecisions();
   TruncatedLiveGroup();
+  ReclaimPrefixChecksOwner();
   Fixture f;
   const uint64_t blob = 810, group = 715, session = 62;
   GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {

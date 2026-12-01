@@ -201,6 +201,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   bool RecoverUaw(Transaction&, GroupRecord&);
   void ReclaimDetached(Transaction&, size_t group_limit);
   void ReclaimPrefix(Transaction&, size_t group_limit);
+  static std::vector<GroupRecord> ReadReferencedGroups(Transaction&, const StorePage&);
   void Seal(Transaction&, BlobRecord&, uint64_t mapped_length, std::vector<GroupSealNotice>* notices = nullptr);
   void FinalizeActiveGroup(Transaction&, BlobRecord&, GroupRecord&, uint64_t mapped, std::vector<GroupSealNotice>*);
   void DropCandidate(Transaction&, BlobRecord&);
