@@ -1,17 +1,69 @@
 #include "physical_worker.h"
 
+#include <thread>
+
+#ifdef KYTE_META_PHOTON
+#include "../../client/cooperative_condition.h"
+#endif
+
 #include "kyte/meta/service_options.h"
 #include "kytestore/log.h"
 #include "work_claim.h"
 
 namespace kyte::meta {
+struct PhysicalWorker::Lane {
+  PhysicalWorker* owner = nullptr;  // Scheduler that owns this lane and outlives its coroutine.
+  std::vector<WorkResult> items;    // Exclusive to the executing lane until it publishes Complete.
+  State state = State::Idle;        // Handoff state guarded by the owner's mutex.
+#ifdef KYTE_META_PHOTON
+  kytestore::client::CooperativeCondition issued;  // Wakes only this lane when a packet is ready or shutdown begins.
+#else
+  std::condition_variable issued;  // Native wait for embedded builds without the Photon client.
+  std::thread thread;              // Bounded native executor for those builds.
+#endif
+};
+
 PhysicalWorker::PhysicalWorker(PhysicalWorkQueue& queue, PhysicalExecutor& executor, Call call,
-                               std::string_view instance, unsigned lanes, uint64_t lease_us)
-    : queue_(queue), executor_(executor), lease_us_(lease_us), call_(call), instance_(instance), lanes_(lanes) {
-  if (!lanes || lanes > ServiceOptions::kMaxPhysicalWorkers)
-    throw std::invalid_argument("invalid physical worker count");
+                               std::string_view instance, unsigned max_inflight, uint64_t lease_us)
+    : queue_(queue), executor_(executor), lease_us_(lease_us), call_(call), instance_(instance) {
+  if (!max_inflight || max_inflight > ServiceOptions::kMaxPhysicalInflight)
+    throw std::invalid_argument("invalid physical in-flight limit");
+#ifndef KYTE_META_PHOTON
+  // A metadata-only embedding has no coroutine transport. Bound its native stacks independently of the RPC limit.
+  constexpr unsigned kMaxNativeLanes = 32;
+  max_inflight = std::min(max_inflight, kMaxNativeLanes);
+#endif
+  lanes_ = std::vector<Lane>(max_inflight);
   try {
+#ifdef KYTE_META_PHOTON
+    if (auto code = kytestore_io_pool_create(1, max_inflight, &scheduler_))
+      throw std::runtime_error(kytestore_status_label(code));
+    // Allocate stacks once. Wait for every fiber to register before a claim can be admitted.
+    constexpr size_t kStackBytes = 256U << 10;
+    for (auto& lane : lanes_) {
+      lane.owner = this;
+      const auto code = kytestore_io_post(
+          scheduler_, kStackBytes,
+          [](void* arg, bool started) {
+            auto& slot = *static_cast<Lane*>(arg);
+            auto& owner = *slot.owner;
+            {
+              std::lock_guard lock(owner.mutex_);
+              owner.startup_failed_ |= !started;
+              ++owner.started_;
+              owner.completed_.notify_one();
+            }
+            if (started) owner.Execute(slot);
+          },
+          &lane);
+      if (code) throw std::runtime_error(kytestore_status_label(code));
+    }
+    std::unique_lock lock(mutex_);
+    completed_.wait(lock, [&] { return started_ == lanes_.size(); });
+    if (startup_failed_) throw std::bad_alloc();
+#else
     for (auto& lane : lanes_) lane.thread = std::thread(&PhysicalWorker::Execute, this, std::ref(lane));
+#endif
   } catch (...) {
     Stop();
     throw;
@@ -23,14 +75,19 @@ void PhysicalWorker::Stop() {
     std::lock_guard lock(mutex_);
     closing_ = true;
   }
-  issued_.notify_all();
+  for (auto& lane : lanes_) lane.issued.notify_one();
+#ifdef KYTE_META_PHOTON
+  kytestore_io_pool_destroy(scheduler_);
+#else
   for (auto& lane : lanes_)
     if (lane.thread.joinable()) lane.thread.join();
+#endif
+  executor_.SetInflight(0);
 }
 void PhysicalWorker::Execute(Lane& lane) {
   std::unique_lock lock(mutex_);
   for (;;) {
-    issued_.wait(lock, [&] { return closing_ || lane.state == State::Issued; });
+    lane.issued.wait(lock, [&] { return closing_ || lane.state == State::Issued; });
     if (closing_) return;
     lock.unlock();
     try {
@@ -66,7 +123,6 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
     {
       std::lock_guard lock(mutex_);
       if (stopping || Clock::now() >= dispatch_until) next = packets.size();
-      bool issued = false;
       for (auto& lane : lanes_) {
         if (lane.state == State::Complete) {
           std::move(lane.items.begin(), lane.items.end(), std::back_inserter(done));
@@ -76,11 +132,11 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
         if (lane.state == State::Idle && next < packets.size()) {
           lane.items.swap(packets[next++]);
           lane.state = State::Issued;
-          issued = true;
+          lane.issued.notify_one();
         }
         if (lane.state == State::Issued) window.busy.push_back(lane.items.front().work.target.replica.target);
       }
-      if (issued) issued_.notify_all();
+      executor_.SetInflight(window.busy.size());
     }
     // Persist available proofs without waiting for a slow peer. Small, immediately ready waves share a transaction.
     const auto now = Clock::now();

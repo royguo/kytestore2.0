@@ -198,7 +198,7 @@ void MetaServer::RunPhysicalLoop() {
     if (auto* service = Api()) {
       try {
         meta::PhysicalWorker worker(*service, service->Executor(), {namespace_id_, attempt_us}, report_.instance_id,
-                                    settings_.physical_workers, settings_.claim_lease_us);
+                                    settings_.physical_max_inflight, settings_.claim_lease_us);
         worker.Run(stopping_);
         return;
       } catch (const std::exception& e) {

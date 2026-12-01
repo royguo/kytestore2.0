@@ -2,6 +2,10 @@
 #include <condition_variable>
 #include <thread>
 
+#ifdef KYTE_HAS_PHOTON
+#include "../../src/client/cooperative_condition.h"
+#include "../../src/client/native_control.h"
+#endif
 #include "../../src/metaserver/background/physical_worker.h"
 #include "../../src/metaserver/background/work_claim.h"
 #include "metaserver_fixture.h"
@@ -14,6 +18,9 @@ static void DispatchPlanContract() {
   assert(WorkClaimWindow::ClaimLimit(16, false, false) == ServiceOptions::kMaxWorkClaim);
   assert(WorkClaimWindow::ClaimLimit(16, true, false) == 0);
   assert(WorkClaimWindow::ClaimLimit(16, true, true) == 16 * ServiceOptions::kPhysicalPerDisk);
+
+  assert(WorkClaimWindow::ClaimLimit(1, true, true) == 2);
+  assert(WorkClaimWindow::ClaimLimit(128, true, true) == ServiceOptions::kPressureClaimTickets);
 
   const ChunkServerTarget disk{"node-a", "ssd"}, other{"node-b", "ssd"};
   ReplicaWork seal{};
@@ -90,7 +97,11 @@ class DelayedSeals final : public ChunkControlClient {
   }
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }
   std::mutex mutex;
+#ifdef KYTE_HAS_PHOTON
+  kytestore::client::CooperativeCondition gate;
+#else
   std::condition_variable gate;
+#endif
   bool entered = false, released = false;
 };
 
@@ -213,7 +224,120 @@ static void PartialBatchContract() {
   assert(disks.packets == 3 && disks.retries == 1);
 }
 
+#ifdef KYTE_HAS_PHOTON
+// Model a slow discovery, many waiting disks and one failed attempt on the same scheduler.
+class ParkedDisks final : public PhysicalWorkQueue, public ChunkControlClient {
+ public:
+  static constexpr unsigned kDepth = ServiceOptions::kMaxPhysicalInflight;
+  static constexpr unsigned kTickets = kDepth + 9;
+  bool YieldToForeground() override { return false; }
+  Status ClaimReady(const Call&, std::string_view, uint32_t limit, std::vector<ReplicaWork>& out, bool& advanced,
+                    WorkClaimWindow* window) override {
+    out.clear();
+    window->assignment.clear();
+    window->packets.clear();
+    while (issued < kTickets && out.size() < limit) {
+      ReplicaWork w{};
+      w.ticket.task_id = issued + 1;
+      w.ticket.claim_generation = 1;
+      w.target.replica.target = {"node", std::to_string(issued / 2)};
+      w.action = DeleteWork{};
+      if (!window->Assign(w)) break;
+      ++issued;
+      out.push_back(std::move(w));
+    }
+    advanced = !out.empty();
+    return {};
+  }
+  Status ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence&) override {
+    const auto task = w.ticket.task_id;
+    assert(kytestore_io_current() && kytestore_client_exchange_deadline(task) == 0);
+    {
+      std::lock_guard lock(mutex);
+      if (!active) owner = std::this_thread::get_id();
+      assert(std::this_thread::get_id() == owner);
+      assert(++active <= kDepth);
+      assert(++per_disk[w.target.replica.target.disk_id] <= ServiceOptions::kPhysicalPerDisk);
+      progress.notify_all();
+    }
+    if (task == 1) {
+      // A blocking transport dependency must leave the Photon owner free to issue the other 127 packets.
+      auto result = kytestore::client::NativeControl::Call([&]() -> Status {
+        assert(!kytestore_io_current() && std::this_thread::get_id() != owner);
+        std::unique_lock lock(mutex);
+        progress.wait(lock, [&] { return released; });
+        return {};
+      });
+      assert(result.ok());
+    } else {
+      std::unique_lock lock(mutex);
+      parked.wait(lock, [&] { return released; });
+    }
+    assert(kytestore_client_exchange_deadline(0) == task);
+    std::lock_guard lock(mutex);
+    --active;
+    --per_disk[w.target.replica.target.disk_id];
+    if (task == 2) throw std::bad_alloc();
+    return {};
+  }
+  Status ReportResults(const Call&, std::span<WorkResult> results) override {
+    std::lock_guard lock(mutex);
+    for (const auto& r : results) {
+      const auto id = r.work.ticket.task_id;
+      assert(id && id <= kTickets && !reported[id - 1]);
+      assert(r.executed.code == (id == 2 ? KYTESTORE_OUT_OF_MEMORY : KYTESTORE_OK));
+      reported[id - 1] = true;
+      ++completions;
+    }
+    progress.notify_all();
+    return {};
+  }
+  Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override { return {KYTESTORE_UNSUPPORTED}; }
+  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
+                              InventoryPage&) override {
+    return {KYTESTORE_UNSUPPORTED};
+  }
+  Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }
+
+  unsigned issued = 0, active = 0, completions = 0;
+  std::array<bool, kTickets> reported{};
+  std::map<std::string, unsigned> per_disk;
+  std::thread::id owner;
+  std::mutex mutex;
+  std::condition_variable progress;
+  kytestore::client::CooperativeCondition parked;
+  bool released = false;
+};
+
+static void InflightContract() {
+  ParkedDisks disks;
+  PhysicalExecutor execute(disks);
+  PhysicalWorker worker(disks, execute, {1, 1000000}, "depth", disks.kDepth, 1000000);
+  std::atomic<bool> stop{};
+  std::thread pump([&] { worker.Run(stop); });
+  std::unique_lock lock(disks.mutex);
+  assert(disks.progress.wait_for(lock, std::chrono::seconds(5), [&] { return disks.active == disks.kDepth; }));
+  assert(!disks.completions && execute.Inflight() == disks.kDepth);
+  disks.released = true;
+  disks.parked.notify_all();
+  disks.progress.notify_all();
+  assert(disks.progress.wait_for(lock, std::chrono::seconds(5), [&] { return disks.completions == disks.kTickets; }));
+  stop = true;
+  lock.unlock();
+  pump.join();
+  assert(!execute.Inflight() && execute.PeakInflight() == disks.kDepth);
+}
+#endif
+#ifdef KYTE_TEST_METASERVER
+void ColdDiskContract();
+#endif
 void SealWorkerContract() {
+#ifdef KYTE_TEST_METASERVER
+  ColdDiskContract();
+#endif
+#ifdef KYTE_HAS_PHOTON
+  InflightContract();
+#endif
   DispatchPlanContract();
   MixedReceiptContract();
   PartialBatchContract();

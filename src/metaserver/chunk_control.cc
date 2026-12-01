@@ -4,6 +4,7 @@
 #include <photon/photon.h>
 #include <photon/thread/thread.h>
 
+#include "../client/native_control.h"
 #include "kyte/internal_chunk_client.h"
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/tail_verification.h"
@@ -32,36 +33,13 @@ Status ChunkControl::SealBatch(const Call& call, const ReplicaSlot& slot,
 
 Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEvidence& evidence) {
   if (const auto* verify = std::get_if<VerifyTailWork>(&work.action)) {
-    PhysicalAttempt attempt(call.timeout_us);
-    VerifiedTail proof;
-    auto read = [&](const ReplicaSlot& unit, uint64_t offset, size_t length, std::string& bytes) -> Status {
-      PhysicalAttempt per_disk(std::max<uint64_t>(
-          1, std::min(attempt.limit.Remaining(),
-                      call.timeout_us / (verify->plan.ec.data_units + verify->plan.ec.parity_units))));
-      std::shared_ptr<kytestore::ChunkSdk> disk;
-      auto s = disks_.Get(call, unit, per_disk.limit, disk);
-      if (!s.ok()) return s;
-      bytes.resize(length);
-      uint64_t got = 0;
-      s = disk->ReadUnitInto(unit.unit_chunk_id, unit.unique_id, offset, bytes.data(), length, got);
-      if (!s.ok()) return s;
-      if (got != length) return {KYTESTORE_CORRUPTION, "short frozen tail source"};
-      if (unit.role == UnitRole::Redo) {
-        std::string equation;
-        if (!protocol::UawTail::Parity(bytes, verify->cut, work.target.chunk.chunk_id, verify->plan.ec, unit.ordinal,
-                                       equation))
-          return {KYTESTORE_CRC_FAILED, "frozen redo differs from the selected tail"};
-        bytes.swap(equation);
-      }
-      return {};
-    };
-    auto s = TailVerification::Verify(*verify, attempt.limit, read, proof);
-    if (s.ok()) evidence = std::move(proof);
-    return s;
+    return VerifyTail(call, work, *verify, evidence);
   }
   if (work.Operation() == ReplicaWork::CheckChunk || work.Operation() == ReplicaWork::Install ||
-      work.Operation() == ReplicaWork::Cleanup)
-    return InspectBinding(call, work, evidence);
+      work.Operation() == ReplicaWork::Cleanup) {
+    const v2::local::IoDeadline limit(call.timeout_us);
+    return kytestore::client::NativeControl::Call([&] { return InspectBinding(call, work, limit, evidence); });
+  }
   const auto& slot = work.target.replica;
   auto* seal = std::get_if<SealWork>(&work.action);
   const auto* remove = std::get_if<DeleteWork>(&work.action);
@@ -197,11 +175,48 @@ bool ChunkControl::EndpointUnavailable(const kytestore::client::Result& r) {
       return r.code == Code::kIoTimeout || r.code == Code::kDeadlineExceeded;
   }
 }
-Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, WorkEvidence& evidence) {
+Status ChunkControl::VerifyTail(const Call& call, const ReplicaWork& work, const VerifyTailWork& verify,
+                                WorkEvidence& evidence) {
+  PhysicalAttempt attempt(call.timeout_us);
+  VerifiedTail proof;
+  auto read = [&](const ReplicaSlot& unit, uint64_t offset, size_t length, std::string& bytes) -> Status {
+    PhysicalAttempt per_disk(
+        std::max<uint64_t>(1, std::min(attempt.limit.Remaining(),
+                                       call.timeout_us / (verify.plan.ec.data_units + verify.plan.ec.parity_units))));
+    std::shared_ptr<kytestore::ChunkSdk> disk;
+    auto s = disks_.Get(call, unit, per_disk.limit, disk);
+    if (!s.ok()) return s;
+    bytes.resize(length);
+    uint64_t got = 0;
+    s = disk->ReadUnitInto(unit.unit_chunk_id, unit.unique_id, offset, bytes.data(), length, got);
+    if (!s.ok()) return s;
+    if (got != length) return {KYTESTORE_CORRUPTION, "short frozen tail source"};
+    if (unit.role == UnitRole::Redo)
+      return kytestore::client::NativeControl::Call([&]() -> Status {
+        std::string equation;
+        if (!protocol::UawTail::Parity(bytes, verify.cut, work.target.chunk.chunk_id, verify.plan.ec, unit.ordinal,
+                                       equation))
+          return {KYTESTORE_CRC_FAILED, "frozen redo differs from the selected tail"};
+        bytes.swap(equation);
+        return {};
+      });
+    return {};
+  };
+  auto s = TailVerification::Verify(verify, attempt.limit, read, proof, [](const std::function<Status()>& compute) {
+    return kytestore::client::NativeControl::Call(compute);
+  });
+  if (s.ok()) evidence = std::move(proof);
+  return s;
+}
+Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, const v2::local::IoDeadline& limit,
+                                    WorkEvidence& evidence) {
   using kytestore::client::Code;
   const auto& slot = work.target.replica;
   const auto kind = work.Operation();
-  const v2::local::IoDeadline limit(call.timeout_us);
+  if (limit.Expired()) {
+    if (call.reply_hint) call.reply_hint->scope = control::FailureScope::Dependency;
+    return {KYTESTORE_DEADLINE_EXCEEDED, "inspection deadline before RS lookup"};
+  }
   auto status = [](const kytestore::client::Result& r) -> Status {
     return {static_cast<kytestore_status_t>(r.code), r.message, static_cast<kytestore_status_t>(r.cause)};
   };
@@ -218,7 +233,7 @@ Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, W
     }
     return status(r);
   }
-  // The native MS worker owns this Photon runtime and the short-lived inspection connection.
+  // The native control worker owns this runtime and the short-lived identity-checked inspection connection.
   const bool init = !photon::CURRENT;
   if (init && photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) < 0)
     return {KYTESTORE_INTERNAL, "cannot start physical inspection runtime"};

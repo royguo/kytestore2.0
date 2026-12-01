@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
     std::cout << "Usage: kytestore_metaserver schema {apply|check} | serve --rootserver-endpoints=IPv4:port[,..] "
                  "[--listen=IPv4] [--port=N] [--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
                  "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N] "
-                 "[--writer-group-window=0..64] [--physical-workers=N] [--id-batch-size=N] [--id-low-watermark=N] "
+                 "[--writer-group-window=0..64] [--physical-max-inflight=N] [--id-batch-size=N] [--id-low-watermark=N] "
                  "[--metadata-gc-interval-seconds=N]\n       "
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n";
     return command == "--help" ? 0 : 2;
@@ -51,8 +51,9 @@ int main(int argc, char** argv) {
       network.metadata_gc_interval_seconds = n;
     else if (key == "--writer-group-window" && n <= meta::GroupGrant::kMaxWindow)
       options.writer_group_window = n;
-    else if (key == "--physical-workers" && n && n <= meta::ServiceOptions::kMaxPhysicalWorkers)
-      options.physical_workers = n;
+    else if ((key == "--physical-max-inflight" || key == "--physical-workers") && n &&
+             n <= meta::ServiceOptions::kMaxPhysicalInflight)
+      options.physical_max_inflight = n;
     else if (key == "--id-batch-size" && n)
       options.id_batch_size = n;
     else if (key == "--id-low-watermark")
@@ -118,7 +119,7 @@ int main(int argc, char** argv) {
   sigaddset(&signals, SIGINT);
   sigaddset(&signals, SIGTERM);
   if (pthread_sigmask(SIG_BLOCK, &signals, nullptr)) return 1;
-  meta::ChunkControl chunks(roots, root_seeds, options.physical_workers);
+  meta::ChunkControl chunks(roots, root_seeds, options.physical_max_inflight);
   v2::MetaServer server;
   auto s = server.Initialize(db, network, chunks, options);
   if (s.ok()) s = server.Start();

@@ -24,7 +24,7 @@ std::string TailVerification::Parity(std::string_view bytes, uint32_t packet, ui
   return equation;
 }
 Status TailVerification::Verify(const VerifyTailWork& w, const v2::local::IoDeadline& deadline, const Read& read,
-                                VerifiedTail& out) {
+                                VerifiedTail& out, Compute compute) {
   const auto& p = w.plan;
   const auto& cut = w.cut;
   const size_t k = p.ec.data_units, formal = k + p.ec.parity_units;
@@ -62,25 +62,29 @@ Status TailVerification::Verify(const VerifyTailWork& w, const v2::local::IoDead
     fetched |= bit;
     rows.push_back(row);
     if (rows.size() >= k && verified.empty()) {
-      failure = protocol::UawTail::RestoreWithNewest(cut, p.ec, pieces, rows, zeros, deadline, verified);
+      failure = compute(
+          [&] { return protocol::UawTail::RestoreWithNewest(cut, p.ec, pieces, rows, zeros, deadline, verified); });
       if (!failure.ok() && failure.code != KYTESTORE_CRC_FAILED) return failure;
     }
   }
   if (verified.empty()) return failure;
-  VerifiedTail proof{w.sources, std::vector<Digest>(formal)};
-  for (const auto& slot : p.replicas) {
-    const bool data = slot.role == UnitRole::Data;
-    if ((!data && slot.role != UnitRole::Redo) || (data && slot.ordinal >= used)) continue;
-    const auto row = data ? slot.ordinal : k + slot.ordinal;
-    auto& expected = proof.hashes[row];
-    expected = data ? Hash(std::string_view(verified).substr(size_t(row) * p.packet_bytes, p.packet_bytes))
-                    : Hash(Parity(verified, p.packet_bytes, k, slot.ordinal));
-    const uint64_t bit = UINT64_C(1) << slot.slot;
-    if (!(fetched & bit) || observed[row] != expected) proof.matching &= ~bit;
-  }
-  if (!FrozenQuorum::CoversTail(p, cut, proof.matching))
-    return {KYTESTORE_UNAVAILABLE, "verified partial tail has insufficient routes for earlier complete stripes"};
-  out = std::move(proof);
-  return {};
+  return compute([&]() -> Status {
+    if (deadline.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "frozen tail verification deadline"};
+    VerifiedTail proof{w.sources, std::vector<Digest>(formal)};
+    for (const auto& slot : p.replicas) {
+      const bool data = slot.role == UnitRole::Data;
+      if ((!data && slot.role != UnitRole::Redo) || (data && slot.ordinal >= used)) continue;
+      const auto row = data ? slot.ordinal : k + slot.ordinal;
+      auto& expected = proof.hashes[row];
+      expected = data ? Hash(std::string_view(verified).substr(size_t(row) * p.packet_bytes, p.packet_bytes))
+                      : Hash(Parity(verified, p.packet_bytes, k, slot.ordinal));
+      const uint64_t bit = UINT64_C(1) << slot.slot;
+      if (!(fetched & bit) || observed[row] != expected) proof.matching &= ~bit;
+    }
+    if (!FrozenQuorum::CoversTail(p, cut, proof.matching))
+      return {KYTESTORE_UNAVAILABLE, "verified partial tail has insufficient routes for earlier complete stripes"};
+    out = std::move(proof);
+    return {};
+  });
 }
 }  // namespace kyte::meta

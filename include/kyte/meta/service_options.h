@@ -21,10 +21,11 @@ struct ServiceOptions {
   uint64_t id_batch_size =
       1'000'000;  // IDs per background refill. A wider contiguous request raises that refill's size.
   uint64_t id_low_watermark = 100'000;  // Remaining IDs that trigger prefetch. Zero refills on exhaustion.
-  static constexpr unsigned kMaxPhysicalWorkers = 32;
+  static constexpr unsigned kMaxPhysicalInflight = 128;  // Maximum outstanding MS physical packets across all disks.
   static constexpr unsigned kPressureClaimIntervalMs = 250;  // Minimum time between claims under foreground pressure.
   static constexpr uint32_t kMaxWorkClaim = 256;  // Maximum tickets in one physical claim transaction and local page.
-  unsigned physical_workers = 16;  // Maximum concurrent blocking control calls per MS, independent of SDK workers.
+  static constexpr unsigned kPressureClaimTickets = 32;  // Maximum tickets per claim while the foreground pool is busy.
+  unsigned physical_max_inflight = kMaxPhysicalInflight;  // Concurrent physical packets per MS, independent of SDK I/O.
   static constexpr unsigned kPhysicalPerDisk = 2;  // Concurrent maintenance calls admitted per healthy target disk.
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
   static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;

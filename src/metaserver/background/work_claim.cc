@@ -24,7 +24,7 @@ std::optional<size_t> WorkClaimWindow::SelectPacket(std::span<const Target> busy
 uint32_t WorkClaimWindow::ClaimLimit(size_t free_lanes, bool foreground_pressure, bool pressure_turn_due) {
   if (!free_lanes || (foreground_pressure && !pressure_turn_due)) return 0;
   if (!foreground_pressure) return ServiceOptions::kMaxWorkClaim;
-  return std::min<size_t>(ServiceOptions::kMaxWorkClaim, free_lanes * ServiceOptions::kPhysicalPerDisk);
+  return std::min<size_t>(ServiceOptions::kPressureClaimTickets, free_lanes * ServiceOptions::kPhysicalPerDisk);
 }
 
 bool WorkClaimWindow::Assign(const ReplicaWork& work) {

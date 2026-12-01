@@ -20,7 +20,7 @@ if(KYTE_ENABLE_MYSQL)
     endif()
     kyte_experiment(kyte_metaserver_mapping_probe metaserver_mapping_probe.cc kyte_rootserver kyte_meta_chunk_control)
     target_sources(kyte_metaserver_mapping_probe PRIVATE
-      "${PROJECT_SOURCE_DIR}/src/sdk/blob_directory.cc" "${PROJECT_SOURCE_DIR}/src/sdk/blob_control_executor.cc")
+      "${PROJECT_SOURCE_DIR}/src/sdk/blob_directory.cc")
     target_include_directories(kyte_metaserver_mapping_probe PRIVATE
       "${PROJECT_SOURCE_DIR}/src/sdk" "${PROJECT_SOURCE_DIR}/src/metaserver")
     target_compile_definitions(kyte_metaserver_mapping_probe PRIVATE KYTE_BLOB_DATA_CLIENT=1)

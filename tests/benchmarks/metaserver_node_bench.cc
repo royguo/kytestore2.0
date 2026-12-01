@@ -11,7 +11,11 @@
 #include <stdexcept>
 #include <thread>
 
+#ifdef KYTE_HAS_PHOTON
+#include "../../src/client/sdk_runtime.h"
+#endif
 #include "../../src/sdk/blob_directory.h"
+#include "kyte/io_deadline.h"
 #include "kyte/meta/sql_store.h"
 #include "kyte/metaserver.h"
 #include "kytestore/system_util.h"
@@ -30,12 +34,16 @@ static void Check(const auto& status) {
   if (!status.ok()) throw std::runtime_error(status.message);
 }
 
-// The data-plane dependency immediately attests to the expected physical end. The production MS still
+// The data-plane dependency attests to the expected physical end after the configured disk latency. The MS still
 // has to claim every ticket, validate its identity, store the receipt and advance the durable slot state.
 class ReadyDisks final : public ChunkControlClient {
  public:
+  explicit ReadyDisks(uint64_t delay_us) : delay_us_(delay_us) {}
+  uint32_t Peak() const { return peak_.load(); }
+
   static uint64_t Uid(const ReplicaSlot& slot) { return 16 * slot.unit_chunk_id + slot.slot + 1; }
   Status ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& evidence) override {
+    WaitForDisk();
     const auto* seal = std::get_if<SealWork>(&w.action);
     const auto& slot = w.target.replica;
     if (!seal || slot.unique_id != Uid(slot) || !w.ticket.decision_revision ||
@@ -46,6 +54,7 @@ class ReadyDisks final : public ChunkControlClient {
   }
   Status SealBatch(const Call&, const ReplicaSlot&, std::span<const protocol::DiskSeal> items,
                    uint64_t& mask) override {
+    WaitForDisk();
     mask = 0;
     for (size_t i = 0; i < items.size(); ++i) {
       const auto& unit = items[i];
@@ -74,6 +83,26 @@ class ReadyDisks final : public ChunkControlClient {
     }
     return p;
   }
+
+ private:
+  // Model one asynchronous response per packet. The same latency parks a Photon caller or sleeps a native caller.
+  void WaitForDisk() {
+    if (!delay_us_) return;
+    const auto active = active_.fetch_add(1, std::memory_order_relaxed) + 1;
+    auto peak = peak_.load(std::memory_order_relaxed);
+    while (peak < active && !peak_.compare_exchange_weak(peak, active, std::memory_order_relaxed)) {
+    }
+#ifdef KYTE_HAS_PHOTON
+    if (auto* task = kytestore_io_current()) {
+      const kyte::v2::local::IoDeadline delay(delay_us_);
+      while (auto left = delay.Remaining()) kytestore_io_park(task, left);
+    } else
+#endif
+      std::this_thread::sleep_for(std::chrono::microseconds(delay_us_));
+    active_.fetch_sub(1, std::memory_order_relaxed);
+  }
+  const uint64_t delay_us_;
+  std::atomic<uint32_t> active_{}, peak_{};
 };
 
 struct Handle {
@@ -272,7 +301,10 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
             "benchmark requires a private empty catalog");
     return {};
   }));
-  ReadyDisks disks;
+  uint64_t disk_delay_us = 0;
+  if (const auto* value = std::getenv("KYTE_BENCH_DISK_DELAY_US"))
+    Require(SystemUtil::ParseUnsigned(value, disk_delay_us) && disk_delay_us <= 1000000, "invalid disk latency");
+  ReadyDisks disks(disk_delay_us);
   kyte::v2::MetaServer host;
   kyte::v2::MetaServerNetworkOptions network;
   if (const auto* value = std::getenv("KYTE_BENCH_MS_RPC_WORKERS")) {
@@ -284,7 +316,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   network.rootserver_endpoints = seeds;
   network.port = 0;
   ServiceOptions service;
-  service.physical_workers = workers;
+  service.physical_max_inflight = workers;
   service.writer_group_window = window;
   Check(host.Initialize(options, network, disks, service, &store));
   Check(host.Start());
@@ -426,6 +458,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     std::cout << "stage_" << stage << ',' << counter("kytestore_metaserver_physical_stage_calls_total" + label) << ','
               << counter("kytestore_metaserver_physical_stage_microseconds_total" + label) / 1e6 << ",,,\n";
   }
+  if (disk_delay_us) std::cout << "peak_disk_packets," << disks.Peak() << ",,,,\n";
   std::cerr << metrics;
   host.Close();
   return 0;
@@ -434,19 +467,19 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
 
 int main(int argc, char** argv) try {
   const kyte::meta::ServiceOptions defaults;
-  uint64_t callers = 0, count = 0, stripe = 0, workers = defaults.physical_workers,
+  uint64_t callers = 0, count = 0, stripe = 0, workers = defaults.physical_max_inflight,
            window = defaults.writer_group_window, expected_mib = 0;
   if ((argc < 6 || argc > 9) || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 4096 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
       (argc >= 7 && (!kytestore::SystemUtil::ParseUnsigned(argv[6], workers) || !workers ||
-                     workers > kyte::meta::ServiceOptions::kMaxPhysicalWorkers)) ||
+                     workers > kyte::meta::ServiceOptions::kMaxPhysicalInflight)) ||
       (argc >= 8 &&
        (!kytestore::SystemUtil::ParseUnsigned(argv[7], window) || window > kyte::meta::GroupGrant::kMaxWindow)) ||
       (argc == 9 && (!kytestore::SystemUtil::ParseUnsigned(argv[8], expected_mib) || expected_mib > (128U << 10))))
     throw std::invalid_argument(
-        "expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_WORKERS "
+        "expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_MAX_INFLIGHT "
         "[GROUP_WINDOW "
         "[EXPECTED_MIB]]]");
   return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]), callers, count, stripe, workers,

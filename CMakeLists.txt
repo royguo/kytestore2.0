@@ -91,7 +91,7 @@ target_link_libraries(kyte_recovery_read_planner PRIVATE kyte_meta_api)
 set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kytestore_sdk_cpp SHARED
-  src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_control_executor.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
+  src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
   src/sdk/blob_io.cc src/sdk/blob_close.cc src/sdk/blob_resize.cc src/sdk/blob_private_groups.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
   src/sdk/blob_reader.cc src/sdk/blob_recovery_read.cc src/sdk/blob_read_batch.cc
   src/sdk/blob_read_maps.cc)
@@ -244,8 +244,10 @@ find_package(CURL 7.85 REQUIRED)
 
   target_compile_definitions(kytestore_sdk_cpp PRIVATE KYTE_BLOB_DATA_CLIENT=1)
   target_link_libraries(kytestore_sdk_cpp PRIVATE kytestore_client)
-  add_library(kytestore_client SHARED src/client/client_c.cc src/client/disk_resolver.cc src/client/sdk_runtime.cc)
+  add_library(kytestore_client SHARED src/client/client_c.cc src/client/disk_resolver.cc src/client/sdk_runtime.cc src/client/native_control.cc)
   target_link_libraries(kytestore_client PRIVATE kytestore_client_core)
+  target_link_libraries(kyte_metaserver PRIVATE kytestore_client)
+  target_compile_definitions(kyte_metaserver PRIVATE KYTE_META_PHOTON=1)
   set(chunk_client_headers ${CMAKE_INSTALL_LIBDIR}/kytestore/internal/include)
   target_include_directories(kytestore_client PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>

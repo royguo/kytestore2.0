@@ -60,7 +60,7 @@ option(KYTE_TEST_POSTGRES_INTEGRATION "Run integration cases against a disposabl
 if(KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION)
   target_sources(kytestore_ut PRIVATE sql_transactions.cc)
   if(KYTE_ENABLE_SPDK)
-    target_sources(kytestore_ut PRIVATE blob_cluster_test.cc)
+    target_sources(kytestore_ut PRIVATE blob_cluster_test.cc metaserver_control_disks_test.cc)
     target_link_libraries(kytestore_ut PRIVATE kyte_meta_chunk_control)
     add_dependencies(kytestore_ut kytestore_metaserver)
     target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_METASERVER="$<TARGET_FILE:kytestore_metaserver>")

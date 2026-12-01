@@ -18,8 +18,9 @@ Status BlobRpc::ReadWorkMetrics(uint64_t scope, const root::ChunkServerEndpoint&
   auto r = protocol::NativeControl::Send(endpoint, frame, deadline, sent, [&](int fd) -> root::Result {
     Wire::Header reply;
     std::string data;
+    // Decode enforces the shared maximum body size before Receive allocates the metrics snapshot.
     if (!protocol::ControlSocket::Transfer(fd, frame, false, deadline) || !Wire::Decode(frame, reply) ||
-        reply.op != request.op || reply.scope != scope || reply.id != request.id || reply.size > 8192 ||
+        reply.op != request.op || reply.scope != scope || reply.id != request.id ||
         !Wire::Receive(fd, reply, data, deadline))
       return {root::Code::kUnavailable, "incomplete MS metrics response"};
     try {

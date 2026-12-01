@@ -28,6 +28,13 @@ class PhysicalExecutor {
   explicit PhysicalExecutor(ChunkControlClient& chunks) : chunks_(chunks) {}
   void ExecuteBatch(const Call&, std::span<WorkResult>);
   void ExecuteWork(const Call&, WorkResult&);
+  // Called by the single claim coordinator when it hands off packets or collects their results.
+  void SetInflight(unsigned packets) {
+    inflight_.store(packets, std::memory_order_relaxed);
+    if (packets > peak_.load(std::memory_order_relaxed)) peak_.store(packets, std::memory_order_relaxed);
+  }
+  unsigned Inflight() const { return inflight_.load(std::memory_order_relaxed); }
+  unsigned PeakInflight() const { return peak_.load(std::memory_order_relaxed); }
   uint64_t Calls() const { return calls_.load(std::memory_order_relaxed); }
   uint64_t ElapsedUs() const { return elapsed_us_.load(std::memory_order_relaxed); }
   uint64_t SealBatches() const { return seal_batches_.load(std::memory_order_relaxed); }
@@ -35,6 +42,7 @@ class PhysicalExecutor {
 
  private:
   ChunkControlClient& chunks_;
+  std::atomic<unsigned> inflight_{}, peak_{};
   std::atomic<uint64_t> calls_{}, elapsed_us_{}, seal_batches_{}, seal_slots_{};
 };
 }  // namespace kyte::meta

@@ -1,26 +1,36 @@
 #include "control_disks.h"
 
+#include "../client/native_control.h"
 #include "kyte/meta/service.h"
 
 namespace kyte::meta {
 Status ControlDisks::Dial(const Call& call, const ReplicaSlot& slot, const v2::local::IoDeadline& limit, Entry& entry) {
   root::ChunkServerEndpoint endpoint;
-  auto r = roots_.Resolve(slot.target.node_id, slot.target.disk_id, endpoint, limit.Remaining());
-  if (!r.ok()) {
-    entry.dependency = r.control_hint.scope != control::FailureScope::Request || r.transport_failure ||
-                       (r.code != root::Code::kUnavailable && r.code != root::Code::kNotFound);
-    return {static_cast<kytestore_status_t>(r.code), std::move(r.message)};
-  }
-  try {
-    std::call_once(init_, [&] {
-      kytestore_io_pool* pool = nullptr;
-      auto code = kytestore_io_pool_create(kNetworkThreads, depth_, &pool);
-      if (code) throw Status{code, "MS physical client runtime unavailable"};
-      pool_.reset(pool);
-    });
-  } catch (const Status& failure) {
-    return failure;
-  }
+  // RS uses a blocking transport. Dial on a native worker so unrelated warm disks keep issuing RPCs.
+  // Include any wait for that worker in the original attempt deadline.
+  entry.dependency = true;
+  auto found = kytestore::client::NativeControl::Call([&]() -> Status {
+    if (limit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "discovery deadline before RS lookup"};
+    auto r = roots_.Resolve(slot.target.node_id, slot.target.disk_id, endpoint, limit.Remaining());
+    if (!r.ok()) {
+      entry.dependency = r.control_hint.scope != control::FailureScope::Request || r.transport_failure ||
+                         (r.code != root::Code::kUnavailable && r.code != root::Code::kNotFound);
+      return {static_cast<kytestore_status_t>(r.code), std::move(r.message)};
+    }
+    try {
+      std::call_once(init_, [&] {
+        kytestore_io_pool* pool = nullptr;
+        auto code = kytestore_io_pool_create(kNetworkThreads, depth_, &pool);
+        if (code) throw Status{code, "MS physical client runtime unavailable"};
+        pool_.reset(pool);
+      });
+    } catch (const Status& failure) {
+      return failure;
+    }
+    return {};
+  });
+  if (!found.ok()) return found;
+  entry.dependency = false;
   if (limit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "physical connection deadline"};
   entry.resolver = {seeds_.c_str(), call.namespace_id};
   kytestore::ChunkSdkOptions options;
@@ -45,8 +55,10 @@ Status ControlDisks::Get(const Call& call, const ReplicaSlot& slot, const v2::lo
   if (it != entries_.end()) {
     entry = it->second;
     hits_.fetch_add(1, std::memory_order_relaxed);
-    if (!entry->ready.wait_for(lock, std::chrono::microseconds(limit.Remaining()), [&] { return !entry->opening; }))
+    if (!entry->ready.wait_for(lock, std::chrono::microseconds(limit.Remaining()), [&] { return !entry->opening; })) {
+      if (call.reply_hint) call.reply_hint->scope = control::FailureScope::Dependency;
       return {KYTESTORE_DEADLINE_EXCEEDED, "waiting for physical connection"};
+    }
   } else {
     if (entries_.size() == kMaxCachedDisks) {
       auto oldest = entries_.end();

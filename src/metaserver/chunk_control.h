@@ -22,7 +22,8 @@ class ChunkControl final : public ChunkControlClient {
 
  private:
   static bool EndpointUnavailable(const kytestore::client::Result&);
-  Status InspectBinding(const Call&, const ReplicaWork&, WorkEvidence&);
+  Status VerifyTail(const Call&, const ReplicaWork&, const VerifyTailWork&, WorkEvidence&);
+  Status InspectBinding(const Call&, const ReplicaWork&, const v2::local::IoDeadline&, WorkEvidence&);
   static Status ReplicaDigest(kytestore::ChunkSdk&, uint64_t id, uint64_t uid, uint64_t begin, uint64_t end, Digest&);
   root::RootServerClient& roots_;
   ControlDisks disks_;

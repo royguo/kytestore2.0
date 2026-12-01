@@ -41,7 +41,9 @@ def main(rs, ms, cs, blob, admin, *fio):
         assert f"disk={disk} node={node}" in run(admin, "topology")
         assert f"after={disk}" in run(admin, "disks", "--limit", "1")
         assert run(admin, "disks", "--after", disk) == ""
-        assert run(admin, "metrics", "--endpoint", "%s:%d" % endpoints[0]).endswith("# EOF\n")
+        metrics = run(admin, "metrics", "--endpoint", "%s:%d" % endpoints[0])
+        assert metrics.endswith("# EOF\n") and "kytestore_metaserver_physical_inflight_limit 128\n" in metrics
+        assert "kytestore_metaserver_physical_peak_inflight_packets " in metrics
         run(admin, "metrics", "--endpoint", "127.0.0.1:1", ok=False)
         assert run(admin, "logs", "--file", __file__, "--bytes", "16") == Path(__file__).read_text()[-16:]
         run(admin, "logs", "--file", __file__, "--bytes", "0", ok=False)

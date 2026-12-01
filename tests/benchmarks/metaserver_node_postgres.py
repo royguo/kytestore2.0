@@ -45,8 +45,8 @@ def run_trial(build, env, options, pg_pid):
             expect(port, disk.fields())
         command = [build / "metaserver_node_bench", f"127.0.0.1:{port}", options.workload,
                    str(options.clients), str(options.blobs), str(options.stripe_kib)]
-        if options.physical_workers is not None or options.group_window is not None:
-            command.append(str(options.physical_workers or 16))
+        if options.physical_max_inflight is not None or options.group_window is not None:
+            command.append(str(options.physical_max_inflight or 128))
         if options.group_window is not None:
             command.append(str(options.group_window))
         if options.expected_mib is not None:
@@ -59,6 +59,7 @@ def run_trial(build, env, options, pg_pid):
             benchmark_env["KYTE_PG_POOL_SIZE"] = str(options.ms_pool_size)
         if options.arrival_blobs_per_second is not None:
             benchmark_env["KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"] = str(options.arrival_blobs_per_second)
+        benchmark_env["KYTE_BENCH_DISK_DELAY_US"] = str(options.disk_delay_us)
         with subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True) as proc:
             lines = []
             timer = threading.Timer(240, proc.kill)
@@ -89,7 +90,8 @@ def main():
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
-    parser.add_argument("--physical-workers", choices=range(1, 33), type=int)
+    parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 129), type=int)
+    parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
     parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
     parser.add_argument("--ms-pool-size", type=int, help="MS PostgreSQL connection pool size")
     parser.add_argument("--arrival-blobs-per-second", type=int, help="offer mixed Blob lifecycles at a fixed rate")
@@ -101,6 +103,8 @@ def main():
     args = parser.parse_args()
     if args.expected_mib is not None and (args.group_window is None or not 0 <= args.expected_mib <= 128 * 1024):
         parser.error("a size hint requires a group window and must be between zero and 131072 MiB")
+    if not 0 <= args.disk_delay_us <= 1_000_000:
+        parser.error("disk latency must be between 0 and 1000000 microseconds")
     if args.ms_pool_size is not None and args.ms_pool_size < 1:
         parser.error("MS PostgreSQL pool size must be positive")
     if args.arrival_blobs_per_second is not None and (
@@ -122,8 +126,9 @@ def main():
                 entry = dict(round=trial, workload=args.workload, clients=args.clients, blobs=args.blobs,
                              stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,
                              pg_max_wal_mib=args.pg_max_wal_mib, **row)
-                if args.physical_workers is not None:
-                    entry["physical_workers"] = args.physical_workers
+                entry["disk_delay_us"] = args.disk_delay_us
+                if args.physical_max_inflight is not None:
+                    entry["physical_max_inflight"] = args.physical_max_inflight
                 if args.rpc_workers is not None:
                     entry["rpc_workers"] = args.rpc_workers
                 if args.ms_pool_size is not None:

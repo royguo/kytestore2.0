@@ -1,17 +1,17 @@
-#include "blob_control_executor.h"
-#ifdef KYTE_BLOB_DATA_CLIENT
 #include <array>
 #include <deque>
 #include <thread>
 
-namespace kytestore::blob {
+#include "cooperative_condition.h"
+
+namespace kytestore::client {
 class NativeControlWorkers {
  public:
   struct Task {
-    void (*run)(void*);      // Function executed by the control worker.
-    void* argument;          // Opaque function argument.
-    BlobCondition finished;  // Notifies the submitting coroutine.
-    bool done = false;       // The control operation completed.
+    void (*run)(void*);             // Function executed by the control worker.
+    void* argument;                 // Opaque function argument.
+    CooperativeCondition finished;  // Notifies the submitting coroutine.
+    bool done = false;              // The control operation completed.
   };
   NativeControlWorkers() {
     try {
@@ -22,7 +22,7 @@ class NativeControlWorkers {
     }
   }
   ~NativeControlWorkers() { Stop(); }
-  int Call(Task& task) {
+  kytestore_status_t Call(Task& task) {
     std::unique_lock lock(mutex_);
     if (queue_.size() >= 1024) return KYTESTORE_BUSY;
     queue_.push_back(&task);
@@ -61,10 +61,18 @@ class NativeControlWorkers {
   std::deque<Task*> queue_;
   bool stopping_ = false;
 };
-int BlobControlExecutor::Run(void (*run)(void*), void* arg) {
-  static NativeControlWorkers workers;
-  NativeControlWorkers::Task task{run, arg};
-  return workers.Call(task);
+}  // namespace kytestore::client
+
+kytestore_status_t kytestore_io_call_native(void (*run)(void*), void* arg) {
+  using kytestore::client::NativeControlWorkers;
+  if (!run) return KYTESTORE_INVALID_ARGUMENT;
+  try {
+    static NativeControlWorkers workers;
+    NativeControlWorkers::Task task{run, arg};
+    return workers.Call(task);
+  } catch (const std::bad_alloc&) {
+    return KYTESTORE_OUT_OF_MEMORY;
+  } catch (const std::system_error&) {
+    return KYTESTORE_UNAVAILABLE;
+  }
 }
-}  // namespace kytestore::blob
-#endif

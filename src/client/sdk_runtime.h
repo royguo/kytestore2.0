@@ -4,8 +4,7 @@
 
 #include "kytestore/c/client.h"
 
-// Private ABI between the Blob SDK and the Chunk Client. Photon types and
-// coroutine stacks stay in the Client DSO.
+// Private ABI for the SDK and MS physical scheduler. Photon types and coroutine stacks stay in the Client DSO.
 struct kytestore_io_pool;
 struct kytestore_io_context {
   void* waiter;                      // Wait mechanism for this coroutine.
@@ -30,6 +29,8 @@ KYTESTORE_CLIENT_API kytestore_io_stats kytestore_io_pool_stats(const kytestore_
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_post(kytestore_io_pool*, size_t stack_size, kytestore_io_job,
                                                           void*);
 KYTESTORE_CLIENT_API kytestore_io_context* kytestore_io_current();
+// Synchronously borrow a native worker for a blocking transport. The callback must contain its exceptions.
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_call_native(void (*run)(void*), void*);
 // UINT64_MAX reads the current value. Zero disables the receipt extension.
 KYTESTORE_CLIENT_API uint64_t kytestore_client_exchange_receipt_deadline(uint64_t until);
 KYTESTORE_CLIENT_API void kytestore_io_park(kytestore_io_context*, uint64_t timeout_us);

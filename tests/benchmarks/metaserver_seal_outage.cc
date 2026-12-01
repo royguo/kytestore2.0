@@ -29,6 +29,10 @@ static int Run(std::string seeds) {
   BlobAppendResult result;
   Check(writer.Append(payload, result));
   if (result.offset || result.length != payload.size()) throw std::runtime_error("unexpected Append receipt");
+  // Publish the writer's private Group before consulting the catalog to identify the disk to pause.
+  uint64_t published_end = 0;
+  Check(writer.Sync(published_end));
+  if (published_end != payload.size()) throw std::runtime_error("unexpected Sync position");
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   const Call call{id.high, 2'000'000};
