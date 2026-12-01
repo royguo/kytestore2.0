@@ -117,12 +117,13 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     out = {};  // Discard unpublished outputs, including Close hints, on a transaction retry.
     completed = false;
     OperationRecord record{method, digest, Pending{1000}};
-    const bool group_change = method == MutationMethod::OpenWrite || method == MutationMethod::PrepareChunkGroup ||
-                              method == MutationMethod::CommitChunkGroup || method == MutationMethod::RefillGroups;
-    // Claim a new group operation by unique key before locking its Blob. Reading an absent receipt
-    // FOR UPDATE here would lock the same index gap for unrelated writers. A competing claim sees
-    // the original decision or resumes its pending operation after validating the argument digest.
-    const bool claimed = group_change && tx.InsertIfAbsent(key, record);
+    const bool publishes_groups = method == MutationMethod::OpenWrite || method == MutationMethod::PrepareChunkGroup ||
+                                  method == MutationMethod::CommitChunkGroup ||
+                                  method == MutationMethod::RefillGroups || method == MutationMethod::CloseWriter;
+    // Reserve the operation before materializing its Group tickets. An indexed read for a missing
+    // receipt can create a predicate dependency on unrelated concurrent publications. A duplicate
+    // still checks the caller's digest and reads the decision from the original transaction.
+    const bool claimed = publishes_groups && tx.InsertIfAbsent(key, record);
     if (!claimed) {
       auto result = replay(tx);
       if (!result.ok() || completed) return result;

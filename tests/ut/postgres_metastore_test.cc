@@ -786,6 +786,14 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
   assert(f.a->CloseWriter(close, w, closed).code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply);
   Ok(f.b->CloseWriter(close, w, closed));
   assert(std::get<AdoptedEnd>(closed).adopted_end == count);
+  // Replaying a reserved Close operation must validate its original arguments, even after another
+  // MS has published the decision. A conflicting replay cannot create more physical tickets.
+  auto conflicting = w;
+  ++conflicting.position.map_version;
+  Decision<AdoptedEnd> rejected;
+  assert(f.b->CloseWriter(close, conflicting, rejected).code == KYTESTORE_CONFLICT);
+  Ok(f.a->CloseWriter(close, w, closed));
+  assert(std::get<AdoptedEnd>(closed).adopted_end == count);
   Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
     assert(tx.Keys({Table::Mapping, id.low}, {Table::Mapping, id.low, UINT64_MAX}, count + 1).size() == count);
     assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, count * 3 + 1).size() == count * 3);
