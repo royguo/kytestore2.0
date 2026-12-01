@@ -1,0 +1,7 @@
+revision,round,stage_seconds,receipt_transactions,executes_per_receipt,savepoints,commits,data_mutations_per_receipt,receipt_pg_protocol_ms,mutation_parse_ms,mutation_bind_ms,mutation_execute_ms,task_upsert_parse_ms,task_upsert_bind_ms,task_upsert_execute_ms
+e735698,a,0.366,288,11.0,288,288,3.0,130.196,11.466,11.198,19.874,0,0,0
+89614ae,a,0.8062,288,10.0,288,288,2.0,272.535,40.972,28.165,53.268,32.992,22.445,42.877
+89614ae,b,0.7227,288,10.0,288,288,2.0,269.105,40.919,28.111,53.763,33.14,22.581,43.461
+e735698,b,0.73,288,11.0,288,288,3.0,181.101,17.404,15.484,25.673,0,0,0
+e735698,c,0.68,288,11.0,288,288,3.0,166.852,15.53,14.217,24.039,0,0,0
+89614ae,c,1.1724,288,10.0,288,288,2.0,319.172,46.554,31.266,57.691,36.584,24.513,45.404
