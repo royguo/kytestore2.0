@@ -122,6 +122,8 @@ def run_trial(build, env, options, pg_pid):
         # Vary only the MS. The independently started RS retains its normal database pool.
         benchmark_env = env.copy()
         benchmark_env["KYTE_BENCH_MS_INSTANCES"] = str(options.ms_instances)
+        if options.sync_before_close:
+            benchmark_env["KYTE_BENCH_SYNC_BEFORE_CLOSE"] = "1"
         if options.groups_per_blob is not None:
             benchmark_env["KYTE_BENCH_GROUPS_PER_BLOB"] = str(options.groups_per_blob)
         if options.read_opens_per_blob:
@@ -200,6 +202,8 @@ def main():
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--cpu-windows", action="store_true", help="sample live MS, PostgreSQL and driver CPU each second")
+    parser.add_argument("--sync-before-close", action="store_true",
+                        help="publish the writer EOF by Sync before measuring Close on the mixed workload")
     parser.add_argument("--read-opens-per-blob", type=int, default=0,
                         help="verify the just-published full map with this many independent OpenRead RPCs")
     parser.add_argument("--warmup-blobs", type=int, default=0,
@@ -229,6 +233,8 @@ def main():
         parser.error("a size hint requires a group window and must be between zero and 131072 MiB")
     if not 0 <= args.disk_delay_us <= 1_000_000:
         parser.error("disk latency must be between 0 and 1000000 microseconds")
+    if args.sync_before_close and args.workload != "mixed":
+        parser.error("--sync-before-close requires the mixed workload")
     if args.ms_pool_size is not None and args.ms_pool_size < 1:
         parser.error("MS PostgreSQL pool size must be positive")
     if args.arrival_blobs_per_second is not None and (
@@ -264,6 +270,8 @@ def main():
                 if args.rpc_workers is not None:
                     entry["rpc_workers"] = args.rpc_workers
                 entry["ms_instances"] = args.ms_instances
+                if args.sync_before_close:
+                    entry["sync_before_close"] = True
                 if args.ms_pool_size is not None:
                     entry["ms_pool_size"] = args.ms_pool_size
                 for key in ("pg_cpus", "ms_cpus", "driver_cpus"):

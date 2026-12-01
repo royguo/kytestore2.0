@@ -136,8 +136,13 @@ struct Handle {
 
 class Workload {
  public:
-  Workload(blob::BlobDirectory& directory, unsigned stripe_kib, uint64_t expected, unsigned groups)
-      : directory_(directory), stripe_(stripe_kib << 10), expected_(expected), groups_(groups) {}
+  Workload(blob::BlobDirectory& directory, unsigned stripe_kib, uint64_t expected, unsigned groups,
+           bool sync_before_close)
+      : directory_(directory),
+        stripe_(stripe_kib << 10),
+        expected_(expected),
+        groups_(groups),
+        sync_before_close_(sync_before_close) {}
   void Create(Handle& h, size_t i) {
     const auto name = "node-bench/" + std::to_string(i);
     auto begin = Clock::now();
@@ -222,6 +227,20 @@ class Workload {
       Prepare(h);
       Commit(h);
     }
+    if (sync_before_close_) {
+      const auto end = h.groups.size() * kGroup;
+      Decision<PublishedEnd> decision;
+      Request(Op::Sync, h, decision, h.writer, end);
+      const auto& published = std::get<PublishedEnd>(decision);
+      Require(published.published_end == end, "incorrect synced EOF");
+      h.writer.position.map_version = published.map_version;
+      // The SDK retains the last active tail after Sync. Earlier private Groups are already published.
+      if (h.writer.unpublished) {
+        h.writer.unpublished.emplace();
+        h.writer.unpublished->started = 1;
+        h.writer.position.sealed_prefix_end = end - kGroup;
+      }
+    }
     Close(h);
   }
   void ReadPublished(Handle& h, memory::InstanceBudget& budget) {
@@ -262,6 +281,7 @@ class Workload {
       if (s.code != KYTESTORE_BUSY || Clock::now() >= limit) {
         if (!s.ok()) throw std::runtime_error("MS RPC " + std::to_string(static_cast<unsigned>(op)) + ": " + s.message);
         if (op == Op::OpenWrite) h.rpc_us["rpc_open"].push_back(Micros(begin));
+        if (op == Op::Sync) h.rpc_us["rpc_sync"].push_back(Micros(begin));
         if (op == Op::Close || op == Op::CloseHandle) h.rpc_us["rpc_close"].push_back(Micros(begin));
         if (op == Op::RefillGroups) h.rpc_us["rpc_refill"].push_back(Micros(begin));
         return;
@@ -273,6 +293,7 @@ class Workload {
   uint32_t stripe_;
   uint64_t expected_;
   unsigned groups_;
+  const bool sync_before_close_;
 };
 
 static double CpuSeconds(clockid_t clock) {
@@ -404,7 +425,8 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   };
   memory::InstanceBudget memory(256u << 20);
   blob::BlobDirectory directory(memory, seeds, 5000);
-  Workload work(directory, stripe_kib, expected, static_cast<unsigned>(groups_per_blob));
+  Workload work(directory, stripe_kib, expected, static_cast<unsigned>(groups_per_blob),
+                std::getenv("KYTE_BENCH_SYNC_BEFORE_CLOSE") != nullptr);
   Handle warm;
   work.Create(warm, count);
   // The listener, SQL coordinator and Photon worker are running on the MS CPUs. Timed load threads inherit
