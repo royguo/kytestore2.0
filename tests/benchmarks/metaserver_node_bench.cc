@@ -7,6 +7,7 @@
 #include <barrier>
 #include <chrono>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -573,6 +574,18 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
       }
       return {};
     }));
+  }
+  // Export the writers' original bindings only after every Group and physical Seal has been verified.
+  // A separate load process can use these facts to check what the restarted MS publishes.
+  if (const auto* path = std::getenv("KYTE_BENCH_MAP_MANIFEST")) {
+    std::ofstream file(path);
+    for (const auto& h : writers) {
+      file << h.id.high << ' ' << h.id.low << ' ' << h.groups.size() * kGroup;
+      for (const auto group : h.groups) file << ' ' << group;
+      file << '\n';
+    }
+    file.close();
+    Require(bool(file), "cannot write the published map manifest");
   }
   std::map<std::string_view, std::vector<double>> samples;
   for (const auto& h : writers)

@@ -14,9 +14,11 @@ class TemporaryPostgres:
     DEFAULT_SHARED_BUFFERS_MIB = 32
     DEFAULT_MAX_WAL_MIB = 128
 
-    def __init__(self, *, shared_buffers_mib=DEFAULT_SHARED_BUFFERS_MIB, max_wal_mib=DEFAULT_MAX_WAL_MIB):
+    def __init__(self, *, shared_buffers_mib=DEFAULT_SHARED_BUFFERS_MIB, max_wal_mib=DEFAULT_MAX_WAL_MIB,
+                 max_connections=None):
         self.shared_buffers_mib = shared_buffers_mib
         self.max_wal_mib = max_wal_mib
+        self.max_connections = max_connections
         bindir = os.environ.get("KYTE_TEST_PG_BINDIR")
         if not bindir:
             initdb = shutil.which("initdb")
@@ -47,6 +49,8 @@ class TemporaryPostgres:
                         k in ("KYTE_TEST_PG_BINDIR", "KYTE_TEST_PG_DATA_ROOT", "KYTE_TEST_PG_SHAREDIR")}
             self.env.update(KYTE_TEST_PG_HOST="127.0.0.1", KYTE_TEST_PG_USER="kyte", KYTE_TEST_PG_PASSWORD=secret)
             with (self.data / "postgresql.conf").open("a") as config:
+                if self.max_connections is not None:
+                    config.write(f"\nmax_connections={self.max_connections:d}\n")
                 config.write("\nlisten_addresses='127.0.0.1'\nunix_socket_directories=''\n"
                              f"shared_buffers='{self.shared_buffers_mib:d}MB'\nmax_wal_size='{self.max_wal_mib:d}MB'\n"
                              "fsync=on\nsynchronous_commit=on\nfull_page_writes=on\n")
