@@ -172,6 +172,26 @@ class Cluster {
       Ok(reader.Close());
     }
   }
+  // A killed writer still owns its lease until the metastore clock expires it. Start the takeover
+  // deadline after that observable prerequisite so a normal lease wait cannot consume the recovery budget.
+  static void AwaitWriterExpiry(BlobId id) {
+    kyte::metastore::MetaStoreOptions options;
+    Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
+    SqlMetadataStore store(options, id.high);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
+    for (;;) {
+      bool expired = false;
+      Ok(store.ReadMapSnapshot({id.high, 3'000'000}, [&](Transaction& tx) -> Status {
+        const auto& blob = tx.Required<BlobRecord>({Table::Blob, id.low});
+        const auto* owner = blob.owner ? tx.Get<SessionRecord>({Table::Session, blob.owner}) : nullptr;
+        expired = !owner || owner->closed || owner->expires <= tx.NowMicros();
+        return {};
+      }));
+      if (expired) return;
+      assert(std::chrono::steady_clock::now() < deadline && "killed writer still holds a live lease");
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+  }
   void LostPrivate(bool recover) {
     const auto bytes = Payload(5 * (512U << 10) + 3741);
     BlobId id;
@@ -197,6 +217,7 @@ class Cluster {
       std::abort();
     }
     Ok(sdk_.LookupBlobId("private-ack-before-exit", id));
+    AwaitWriterExpiry(id);
     OpenWriterWithRetry(id, writer);
     Read(writer, 0, bytes);
     Pause("RECOVERED_PRIVATE");
