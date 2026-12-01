@@ -61,7 +61,7 @@ void Service::RecheckFence(Transaction& tx, const GroupRecord& g, size_t i, uint
   // Keep the frozen receipt while its ticket sleeps. An inspection can restore
   // this voter before the retry; a different redo cut is checked by its offset.
   task.complete = false;
-  ++task.work.ticket.claim_generation;
+  task.claim_owner.clear();  // Revoke the previous proof before the new fence becomes eligible.
   const auto now = tx.NowMicros();
   task.last_error = backoff ? KYTESTORE_CONFLICT : KYTESTORE_OK;
   task.expires = backoff ? RetryAt(now, id, task.failures, 1'000'000) : now;

@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
     std::cout << "Usage: kytestore_metaserver schema {apply|check} | serve --rootserver-endpoints=IPv4:port[,..] "
                  "[--listen=IPv4] [--port=N] [--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
                  "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N] "
-                 "[--writer-group-window=0..64] [--physical-max-inflight=N] "
+                 "[--writer-group-window=0..64] [--physical-max-inflight=N] [--physical-claim-lease-ms=N] "
                  "[--id-batch-size=N] [--id-low-watermark=N] "
                  "[--metadata-gc-interval-seconds=N]\n       "
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n"
@@ -53,6 +53,8 @@ int main(int argc, char** argv) {
       network.port = n;
     else if (key == "--metadata-gc-interval-seconds" && n && n <= meta::MetadataGc::kMaxIntervalSeconds)
       network.metadata_gc_interval_seconds = n;
+    else if (key == "--physical-claim-lease-ms" && n && n <= 86'400'000)
+      options.claim_lease_us = n * 1000;
     else if (key == "--writer-group-window" && n <= meta::GroupGrant::kMaxWindow)
       options.writer_group_window = n;
     else if (key == "--physical-max-inflight" || key == "--physical-workers") {

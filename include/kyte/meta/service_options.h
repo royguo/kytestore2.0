@@ -8,7 +8,7 @@
 namespace kyte::meta {
 struct ServiceOptions {
   uint64_t session_lease_us = 60000000;  // Writer session lifetime in microseconds.
-  uint64_t claim_lease_us = 5000000;     // Lifetime of a worker claim in microseconds.
+  uint64_t claim_lease_us = 30'000'000;  // Base lease in microseconds. Each confirmed grant adds one base interval.
   uint64_t unit_capacity =
       kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;  // Default usable bytes in one physical Chunk.
   uint64_t redo_capacity =
@@ -20,7 +20,8 @@ struct ServiceOptions {
   uint64_t placement_refresh_us = 5'000'000;     // Interval between placement-directory refreshes in microseconds.
   uint64_t id_batch_size =
       1'000'000;  // IDs per background refill. A wider contiguous request raises that refill's size.
-  uint64_t id_low_watermark = 100'000;  // Remaining IDs that trigger prefetch. Zero refills on exhaustion.
+  uint64_t id_low_watermark = 100'000;               // Remaining IDs that trigger prefetch. Zero refills on exhaustion.
+  static constexpr size_t kMaxWorkOwnerBytes = 255;  // Maximum encoded bytes of an MS worker incarnation.
   static constexpr unsigned kPressureClaimIntervalMs = 250;  // Minimum time between claims under foreground pressure.
   static constexpr uint32_t kMaxWorkClaim = 256;  // Maximum tickets in one physical claim transaction and local page.
   static constexpr unsigned kPressureClaimTickets = 32;  // Maximum tickets per claim while the foreground pool is busy.

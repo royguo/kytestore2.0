@@ -8,6 +8,7 @@
 #include <iostream>
 #include <thread>
 
+#include "../../src/metaserver/background/work_claim.h"
 #include "kyte/meta/metadata_gc.h"
 #include "kyte/metastore/sql.h"
 #include "kyte/root/store.h"
@@ -207,6 +208,14 @@ static void IndependentWorkClaims(MetaStoreOptions config) {
       assert((table == Table::Group ? w.target.chunk.chunk_id : w.ticket.task_id) == target.owner);
       assert(w.ticket.claim_generation == 1);
     }
+    // A saved cursor beyond the corrected database time should wrap without seeing a currently leased task.
+    WorkClaimWindow future;
+    future.free_lanes = 6;
+    future.next = {Table::Ready, UINT64_MAX - 1};
+    future.through_us = UINT64_MAX;
+    bool advanced = true;
+    Ok(f.a->ClaimReady(f.call, "clock-correction", 6, free, advanced, &future));
+    assert(free.empty() && !advanced && future.next == StoreKey{Table::Ready} && !future.through_us);
     // Insert an impossible ready index to exercise the difference between absence and lock contention.
     Ok(writer.Run(f.call, true, [&](Transaction& tx) -> Status {
       tx.Put({Table::Ready, 0, UINT64_MAX}, UINT64_MAX);
@@ -214,6 +223,33 @@ static void IndependentWorkClaims(MetaStoreOptions config) {
     }));
     assert(f.a->ClaimWork(f.call, "missing", 6, free).code == KYTESTORE_CORRUPTION && free.empty());
   }
+}
+
+// A lost grant COMMIT reply leaves no dispatchable tickets. Another MS must still see a durable owner and the
+// matching Ready key for each of those grants, and must leave them alone until the lease expires.
+static void LostClaimAcknowledgement(MetaStoreOptions config) {
+  constexpr uint64_t scope = 7475;
+  SqlMetadataStore writer(config, scope), peer(config, scope);
+  Fixture f(writer, peer, scope);
+  f.options.claim_lease_us = 30'000'000;
+  f.Restart();
+  f.SeedSealedGroup("lost-claim");
+  std::vector<ReplicaWork> tickets;
+  lose_commit_reply = true;
+  assert(f.a->ClaimWork(f.call, "unconfirmed", 3, tickets).code == KYTESTORE_OUTCOME_UNKNOWN);
+  assert(tickets.empty() && !lose_commit_reply);
+  Ok(f.b->ClaimWork(f.call, "peer", 3, tickets));
+  assert(tickets.empty());
+  Ok(peer.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+    const auto ready = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 4);
+    assert(ready.size() == 3);
+    for (const auto& key : ready) {
+      const auto& r = tx.Required<TaskRecord>({Table::Work, key.index});
+      assert(!r.complete && r.work.ticket.claim_generation == 1 && r.claim_owner == "unconfirmed");
+      assert(r.expires == key.owner);
+    }
+    return {};
+  }));
 }
 
 static void AtomicCreateContract(MetaStoreOptions config) {
@@ -823,6 +859,7 @@ int Entry(int, char**) {
   PreparedCatalogWrites(config);
   ClaimBatchReuse(config);
   IndependentWorkClaims(config);
+  LostClaimAcknowledgement(config);
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
   AtomicPrivateGroupPublication(config);

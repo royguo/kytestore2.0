@@ -107,7 +107,7 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
   using Clock = std::chrono::steady_clock;
   std::vector<std::vector<WorkResult>> packets;
   size_t next = 0;
-  auto dispatch_until = Clock::time_point::min();
+  auto grant_started = Clock::now();
   auto last_report = Clock::now();
   auto next_pressure_claim = Clock::time_point::min();
   auto pressure_until = Clock::time_point::min();
@@ -117,13 +117,19 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
     window.busy.clear();
     {
       std::lock_guard lock(mutex_);
-      if (stopping || Clock::now() >= dispatch_until) next = packets.size();
+      if (stopping) next = packets.size();
+      const auto waited_us = static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - grant_started).count());
       for (auto& lane : lanes_) {
         if (lane.state == State::Complete) {
           std::move(lane.items.begin(), lane.items.end(), std::back_inserter(done));
           lane.items.clear();
           lane.state = State::Idle;
         }
+        // First-grant Seal batches share one generation. A reclaimed ticket always owns an individual packet.
+        // Use elapsed time to avoid conversion overflow on large leases. An already issued RPC may still report.
+        while (next < packets.size() && waited_us >= packets[next].front().work.ticket.claim_generation * lease_us_)
+          ++next;
         if (lane.state == State::Idle && next < packets.size()) {
           lane.items.swap(packets[next++]);
           lane.state = State::Issued;
@@ -171,8 +177,7 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
         for (size_t i = 0; i < claimed.size(); ++i)
           packets[window.assignment[i]].push_back({std::move(claimed[i]), {}, {}});
         next = 0;
-        // Bound local waiting by the metastore claim lease, even if every execution lane hangs.
-        dispatch_until = begin + std::chrono::microseconds(lease_us_);
+        grant_started = begin;
         continue;
       } else if (advanced) {
         continue;

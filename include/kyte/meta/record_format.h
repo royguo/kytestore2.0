@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 15;
+  static constexpr uint8_t kVersion = 17;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -62,7 +62,7 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, InstallWork>)
       io(v.authority, v.writer_epoch);
     else if constexpr (std::is_same_v<U, TaskRecord>)
-      io(v.work, v.expires, v.complete, v.failures, v.last_error, v.target_failed_since_us);
+      io(v.work, v.expires, v.complete, v.failures, v.last_error, v.target_failed_since_us, v.claim_owner);
     else if constexpr (std::is_same_v<U, DiskRecord>)
       io(v.session, v.report_sn, v.report_digest);
     else if constexpr (std::is_same_v<U, Status>)

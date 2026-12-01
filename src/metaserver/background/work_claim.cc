@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "kyte/meta/service.h"
+#include "kytestore/log.h"
 #include "kytestore/protocol/disk_seal.h"
 #include "kytestore/system_util.h"
 
@@ -54,7 +55,8 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
                            bool& advanced, WorkClaimWindow* window) {
   out.clear();
   advanced = false;
-  if (worker.empty() || !limit || limit > ServiceOptions::kMaxWorkClaim)
+  if (worker.empty() || worker.size() > ServiceOptions::kMaxWorkOwnerBytes || !limit ||
+      limit > ServiceOptions::kMaxWorkClaim)
     return {KYTESTORE_INVALID_ARGUMENT, "invalid work request"};
   // Skip contended dependencies and revalidate every dispatched decision under its task and group locks.
   std::vector<ReplicaWork> batch;
@@ -62,13 +64,13 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
   auto next = StoreKey{Table::Ready};
   uint64_t through = window ? window->through_us : 0;
   auto s = Transact(c, Access::ClaimWork, [&](Transaction& tx) -> Status {
-    if (options_.claim_lease_us > UINT64_MAX - tx.NowMicros()) return {KYTESTORE_INTERNAL, "claim expiry overflow"};
     if (window) {
       window->packets.clear();
       window->assignment.clear();
     }
     const size_t scan = window ? std::min(ServiceOptions::kMaxWorkClaim, 2 * limit + 8) : limit;
-    if (!through) through = tx.NowMicros();
+    // A saved sweep boundary may be in the future after the metastore clock moves backwards.
+    through = through ? std::min(through, tx.NowMicros()) : tx.NowMicros();
     auto due = tx.Range(window ? window->next : StoreKey{Table::Ready}, {Table::Ready, through, UINT64_MAX}, scan);
     std::vector<StoreKey> keys, removed;
     StorePage writes;
@@ -99,8 +101,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
       const StoreKey work_key{Table::Work, id};
       if (std::binary_search(busy_tasks.begin(), busy_tasks.end(), work_key)) continue;
       const auto& original = tx.Required<TaskRecord>(work_key);
-      if (original.complete || original.work.ticket.task_id != id ||
-          (original.work.ticket.claim_generation && original.expires != key.owner))
+      if (original.complete || original.work.ticket.task_id != id || original.expires != key.owner)
         return {KYTESTORE_CORRUPTION, "Ready index disagrees with the work ticket"};
       const StoreKey group_key{Table::Group, original.work.target.chunk.chunk_id};
       if (std::binary_search(busy_groups.begin(), busy_groups.end(), group_key)) continue;
@@ -110,6 +111,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
       const auto& g = tx.Required<GroupRecord>(group_key);
       if (!TaskCurrent(g, task.work)) {
         task.complete = true;
+        task.claim_owner.clear();
       } else {
         if (task.work.Operation() == ReplicaWork::Install) {
           const auto issue = std::ranges::find(g.incidents, task.work.target.replica.slot, &SlotIncident::slot);
@@ -127,8 +129,11 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
         if (window && !window->Assign(task.work)) continue;
         if (task.work.ticket.claim_generation == UINT64_MAX)
           return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "work claim generation exhausted"};
-        ++task.work.ticket.claim_generation;
-        task.expires = tx.NowMicros() + options_.claim_lease_us;
+        const auto generation = ++task.work.ticket.claim_generation;
+        if (generation > (UINT64_MAX - tx.NowMicros()) / options_.claim_lease_us)
+          return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "work claim expiry exhausted"};
+        task.expires = tx.NowMicros() + generation * options_.claim_lease_us;
+        task.claim_owner = worker;
         writes.emplace_back(StoreKey{Table::Ready, task.expires, id}, id);
         batch.push_back(task.work);
       }
@@ -150,7 +155,24 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
     window->next = s.ok() ? std::move(next) : StoreKey{Table::Ready};
     window->through_us = window->next == StoreKey{Table::Ready} ? 0 : through;
   }
-  if (s.ok()) out = std::move(batch);
+  if (!s.ok()) {
+    advanced = false;
+    return s;
+  }
+  // A local candidate becomes a grant only after the store confirms commit.
+  for (const auto& work : batch) {
+    const auto& ticket = work.ticket;
+    if (ticket.claim_generation > 1)
+      LOG(INFO,
+          (kytestore::logging::Fields{work.target.replica.unique_id, work.target.replica.target.node_id,
+                                      work.target.replica.target.disk_id}),
+          "event=work_reclaimed namespace_id=%llu task=%llu operation=%s owner=%.*s generation=%llu lease_us=%llu",
+          (unsigned long long)c.namespace_id, (unsigned long long)ticket.task_id,
+          ReplicaWork::kNames[work.Operation()].data(), int(worker.size()), worker.data(),
+          (unsigned long long)ticket.claim_generation,
+          (unsigned long long)(ticket.claim_generation * options_.claim_lease_us));
+  }
+  out = std::move(batch);
   return s;
 }
 }  // namespace kyte::meta

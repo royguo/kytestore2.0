@@ -62,7 +62,13 @@ def main(ut, rs, ms, cs):
             invalid = subprocess.run([ms, "serve", seeds, "--physical-max-inflight=" + value],
                                      capture_output=True, text=True, timeout=5)
             assert invalid.returncode == 2 and "physical-max-inflight" in invalid.stderr, invalid
+        for value in ("0", "86400001"):
+            invalid = subprocess.run([ms, "serve", seeds, "--physical-claim-lease-ms=" + value],
+                                     capture_output=True, text=True, timeout=5)
+            assert invalid.returncode == 2, invalid
+        # The takeover driver waits 30 s for a writer. Allow several physical grants after a worker or disk is stopped.
         ms_args = [ms, "serve", "--writer-group-window=0", "--port=0", seeds, "--session-lease-ms=6000",
+                   "--physical-claim-lease-ms=2000",
                    "--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250", "--missing-chunk-grace-ms=1200"]
         meta = start("ms", ms_args)
         meta_port = watch("ms", meta, r"listening 127\.0\.0\.1 (\d+)")

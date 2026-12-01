@@ -21,8 +21,7 @@ void Service::StoreWork(Transaction& tx, ReplicaWork work, uint64_t ready_at, St
       tx.Put(std::move(key), std::move(value));
   };
   put(MetadataGc::MemberKey(work.blob.low, work.target.chunk.chunk_id, id), id);
-  const auto expires = work.ticket.claim_generation ? ready_at : 0;
-  put({Table::Work, id}, TaskRecord{std::move(work), expires});
+  put({Table::Work, id}, TaskRecord{std::move(work), ready_at});
   put({Table::Ready, ready_at, id}, id);
 }
 bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
@@ -155,7 +154,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
                              unbound ? ServiceOptions::kUnboundProbeRetryMaxUs : ServiceOptions::kWorkRetryMaxUs);
       if (task.failures < 32) ++task.failures;
       task.last_error = execution.code;
-      ++w.ticket.claim_generation;
+      task.claim_owner.clear();  // Reject late results during backoff. Only a committed grant advances generation.
       tx.Put({Table::Ready, task.expires, ticket.task_id}, ticket.task_id);
       // Even an entirely partitioned group gets another decision after its writer's final grant expires.
       const bool reconsider = (repeat_check || w.Operation() == ReplicaWork::VerifyTail ||

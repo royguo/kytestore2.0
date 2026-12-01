@@ -9,6 +9,7 @@
 #include "../../src/metaserver/background/physical_worker.h"
 #include "../../src/metaserver/background/work_claim.h"
 #include "metaserver_fixture.h"
+#include "stderr_capture.h"
 
 namespace kytestore::tests::metaserver_service {
 using namespace meta_fixture;
@@ -142,6 +143,112 @@ class PartialSeals final : public ChunkControlClient {
  private:
   const ChunkClient& chunks_;
 };
+
+// The metastore clock advances deterministically. Two slow owners may finish the same physical decision, and
+// even the same MS incarnation can hold non-consecutive generations. Only the last grant may publish evidence.
+static void LinearLeaseContract() {
+  Fixture f;
+  const auto base = ServiceOptions{}.claim_lease_us;
+  assert(base == 30'000'000);
+  f.options.claim_lease_us = base;
+  f.Restart();
+  f.SeedSealedGroup("linear-lease");
+  assert(f.store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    const auto queued = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 3);
+                    assert(queued.size() == 3);
+                    for (const auto& key : queued) {
+                      const auto& r = tx.Required<TaskRecord>({Table::Work, key.index});
+                      assert(!r.complete && r.expires == key.owner && r.claim_owner.empty() &&
+                             r.work.ticket.claim_generation == 0);
+                    }
+                    return {};
+                  })
+             .ok());
+  std::vector<ReplicaWork> tasks;
+  auto claim = [&](Service& service, std::string_view owner, size_t expected) {
+    assert(service.ClaimWork(f.call, owner, 3, tasks).ok() && tasks.size() == expected);
+  };
+  claim(*f.a, "A", 3);
+  const auto first = tasks.front();
+  const auto id = first.ticket.task_id;
+  auto facts = [&]() {
+    TaskRecord record;
+    assert(f.store
+               .Run(f.call, false,
+                    [&](Transaction& tx) -> Status {
+                      record = tx.Required<TaskRecord>({Table::Work, id});
+                      return {};
+                    })
+               .ok());
+    return record;
+  };
+  auto verify = [&](std::string_view owner, uint64_t gen) {
+    const auto r = facts();
+    assert(r.claim_owner == owner && r.work.ticket.claim_generation == gen && r.expires == f.store.now + base * gen &&
+           !r.complete);
+  };
+  verify("A", 1);
+  WorkClaimWindow future;
+  future.free_lanes = 3;
+  future.through_us = f.store.now + 2 * base;
+  bool advanced = false;
+  assert(f.b->ClaimReady(f.call, "early", 3, tasks, advanced, &future).ok() && tasks.empty());
+  verify("A", 1);
+  StderrCapture log;
+  WorkEvidence proof;
+  assert(f.chunks.ApplyWork(f.call, first, proof).ok());  // Drop the first successful CS response.
+  f.store.now += base - 1;
+  claim(*f.b, "B", 0);
+  ++f.store.now;
+  claim(*f.b, "B", 3);
+  const auto second = tasks.front();
+  verify("B", 2);
+  const auto report = log.Finish();
+  assert(report.find("event=work_reclaimed") != std::string::npos &&
+         report.find("owner=B generation=2 lease_us=60000000") != std::string::npos);
+  assert(f.a->ReportWork(f.call, first.ticket, first.target, {}, proof).code == KYTESTORE_CONFLICT);
+  f.store.now += 2 * base - 1;
+  claim(*f.a, "A", 0);
+  ++f.store.now;
+  claim(*f.a, "A", 3);
+  const auto third = tasks.front();
+  const auto slow = tasks[1];
+  verify("A", 3);
+  assert(f.a->ReportWork(f.call, first.ticket, first.target, {}, proof).code == KYTESTORE_CONFLICT);
+  assert(f.b->ReportWork(f.call, second.ticket, second.target, {KYTESTORE_IO_TIMEOUT}, {}).code == KYTESTORE_CONFLICT);
+  WorkEvidence replay;
+  assert(f.chunks.ApplyWork(f.call, third, replay).ok());  // A second application leaves the same UID, bytes and EOF.
+  assert(std::get<UnitWorkReceipt>(proof).physical_end == std::get<UnitWorkReceipt>(replay).physical_end);
+  assert(f.a->ReportWork(f.call, third.ticket, third.target, {}, replay).ok());
+  assert(f.b->ReportWork(f.call, third.ticket, third.target, {}, replay).ok() && facts().complete);
+  WorkResult late{first, {}, proof};
+  assert(f.b->ReportResults(f.call, {&late, 1}).code == KYTESTORE_CONFLICT);
+
+  const auto retry = tasks.back();
+  assert(f.a->ReportWork(f.call, retry.ticket, retry.target, {KYTESTORE_IO_TIMEOUT}, {}).ok());
+  WorkEvidence retry_proof;
+  assert(f.chunks.ApplyWork(f.call, retry, retry_proof).ok());
+  assert(f.a->ReportWork(f.call, retry.ticket, retry.target, {}, retry_proof).code == KYTESTORE_CONFLICT);
+  assert(f.store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    const auto& r = tx.Required<TaskRecord>({Table::Work, retry.ticket.task_id});
+                    assert(r.claim_owner.empty() && r.work.ticket.claim_generation == 3 && !r.complete);
+                    f.store.now = r.expires;
+                    return {};
+                  })
+             .ok());
+  claim(*f.b, "B", 1);
+  assert(tasks.front().ticket.task_id == retry.ticket.task_id && tasks.front().ticket.claim_generation == 4);
+
+  // Passing the deadline permits takeover. A slow owner can still finish while its generation is current.
+  f.store.now += 3 * base;
+  WorkEvidence slow_proof;
+  assert(f.chunks.ApplyWork(f.call, slow, slow_proof).ok());
+  assert(f.a->ReportWork(f.call, slow.ticket, slow.target, {}, slow_proof).ok());
+}
 
 static void MixedReceiptContract() {
   Fixture f;
@@ -357,6 +464,7 @@ void SealWorkerContract() {
   InflightContract(4);
 #endif
   DispatchPlanContract();
+  LinearLeaseContract();
   MixedReceiptContract();
   PartialBatchContract();
   Fixture f;

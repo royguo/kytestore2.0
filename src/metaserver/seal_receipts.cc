@@ -4,7 +4,7 @@
 namespace kyte::meta {
 bool Service::SameClaim(const TaskRecord& task, const WorkTicket& ticket, const ReplicaWorkTarget& target) {
   const auto& w = task.work;
-  return ticket.task_id == w.ticket.task_id && ticket.claim_generation &&
+  return !task.claim_owner.empty() && ticket.task_id == w.ticket.task_id && ticket.claim_generation &&
          ticket.claim_generation == w.ticket.claim_generation &&
          ticket.decision_revision == w.ticket.decision_revision && target.chunk == w.target.chunk &&
          SameUnit(w.target.replica, target.replica);

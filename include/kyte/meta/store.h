@@ -184,6 +184,7 @@ struct TaskRecord {
   bool complete = false;                         // An accepted final receipt finished this job.
   uint32_t failures = 0;                         // Number of failed attempts used for backoff.
   kytestore_status_t last_error = KYTESTORE_OK;  // Latest failure status available to the scheduler.
+  std::string claim_owner{};  // MS worker incarnation granted this generation. Empty when queued, retained on success.
 };
 struct DiskRecord {
   uint64_t session = 0;    // Current registration session of the disk.

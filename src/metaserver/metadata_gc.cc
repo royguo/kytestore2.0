@@ -68,6 +68,7 @@ MetadataGc::Result MetadataGc::SweepGroup(Transaction& tx, uint64_t id, uint64_t
           bound.target == unit.target) {
         auto again = t;
         again.complete = false;
+        again.claim_owner.clear();
         again.expires = tx.NowMicros();
         tx.Put({Table::Ready, again.expires, task_id}, task_id);
         tx.Put(ticket, std::move(again));
