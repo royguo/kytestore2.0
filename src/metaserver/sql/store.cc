@@ -394,8 +394,7 @@ class SqlTransaction final : public Transaction {
     return affected != 0;
   }
   void RollbackWrites() override {
-    if (access_ == MetadataStore::Access::ClaimWork || access_ == MetadataStore::Access::SealReceipts)
-      throw StoreFailure{{KYTESTORE_INTERNAL, "physical work requires full transaction rollback"}};
+    if (RequiresFullRollback()) throw StoreFailure{{KYTESTORE_INTERNAL, "this transaction requires a full rollback"}};
     if (!savepoint_) return;
     Require(db_.RollbackToSavepoint());
     // Preserve pointers to unrelated rows. Only rows modified since the savepoint changed visibility.
@@ -493,6 +492,10 @@ class SqlTransaction final : public Transaction {
   bool NonlockingRead() const {
     return access_ == MetadataStore::Access::ReadMap || access_ == MetadataStore::Access::GcRead;
   }
+  bool RequiresFullRollback() const {
+    using Access = MetadataStore::Access;
+    return access_ == Access::ClaimWork || access_ == Access::SealReceipts || access_ == Access::WriterPublication;
+  }
   StoreRow Decode(const StoreKey& key, std::string_view encoded, std::string_view body) const {
     read_bytes_ += body.size();
     try {
@@ -510,9 +513,7 @@ class SqlTransaction final : public Transaction {
       throw StoreFailure{{KYTESTORE_INTERNAL, "work claim may only update tickets and their ready indexes"}};
     // These callbacks commit all their writes or roll back the whole transaction. Only the generic
     // decision path retains a rejected operation after undoing part of its work.
-    if (access_ == MetadataStore::Access::ClaimWork || access_ == MetadataStore::Access::SealReceipts ||
-        access_ == MetadataStore::Access::WriterPublication)
-      return;
+    if (RequiresFullRollback()) return;
     if (!savepoint_) {
       Require(db_.Savepoint());
       savepoint_ = true;

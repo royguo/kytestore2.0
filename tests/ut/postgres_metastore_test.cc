@@ -68,6 +68,22 @@ static void PreparedCatalogWrites(MetaStoreOptions config) {
   Ok(insert({{{Table::Name, 0, 0, "after-reconnect"}, uint64_t(6)}}));
   assert(calls.prepares == 3 && calls.executions == 5);
   batch_calls = nullptr;
+
+  // A guarded writer has no business savepoint. A partial rollback must fail the transaction,
+  // including an already inserted row. A peer can then commit the same key cleanly.
+  const StoreKey tentative{Table::Name, 0, 0, "tentative-publication"};
+  assert(store
+             .RunWriterPublication(call,
+                                   [&](Transaction& tx) -> Status {
+                                     tx.InsertNew({{tentative, uint64_t(7)}});
+                                     tx.DiscardWrites();
+                                     return {};
+                                   })
+             .code == KYTESTORE_INTERNAL);
+  Ok(peer.Run(call, true, [&](Transaction& tx) -> Status {
+    assert(!tx.Find(tentative) && tx.InsertIfAbsent(tentative, uint64_t(8)));
+    return {};
+  }));
 }
 
 static void PreparedBinaryColumns(MetaStoreOptions config) {
