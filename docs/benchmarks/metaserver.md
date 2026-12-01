@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| e735698 and 89614ae, PostgreSQL schemas 27 and 28 | [Indexed task families, Close and reclamation](#task-family-catalog) | 2026-12-01 |
 | 711e831 and f79e271, PostgreSQL schema 22 | [Three-parameter catalog writes and the cost of a work claim](#prepared-kv-claim) | 2026-12-01 |
 | 711e831 and f3e9a5b, PostgreSQL schema 22 | [Single-MS prepared statements, batch writes and task round trips](#postgres-prepared-physical) | 2026-12-01 |
 | 67440d4 and 5607d34, PostgreSQL schema 22 | [PostgreSQL and MS bottlenecks with explicit physical depth](#postgres-ms-attribution) | 2026-12-01 |
@@ -47,6 +48,47 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="task-family-catalog"></a>
+
+## Indexed task families, Close and reclamation
+
+On 2026-12-01, we compared main `e735698` with `89614ae`. The candidate stores physical Chunk work, catalog maintenance and metadata GC in three indexed task tables. It also reserves the operation receipt at entry to a new Close transaction and batches retirement of referenced Groups. One MS completed 106.6 Blob lifecycles/s, up from 72.7/s. Foreground Close p99 fell from 786 to 353 ms. One physical coordinator still took longer to drain an existing backlog. [Measurements for every run](samples/metaserver/89614ae-task-families.csv)
+
+Each burst issued 192 logical 4 GiB Blobs from 16 clients. Each Blob published sixteen EC_UAW 4+2 Groups with two redo units per Group, 64 MiB Chunks and 512 KiB stripes. Each successful run checked 3,072 Groups and 24,576 durable Seal confirmations. Real RS and MS control paths served 128 simulated disks on eight nodes. The simulated disks replied immediately. Clang 16 and libc++ release builds ran on one Xeon Platinum 8582C host with 16 physical cores exposed. A fresh PostgreSQL 15.19 primary on tmpfs used eight cores, 256 MiB shared buffers, fsync, synchronous commit and full-page writes. Independent MS listeners and schedulers shared six cores and one host process. The driver had two cores. Each MS allowed 32 foreground RPC workers, eight foreground SQL connections and physical depth 128. [Node benchmark](../../tests/benchmarks/metaserver_node_postgres.py)
+
+Each cell below is the median of three completed trials per revision, with interleaved run order. One additional baseline two-MS trial returned `Busy/Conflict` from CreateBlob and ended before verification, and its repeat succeeded. Foreground throughput covers Create, Open, Group publication and Close. Whole-run throughput includes the time until all physical decisions are durable.
+
+| MS instances | Foreground Blobs/s, main → candidate | Close p99, ms | Durable Seals/s, whole run | Whole-run change |
+|---:|---:|---:|---:|---:|
+| 1 | 72.7 → 106.6 | 786 → 353 | 4,851 → 5,192 | +7.0% |
+| 2 | 70.9 → 94.8 | 963 → 474 | 6,201 → 7,859 | +26.7% |
+| 4 | 65.4 → 83.5 | 1,185 → 604 | 8,163 → 10,482 | +28.4% |
+
+With one MS the median foreground CPU time fell from 5.45 to 3.32 CPU-seconds for MS and from 14.06 to 10.04 for PG. Trial WAL fell from 459 to 247 MiB. At the end of each fresh run, MS tables occupied 229 → 113 MiB and MS indexes occupied 74 → 43 MiB. These sizes include short-lived tuple versions left by the trial. WAL covers the private primary between MS startup and the end of verification, including RS database activity. Production sizing also needs sustained traffic, vacuum and storage-device measurements.
+
+**Single-MS drain.** The final foreground reply left 24,384 → 24,480 outstanding Seals. Drain throughput fell from 9,843 to 8,775 Seals/s (−10.9%). Cumulative claim time fell from 1.35 to 1.04 s while receipt processing grew from 0.97 to 1.66 s. Committing the candidate's receipts is the first target for profiling a long one-MS backlog. Two MS instances improved drain throughput from 22,661 to 24,225 Seals/s. Four instances had already finished most work before the last foreground reply. Their remaining drain lasted only 47 ms on the candidate. The four-MS burst exceeds 8,192 Seals/s, but a paced endurance run with real disks is still needed to establish sustained capacity at that rate.
+
+**What improved Close.** Four additional interleaved pairs compared `e814198` with the same binary sources plus only the early Close receipt reservation from `89614ae`. One MS improved from 68.6 to 101.4 foreground Blobs/s and Close p99 from 795 to 434 ms. PG consumed 15.78 → 10.40 foreground CPU-seconds. A separate instrumented 96-Blob pair recorded 1,393 → 849 PostgreSQL serialization errors across the primary and 1,428 → 870 executions of the physical task bulk INSERT. Repeated transactions can write 128 task rows per Blob before aborting. Reserving the operation early saves work even when competing operations use distinct IDs. Both arms use the same fixed-shape array binding for task inserts. [Close service](../../src/metaserver/service.cc) · [Physical SQL](../../src/metaserver/sql/physical_tasks.cc)
+
+### Truncate, physical Delete and metadata GC
+
+A second benchmark called the production MS service against PG and verified physical Delete on simulated replica disks. It seeded 96 closed single-Group Replica3 Blobs, completed all 288 Seals before timing, then truncated each Blob to zero and deleted it. One foreground caller and one worker drove each stage. The fixture uses 16 KiB unit capacity and 4 KiB of simulated data per Group. Wall times below include the database check for outstanding work after each worker slice. They exclude fixture setup and production scheduler wake intervals. Final verification checks the absence of the mock units, Groups, Blobs, physical mappings, task records and ownership markers. [Service benchmark](../../tests/benchmarks/metaserver_postgres_bench.cc) · [Per-phase trials](samples/metaserver/89614ae-task-reclamation.csv)
+
+| Operation | Items per trial | Main median, s | Candidate median, s |
+|---|---:|---:|---:|
+| TruncateBlob to zero | 96 Blobs | 0.434 | 0.249 |
+| Retire detached Groups | 96 Groups | 0.301 | 0.285 |
+| Claim, apply and confirm physical Delete | 288 units | 0.945 | 1.125 |
+| Collect Group metadata | 96 Groups | 0.935 | 0.618 |
+| DeleteBlob | 96 Blobs | 0.303 | 0.348 |
+| Reclaim empty prefixes | 96 Blobs | 0.668 | 0.670 |
+| Collect Blob metadata | 96 Blobs | 0.706 | 0.518 |
+| Total measured wall time per trial | 96 Blobs | 4.170 | 3.832 |
+
+The total is the median of the seven-stage sums. Individual medians can come from different trials. Physical Delete took 19% longer even though the full pipeline finished 8.1% sooner. The three physical Delete timings ranged from 0.888–0.952 s on main and 1.054–1.202 s on the candidate. The claim and success receipt both take the general ticket upsert path for Delete. Each of the 288 unit receipts still commits separately and updates its Group. Separate claim and receipt SQL timings are needed to attribute the slowdown. The individual DeleteBlob times overlap across revisions.
+
+To isolate Group retirement we also compared `af7db1b` and `e814198` with three trials per arm. With one Group per Blob, retiring 96 Groups took 0.337 → 0.353 s. With **16 Groups per Blob**, retiring 192 Groups across 12 Blobs took **0.462 → 0.339 s** (−26.6%). The complete seven-stage pipeline took 2.319 → 2.195 s (−5.3%). The multi-Group runs used three dedicated physical cores shared by the single caller and its PG instance, with other validation work on separate cores. The benchmark retains both geometries through `--workload reclaim` and `--workload reclaim_groups`. [All reclamation trials](samples/metaserver/89614ae-task-reclamation.csv)
 
 <a id="prepared-kv-claim"></a>
 

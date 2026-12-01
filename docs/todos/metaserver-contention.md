@@ -3,7 +3,7 @@
 **2026-12-01, implemented on the review branch.** Fresh PostgreSQL schema 28 stores 16 actions in three task
 families. Close now reserves its operation receipt before publishing physical work. Group retirement batches
 owner-checked catalog reads, and GC bounds payload prefetch. Review foreground throughput, Close p99 and
-end-to-end Seal confirmations together at 1, 2 and 4 MS processes. Under contention, serializable retries
+end-to-end Seal confirmations together at 1, 2 and 4 MS service instances. Under contention, serializable retries
 can still repeat part of the Close transaction. Revisit lock ordering only if the repeated work materially
 limits the target workload. [Design](../discussion/metaserver-task-tables.md) ·
 [Benchmark and remaining limits](../benchmarks/metaserver.md#task-family-catalog)

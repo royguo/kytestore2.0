@@ -10,7 +10,7 @@ import threading
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
-from postgres_fixture import private_database
+from postgres_fixture import private_database, sql
 from run_rootserver import TEST_SCOPE, Report, expect, running
 from with_postgres import TemporaryPostgres
 
@@ -84,6 +84,9 @@ def run_trial(build, env, options, pg_pid):
         if options.arrival_blobs_per_second is not None:
             benchmark_env["KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"] = str(options.arrival_blobs_per_second)
         benchmark_env["KYTE_BENCH_DISK_DELAY_US"] = str(options.disk_delay_us)
+        # This private primary also serves the RS. Capture the entire trial including MS startup and verification.
+        wal_position = "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')"
+        wal_before = int(sql(env, wal_position))
         with launch_affinity(options.ms_cpus):
             process = subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True)
         with process as proc:
@@ -105,7 +108,15 @@ def run_trial(build, env, options, pg_pid):
                     raise subprocess.CalledProcessError(proc.returncode, command)
             finally:
                 timer.cancel()
+        wal_bytes = int(sql(env, wal_position)) - wal_before
+        table_bytes, index_bytes = map(int, sql(env,
+            "SELECT sum(pg_table_size(c.oid)), sum(pg_indexes_size(c.oid)) FROM pg_class c "
+            "WHERE c.relnamespace=current_schema()::regnamespace AND c.relkind='r' AND left(c.relname,3)='ms_'"
+        ).split("|"))
     rows = list(csv.DictReader(lines))
+    for phase, value in (("trial_wal_bytes", wal_bytes), ("ms_table_bytes", table_bytes),
+                         ("ms_index_bytes", index_bytes)):
+        rows.append(dict(phase=phase, completed=value, seconds="", per_second="", p50_us="", p99_us=""))
     for phase, cpu, seconds in (("pg_cpu_cores", pg_seconds, elapsed),
                                 ("pg_foreground_cpu_cores", foreground_cpu, foreground_elapsed),
                                 ("pg_drain_cpu_cores", pg_seconds - foreground_cpu, elapsed - foreground_elapsed)):

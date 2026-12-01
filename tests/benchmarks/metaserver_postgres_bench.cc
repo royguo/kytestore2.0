@@ -49,6 +49,104 @@ static uint64_t WalPosition(kyte::metastore::SqlPool& pool) {
   return std::stoull(rows.at(0).at(0).value());
 }
 
+static BlobId SeedMappedGroups(Fixture& f, const std::string& name, unsigned group_count) {
+  if (group_count == 1) return f.SeedSealedGroup(name);
+  BlobId id;
+  Check(f.a->CreateBlob(f.Mut(), {group_count * f.options.unit_capacity, ReplicaType::Replica, name, {}, 3}, id));
+  SessionLease lease;
+  Check(f.a->CreateSession(f.Mut(), name, lease));
+  Decision<WriteView> opened;
+  Check(f.a->OpenWrite(f.Mut(), id, lease.session_id, opened));
+  const auto& writer = std::get<WriteView>(opened);
+  if (!writer.grant || writer.grant->groups.size() != group_count)
+    throw std::runtime_error("unexpected mapped Group count");
+  WriterProgress progress{{writer.owner, writer.view.state.map_version, 0}};
+  progress.unpublished.emplace();
+  for (const auto& g : writer.grant->groups) {
+    f.chunks.CreateUnits(g);
+    progress.unpublished->completed.push_back(f.chunks.Write(g.plan, std::string(4096, 's')));
+  }
+  progress.unpublished->started = group_count;
+  progress.tail = std::move(progress.unpublished->completed.back());
+  progress.unpublished->completed.pop_back();
+  Decision<AdoptedEnd> end;
+  Check(f.a->CloseWriter(f.Mut(), progress, end));
+  if (std::get<AdoptedEnd>(end).adopted_end != uint64_t{4096} * group_count)
+    throw std::runtime_error("Close lost a mapped Group");
+  return id;
+}
+
+// Exercise the catalog -> physical -> GC dependency for a naturally detached Group, followed by final Blob removal.
+// Separate phase timers exclude fixture creation, periodic wake intervals and the configured idle delay between slices.
+static int MeasureReclamation(Fixture& f, SqlMetadataStore& store, size_t count, unsigned group_count) {
+  std::vector<BlobId> ids;
+  const auto total_groups = count * group_count;
+  for (size_t i = 0; i < count; ++i) ids.push_back(SeedMappedGroups(f, "reclaim/" + std::to_string(i), group_count));
+  const auto drain_physical = [&] {
+    uint32_t processed;
+    do {
+      Check(f.b->ProcessReplicaWork(f.call, "reclaim-worker", ServiceOptions::kMaxWorkClaim, processed));
+    } while (processed);
+  };
+  drain_physical();
+  if (f.chunks.units.size() != total_groups * 3) throw std::runtime_error("wrong number of sealed replicas");
+
+  const auto has_rows = [&](Table table) {
+    bool present = false;
+    Check(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+      present = !tx.Keys({table}, {table, UINT64_MAX}, 1).empty();
+      return {};
+    }));
+    return present;
+  };
+  const auto maintain = [&](Table queue) {
+    const auto limit = Clock::now() + std::chrono::minutes(2);
+    do {
+      Check(f.a->Maintain(f.call, 256));
+      if (Clock::now() >= limit) throw std::runtime_error("catalog task drain timed out");
+    } while (has_rows(queue));
+  };
+  const auto collect = [&](Table objects) {
+    const auto limit = Clock::now() + std::chrono::minutes(2);
+    do {
+      GcRound round;
+      Check(f.a->Collector().Run(f.call, "reclaim-gc", round));
+      if (Clock::now() >= limit) throw std::runtime_error("metadata GC timed out");
+      if (!round.examined) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    } while (has_rows(objects));
+  };
+  std::cout << "phase,items,seconds,items_per_second\n";
+  const auto measure = [](std::string_view phase, size_t items, auto work) {
+    const auto start = Clock::now();
+    work();
+    const double seconds = std::chrono::duration<double>(Clock::now() - start).count();
+    std::cout << phase << ',' << items << ',' << seconds << ',' << items / seconds << std::endl;
+  };
+  measure("truncate_blob", count, [&] {
+    for (auto id : ids) {
+      Decision<AdoptedEnd> cut;
+      Check(f.a->TruncateBlob(f.Mut(), id, 0, cut));
+      if (std::get<AdoptedEnd>(cut).adopted_end != 0) throw std::runtime_error("truncate did not release Group");
+    }
+  });
+  measure("retire_detached_group", total_groups, [&] { maintain(Table::Detached); });
+  measure("delete_bound_unit", total_groups * 3, drain_physical);
+  if (!f.chunks.units.empty()) throw std::runtime_error("a deleted replica remains on the simulated disk");
+  measure("collect_group", total_groups, [&] { collect(Table::Group); });
+  measure("delete_blob", count, [&] {
+    for (auto id : ids) {
+      Decision<std::monostate> result;
+      Check(f.a->DeleteBlob(f.Mut(), id, result));
+      if (!std::holds_alternative<std::monostate>(result)) throw std::runtime_error("unexpected pending DeleteBlob");
+    }
+  });
+  measure("reclaim_empty_prefix", count, [&] { maintain(Table::Reclaim); });
+  measure("collect_blob", count, [&] { collect(Table::Blob); });
+  if (has_rows(Table::Work) || has_rows(Table::Physical) || has_rows(Table::GcMember))
+    throw std::runtime_error("collected Group retains tickets, ownership or physical mappings");
+  return 0;
+}
+
 static void Measure(Service& ms, const Call& c, std::span<const BlobId> routes, size_t i, Sample& sample) {
   // Retry the same mutation or the same claimed receipt. Claiming again after a failed receipt measures a different
   // job.
@@ -160,7 +258,13 @@ static int Run(std::string_view mode, unsigned threads, size_t count, const Serv
   f.options.claim_lease_us = 300000000;
   f.options.id_batch_size = allocation.id_batch_size;
   f.options.id_low_watermark = allocation.id_low_watermark;
+  constexpr unsigned kMappedGroups = 16;
+  if (mode == "reclaim_groups") f.options.writer_group_window = kMappedGroups;
   f.Restart();
+  if (mode == "reclaim" || mode == "reclaim_groups") {
+    if (threads != 1) throw std::invalid_argument("reclaim measures one catalog and physical worker");
+    return MeasureReclamation(f, first, count, mode == "reclaim" ? 1 : kMappedGroups);
+  }
   if (mode == "seal_receipts") {
     if (threads != 1) throw std::invalid_argument("seal_receipts measures one receipt coordinator");
     return MeasureSealReceipts(f, first, count);

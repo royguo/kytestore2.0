@@ -99,10 +99,9 @@ def trial(build, args, writers, size, env, tmp):
             if confirmed > wanted:
                 raise RuntimeError(f"excess Seal confirmations {confirmed}/{wanted}")
             if confirmed == wanted:
-                # This fresh namespace has only Seal tickets. Table::Ready occupies the indexed [0x0b, 0x0c) range.
-                # A duplicate counter increment cannot hide an unfinished ticket, including one due in the future.
-                pending = sql(env, f"SELECT EXISTS (SELECT 1 FROM ms_records WHERE namespace_id={TEST_SCOPE} "
-                                   "AND record_key >= decode('0b','hex') AND record_key < decode('0c','hex'))")
+                # Check the due index independently of MS metrics, including unexpired worker leases.
+                pending = sql(env, f"SELECT EXISTS (SELECT 1 FROM ms_task_chunk_lifecycle WHERE namespace_id={TEST_SCOPE} "
+                                   "AND available_at_us IS NOT NULL)")
                 if pending == "f":
                     break
                 if time.monotonic() >= deadline:
