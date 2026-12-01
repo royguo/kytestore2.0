@@ -4,8 +4,10 @@
 
 #include "kyte/meta/blob_validation.h"
 #include "kyte/meta/client.h"
+#include "kyte/meta/foreground_rpc_metrics.h"
 #include "kyte/meta/maintenance.h"
 #include "kyte/protocol/meta_io.h"
+#include "kyte/protocol/openmetrics_counters.h"
 
 namespace kytestore::tests::metaserver_api {
 using namespace kyte::meta;
@@ -50,7 +52,31 @@ static void GrantWireLimits() {
   assert(rejected(grant));
 }
 
+static void ForegroundRpcCounters() {
+  using BlobOp = kyte::protocol::MetaIoWire::Op;
+  using CatalogOp = kyte::protocol::MetaCatalogWire::Op;
+  ForegroundRpcMetrics metrics;
+  metrics.Record(CatalogOp::Create, KYTESTORE_OK, KYTESTORE_OK, 11);
+  metrics.Record(CatalogOp::Create, KYTESTORE_BUSY, KYTESTORE_CONFLICT, 13);
+  metrics.Record(CatalogOp::Lookup, KYTESTORE_CONFLICT, KYTESTORE_OK, 5);
+  metrics.Record(BlobOp::OpenWrite, KYTESTORE_BUSY, KYTESTORE_OK, 3);
+  metrics.Record(BlobOp::CloseHandle, KYTESTORE_DEADLINE_EXCEEDED, KYTESTORE_OK, 7);
+  metrics.Record(BlobOp::MaintenanceMetrics, KYTESTORE_OK, KYTESTORE_OK, 500);
+  const auto totals = metrics.Totals();
+  assert(totals.requests == 5 && totals.failures == 4 && totals.conflicts == 1 && totals.elapsed_us == 39);
+  kyte::protocol::OpenMetricsCounters out;
+  metrics.Metrics(out);
+  const auto text = out.Finish();
+  assert(text.find("create_blob\",outcome=\"busy_conflict\"} 1\n") != std::string::npos);
+  assert(text.find("lookup_blob\",outcome=\"error\"} 1\n") != std::string::npos);
+  assert(text.find("open_write\",outcome=\"busy\"} 1\n") != std::string::npos);
+  assert(text.find("close_handle\",outcome=\"timeout\"} 1\n") != std::string::npos);
+  assert(text.find("rpc_processing_microseconds_total{operation=\"create_blob\"} 24\n") != std::string::npos);
+  assert(text.find("maintenance_metrics") == std::string::npos && text.ends_with("# EOF\n"));
+}
+
 int Entry(int, char**) {
+  ForegroundRpcCounters();
   GrantWireLimits();
   using Wire = kyte::protocol::MetaIoWire;
   const ReplicaRevisions expected{7, 42, 3, 1, 0, 4};

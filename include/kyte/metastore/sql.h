@@ -35,6 +35,14 @@ struct SqlKeyValueStatement {
 
 enum class PoolIsolation { ReadCommitted, Serializable, Maintenance };
 
+struct SqlPoolStats {
+  uint64_t waits = 0;                   // Checkouts that found every connection occupied, including current waiters.
+  uint64_t wait_us = 0;                 // Cumulative microseconds spent waiting for a slot by completed checkouts.
+  uint64_t timeouts = 0;                // Checkouts whose slot deadline expired.
+  uint64_t serialization_failures = 0;  // Statements definitively rejected by PostgreSQL with SQLSTATE 40001.
+  uint64_t deadlocks = 0;               // Statements definitively rejected by PostgreSQL with SQLSTATE 40P01.
+};
+
 // A lease pins one connection. An interrupted transaction is rolled back on release.
 class SqlSession {
  public:
@@ -81,10 +89,12 @@ class SqlPool {
     virtual ~Driver() = default;
     virtual Result Acquire(std::unique_ptr<SqlSession>&) = 0;
     virtual bool Saturated() const = 0;
+    virtual SqlPoolStats Stats() const { return {}; }
   };
   explicit SqlPool(const MetaStoreOptions&, Isolation = Isolation::ReadCommitted);
   Result Acquire(std::unique_ptr<SqlSession>&);
   bool Saturated() const { return driver_ && driver_->Saturated(); }
+  SqlPoolStats Stats() const { return driver_ ? driver_->Stats() : SqlPoolStats{}; }
 
  private:
   std::unique_ptr<Driver> driver_;

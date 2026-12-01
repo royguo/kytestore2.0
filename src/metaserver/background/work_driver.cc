@@ -48,8 +48,25 @@ Status Service::ProcessReplicaWork(const Call& c, std::string_view worker, uint3
   }
   return result;
 }
+PhysicalWorkSnapshot Service::PhysicalSnapshot() const noexcept {
+  return {.claimed = claimed_tickets_.load(std::memory_order_relaxed),
+          .seal_receipts = healthy_receipts_.load(std::memory_order_relaxed),
+          .seal_packets = executor_.SealBatches(),
+          .seal_slots = executor_.SealSlots(),
+          .foreground_yields = pressure_yields_.load(std::memory_order_relaxed),
+          .claim_us = work_stage_us_[Claim].load(std::memory_order_relaxed),
+          .execute_us = executor_.ElapsedUs(),
+          .report_us = work_stage_us_[Report].load(std::memory_order_relaxed),
+          .inflight = executor_.Inflight(),
+          .last_due_age_us = last_due_age_us_.load(std::memory_order_relaxed)};
+}
+
 std::string Service::WorkMetricsText() const {
   protocol::OpenMetricsCounters out;
+  WorkMetrics(out);
+  return out.Finish();
+}
+void Service::WorkMetrics(protocol::OpenMetricsCounters& out) const {
   constexpr std::array outcomes{"complete", "retry", "unconfirmed", "obsolete"};
   out.Family("kytestore_metaserver_physical_work_attempts");
   for (size_t i = 0; i < ReplicaWork::Count; ++i)
@@ -60,6 +77,8 @@ std::string Service::WorkMetricsText() const {
   for (size_t i = 0; i < RouteChangeCount; ++i)
     out.Sample(route_changes_[i].load(std::memory_order_relaxed), {{"change", kRouteChanges[i]}});
   constexpr std::array stages{"claim", "execute", "report"};
+  out.Family("kytestore_metaserver_physical_claimed_tickets");
+  out.Sample(claimed_tickets_.load(std::memory_order_relaxed));
   out.Family("kytestore_metaserver_physical_stage_calls");
   for (size_t i = 0; i < StageCount; ++i)
     out.Sample(i == Execute ? executor_.Calls() : work_stage_calls_[i].load(), {{"stage", stages[i]}});
@@ -85,8 +104,8 @@ std::string Service::WorkMetricsText() const {
   out.GaugeFamily("kytestore_metaserver_last_due_page_age_microseconds");
   out.Sample(last_due_age_us_.load());
   chunks_.ConnectionMetrics(out);
+  store_.Metrics(out);
   gc_.Metrics(out);
   ids_.Metrics(out);
-  return out.Finish();
 }
 }  // namespace kyte::meta

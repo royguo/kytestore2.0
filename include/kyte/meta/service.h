@@ -20,6 +20,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
  public:
   Service(uint64_t namespace_id, MetadataStore&, root::Membership&, ChunkControlClient&, ServiceOptions);
   std::string WorkMetricsText() const;
+  PhysicalWorkSnapshot PhysicalSnapshot() const noexcept;
+  void WorkMetrics(protocol::OpenMetricsCounters&) const;
   Status CreateBlob(const Mutation&, const kytestore::BlobCreateOptions&, BlobId& id) override;
   Status LookupBlobId(const Call&, std::string_view name, BlobId& id) override;
   Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) override;
@@ -244,6 +246,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   enum WorkStage { Claim, Execute, Report, StageCount };
   std::array<std::atomic<uint64_t>, StageCount> work_stage_us_{}, work_stage_calls_{};
   std::atomic<uint64_t> busy_tasks_{}, busy_groups_{}, pressure_yields_{};
+  std::atomic<uint64_t> claimed_tickets_{};
   std::atomic<uint64_t> healthy_batches_{}, healthy_receipts_{}, last_due_age_us_{};
   MetadataStore& store_;
   MetadataGc gc_;

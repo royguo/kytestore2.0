@@ -10,12 +10,14 @@
 
 int main(int argc, char** argv) {
   using namespace kyte;
+  using v2::MetaServerNetworkOptions;
   // A disconnected process log collector must leave catalog decisions and service availability intact.
   if (std::signal(SIGPIPE, SIG_IGN) == SIG_ERR) return 1;
   const std::string_view command = argc > 1 ? argv[1] : "";
   if (command != "serve" && command != "schema" && command != "metrics") {
     std::cout << "Usage: kytestore_metaserver schema {apply|check} | serve --rootserver-endpoints=IPv4:port[,..] "
-                 "[--listen=IPv4] [--port=N] [--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
+                 "[--listen=IPv4] [--port=N] [--rpc-workers=N] [--metrics-log-interval-seconds=N] "
+                 "[--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
                  "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N] "
                  "[--writer-group-window=0..64] [--physical-max-inflight=N] [--physical-claim-lease-ms=N] "
                  "[--id-batch-size=N] [--id-low-watermark=N] "
@@ -23,10 +25,14 @@ int main(int argc, char** argv) {
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n"
                  "Physical depth is in RPC packets per MS (default "
               << meta::ServiceOptions::kDefaultPhysicalInflight << ", range 1.."
-              << meta::ServiceOptions::kMaxPhysicalInflight << ").\n";
+              << meta::ServiceOptions::kMaxPhysicalInflight << ").\nForeground RPC workers default to "
+              << MetaServerNetworkOptions::kDefaultRpcWorkers << " (range 1.."
+              << MetaServerNetworkOptions::kMaxRpcWorkers << ").\nPerformance summaries default to every "
+              << MetaServerNetworkOptions::kDefaultMetricsLogIntervalSeconds << " seconds (range 0.."
+              << MetaServerNetworkOptions::kMaxMetricsLogIntervalSeconds << ", 0 disables periodic logging).\n";
     return command == "--help" ? 0 : 2;
   }
-  v2::MetaServerNetworkOptions network;
+  MetaServerNetworkOptions network;
   meta::ServiceOptions options;
   std::string root_seeds;
   std::vector<root::ChunkServerEndpoint> metric_targets;
@@ -51,7 +57,20 @@ int main(int argc, char** argv) {
       return 2;
     else if (key == "--port" && n <= UINT16_MAX)
       network.port = n;
-    else if (key == "--metadata-gc-interval-seconds" && n && n <= meta::MetadataGc::kMaxIntervalSeconds)
+    else if (key == "--rpc-workers") {
+      if (!MetaServerNetworkOptions::ValidRpcWorkers(n)) {
+        std::cerr << "rpc-workers must be between 1 and " << MetaServerNetworkOptions::kMaxRpcWorkers << '\n';
+        return 2;
+      }
+      network.workers = n;
+    } else if (key == "--metrics-log-interval-seconds") {
+      if (n > MetaServerNetworkOptions::kMaxMetricsLogIntervalSeconds) {
+        std::cerr << "metrics-log-interval-seconds must be between 0 and "
+                  << MetaServerNetworkOptions::kMaxMetricsLogIntervalSeconds << '\n';
+        return 2;
+      }
+      network.metrics_log_interval_seconds = n;
+    } else if (key == "--metadata-gc-interval-seconds" && n && n <= meta::MetadataGc::kMaxIntervalSeconds)
       network.metadata_gc_interval_seconds = n;
     else if (key == "--physical-claim-lease-ms" && n && n <= 86'400'000)
       options.claim_lease_us = n * 1000;

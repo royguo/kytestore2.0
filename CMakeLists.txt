@@ -71,7 +71,7 @@ if(KYTE_ENABLE_ISAL)
 else()
   message(STATUS "Blob EC encoder: portable scalar (ISA-L disabled)")
 endif()
-target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver/control_rpc.cc src/metaserver/service.cc
+target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver/foreground_rpc_metrics.cc src/metaserver/control_rpc.cc src/metaserver/service.cc
   src/metaserver/id_allocator.cc src/metaserver/placement.cc src/metaserver/placement_directory.cc
   src/metaserver/catalog.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/private_groups.cc src/metaserver/lifecycle.cc
   src/metaserver/resize.cc

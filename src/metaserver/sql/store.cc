@@ -5,6 +5,7 @@
 #include "catalog_tasks.h"
 #include "kyte/meta/record_format.h"
 #include "kyte/meta/sql_store.h"
+#include "kyte/protocol/openmetrics_counters.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
 #include "physical_tasks.h"
@@ -726,6 +727,22 @@ metastore::SqlPool& SqlMetadataStore::PoolFor(Access access) {
       return background_pool_;
     default:
       return pool_;
+  }
+}
+void SqlMetadataStore::Metrics(protocol::OpenMetricsCounters& out) const {
+  if (!postgres_) return;
+  constexpr std::array pools{"foreground", "physical", "catalog"};
+  const std::array stats{pool_.Stats(), physical_pool_.Stats(), background_pool_.Stats()};
+  out.Family("kytestore_metaserver_postgres_pool_waits");
+  for (size_t i = 0; i < pools.size(); ++i) out.Sample(stats[i].waits, {{"pool", pools[i]}});
+  out.Family("kytestore_metaserver_postgres_pool_wait_microseconds");
+  for (size_t i = 0; i < pools.size(); ++i) out.Sample(stats[i].wait_us, {{"pool", pools[i]}});
+  out.Family("kytestore_metaserver_postgres_pool_timeouts");
+  for (size_t i = 0; i < pools.size(); ++i) out.Sample(stats[i].timeouts, {{"pool", pools[i]}});
+  out.Family("kytestore_metaserver_postgres_rejections");
+  for (size_t i = 0; i < pools.size(); ++i) {
+    out.Sample(stats[i].serialization_failures, {{"pool", pools[i]}, {"sqlstate", "40001"}});
+    out.Sample(stats[i].deadlocks, {{"pool", pools[i]}, {"sqlstate", "40P01"}});
   }
 }
 Status SqlMetadataStore::RunCatalogMaintenance(const Call& call, const std::function<Status(Transaction&)>& action) {

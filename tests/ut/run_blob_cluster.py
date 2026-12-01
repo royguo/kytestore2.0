@@ -66,16 +66,26 @@ def main(ut, rs, ms, cs):
             invalid = subprocess.run([ms, "serve", seeds, "--physical-claim-lease-ms=" + value],
                                      capture_output=True, text=True, timeout=5)
             assert invalid.returncode == 2, invalid
+        for key, value in (("rpc-workers", "0"), ("rpc-workers", "129"), ("rpc-workers", "4294967304"),
+                           ("metrics-log-interval-seconds", "86401")):
+            invalid = subprocess.run([ms, "serve", seeds, f"--{key}={value}"], capture_output=True, text=True, timeout=5)
+            assert invalid.returncode == 2 and key in invalid.stderr, invalid
         # The takeover driver waits 30 s for a writer. Allow several physical grants after a worker or disk is stopped.
         ms_args = [ms, "serve", "--writer-group-window=0", "--port=0", seeds, "--session-lease-ms=6000",
                    "--physical-claim-lease-ms=2000",
                    "--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250", "--missing-chunk-grace-ms=1200"]
-        meta = start("ms", ms_args)
+        meta = start("ms", [*ms_args, "--metrics-log-interval-seconds=1"])
         meta_port = watch("ms", meta, r"listening 127\.0\.0\.1 (\d+)")
         deadline = time.monotonic() + 15
         while not call(port, ["DISCOVER", "", 0, 64])[7]:
             assert time.monotonic() < deadline and meta.poll() is None
             time.sleep(0.05)
+
+        def check_summary(name, proc, workers):
+            line = watch(name, proc, r"(event=ms_performance[^\n]*)")
+            assert re.search(r"\binstance_id=[0-9a-f]{32}\b", line), line
+            assert f"rpc_workers={workers}" in line.split(), line
+
         def check_depth(observed, expected_depth):
             assert f"kytestore_metaserver_physical_inflight_limit {expected_depth}\n" in observed
             assert "kytestore_metaserver_physical_cached_disk_limit 128\n" in observed
@@ -109,6 +119,7 @@ def main(ut, rs, ms, cs):
                 # The successor reports its own process counters after MS replacement.
                 assert sample in metrics and metrics.endswith("# EOF\n")
                 check_depth(metrics, 8)
+                check_summary("successor-ms", meta, 3)
                 break
             if line == "EMPTY":
                 expected = set()
@@ -168,9 +179,11 @@ def main(ut, rs, ms, cs):
                 observed = subprocess.check_output([ms, "metrics", seeds, f"--endpoint=127.0.0.1:{meta_port}"], text=True)
                 assert re.search(r'inspect_creation",outcome="complete"\} [1-9]\d*', observed)
                 assert re.search(r'inspect_creation",outcome="retry"\} [1-9]\d*', observed)
+                check_summary("ms", meta, 8)
                 meta.kill()
                 meta.wait(5)
-                meta = start("successor-ms", [*ms_args, "--physical-max-inflight=8"])
+                meta = start("successor-ms", [*ms_args, "--physical-max-inflight=8", "--rpc-workers=3",
+                                               "--metrics-log-interval-seconds=1"])
                 meta_port = watch("successor-ms", meta, r"listening 127\.0\.0\.1 (\d+)")
                 watch("successor-ms", meta, r"MetaServer bound namespace_id=(\d+)")
             elif line == "RETURN_FROZEN_DISK":
@@ -187,7 +200,7 @@ def main(ut, rs, ms, cs):
         meta.wait(10)
         private_args = [arg if arg != "--port=0" else f"--port={meta_port}" for arg in ms_args
                         if not arg.startswith("--writer-group-window=")]
-        meta = start("private-ms", private_args)
+        meta = start("private-ms", [*private_args, "--metrics-log-interval-seconds=0"])
         watch("private-ms", meta, r"MetaServer bound namespace_id=(\d+)")
         for mode in ("private-groups", "private-writer", "private-takeover"):
             child = start(mode, [ut, "--case", "blob_cluster_driver", addr, mode], mode != "private-groups")
@@ -208,6 +221,10 @@ def main(ut, rs, ms, cs):
                 child.stdin.flush()
             if child.wait(45):
                 raise AssertionError((mode, (path / (mode + ".log")).read_text()[-4000:]))
+
+        metrics = subprocess.check_output([ms, "metrics", seeds, f"--endpoint=127.0.0.1:{meta_port}"], text=True)
+        check_depth(metrics, 128)
+        assert "event=ms_performance" not in (path / "private-ms.log").read_text()
 
 
 if __name__ == "__main__":

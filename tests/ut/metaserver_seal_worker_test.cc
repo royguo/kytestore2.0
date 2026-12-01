@@ -262,7 +262,11 @@ static void MixedReceiptContract() {
         {w, {}, UnitWorkReceipt{w.target, w.ticket.decision_revision, std::get<SealWork>(w.action).seal_length, true}});
   ++std::get<UnitWorkReceipt>(receipts[1].evidence).physical_end;
   assert(f.a->ReportResults(f.call, receipts).code == KYTESTORE_CONFLICT);
-  assert(f.a->WorkMetricsText().find("kytestore_metaserver_batched_seal_receipts_total 2\n") != std::string::npos);
+  const auto snapshot = f.a->PhysicalSnapshot();
+  assert(snapshot.claimed == 3 && snapshot.seal_receipts == 2);
+  const auto metrics = f.a->WorkMetricsText();
+  assert(metrics.find("kytestore_metaserver_batched_seal_receipts_total 2\n") != std::string::npos);
+  assert(metrics.find("kytestore_metaserver_physical_claimed_tickets_total 3\n") != std::string::npos);
   const auto& w = work[1];
   assert(f.b->ReportWork(
                 f.call, w.ticket, w.target, {},

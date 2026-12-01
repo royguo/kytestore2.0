@@ -687,6 +687,14 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   const auto rejected = publish(*f.a);
   assert(rejected.code == KYTESTORE_BUSY && rejected.cause_code == KYTESTORE_CONFLICT &&
          rejected.message.find("test Seal serialization") != std::string::npos && !committed.active.key.chunk_id);
+  const auto metrics = f.a->WorkMetricsText();
+  const std::string foreground =
+      "kytestore_metaserver_postgres_rejections_total{pool=\"foreground\",sqlstate=\"40001\"} ";
+  const auto position = metrics.find(foreground);
+  assert(position != std::string::npos && std::stoull(metrics.substr(position + foreground.size())) >= 1);
+  assert(metrics.find("kytestore_metaserver_postgres_rejections_total{pool=\"physical\",sqlstate=\"40001\"} 0\n") !=
+         std::string::npos);
+  assert(metrics.find("kytestore_metaserver_postgres_pool_waits_total{pool=\"catalog\"} 0\n") != std::string::npos);
   OperationState state;
   Ok(f.b->QueryOperation(
       f.call, {op.operation_id, MutationMethod::CommitChunkGroup, id, Arguments().Add(request).Hash()}, state));
@@ -918,9 +926,20 @@ static void DriverContract(MetaStoreOptions config) {
   std::unique_ptr<SqlSession> a, b, extra;
   Ok(pool.Acquire(a));
   Ok(pool.Acquire(b));
+  assert(!pool.Stats().waits && !pool.Stats().wait_us);
   assert(pool.Acquire(extra).code == Code::kBusy);
+  const auto waited = pool.Stats();
+  assert(waited.waits == 1 && waited.wait_us > 0 && waited.timeouts == 1);
   Ok(a->CheckAuthority());
   SqlRows rows;
+  Ok(
+      a->Admin("CREATE FUNCTION pg_temp.reject_test_statement(text) RETURNS void LANGUAGE plpgsql AS "
+               "$$ BEGIN RAISE EXCEPTION 'test rejection' USING ERRCODE=$1; END $$"));
+  for (auto code : {"40001", "40P01", "55P03"}) {
+    auto rejected = a->Query("SELECT pg_temp.reject_test_statement(?)", {std::string_view(code)}, rows);
+    assert(rejected.code == Code::kBusy);
+  }
+  assert(pool.Stats().serialization_failures == 1 && pool.Stats().deadlocks == 1);
   const std::string bytes("k\0\xff", 3);
   Ok(a->Query("SELECT '?'::text,?::bytea,?::bytea,?::text,?::numeric",
               {SqlBytes{bytes}, SqlBytes{""}, nullptr, UINT64_MAX}, rows));

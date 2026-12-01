@@ -1,6 +1,7 @@
 #pragma once
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -8,19 +9,28 @@
 
 #include "kyte/config.h"
 #include "kyte/lifecycle.h"
+#include "kyte/meta/foreground_rpc_metrics.h"
 #include "kyte/meta/service.h"
 #include "kyte/protocol/control_listener.h"
 #include "kyte/root/client.h"
 
 namespace kyte::v2 {
 struct MetaServerNetworkOptions {
+  static constexpr unsigned kDefaultRpcWorkers = 8;
+  static constexpr unsigned kMaxRpcWorkers = 128;
+  static constexpr unsigned kDefaultMetricsLogIntervalSeconds = 30;
+  static constexpr unsigned kMaxMetricsLogIntervalSeconds = 86400;
+
+  static constexpr bool ValidRpcWorkers(uint64_t value) { return value > 0 && value <= kMaxRpcWorkers; }
+
   std::vector<root::ChunkServerEndpoint> rootserver_endpoints;  // RootServer discovery seeds.
   std::string address = "127.0.0.1";                            // Listen address for the MS service.
   uint16_t port = 9800;                                         // TCP port for the MS service.
   unsigned metadata_gc_interval_seconds = meta::MetadataGc::kDefaultIntervalSeconds;  // Idle wake interval in seconds.
-  unsigned workers = 4;                                                               // Control request worker count.
-  uint64_t heartbeat_interval_seconds =
-      root::LeasePolicy::kDefaultIntervalSeconds;  // Service publication period in seconds.
+  unsigned workers = kDefaultRpcWorkers;  // Foreground RPC handler threads per MS listener.
+  // Period in seconds for publishing this service to RootServer.
+  uint64_t heartbeat_interval_seconds = root::LeasePolicy::kDefaultIntervalSeconds;
+  unsigned metrics_log_interval_seconds = kDefaultMetricsLogIntervalSeconds;  // Seconds between summaries, 0 disables.
 };
 
 // Injected dependencies outlive the host. Network hosts resolve their namespace before opening a store.
@@ -36,7 +46,7 @@ class MetaServer {
 #ifdef KYTE_META_SQL
   Status Initialize(const ControlPlaneOptions&, root::RootService&, meta::ChunkControlClient&, meta::ServiceOptions);
 #endif
-  // An injected store is useful to an embedded host. Otherwise the verified MySQL schema is used.
+  // An embedded host can inject its store. Network hosts verify the configured metastore schema before serving.
   Status Initialize(const ControlPlaneOptions&, const MetaServerNetworkOptions&, meta::ChunkControlClient&,
                     meta::ServiceOptions = {}, meta::MetadataStore* store = nullptr);
   meta::Service* Api() noexcept;
@@ -71,6 +81,7 @@ class MetaServer {
   std::unique_ptr<meta::Service> api_;
   std::atomic<meta::Service*> ready_{nullptr};
   protocol::ControlListener listener_;
+  meta::ForegroundRpcMetrics rpc_metrics_;
   root::MetaServerReport report_;
   std::thread membership_thread_, scheduler_, physical_worker_, gc_worker_;
   std::mutex stop_mutex_;

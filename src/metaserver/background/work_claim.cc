@@ -158,6 +158,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
     return s;
   }
   // A local candidate becomes a grant only after the store confirms commit.
+  if (!batch.empty()) claimed_tickets_.fetch_add(batch.size(), std::memory_order_relaxed);
   for (const auto& work : batch) {
     const auto& ticket = work.ticket;
     if (ticket.claim_generation > 1)

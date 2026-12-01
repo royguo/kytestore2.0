@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cerrno>
 #include <charconv>
 #include <climits>
@@ -32,6 +33,11 @@ struct PgPoolState {
   std::condition_variable ready;              // Wakes one waiter on connection return or retirement.
   std::vector<PgIdleConnection> idle;         // Idle backends and the statements retained on each connection.
   unsigned slots = 0;                         // Live connections plus reservations still opening.
+  std::atomic<uint64_t> waits{0};             // Checkouts that reached a full pool.
+  std::atomic<uint64_t> wait_us{0};           // Cumulative slot wait time from completed waits.
+  std::atomic<uint64_t> timeouts{0};          // Slot waits that expired.
+  std::atomic<uint64_t> serialization{0};     // Explicit SQLSTATE 40001 responses.
+  std::atomic<uint64_t> deadlocks{0};         // Explicit SQLSTATE 40P01 responses.
   kytestore::logging::RateLimit warnings[4];  // Separate connect, query, commit and authority warning budgets.
   PgPoolState(const MetaStoreOptions& config, PoolIsolation mode) : options(config), isolation(mode) {}
   void Warn(unsigned stage, const char* operation, Code code, const char* state) {
@@ -75,8 +81,18 @@ class PgSession final : public SqlSession {
     const auto& c = pool_->options;
     {
       std::unique_lock lock(pool_->mutex);
-      if (!pool_->ready.wait_for(lock, c.pool_wait, [&] { return !pool_->idle.empty() || pool_->slots < c.pool_size; }))
-        return {Code::kBusy, "PostgreSQL pool wait expired"};
+      const auto available = [&] { return !pool_->idle.empty() || pool_->slots < c.pool_size; };
+      if (!available()) {
+        pool_->waits.fetch_add(1, std::memory_order_relaxed);
+        const auto start = Clock::now();
+        const bool acquired = pool_->ready.wait_until(lock, start + c.pool_wait, available);
+        pool_->wait_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count(),
+                                 std::memory_order_relaxed);
+        if (!acquired) {
+          pool_->timeouts.fetch_add(1, std::memory_order_relaxed);
+          return {Code::kBusy, "PostgreSQL pool wait expired"};
+        }
+      }
       if (!pool_->idle.empty()) {
         conn_ = std::move(pool_->idle.back().handle);
         batch_plans_ = std::move(pool_->idle.back().plans);
@@ -306,7 +322,10 @@ class PgSession final : public SqlSession {
                 raw ? raw : "connection", mutation && (disconnected || state == "40003" || code == Code::kIoError));
     // A serialization or deadlock victim has definitively aborted. Distinguish it from a lock wait, pool saturation
     // and an ambiguous COMMIT so an idempotent control RPC can replay the whole operation on the same endpoint.
-    if (failure.code == Code::kBusy && (state == "40001" || state == "40P01")) failure.cause = Code::kConflict;
+    if (failure.code == Code::kBusy && (state == "40001" || state == "40P01")) {
+      failure.cause = Code::kConflict;
+      (state == "40001" ? pool_->serialization : pool_->deadlocks).fetch_add(1, std::memory_order_relaxed);
+    }
     return failure;
   }
   // One deadline covers sending, waiting for locks and draining the final protocol message. An incomplete exchange
@@ -527,6 +546,11 @@ class PgPool final : public SqlPool::Driver {
   bool Saturated() const override {
     std::lock_guard lock(state_->mutex);
     return state_->idle.empty() && state_->slots >= state_->options.pool_size;
+  }
+  SqlPoolStats Stats() const override {
+    constexpr auto order = std::memory_order_relaxed;
+    return {state_->waits.load(order), state_->wait_us.load(order), state_->timeouts.load(order),
+            state_->serialization.load(order), state_->deadlocks.load(order)};
   }
 
  private:

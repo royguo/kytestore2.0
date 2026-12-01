@@ -378,6 +378,7 @@ class MetadataStore {
   }
   // Advisory load sample. A physical coordinator can slow new claims while foreground connections are occupied.
   virtual bool ForegroundBusy() const { return false; }
+  virtual void Metrics(protocol::OpenMetricsCounters&) const {}
   virtual Status RunCatalogMaintenance(const Call& call, const std::function<Status(Transaction&)>& action) {
     return Run(call, true, action);
   }

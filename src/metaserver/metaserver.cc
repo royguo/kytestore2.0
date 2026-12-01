@@ -1,5 +1,7 @@
 #include "kyte/metaserver.h"
 
+#include <cinttypes>
+
 #include "background/physical_worker.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
@@ -82,11 +84,13 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, const MetaServ
                               meta::ChunkControlClient& chunks, meta::ServiceOptions settings,
                               meta::MetadataStore* store) {
   auto valid = root::MembershipPolicy::ValidateEndpoints(network.rootserver_endpoints);
-  if (!valid.ok() || network.rootserver_endpoints.empty() || !network.workers || network.workers > 128 ||
-      !network.heartbeat_interval_seconds ||
+  if (!valid.ok() || network.rootserver_endpoints.empty() ||
+      !MetaServerNetworkOptions::ValidRpcWorkers(network.workers) || !network.heartbeat_interval_seconds ||
       network.heartbeat_interval_seconds > root::LeasePolicy::kMaxIntervalSeconds ||
       !root::MembershipPolicy::ValidEndpoint({network.address, 1}))
     return Status::InvalidConfig("invalid MetaServer discovery or listener settings");
+  if (network.metrics_log_interval_seconds > MetaServerNetworkOptions::kMaxMetricsLogIntervalSeconds)
+    return Status::InvalidConfig("invalid MetaServer metrics log interval");
 #ifndef KYTE_META_SQL
   if (!store) return Status::InvalidConfig("this build requires an injected metadata store");
 #endif
@@ -180,8 +184,13 @@ bool MetaServer::WaitForMaintenanceTick() {
 }
 
 void MetaServer::RunCatalogLoop() {
+  const uint64_t interval_us = uint64_t(network_->metrics_log_interval_seconds) * 1'000'000;
+  auto last_us = kytestore::SystemUtil::MonotonicMicros();
+  meta::ForegroundRpcMetrics::TotalsSnapshot last_rpc;
+  meta::PhysicalWorkSnapshot last_work;
   do {
-    if (auto* service = Api()) {
+    auto* service = Api();
+    if (service) {
       try {
         auto s = service->Maintain({namespace_id_, 1'000'000}, 16);
         if (!s.ok())
@@ -191,6 +200,29 @@ void MetaServer::RunCatalogLoop() {
         LOG_EVERY_N_SECONDS(WARNING, 10, "MS catalog maintenance error=%s", e.what());
       }
     }
+    if (!interval_us) continue;
+    const auto now = kytestore::SystemUtil::MonotonicMicros();
+    if (now - last_us < interval_us) continue;
+    const auto rpc = rpc_metrics_.Totals();
+    // A failed store health check temporarily clears readiness. Keep the last counters as our baseline
+    // until this same service is ready again. Sampling never checks out a database connection.
+    const auto work = service ? service->PhysicalSnapshot() : last_work;
+    LOG(INFO,
+        "event=ms_performance instance_id=%s namespace_id=%" PRIu64 " ready=%u rpc_workers=%u window_ms=%" PRIu64
+        " rpc_requests=%" PRIu64 " rpc_failures=%" PRIu64 " rpc_conflicts=%" PRIu64 " rpc_processing_us=%" PRIu64
+        " claimed_tickets=%" PRIu64 " seal_receipts=%" PRIu64 " seal_rpc_batches=%" PRIu64
+        " seal_batched_slots=%" PRIu64 " foreground_yields=%" PRIu64 " claim_us=%" PRIu64 " execute_us=%" PRIu64
+        " report_us=%" PRIu64 " inflight_packets=%u last_due_page_age_us=%" PRIu64,
+        report_.instance_id.c_str(), service ? namespace_id_ : uint64_t{0}, unsigned(service != nullptr),
+        network_->workers, (now - last_us) / 1000, rpc.requests - last_rpc.requests, rpc.failures - last_rpc.failures,
+        rpc.conflicts - last_rpc.conflicts, rpc.elapsed_us - last_rpc.elapsed_us, work.claimed - last_work.claimed,
+        work.seal_receipts - last_work.seal_receipts, work.seal_packets - last_work.seal_packets,
+        work.seal_slots - last_work.seal_slots, work.foreground_yields - last_work.foreground_yields,
+        work.claim_us - last_work.claim_us, work.execute_us - last_work.execute_us,
+        work.report_us - last_work.report_us, work.inflight, work.last_due_age_us);
+    last_us = now;
+    last_rpc = rpc;
+    last_work = work;
   } while (WaitForMaintenanceTick());
 }
 

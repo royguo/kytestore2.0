@@ -65,6 +65,13 @@ def main(rs, ms, cs, blob, admin, *fio):
         run(blob, "list", "--limit", "257", ok=False)
         assert run(blob, "lookup", "--name", "new-name").strip() == first
         assert "readable_bytes=0" in run(blob, "check", "--id", first)
+        metrics = run(admin, "metrics", "--endpoint", "%s:%d" % endpoints[0])
+        assert metrics.count("# EOF\n") == 1 and len(metrics) < (1 << 24)
+        # The catalog fast path and streamed read-map path both reach the same node-level counters.
+        for operation in ("create_blob", "lookup_blob", "list_blobs", "open_read"):
+            assert re.search(rf'kytestore_metaserver_rpc_requests_total\{{operation="{operation}",'
+                             r'outcome="ok"\} [1-9]\d*\n', metrics), (operation, metrics)
+
         if fio:
             base = [fio[0], "--name=blob", "--filename=tool/z", "--size=64k", "--bs=4k",
                     "--iodepth=4", "--thread=1", "--output-format=json", "--verify=crc32c",

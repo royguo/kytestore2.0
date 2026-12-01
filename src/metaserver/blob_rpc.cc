@@ -2,8 +2,11 @@
 
 #include <tuple>
 
+#include "kyte/meta/foreground_rpc_metrics.h"
 #include "kyte/protocol/native_control.h"
+#include "kyte/protocol/openmetrics_counters.h"
 #include "kytestore/fault_injection.h"
+#include "kytestore/system_util.h"
 
 namespace kyte::meta {
 using Wire = protocol::MetaIoWire;
@@ -52,7 +55,7 @@ Status InvokeBlobMethod(RowReader& r, RowWriter& w, Fn&& fn) {
   return status;
 }
 void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Service* service, uint64_t scope,
-                    const v2::local::IoDeadline& header_deadline) {
+                    const v2::local::IoDeadline& header_deadline, ForegroundRpcMetrics& metrics) {
   Wire::Header h;
   if (!Wire::Decode(request, h)) return;
   std::string input;
@@ -65,6 +68,7 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
   const auto deadline = h.op == Wire::Op::OpenRead || h.op == Wire::Op::RefreshReadMap
                             ? v2::local::IoDeadline(h.timeout_us)
                             : header_deadline.Capped(h.timeout_us);
+  const uint64_t started = kytestore::SystemUtil::MonotonicMicros();
   RowReader r(input);
   RowWriter output;
   Status s;
@@ -108,15 +112,21 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           if (s.ok() && unchanged) {
             output(true, cached);
           } else if (s.ok()) {
+            const auto elapsed = kytestore::SystemUtil::MonotonicMicros() - started;
             Wire::SendReadMap(fd, h, map, deadline);
+            metrics.Record(h.op, s.code, s.cause_code, elapsed);
             return;
           }
           break;
         }
-        case Wire::Op::MaintenanceMetrics:
+        case Wire::Op::MaintenanceMetrics: {
           if (!r.bytes.empty()) RecordFormat::Invalid();
-          output(service->WorkMetricsText());
+          protocol::OpenMetricsCounters snapshot;
+          service->WorkMetrics(snapshot);
+          metrics.Metrics(snapshot);
+          output(snapshot.Finish());
           break;
+        }
         case Wire::Op::Stat:
           s = InvokeBlobMethod<BlobState, BlobId>(r, output,
                                                   [&](auto id, auto& out) { return service->StatBlob(call, id, out); });
@@ -234,6 +244,7 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
   } catch (const std::bad_alloc&) {
     s.code = KYTESTORE_OUT_OF_MEMORY;
   }
+  metrics.Record(h.op, s.code, s.cause_code, kytestore::SystemUtil::MonotonicMicros() - started);
 #ifdef KYTE_ENABLE_FAULT_INJECTION
   kytestore::client::Code injected;
   if (s.ok() &&

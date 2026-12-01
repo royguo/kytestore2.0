@@ -4,6 +4,7 @@
 #include "kyte/protocol/meta_catalog.h"
 #include "kyte/protocol/meta_heartbeat.h"
 #include "kytestore/fault_injection.h"
+#include "kytestore/system_util.h"
 
 namespace kyte::v2 {
 void MetaServer::Handle(int fd) {
@@ -13,7 +14,7 @@ void MetaServer::Handle(int fd) {
   auto* service = ready_.load();
   const uint64_t scope = service ? namespace_id_ : 0;
   if (protocol::MetaIoWire::Matches(frame)) {
-    meta::BlobRpc::Serve(fd, frame, service, scope, deadline);
+    meta::BlobRpc::Serve(fd, frame, service, scope, deadline, rpc_metrics_);
     return;
   }
   if (protocol::MetaCatalogWire::Matches(frame)) {
@@ -25,6 +26,7 @@ void MetaServer::Handle(int fd) {
     if (!protocol::ControlSocket::Transfer(fd, body, false, deadline)) return;
     reply.status = Wire::Decode(frame, body, req);
     if (reply.status.ok()) {
+      const uint64_t started = kytestore::SystemUtil::MonotonicMicros();
       if (!service) {
         reply.status = {root::Code::kUnavailable, "MetaServer is waiting for discovery or storage"};
         reply.status.control_hint.scope = control::FailureScope::Endpoint;
@@ -38,6 +40,9 @@ void MetaServer::Handle(int fd) {
         reply.status.code = static_cast<root::Code>(status.code);
         reply.status.cause = static_cast<root::Code>(status.cause_code);
       }
+      rpc_metrics_.Record(req.op, static_cast<kytestore_status_t>(reply.status.code),
+                          static_cast<kytestore_status_t>(reply.status.cause),
+                          kytestore::SystemUtil::MonotonicMicros() - started);
     }
 #ifdef KYTE_ENABLE_FAULT_INJECTION
     root::Code injected;

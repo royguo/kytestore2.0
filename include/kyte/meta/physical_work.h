@@ -6,6 +6,20 @@
 namespace kyte::meta {
 struct WorkClaimWindow;
 
+// Process-local counters sampled together for the periodic MS summary.
+struct PhysicalWorkSnapshot {
+  uint64_t claimed = 0;            // Physical tickets granted by confirmed transactions, including reclaims.
+  uint64_t seal_receipts = 0;      // Ordinary Seal completions newly recorded by the bulk receipt path.
+  uint64_t seal_packets = 0;       // Completed multi-item Seal RPC attempts, including failed replies.
+  uint64_t seal_slots = 0;         // Chunk decisions submitted in those multi-item Seal attempts.
+  uint64_t foreground_yields = 0;  // Claim admission deferrals caused by foreground pool pressure.
+  uint64_t claim_us = 0;           // Cumulative time in completed claim attempts, in microseconds.
+  uint64_t execute_us = 0;         // Cumulative physical execution time across completed packets, in microseconds.
+  uint64_t report_us = 0;          // Cumulative time recording completed packets, in microseconds.
+  unsigned inflight = 0;           // Issued physical packets awaiting collection by this coordinator.
+  uint64_t last_due_age_us = 0;    // Age of the first ticket in the last nonempty due page, in microseconds.
+};
+
 struct WorkResult {
   ReplicaWork work;       // Committed claim with the authority and local instance bound to this operation.
   Status executed;        // Physical attempt outcome, including dependency failures.
