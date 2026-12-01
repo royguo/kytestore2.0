@@ -118,7 +118,7 @@ static void PreparedBinaryColumns(MetaStoreOptions config) {
 }
 
 static void PhysicalTaskAuthority(MetaStoreOptions config) {
-  constexpr uint64_t scope = 7485;
+  constexpr uint64_t scope = UINT64_MAX - 27;
   SqlMetadataStore writer(config, scope), claimant(config, scope);
   Fixture f(writer, claimant, scope);
   f.SeedSealedGroup("ticket-authority");
@@ -138,6 +138,36 @@ static void PhysicalTaskAuthority(MetaStoreOptions config) {
   Ok(f.b->ClaimWork(f.call, "worker", 3, claimed));
   assert(claimed.size() == 3);
   for (const auto& item : claimed) assert(item.ticket.claim_generation == 1);
+  // A large action is eligible for Group GC without materializing the entire page of payloads. Its
+  // complete unsigned identity must still be accessible when the visitor actually reaches that ticket.
+  constexpr uint64_t id_max = UINT64_MAX;
+  TaskRecord high{claimed.front(), 1};
+  auto& w = high.work;
+  w.blob.low = id_max - 1;
+  w.target.chunk = {id_max - 2, 7, id_max - 3};
+  w.target.replica.unit_chunk_id = id_max - 4;
+  w.target.replica.unique_id = id_max - 5;
+  w.ticket = {id_max, 0, id_max - 6};
+  TrimDecision trim{id_max - 6};
+  for (uint32_t page = 0; page < 12'000; page += 2) trim.ranges.push_back({page, 1});
+  w.action = trim;
+  const auto member = MetadataGc::MemberKey(w.blob.low, w.target.chunk.chunk_id, id_max);
+  Ok(writer.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.SaveTask(nullptr, high);
+    return {};
+  }));
+  Ok(claimant.Background(f.call, true, [&](Transaction& tx) -> Status {
+    const auto found = tx.Range(member, member, 1);
+    assert(found.size() == 1 && found.front().first == member && std::get<uint64_t>(found.front().second) == id_max);
+    assert(tx.ReadBytes() == 0);
+    const auto& stored = tx.Required<TaskRecord>({Table::Work, id_max}).work;
+    assert(stored.blob.high == scope && stored.blob.low == w.blob.low && stored.ticket.task_id == id_max &&
+           stored.target.chunk == w.target.chunk && stored.target.replica == w.target.replica &&
+           stored.ticket.decision_revision == w.ticket.decision_revision &&
+           std::get<TrimDecision>(stored.action).ranges == trim.ranges);
+    assert(tx.ReadBytes() > MetadataGc::kBodyBudget / MetadataGc::kTaskPage);
+    return {};
+  }));
 }
 
 static void ClaimBatchReuse(MetaStoreOptions config) {

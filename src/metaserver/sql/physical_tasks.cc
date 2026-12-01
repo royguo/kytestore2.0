@@ -210,8 +210,16 @@ StorePage PhysicalTasks::Range(const StoreKey& first, const StoreKey& last, size
   } else {
     RecordFormat::Invalid();
   }
-  auto query = "SELECT " + (body ? TaskColumns() : fields) + " FROM ms_task_chunk_lifecycle WHERE namespace_id=? AND " +
-               predicate + " ORDER BY " + order;
+  // GC visits a bounded page and can yield after one large record. Leave large payloads out of the
+  // prefetch so unvisited candidates cannot consume the body budget before the visitor reaches them.
+  static const std::string gc_columns =
+      TaskColumns().substr(0, TaskColumns().size() - kColumns[kPayload + 1].name.size()) +
+      "CASE WHEN octet_length(payload)<=" + std::to_string(MetadataGc::kBodyBudget / MetadataGc::kTaskPage) +
+      " THEN payload END";
+  const bool bounded_gc = body && first.table == Table::GcMember && access_ == Access::GcWrite;
+  const auto& selected = bounded_gc ? gc_columns : (body ? TaskColumns() : fields);
+  auto query = "SELECT " + selected + " FROM ms_task_chunk_lifecycle WHERE namespace_id=? AND " + predicate +
+               " ORDER BY " + order;
   query += reverse ? " DESC LIMIT ?" : " LIMIT ?";
   if (!keys_only) query += Lock(access_ == Access::ClaimWork);
   params.emplace_back(uint64_t(limit));
@@ -220,7 +228,11 @@ StorePage PhysicalTasks::Range(const StoreKey& first, const StoreKey& last, size
   out.reserve(rows.size());
   for (const auto& row : rows) {
     uint64_t id, due = 0, blob = 0, group = 0;
-    if (body) {
+    if (bounded_gc && row.size() == kTaskColumns && !row[kPayload]) {
+      id = Number(row[kTaskId]);
+      blob = Number(row[kBlobId]);
+      group = Number(row[kGroupId]);
+    } else if (body) {
       auto t = Read(row);
       id = t.work.ticket.task_id;
       due = t.expires;

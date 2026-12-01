@@ -79,7 +79,9 @@ MetadataGc::Result MetadataGc::SweepGroup(Transaction& tx, uint64_t id, uint64_t
   }
   if (members.size() == kTaskPage) return Result::More;
   cursor = 0;
-  if (!tx.Range(first, end, 1).empty() ||
+  // The locked Group and serializable transaction serialize final removal with new work. A key alone
+  // proves that a dependency remains, including a large repair ticket whose payload need not be loaded.
+  if (!tx.Keys(first, end, 1).empty() ||
       std::ranges::any_of(g->delete_revisions, [](auto revision) { return revision != 0; }))
     return Result::Blocked;
   if (b.last_frozen_group == id) {
@@ -105,7 +107,7 @@ MetadataGc::Result MetadataGc::Sweep(Transaction& tx, Table type, uint64_t id, u
     if (!session) return Result::Done;
     if (!session->closed) RecordFormat::Invalid();
     if (tx.NowMicros() < session->expires ||
-        !tx.Range({Table::OwnerBlob, id}, {Table::OwnerBlob, id, UINT64_MAX}, 1).empty())
+        !tx.Keys({Table::OwnerBlob, id}, {Table::OwnerBlob, id, UINT64_MAX}, 1).empty())
       return Result::Blocked;
     tx.Erase(key);
   } else if (type == Table::Blob) {
@@ -114,10 +116,10 @@ MetadataGc::Result MetadataGc::Sweep(Transaction& tx, Table type, uint64_t id, u
     if (!b->deleted || b->state.link_count) RecordFormat::Invalid();
     if (b->owner || b->active || b->prepared || b->pending || b->last_frozen_group || b->recovering ||
         tx.Find({Table::Reclaim, id}) || tx.Find({Table::RemovalLease, id}) ||
-        !tx.Range({Table::Detached, id}, {Table::Detached, id, UINT64_MAX}, 1).empty() ||
-        !tx.Range({Table::Alias, id}, {Table::Alias, id, 1}, 1).empty() ||
-        !tx.Range({Table::Mapping, id}, {Table::Mapping, id, UINT64_MAX}, 1).empty() ||
-        !tx.Range({Table::GcMember, id}, MemberKey(id, UINT64_MAX, UINT64_MAX), 1).empty())
+        !tx.Keys({Table::Detached, id}, {Table::Detached, id, UINT64_MAX}, 1).empty() ||
+        !tx.Keys({Table::Alias, id}, {Table::Alias, id, 1}, 1).empty() ||
+        !tx.Keys({Table::Mapping, id}, {Table::Mapping, id, UINT64_MAX}, 1).empty() ||
+        !tx.Keys({Table::GcMember, id}, MemberKey(id, UINT64_MAX, UINT64_MAX), 1).empty())
       return Result::Blocked;
     tx.Erase(key, {id});
   } else
