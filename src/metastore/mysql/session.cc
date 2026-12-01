@@ -417,8 +417,11 @@ Result MysqlSession::Execute(std::string_view sql, std::span<const SqlParam> par
       b.buffer_type = MYSQL_TYPE_BLOB;
       b.buffer = const_cast<char*>(bytes->value.empty() ? "" : bytes->value.data());
       b.buffer_length = bytes->value.size();
-    } else
+    } else if (std::holds_alternative<std::nullptr_t>(param)) {
       b.buffer_type = MYSQL_TYPE_NULL;
+    } else {
+      return {Code::kUnsupported, "PostgreSQL byte arrays are unavailable on MySQL"};
+    }
   }
   if (!input.empty() && mysql_stmt_bind_param(s, input.data())) return error();
   if ((mysql_stmt_field_count(s) != 0) != (output != nullptr))

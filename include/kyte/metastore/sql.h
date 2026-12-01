@@ -13,7 +13,10 @@ namespace kyte::metastore {
 struct SqlBytes {
   std::string_view value;  // Exact binary SQL parameter or result bytes.
 };
-using SqlParam = std::variant<std::nullptr_t, uint64_t, std::string_view, SqlBytes>;
+struct SqlByteArray {
+  std::span<const std::string_view> values;  // Non-null byte strings borrowed through the PostgreSQL call.
+};
+using SqlParam = std::variant<std::nullptr_t, uint64_t, std::string_view, SqlBytes, SqlByteArray>;
 using SqlParams = std::initializer_list<SqlParam>;
 using SqlRows = std::vector<std::vector<std::optional<std::string>>>;
 
@@ -117,9 +120,10 @@ struct SqlColumn {
   std::string_view extra{};  // Additional information-schema attributes to verify.
 };
 struct SqlIndex {
-  std::string_view name;     // Logical index name. PRIMARY denotes the unique primary key.
-  std::string_view columns;  // Indexed column names in key order.
-  bool unique;               // Whether the index enforces uniqueness.
+  std::string_view name;                  // Logical index name. PRIMARY denotes the unique primary key.
+  std::string_view columns;               // Indexed column names in key order.
+  bool unique;                            // Whether the index enforces uniqueness.
+  std::string_view postgres_predicate{};  // Canonical PostgreSQL WHERE expression, empty for a full index.
 };
 struct SqlTable {
   std::string_view name;               // Table name.

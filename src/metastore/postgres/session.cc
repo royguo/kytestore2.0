@@ -144,9 +144,11 @@ class PgSession final : public SqlSession {
     if (!transaction_ || failed_ || discard_) return {Code::kConflict, "key/value batch requires a usable transaction"};
     // Both columns come from the same rows. Empty values stay distinct from NULL, including within an UPSERT.
     std::string keys, bodies;
-    auto status = EncodeByteArray(rows, &SqlKeyValue::key, keys);
+    auto status = EncodeByteArray(
+        rows, [](const auto& row) -> std::string_view { return row.key; }, keys);
     if (!status.ok()) return status;
-    status = EncodeByteArray(rows, &SqlKeyValue::value, bodies);
+    status = EncodeByteArray(
+        rows, [](const auto& row) -> std::string_view { return row.value; }, bodies);
     if (!status.ok()) return status;
     if (keys.size() + bodies.size() > INT_MAX - 128) return {Code::kInvalidArgument, "PostgreSQL batch is too large"};
     const auto scope = std::to_string(namespace_id);
@@ -345,13 +347,13 @@ class PgSession final : public SqlSession {
     return out;
   }
   // Encode one dimension of non-NULL BYTEA elements in the PostgreSQL binary array wire format.
-  static Result EncodeByteArray(std::span<const SqlKeyValue> rows, std::string SqlKeyValue::*column,
-                                std::string& encoded) {
+  template <class Row, class Column>
+  static Result EncodeByteArray(std::span<const Row> rows, Column column, std::string& encoded) {
     if (rows.size() > (INT_MAX - 20) / 4) return {Code::kInvalidArgument, "PostgreSQL array is too large"};
     size_t bytes = 20 + 4 * rows.size();
     for (const auto& row : rows) {
-      if ((row.*column).size() > INT_MAX - bytes) return {Code::kInvalidArgument, "PostgreSQL array is too large"};
-      bytes += (row.*column).size();
+      if (column(row).size() > INT_MAX - bytes) return {Code::kInvalidArgument, "PostgreSQL array is too large"};
+      bytes += column(row).size();
     }
     encoded.reserve(bytes);
     const auto word = [&](uint32_t value) {
@@ -364,7 +366,7 @@ class PgSession final : public SqlSession {
     word(static_cast<uint32_t>(rows.size()));
     word(1);
     for (const auto& row : rows) {
-      const auto& value = row.*column;
+      const auto value = column(row);
       word(static_cast<uint32_t>(value.size()));
       encoded.append(value);
     }
@@ -418,6 +420,14 @@ class PgSession final : public SqlSession {
         formats[i] = 1;
         values[i] = bytes->value.empty() ? "" : bytes->value.data();
         lengths[i] = static_cast<int>(bytes->value.size());
+      } else if (auto* array = std::get_if<SqlByteArray>(&params[i])) {
+        auto status = EncodeByteArray(
+            array->values, [](std::string_view value) { return value; }, text[i]);
+        if (!status.ok()) return status;
+        types[i] = 1001;  // BYTEAARRAYOID. Each element carries its own binary length.
+        formats[i] = 1;
+        values[i] = text[i].data();
+        lengths[i] = static_cast<int>(text[i].size());
       } else if (!std::holds_alternative<std::nullptr_t>(params[i])) {
         if (auto* number = std::get_if<uint64_t>(&params[i]))
           text[i] = std::to_string(*number);

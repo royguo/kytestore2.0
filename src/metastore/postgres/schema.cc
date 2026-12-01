@@ -42,6 +42,7 @@ Result PgSchema::Ensure(SqlSession& db, const SqlTable& table) {
     if (!status.ok() || i.name == "PRIMARY") continue;
     auto sql = std::string(i.unique ? "CREATE UNIQUE INDEX IF NOT EXISTS " : "CREATE INDEX IF NOT EXISTS ");
     sql.append(IndexName(table, i)).append(" ON ").append(table.name).append("(").append(i.columns).append(")");
+    if (!i.postgres_predicate.empty()) sql.append(" WHERE ").append(i.postgres_predicate);
     status = db.Admin(sql);
   }
   return status.ok() ? Verify(db, table) : status;
@@ -77,10 +78,11 @@ Result PgSchema::Verify(SqlSession& db, const SqlTable& table) {
       "SELECT idx.relname,i.indisunique,i.indisprimary,"
       "array_to_string(ARRAY(SELECT a.attname FROM unnest(i.indkey) WITH ORDINALITY k(att,pos) "
       "JOIN pg_attribute a ON a.attrelid=t.oid AND a.attnum=k.att ORDER BY k.pos),','),"
-      "(i.indisvalid AND i.indisready AND i.indimmediate AND i.indpred IS NULL AND i.indexprs IS NULL "
+      "(i.indisvalid AND i.indisready AND i.indimmediate AND i.indexprs IS NULL "
       "AND i.indnkeyatts=i.indnatts AND am.amname='btree' AND NOT EXISTS("
       "SELECT 1 FROM unnest(i.indoption) o WHERE o<>0) AND NOT EXISTS("
-      "SELECT 1 FROM unnest(i.indclass) k JOIN pg_opclass c ON c.oid=k WHERE NOT c.opcdefault)) "
+      "SELECT 1 FROM unnest(i.indclass) k JOIN pg_opclass c ON c.oid=k WHERE NOT c.opcdefault)),"
+      "COALESCE(pg_get_expr(i.indpred,i.indrelid,true),'') "
       "FROM pg_index i JOIN pg_class t ON t.oid=i.indrelid JOIN pg_namespace n ON n.oid=t.relnamespace "
       "JOIN pg_class idx ON idx.oid=i.indexrelid JOIN pg_am am ON am.oid=idx.relam "
       "WHERE n.nspname=current_schema() AND t.relname=?",
@@ -90,7 +92,8 @@ Result PgSchema::Verify(SqlSession& db, const SqlTable& table) {
   for (const auto& i : table.indexes) {
     if (std::none_of(rows.begin(), rows.end(), [&](const auto& r) {
           return r[0] == IndexName(table, i) && r[1] == (i.unique ? "1" : "0") &&
-                 r[2] == (i.name == "PRIMARY" ? "1" : "0") && r[3] == i.columns && r[4] == "1";
+                 r[2] == (i.name == "PRIMARY" ? "1" : "0") && r[3] == i.columns && r[4] == "1" &&
+                 r[5] == i.postgres_predicate;
         }))
       return mismatch(i.name);
   }
