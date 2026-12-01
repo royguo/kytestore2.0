@@ -1,0 +1,87 @@
+--- a/tests/benchmarks/metaserver_node_bench.cc
++++ b/tests/benchmarks/metaserver_node_bench.cc
+@@ -1,12 +1,14 @@
+ #include <pthread.h>
+ #include <sched.h>
+ #include <time.h>
++#include <unistd.h>
+
+ #include <algorithm>
+ #include <atomic>
+ #include <barrier>
+ #include <chrono>
+ #include <cstdlib>
++#include <filesystem>
+ #include <fstream>
+ #include <iostream>
+ #include <map>
+@@ -451,20 +453,18 @@
+   uint64_t warmups = 0;
+   if (const auto* value = std::getenv("KYTE_BENCH_WARMUP_BLOBS"))
+     Require(mixed && SystemUtil::ParseUnsigned(value, warmups) && warmups <= 128, "invalid mixed workload warmup");
+-  if (warmups) {
+-    // Establish the ID ranges before admitting concurrent writers. Their RPCs open the SQL
+-    // sessions under the same authentication and durability settings as the timed workload.
+-    Handle first;
+-    work.Lifecycle(first, count + 1);
+-    if (warmups > 1)
+-      Measure({}, std::min<uint64_t>(clients, warmups - 1), warmups - 1, [&](size_t i) {
+-        Handle h;
+-        work.Lifecycle(h, count + i + 2);
+-      });
+-  }
++  const auto* probe_path = std::getenv("KYTE_MIX_PROBE");
++  Require(probe_path && warmups >= 2 && instances == 1, "set KYTE_MIX_PROBE and seed at least two maps on one MS");
++  const std::filesystem::path probe(probe_path);
++  constexpr unsigned kWarmGroups = 192;
++  Workload warm_work(directory, stripe_kib, kWarmGroups * kGroup, kWarmGroups, false);
++  std::vector<Handle> warm_maps(warmups);
++  warm_work.Lifecycle(warm_maps.front(), count + 1);
++  Measure({}, std::min<uint64_t>(clients, warmups - 1), warmups - 1,
++          [&](size_t i) { warm_work.Lifecycle(warm_maps[i + 1], count + i + 2); });
+   constexpr std::string_view kReceipts = "kytestore_metaserver_batched_seal_receipts_total";
+   auto initial_metrics = work_metrics();
+-  const auto warm_tickets = warmups * groups_per_blob * 8;
++  const auto warm_tickets = warmups * kWarmGroups * 8;
+   const auto warm_deadline = Clock::now() + std::chrono::seconds(30 + warm_tickets / 5000);
+   while (Counter(initial_metrics, kReceipts) != warm_tickets) {
+     Require(Clock::now() < warm_deadline, "warmup Seal drain timed out");
+@@ -474,6 +474,30 @@
+   const auto delta = [&](const auto& nodes, std::string_view metric) {
+     return Counter(nodes, metric) - Counter(initial_metrics, metric);
+   };
++  // All warm physical receipts have committed. Hand the independent driver the writer bindings and port.
++  {
++    std::ofstream manifest(probe / "manifest");
++    for (const auto& h : warm_maps) {
++      manifest << h.id.high << ' ' << h.id.low << ' ' << h.groups.size() * kGroup;
++      for (const auto id : h.groups) manifest << ' ' << id;
++      manifest << '\n';
++    }
++    manifest.close();
++    Require(bool(manifest), "cannot export concurrent read maps");
++    std::ofstream port(probe / "port.tmp");
++    port << getpid() << ' ' << hosts.front()->port() << '\n';
++    port.close();
++    Require(bool(port), "cannot export benchmark endpoint");
++    std::filesystem::rename(probe / "port.tmp", probe / "port");
++  }
++  const auto wait_driver = [&](const char* marker) {
++    const auto deadline = Clock::now() + std::chrono::minutes(5);
++    while (!std::filesystem::exists(probe / marker)) {
++      Require(Clock::now() < deadline, "external map driver did not acknowledge the measurement");
++      std::this_thread::sleep_for(std::chrono::milliseconds(10));
++    }
++  };
++  wait_driver("go");
+   std::vector<Handle> writers(count);
+   std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
+   const auto process_cpu = CpuSeconds(CLOCK_PROCESS_CPUTIME_ID), coordinator_cpu = CpuSeconds(CLOCK_THREAD_CPUTIME_ID);
+@@ -636,6 +660,7 @@
+   if (disk_delay_us) std::cout << "peak_disk_packets," << disks.Peak() << ",,,,\n";
+   for (const auto& node : metrics) std::cerr << node;
+   for (auto& host : hosts) host->Close();
++  wait_driver("done");
+   return 0;
+ }
+ }  // namespace kytestore::benchmarks::ms_node

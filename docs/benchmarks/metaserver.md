@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 06417ea service, e8abd1d driver, PostgreSQL schema 28 | [Synchronized Close and single-MS CPU capacity](#synchronized-close-capacity) | 2026-12-02 |
 | f485335 baseline, 833d9a9 server, PostgreSQL schema 28 | [CloseHandle, CPU and durable Seal throughput](#close-publication-locks) | 2026-12-02 |
 | b528268, PostgreSQL schema 28 | [RPC telemetry and disk-local Seal batches](#ms-rpc-observability) | 2026-12-01 to 2026-12-02 |
 | 0d0d332, PostgreSQL schema 28 | [Single MetaServer throughput against PostgreSQL](#single-ms-pg-capacity) | 2026-12-01 |
@@ -52,6 +53,134 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="synchronized-close-capacity"></a>
+
+## Synchronized Close and single-MS CPU capacity
+
+Measured on December 2, 2026. The parent `c890b60` already used a guarded transaction for confirming private Groups
+at Close. After Sync made the last Group visible, that transaction rolled back its reservation and retried under
+serializable isolation. Candidate `06417ea` also accepts a private writer with exactly one healthy, published
+active Group, no staged predecessors and confirmed progress. It locks the Blob, writer Session and Group in that
+order. The transaction publishes EOF, releases the lease and queues the Seal tickets in the same commit. The
+general path handles isolation, damage, fencing, pending ownership and uncertain writes. A duplicate operation still
+replays its original decision. [Close admission](../../src/metaserver/lifecycle.cc) ·
+[Operation reservation and replay](../../src/metaserver/service.cc)
+
+### Foreground Close after Sync
+
+Each completed trial published 2,048 independent 4 GiB Blobs, then verified all 262,144 physical slots.
+Each Blob contained 16 EC_UAW 4+2 Groups with a 512 KiB stripe and 64 MiB data units. A simulated CS validated
+each physical identity, revision and length. Both arms used Clang 16, libc++, one real MS RPC endpoint, eight RPC
+workers, eight foreground PG sessions and the same CPU placements. PG 15 ran on tmpfs with fsync, full-page writes
+and synchronous commits. CPU access and durability were identical within each comparison.
+
+| Offered Blobs/s | Service | Completed Blobs/s | Close p50 / p99 (ms) | Close Busy/Conflict | Sync p99 (ms) |
+|---:|---|---:|---:|---:|---:|
+| 64 | Parent | 63.99 | 3.40 / 12.06 | 33 | 25.87 |
+| 64 | Guarded published tail | 63.99 | 2.75 / 8.46 | 0 | 19.39 |
+| 96 | Parent, standard runner | 92.60 | 18.69 / 72.91 | 930 | 779.41 |
+| 96 | Guarded published tail, two standard runs | 95.78–95.83 | 2.45–2.50 / 5.89–6.17 | 0 | 219.96–236.86 |
+
+The 64/s pair sampled PG statements and waits during the trial. At this rate both arms drained about 8,140 physical
+Seals/s including the foreground interval. The parent had 128 tickets pending at the last Close and the candidate had
+768. These measurements cover the case where the final active Group is the only remaining grant. A partially used
+grant window takes the general path. [Per-trial results and incomplete runs](samples/metaserver/06417ea-close-trials.csv)
+
+At 96/s, four of the eight standard or instrumented attempts stopped on a CreateBlob Busy/Conflict before the run
+could verify every writer. Each arm had two incomplete attempts. The table uses fully verified standard runs for
+the 96/s comparison. The completed instrumented parent also recorded a Close p99 of 83.55 ms and 991 Close
+conflicts. Per-method Close improvement and reliability of the entire lifecycle are separate acceptance criteria.
+
+The full local PostgreSQL unit suite passed all 72 cases. MS chaos passed 90 trials across three seeds. The
+real-process cluster campaign passed all 19 fault scenarios with replica, EC_AW and EC_UAW layouts in its
+coverage. The PG regression uses a second MS to submit an observation before or during Close. A damaged slot remains excluded
+from the read map and acquires a repair ticket alongside the three Seals. It also checks a stale writer epoch and a
+lost successful COMMIT reply followed by replay on a restarted service. With the earlier admission predicate
+restored, the healthy published-tail regression failed its transaction-count assertion.
+[PostgreSQL contract](../../tests/ut/postgres_metastore_test.cc)
+
+### One standalone MS and PostgreSQL under sustained load
+
+A writer first closed 32 Blobs of 48 GiB each and verified all 49,152 physical Seal slots. The seed process then
+exited. The measured `kytestore_metaserver` booted against that same catalog. A separate driver decoded each
+published map and compared its Blob ID, EOF, offsets and 192 Group IDs to the creating writer's manifest.
+Every timed network reply passed frame and body CRC validation and a byte-for-byte comparison against the captured
+map. The load measures metadata RPCs. The logical Blob payloads stay outside this fixture.
+[Driver](../../tests/benchmarks/metaserver_map_rpc_bench.cc) · [Private PG fixture](../../tests/benchmarks/metaserver_map_postgres.py)
+
+The host exposed 32 logical CPUs on 16 SMT cores. The service used 64 RPC workers and 64 PG sessions,
+with 160 concurrent reader calls. CPU columns report CPU-seconds per wall second. MS accounts for its own PID,
+PG includes its backends, and the load process is measured separately. The two controls assign eight logical
+CPUs on eight distinct physical cores to one component and leave the other component unrestricted.
+
+| CPU placement | Verified reads | Reads/s | Read p99 (ms) | MS cores | PG cores | Driver cores | Host busy cores |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Unrestricted, first run | 360,000 | 5,870 | 34.11 | 12.53 | 18.02 | 0.58 | 31.62 |
+| Unrestricted, second run | 360,000 | 5,877 | 34.13 | 12.46 | 18.06 | 0.58 | 31.65 |
+| Unrestricted, final driver build | 360,000 | 5,898 | 33.91 | 12.52 | 18.02 | 0.59 | 31.63 |
+| Only PG limited to eight | 120,000 | 3,726 | 49.16 | 6.92 | 7.99 | 0.35 | 15.58 |
+| Only MS limited to eight | 120,000 | 4,727 | 42.02 | 7.84 | 13.36 | 0.50 | 22.12 |
+
+The three unrestricted measurements lasted 61 seconds each with zero reported steal. MS and PG together occupied
+30.52–30.55 logical CPUs on average, about 95.4% of the host. Reducing PG's available CPUs reduced throughput by
+36.5%. Reducing the MS CPU set reduced throughput by 19.5%. This establishes a useful workload with substantial
+CPU demand in both services. In the separate 4 GiB writer-only burst the combined average was 24.76 cores.
+In the 28 interior two-second performance-log intervals of the final run, the median was 5,907 RPCs/s with zero
+failures. The sum of RPC processing wall times per wall second was 62.99, including PostgreSQL waits inside the
+64-worker service. Process CPU was measured independently.
+
+At the maximum public Blob size of 128 GiB, each map described 512 Groups. A further run completed 150,000 verified
+opens in 61.48 seconds (2,440/s, p99 81.18 ms). MS used 12.88 cores, PG 18.07 and the driver 0.37. The two
+services accounted for 30.96 of 32 logical CPUs and total host busy time reached 31.85, with zero recorded steal.
+[One-second windows and totals](samples/metaserver/06417ea-process-cpu.csv)
+
+```sh
+cmake --build build --target metaserver_node_bench metaserver_map_rpc_bench kytestore_metaserver kytestore_rootserver
+python3 tests/benchmarks/metaserver_map_postgres.py --build build --output map-capacity.csv
+```
+
+### Concurrent Close, reads and drain
+
+One MS served an independent stream of 48 GiB map opens while 32 writer clients offered 64 new 4 GiB Blob
+lifecycles/s. Each writer called Sync and Close. The independent reader completed 340,000 verified maps in
+72.62 seconds (4,682/s). During the 67 full one-second writer windows numbered 3 through 69 both streams were
+active. MS averaged 10.74 cores and PG 18.85. The embedded writer driver used 0.14 cores during these windows.
+The host averaged 30.58 busy cores. The whole writer phase extended past the final map response.
+
+| Completed Blobs | Delivered Blobs/s | Close p99 (ms) | Sync p99 (ms) | Close Busy/Conflict | Pending at last Close | Verified physical slots |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4,096 | 44.41 | 45.55 | 2,124.45 | 0 | 194,688 | 524,288 |
+
+Final drain took 15.75 seconds. The healthy Close optimization prevented Close transaction conflicts under this
+pressure. Sync still published the 16 Groups and its latency limited writer progress. The concurrent trial missed
+its offered writer rate. Independent foreground rate, pending work and final verification are all required when
+estimating sustainable cluster capacity from these measurements.
+[Concurrent load harness](samples/metaserver/06417ea-concurrent-map-probe.patch) ·
+[Verified writer and drain totals](samples/metaserver/06417ea-close-trials.csv)
+
+To replay this diagnostic, apply the harness patch in a scratch checkout of the driver revision and rebuild
+`metaserver_node_bench`. Set `KYTE_MIX_PROBE` to an empty private directory. Start
+`metaserver_node_postgres.py` with one instance, the mixed workload, 4,096 Blobs, 32 writer clients, 64 RPC
+workers, 64 PG sessions, 32 warm-up Blobs, 128 physical requests in flight, 64 offered Blobs/s, a 512 KiB stripe,
+1,024 MiB shared buffers, 2,048 MiB max WAL, one round, `--sync-before-close` and `--cpu-windows`.
+The harness publishes the MS PID and port in `port`. Run `metaserver_map_rpc_bench PORT MANIFEST 160 340000` against
+the published manifest. Create the empty `go` marker when the reader prints `begin_reads` and create the `done` marker
+after the reader successfully exits. The process keeps its MS alive through final map and ticket verification.
+
+### Schema lock experiment
+
+On a separate build, ordinary catalog transactions acquired a shared relation lock on the version ledger before
+their first snapshot. Both authority and durability checks remained in place. The parent instead locked the
+version tuple for sharing. Across the entire baseline fixture the combined authority and version query ran
+465,757 times and accumulated 418.5 backend-seconds. That includes the reader and writer activity.
+In a 6,144-Blob trial with 32 additional read opens per Blob, foreground throughput
+rose from 415 to 471 Blobs/s, while Close p99 rose from 68.90 to 73.29 ms. The writer-only control moved from
+1,490 to 1,524 Blobs/s and Close p99 from 71.17 to 72.28 ms. Under the dedicated 192-Group read load the probe
+reached 5,951 maps/s, about 1.3% above the parent-locking design. Version publication would also take a conflicting
+lock across the shared component ledger. The results support retaining the current version pin for Close.
+[PostgreSQL table-lock semantics](https://www.postgresql.org/docs/15/sql-lock.html) ·
+[Workload comparisons](samples/metaserver/06417ea-close-trials.csv)
 
 <a id="close-publication-locks"></a>
 
@@ -138,7 +267,8 @@ on the candidate and prototype both sustained the offered rate. Close p99 fell f
 CreateBlob Busy response and produced no complete measurement. Extending admission to a visible
 Group also reaches physical isolation, repair and fencing decisions. The experimental predicate
 is confined to the benchmark comparison. A production candidate should admit only a healthy
-Group under its lock and exercise concurrent inspection, truncation, session expiry and replay.
+Group under its lock and exercise concurrent inspection, truncation, session expiry and replay. The
+[subsequent healthy-tail candidate](#synchronized-close-capacity) narrows and tests this admission.
 [Active Group finalization](../../src/metaserver/lifecycle.cc)
 
 ### High concurrency and background work

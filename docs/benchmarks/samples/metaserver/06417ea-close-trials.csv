@@ -1,0 +1,16 @@
+trial,arm,observer,outcome,requested_blobs,offered_blobs_s,sequential_opens_per_blob,sync_before_close,completed_blobs_s,close_p50_us,close_p99_us,sync_p99_us,close_busy_conflict,verified_physical_slots,whole_run_seals_s,pending_at_last_close
+old64,parent,pg_stat_statements,verified,2048,64,0,1,63.9889,3398.36,12063.6,25866.2,33,262144,8135.23,128
+guard64,guarded,pg_stat_statements,verified,2048,64,0,1,63.9872,2751.49,8460.68,19385.8,0,262144,8146.9,768
+old1,parent,pg_stat_statements,aborted_create_busy,2048,96,0,1,,,,,,,,
+old96,parent,pg_stat_statements,verified,2048,96,0,1,94.6071,18119.8,83548.7,741058,991,262144,7903.34,253800
+guard96,guarded,pg_stat_statements,aborted_create_busy,2048,96,0,1,,,,,,,,
+fast96a,guarded,standard,aborted_create_busy,2048,96,0,1,,,,,,,,
+fast96b,guarded,standard,verified,2048,96,0,1,95.8318,2495.96,5885.72,236861,0,262144,12147.6,1024
+pairBaseline1,parent,standard,verified,2048,96,0,1,92.6005,18693.3,72913.3,779408,930,262144,7752.57,258528
+pairGuard,guarded,standard,verified,2048,96,0,1,95.7823,2453.01,6168.57,219961,0,262144,12158.8,776
+pairBaseline2,parent,standard,aborted_create_busy,2048,96,0,1,,,,,,,,
+baselineMixed,parent,pg_stat_statements,verified,6144,0,32,0,414.562,28992.6,68899.2,,0,786432,15797.5,778304
+tableMixed,relation-lock-probe,pg_stat_statements,verified,6144,0,32,0,471.486,37634.7,73289,,0,786432,16130.2,776544
+baseClose,parent,pg_stat_statements,verified,6144,0,0,0,1489.95,46554.1,71173.7,,0,786432,20043.5,786016
+tableClose,relation-lock-probe,pg_stat_statements,verified,6144,0,0,0,1524.48,47904.1,72279.2,,0,786432,20115.2,785568
+overlap-writers,guarded-with-concurrent-map-reads,standard,verified,4096,64,0,1,44.4131,29213.4,45545.2,2.12445e+06,0,524288,4849.32,194688
