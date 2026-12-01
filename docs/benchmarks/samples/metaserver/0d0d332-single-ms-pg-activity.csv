@@ -1,0 +1,37 @@
+clients,phase,samples,mean_active_sessions,peak_active_sessions,state,wait_type,wait_event,mean_sessions_in_state
+16,foreground,88,5.68,8,active,-,-,4.307
+16,foreground,88,5.68,8,idle,Client,ClientRead,2.136
+16,foreground,88,5.68,8,idle in transaction,Client,ClientRead,1.023
+16,foreground,88,5.68,8,active,LWLock,BufferContent,0.773
+16,foreground,88,5.68,8,idle in transaction,-,-,0.545
+16,foreground,88,5.68,8,active,Client,ClientRead,0.375
+16,foreground,88,5.68,8,idle in transaction (aborted),Client,ClientRead,0.216
+16,foreground,88,5.68,8,active,Lock,extend,0.148
+16,foreground,88,5.68,8,active,IO,DataFileExtend,0.068
+16,foreground,88,5.68,8,idle,-,-,0.045
+16,foreground,88,5.68,8,idle in transaction (aborted),-,-,0.023
+16,drain,142,0.8,2,idle,Client,ClientRead,9.93
+16,drain,142,0.8,2,active,-,-,0.782
+16,drain,142,0.8,2,idle in transaction,Client,ClientRead,0.246
+16,drain,142,0.8,2,idle in transaction,-,-,0.028
+16,drain,142,0.8,2,active,IO,WALInitWrite,0.007
+16,drain,142,0.8,2,active,Client,ClientRead,0.007
+32,foreground,62,5.61,8,active,-,-,4.435
+32,foreground,62,5.61,8,idle,Client,ClientRead,1.742
+32,foreground,62,5.61,8,idle in transaction,Client,ClientRead,1.048
+32,foreground,62,5.61,8,idle in transaction,-,-,0.581
+32,foreground,62,5.61,8,active,LWLock,BufferContent,0.532
+32,foreground,62,5.61,8,active,Client,ClientRead,0.419
+32,foreground,62,5.61,8,active,Lock,extend,0.129
+32,foreground,62,5.61,8,idle in transaction (aborted),Client,ClientRead,0.113
+32,foreground,62,5.61,8,active,LWLock,WALWrite,0.065
+32,foreground,62,5.61,8,idle,-,-,0.065
+32,foreground,62,5.61,8,active,IO,DataFileExtend,0.032
+32,drain,167,0.8,2,idle,Client,ClientRead,9.922
+32,drain,167,0.8,2,active,-,-,0.772
+32,drain,167,0.8,2,idle in transaction,Client,ClientRead,0.204
+32,drain,167,0.8,2,idle in transaction,-,-,0.066
+32,drain,167,0.8,2,active,Client,ClientRead,0.012
+32,drain,167,0.8,2,active,IO,WALInitWrite,0.012
+32,drain,167,0.8,2,idle,-,-,0.006
+32,drain,167,0.8,2,active,IO,WALWrite,0.006

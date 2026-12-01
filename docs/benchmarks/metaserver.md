@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 0d0d332, PostgreSQL schema 28 | [Single MetaServer throughput against PostgreSQL](#single-ms-pg-capacity) | 2026-12-01 |
 | 89614ae and 8123383, PostgreSQL schema 28 | [Receipt ID bounds and their dependence on worker count](#seal-id-range) | 2026-12-01 |
 | e735698 and 89614ae, PostgreSQL schemas 27 and 28 | [Indexed task families, Close and reclamation](#task-family-catalog) | 2026-12-01 |
 | 711e831 and f79e271, PostgreSQL schema 22 | [Three-parameter catalog writes and the cost of a work claim](#prepared-kv-claim) | 2026-12-01 |
@@ -49,6 +50,193 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="single-ms-pg-capacity"></a>
+
+## Single MetaServer throughput against PostgreSQL
+
+We varied the CPU available to one MS and its PG primary independently. Main `0d0d332` has the same
+production sources as the tested release build `89614ae`. The test used Clang/libc++, PostgreSQL 15.19 on
+tmpfs, 256 MiB of shared buffers, fsync, synchronous commit and full-page writes. A driver on two separate
+cores called the production MS listener through its client. RS and SQL were real. The simulated disks returned
+valid replies immediately. These measurements cover metadata operations and transfer no Blob payload.
+[Benchmark harness](../../tests/benchmarks/metaserver_node_postgres.py)
+
+### CreateBlob against the same PostgreSQL operation
+
+One public SDK drove eight concurrent callers, a real RS and one MS with eight foreground PG connections.
+The control called `public.kyte_ms_create_blob_v1` directly. It used the same serializable isolation,
+binary parameter types, four keys and four values per call. We took the bindings from commits made by the
+real SDK and grouped them by PG transaction ID. Each arm started with a fresh schema-28 database and the
+same number of warm rows. Each measured run created 24,576 fresh names for 64 KiB Replica1 Blobs. Readback
+verified all 99,080 operation, name, Blob and alias rows including warmup. The direct control matched
+the SDK seed byte for byte. The measured interval excludes fixture setup and verification. PG had eight
+cores. The MS and the direct libpq command producer each had six cores. The SDK had a separate two.
+[Create workload](../../tests/benchmarks/metaserver_create_rpc_bench.cc) · [Per-trial Create results](samples/metaserver/0d0d332-single-ms-create.csv)
+
+| Eight concurrent callers, medians of three runs | Creates/s | p50 (µs) | p99 (µs) | Share of direct PG throughput |
+|---|---:|---:|---:|---:|
+| SDK to standalone MS, four RPC workers (default) | 29,490 | 250 | 699 | 59.5% |
+| SDK to one MS, eight RPC workers (test setting) | 36,794 | 191 | 584 | 74.2% |
+| Direct call, eight PG sessions, prepared input bytes | 49,583 | 109 | 471 | 100% |
+
+The normal new-name path already commits one PG procedure call. Increasing only the MS worker count
+improved throughput by 24.8%. The remaining p50 difference of 82 µs at eight workers includes SDK work,
+connection setup, transport, dispatch and MS record encoding. The current client opens one TCP connection
+per metadata call and the listener closes it after the reply. The benchmark does not assign the whole
+difference to that connection. The standalone MS CLI currently uses four workers. Eight workers in this
+trial were set by a diagnostic launcher.
+[Create implementation](../../src/metaserver/sql/postgres_create.cc) · [SDK control call](../../src/sdk/blob_directory.cc) · [Listener](../../src/common/control_listener.cc)
+
+An independent concurrency sweep measured PG and the load driver during the timed interval. For the
+same procedure, adding sessions past eight increased the work per commit. At 32 sessions median
+throughput fell 12% below the eight-session rate while p99 grew fivefold. Eight sessions produced the
+highest measured throughput for this procedure on this host. A deployment with a different workload,
+device or network RTT needs its own sweep.
+
+| Concurrent direct PG sessions | Creates/s | p99 (µs) | PG cores used (of eight) |
+|---:|---:|---:|---:|
+| 4 | 25,011 | 645 | 2.22 |
+| 8 | 49,679 | 494 | 4.77 |
+| 16 | 46,718 | 953 | 6.16 |
+| 32 | 43,685 | 2,492 | 6.10 |
+
+At 16 SDK callers and eight RPC workers, the two-core SDK driver consumed 1.94 cores and generated
+39,269 Creates/s. Giving the driver and the MS four separate cores each, with PG still on eight cores,
+raised the median to **53,383 Creates/s** (range 49,293–56,735). The driver, MS and PG used 2.87, 1.67
+and 5.34 cores respectively. Create p99 was 535 µs. Under the same 16 callers and CPU budgets, the
+four-worker default reached 30,333/s with p99 of 938 µs. Changing only that worker count to eight
+improved throughput by 76% and reduced p99 by 43%. Increasing to 32 callers and 16 RPC workers yielded
+49,511/s with p99 of 1,255 µs. The eight-worker configuration reached the throughput range of the direct
+PG control. Sixteen SDK callers replenish eight server-side SQL sessions, while the direct control uses
+eight synchronous clients. Their maxima are measurements of these drivers and do not bound the PG engine.
+
+### Foreground publication and Seal backlog
+
+Each burst used 192 logical 4 GiB Blobs, EC_UAW 4+2, a 512 KiB stripe and 64 MiB Chunks. Each Close published
+16 Groups with eight physical slots each, including two redo slots. Every run checked 3,072 Groups and
+24,576 completed Seals. The MS had 32 RPC workers, eight foreground SQL connections and 128 physical RPC slots.
+The table shows medians of three runs per configuration, interleaved on the same host. Whole-run Seals/s
+counts from the first foreground request through the final durable confirmation.
+[All 18 trials](samples/metaserver/0d0d332-single-ms-burst.csv)
+
+This command reproduces the six-core MS and eight-core PG burst on a host with the same CPU topology.
+
+```sh
+python3 tests/benchmarks/metaserver_node_postgres.py --build build --output burst.csv \
+  --workload mixed --ms-instances 1 --clients 32 --blobs 192 --stripe-kib 512 \
+  --rpc-workers 32 --ms-pool-size 8 --physical-max-inflight 128 \
+  --pg-shared-buffers-mib 256 --pg-max-wal-mib 1024 \
+  --pg-cpus 0,2,4,6,8,10,12,14 --ms-cpus 16,18,20,22,24,26 --driver-cpus 28,30
+```
+
+| MS / PG cores available | Clients | Foreground Blobs/s | Close p99 (ms) | Foreground cores used, MS / PG | Whole-run Seals/s |
+|---|---:|---:|---:|---|---:|
+| 6 / 8 | 16 | 102.5 | 405 | 1.78 / 5.62 | 5,149 |
+| 1 / 8 | 16 | 89.9 | 512 | 0.91 / 4.22 | 4,003 |
+| 6 / 4 | 16 | 72.1 | 463 | 1.13 / 3.52 | 4,134 |
+| 6 / 8 | 32 | 146.6 | 410 | 1.89 / 5.57 | 5,264 |
+| 1 / 8 | 32 | 113.8 | 594 | 0.92 / 4.03 | 4,323 |
+| 6 / 4 | 32 | 95.4 | 663 | 1.10 / 3.56 | 4,538 |
+
+With 32 clients, doubling PG's CPU allocation increased foreground throughput by 54%. Increasing MS's
+allocation from one to six cores with PG held at eight improved it by 29%. Independent activity samples
+every 20 ms found an average of 5.61 active PG sessions during foreground work (62 samples, peak eight).
+Of those, 4.44 had no reported wait event, 0.53 waited on buffer content and 0.13 on relation extension.
+These observations cover the full Create/Open/Close workload. They do not attribute an individual SQL
+statement's cost from CPU utilization alone.
+[PG activity samples by phase](samples/metaserver/0d0d332-single-ms-pg-activity.csv)
+
+Once the last foreground call returned, the same configuration used 0.12 MS cores and 0.87 PG cores.
+Activity sampling found 0.80 active PG sessions on average (167 samples, peak two). The median remaining
+backlog was 24,512 slots. During the 3.35 s drain, cumulative times were 1.29 s for claim, 0.01 s for the
+simulated CS work and 1.85 s for receipts. The physical worker submits completed pages and claims new work
+synchronously on a single database session. Its 128 Photon packet slots overlap CS calls. Raising that
+limit alone cannot overlap two SQL transactions.
+[Coordinator](../../src/metaserver/background/physical_worker.cc) · [Connection pools](../../src/metaserver/sql/store.cc)
+
+The coordinator also yields to a full foreground SQL pool. Under continuous pressure it claims at
+most 32 tickets per 250 ms. The 32-client burst saw six foreground-yield observations per trial;
+the 64 Blobs/s paced run saw zero. This limit protects foreground transactions and changes the batch
+mix and the backlog left at Close. Measuring a whole burst, an existing backlog and a paced stream
+answers three different capacity questions. [Claim budget](../../src/metaserver/background/work_claim.cc)
+
+### Paced 4 GiB Blob lifecycles
+
+With the same six MS cores, eight PG cores, 32 clients and 32 RPC workers, we offered 4,096 Blobs at
+64/s, using `--arrival-blobs-per-second 64 --blobs 4096`. The foreground completed 63.99 Blobs/s,
+with Close p50/p99 of 7.8/101.7 ms. At the last Close, 768 of 524,288 Seals remained outstanding.
+The queue emptied 0.206 s later. All 65,536 Groups and all physical confirmations passed verification.
+Whole-run throughput was 8,164 Seals/s across 64.22 s, including the final drain. Foreground PG used
+1.48 cores and MS used 0.39. This meets the offered nominal load in a one-minute control-plane run.
+Production storage, device delays, sustained vacuum and session failover require separate measurements.
+
+At 96 Blobs/s the physical queue grew during foreground publication. Pending Seal counts at 25%, 50% and 75% of the
+scheduled arrival interval grew from 126,880 to 256,960 to 387,072. The oldest due task aged from
+10.9 to 21.8 to 32.6 s. CreateBlob eventually returned `Busy` with cause `Conflict`, and the benchmark
+stopped before it could verify the catalog. This failed run has no completed throughput or p99. The counts
+came from three read-only snapshots of the task table. Their queries took 0.41, 0.72 and 0.98 s.
+
+A repeat without intermediate snapshots completed all 4,096 foreground lifecycles in 42.78 s
+(95.74 Blobs/s). The benchmark then tried to fetch every pending task key in a single query to count the
+backlog. Its query hit the three-second deadline. An independent count after exit found 524,288 committed
+tasks for the 4,096 Blobs, of which 39,040 were terminal and 485,248 still pending. This count identifies
+the point reached by the stopped worker. It cannot verify final donor state or measure time to drain.
+
+The PG logs identify 45,232 and 45,756 serialization aborts across the two runs. Pairing each error
+with its statement using the PG backend PID places 94.3% of the aborts in two statements that upsert
+catalog rows. In the first run these comprised 35,635 bulk UPSERTs and 7,017 point UPSERTs. Only 39
+aborts occurred at the INSERT for new physical tickets. Multiple MS operations use the catalog statements.
+The logs identify where PG aborted a transaction. They carry neither the conflicting keys nor the
+RPC operation ID. They do not establish which operation caused the observed CreateBlob failure. The
+new-name Create procedure uses a four-row INSERT.
+[SQL error counts by run and statement](samples/metaserver/0d0d332-paced-sql-errors.csv)
+
+For a third 96/s run we changed only the scratch benchmark observer. It subtracted committed Seal
+receipts from issued work, polled for the existence of one pending task, and retained the final
+per-Group verification. The confirmed receipt count at 25%, 50%, 75% and 100% of completed Closes was
+1,056, 2,144, 3,264 and 4,384. In 42.74 s the foreground published all 524,288 tasks, leaving 519,904
+pending. The worker confirmed about 103 slots/s while the foreground ran, consistent with the limit of
+128 newly claimed tickets/s when foreground protection is continuously active. At 96 Blobs/s the offered
+work generates 12,288 new tickets/s. The experiment localizes a backlog that starts before the last Close.
+The worker recorded 800 foreground-yield observations. After the final Close it emptied the backlog
+in another 43.94 s (11,833 Seals/s), using 0.20 MS cores and 1.24 PG cores. Claim, CS execution and
+receipt took 21.43, 0.11 and 21.78 s respectively during that drain. All 65,536 Groups and 524,288
+Seals passed verification. Close p99 was 537 ms. Whole-run throughput fell to 6,049 Seals/s over
+86.67 s. The finite burst yielded 47.26 fully confirmed Blobs/s including drain. That figure does not
+predict the precise threshold between the two offered rates.
+[All paced trials, including interrupted attempts](samples/metaserver/0d0d332-single-ms-paced.csv)
+
+### Claim and receipt concurrency in isolation
+
+A diagnostic build varied the physical SQL pool of one MS service and the number of callers submitting
+pages. All callers used the same service instance. Each trial first claimed 16,384 ordinary Seal tickets,
+then committed first-time receipts for all slots of 2,048 Groups. Each receipt page covered 32 disjoint
+Groups (256 slots). Phases ran separately, without a foreground writer or CS latency. After both phases the
+test read the catalog back, checked every terminal task's generation, owner and local UID, verified all
+eight donor bits and the final Group revision, and required an empty Ready queue. PG and MS each had eight
+physical cores, with 512 MiB of PG shared buffers in this experiment. Each value is the median of three
+interleaved trials. [Per-phase throughput, CPU, WAL and verification counts](samples/metaserver/0d0d332-single-ms-physical-sql.csv)
+
+| Physical SQL sessions | Concurrent submitters | Claimed slots/s | Confirmed slots/s | PG cores in claim / receipt |
+|---:|---:|---:|---:|---|
+| 1 | 1 | 22,390 | 16,475 | 0.78 / 0.79 |
+| 1 | 4 | 22,309 | 16,439 | 0.78 / 0.80 |
+| 4 | 4 | 62,369 | 61,685 | 2.59 / 3.14 |
+| 8 | 8 | 72,472 | 108,798 | 3.61 / 6.17 |
+
+Four callers sharing one connection produced essentially the same throughput as one caller. With four
+connections the same receipt transaction sustained 3.74 times the baseline. The highest measured rate
+establishes what this PG host can process for independent, full pages through the service. Real batches can
+touch the same Group, run while writers publish new work and compete for IO and CPU. The isolated phases
+exclude coordinator scheduling and use leases long enough to avoid reclaims during the experiment.
+[Receipt validation and donor updates](../../src/metaserver/seal_receipts.cc)
+
+Holding eight submitters and eight sessions fixed and varying **only PG CPU** gave 20,085, 38,800, 69,811
+and 108,798 confirmed slots/s at one, two, four and eight PG cores. PG used 0.95, 1.96, 3.70 and 6.17
+cores respectively. This separates the single-session limit from the PG compute cost once enough
+independent transactions are outstanding. Short trials on tmpfs do not establish a sustained device-backed
+rate or the maximum capacity of this PG primary.
 
 <a id="seal-id-range"></a>
 

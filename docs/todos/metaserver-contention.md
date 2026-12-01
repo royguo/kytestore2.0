@@ -1,11 +1,48 @@
 # MS catalog contention
 
-## Deferred after the three task families landed
+## Single-MS capacity
+
+**2026-12-01, main `0d0d332`.** An ordinary physical Seal uses two database transactions, one to claim
+work and one to validate the CS reply and update the Group and task. Each transaction can serve many Seals.
+The production coordinator serializes these transactions on a single SQL session. While it drained a burst,
+the entire PG instance used 0.87 of eight cores. An isolated four-session test of the same receipt logic
+achieved 3.74 times the one-session rate on disjoint Groups. [Measured capacities and scope](../benchmarks/metaserver.md#single-ms-pg-capacity)
+
+1. Attribute aborted work and admission separately at 64 and 96 logical 4 GiB Blobs/s. Two 96/s runs
+   logged more than 45,000 PG serialization failures each. About 94% occurred in the shared catalog
+   UPSERT statements, which serve several operations. Count attempts, commits and serialization aborts
+   by MS method and operation ID. Sample the time waiting for a foreground PG connection, the oldest
+   physical ticket, yield count and Close p99. The existing rule senses pool occupancy and grants up
+   to 32 tickets every 250 ms during pressure. Test a bounded minimum grant driven by due age and pool
+   wait against the same single-session worker and measure the effect on SQL retries.
+2. Keep a single owner for dispatch, per-disk limits and due-index traversal. First overlap one pending
+   receipt transaction with the next claim, using a separate bounded SQL session. Then compare two and
+   four concurrent receipt batches. Route overlapping Group updates in order within this worker. Keep
+   generation, UID, decision revision, EOF checks and atomic Group/task updates across MS instances.
+   At 96 Blobs/s the required 12,288 Seals/s already exceed the 11,833/s measured during the isolated
+   drain of that run. Repeat the paced workloads and record committed slots/s, foreground p99, database
+   cores and serialization retries before selecting a concurrency limit.
+3. Align foreground RPC concurrency with the SQL pool. The standalone MS starts four synchronous
+   listener workers. Its foreground PG pool defaults to eight. The mixed benchmark supplies 32 workers
+   through the embedded server options. Exposing the existing worker count can reproduce the measured
+   CreateBlob improvement with eight callers. Measure foreground SQL occupancy before changing the
+   listener model. Each SDK metadata call also opens a TCP connection and the listener closes it after
+   the response. Measure connection setup, RPC queue wait and PG pool wait separately before proposing
+   connection reuse. A persistent idle connection must not monopolize one of the listener workers.
+   [Server executable](../../tools/metaserver.cc) · [Listener](../../src/common/control_listener.cc) · [Control transport](../../src/client/native_root_transport.cc)
+
+Before adopting concurrency, exercise duplicate and late receipts, a partial page of successes, two MS
+instances touching the same Group, and a lost commit reply. Require the same durable facts and bounded
+foreground latency with real disk delays. Use the unmodified production scheduler for the final throughput
+comparison.
+
+## Other work after the three task families landed
 
 On 2026-12-01, main advanced to `4f81508`. PostgreSQL schema 28 stores physical work, catalog maintenance
 and metadata GC in three task families. Close reserves its operation receipt before publishing work. Group
-retirement reads and validates Groups in batches, and GC limits payload prefetch. The following items are
-deferred. [Task ownership](../discussion/metaserver-task-tables.md) · [Mainline benchmark](../benchmarks/metaserver.md#task-family-catalog)
+retirement reads and validates Groups in batches, and GC limits payload prefetch. The table records the
+remaining proposals from that merge. The investigation above reopens single-MS capacity.
+[Task ownership](../discussion/metaserver-task-tables.md) · [Mainline benchmark](../benchmarks/metaserver.md#task-family-catalog)
 
 | Priority | Observed bottleneck | Experiment when work resumes |
 |---|---|---|
