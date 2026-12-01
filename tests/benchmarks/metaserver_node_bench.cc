@@ -1,3 +1,4 @@
+#include <sched.h>
 #include <time.h>
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <iostream>
 #include <map>
 #include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <thread>
 
@@ -338,6 +340,19 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   Workload work(directory, stripe_kib, expected);
   Handle warm;
   work.Create(warm, count);
+  // The listener, SQL coordinator and Photon worker are running on the MS CPUs. Timed load threads inherit
+  // the caller's new mask, so restricting MS CPU does not also starve the loopback clients.
+  if (const auto* cpus = std::getenv("KYTE_BENCH_DRIVER_CPUS")) {
+    cpu_set_t mask{};
+    std::istringstream ids(cpus);
+    std::string item;
+    while (std::getline(ids, item, ',')) {
+      uint64_t cpu = 0;
+      Require(SystemUtil::ParseUnsigned(item, cpu) && cpu < CPU_SETSIZE, "invalid driver CPU");
+      CPU_SET(cpu, &mask);
+    }
+    Require(sched_setaffinity(0, sizeof(mask), &mask) == 0, "cannot pin benchmark driver");
+  }
   std::vector<Handle> writers(count);
   std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
   const auto process_cpu = CpuSeconds(CLOCK_PROCESS_CPUTIME_ID), coordinator_cpu = CpuSeconds(CLOCK_THREAD_CPUTIME_ID);
@@ -413,6 +428,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
             << "complete_seals," << tickets << ',' << total << ',' << tickets / total << ",,\n"
             << "ms_cpu_cores,," << server_cpu << ',' << server_cpu / total << ",,\n"
             << "ms_foreground_cpu_cores,," << foreground_cpu << ',' << foreground_cpu / foreground_seconds << ",,\n"
+            << "driver_foreground_cpu_cores,," << driver_cpu << ',' << driver_cpu / foreground_seconds << ",,\n"
             << "ms_drain_cpu_cores,," << server_cpu - foreground_cpu << ','
             << (server_cpu - foreground_cpu) / tail_seconds << ",," << std::endl;
   std::cout << "drain_elapsed,," << tail_seconds << ",,," << std::endl;

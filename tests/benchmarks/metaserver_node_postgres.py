@@ -78,6 +78,8 @@ def run_trial(build, env, options, pg_pid):
             benchmark_env["KYTE_BENCH_MS_RPC_WORKERS"] = str(options.rpc_workers)
         if options.ms_pool_size is not None:
             benchmark_env["KYTE_PG_POOL_SIZE"] = str(options.ms_pool_size)
+        if options.driver_cpus:
+            benchmark_env["KYTE_BENCH_DRIVER_CPUS"] = ",".join(map(str, sorted(options.driver_cpus)))
         if options.arrival_blobs_per_second is not None:
             benchmark_env["KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"] = str(options.arrival_blobs_per_second)
         benchmark_env["KYTE_BENCH_DISK_DELAY_US"] = str(options.disk_delay_us)
@@ -123,7 +125,8 @@ def main():
     parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
     parser.add_argument("--ms-pool-size", type=int, help="MS PostgreSQL connection pool size")
     parser.add_argument("--pg-cpus", type=cpu_list, help="comma-separated CPU IDs for the private PostgreSQL primary")
-    parser.add_argument("--ms-cpus", type=cpu_list, help="comma-separated CPU IDs for the MS and loopback load driver")
+    parser.add_argument("--ms-cpus", type=cpu_list, help="comma-separated CPU IDs for MS service threads")
+    parser.add_argument("--driver-cpus", type=cpu_list, help="CPU IDs for load threads, which otherwise inherit MS CPUs")
     parser.add_argument("--arrival-blobs-per-second", type=int, help="offer mixed Blob lifecycles at a fixed rate")
     parser.add_argument("--pg-shared-buffers-mib", type=int, default=TemporaryPostgres.DEFAULT_SHARED_BUFFERS_MIB)
     parser.add_argument("--pg-max-wal-mib", type=int, default=TemporaryPostgres.DEFAULT_MAX_WAL_MIB)
@@ -165,7 +168,7 @@ def main():
                     entry["rpc_workers"] = args.rpc_workers
                 if args.ms_pool_size is not None:
                     entry["ms_pool_size"] = args.ms_pool_size
-                for key in ("pg_cpus", "ms_cpus"):
+                for key in ("pg_cpus", "ms_cpus", "driver_cpus"):
                     if cpus := getattr(args, key):
                         entry[key] = ",".join(map(str, sorted(cpus)))
                 if args.arrival_blobs_per_second is not None:
