@@ -50,7 +50,9 @@ Status Service::Transact(const Call& call, Access access, const std::function<St
   if (auto invalid = ValidateCall(call); !invalid.ok()) return invalid;
   try {
     Status status;
-    if (access == Access::SealReceipts)
+    if (access == Access::ClosePublication)
+      status = store_.RunClosePublication(call, fn);
+    else if (access == Access::SealReceipts)
       status = store_.RunSealReceipts(call, fn);
     else if (access == Access::CatalogMaintenance)
       status = store_.RunCatalogMaintenance(call, fn);
@@ -77,7 +79,8 @@ StoreKey Service::OpKey(uint64_t scope, OperationId id) {
 // Check the persistent decision by operation ID and argument digest. When a preflight is needed it runs
 // outside the write transaction. Check replay again inside the transaction before recording effects and result.
 Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t scope, const Arguments& args,
-                            Change& out, const Action& action, const Before& before, const ReadInputs& inputs) {
+                            Change& out, const Action& action, const Before& before, const ReadInputs& inputs,
+                            bool try_close_publication) {
   if (!m.operation_id.high && !m.operation_id.low) return {KYTESTORE_INVALID_ARGUMENT, "missing operation ID"};
   const auto key = OpKey(scope, m.operation_id);
   const auto digest = args.Hash();
@@ -113,7 +116,14 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     s = before();
     if (!s.ok()) return s;
   }
-  auto s = Transact(m.call, Access::Write, [&](Transaction& tx) -> Status {
+  // A declined Close must roll back before the serializable path can replay a receipt, fence a writer
+  // or record a business rejection. SQL, authority and ambiguous commit failures go back to the caller.
+  bool declined = false;
+  const auto decline = [&]() -> Status {
+    declined = true;
+    return {KYTESTORE_BUSY, "Close requires the serializable decision path"};
+  };
+  auto apply = [&](Transaction& tx) -> Status {
     out = {};  // Discard unpublished outputs, including Close hints, on a transaction retry.
     completed = false;
     OperationRecord record{method, digest, Pending{1000}};
@@ -124,11 +134,13 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     // receipt can create a predicate dependency on unrelated concurrent publications. A duplicate
     // still checks the caller's digest and reads the decision from the original transaction.
     const bool claimed = publishes_groups && tx.InsertIfAbsent(key, record);
+    if (try_close_publication && (!claimed || !CanPublishClose(tx, scope))) return decline();
     if (!claimed) {
       auto result = replay(tx);
       if (!result.ok() || completed) return result;
     }
     decision = action(tx, out);
+    if (try_close_publication && (!decision.ok() || out.pending)) return decline();
     if (!decision.ok()) {
       // A definitive business rejection can be replayed even after names or mappings change.
       switch (decision.code) {
@@ -167,7 +179,21 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
       }
     }
     return {};
-  });
+  };
+  auto call = m.call;
+  if (try_close_publication) {
+    const v2::local::IoDeadline deadline(call.timeout_us);
+    call.reply_hint = nullptr;  // An internal rollback must not set the caller's failure scope.
+    auto s = Transact(call, Access::ClosePublication, apply);
+    if (!declined || s.code != KYTESTORE_BUSY) {
+      if (s.ok() && m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
+      return StoreResult(m.call, std::move(s));
+    }
+    try_close_publication = false;
+    call = m.call;
+    call.timeout_us = deadline.Remaining();
+  }
+  auto s = Transact(call, Access::Write, apply);
   if (s.ok() && !out.pending && m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
   return s.ok() ? decision : s;
 }

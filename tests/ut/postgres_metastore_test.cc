@@ -754,8 +754,8 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   SuccessorPrepareRetry(f, view.owner, committed, second, *db);
 }
 
-static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
-  constexpr uint64_t scope = 75;
+static void AtomicPrivateGroupPublication(const MetaStoreOptions& config, bool close_handle) {
+  const uint64_t scope = close_handle ? 751 : 75;
   constexpr size_t count = 17;  // One full Group batch and one Group in the second statement.
   SqlMetadataStore first(config, scope), peer(config, scope);
   Fixture f(first, peer, scope);
@@ -776,9 +776,26 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
     f.chunks.CreateUnits(group);
     w.unpublished->completed.push_back(f.chunks.Write(group.plan, "x"));
   }
+  const auto close_writer = [&](Service& ms, const Mutation& op, const WriterProgress& progress,
+                                Decision<AdoptedEnd>& result) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    for (;;) {
+      WriterCloseReply reply;
+      auto status = close_handle ? ms.CloseHandle(op, progress, reply) : ms.CloseWriter(op, progress, result);
+      if (close_handle) {
+        // Every success below replays the intentionally lost reply. Hints belong only to its original commit.
+        assert(reply.seals.empty());
+        result = std::move(reply.decision);
+      }
+      // The independent ID refill may serialize first. Only replay a rejected SQL attempt with the same ID.
+      if (status.code != KYTESTORE_BUSY || status.cause_code != KYTESTORE_CONFLICT ||
+          std::chrono::steady_clock::now() >= until)
+        return status;
+    }
+  };
   Decision<AdoptedEnd> closed;
   ++w.unpublished->completed.back().key.index;
-  assert(f.a->CloseWriter(f.Mut(), w, closed).code == KYTESTORE_CONFLICT);
+  assert(close_writer(*f.a, f.Mut(), w, closed).code == KYTESTORE_CONFLICT);
   Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
     const auto& b = tx.Required<BlobRecord>({Table::Blob, id.low});
     assert(b.state.sealed_prefix_end == 0 && b.grants.size() == count);
@@ -791,16 +808,16 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
   --w.unpublished->completed.back().key.index;
   const auto close = f.Mut();
   lose_commit_reply = true;
-  assert(f.a->CloseWriter(close, w, closed).code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply);
-  Ok(f.b->CloseWriter(close, w, closed));
+  assert(close_writer(*f.a, close, w, closed).code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply);
+  Ok(close_writer(*f.b, close, w, closed));
   assert(std::get<AdoptedEnd>(closed).adopted_end == count);
   // Replaying a reserved Close operation must validate its original arguments, even after another
   // MS has published the decision. A conflicting replay cannot create more physical tickets.
   auto conflicting = w;
   ++conflicting.position.map_version;
   Decision<AdoptedEnd> rejected;
-  assert(f.b->CloseWriter(close, conflicting, rejected).code == KYTESTORE_CONFLICT);
-  Ok(f.a->CloseWriter(close, w, closed));
+  assert(close_writer(*f.b, close, conflicting, rejected).code == KYTESTORE_CONFLICT);
+  Ok(close_writer(*f.a, close, w, closed));
   assert(std::get<AdoptedEnd>(closed).adopted_end == count);
   Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
     assert(tx.Keys({Table::Mapping, id.low}, {Table::Mapping, id.low, UINT64_MAX}, count + 1).size() == count);
@@ -819,6 +836,81 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
                 "(get_byte(record_key,0)=17 AND substring(record_key from 18)<>decode('0000000000000000','hex'))))",
                 {scope, scope}, rows));
   assert(rows.size() == 1 && rows[0][0] == std::to_string(count * 3) && rows[0][1] == "0");
+}
+
+// Hold the second OpenWrite after it owns the Session row and before its OwnerBlob is visible.
+// A waiting Close must see the committed sibling before deciding whether to retire this session.
+static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 752;
+  SqlMetadataStore store(config, scope), peer(config, scope);
+  Fixture f(store, peer, scope);
+  f.options.writer_group_window = 2;
+  f.Restart();
+  SessionLease session;
+  BlobId first, sibling;
+  Ok(f.a->CreateSession(f.Mut(), "shared-close-session", session));
+  Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "first", {}, 3}, first));
+  Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "sibling", {}, 3}, sibling));
+  Decision<WriteView> opened, next;
+  Ok(f.a->OpenWrite(f.Mut(), first, session.session_id, opened));
+  const auto& view = std::get<WriteView>(opened);
+  const auto& group = view.grant->groups.front();
+  f.chunks.CreateUnits(group);
+  WriterProgress w{{view.owner, view.view.state.map_version, 0}};
+  w.unpublished.emplace().started = 1;
+  w.tail = f.chunks.Write(group.plan, "x");
+
+  SqlPool pool(config);
+  std::unique_ptr<SqlSession> db;
+  SqlRows rows;
+  Ok(pool.Acquire(db));
+  Ok(
+      db->Admin("CREATE FUNCTION pause_shared_open() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN PERFORM pg_advisory_xact_lock(752); RETURN NEW; END $$"));
+  Ok(
+      db->Admin("CREATE TRIGGER pause_shared_open AFTER INSERT ON ms_records FOR EACH ROW "
+                "WHEN (NEW.namespace_id=752 AND get_byte(NEW.record_key,0)=5) EXECUTE FUNCTION pause_shared_open()"));
+  Ok(db->Query("SELECT pg_advisory_lock(752)", {}, rows));
+  auto wait_for_waiter = [&](uint64_t blocker) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    do {
+      Ok(db->Query("SELECT pid FROM pg_locks WHERE NOT granted AND ?::int=ANY(pg_blocking_pids(pid)) LIMIT 1",
+                   {blocker}, rows));
+      if (!rows.empty()) return std::stoull(*rows[0][0]);
+      std::this_thread::yield();
+    } while (std::chrono::steady_clock::now() < until);
+    return 0ULL;
+  };
+  Ok(db->Query("SELECT pg_backend_pid()", {}, rows));
+  const auto observer = std::stoull(*rows[0][0]);
+  const auto open_op = f.Mut(), close_op = f.Mut();
+  WriterCloseReply closed;
+  auto open =
+      std::async(std::launch::async, [&] { return f.b->OpenWrite(open_op, sibling, session.session_id, next); });
+  const auto opening = wait_for_waiter(observer);
+  auto close = std::async(std::launch::async, [&] { return f.a->CloseHandle(close_op, w, closed); });
+  const auto closing = opening ? wait_for_waiter(opening) : 0;
+  Ok(db->Query("SELECT pg_advisory_unlock(752)", {}, rows));
+  assert(opening && closing);
+  Ok(open.get());
+  Ok(close.get());
+  assert(!closed.seals.empty() && std::get<AdoptedEnd>(closed.decision).adopted_end == 1);
+  Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Required<SessionRecord>({Table::Session, session.session_id}).closed);
+    assert(!tx.Find({Table::OwnerBlob, session.session_id, first.low}));
+    assert(tx.Find({Table::OwnerBlob, session.session_id, sibling.low}));
+    assert(tx.Required<BlobRecord>({Table::Blob, first.low}).grants.empty());
+    return {};
+  }));
+  const auto& other = std::get<WriteView>(next);
+  WriterProgress empty{{other.owner, other.view.state.map_version, 0}};
+  empty.unpublished.emplace();
+  Ok(f.b->CloseHandle(f.Mut(), empty, closed));
+  Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(tx.Required<SessionRecord>({Table::Session, session.session_id}).closed);
+    return {};
+  }));
+  Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER pause_shared_open"));
 }
 
 static void RemovalLogContract(const MetaStoreOptions& config) {
@@ -1040,7 +1132,9 @@ int Entry(int, char**) {
   SealReceiptWrites(config);
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
-  AtomicPrivateGroupPublication(config);
+  AtomicPrivateGroupPublication(config, false);
+  AtomicPrivateGroupPublication(config, true);
+  CloseWhileOpeningSharedSession(config);
   {
     constexpr uint64_t scope = 74;
     SqlMetadataStore writer(config, scope), peer(config, scope);

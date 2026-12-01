@@ -341,11 +341,23 @@ class Transaction {
 class MetadataStore {
  public:
   // ClaimWork only selects due tickets and changes their claims. It may skip busy tickets and observe
-  // concurrent enqueues on the next poll. All catalog decisions still use serializable transactions.
-  enum class Access { Read, Write, ReadMap, ClaimWork, WorkResult, SealReceipts, CatalogMaintenance, GcRead, GcWrite };
+  // concurrent enqueues on the next poll. ClosePublication locks the owning rows before publishing a proven prefix.
+  enum class Access {
+    Read,
+    Write,
+    ReadMap,
+    ClaimWork,
+    WorkResult,
+    SealReceipts,
+    CatalogMaintenance,
+    GcRead,
+    GcWrite,
+    ClosePublication
+  };
   static constexpr bool Writable(Access access) {
     return access == Access::Write || access == Access::WorkResult || access == Access::ClaimWork ||
-           access == Access::SealReceipts || access == Access::CatalogMaintenance || access == Access::GcWrite;
+           access == Access::SealReceipts || access == Access::CatalogMaintenance || access == Access::GcWrite ||
+           access == Access::ClosePublication;
   }
   static constexpr bool Collection(Access access) { return access == Access::GcRead || access == Access::GcWrite; }
   virtual ~MetadataStore() = default;
@@ -389,6 +401,11 @@ class MetadataStore {
   // Resolve the Blob, mapping and groups from one committed catalog view for the entire read.
   virtual Status ReadMapSnapshot(const Call& c, const std::function<Status(Transaction&)>& fn) {
     return Run(c, false, fn);
+  }
+  // A fresh Close holds the operation key, Blob, session and every published Group through commit.
+  // The callback must roll back in full when any publication precondition fails.
+  virtual Status RunClosePublication(const Call& c, const std::function<Status(Transaction&)>& fn) {
+    return Run(c, true, fn);
   }
 };
 

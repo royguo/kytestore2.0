@@ -111,7 +111,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   static Status StoreResult(const Call&, Status);
   Status Transact(const Call&, Access, const std::function<Status(Transaction&)>&);
   Status ChangeState(const Mutation&, MutationMethod, uint64_t scope, const Arguments&, Change&, const Action&,
-                     const Before& = {}, const ReadInputs& = {});
+                     const Before& = {}, const ReadInputs& = {}, bool try_close_publication = false);
+  static bool CanPublishClose(Transaction&, uint64_t blob_id);
   template <class T>
   static void Output(const Change& c, T& out) {
     out = std::get<T>(c.value);

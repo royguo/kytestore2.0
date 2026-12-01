@@ -508,9 +508,11 @@ class SqlTransaction final : public Transaction {
     if (!writable_) throw StoreFailure{{KYTESTORE_CONFLICT, "write in a read-only MS transaction"}};
     if (access_ == MetadataStore::Access::ClaimWork && key.table != Table::Ready && key.table != Table::Work)
       throw StoreFailure{{KYTESTORE_INTERNAL, "work claim may only update tickets and their ready indexes"}};
-    // Claims and healthy receipts commit their entire page or roll back. They never retain an operation
-    // rejection inside a partially undone transaction.
-    if (access_ == MetadataStore::Access::ClaimWork || access_ == MetadataStore::Access::SealReceipts) return;
+    // These callbacks commit all their writes or roll back the whole transaction. Only the generic
+    // decision path retains a rejected operation after undoing part of its work.
+    if (access_ == MetadataStore::Access::ClaimWork || access_ == MetadataStore::Access::SealReceipts ||
+        access_ == MetadataStore::Access::ClosePublication)
+      return;
     if (!savepoint_) {
       Require(db_.Savepoint());
       savepoint_ = true;
@@ -709,6 +711,12 @@ Status SqlMetadataStore::Run(const Call& call, bool writable, const std::functio
 Status SqlMetadataStore::Background(const Call& call, bool writable,
                                     const std::function<Status(Transaction&)>& action) {
   return Execute(call, writable ? Access::GcWrite : Access::GcRead, action);
+}
+Status SqlMetadataStore::RunClosePublication(const Call& call, const std::function<Status(Transaction&)>& action) {
+  // OpenWrite locks the same Session row before inserting an OwnerBlob. At READ COMMITTED the
+  // subsequent last-owner lookup sees all owners committed before we acquired that session lock.
+  return Execute(call, Access::ClosePublication, action,
+                 postgres_ ? SqlSession::Isolation::ReadCommittedWrite : SqlSession::Isolation::SessionDefault);
 }
 Status SqlMetadataStore::RunSealReceipts(const Call& call, const std::function<Status(Transaction&)>& action) {
   // A CS confirms existing keys. After a competing disk updates the same Group, read its committed mask under
