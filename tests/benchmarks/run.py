@@ -40,8 +40,8 @@ def main():
     p.add_argument("--threads", type=int, default=4)
     p.add_argument("--bytes", type=int, default=65536)
     p.add_argument("--iterations", type=int)
-    p.add_argument("--workload", choices=("create", "open_read", "work", "poll", "mixed"), default="mixed",
-                   help="MS workload; work claims and completes a seal ticket")
+    p.add_argument("--workload", choices=("create", "open_read", "work", "poll", "mixed", "seal_receipts"),
+                   default="mixed", help="MS workload; seal_receipts times fresh, known and replayed proofs on one worker")
     p.add_argument("--id-range", type=int, nargs=2, metavar=("BATCH", "LOW_WATERMARK"),
                    help="MS reservation size and refill threshold for range handoff measurements")
     p.add_argument("--sample-every", type=int, default=64)

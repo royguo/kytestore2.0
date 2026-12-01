@@ -90,6 +90,65 @@ static void Measure(Service& ms, const Call& c, std::span<const BlobId> routes, 
   sample.us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count();
 }
 
+// Time only ReportResults on three equally sized sets of replica slots. A real Group decision and physical
+// proof exist for each ticket. The second set simulates an already confirmed donor with a pending ticket.
+static int MeasureSealReceipts(Fixture& f, kyte::meta::SqlMetadataStore& store, size_t count) {
+  constexpr size_t kPage = 32;
+  constexpr std::array<std::string_view, 3> kReceiptNames{"new_donor", "known_donor", "completed_replay"};
+  std::array<std::vector<WorkResult>, kReceiptNames.size()> receipts;
+  for (size_t i = 0; i < count; ++i) f.SeedSealedGroup("receipts/" + std::to_string(i));
+  std::vector<ReplicaWork> work;
+  for (;;) {
+    Check(f.a->ClaimWork(f.call, "receipt-benchmark", ServiceOptions::kMaxWorkClaim, work));
+    if (work.empty()) break;
+    for (auto& w : work) {
+      WorkEvidence proof;
+      Check(f.chunks.ApplyWork(f.call, w, proof));
+      receipts.at(w.target.replica.slot).push_back({std::move(w), {}, std::move(proof)});
+    }
+  }
+  for (const auto& slot : receipts)
+    if (slot.size() != count) throw std::runtime_error("incomplete receipt fixture");
+
+  std::cout << "page,state,tickets,elapsed_us\n";
+  for (size_t offset = 0; offset < count; offset += kPage) {
+    const auto page = offset / kPage;
+    const auto batch = [&](size_t slot) {
+      return std::span(receipts[slot]).subspan(offset, std::min(kPage, count - offset));
+    };
+    Check(f.a->ReportResults(f.call, batch(2)));
+    Check(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+      for (const auto& result : batch(1)) {
+        const StoreKey key{Table::Group, result.work.target.chunk.chunk_id};
+        auto g = tx.Required<GroupRecord>(key);
+        g.durable[1] = true;
+        g.source_revision = g.NextDecision();
+        tx.Put(key, std::move(g));
+      }
+      return {};
+    }));
+    // Rotate the order on every page so no condition always uses the warmest session or Group buffers.
+    for (size_t turn = 0; turn < kReceiptNames.size(); ++turn) {
+      const auto slot = (turn + page) % kReceiptNames.size();
+      const auto rows = batch(slot);
+      const auto begin = Clock::now();
+      Check(f.a->ReportResults(f.call, rows));
+      const auto us = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count();
+      std::cout << page << ',' << kReceiptNames[slot] << ',' << rows.size() << ',' << us << '\n';
+    }
+  }
+  Check(store.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+    if (!tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1).empty()) return {KYTESTORE_CONFLICT, "pending work"};
+    for (const auto& r : receipts.front()) {
+      const auto& g = tx.Required<GroupRecord>({Table::Group, r.work.target.chunk.chunk_id});
+      if (g.source_revision != 4 || !std::ranges::all_of(g.durable, [](bool set) { return set; }))
+        return {KYTESTORE_CONFLICT, "missing donor or repeated source revision"};
+    }
+    return {};
+  }));
+  return 0;
+}
+
 static int Run(std::string_view mode, unsigned threads, size_t count, const ServiceOptions& allocation) {
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
@@ -102,6 +161,10 @@ static int Run(std::string_view mode, unsigned threads, size_t count, const Serv
   f.options.id_batch_size = allocation.id_batch_size;
   f.options.id_low_watermark = allocation.id_low_watermark;
   f.Restart();
+  if (mode == "seal_receipts") {
+    if (threads != 1) throw std::invalid_argument("seal_receipts measures one receipt coordinator");
+    return MeasureSealReceipts(f, first, count);
+  }
   std::vector<Sample> samples(count);
   for (size_t i = 0; i < count; ++i) samples[i].op = Operation(mode, i);
   const size_t jobs = std::ranges::count(samples, Op::Work, &Sample::op);

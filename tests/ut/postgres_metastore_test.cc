@@ -6,6 +6,7 @@
 #include <chrono>
 #include <future>
 #include <iostream>
+#include <map>
 #include <thread>
 
 #include "../../src/metaserver/background/work_claim.h"
@@ -248,6 +249,83 @@ static void LostClaimAcknowledgement(MetaStoreOptions config) {
       assert(!r.complete && r.work.ticket.claim_generation == 1 && r.claim_owner == "unconfirmed");
       assert(r.expires == key.owner);
     }
+    return {};
+  }));
+}
+
+// Count the changed catalog rows by their PostgreSQL row versions. All observations use the normal MS receipt API.
+static void SealReceiptWrites(MetaStoreOptions config) {
+  constexpr uint64_t scope = 7476;
+  SqlMetadataStore writer(config, scope), peer(config, scope);
+  Fixture f(writer, peer, scope);
+  f.options.claim_lease_us = 30'000'000;
+  f.Restart();
+  f.SeedSealedGroup("seal-receipt-writes");
+  std::vector<ReplicaWork> work;
+  Ok(f.a->ClaimWork(f.call, "owner", 3, work));
+  assert(work.size() == 3);
+  const auto group = work.front().target.chunk.chunk_id;
+  SqlPool admin(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(admin.Acquire(db));
+  auto versions = [&] {
+    SqlRows rows;
+    Ok(db->Query("SELECT encode(record_key,'hex'),xmin::text FROM ms_records WHERE namespace_id=?", {scope}, rows));
+    std::map<std::string, std::string> by_key;
+    for (const auto& row : rows) by_key.emplace(row[0].value(), row[1].value());
+    return by_key;
+  };
+  auto report = [&](const ReplicaWork& w, size_t copies, size_t updated, size_t removed) {
+    WorkEvidence proof;
+    Ok(f.chunks.ApplyWork(f.call, w, proof));
+    std::vector<WorkResult> page(copies, {w, {}, proof});
+    auto before = versions();
+    Ok(f.b->ReportResults(f.call, page));
+    size_t changed = 0;
+    for (const auto& [key, version] : versions()) {
+      changed += before.at(key) != version;
+      before.erase(key);
+    }
+    assert(changed == updated && before.size() == removed);
+  };
+  report(work[0], 2, 2, 1);  // Two copies publish the donor, finish one Work and remove one Ready.
+  report(work[0], 1, 0, 0);
+  Ok(writer.Run(f.call, true, [&](Transaction& tx) -> Status {
+    const StoreKey key{Table::Group, group};
+    auto g = tx.Required<GroupRecord>(key);
+    // An independent decision has already durably confirmed the same bound unit.
+    g.durable[work[1].target.replica.slot] = true;
+    g.source_revision = g.NextDecision();
+    tx.Put(key, std::move(g));
+    return {};
+  }));
+  report(work[1], 1, 1, 1);  // Only Work and its Ready key change for a confirmed donor.
+  report(work[1], 2, 0, 0);
+  Ok(peer.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+    const auto& g = tx.Required<GroupRecord>({Table::Group, group});
+    assert(g.source_revision == 3 && g.durable[work[0].target.replica.slot] && g.durable[work[1].target.replica.slot]);
+    assert(tx.Required<TaskRecord>({Table::Work, work[1].ticket.task_id}).complete);
+    // The worker has no receipt for the third ticket. Its grant and Ready key survive its siblings' completion.
+    const auto& pending = tx.Required<TaskRecord>({Table::Work, work[2].ticket.task_id});
+    assert(!pending.complete && pending.claim_owner == "owner");
+    assert(pending.work.ticket.claim_generation == work[2].ticket.claim_generation);
+    assert(pending.work.ticket.decision_revision == work[2].ticket.decision_revision);
+    const auto ready = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 3);
+    assert(ready.size() == 1 && ready[0].index == work[2].ticket.task_id && ready[0].owner == pending.expires);
+    return {};
+  }));
+  assert(f.b->WorkMetricsText().find("kytestore_metaserver_batched_seal_receipts_total 2\n") != std::string::npos);
+
+  WorkEvidence proof;
+  Ok(f.chunks.ApplyWork(f.call, work[2], proof));
+  WorkResult uncertain{work[2], {}, proof};
+  lose_commit_reply = true;
+  assert(f.b->ReportResults(f.call, {&uncertain, 1}).code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply);
+  report(work[2], 1, 0, 0);
+  Ok(writer.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+    const auto& g = tx.Required<GroupRecord>({Table::Group, group});
+    assert(g.source_revision == 4 && std::ranges::all_of(g.durable, [](bool set) { return set; }));
+    assert(tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1).empty());
     return {};
   }));
 }
@@ -860,6 +938,7 @@ int Entry(int, char**) {
   ClaimBatchReuse(config);
   IndependentWorkClaims(config);
   LostClaimAcknowledgement(config);
+  SealReceiptWrites(config);
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
   AtomicPrivateGroupPublication(config);

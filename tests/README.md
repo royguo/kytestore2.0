@@ -359,6 +359,13 @@ The unified runner creates per-case directories under `<build>/ut-results-<pid>`
 
 With Photon, SPDK and PostgreSQL integration enabled, run `python3 tests/ut/with_postgres.py build/kytestore_ut --case postgres_blob_cluster`. The fixture starts RS, MS and 16 CS processes on 15 distinct node identities. It exercises 64-bit allocation, replica and EC layouts, read recovery, interrupted group creation, writer takeover and replacement of a quarantined unit. [Cluster fixture](ut/run_blob_cluster.py) · [SDK workload](ut/blob_cluster_test.cc)
 
+To measure ordinary physical Seal receipts on PostgreSQL, run the benchmark below with the benchmark targets enabled. It times batches of up to 32 receipts separately for a first donor confirmation, an already confirmed donor with a pending ticket, and a replay after completion. Setup and simulated CS work run outside the timed interval. Each trial verifies that every slot is durable and the Ready queue is empty.
+
+```sh
+python3 tests/ut/with_postgres.py python3 tests/benchmarks/run.py metaserver \
+  --build-dir build --output "$RESULT_DIR" --workload seal_receipts --threads 1 --iterations 192 --trials 5
+```
+
 The native PostgreSQL test also forces a serialization failure during predecessor Seal. It verifies complete rollback, same-ID publication on the peer and exactly one set of work indexes. The group benchmark reproduces the contention under load. [Group benchmark](../docs/benchmarks/metaserver.md#postgres-group-operations)
 
 The PostgreSQL metastore case checks concurrent catalog operations across two MS instances, the exact command count of a fresh CreateBlob, one-connection pool reuse and the caller-visible outcome when the acknowledgement is lost. The separate RS chaos suite covers actual database process recovery. [Metastore cases](ut/postgres_metastore_test.cc) · [RootServer chaos](#rootserver-chaos)

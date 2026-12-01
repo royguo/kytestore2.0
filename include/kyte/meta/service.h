@@ -87,8 +87,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   Status ReportResults(const Call&, std::span<WorkResult>) override;
 
  private:
-  Status RecordSeals(const Call&, std::span<WorkResult>, std::vector<size_t>& individual);
-  static Status ApplySeals(Transaction&, std::span<WorkResult>, std::vector<size_t>& individual);
+  Status RecordSeals(const Call&, std::span<WorkResult>, std::vector<size_t>& individual, size_t& finished);
+  static Status ApplySeals(Transaction&, std::span<WorkResult>, std::vector<size_t>& individual, size_t& finished);
   static bool SameClaim(const TaskRecord&, const WorkTicket&, const ReplicaWorkTarget&);
   static bool ValidReceipt(const UnitWorkReceipt*, const WorkTicket&, const ReplicaWorkTarget&, const ReplicaSlot&,
                            bool deletion);

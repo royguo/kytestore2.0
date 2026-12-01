@@ -22,22 +22,33 @@ void Service::ConfirmSeal(GroupRecord& g, size_t slot, bool admitting) {
 
 // The caller groups completions by Blob and Group. Validate against the locked tickets and current instance before
 // changing donor eligibility. Commit each touched group once, together with its tickets and indexes.
-Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed, std::vector<size_t>& individual) {
+Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed, std::vector<size_t>& individual,
+                            size_t& finished) {
   individual.clear();
+  finished = 0;
   return Transact(c, Access::SealReceipts, [&](Transaction& tx) -> Status {
     std::vector<StoreKey> tasks;
     for (const auto& item : completed) tasks.push_back({Table::Work, item.work.ticket.task_id});
     tx.PrefetchWorkRows(Table::Work, tasks);
+    // Exact terminal replays have no domain effect. Receipt validation still fences the generation and binding.
+    if (std::ranges::all_of(completed, [&](const auto& item) {
+          const auto& w = item.work;
+          const auto* t = tx.Get<TaskRecord>({Table::Work, w.ticket.task_id});
+          return t && t->complete && t->work.blob.high == w.blob.high && t->work.blob.low == w.blob.low &&
+                 SameClaim(*t, w.ticket, w.target);
+        }))
+      return {};
     std::vector<StoreKey> groups;
     for (const auto& item : completed) {
       const StoreKey group{Table::Group, item.work.target.chunk.chunk_id};
       if (groups.empty() || groups.back() != group) groups.push_back(group);
     }
     tx.PrefetchWorkRows(Table::Group, groups);
-    return ApplySeals(tx, completed, individual);
+    return ApplySeals(tx, completed, individual, finished);
   });
 }
-Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::vector<size_t>& individual) {
+Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::vector<size_t>& individual,
+                           size_t& finished) {
   std::vector<StoreKey> removed;
   StorePage updates;
   updates.reserve(results.size() * 2);
@@ -61,6 +72,7 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::
     }
     auto g = *current;
     bool changed = false;
+    uint64_t last_finished = 0;
     for (const auto& item : results.first(count)) {
       const auto& w = item.work;
       const StoreKey key{Table::Work, w.ticket.task_id};
@@ -70,7 +82,9 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::
         individual.push_back(&item - begin);
         continue;
       }
-      if (original->complete) continue;
+      // Input is sorted by ticket within a Group. A repeated success in this batch has the same effect as a
+      // replay after COMMIT. A foreign generation still goes through the independent validation above.
+      if (original->complete || last_finished == w.ticket.task_id) continue;
       const auto* seal = std::get_if<SealWork>(&original->work.action);
       const auto* receipt = std::get_if<UnitWorkReceipt>(&item.evidence);
       const auto slot = w.target.replica.slot;
@@ -80,14 +94,18 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::
         individual.push_back(&item - begin);
         continue;
       }
-      g.chunk.plan.replicas[slot].unique_id = receipt->target.replica.unique_id;
-      ConfirmSeal(g, slot, false);
+      if (!g.durable[slot] || g.chunk.plan.replicas[slot].unique_id != receipt->target.replica.unique_id) {
+        g.chunk.plan.replicas[slot].unique_id = receipt->target.replica.unique_id;
+        ConfirmSeal(g, slot, false);
+        changed = true;
+      }
       auto task = *original;
       task.complete = true;
       task.last_error = KYTESTORE_OK;
       removed.push_back({Table::Ready, task.expires, w.ticket.task_id});
       updates.emplace_back(key, std::move(task));
-      changed = true;
+      last_finished = w.ticket.task_id;
+      ++finished;
     }
     if (changed) updates.emplace_back(StoreKey{Table::Group, first.target.chunk.chunk_id}, std::move(g));
     results = results.subspan(count);
@@ -115,11 +133,12 @@ Status Service::ReportResults(const Call& c, std::span<WorkResult> completed) {
     result = {KYTESTORE_DEADLINE_EXCEEDED, "Seal receipt deadline"};
     const v2::local::IoDeadline deadline(c.timeout_us);
     std::vector<size_t> individual;
+    size_t finished = 0;
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
       Call retry = c;
       retry.timeout_us = deadline.Remaining();
       if (!retry.timeout_us) break;
-      result = RecordSeals(retry, healthy, individual);
+      result = RecordSeals(retry, healthy, individual, finished);
       if (result.code != KYTESTORE_BUSY) break;
     }
     if (result.ok()) {
@@ -129,9 +148,9 @@ Status Service::ReportResults(const Call& c, std::span<WorkResult> completed) {
       for (auto i = individual.rbegin(); i != individual.rend(); ++i) std::swap(healthy[*i], healthy[--accepted]);
       ordinary = completed.begin() + accepted;
       healthy = healthy.first(accepted);
-      if (accepted) {
+      if (finished) {
         healthy_batches_.fetch_add(1, std::memory_order_relaxed);
-        healthy_receipts_.fetch_add(accepted, std::memory_order_relaxed);
+        healthy_receipts_.fetch_add(finished, std::memory_order_relaxed);
       }
     }
     if (result.code == KYTESTORE_CONFLICT || result.code == KYTESTORE_NOT_FOUND) {
