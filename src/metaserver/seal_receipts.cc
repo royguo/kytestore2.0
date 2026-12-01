@@ -102,8 +102,7 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::
       auto task = *original;
       task.complete = true;
       task.last_error = KYTESTORE_OK;
-      removed.push_back({Table::Ready, task.expires, w.ticket.task_id});
-      updates.emplace_back(key, std::move(task));
+      tx.SaveTask(original, std::move(task), &updates, &removed);
       last_finished = w.ticket.task_id;
       ++finished;
     }

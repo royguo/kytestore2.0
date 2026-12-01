@@ -231,11 +231,11 @@ Status Service::RenewSession(const Call& c, BlobId blob, uint64_t id, uint64_t s
     if (sn > record.renew_sn) {
       if (options_.session_lease_us > UINT64_MAX - tx.NowMicros())
         return {KYTESTORE_INVALID_ARGUMENT, "lease overflow"};
-      tx.Erase({Table::SessionExpiry, record.expires, id});
+      const StoreKey previous{Table::SessionExpiry, record.expires, id};
       record.renew_sn = sn;
       record.expires = tx.NowMicros() + options_.session_lease_us;
       tx.Put({Table::Session, id}, record);
-      tx.Put({Table::SessionExpiry, record.expires, id}, uint64_t{0});
+      tx.RescheduleCatalog(previous, {Table::SessionExpiry, record.expires, id}, 0);
     }
     lease = {namespace_id_, id, sn, record.expires - tx.NowMicros()};
     return {};
@@ -247,9 +247,8 @@ void Service::EndSession(Transaction& tx, uint64_t id, const SessionRecord& sess
   if (session.closed) return;
   auto closed = session;
   closed.closed = true;
-  tx.Erase({Table::SessionExpiry, closed.expires, id});
   tx.Put({Table::Session, id}, closed);
-  tx.Put({Table::SessionExpiry, tx.NowMicros(), id}, uint64_t{0});
+  tx.RescheduleCatalog({Table::SessionExpiry, closed.expires, id}, {Table::SessionExpiry, tx.NowMicros(), id}, 0);
 }
 Status Service::CloseSession(const Mutation& m, uint64_t id) {
   std::monostate ignored;

@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "../../src/metaserver/background/work_claim.h"
+#include "../../src/metaserver/sql/physical_tasks.h"
 #include "kyte/meta/metadata_gc.h"
 #include "kyte/metastore/sql.h"
 #include "kyte/root/store.h"
@@ -116,6 +117,29 @@ static void PreparedBinaryColumns(MetaStoreOptions config) {
   assert(rows.size() == 1 && rows[0][0] == "kytestore" && rows[0][1] == "0" && rows[0][2] == "0");
 }
 
+static void PhysicalTaskAuthority(MetaStoreOptions config) {
+  constexpr uint64_t scope = 7485;
+  SqlMetadataStore writer(config, scope), claimant(config, scope);
+  Fixture f(writer, claimant, scope);
+  f.SeedSealedGroup("ticket-authority");
+  SqlPool pool(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(pool.Acquire(db));
+  SqlRows rows;
+  Ok(db->Query("SELECT task_id,unique_id FROM ms_task_chunk_lifecycle WHERE namespace_id=? ORDER BY task_id LIMIT 1",
+               {scope}, rows));
+  assert(rows.size() == 1 && rows.front()[0] && rows.front()[1]);
+  const auto id = *rows.front()[0], uid = *rows.front()[1];
+  Ok(db->Write("UPDATE ms_task_chunk_lifecycle SET unique_id=0 WHERE namespace_id=? AND task_id=?", {scope, id}));
+  std::vector<ReplicaWork> claimed;
+  // A valid action body copied to a different incarnation must never produce even one dispatch from this page.
+  assert(f.b->ClaimWork(f.call, "worker", 3, claimed).code == KYTESTORE_CORRUPTION && claimed.empty());
+  Ok(db->Write("UPDATE ms_task_chunk_lifecycle SET unique_id=? WHERE namespace_id=? AND task_id=?", {uid, scope, id}));
+  Ok(f.b->ClaimWork(f.call, "worker", 3, claimed));
+  assert(claimed.size() == 3);
+  for (const auto& item : claimed) assert(item.ticket.claim_generation == 1);
+}
+
 static void ClaimBatchReuse(MetaStoreOptions config) {
   constexpr uint64_t scope = 7474;
   config.pool_size = 1;
@@ -127,15 +151,15 @@ static void ClaimBatchReuse(MetaStoreOptions config) {
   ReadView view;
   Ok(f.a->GetChunks(f.call, blob, {0, 1}, view));
   const auto group = view.chunks.at(0).plan.key.chunk_id;
-  // A fresh worker leases two tickets, then one on the same backend. The first lease prepares the single UPSERT.
-  const auto claim = [&](uint32_t limit, size_t expected_tickets, unsigned exchanges) {
+  // The due scan locks the tickets themselves. Both batch sizes must fit the same exchange budget.
+  const auto claim = [&](uint32_t limit, size_t expected_tickets, unsigned maximum_exchanges) {
     std::vector<ReplicaWork> tickets;
     unsigned commands = 0;
     command_count = &commands;
     auto result = f.b->ClaimWork(f.call, "worker", limit, tickets);
     command_count = nullptr;
     Ok(result);
-    assert(commands == exchanges && tickets.size() == expected_tickets);
+    assert(commands && commands <= maximum_exchanges && tickets.size() == expected_tickets);
     for (const auto& task : tickets) assert(task.ticket.claim_generation == 1);
   };
   // A Trim observer reads the ownership index, then its Work rows. Force a worker commit between those reads.
@@ -145,7 +169,7 @@ static void ClaimBatchReuse(MetaStoreOptions config) {
       const auto members =
           tx.Range(MetadataGc::MemberKey(blob.low, group, 1), MetadataGc::MemberKey(blob.low, group, UINT64_MAX), 3);
       assert(members.size() == 3);
-      if (claim_during_read) claim(2, 2, 10);
+      if (claim_during_read) claim(2, 2, 8);
       for (const auto& member : members) {
         const auto& task = tx.Required<TaskRecord>({Table::Work, std::get<uint64_t>(member.second)});
         assert(task.work.ticket.claim_generation == (claim_during_read ? 0U : 1U));
@@ -154,7 +178,7 @@ static void ClaimBatchReuse(MetaStoreOptions config) {
     }));
   };
   observe(true);
-  claim(1, 1, 9);
+  claim(1, 1, 8);
   claim(1, 0, 6);
   observe(false);
 }
@@ -217,12 +241,14 @@ static void IndependentWorkClaims(MetaStoreOptions config) {
     bool advanced = true;
     Ok(f.a->ClaimReady(f.call, "clock-correction", 6, free, advanced, &future));
     assert(free.empty() && !advanced && future.next == StoreKey{Table::Ready} && !future.through_us);
-    // Insert an impossible ready index to exercise the difference between absence and lock contention.
-    Ok(writer.Run(f.call, true, [&](Transaction& tx) -> Status {
+    // The due index is derived from the durable ticket. No transaction may publish an orphan queue entry.
+    auto orphan = writer.Run(f.call, true, [&](Transaction& tx) -> Status {
       tx.Put({Table::Ready, 0, UINT64_MAX}, UINT64_MAX);
       return {};
-    }));
-    assert(f.a->ClaimWork(f.call, "missing", 6, free).code == KYTESTORE_CORRUPTION && free.empty());
+    });
+    assert(orphan.code == KYTESTORE_CORRUPTION);
+    Ok(f.a->ClaimWork(f.call, "empty", 6, free));
+    assert(free.empty());
   }
 }
 
@@ -270,7 +296,10 @@ static void SealReceiptWrites(MetaStoreOptions config) {
   Ok(admin.Acquire(db));
   auto versions = [&] {
     SqlRows rows;
-    Ok(db->Query("SELECT encode(record_key,'hex'),xmin::text FROM ms_records WHERE namespace_id=?", {scope}, rows));
+    Ok(
+        db->Query("SELECT encode(record_key,'hex'),xmin::text FROM ms_records WHERE namespace_id=? UNION ALL "
+                  "SELECT 'task/'||task_id::text,xmin::text FROM ms_task_chunk_lifecycle WHERE namespace_id=?",
+                  {scope, scope}, rows));
     std::map<std::string, std::string> by_key;
     for (const auto& row : rows) by_key.emplace(row[0].value(), row[1].value());
     return by_key;
@@ -288,7 +317,7 @@ static void SealReceiptWrites(MetaStoreOptions config) {
     }
     assert(changed == updated && before.size() == removed);
   };
-  report(work[0], 2, 2, 1);  // Two copies publish the donor, finish one Work and remove one Ready.
+  report(work[0], 2, 2, 0);  // Two copies publish the donor and finish one physical ticket.
   report(work[0], 1, 0, 0);
   Ok(writer.Run(f.call, true, [&](Transaction& tx) -> Status {
     const StoreKey key{Table::Group, group};
@@ -299,7 +328,7 @@ static void SealReceiptWrites(MetaStoreOptions config) {
     tx.Put(key, std::move(g));
     return {};
   }));
-  report(work[1], 1, 1, 1);  // Only Work and its Ready key change for a confirmed donor.
+  report(work[1], 1, 1, 0);  // A confirmed donor updates only the physical ticket.
   report(work[1], 2, 0, 0);
   Ok(peer.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
     const auto& g = tx.Required<GroupRecord>({Table::Group, group});
@@ -620,9 +649,8 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
       db->Admin("CREATE FUNCTION abort_test_seal() RETURNS trigger LANGUAGE plpgsql AS "
                 "$$ BEGIN RAISE EXCEPTION 'test Seal serialization' USING ERRCODE='40001'; END $$"));
   Ok(
-      db->Admin("CREATE TRIGGER abort_test_seal BEFORE INSERT ON ms_records FOR EACH ROW WHEN "
-                "(get_byte(NEW.record_key,0)=" +
-                std::to_string(static_cast<unsigned>(Table::Work)) + ") EXECUTE FUNCTION abort_test_seal()"));
+      db->Admin("CREATE TRIGGER abort_test_seal BEFORE INSERT ON ms_task_chunk_lifecycle "
+                "FOR EACH ROW EXECUTE FUNCTION abort_test_seal()"));
   auto publish = [&](Service& ms) {
     return RetryConcurrentUpdate([&] { return ms.CommitChunkGroup(op, request, committed); });
   };
@@ -663,7 +691,7 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
       f.call, {op.operation_id, MutationMethod::CommitChunkGroup, id, Arguments().Add(request).Hash()}, state));
   assert(std::holds_alternative<OperationNotRecorded>(state));
   verify(false);
-  Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER abort_test_seal"));
+  Ok(db->Admin("ALTER TABLE ms_task_chunk_lifecycle DISABLE TRIGGER abort_test_seal"));
   lose_commit_reply = true;
   assert(publish(*f.b).code == KYTESTORE_OUTCOME_UNKNOWN);
   assert(!lose_commit_reply && !committed.active.key.chunk_id);
@@ -733,12 +761,25 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config) {
     assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, count * 3 + 1).size() == count * 3);
     return {};
   }));
+  SqlPool pool(config);
+  std::unique_ptr<SqlSession> db;
+  SqlRows rows;
+  Ok(pool.Acquire(db));
+  // Closing the writer publishes one physical row per slot. Neither due entries nor positive
+  // ownership references consume separate catalog rows. A retired Group can still own its zero anchor.
+  Ok(
+      db->Query("SELECT (SELECT count(*) FROM ms_task_chunk_lifecycle WHERE namespace_id=?),"
+                "(SELECT count(*) FROM ms_records WHERE namespace_id=? AND (get_byte(record_key,0) IN (10,11) OR "
+                "(get_byte(record_key,0)=17 AND substring(record_key from 18)<>decode('0000000000000000','hex'))))",
+                {scope, scope}, rows));
+  assert(rows.size() == 1 && rows[0][0] == std::to_string(count * 3) && rows[0][1] == "0");
 }
 
 static void RemovalLogContract(const MetaStoreOptions& config) {
   constexpr uint64_t scope = 77;
   SqlMetadataStore store(config, scope), peer(config, scope);
   Fixture f(store, peer, scope);
+  metaserver_service::PostgresCatalogTaskContract(f, store);
   metaserver_service::MetadataGcContract(f, store);
 
   const StoreKey key{Table::Sequence, 0, 0, "commit-reply"};
@@ -935,6 +976,7 @@ int Entry(int, char**) {
   Ok(second.CheckSchema());
   PreparedBinaryColumns(config);
   PreparedCatalogWrites(config);
+  PhysicalTaskAuthority(config);
   ClaimBatchReuse(config);
   IndependentWorkClaims(config);
   LostClaimAcknowledgement(config);
@@ -983,6 +1025,16 @@ int Entry(int, char**) {
   SqlPool pool(config);
   std::unique_ptr<SqlSession> session;
   Ok(pool.Acquire(session));
+  // An index with the right columns can still hide pending tickets. Schema verification must reject it.
+  auto wrong_schema = kyte::meta::sql::PhysicalTasks::Schema();
+  std::vector<SqlIndex> wrong_indexes(wrong_schema.indexes.begin(), wrong_schema.indexes.end());
+  auto due = std::ranges::find(wrong_indexes, "due", &SqlIndex::name);
+  assert(due != wrong_indexes.end());
+  due->postgres_predicate = "available_at_us IS NULL";
+  wrong_schema.indexes = wrong_indexes;
+  SqlSchemaBackend verifier(*session);
+  assert(verifier.VerifyTable(wrong_schema).code == Code::kConflict);
+  Ok(first.CheckSchema());
   Ok(session->Admin("ALTER TABLE ms_records SET UNLOGGED"));
   assert(first.CheckSchema().code == KYTESTORE_CONFLICT);
   Ok(session->Admin("ALTER TABLE ms_records SET LOGGED"));

@@ -13,16 +13,37 @@ uint64_t Service::Enqueue(Transaction& tx, const GroupRecord& g, const ReplicaSl
   return id;
 }
 void Service::StoreWork(Transaction& tx, ReplicaWork work, uint64_t ready_at, StorePage* batch) {
-  const auto id = work.ticket.task_id;
+  tx.SaveTask(nullptr, TaskRecord{std::move(work), ready_at}, batch);
+}
+void Transaction::SaveTask(const TaskRecord* previous, TaskRecord next, StorePage* upserts,
+                           std::vector<StoreKey>* removals) {
+  const auto id = next.work.ticket.task_id;
   auto put = [&](StoreKey key, StoreRow value) {
-    if (batch)
-      batch->emplace_back(std::move(key), std::move(value));
+    if (upserts)
+      upserts->emplace_back(std::move(key), std::move(value));
     else
-      tx.Put(std::move(key), std::move(value));
+      Put(std::move(key), std::move(value));
   };
-  put(MetadataGc::MemberKey(work.blob.low, work.target.chunk.chunk_id, id), id);
-  put({Table::Work, id}, TaskRecord{std::move(work), ready_at});
-  put({Table::Ready, ready_at, id}, id);
+  if (!DerivedTaskIndexes()) {
+    if (!previous) {
+      put(MetadataGc::MemberKey(next.work.blob.low, next.work.target.chunk.chunk_id, id), id);
+    } else if (!previous->complete) {
+      const StoreKey due{Table::Ready, previous->expires, id};
+      if (removals)
+        removals->push_back(due);
+      else
+        Erase(due);
+    }
+    if (!next.complete) put({Table::Ready, next.expires, id}, id);
+  }
+  put({Table::Work, id}, std::move(next));
+}
+bool Transaction::CanCollectTask(const TaskRecord& task) const {
+  return task.complete && (DerivedTaskIndexes() || !Find({Table::Ready, task.expires, task.work.ticket.task_id}));
+}
+void Transaction::EraseTask(const StoreKey& member, const RemovalIdentity& subject) {
+  Erase({Table::Work, subject.task}, subject);
+  if (!DerivedTaskIndexes()) Erase(member, subject);
 }
 bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
   const auto slot = w.target.replica.slot;
@@ -90,8 +111,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       // A sibling can finish a quorum or replace a binding while this RPC is in flight. Retire only our exact
       // claim, just as the next queue scan would. A foreign generation and malformed evidence remain errors.
       task.complete = true;
-      tx.Erase({Table::Ready, task.expires, ticket.task_id});
-      tx.Put(key, std::move(task));
+      tx.SaveTask(original, std::move(task));
       *obsolete = true;
       return {};
     }
@@ -135,8 +155,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
             issue->avoid_until_us = now + std::min(options_.missing_chunk_grace_us, UINT64_MAX - now);
             CancelSpare(tx, g, *issue);
             task.complete = true;
-            tx.Erase({Table::Ready, task.expires, ticket.task_id});
-            tx.Put(key, std::move(task));
+            tx.SaveTask(original, std::move(task));
             Save(tx, g);
             return {};
           }
@@ -146,7 +165,6 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
         }
       }
       // An uncertain physical result is retried with the same decision, a new claim and the same target.
-      tx.Erase({Table::Ready, task.expires, ticket.task_id});
       const bool unbound = w.Operation() == ReplicaWork::InspectCreation &&
                            (execution.code == KYTESTORE_NOT_FOUND || execution.code == KYTESTORE_CONFLICT);
       task.expires = RetryAt(tx.NowMicros(), ticket.task_id, task.failures,
@@ -155,12 +173,11 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (task.failures < 32) ++task.failures;
       task.last_error = execution.code;
       task.claim_owner.clear();  // Reject late results during backoff. Only a committed grant advances generation.
-      tx.Put({Table::Ready, task.expires, ticket.task_id}, ticket.task_id);
       // Even an entirely partitioned group gets another decision after its writer's final grant expires.
       const bool reconsider = (repeat_check || w.Operation() == ReplicaWork::VerifyTail ||
                                (w.Operation() == ReplicaWork::Fence && (b.deleted || b.private_writer))) &&
                               b.recovering;
-      tx.Put(key, std::move(task));
+      tx.SaveTask(original, std::move(task));
       if (reconsider) FinishRecovery(tx, b);
       return {};
     }
@@ -192,8 +209,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
     }
     task.complete = true;
     task.last_error = KYTESTORE_OK;
-    tx.Erase({Table::Ready, task.expires, ticket.task_id});
-    tx.Put(key, std::move(task));
+    tx.SaveTask(original, std::move(task));
     Save(tx, g);
     if (b.pending)
       FinishPending(tx, b);

@@ -88,6 +88,7 @@ struct FenceReceipt {
 struct FrozenRange {
   uint64_t begin = 0;  // First byte covered by the frozen range proof.
   Digest digest{};     // Expected hash of the covered suffix.
+  bool operator==(const FrozenRange&) const = default;
 };
 struct VerifyTailWork {
   ChunkPlan plan;        // Physical layout used for reconstruction.

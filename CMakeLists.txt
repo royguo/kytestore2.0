@@ -168,7 +168,7 @@ target_link_libraries(kyte_rootserver PUBLIC kyte_metastore kyte_membership PRIV
 target_link_libraries(kyte_metaserver PUBLIC kyte_metastore kyte_root_client)
 if(KYTE_ENABLE_POSTGRES OR KYTE_ENABLE_MYSQL)
   target_sources(kyte_metaserver PRIVATE src/metaserver/sql/store.cc src/metaserver/sql/row_codec.cc
-    src/metaserver/sql/postgres_create.cc)
+    src/metaserver/sql/postgres_create.cc src/metaserver/sql/physical_tasks.cc src/metaserver/sql/catalog_tasks.cc)
   target_link_libraries(kyte_metaserver PRIVATE kytestore_util)
   target_compile_definitions(kyte_metaserver PUBLIC KYTE_META_SQL=1)
   target_compile_definitions(kyte_rootserver PRIVATE KYTE_ROOT_SQL=1)

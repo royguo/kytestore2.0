@@ -134,19 +134,17 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
           return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "work claim expiry exhausted"};
         task.expires = tx.NowMicros() + generation * options_.claim_lease_us;
         task.claim_owner = worker;
-        writes.emplace_back(StoreKey{Table::Ready, task.expires, id}, id);
         batch.push_back(task.work);
       }
-      removed.push_back(key);
-      writes.emplace_back(StoreKey{Table::Work, id}, std::move(task));
+      tx.SaveTask(&original, std::move(task), &writes, &removed);
       if (batch.size() == limit) break;
     }
     // Walk forward over consumed and busy entries. Restart at the oldest due key after this finite sweep;
     // arrivals and rows unlocked behind the cursor cannot be hidden by a continuously growing backlog.
     if (due.empty() || (due.size() < scan && batch.size() < limit)) next = {Table::Ready};
+    advanced = !writes.empty() || (window && next != StoreKey{Table::Ready});
     tx.EraseReady(removed);
     tx.PutWorkRows(std::move(writes));
-    advanced = !removed.empty() || (window && next != StoreKey{Table::Ready});
     return {};
   });
   work_stage_calls_[Claim].fetch_add(1, std::memory_order_relaxed);

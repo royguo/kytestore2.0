@@ -10,7 +10,7 @@ namespace kyte::meta {
 class SqlMetadataStore final : public MetadataStore {
  public:
   static constexpr uint32_t kCatalogSchemaVersion = 26;
-  static constexpr uint32_t kPostgresSchemaVersion = kCatalogSchemaVersion + 1;
+  static constexpr uint32_t kPostgresSchemaVersion = 28;  // Dedicated physical, catalog maintenance and GC queues.
   SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t namespace_id);
   Status ReserveIds(const Call&, IdKind, uint64_t count, IdRange&) override;
   std::optional<Status> TryCreateBlob(const Call&, const BlobCreateRows&) override;

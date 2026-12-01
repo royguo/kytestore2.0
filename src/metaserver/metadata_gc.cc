@@ -56,7 +56,7 @@ MetadataGc::Result MetadataGc::SweepGroup(Transaction& tx, uint64_t id, uint64_t
     const auto& t = tx.Required<TaskRecord>(ticket);
     const auto& w = t.work;
     if (w.blob.low != blob || w.target.chunk.chunk_id != id || w.ticket.task_id != task_id) RecordFormat::Invalid();
-    if (!t.complete || tx.Find({Table::Ready, t.expires, task_id})) continue;
+    if (!tx.CanCollectTask(t)) continue;
     const auto& unit = w.target.replica;
     // A cleanup may have finished while the group was sealed. Its revision still excluded the old
     // binding at that point. Recheck that exact UID through the physical worker after retirement.
@@ -70,14 +70,12 @@ MetadataGc::Result MetadataGc::SweepGroup(Transaction& tx, uint64_t id, uint64_t
         again.complete = false;
         again.claim_owner.clear();
         again.expires = tx.NowMicros();
-        tx.Put({Table::Ready, again.expires, task_id}, task_id);
-        tx.Put(ticket, std::move(again));
+        tx.SaveTask(&t, std::move(again));
         continue;
       }
     }
     const RemovalIdentity who{blob, id, task_id, unit.unique_id, w.ticket.decision_revision, unit.target};
-    tx.Erase(ticket, who);
-    tx.Erase(member, who);
+    tx.EraseTask(member, who);
   }
   if (members.size() == kTaskPage) return Result::More;
   cursor = 0;
@@ -132,29 +130,27 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
   const auto start = std::chrono::steady_clock::now();
   GcStateRecord held;
   auto execute = [&]() -> Status {
+    std::vector<StoreKey> keys;
     auto s = store_.Background(c, true, [&](Transaction& tx) -> Status {
       if (const auto* existing = tx.Get<GcStateRecord>(kLeaseKey)) held = *existing;
       const auto now = tx.NowMicros();
       if (held.worker != worker && held.expires_us > now) return {};
-      if (held.worker != worker || now >= held.expires_us) {
-        if (held.generation == UINT64_MAX) RecordFormat::Invalid();
-        ++held.generation;
+      if (held.worker != worker || held.expires_us <= After(now, kLeaseUs / 2)) {
+        if (held.worker != worker || now >= held.expires_us) {
+          if (held.generation == UINT64_MAX) RecordFormat::Invalid();
+          ++held.generation;
+        }
+        held.worker = worker;
+        held.expires_us = After(now, kLeaseUs);
+        tx.Put(kLeaseKey, held);
       }
-      if (held.worker == worker && held.expires_us > After(now, kLeaseUs / 2)) return {};
-      held.worker = worker;
-      held.expires_us = After(now, kLeaseUs);
-      tx.Put(kLeaseKey, held);
-      return {};
-    });
-    if (!s.ok() || held.worker != worker) return s;
-    std::vector<StoreKey> keys;
-    s = store_.Background(c, false, [&](Transaction& tx) -> Status {
-      const auto now = tx.NowMicros();
+      // Discover a bounded page on the same checkout as the lease. Each destructive decision
+      // still verifies the generation and current object state in its own short transaction.
       keys = tx.Keys({Table::GcDue}, Due(Table::Group, UINT64_MAX, now), kCandidatePage);
       oldest_due_age_us_.store(keys.empty() ? 0 : now - keys.front().owner, std::memory_order_relaxed);
       return {};
     });
-    if (!s.ok()) return s;
+    if (!s.ok() || held.worker != worker) return s;
     round.busy = keys.size() == kCandidatePage;
     for (const auto& key : keys) {
       if (round.examined && std::chrono::steady_clock::now() - start >= kSliceBudget) {
@@ -173,10 +169,11 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
         const Table type = static_cast<Table>(key.name.front());
         auto cursor = *value;
         result = Sweep(tx, type, key.index, cursor);
-        tx.Erase(key);
-        if (result != Result::Done) {
+        if (result == Result::Done) {
+          tx.Erase(key);
+        } else {
           const auto next = After(tx.NowMicros(), result == Result::More ? 1 : kDeferredUs);
-          tx.Put(Due(type, key.index, next), cursor);
+          tx.RescheduleCatalog(key, Due(type, key.index, next), cursor);
         }
         visited = true;
         return {};

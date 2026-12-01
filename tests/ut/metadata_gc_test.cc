@@ -12,6 +12,58 @@ static void GcOk(const Status& s) {
   if (!s.ok()) std::cerr << "GC contract: " << s.message << '\n';
   assert(s.ok());
 }
+void PostgresCatalogTaskContract(Fixture& f, MetadataStore& store) {
+  // A second schedule can wake an object early after a deferred sweep. Preserve its cursor, including
+  // when a different object type in this namespace has the same numeric ID.
+  constexpr uint64_t id = UINT64_MAX - 1;
+  auto due = [&](Table object, uint64_t at) { return StoreKey{Table::GcDue, at, id, std::string(1, char(object))}; };
+  const auto first = due(Table::Group, 40);
+  const auto later = due(Table::Group, 100);
+  const auto earlier = due(Table::Group, 70);
+  const auto other = due(Table::Session, 70);
+  const StoreKey prefix{Table::Reclaim, id}, expiry{Table::SessionExpiry, 11, id};
+  const StoreKey renewed{Table::SessionExpiry, 12, id}, detached{Table::Detached, id, id - 1};
+  GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.Put(first, uint64_t{0});
+    tx.RescheduleCatalog(first, later, 29);
+    tx.Put(earlier, uint64_t{0});
+    tx.Put(later, uint64_t{0});
+    tx.Put(other, uint64_t{0});
+    tx.Put(prefix, UINT64_MAX);
+    tx.Put(prefix, uint64_t{7});
+    tx.Put(expiry, uint64_t{0});
+    tx.InsertNew({{detached, id - 1}, {{Table::Detached, id, id - 2}, id - 2}});
+    tx.RescheduleCatalog(expiry, renewed, 18);
+    return {};
+  }));
+  // A stale discovered deadline cannot erase the renewed job. The natural key stays stable across retries.
+  GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.Erase(expiry);
+    tx.Erase(later);
+    assert(!tx.Find(first) && !tx.Find(later) && !tx.Find(expiry));
+    assert(tx.Required<uint64_t>(earlier) == 29 && tx.Required<uint64_t>(other) == 0);
+    assert(tx.Required<uint64_t>(renewed) == 18 && tx.Required<uint64_t>(prefix) == UINT64_MAX);
+    auto members = tx.Range({Table::Detached, id}, {Table::Detached, id, UINT64_MAX}, 3, true);
+    assert(members.size() == 2 && members.front().first == detached);
+    auto candidates = tx.Range({Table::GcDue, 70}, {Table::GcDue, 70, UINT64_MAX}, 3);
+    assert(candidates.size() == 2 && candidates[0].first == other && candidates[1].first == earlier);
+    return {};
+  }));
+  const auto failed = store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.RescheduleCatalog(earlier, later, 90);
+    tx.Erase(detached);
+    return {KYTESTORE_BUSY, "cancelled catalog page"};
+  });
+  assert(failed.code == KYTESTORE_BUSY);
+  GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    assert(tx.Required<uint64_t>(earlier) == 29 && tx.Required<uint64_t>(detached) == id - 1);
+    assert(!tx.Find(later));
+    for (const auto& key : {earlier, other, renewed, prefix, detached, StoreKey{Table::Detached, id, id - 2}})
+      tx.Erase(key);
+    return {};
+  }));
+}
+
 void MetadataGcContract(Fixture& f, MetadataStore& store) {
   // The in-memory and SQL backends exercise the same lifecycle, physical evidence and post-commit logs.
   StderrCapture capture;
@@ -74,7 +126,9 @@ void MetadataGcContract(Fixture& f, MetadataStore& store) {
     return {};
   }));
   for (unsigned i = 0; i < 3; ++i) run();
+  bool derived = false;
   GcOk(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    derived = tx.DerivedTaskIndexes();
     assert(!tx.Find({Table::Blob, id.low}) && !tx.Find({Table::Group, group.plan.key.chunk_id}));
     assert(tx.Range({Table::GcMember, id.low}, {Table::GcMember, id.low, UINT64_MAX}, 1).empty());
     assert(!tx.Find({Table::Physical, committed.active.replicas.front().unit_chunk_id}));
@@ -83,8 +137,10 @@ void MetadataGcContract(Fixture& f, MetadataStore& store) {
   }));
   const auto logs = capture.Finish();
   for (const auto* family :
-       {"name", "alias", "mapping", "reclaim", "group", "blob", "physical", "ready", "work", "gc_due", "gc_member"})
+       {"name", "alias", "mapping", "reclaim", "group", "blob", "physical", "work", "gc_due", "gc_member"})
     assert(logs.find(" family=" + std::string(family) + " ") != logs.npos);
+  // An index maintained by PostgreSQL has no independently erased Ready row to audit.
+  assert((logs.find(" family=ready ") == logs.npos) == derived);
   assert(logs.find("suffix_hex=6161\n") == logs.npos && logs.find("suffix_hex=6262\n") == logs.npos);
   bool logical = false, physical = false;
   std::istringstream lines(logs);

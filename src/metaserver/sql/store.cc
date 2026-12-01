@@ -2,17 +2,22 @@
 #include <map>
 #include <set>
 
+#include "catalog_tasks.h"
 #include "kyte/meta/record_format.h"
 #include "kyte/meta/sql_store.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
+#include "physical_tasks.h"
 #include "postgres_create.h"
 #include "row_codec.h"
+#include "status.h"
 
 namespace kyte::meta {
 using metastore::SqlBytes;
 using metastore::SqlRows;
 using metastore::SqlSession;
+using sql::CatalogTasks;
+using sql::PhysicalTasks;
 using sql::RowCodec;
 
 class SqlTransaction final : public Transaction {
@@ -23,15 +28,9 @@ class SqlTransaction final : public Transaction {
         access_(access),
         writable_(MetadataStore::Writable(access)),
         yield_locks_(MetadataStore::Collection(access) || access == MetadataStore::Access::CatalogMaintenance),
-        clock_(clock) {}
-  static Status Storage(metastore::Result r) {
-    // Missing SQL objects describe an unavailable schema. Only a successful SELECT can prove absence.
-    if (r.code == metastore::Code::kNotFound) {
-      r.cause = r.code;
-      r.code = metastore::Code::kUnavailable;
-    }
-    return {static_cast<kytestore_status_t>(r.code), std::move(r.message), static_cast<kytestore_status_t>(r.cause)};
-  }
+        clock_(clock),
+        physical_(db, ns, access, cache_, read_bytes_) {}
+  static Status Storage(metastore::Result r) { return sql::StorageStatus(std::move(r)); }
   static void Require(metastore::Result result) {
     if (!result.ok()) throw StoreFailure{Storage(std::move(result))};
   }
@@ -86,7 +85,17 @@ class SqlTransaction final : public Transaction {
     return *clock_;
   }
   size_t ReadBytes() const override { return read_bytes_; }
+  bool DerivedTaskIndexes() const override { return db_.Postgres(); }
   const StoreRow* Find(const StoreKey& key) const override {
+    if (db_.Postgres() && PhysicalTasks::Owns(key)) return physical_.Find(key);
+    if (db_.Postgres() && CatalogTasks::Owns(key.table)) {
+      // A rescheduled natural key can be addressed with a different due time in this transaction.
+      std::optional<StoreRow> row;
+      Require(CatalogTasks::Find(db_, ns_, key, RowLock(), row));
+      auto& value = cache_[key];
+      value = std::move(row);
+      return value ? &*value : nullptr;
+    }
     auto cached = cache_.find(key);
     if (cached != cache_.end()) return cached->second ? &*cached->second : nullptr;
     const auto encoded = RowCodec::Key(key);
@@ -108,41 +117,98 @@ class SqlTransaction final : public Transaction {
     return &*value;
   }
   StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse) const override {
-    if (!limit || last < first) return {};
-    if (access_ == MetadataStore::Access::ClaimWork && (first.table != Table::Ready || last.table != Table::Ready))
-      throw StoreFailure{{KYTESTORE_INTERNAL, "work claim range must select ready tickets"}};
+    return SelectRange(first, last, limit, reverse, false);
+  }
+  std::vector<StoreKey> Keys(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse) const override {
+    auto page = SelectRange(first, last, limit, reverse, true);
+    std::vector<StoreKey> keys;
+    keys.reserve(page.size());
+    for (auto& [key, value] : page) keys.emplace_back(std::move(key));
+    return keys;
+  }
+
+ private:
+  std::string_view RowLock() const {
+    if (NonlockingRead()) return {};
+    if (!writable_) return " FOR SHARE";
+    return yield_locks_ ? " FOR UPDATE NOWAIT" : " FOR UPDATE";
+  }
+  StorePage RecordRange(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse, bool keys_only) const {
     auto low = RowCodec::Key(first), high = RowCodec::Key(last);
     SqlRows rows;
-    Require(db_.QueryBytes(RangeSql(reverse), {ns_, SqlBytes{low}, SqlBytes{high}, uint64_t(limit)}, rows));
+    constexpr std::string_view keys_asc =
+        "SELECT record_key FROM ms_records WHERE namespace_id=? AND record_key BETWEEN ? AND ? ORDER BY record_key "
+        "LIMIT ?";
+    constexpr std::string_view keys_desc =
+        "SELECT record_key FROM ms_records WHERE namespace_id=? AND record_key BETWEEN ? AND ? ORDER BY record_key "
+        "DESC LIMIT ?";
+    auto statement = keys_only ? (reverse ? keys_desc : keys_asc) : RangeSql(reverse);
+    Require(db_.QueryBytes(statement, {ns_, SqlBytes{low}, SqlBytes{high}, uint64_t(limit)}, rows));
     StorePage page;
     page.reserve(rows.size());
     for (const auto& row : rows) {
-      if (!row[0] || !row[1]) throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS range record"}};
+      if (!row[0] || (!keys_only && !row[1])) throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS range record"}};
       auto key = RowCodec::ReadKey(*row[0]);
-      auto value = Decode(key, *row[0], *row[1]);
+      auto value = keys_only ? StoreRow{uint64_t{0}} : Decode(key, *row[0], *row[1]);
       page.emplace_back(std::move(key), std::move(value));
     }
     return page;
   }
-  std::vector<StoreKey> Keys(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse) const override {
+  StorePage SelectRange(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse, bool keys_only) const {
     if (!limit || last < first) return {};
-    const auto low = RowCodec::Key(first), high = RowCodec::Key(last);
-    SqlRows rows;
-    constexpr std::string_view asc =
-        "SELECT record_key FROM ms_records WHERE namespace_id=? AND record_key BETWEEN ? AND ? ORDER BY record_key "
-        "LIMIT ?";
-    constexpr std::string_view desc =
-        "SELECT record_key FROM ms_records WHERE namespace_id=? AND record_key BETWEEN ? AND ? ORDER BY record_key "
-        "DESC LIMIT ?";
-    Require(db_.QueryBytes(reverse ? desc : asc, {ns_, SqlBytes{low}, SqlBytes{high}, uint64_t(limit)}, rows));
-    std::vector<StoreKey> keys;
-    keys.reserve(rows.size());
-    for (const auto& row : rows) {
-      if (row.size() != 1 || !row[0]) RecordFormat::Invalid();
-      keys.push_back(RowCodec::ReadKey(*row[0]));
+    if (access_ == MetadataStore::Access::ClaimWork && (first.table != Table::Ready || last.table != Table::Ready))
+      throw StoreFailure{{KYTESTORE_INTERNAL, "work claim range must select ready tickets"}};
+    limit = std::min(limit, size_t(INT64_MAX));
+    if (!db_.Postgres()) return RecordRange(first, last, limit, reverse, keys_only);
+    if (first.table != last.table) {
+      StorePage page;
+      for (int tag = int(reverse ? last.table : first.table); tag >= int(first.table) && tag <= int(last.table);
+           tag += reverse ? -1 : 1) {
+        const auto t = static_cast<Table>(tag);
+        const StoreKey low = t == first.table ? first : StoreKey{t};
+        StoreKey high = last;
+        if (t != last.table) {
+          high = {t, UINT64_MAX, UINT64_MAX};
+          if (t == Table::GcMember)
+            high.name.assign(8, '\xff');
+          else if (t == Table::GcDue)
+            high.name.assign(1, '\xff');
+          else if (!CatalogTasks::Owns(t) && t != Table::Ready && t != Table::Work)
+            high.name.assign(KYTESTORE_BLOB_NAME_MAX_BYTES, '\xff');
+        }
+        auto part = SelectRange(low, high, limit - page.size(), reverse, keys_only);
+        page.insert(page.end(), std::make_move_iterator(part.begin()), std::make_move_iterator(part.end()));
+        if (page.size() == limit) break;
+      }
+      return page;
     }
-    return keys;
+    if (CatalogTasks::Owns(first.table)) {
+      StorePage page;
+      const auto lock = keys_only                                              ? std::string_view{}
+                        : access_ == MetadataStore::Access::CatalogMaintenance ? " FOR UPDATE SKIP LOCKED"
+                                                                               : RowLock();
+      Require(CatalogTasks::Range(db_, ns_, first, last, limit, reverse, lock, page));
+      return page;
+    }
+    if (first.table == Table::Work || first.table == Table::Ready)
+      return physical_.Range(first, last, limit, reverse, keys_only);
+    if (first.table != Table::GcMember) return RecordRange(first, last, limit, reverse, keys_only);
+    auto tickets = physical_.Range(first, last, limit, reverse, keys_only);
+    if (first.owner == last.owner && first.index == last.index && PhysicalTasks::Owns(first)) return tickets;
+    // A Group's zero-ID anchor remains in the catalog when all of its tickets have finished.
+    auto anchors = RecordRange(first, last, limit, reverse, keys_only);
+    if (anchors.empty()) return tickets;
+    if (tickets.empty()) return anchors;
+    auto split = anchors.size();
+    anchors.insert(anchors.end(), std::make_move_iterator(tickets.begin()), std::make_move_iterator(tickets.end()));
+    std::inplace_merge(
+        anchors.begin(), anchors.begin() + split, anchors.end(),
+        [reverse](const auto& a, const auto& b) { return reverse ? b.first < a.first : a.first < b.first; });
+    if (anchors.size() > limit) anchors.resize(limit);
+    return anchors;
   }
+
+ public:
   std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const override {
     if (ids.empty()) return {};
     std::string sql = "SELECT record_key,body FROM ms_records WHERE namespace_id=? AND record_key IN (";
@@ -157,7 +223,8 @@ class SqlTransaction final : public Transaction {
       sql += "?,";
     }
     sql.back() = ')';
-    if (!NonlockingRead()) sql += writable_ ? " FOR UPDATE" : " FOR SHARE";
+    if (yield_locks_) sql += " ORDER BY record_key";
+    sql += RowLock();
     SqlRows rows;
     Require(db_.QueryBytesBound(sql, params, rows));
     if (rows.size() != ids.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "referenced group is missing"}};
@@ -173,6 +240,17 @@ class SqlTransaction final : public Transaction {
   }
   void Put(StoreKey key, StoreRow row) override {
     BeforeWrite(key);
+    if (db_.Postgres() && PhysicalTasks::Owns(key)) {
+      StorePage rows;
+      rows.emplace_back(std::move(key), std::move(row));
+      physical_.WriteRows(std::move(rows), true);
+      return;
+    }
+    if (db_.Postgres() && CatalogTasks::Owns(key.table)) {
+      uint64_t affected = 0;
+      Require(CatalogTasks::Write(db_, ns_, key, row, true, affected));
+      return;
+    }
     auto encoded = RowCodec::Key(key);
     auto value = RowCodec::Encode(ns_, encoded, row);
     const auto sql = db_.Postgres()
@@ -185,6 +263,12 @@ class SqlTransaction final : public Transaction {
   }
   bool InsertIfAbsent(const StoreKey& key, const StoreRow& row) override {
     BeforeWrite(key);
+    if (db_.Postgres() && PhysicalTasks::Owns(key)) return physical_.InsertIfAbsent(key, row);
+    if (db_.Postgres() && CatalogTasks::Owns(key.table)) {
+      uint64_t affected = 0;
+      Require(CatalogTasks::Write(db_, ns_, key, row, false, affected));
+      return affected != 0;
+    }
     const auto encoded = RowCodec::Key(key);
     const auto value = RowCodec::Encode(ns_, encoded, row);
     uint64_t affected = 0;
@@ -199,6 +283,15 @@ class SqlTransaction final : public Transaction {
     return affected != 0;
   }
   void InsertNew(StorePage rows) override { WriteRows(std::move(rows), false); }
+  void RescheduleCatalog(const StoreKey& old_key, const StoreKey& new_key, uint64_t progress) override {
+    if (!db_.Postgres()) return Transaction::RescheduleCatalog(old_key, new_key, progress);
+    BeforeWrite(old_key);
+    if (new_key != old_key) BeforeWrite(new_key);
+    uint64_t changed = 0;
+    Require(CatalogTasks::Reschedule(db_, ns_, old_key, new_key, progress, changed));
+    if (changed != 1) throw StoreFailure{{KYTESTORE_CONFLICT, "catalog task was rescheduled by another owner"}};
+    if (new_key != old_key) RecordErase(old_key, {});
+  }
   void SaveGroups(std::vector<GroupRecord> groups) override {
     StorePage rows;
     rows.reserve(groups.size());
@@ -215,6 +308,7 @@ class SqlTransaction final : public Transaction {
   std::vector<StoreKey> PrefetchWorkRows(Table table, std::span<const StoreKey> keys, bool skip_busy) const override {
     if (table != Table::Work && table != Table::Group) RecordFormat::Invalid();
     if (keys.empty()) return {};
+    if (db_.Postgres() && table == Table::Work) return physical_.Prefetch(keys, skip_busy);
     std::vector<std::string> encoded;
     std::vector<metastore::SqlParam> params;
     auto predicate = KeyList(table, keys, encoded, params);
@@ -245,6 +339,7 @@ class SqlTransaction final : public Transaction {
   }
   void EraseReady(std::span<const StoreKey> keys) override {
     if (keys.empty()) return;
+    if (DerivedTaskIndexes()) RecordFormat::Invalid();
     std::vector<std::string> encoded;
     std::vector<metastore::SqlParam> params;
     auto predicate = KeyList(Table::Ready, keys, encoded, params);
@@ -283,6 +378,13 @@ class SqlTransaction final : public Transaction {
   }
   bool RemoveRow(const StoreKey& key) override {
     BeforeWrite(key);
+    if (db_.Postgres() && PhysicalTasks::Owns(key)) return physical_.Remove(key);
+    if (db_.Postgres() && CatalogTasks::Owns(key.table)) {
+      uint64_t affected = 0;
+      Require(CatalogTasks::Remove(db_, ns_, key, affected));
+      cache_.erase(key);
+      return affected != 0;
+    }
     auto encoded = RowCodec::Key(key);
     uint64_t affected = 0;
     Require(
@@ -317,6 +419,34 @@ class SqlTransaction final : public Transaction {
   }
   void WriteRows(StorePage rows, bool replace) {
     if (rows.empty()) return;
+    if (db_.Postgres()) {
+      const auto typed = [](const auto& entry) {
+        return PhysicalTasks::Owns(entry.first) || CatalogTasks::Owns(entry.first.table);
+      };
+      if (std::ranges::any_of(rows, typed)) {
+        StorePage physical, catalog, ordinary;
+        for (auto& entry : rows) {
+          BeforeWrite(entry.first);
+          if (PhysicalTasks::Owns(entry.first))
+            physical.push_back(std::move(entry));
+          else if (CatalogTasks::Owns(entry.first.table))
+            catalog.push_back(std::move(entry));
+          else
+            ordinary.push_back(std::move(entry));
+        }
+        if (!physical.empty()) physical_.WriteRows(std::move(physical), replace);
+        if (!catalog.empty()) {
+          if (replace) RecordFormat::Invalid();  // PutWorkRows and SaveGroups accept only their own records.
+          uint64_t affected = 0;
+          auto status = CatalogTasks::InsertNew(db_, ns_, catalog, affected);
+          if (status.code == metastore::Code::kAlreadyExists || (status.ok() && affected != catalog.size()))
+            throw StoreFailure{{KYTESTORE_CORRUPTION, "new catalog task already exists"}};
+          Require(std::move(status));
+        }
+        rows = std::move(ordinary);
+        if (rows.empty()) return;
+      }
+    }
     static constexpr std::string_view prefix = "INSERT INTO ms_records(namespace_id,record_key,body)";
     static const metastore::SqlKeyValueStatement insert(prefix);
     static const metastore::SqlKeyValueStatement upsert(
@@ -395,6 +525,7 @@ class SqlTransaction final : public Transaction {
   mutable size_t read_bytes_ = 0;
   mutable std::optional<uint64_t> clock_;
   mutable std::map<StoreKey, std::optional<StoreRow>> cache_;
+  PhysicalTasks physical_;
   std::set<StoreKey> changed_;
 };
 
@@ -467,21 +598,37 @@ Status SqlMetadataStore::Schema(bool apply) {
     SqlTransaction::Require(pool_.Acquire(db));
     SqlTransaction::Require(db->CheckAuthority());
     SqlSchemaBackend backend(*db);
+    const auto tables = [&](bool create) -> metastore::Result {
+      const auto visit = [&](const SqlTable& table) {
+        return create ? backend.EnsureTable(table) : backend.VerifyTable(table);
+      };
+      auto s = visit(records);
+      if (s.ok()) s = visit(allocator);
+      if (s.ok() && postgres_) {
+        s = visit(PhysicalTasks::Schema());
+        for (const auto& table : CatalogTasks::Tables())
+          if (s.ok()) s = visit(table);
+      }
+      return s;
+    };
     const auto initialize = [&]() -> metastore::Result {
-      auto s = backend.EnsureTable(records);
-      if (s.ok()) s = backend.EnsureTable(allocator);
+      auto s = tables(true);
       if (!s.ok()) return s;
       // Empty tables may remain after interrupted initial DDL. A populated, unversioned
       // catalog cannot establish which format or which outstanding ID grants it belongs to.
       SqlRows rows;
-      s = db->Query("SELECT 1 WHERE EXISTS(SELECT 1 FROM ms_records) OR EXISTS(SELECT 1 FROM ms_id_allocator)", {},
-                    rows);
+      std::string occupied = "SELECT 1 WHERE EXISTS(SELECT 1 FROM ms_records) OR EXISTS(SELECT 1 FROM ms_id_allocator)";
+      if (postgres_) {
+        occupied.append(" OR EXISTS(SELECT 1 FROM ").append(PhysicalTasks::Schema().name).append(")");
+        for (const auto& table : CatalogTasks::Tables())
+          occupied.append(" OR EXISTS(SELECT 1 FROM ").append(table.name).append(")");
+      }
+      s = db->Query(occupied, {}, rows);
       if (s.ok() && !rows.empty()) return {metastore::Code::kConflict, "unversioned MS catalog contains data"};
       return s.ok() && postgres_ ? sql::PostgresCreate::Install(*db) : s;
     };
     const auto verify = [&] {
-      auto s = backend.VerifyTable(records);
-      if (s.ok()) s = backend.VerifyTable(allocator);
+      auto s = tables(false);
       return s.ok() && postgres_ ? sql::PostgresCreate::Verify(*db) : s;
     };
     const SchemaStep steps[] = {{initialize, verify}};
@@ -520,7 +667,8 @@ std::optional<Status> SqlMetadataStore::TryCreateBlob(const Call& call, const Bl
 }
 
 Status SqlMetadataStore::ReadOne(const Call& call, const StoreKey& key, std::optional<StoreRow>& out) {
-  if (!postgres_) return MetadataStore::ReadOne(call, key, out);
+  if (!postgres_ || PhysicalTasks::Owns(key) || CatalogTasks::Owns(key.table))
+    return MetadataStore::ReadOne(call, key, out);
   out.reset();
   if (!namespace_id_ || call.namespace_id != namespace_id_)
     return {KYTESTORE_NAMESPACE_MISMATCH, "wrong MS store namespace"};

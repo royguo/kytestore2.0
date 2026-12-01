@@ -249,6 +249,8 @@ class Transaction {
   // Reserve against this transaction's allocator row. The caller may publish the IDs only with its commit.
   virtual Status ReserveIds(IdKind, uint64_t count, IdRange&) = 0;
   virtual uint64_t NowMicros() const = 0;
+  // True when the task row itself provides the due-time and Group membership indexes.
+  virtual bool DerivedTaskIndexes() const { return false; }
   virtual const StoreRow* Find(const StoreKey&) const = 0;
   // Both keys are inclusive. Reverse selects the last matching keys first.
   virtual StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse = false) const = 0;
@@ -260,6 +262,13 @@ class Transaction {
     return groups;
   }
   virtual void Put(StoreKey, StoreRow) = 0;
+  // Move a locked session-expiry or GC job and its progress together. Its old due time is the
+  // concurrency witness. Stores with a natural object key update the existing scheduling row.
+  virtual void RescheduleCatalog(const StoreKey& old_key, const StoreKey& new_key, uint64_t progress) {
+    if (!Find(old_key)) throw StoreFailure{{KYTESTORE_CONFLICT, "catalog task schedule changed"}};
+    if (old_key != new_key) Erase(old_key);
+    Put(new_key, progress);
+  }
   // Persist a bounded batch of groups whose identity and current state the caller locked and validated.
   virtual void SaveGroups(std::vector<GroupRecord> groups) {
     for (auto& g : groups) {
@@ -267,6 +276,12 @@ class Transaction {
       Put(key, std::move(g));
     }
   }
+  // Publish the task and its schedule atomically. With a batch, removals are flushed before upserts.
+  // A null predecessor creates the Group membership. A terminal predecessor may be reopened in place.
+  void SaveTask(const TaskRecord* previous, TaskRecord next, StorePage* upserts = nullptr,
+                std::vector<StoreKey>* removals = nullptr);
+  bool CanCollectTask(const TaskRecord&) const;
+  void EraseTask(const StoreKey& member, const RemovalIdentity&);
   // Batch maintenance ticket I/O. Each removed Ready key is logged after commit.
   // With skip_busy, return the subset held by competing writers, in key order. A missing
   // claim dependency indicates catalog corruption. Receipt callers perform their own stale-ticket checks.

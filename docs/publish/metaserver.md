@@ -204,16 +204,16 @@ Set the base lease with `--physical-claim-lease-ms` (default 30000, range 1–86
 
 MS accepts a matching receipt after lease expiry until another worker claims the task. A failure releases ownership and schedules a retry with backoff. After release or takeover, a receipt from the old grant returns `Conflict`, including one arriving after the new owner completes. A matching receipt for an already completed grant succeeds again. If the CS performed the action but the reply was lost, another worker can execute the same physical decision against the same bound Chunk. Seal uses its UID, EOF and revision, Freeze uses the same operation token, and destructive operations verify the UID or creation tag. The database transaction ends before the first disk RPC. [Claim policy](../../src/metaserver/background/work_claim.cc) · [Individual receipts](../../src/metaserver/maintenance.cc)
 
-The standalone coordinator uses one dedicated SQL connection for physical claims and results. Catalog expiry and range reclamation share a separate maintenance connection with GC. A claim scans a bounded Ready page, skips busy task and Group rows and checks for a dangling reference before deferring work. The coordinator revisits skipped rows on its next sweep. When the foreground connection pool is full, it admits up to two tickets per free execution lane, capped at 32 tickets per 250 ms across the process. It retains that limit for 250 ms after observing saturation and continues recording pending receipts. Operators can observe `kytestore_metaserver_physical_claim_busy_rows_total` by row family and `kytestore_metaserver_physical_foreground_yields_total`. [Physical scheduler](../../src/metaserver/background/physical_worker.cc) · [Transaction and pool selection](../../src/metaserver/sql/store.cc)
+The standalone coordinator uses one dedicated SQL connection for physical claims and results. Catalog expiry and range reclamation share a separate maintenance connection with GC. On PostgreSQL a claim reads a bounded page from the physical ticket due index, locks the selected tickets and skips contended Groups. The coordinator revisits skipped rows on its next sweep. When the foreground connection pool is full, it admits up to two tickets per free execution lane, capped at 32 tickets per 250 ms across the process. It retains that limit for 250 ms after observing saturation and continues recording pending receipts. Operators can observe `kytestore_metaserver_physical_claim_busy_rows_total` by row family and `kytestore_metaserver_physical_foreground_yields_total`. [Physical scheduler](../../src/metaserver/background/physical_worker.cc) · [Transaction and pool selection](../../src/metaserver/sql/store.cc)
 
 The worker commits the ordinary successful Seal receipts it has collected, including a subset of one claim. It can flush this subset while another disk is still responding. The completion transaction locks the returned tickets and checks the decision, slot, physical UID and EOF before publishing a new donor. Several slots in one Group share a Group update. The row counts below apply to a single ticket on PostgreSQL. [Batch receipts](../../src/metaserver/seal_receipts.cc) · [PostgreSQL regression](../../tests/ut/postgres_metastore_test.cc)
 
-| Receipt | Work row | Ready row | Group row |
-|---|---|---|---|
-| First durable proof for this slot and UID | Mark complete | Delete | Publish the durable slot |
-| Pending ticket for a donor already recorded with this UID | Mark complete | Delete | No change |
-| Replay of the same completed grant | No change | Already absent | No change |
-| No result received yet | Keep the current lease | Keep the scheduled expiry | No change |
+| Receipt | Physical ticket | Group |
+|---|---|---|
+| First durable proof for this slot and UID | Clear the due time and mark complete | Publish the durable slot |
+| Pending ticket for an already confirmed donor | Mark complete | Preserve the existing donor revision |
+| Replay of the same completed grant | Preserve the completed row | Preserve the current Group |
+| No result received yet | Keep the lease expiry in the due index | Preserve the current Group |
 
 A batch containing only completed replays reads the Work rows and skips the Group lookup. Existing donor confirmations and replayed receipts do not advance the Group's source revision. A missing success bit follows individual error handling and retry. Freeze, repair and installation keep their own validation and state transitions. [Disk execution](../../src/metaserver/background/physical_executor.cc) · [Recovery decisions](../../src/metaserver/lifecycle.cc)
 
@@ -378,7 +378,7 @@ The per-stream recovery window follows the group's geometry. With stripe size `S
 
 With a SQL driver and Photon enabled, the release includes `kytestore_metaserver`. Set the same metastore connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 17 persists the size hint, remaining numeric ID range, ordered writer grants, absolute staged EOF, and the creation evidence needed to inspect a private Group after owner loss. Group-local decision counters, repair authorities and the claim owner of each physical ticket also use this format.
 
-This revision uses MS schema 27 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 26 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
+This revision uses MS schema 28 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 26 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
 
 ```sh
 kytestore_metaserver schema apply --rootserver-endpoints=127.0.0.1:9700
@@ -389,12 +389,20 @@ A disk resolves its sealed repair topology through the network host, including p
 
 ## Metadata garbage collection and deletion audit
 
-MS indexes collectible records and ownership edges in the transaction that changes their lifecycle. The collector reads the due-time range of the catalog primary key on `ms_records` and follows the indexed owner. A fresh database starts with an empty queue.
+PostgreSQL stores durable background work in three tables. The MS business decision and the jobs it creates share one transaction. The SDK can finish Close as soon as MS confirms that decision.
+
+| Table | Work item and lookup |
+|---|---|
+| `ms_task_chunk_lifecycle` | One ticket per physical action. Receipts locate it by namespace and ticket ID. A partial index covers pending jobs and lease expiries. An owner index covers all tickets for a Blob and Group, including completed tickets awaiting collection. |
+| `ms_task_catalog_maintenance` | One job per session expiry, released Blob prefix or detached Group. The natural key coalesces repeated requests. Each transaction advances one bounded page and commits the resulting physical work. |
+| `ms_task_gc` | One candidate per namespace, object type and object ID. Its due time and cursor survive restarts. Rescheduling moves that same row. |
+
+A retired Group keeps a catalog membership anchor until GC has checked its mappings and outstanding physical obligations. Physical tickets disappear only after those dependencies clear. Back up the three tables together with the catalog, allocator and schema metadata. [Physical storage](../../src/metaserver/sql/physical_tasks.cc) · [Catalog and GC storage](../../src/metaserver/sql/catalog_tasks.cc)
 
 | Setting or limit | Behavior |
 |---|---|
 | `--metadata-gc-interval-seconds=60` | Idle and error retry interval in seconds, configurable at startup from 1 through 86400. A nonempty backlog gets shorter slices. |
-| Foreground isolation | One maintenance SQL connection per participating MS, shared with catalog expiry and reclamation. Discovery reads at READ COMMITTED. Authoritative checks use serializable transactions, nonwaiting locking reads and a one-second lock-wait ceiling for remaining statements. A saturated local foreground connection pool makes GC yield. |
+| Foreground isolation | One maintenance SQL connection per participating MS, shared with catalog expiry and reclamation. Discovery shares a short transaction with the GC coordinator lease. Authoritative checks use serializable transactions, nonwaiting locking reads and a one-second lock-wait ceiling for remaining statements. A saturated local foreground connection pool makes GC yield. |
 | Scheduling | One five-second lease per namespace. Each candidate has its own transaction. A slice discovers at most 32 due keys, checks up to eight tickets per group, and yields between candidates after 20 ms. A ticket walk yields after about 256 KiB of decoded bodies at record boundaries. Busy slices wait at least 50 ms and nine times their elapsed duration. A single large record or lock wait can exceed the slice target. |
 | Dependencies | Final unlink or delete schedules the old Blob ID. Final physical receipts, detached mappings, private placements, completed work and closed writer sessions have separate owners. A blocked object is rechecked after 60 seconds. An unreachable UID or unresolved creation tag preserves its own evidence. After either truncate operation a live Blob can release retired groups. A CS deletion receipt acknowledges the durable deletion decision for the physical instance. The CS maintainer returns its storage blocks to the disk independently. |
 | Replay | Mutation receipts, namespace ID reservations, authority revisions and disk registrations survive collection. Replaying the original Create returns its original ID, including after name reuse. A new report for a collected ticket or a new Close for a collected session can return NotFound. |

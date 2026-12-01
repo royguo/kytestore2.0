@@ -67,6 +67,7 @@ struct ReplicaSlot {
   uint16_t ordinal = 0;                     // Index within that role.
   uint64_t unit_chunk_id = 0;               // Physical Chunk ID on the target disk.
   kytestore::ChunkServerEndpoint endpoint;  // Placement-time routing hint, guarded by the disk handshake.
+  bool operator==(const ReplicaSlot&) const = default;
 };
 
 // These fields are available in both a compact reader map and a writer plan.

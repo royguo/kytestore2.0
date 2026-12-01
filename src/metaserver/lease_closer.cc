@@ -21,14 +21,17 @@ void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
       continue;
     }
     auto session = *current;
-    tx.Erase(key);
     if (!session.closed) {
-      if (session.expires != key.owner || session.expires > now) continue;
+      if (session.expires != key.owner || session.expires > now) {
+        tx.Erase(key);
+        continue;
+      }
       session.closed = true;
       tx.Put({Table::Session, id}, session);
     }
     const auto after = std::get<uint64_t>(row);
     if (after == UINT64_MAX) {
+      tx.Erase(key);
       MetadataGc::Schedule(tx, Table::Session, id, session.expires);
       continue;
     }
@@ -38,10 +41,12 @@ void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
       // A pending Sync rechecks its owner's lease when it finishes.
       if (blob.owner == id && !blob.pending) BeginFence(tx, blob);
     }
-    if (owners.size() == per_session)
-      tx.Put({Table::SessionExpiry, now, id}, owners.back().first.index);
-    else
+    if (owners.size() == per_session) {
+      tx.RescheduleCatalog(key, {Table::SessionExpiry, now, id}, owners.back().first.index);
+    } else {
+      tx.Erase(key);
       MetadataGc::Schedule(tx, Table::Session, id, session.expires);
+    }
   }
 }
 
@@ -53,10 +58,10 @@ uint64_t Service::RetryAt(uint64_t now, uint64_t id, uint32_t failures, uint64_t
 
 void Service::RecheckFence(Transaction& tx, const GroupRecord& g, size_t i, uint64_t redo_end, bool backoff) {
   auto id = g.fence_tasks.at(i);
-  auto task = tx.Required<TaskRecord>({Table::Work, id});
+  const auto& original = tx.Required<TaskRecord>({Table::Work, id});
+  auto task = original;
   auto& fence = std::get<FenceWork>(task.work.action);
   if (!task.complete && fence.redo_end == redo_end) return;
-  if (!task.complete) tx.Erase({Table::Ready, task.expires, id});
   fence.redo_end = redo_end;
   // Keep the frozen receipt while its ticket sleeps. An inspection can restore
   // this voter before the retry; a different redo cut is checked by its offset.
@@ -66,8 +71,7 @@ void Service::RecheckFence(Transaction& tx, const GroupRecord& g, size_t i, uint
   task.last_error = backoff ? KYTESTORE_CONFLICT : KYTESTORE_OK;
   task.expires = backoff ? RetryAt(now, id, task.failures, 1'000'000) : now;
   if (backoff && task.failures < 32) ++task.failures;
-  tx.Put({Table::Ready, task.expires, id}, id);
-  tx.Put({Table::Work, id}, std::move(task));
+  tx.SaveTask(&original, std::move(task));
 }
 
 bool Service::RecoverUaw(Transaction& tx, GroupRecord& g) {
