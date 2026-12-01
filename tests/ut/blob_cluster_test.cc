@@ -102,12 +102,13 @@ class Cluster {
       assert(skipped.last == kScaleChunkCount - 1);
     }
   }
-  void PrivateWriter(BlobId id, BlobHandle& handle) {
+  void OpenWriterWithRetry(BlobId id, BlobHandle& handle) {
     const auto deadline = SystemUtil::MonotonicMicros() + 30'000'000;
     for (;;) {
       auto s = sdk_.OpenBlob(id, BlobOpenMode::Append, handle);
       if (s.ok()) return;
-      // RS may still advertise the stopped MS while the successor is fencing. Open has sent no user data.
+      // During takeover, RS may still advertise the stopped MS and the new MS may serialize against maintenance.
+      // Opening the handle has sent no user data. Only retry transient control outcomes within the fixture budget.
       const bool retry = s.code == KYTESTORE_BUSY || s.code == KYTESTORE_UNAVAILABLE ||
                          s.code == KYTESTORE_IO_TIMEOUT || s.code == KYTESTORE_DEADLINE_EXCEEDED;
       if (!retry || SystemUtil::MonotonicMicros() >= deadline) Ok(s);
@@ -126,7 +127,7 @@ class Cluster {
           id));
       BlobHandle writer, reader;
       Ok(sdk_.OpenBlob(id, BlobOpenMode::ReadOnly, reader));
-      PrivateWriter(id, writer);
+      OpenWriterWithRetry(id, writer);
       kyte::metastore::MetaStoreOptions config;
       Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
       SqlMetadataStore store(config, id.high);
@@ -178,7 +179,7 @@ class Cluster {
     if (!recover) {
       Ok(sdk_.CreateBlob({16U << 20, ReplicaType::EcUaw, "private-ack-before-exit", {4, 2, 16384}, 0, 4 * (512U << 10)},
                          id));
-      PrivateWriter(id, writer);
+      OpenWriterWithRetry(id, writer);
       Write(writer, bytes, 0);
       // The fixture kills this process before a barrier. No destructor or clean Close may run.
       kyte::metastore::MetaStoreOptions options;
@@ -196,7 +197,7 @@ class Cluster {
       std::abort();
     }
     Ok(sdk_.LookupBlobId("private-ack-before-exit", id));
-    PrivateWriter(id, writer);
+    OpenWriterWithRetry(id, writer);
     Read(writer, 0, bytes);
     Pause("RECOVERED_PRIVATE");
     // With exactly eight targets the old prefix is readable before a new 4+2 UAW placement is possible.
@@ -670,7 +671,7 @@ class Cluster {
     wait(true);
     FreshRead(id, Payload(kLostEnd));
     BlobHandle successor;
-    Ok(sdk_.OpenBlob(id, BlobOpenMode::Append, successor));
+    OpenWriterWithRetry(id, successor);
     Write(successor, "next", kLostEnd);
     Ok(successor.Close());
     FreshRead(id, Payload(kLostEnd) + "next");
@@ -798,7 +799,8 @@ class Cluster {
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
     for (;;) {
       size_t complete = 0;
-      Ok(store.Run(call, false, [&](Transaction& tx) -> kyte::meta::Status {
+      // Observe one committed page without taking shared locks on tickets the physical worker is completing.
+      Ok(store.ReadMapSnapshot(call, [&](Transaction& tx) -> kyte::meta::Status {
         for (const auto& [member, value] :
              tx.Range(MetadataGc::MemberKey(id.low, key, 1), MetadataGc::MemberKey(id.low, key, UINT64_MAX), 32)) {
           const auto& task = tx.Required<TaskRecord>({Table::Work, std::get<uint64_t>(value)});

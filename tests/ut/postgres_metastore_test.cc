@@ -8,6 +8,7 @@
 #include <iostream>
 #include <thread>
 
+#include "kyte/meta/metadata_gc.h"
 #include "kyte/metastore/sql.h"
 #include "kyte/root/store.h"
 #include "metaserver_fixture.h"
@@ -120,7 +121,10 @@ static void ClaimBatchReuse(MetaStoreOptions config) {
   Fixture f(writer, claimant, scope);
   f.options.claim_lease_us = 30'000'000;
   f.Restart();
-  f.SeedSealedGroup("claim-batch");
+  const auto blob = f.SeedSealedGroup("claim-batch");
+  ReadView view;
+  Ok(f.a->GetChunks(f.call, blob, {0, 1}, view));
+  const auto group = view.chunks.at(0).plan.key.chunk_id;
   // A fresh worker leases two tickets, then one on the same backend. The first lease prepares the single UPSERT.
   const auto claim = [&](uint32_t limit, size_t expected_tickets, unsigned exchanges) {
     std::vector<ReplicaWork> tickets;
@@ -132,9 +136,25 @@ static void ClaimBatchReuse(MetaStoreOptions config) {
     assert(commands == exchanges && tickets.size() == expected_tickets);
     for (const auto& task : tickets) assert(task.ticket.claim_generation == 1);
   };
-  claim(2, 2, 10);
+  // A Trim observer reads the ownership index, then its Work rows. Force a worker commit between those reads.
+  // Both collections must reflect the same snapshot, even when the worker has already advanced a generation.
+  const auto observe = [&](bool claim_during_read) {
+    Ok(writer.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+      const auto members =
+          tx.Range(MetadataGc::MemberKey(blob.low, group, 1), MetadataGc::MemberKey(blob.low, group, UINT64_MAX), 3);
+      assert(members.size() == 3);
+      if (claim_during_read) claim(2, 2, 10);
+      for (const auto& member : members) {
+        const auto& task = tx.Required<TaskRecord>({Table::Work, std::get<uint64_t>(member.second)});
+        assert(task.work.ticket.claim_generation == (claim_during_read ? 0U : 1U));
+      }
+      return {};
+    }));
+  };
+  observe(true);
   claim(1, 1, 9);
   claim(1, 0, 6);
+  observe(false);
 }
 
 // A hot Group or task must leave other decisions claimable. The blocked ticket retains its original
