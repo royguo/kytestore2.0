@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 711e831 and f79e271, PostgreSQL schema 22 | [Three-parameter catalog writes and the cost of a work claim](#prepared-kv-claim) | 2026-12-01 |
 | 711e831 and f3e9a5b, PostgreSQL schema 22 | [Single-MS prepared statements, batch writes and task round trips](#postgres-prepared-physical) | 2026-12-01 |
 | 67440d4 and 5607d34, PostgreSQL schema 22 | [PostgreSQL and MS bottlenecks with explicit physical depth](#postgres-ms-attribution) | 2026-12-01 |
 | cebef77, PostgreSQL schema 22 | [Automatic physical depth by MS memory budget](#physical-memory-sizing) | 2026-12-01 |
@@ -46,6 +47,41 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="prepared-kv-claim"></a>
+
+## Three-parameter catalog writes and the cost of a work claim
+
+On 2026-12-01, one real MS and RS used PostgreSQL 15.19 on tmpfs, with fsync, synchronous commit and full-page writes enabled. PG had eight physical cores and 256 MiB of shared buffers, MS had six cores, and the load driver had two. The release build used Clang 16 and libc++. Sixteen callers exercised Create, Open, Group publication and Close for 4 GiB Blobs, each with sixteen 4+2 UAW Groups, two redo Chunks per Group, 64 MiB physical Chunks and a 512 KiB stripe. The test simulates data writes and immediate CS replies on 128 disks across eight nodes. It verifies 128 physical Seal confirmations per Blob from the catalog. MS had 32 foreground RPC workers, eight foreground SQL connections, one physical-work SQL connection and 128 physical RPC lanes. [Benchmark harness](../../tests/benchmarks/metaserver_node_postgres.py) · [Workload](../../tests/benchmarks/metaserver_node_bench.cc)
+
+Baseline `711e831` built a variable-length VALUES statement with three parameters per row. The candidate on `f79e271` prepares the INSERT and UPSERT forms on each physical PG connection and binds the namespace, binary key array and binary value array once per batch. Confirmed catalog batch writes retain their plans across checkout. A generic transaction or rollback resets that backend. The comparison includes array binding, named preparation and the narrower reset together. [SQL adapter](../../src/metaserver/sql/store.cc) · [PG session](../../src/metastore/postgres/session.cc)
+
+Two independent series each ran five alternating burst pairs, with 256 Blobs and 32,768 verified physical confirmations in every run. The first series preceded a change to the one-time construction of the immutable statement descriptors. The repeat used the final release build. Each cell is the median of five runs of the same build. The foreground interval ends at the last foreground reply. The whole-run interval includes the final backlog. The drain interval counts only tickets outstanding at that reply.
+
+| Burst metric | First series, baseline → candidate | Repeat baseline | Repeat prepared | Repeat change |
+|---|---:|---:|---:|---:|
+| Foreground Blob lifecycles/s | 63.18 → 75.81 | 63.72 | 76.04 | +19.3% |
+| Confirmed Seals/s, whole run | 4,410 → 5,077 | 4,471 | 5,067 | +13.3% |
+| Confirmed Seals/s, drain only | 10,242 → 11,460 | 10,487 | 11,357 | +8.3% |
+| Close p99, ms | 803 → 616 | 731 | 620 | −15.3% |
+
+At a fixed arrival rate of 64 Blobs/s for 16 seconds, the first series completed three of three baseline runs and two of three candidate runs. The repeat completed one of three baseline runs and all three prepared runs. Each successful paced run verified 131,072 Seals. Prepared whole-run rates ranged from 8,132 to 8,173 Seals/s across both series. The three unsuccessful runs returned `Busy/Conflict` from CreateBlob and the harness stopped. PG logged serialization failures (`40001`). There is no verified throughput for these runs. The 8,192/s sustained target still needs longer runs measuring foreground error rate and overdue backlog alongside throughput. [All paired trials, including failures](samples/metaserver/f79e271-prepared-kv.csv)
+
+### Where claim time goes
+
+Three separate diagnostic runs alternated candidate, baseline and candidate. PG logged protocol stages for the physical worker connection. Select a committed transaction containing the ordered Ready range and a bulk lease write, then count only transactions completely inside the post-foreground drain. This yields 258 nonempty, warm candidate claims and 128 baseline claims. All 258 hot candidate pages used nine acknowledged exchanges. A cold candidate page observed in each foreground interval used ten. Empty pages used six on both revisions. The baseline used ten for every nonempty page, including the reset after COMMIT. [Exchange counts](samples/metaserver/f79e271-claim-exchanges.csv)
+
+| SQL family | Baseline PG ms/page | Prepared PG ms/page | Share of prepared PG time |
+|---|---:|---:|---:|
+| Write Work generations and new Ready keys | 5.29 | 4.07 | 45.8% |
+| Lock and read the due Ready range | 1.70 | 1.99 | 22.4% |
+| Lock and read Work | 0.98 | 1.05 | 11.8% |
+| Delete old Ready keys | 0.80 | 0.86 | 9.6% |
+| Lock and read distinct Groups | 0.32 | 0.38 | 4.2% |
+| Begin, guards, commit and any reset | 0.50 | 0.55 | 6.2% |
+| **Total PG parse + bind + execute** | **9.60** | **8.90** | **100%** |
+
+PG message timestamps span 12.85 ms per baseline page and 12.26 ms per candidate page. The table uses the sum of PG Parse, Bind and Execute time as its denominator. Inter-command waits, MS decoding and scheduling gaps fall outside those stage sums. Statement logging adds overhead. Neither the table nor unpaced throughput isolates the cost of one network wait. During the uninstrumented burst drain, the candidate used a median 0.82 PG cores and 0.21 MS cores. One coordinator still processes one SQL page at a time. These measurements do not establish a saturated PG primary. [Raw PG stage durations](samples/metaserver/f79e271-claim-stages.csv) · [Claim sequence and proposed experiments](../discussion/metaserver-background-work.md#claiming-one-ready-page-on-postgresql)
 
 <a id="postgres-prepared-physical"></a>
 

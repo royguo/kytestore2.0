@@ -1,0 +1,15 @@
+round,revision,interval,claim,prepared_cold,pg_exchanges,pages
+1,f79e271,drain,empty,False,6,2
+1,f79e271,drain,nonempty,False,9,129
+1,f79e271,edge,empty,False,6,4
+1,f79e271,foreground,nonempty,False,9,7
+1,f79e271,foreground,nonempty,True,10,1
+2,711e831,drain,empty,False,6,2
+2,711e831,drain,nonempty,False,10,128
+2,711e831,edge,empty,False,6,4
+2,711e831,foreground,nonempty,False,10,11
+3,f79e271,drain,empty,False,6,2
+3,f79e271,drain,nonempty,False,9,129
+3,f79e271,edge,empty,False,6,3
+3,f79e271,foreground,nonempty,False,9,8
+3,f79e271,foreground,nonempty,True,10,1
