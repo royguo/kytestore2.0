@@ -57,6 +57,8 @@ def run_trial(build, env, options, pg_pid):
             benchmark_env["KYTE_BENCH_MS_RPC_WORKERS"] = str(options.rpc_workers)
         if options.ms_pool_size is not None:
             benchmark_env["KYTE_PG_POOL_SIZE"] = str(options.ms_pool_size)
+        if options.arrival_blobs_per_second is not None:
+            benchmark_env["KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"] = str(options.arrival_blobs_per_second)
         with subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True) as proc:
             lines = []
             timer = threading.Timer(240, proc.kill)
@@ -90,6 +92,7 @@ def main():
     parser.add_argument("--physical-workers", choices=range(1, 33), type=int)
     parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
     parser.add_argument("--ms-pool-size", type=int, help="MS PostgreSQL connection pool size")
+    parser.add_argument("--arrival-blobs-per-second", type=int, help="offer mixed Blob lifecycles at a fixed rate")
     parser.add_argument("--pg-shared-buffers-mib", type=int, default=TemporaryPostgres.DEFAULT_SHARED_BUFFERS_MIB)
     parser.add_argument("--pg-max-wal-mib", type=int, default=TemporaryPostgres.DEFAULT_MAX_WAL_MIB)
     parser.add_argument("--group-window", choices=range(65), type=int)
@@ -100,6 +103,9 @@ def main():
         parser.error("a size hint requires a group window and must be between zero and 131072 MiB")
     if args.ms_pool_size is not None and args.ms_pool_size < 1:
         parser.error("MS PostgreSQL pool size must be positive")
+    if args.arrival_blobs_per_second is not None and (
+            args.workload != "mixed" or not 1 <= args.arrival_blobs_per_second <= 2**32 - 1):
+        parser.error("a fixed arrival rate requires the mixed workload and a positive 32-bit rate")
     if args.pg_shared_buffers_mib < 1 or args.pg_max_wal_mib < 32:
         parser.error("the private PostgreSQL primary needs at least 1 MiB of buffers and two 16 MiB WAL segments")
     if args.rounds < 1 or not 1 <= args.clients <= 128 or not 1 <= args.blobs <= 4096:
@@ -122,6 +128,8 @@ def main():
                     entry["rpc_workers"] = args.rpc_workers
                 if args.ms_pool_size is not None:
                     entry["ms_pool_size"] = args.ms_pool_size
+                if args.arrival_blobs_per_second is not None:
+                    entry["arrival_blobs_per_second"] = args.arrival_blobs_per_second
                 if args.group_window is not None:
                     entry["group_window"] = args.group_window
                 if args.expected_mib is not None:

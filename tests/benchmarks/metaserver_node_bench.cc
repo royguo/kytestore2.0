@@ -202,12 +202,14 @@ static double CpuSeconds(clockid_t clock) {
   return time.tv_sec + time.tv_nsec * 1e-9;
 }
 
-// Start the clock before releasing the clients. Per-call latency includes any retry and server queueing.
-static double Measure(std::string_view phase, size_t callers, size_t count, auto action) {
+// A paced run measures latency from the scheduled arrival, including time waiting for a free client.
+static double Measure(std::string_view phase, size_t callers, size_t count, auto action,
+                      unsigned arrivals_per_sec = 0) {
   std::vector<std::thread> workers;
   std::vector<std::exception_ptr> errors(callers);
   std::vector<uint64_t> us(count);
   std::vector<double> driver_cpu(callers);
+  Clock::time_point start;
   std::barrier gate(callers + 1);
   std::atomic<size_t> next{0};
   for (size_t t = 0; t != callers; ++t) {
@@ -217,6 +219,10 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
       try {
         for (size_t i; (i = next.fetch_add(1)) < count;) {
           auto begin = Clock::now();
+          if (arrivals_per_sec) {
+            begin = start + std::chrono::nanoseconds(UINT64_C(1'000'000'000) * i / arrivals_per_sec);
+            std::this_thread::sleep_until(begin);
+          }
           action(i);
           us[i] = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - begin).count();
         }
@@ -226,12 +232,12 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
       driver_cpu[t] = CpuSeconds(CLOCK_THREAD_CPUTIME_ID) - cpu;
     });
   }
-  auto begin = Clock::now();
+  start = Clock::now();
   gate.arrive_and_wait();
   for (auto& worker : workers) worker.join();
   for (const auto& error : errors)
     if (error) std::rethrow_exception(error);
-  double sec = std::chrono::duration<double>(Clock::now() - begin).count();
+  double sec = std::chrono::duration<double>(Clock::now() - start).count();
   std::ranges::sort(us);
   std::cout << phase << ',' << count << ',' << sec << ',' << count / sec << ',' << us[(count - 1) / 2] << ','
             << us[(99 * count - 1) / 100] << std::endl;
@@ -243,6 +249,11 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
 static int Run(std::string_view root, std::string_view workload, unsigned clients, unsigned count, unsigned stripe_kib,
                unsigned workers, unsigned window, uint64_t expected) {
   const bool mixed = workload == "mixed";
+  uint64_t arrivals_per_sec = 0;
+  if (const auto* value = std::getenv("KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"))
+    Require(mixed && SystemUtil::ParseUnsigned(value, arrivals_per_sec) && arrivals_per_sec > 0 &&
+                arrivals_per_sec <= UINT32_MAX,
+            "a paced run needs a positive 32-bit arrival rate and the mixed workload");
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   Require(options.backend == "postgres", "requires a private PostgreSQL database");
@@ -296,18 +307,21 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   double driver_cpu = 0;
   const auto start = Clock::now();
   if (mixed) {
-    driver_cpu += Measure("blob_lifecycle", clients, count, [&](size_t i) {
-      auto& w = writers[i];
-      work.Create(w, i);
-      work.Session(w);
-      work.Open(w);
-      work.Commit(w);
-      for (unsigned group = 1; group < 16; ++group) {
-        work.Prepare(w);
-        work.Commit(w);
-      }
-      work.Close(w);
-    });
+    driver_cpu += Measure(
+        "blob_lifecycle", clients, count,
+        [&](size_t i) {
+          auto& w = writers[i];
+          work.Create(w, i);
+          work.Session(w);
+          work.Open(w);
+          work.Commit(w);
+          for (unsigned group = 1; group < 16; ++group) {
+            work.Prepare(w);
+            work.Commit(w);
+          }
+          work.Close(w);
+        },
+        static_cast<unsigned>(arrivals_per_sec));
   } else {
     driver_cpu += Measure("create_blob", clients, count, [&](size_t i) { work.Create(writers[i], i); });
     driver_cpu += Measure("session", clients, count, [&](size_t i) { work.Session(writers[i]); });
