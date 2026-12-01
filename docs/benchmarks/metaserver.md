@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| cebef77, PostgreSQL schema 22 | [Automatic physical depth by MS memory budget](#physical-memory-sizing) | 2026-12-01 |
 | e17d683 and 94fe8e9, PostgreSQL schema 22 | [Photon scheduling for physical maintenance](#photon-physical-scheduler) | 2026-12-01 |
 | 56289ef and 77f9687, PostgreSQL schema 22 | [Bounded physical claims and foreground isolation](#background-claim-capacity) | 2026-12-01 |
 | 679dbc6, PostgreSQL schema 22 | [Foreground publication and physical work under load](#range-worker-capacity) | 2026-12-01 |
@@ -43,6 +44,30 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="physical-memory-sizing"></a>
+
+## Automatic physical depth by MS memory budget
+
+On 2026-12-01, revision `cebef77` ran on a Linux VM with 32 logical CPUs, Clang 16 and libc++. Each trial started one RS, one MS listener and a private PostgreSQL 15.19 primary on tmpfs with 32 MiB shared buffers, a 128 MiB WAL target and synchronous commits. The disk adapter represented 128 disks on eight nodes and waited 20 ms per physical packet. Sixteen clients drove 128 unpaced 4 GiB EC_UAW 4+2 Blob lifecycles each trial, with 64 MiB physical units, 512 KiB stripes, 32 foreground workers and eight foreground PG connections. The operator set only the MS memory estimate. The driver verified all 2,048 Groups and 16,384 durable Seal decisions per trial.
+
+| Per-MS estimate | Automatic / observed peak packets | Durable Seals/s | Foreground Blobs/s | Close p99 (ms) | MS cores | PG cores |
+|---:|---:|---:|---:|---:|---:|---:|
+| 512 MiB | 8 / 8 | 761 | 62.5 | 691.8 | 0.26 | 0.75 |
+| 2 GiB | 32 / 32 | 2,193 | 65.2 | 701.6 | 0.63 | 1.77 |
+| 8 GiB | 128 / 128 | 4,165 | 60.7 | 840.7 | 1.15 | 3.32 |
+
+Each column reports the median of three trials with rotated run order. The effective limit matched the observed peak in all nine runs. Increasing the budget from 2 to 8 GiB nearly doubled the physical completion rate and raised foreground Close p99 by 139 ms under this burst. The disk adapter measures scheduler and catalog performance. The 32 MiB per-slot sizing allowance accounts for potential allocations on real disk connections. [Per-trial samples](samples/metaserver/cebef77-physical-memory.csv) · [Operational sizing guide](../publish/metaserver.md#sizing-the-physical-worker)
+
+A separate test ran four ChunkServer processes on file-backed SPDK AIO devices and paused one replica of a three-replica Blob before Close. At 64 MiB (depth one), the two healthy Seal receipts reached PostgreSQL in 2,536 ms. The stalled packet occupied the only slot until its 2.5 s timeout. At 128 MiB (depth two), the healthy receipts took 114 ms. After the paused process resumed, its own receipt took 141 ms and 12 ms respectively. Both runs read back the original 4,096 bytes, stayed within their disk cache limits and evicted idle connections to reach the third target. Each configuration ran once. [SPDK AIO process samples](samples/metaserver/cebef77-physical-memory-aio.csv)
+
+```sh
+python3 tests/benchmarks/metaserver_node_postgres.py --build build --output ms-memory.csv \
+  --workload mixed --clients 16 --blobs 128 --stripe-kib 512 --rpc-workers 32 \
+  --ms-pool-size 8 --disk-delay-us 20000 --memory-limit-mib 2048 --rounds 3
+python3 tests/benchmarks/metaserver_seal_aio.py --build build --data-dir "$TMPDIR" \
+  --output ms-aio-64 --scenario outage --memory-limit-mib 64
+```
 
 <a id="photon-physical-scheduler"></a>
 
