@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 56289ef and 77f9687, PostgreSQL schema 22 | [Bounded physical claims and foreground isolation](#background-claim-capacity) | 2026-12-01 |
 | 679dbc6, PostgreSQL schema 22 | [Foreground publication and physical work under load](#range-worker-capacity) | 2026-12-01 |
 | 97258ad and ad8343e, PostgreSQL schema 19 | [MS-owned physical Seal after Close](#worker-owned-seals) | 2026-11-30 |
 | d00c2f9 working tree, PostgreSQL schema 19 | [Seal receipts with process-only deletion logging](#seal-process-log) | 2026-11-30 |
@@ -41,6 +42,76 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="background-claim-capacity"></a>
+
+## Bounded physical claims and foreground isolation
+
+Measured on 2026-12-01 on a 32-vCPU Linux VM with Clang 16 and libc++ Release builds. Each timing run started a fresh PostgreSQL 15.19 primary on tmpfs with 32 MiB shared buffers, a 128 MiB WAL target, fsync, synchronous commit and full-page writes. A real MS listener and RS served 128 registered targets. The disk adapter returned valid physical Seal proofs immediately. Ordinary INFO logs remained enabled. Each trial published 384 four-GiB logical Blobs in the EC_UAW 4+2 layout with 512 KiB stripes, 64 MiB units, 6,144 Groups and 49,152 disk decisions. The harness verified published mappings, local UIDs, every durable proof and an empty Ready index. [Benchmark](../../tests/benchmarks/metaserver_node_bench.cc) · [Runner](../../tests/benchmarks/metaserver_node_postgres.py)
+
+The same benchmark instrumentation was compiled against both code revisions. A candidate/baseline, baseline/candidate, candidate/baseline sequence used 16 concurrent callers, 32 foreground RPC workers, eight foreground SQL connections and 16 disk lanes. CPU figures cover the timed lifecycle and drain. MS CPU subtracts the loopback load threads and the sampling thread from process CPU. It includes the disk stub running on MS lanes. PostgreSQL CPU sums the private postmaster and its backends. One core means one CPU-second per elapsed second. Control-plane rates describe logical metadata publication and physical-ticket confirmation. Disk data throughput requires real CS I/O.
+
+| Median of three unpaced trials | Main at `56289ef` | Candidate at `77f9687` |
+|---|---:|---:|
+| Completed foreground Blob lifecycles/s | 63.75 | 62.20 |
+| Close RPC P99 | 766 ms | 759 ms |
+| Physical Seal confirmations/s, including drain | 1,697 | 3,561 |
+| Accumulated claim time | 22.35 s | 2.58 s |
+| Accumulated receipt-recording time | 5.19 s | 4.64 s |
+| Pending tickets at last foreground response | 42,512 | 48,576 |
+| Time to drain remaining tickets | 22.17 s | 7.26 s |
+| Oldest sampled due ticket during drain | 22.36 s | 7.59 s |
+
+Physical completion improved by 2.10×, while median foreground throughput fell by 2.4%. The foreground ranges were 58.73–64.28 and 55.76–63.73 Blobs/s. Close P99 ranged from 762 to 858 ms on main and from 691 to 925 ms on the candidate. The finite workload and these overlapping ranges limit conclusions about tail latency. The candidate intentionally transfers work to the drain when the foreground pool is full. Median receipt-handler calls fell from 473 to 391 while claim calls rose from 199 to 216. Stage counters include idle claim attempts sampled through final verification. The stage durations are accumulated time per run. In an earlier paired screen, `b80e6c7` allowed a full 256-ticket claim during pressure. Physical completion reached 3,849/s, with 3.6% lower foreground throughput and 4.6% higher median Close P99 than its paired baseline. The final policy caps those bursts at two tickets per free lane. [Scheduler](../../src/metaserver/background/physical_worker.cc) · [Per-trial samples](samples/metaserver/77f9687-background-claims.csv)
+
+### Matched foreground arrival rate
+
+A separate baseline/candidate, candidate/baseline, baseline/candidate sequence offered 40 Blob lifecycles/s, with the same 16 callers and eight foreground PG connections. Each 4 GiB Blob generates 128 physical confirmations, giving a demand of 5,120/s while writers are active. Lifecycle latency starts at the scheduled arrival and includes time waiting for a client. The per-RPC Close timer starts when that client issues Close. Use `--arrival-blobs-per-second 40` to repeat this experiment. [Paced driver](../../tests/benchmarks/metaserver_node_bench.cc) · [Per-trial samples](samples/metaserver/77f9687-background-claims.csv)
+
+| Median of three trials at 40 Blobs/s | Main at `56289ef` | Candidate at `77f9687` |
+|---|---:|---:|
+| Applied foreground Blobs/s | 40.02 | 40.02 |
+| Foreground lifecycle P99 | 41.13 ms | 30.45 ms |
+| Close RPC P50 / P99 | 9.71 / 21.04 ms | 9.90 / 15.27 ms |
+| Confirmed physical Seals/s, including drain | 1,965 | 5,096 |
+| Pending at last foreground response | 28,696 | 593 |
+| Remaining drain time | 15.38 s | 0.049 s |
+
+The observed Close P99 ranges were 18.94–33.33 ms and 14.72–39.38 ms respectively. Both versions met the offered foreground rate and the candidate kept up with nearly all the physical work over the 9.6-second foreground interval. Shared CPU and PostgreSQL resources still allow individual trials to vary.
+
+### CPU and concurrency
+
+| Concurrent callers / RPC workers / foreground PG connections | PG buffers / maximum WAL | Trials | Foreground Blobs/s | Physical confirmations/s | MS cores during foreground | MS cores during drain | PG cores across both phases |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 16 / 32 / 8 | 32 / 128 MiB | 3 | 62.20 | 3,561 | 2.23 | 0.20 | 3.00 |
+| 48 / 64 / 16 | 32 / 128 MiB | 3 | 52.71 | 3,252 | 7.25 | 0.19 | 4.34 |
+| 48 / 64 / 16 | 256 / 2,048 MiB | 3 | 54.98 | 3,285 | 6.61 | 0.19 | 4.46 |
+| 96 / 64 / 16 | 32 / 128 MiB | 1 | 80.90 | 4,144 | 7.04 | 0.21 | 3.83 |
+| 128 / 128 / 32 | 32 / 128 MiB | 2 | 60.17 | 3,503 | 15.02 | 0.21 | 5.03 |
+
+Increasing caller, RPC and PG connection concurrency raised foreground MS CPU to 15.02 of 32 cores at 128 callers. Close P99 reached 3.17 s in that configuration. Even with immediate disk acknowledgements, the drain spent about 0.2 MS cores. One coordinator waits for each SQL claim and receipt transaction on one physical connection. More disk lanes cannot overlap those waits. Increasing both PG buffers and the WAL target at 48 callers changed median physical throughput by 1.0%. PostgreSQL also had spare aggregate CPU. These results establish a single-worker bottleneck and leave the primary's ultimate throughput open. The 96-caller peak was a single trial. As an engineering target, 64 full four-GiB Blobs/s generate 8,192 Seal confirmations/s at this geometry. The 16-caller candidate reached 43.5% of that confirmation rate. [Worker](../../src/metaserver/background/physical_worker.cc) · [Connection ownership](../../src/metaserver/sql/store.cc) · [Per-trial samples](samples/metaserver/77f9687-background-claims.csv)
+
+Cold connection establishment exposed a separate limit at 128 callers, 128 RPC workers and 64 foreground SQL connections. With default libpq settings, the baseline trial and both candidate attempts returned RPC errors before completing verification. A candidate also logged a PostgreSQL connection timeout. In a separate loopback control with `PGGSSENCMODE=disable` and the same password-authenticated fixture, one run of each version completed. The candidate reached 38.58 foreground Blobs/s, 2,591 confirmations/s, 12.29 foreground MS cores and a 5.12 s Close P99. Main reached 30.93 Blobs/s, 853 confirmations/s, 13.77 foreground MS cores and a 6.60 s Close P99. These single runs cannot separate connection negotiation costs from scheduling and queuing. Failed attempts are identified in the sample file and excluded from throughput calculations.
+
+To reproduce an unpaced candidate trial, select a build containing the benchmark and make PostgreSQL server binaries available to the test fixture.
+
+```sh
+KYTE_TEST_PG_DATA_ROOT=/dev/shm python3 tests/benchmarks/metaserver_node_postgres.py \
+  --build "$BUILD_DIR" --output "$OUTPUT_CSV" --workload mixed --blobs 384 --clients 16 \
+  --physical-workers 16 --rpc-workers 32 --ms-pool-size 8 --rounds 3
+```
+
+### PostgreSQL statement and plan evidence
+
+Two diagnostic runs traced individual SQL commands in a smaller 64-Blob workload with eight writers. Counts include `BEGIN` and `COMMIT` and exclude connection return. The command trace used the first optimization commit, `b80e6c7`. The final commit changed the maximum claim size under pressure and retained the SQL statements. Healthy receipt transactions include the Ready delete and the Group and ticket updates. The claim still commits before any CS call, and publication still checks current authority.
+
+| Diagnostic | Main at `56289ef` | Candidate at `b80e6c7` |
+|---|---:|---:|
+| SQL commands per successful nonempty claim | 11 in 32 claims | 9 in 33 claims |
+| SQL commands per healthy receipt transaction | 10 in 70 transactions | 8 in 58 transactions |
+| Ready scans exceeding 10 ms in a separate 192-Blob EXPLAIN run | 84 | 0 |
+
+All 84 slow baseline plans selected a bitmap heap scan and sorted before applying `LIMIT`. One returned 256 tickets after sorting 13,568 rows. A separate 64-Blob candidate run captured every Ready scan. All 38 used an index scan and the median full-page SQL execution took 0.257 ms. These traces include PostgreSQL instrumentation overhead and are separate from the paired throughput trials. The preference for ordered index access is local to physical claim and receipt transactions. [PostgreSQL transaction setup](../../src/metaserver/sql/store.cc) · [Claim traversal](../../src/metaserver/background/work_claim.cc)
 
 <a id="range-worker-capacity"></a>
 
@@ -294,7 +365,7 @@ Each mixed trial created 96 four-GiB Blobs with 64 MiB physical Chunks, EC_UAW 4
 
 At 16 workers, the four-GiB grant changed foreground throughput by +58.5% and fully drained receipt throughput by -31.0%. The per-Group writer makes 15 successor Prepare calls and 16 Commit calls per Blob. The four-GiB grant avoids all 31. The underestimated hint uses one refill. All three policies still generate 128 independent durable physical receipts. With 32 physical workers the four-GiB grant completed 2.00 times the 16-worker receipt rate.
 
-The 16-worker adaptive trials accumulated median stage times of 19.98 s for claims, 5.96 s for reports and 0.034 s across the immediate physical calls. These elapsed counters include SQL and scheduling. The coordinator reports each completed batch before issuing the next claim. Measure due-index scanning, distinct Group fetches, claim rewrites, SQL lock waits and commit time separately to target the largest contributor. [Physical coordinator](../../src/metaserver/physical_worker.cc) · [Claim transaction](../../src/metaserver/maintenance.cc) · [Receipt transaction](../../src/metaserver/seal_receipts.cc)
+The 16-worker adaptive trials accumulated median stage times of 19.98 s for claims, 5.96 s for reports and 0.034 s across the immediate physical calls. These elapsed counters include SQL and scheduling. The coordinator reports each completed batch before issuing the next claim. Measure due-index scanning, distinct Group fetches, claim rewrites, SQL lock waits and commit time separately to target the largest contributor. [Physical coordinator](../../src/metaserver/background/physical_worker.cc) · [Claim transaction](../../src/metaserver/maintenance.cc) · [Receipt transaction](../../src/metaserver/seal_receipts.cc)
 
 For a four-GiB UAW Blob, a healthy Close publishes 16 mappings, 128 reverse unit bindings and three task/index rows per physical Seal, totaling 528 inserted logical records plus Group, Blob and operation updates. SQL already batches the rows. Fresh receipts first pass through StagePrivate and then SealStaged reads and saves those same Groups in the same transaction. A candidate change would validate and finalize each newly confirmed Group once during a publishing barrier, retaining private staging on a refill and atomic visibility for the entire barrier. [Private publication](../../src/metaserver/private_groups.cc)
 
