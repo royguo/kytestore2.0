@@ -153,10 +153,17 @@ int Entry(int, char**) {
 }  // namespace aio_demo_process
 namespace module_boundaries {
 int Entry(int, char**) {
-  return Command({"cmake", std::string("-DNM=") + KYTE_TEST_NM, std::string("-DCLIENT=") + KYTE_TEST_CLIENT,
-                  std::string("-DSERVER=") + KYTE_TEST_SERVER, "-DBLOB_SDK=" KYTE_TEST_BLOB_SDK,
-                  "-DIO_ENGINES=" KYTE_TEST_IO_ENGINES, "-P",
-                  std::string(KYTE_TEST_SOURCE_DIR) + "/scripts/check-client-modules.cmake"});
+  std::vector<std::string> args{"cmake",
+                                std::string("-DNM=") + KYTE_TEST_NM,
+                                std::string("-DCLIENT=") + KYTE_TEST_CLIENT,
+                                std::string("-DSERVER=") + KYTE_TEST_SERVER,
+                                "-DBLOB_SDK=" KYTE_TEST_BLOB_SDK,
+                                "-DIO_ENGINES=" KYTE_TEST_IO_ENGINES};
+#ifdef KYTE_TEST_METASERVER
+  args.emplace_back("-DMETASERVER=" KYTE_TEST_METASERVER);
+#endif
+  args.insert(args.end(), {"-P", std::string(KYTE_TEST_SOURCE_DIR) + "/scripts/check-client-modules.cmake"});
+  return Command(std::move(args));
 }
 }  // namespace module_boundaries
 namespace replica_repair_process {

@@ -86,3 +86,22 @@ if(IO_ENGINES AND NOT symbols MATCHES "PhotonFileChunkFS")
   message(FATAL_ERROR "Experimental ChunkServer is missing its requested directory layout")
 endif()
 message(STATUS "PASS Blob SDK ABI, ${exports} internal Chunk Client exports and client/server boundaries")
+
+# A process-wide new override charges every heap allocation against the CS budget.
+# The MS only configures its RPC and SQL concurrency and uses the selected native heap.
+if(DEFINED METASERVER)
+  foreach(binary IN ITEMS SERVER METASERVER)
+    execute_process(COMMAND "${NM}" -D -C --defined-only "${${binary}}"
+      RESULT_VARIABLE code OUTPUT_VARIABLE exports)
+    if(NOT code EQUAL 0)
+      message(FATAL_ERROR "Cannot inspect heap ownership of ${binary}")
+    endif()
+    if(exports MATCHES " T operator new[(]unsigned (long|int)[)]")
+      if(binary STREQUAL "METASERVER")
+        message(FATAL_ERROR "MetaServer linked the ChunkServer heap budget")
+      endif()
+    elseif(binary STREQUAL "SERVER")
+      message(FATAL_ERROR "ChunkServer lost its process heap budget")
+    endif()
+  endforeach()
+endif()
