@@ -1,5 +1,8 @@
 #include "physical_worker.h"
 
+#include <algorithm>
+#include <exception>
+#include <semaphore>
 #include <thread>
 
 #ifdef KYTE_META_PHOTON
@@ -21,6 +24,62 @@ struct PhysicalWorker::Lane {
   std::condition_variable issued;  // Native wait for embedded builds without the Photon client.
   std::thread thread;              // Bounded native executor for those builds.
 #endif
+};
+
+// Transfer ownership of at most one page to a blocking SQL session. The coordinator continues to
+// own every network lane, its per-disk limit and the claim cursor. Exceptional work stays in order.
+class PhysicalWorker::SealReceipts {
+ public:
+  SealReceipts(PhysicalWorkQueue& queue, const Call& call) : queue_(queue), call_(call), thread_([this] { Run(); }) {}
+  ~SealReceipts() {
+    idle_.acquire();
+    stopping_ = true;
+    issued_.release();
+    thread_.join();
+  }
+  bool Submit(std::vector<WorkResult>& page) {
+    if (page.size() > ServiceOptions::kMaxWorkClaim ||
+        !std::ranges::all_of(page, [](const WorkResult& r) { return r.executed.ok() && r.work.OrdinarySeal(); }))
+      return false;
+    WaitForIdle();
+    batch_.swap(page);
+    issued_.release();
+    return true;
+  }
+  void Drain() {
+    WaitForIdle();
+    idle_.release();
+  }
+
+ private:
+  void WaitForIdle() {
+    idle_.acquire();
+    if (!failure_) return;
+    // The caller unwinds through the destructor, which still needs to acquire the slot to stop the writer.
+    idle_.release();
+    std::rethrow_exception(failure_);
+  }
+  void Run() noexcept {
+    for (;;) {
+      issued_.acquire();
+      if (stopping_) return;
+      try {
+        queue_.ReportResults(call_, batch_);
+      } catch (...) {
+        failure_ = std::current_exception();
+      }
+      batch_.clear();
+      idle_.release();
+    }
+  }
+  PhysicalWorkQueue& queue_;
+  const Call call_;
+  std::vector<WorkResult> batch_;
+  std::exception_ptr failure_;
+  bool stopping_ = false;
+  std::binary_semaphore idle_{1};
+  std::binary_semaphore issued_{0};
+  std::thread thread_;
 };
 
 PhysicalWorker::PhysicalWorker(PhysicalWorkQueue& queue, PhysicalExecutor& executor, Call call,
@@ -98,6 +157,7 @@ void PhysicalWorker::Execute(Lane& lane) {
   }
 }
 void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
+  SealReceipts receipts(queue_, call_);
   WorkClaimWindow window;
   std::vector<WorkResult> done;
   std::vector<ReplicaWork> claimed;
@@ -143,17 +203,23 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
     const auto now = Clock::now();
     if (!done.empty() && ((next == packets.size() && window.busy.empty()) || stopping ||
                           done.size() >= ServiceOptions::kMaxWorkClaim || now - last_report >= kReceiptInterval)) {
-      std::span<WorkResult> pending(done);
-      while (!pending.empty()) {
-        auto page = pending.first(std::min<size_t>(pending.size(), ServiceOptions::kMaxWorkClaim));
-        queue_.ReportResults(call_, page);
-        pending = pending.subspan(page.size());
+      if (!receipts.Submit(done)) {
+        receipts.Drain();
+        std::span<WorkResult> pending(done);
+        while (!pending.empty()) {
+          auto page = pending.first(std::min<size_t>(pending.size(), ServiceOptions::kMaxWorkClaim));
+          queue_.ReportResults(call_, page);
+          pending = pending.subspan(page.size());
+        }
+        done.clear();
       }
-      done.clear();
       last_report = now;
     }
     const auto free = lanes_.size() - window.busy.size();
-    if (stopping && free == lanes_.size()) return;
+    if (stopping && free == lanes_.size()) {
+      receipts.Drain();
+      return;
+    }
     // A checkout gap between adjacent SDK calls does not mean the foreground burst has drained.
     // While it lasts, retire evidence immediately and allow one bounded wave each interval.
     uint32_t limit = 0;

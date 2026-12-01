@@ -539,7 +539,7 @@ SqlMetadataStore::SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t
       physical_pool_(
           [&] {
             auto physical = options;
-            physical.pool_size = 1;  // The coordinator owns one catalog transaction at a time.
+            physical.pool_size = 2;  // One claim and one bounded page of confirmed ordinary Seals may overlap.
             return physical;
           }(),
           metastore::SqlPool::Isolation::Serializable),

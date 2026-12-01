@@ -8,7 +8,7 @@ struct kytestore_io_pool;
 
 namespace kyte::meta {
 struct ServiceOptions;
-// One coordinator owns catalog transactions. Physical packets park independently on one Photon scheduler.
+// One coordinator owns admission and the per-disk lanes. A single receipt page can commit alongside its next claim.
 class PhysicalWorker {
  public:
   PhysicalWorker(PhysicalWorkQueue&, PhysicalExecutor&, Call, std::string_view instance, const ServiceOptions&);
@@ -18,6 +18,7 @@ class PhysicalWorker {
  private:
   enum class State { Idle, Issued, Complete };
   struct Lane;
+  class SealReceipts;
   void Execute(Lane& lane);
   void Stop();
   PhysicalWorkQueue& queue_;

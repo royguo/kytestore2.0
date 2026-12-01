@@ -442,6 +442,86 @@ static void InflightContract(unsigned expected_depth) {
   assert(!execute.Inflight() && execute.PeakInflight() == expected_depth);
 }
 #endif
+// Hold a real receipt before its catalog commit. A new claim must still reach the store, and
+// shutdown must join the outstanding receipt. An uncommitted result remains recoverable by lease.
+class HeldSealReport final : public PhysicalWorkQueue {
+ public:
+  HeldSealReport(Service& service, bool fail) : service_(service), fail_(fail) {}
+  bool YieldToForeground() override { return false; }
+  Status ClaimReady(const Call& c, std::string_view owner, uint32_t limit, std::vector<ReplicaWork>& out,
+                    bool& advanced, WorkClaimWindow* window) override {
+    if (!first_ticket) {
+      auto result = service_.ClaimReady(c, owner, std::min(limit, 1U), out, advanced, window);
+      if (result.ok() && !out.empty()) first_ticket = out.front().ticket.task_id;
+      return result;
+    }
+    // Hold back the remaining tickets so a second full receipt page cannot occupy the single handoff.
+    out.clear();
+    advanced = false;
+    std::lock_guard lock(mutex);
+    if (entered && !release) {
+      overlapped = true;
+      progress.notify_all();
+    }
+    return {};
+  }
+  Status ReportResults(const Call& call, std::span<WorkResult> page) override {
+    {
+      std::unique_lock lock(mutex);
+      entered = true;
+      progress.notify_all();
+      progress.wait(lock, [&] { return release; });
+    }
+    auto status = fail_ ? Status{KYTESTORE_IO_TIMEOUT} : service_.ReportResults(call, page);
+    returned = true;
+    return status;
+  }
+  std::mutex mutex;
+  std::condition_variable progress;
+  bool entered = false, overlapped = false, release = false;
+  std::atomic<bool> returned{};
+  uint64_t first_ticket = 0;  // First claim, written by the coordinator and read after join.
+
+ private:
+  Service& service_;
+  const bool fail_;
+};
+
+static void SealReceiptOverlap(bool fail) {
+  Fixture f;
+  f.options.claim_lease_us = 3000000;
+  f.Restart();
+  f.SeedSealedGroup("receipt-overlap");
+  auto& service = *f.a;
+  HeldSealReport queue(service, fail);
+  PhysicalWorker worker(queue, service.Executor(), f.call, "overlap", f.options);
+  std::atomic<bool> stop{};
+  std::thread coordinator([&] {
+    worker.Run(stop);
+    assert(queue.returned.load());
+  });
+  {
+    std::unique_lock lock(queue.mutex);
+    assert(queue.progress.wait_for(lock, std::chrono::seconds(5), [&] { return queue.overlapped; }));
+    assert(!queue.returned.load());
+    stop = true;
+    queue.release = true;
+    queue.progress.notify_all();
+  }
+  coordinator.join();
+  assert(service.PhysicalSnapshot().seal_receipts == (fail ? 0 : 1));
+  if (fail) {
+    f.ExpireClaims();
+    std::vector<ReplicaWork> retry;
+    assert(f.b->ClaimWork(f.call, "next-ms", 3, retry).ok() && retry.size() == 3);
+    for (auto& w : retry) {
+      assert(w.ticket.claim_generation == (w.ticket.task_id == queue.first_ticket ? 2 : 1));
+      WorkEvidence evidence;
+      assert(f.chunks.ApplyWork(f.call, w, evidence).ok());
+      assert(f.b->ReportWork(f.call, w.ticket, w.target, {}, evidence).ok());
+    }
+  }
+}
 static void PhysicalDepthContract() {
   ServiceOptions options;
   assert(options.Valid() && options.physical_max_inflight == 128);
@@ -458,6 +538,8 @@ static void PhysicalDepthContract() {
 void ColdDiskContract();
 #endif
 void SealWorkerContract() {
+  SealReceiptOverlap(false);
+  SealReceiptOverlap(true);
   PhysicalDepthContract();
 #ifdef KYTE_TEST_METASERVER
   ColdDiskContract();
