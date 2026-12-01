@@ -655,6 +655,43 @@ struct Cases {
   }
   enum class IsolationOutcome { Installed, Trimmed, LostStaging };
 
+  static void ReopenSoleCopy() {
+    Fixture f;
+    BlobId id;
+    Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "sole-copy", {}, 1}, id));
+    const auto writer = Open(f, id, Session(f).session_id);
+    const auto& plan = writer.view.state.open_tail->plan;
+    const auto& slot = plan.replicas.front();
+    const std::string bytes = "published before isolation";
+    auto proof = f.chunks.Write(plan, bytes);
+    Decision<AdoptedEnd> end;
+    Ok(f.a->CloseWriter(f.Mut(), {Position(writer), proof}, end));
+    Ok(f.Pump());
+    Ok(f.a->RequestChunkCheck(f.call,
+                              {id, plan.key.chunk_id, slot.slot, slot.target, slot.unit_chunk_id, slot.unique_id}));
+    for (unsigned i = 0; i < 2; ++i) {
+      std::vector<ReplicaWork> claimed;
+      Ok(f.a->ClaimWork(f.call, "check-sole-copy", 8, claimed));
+      assert(claimed.size() == 1 && claimed.front().Operation() == ReplicaWork::CheckChunk);
+      Ok(f.a->ReportWork(f.call, claimed.front().ticket, claimed.front().target, {}, ChunkProbe{}));
+      f.ExpireClaims();
+    }
+    BlobReadMap isolated, recovered;
+    Ok(f.b->OpenRead(f.call, id, isolated));
+    assert(isolated.info.eof == bytes.size() && !isolated.Locate(0, bytes.size()).eligible_slots);
+    // The inspection, original binding and acknowledged EOF must survive loss of the MS that hid the only route.
+    f.Restart();
+    for (unsigned i = 0; i < 8; ++i) {
+      Ok(f.Pump());
+      Ok(f.b->OpenRead(f.call, id, recovered));
+      if (recovered.Locate(0, bytes.size()).eligible_slots) break;
+    }
+    const auto route = recovered.Locate(0, bytes.size());
+    assert(recovered.info.eof == bytes.size() && recovered.info.map_version > isolated.info.map_version);
+    assert(route.eligible_slots == 1 && route.Source(0).uid == slot.unique_id && route.Source(0).target == slot.target);
+    assert(f.chunks.units.at({slot.unit_chunk_id, slot.slot}).data == bytes);
+  }
+
   static void Isolation(IsolationOutcome outcome) {
     Fixture f;
     if (outcome != IsolationOutcome::Installed) f.options.missing_chunk_grace_us = 2000;
@@ -1112,7 +1149,13 @@ struct Cases {
       plan = active.active;
     } else
       plan = w.view.state.open_tail->plan;
-    std::string ack(empty ? 0 : type == ReplicaType::EcUaw ? 4096 + 1131 : 4096, 'v');
+    // A single uncertain EC_AW dispatch can contain several complete stripes on surviving disks.
+    size_t length = 4096;
+    if (type == ReplicaType::EcUaw) length += 1131;
+    if (type == ReplicaType::EcAw) length = 3 * plan.ec.stripe_size_bytes;
+    std::string ack(empty ? 0 : length, 'v');
+    if (type == ReplicaType::EcAw)
+      for (size_t i = 0; i < ack.size(); ++i) ack[i] = static_cast<char>((i / plan.packet_bytes + i) % 251);
     f.chunks.Write(plan, ack);
     decltype(f.chunks.units) offline;
     for (const auto& slot : plan.replicas)
@@ -1130,6 +1173,15 @@ struct Cases {
         BlobReadMap read;
         Ok(f.a->OpenRead(f.call, id, read));
         assert(!(read.Locate(0, ack.size()).eligible_slots & missing));
+        if (type == ReplicaType::EcAw) {
+          for (size_t offset = 0; offset < ack.size(); offset += plan.packet_bytes) {
+            const auto route = read.Locate(offset, plan.packet_bytes);
+            if (!(route.eligible_slots & (UINT64_C(1) << route.slot))) continue;
+            const auto& unit = f.chunks.units.at({route.chunk_id, route.slot});
+            assert(route.length == plan.packet_bytes &&
+                   unit.data.compare(route.offset, route.length, ack, offset, route.length) == 0);
+          }
+        }
       }
       if (return_before_grant) {
         f.chunks.units.merge(offline);
@@ -1491,6 +1543,7 @@ void GroupBatchContract(Fixture& f, MetadataStore& store) {
   assert(f.b->OpenWrite(f.Mut(), exhausted, session.session_id, view).code == KYTESTORE_METADATA_LIMIT_EXCEEDED);
 }
 int Entry(int, char**) {
+  Cases::ReopenSoleCopy();
   IdAllocatorContract();
   Fixture decisions;
   GroupDecisionContract(decisions, decisions.store);

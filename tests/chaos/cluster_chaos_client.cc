@@ -25,15 +25,17 @@ class ClusterClient {
   }
 
   void Run(std::string_view action, std::string_view identity, size_t adopted, unsigned retry_seconds) {
-    // A single EC request spans three stripes. Stalling its first unit leaves a real suffix for the application to
-    // retry.
-    if (action == "retrying-writer" || action == "reconcile-retry" || action == "verify-retry") {
+    // The application retains the original three stripes until it can reconcile an uncertain Append.
+    const bool retry_trial = action == "retrying-writer" || action == "reconcile-retry" || action == "verify-retry";
+    if (retry_trial) {
       const size_t bytes = 3 * 8192 + (options_.replica_type == ReplicaType::EcAw ? 0 : step_.size());
       step_ = Payload(seed_ ^ 0xc513e7, bytes);
     }
     // Cold allocation at the 64 MiB boundary exercises normal SDK semantics. Outage trials use shorter deadlines.
     auto settings = action == "capacity-boundary" ? SdkOptions{address_} : SdkOptions{address_, 2200, 180, 250};
     settings.read_timeout_ms = settings.write_timeout_ms = settings.request_timeout_ms;
+    if (retry_trial && options_.replica_type != ReplicaType::Replica)
+      settings.max_ec_append_batch_bytes = (seed_ % 2 ? 3 : 1) * options_.ec.stripe_size_bytes;
     // Publishing a fence or seal receipt can lose a SERIALIZABLE conflict. Allow the 5 s MS work lease to
     // be reclaimed before checking the final decision. Physical source and data I/O keep their short deadlines.
     if (action == "namespace-reuse" || action == "resize" || action == "sync-outage")
@@ -230,8 +232,11 @@ class ClusterClient {
       Require(stat.used_size_bytes >= base_.size() && stat.used_size_bytes <= base_.size() + step_.size(),
               "adopted EOF outside the submitted range");
       const size_t prefix = stat.used_size_bytes - base_.size();
+      // The failed dispatch may already have stored multiple stripes on the surviving disks. A later
+      // dispatch was never issued. The byte oracle below verifies every adopted byte before retrying.
       if (options_.replica_type != ReplicaType::Replica)
-        Require(prefix <= options_.ec.stripe_size_bytes, "unissued EC stripes appeared in the adopted suffix");
+        Require(prefix <= settings.max_ec_append_batch_bytes && prefix % options_.ec.stripe_size_bytes == 0,
+                "adopted EC suffix exceeded the dispatched complete stripes");
       // This test application knows the original bytes. Only the verified missing suffix may be reissued.
       Verify(base_ + step_.substr(0, prefix));
       if (prefix < step_.size())

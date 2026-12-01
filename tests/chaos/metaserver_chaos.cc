@@ -170,7 +170,34 @@ std::string Scenario::ReadExtent(const ChunkPlan& plan, const ReadSlice& route, 
 
 void Scenario::CheckRead(BlobId id, std::string_view expected) {
   BlobReadMap snapshot;
-  Run("open reader", [&](Service& ms) { return ms.OpenRead(f_.call, id, snapshot); });
+  uint64_t next_inspection = 0;
+  Run("open reader", [&](Service& ms) {
+    if (next_inspection) {
+      f_.store.now = std::max(f_.store.now.load(), next_inspection);
+      f_.Pump();
+    }
+    auto status = ms.OpenRead(f_.call, id, snapshot);
+    if (!status.ok() || snapshot.info.replica_type != ReplicaType::Replica) return status;
+    for (const auto& block : snapshot.blocks) {
+      for (const auto& route : block.groups) {
+        if (route.start >= snapshot.info.eof || route.eligible_slots) continue;
+        // A failed direct probe can temporarily isolate the last copy. Only an actual, pending MS check
+        // permits waiting. Open a new map after its retry timer and still verify every byte against the writer.
+        return f_.store.Run(f_.call, false, [&](Transaction& tx) -> Status {
+          const auto& group = tx.Required<GroupRecord>({Table::Group, route.group_id});
+          uint64_t due = UINT64_MAX;
+          for (const auto& incident : group.incidents) {
+            const auto& task = tx.Required<TaskRecord>({Table::Work, incident.task_id});
+            if (!task.complete) due = std::min(due, task.expires);
+          }
+          Check(group.isolated_slots && due != UINT64_MAX, "unreadable retained group has no pending inspection");
+          next_inspection = std::max<uint64_t>(1, due);
+          return {KYTESTORE_BUSY, "waiting for an isolated copy to be verified"};
+        });
+      }
+    }
+    return Status{};
+  });
   Check(snapshot.Valid(id) && snapshot.info.eof == expected.size(), "incorrect complete read map");
   ReadView v;
   Run("first mapping page", [&](Service& ms) { return ms.GetChunks(f_.call, id, {0, UINT64_MAX}, v); });
