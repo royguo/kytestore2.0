@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 89614ae and 8123383, PostgreSQL schema 28 | [Receipt ID bounds and their dependence on worker count](#seal-id-range) | 2026-12-01 |
 | e735698 and 89614ae, PostgreSQL schemas 27 and 28 | [Indexed task families, Close and reclamation](#task-family-catalog) | 2026-12-01 |
 | 711e831 and f79e271, PostgreSQL schema 22 | [Three-parameter catalog writes and the cost of a work claim](#prepared-kv-claim) | 2026-12-01 |
 | 711e831 and f3e9a5b, PostgreSQL schema 22 | [Single-MS prepared statements, batch writes and task round trips](#postgres-prepared-physical) | 2026-12-01 |
@@ -49,6 +50,24 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
 
+<a id="seal-id-range"></a>
+
+## Receipt ID bounds and their dependence on worker count
+
+A separate experiment on 2026-12-01 compared the three-table implementation `89614ae` with `8123383`, which adds the minimum and maximum requested ticket ID to the PostgreSQL prefetch and completion predicates. Both builds retain exact array membership, namespace scope and existing lock order. Fresh burst pairs used the same PG, CPU split, 16 clients and 192 logical 4 GiB Blobs as the task-family comparison below. Every successful trial verified 24,576 durable Seals. One additional four-MS run on `89614ae` returned `CreateBlob Busy/Conflict` before verification. Its repeat succeeded. The comparisons below use medians from this series alone. [All trials](samples/metaserver/8123383-seal-id-range.csv)
+
+| MS instances | Successful pairs | Foreground Blobs/s, original → bounded | Close p99, ms | Whole-run Seals/s | Drain Seals/s | Drain receipt time, s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 3 | 98.5 → 103.0 | 391 → 329 | 5,517 → 6,100 | 10,511 → 11,712 | 1.320 → 0.897 |
+| 2 | 5 | 90.5 → 84.4 | 549 → 570 | 7,439 → 6,821 | 21,903 → 20,543 | 0.979 → 1.343 |
+| 4 | 5 | 81.1 → 81.2 | 593 → 671 | 10,084 → 10,089 | 32,618 → 35,433 | 0.061 → 0.103 |
+
+We sampled executed PG plans for receipt batches returning at least 128 tickets. With one MS, 14 sampled ticket SELECTs per revision used the primary index. Median rows discarded by the filter fell from 24,320 to zero, shared-buffer hits from 3,810 to 777 and execution time from 5.745 ms to 0.609 ms. This explains the single-coordinator drain improvement.
+
+With two MS instances, receipts can mix tickets from different reserved ID ranges. A separate diagnostic pair used three CPU cores. We grouped its SELECT plans by the ratio of the inclusive numeric ID span to the number of requested IDs. Bounded queries in the dense group (six samples, median ratio 3.2) discarded zero rows and took 0.626 ms. In the wide group (eight samples, median ratio 3,862), they discarded 10,032 rows and took 4.573 ms. The original query discarded zero rows and took about 1.2 ms in both groups (eight dense and seven wide samples). The samples establish that both plan shapes occur. They do not estimate their frequency in production. The three-core diagnostics are excluded from the throughput table.
+
+For deployments with multiple MS workers, the original query remains the better default in these trials. A follow-up can apply scalar bounds selectively when the IDs are clustered. The four-MS case changed total throughput by only 0.05% and increased Close p99 by 13.2%. Its final backlog was only 1,536 → 1,664 tickets, so its brief drain rate is sensitive to the sampling boundary.
+
 <a id="task-family-catalog"></a>
 
 ## Indexed task families, Close and reclamation
@@ -72,6 +91,8 @@ With one MS the median foreground CPU time fell from 5.45 to 3.32 CPU-seconds fo
 **Seal receipt SQL.** A separate six-CPU trace ran each revision once with 12 clients, 96 Blobs and 12,288 Seals. Each successful receipt batch used eight SQL statements on both revisions. Cumulative PostgreSQL execution time for locking the tickets rose from 44 to 163 ms. The two statements that finalize tickets and update Groups took 220 and 308 ms in total. A second pair sampled execution plans on the same workload. In 12 of 16 candidate ticket reads and 14 of 18 terminal updates, PostgreSQL scanned the primary index by namespace and then filtered the requested ticket IDs. These 256-ticket batches discarded up to 12,032 unrelated rows apiece. The sampled paths used no sequential scans. These cumulative times locate a cost within the six-CPU test. The throughput medians above come from the separate uninstrumented runs. [Receipt measurements and plan counts](samples/metaserver/89614ae-seal-receipt-profile.csv)
 
 **What improved Close.** Four additional interleaved pairs compared `e814198` with the same binary sources plus only the early Close receipt reservation from `89614ae`. One MS improved from 68.6 to 101.4 foreground Blobs/s and Close p99 from 795 to 434 ms. PG consumed 15.78 → 10.40 foreground CPU-seconds. A separate instrumented 96-Blob pair recorded 1,393 → 849 PostgreSQL serialization errors across the primary and 1,428 → 870 executions of the physical task bulk INSERT. Repeated transactions can write 128 task rows per Blob before aborting. Reserving the operation early saves work even when competing operations use distinct IDs. Both arms use the same fixed-shape array binding for task inserts. [Close service](../../src/metaserver/service.cc) · [Physical SQL](../../src/metaserver/sql/physical_tasks.cc)
+
+**Correctness gates.** Both measured implementations passed the complete 72-case Clang/libc++ suite with PostgreSQL and all five local CI chaos suites. Each cluster run used a real RS, two MS processes, seven SPDK AIO disks and the public SDK, and passed all 19 fault scenarios. The installed C and C++ SDK examples also passed. Focused PostgreSQL regressions exercise lost commit replies, conflicting replays and partial physical receipts. The bounded-query version additionally checks that acknowledging the first and third tickets leaves the middle ticket and its donor pending. [PostgreSQL regressions](../../tests/ut/postgres_metastore_test.cc) · [GC regressions](../../tests/ut/metadata_gc_test.cc)
 
 ### Truncate, physical Delete and metadata GC
 

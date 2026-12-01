@@ -11,6 +11,6 @@ Each row links to the working record for a decision. Update the record when evid
 | [Alibaba Cloud regression environment](alibaba-cloud-performance-lab.md) | Proposed | Approve a lab profile and verify creation, byte-readback and cleanup on actual ECS hosts. |
 | [Blob correctness](blob-correctness.md) | Closed | Reopen if a valid retained range fails decoding or an unreachable disk prevents final removal after the writer loses authority. |
 | [MS metadata garbage collection](metastore-retention.md) | Implemented | Monitor collection throughput and process log volume under production churn. Operation receipts still require an enforceable replay horizon. |
-| [MS catalog contention](metaserver-contention.md) | Investigating | Blob ID reservations are implemented. Compare creation latency and hot route lookups on the deployment primary. |
+| [MS catalog contention](metaserver-contention.md) | Deferred | Reopen for ordinary Delete receipts, single-MS Seal backlog, Close contention or a sustained deployment capacity test. |
 
 Use *proposed*, *investigating*, *deferred*, *verified* or *closed*. Give each topic its question, affected contract, dated evidence with the tested revision, decision and next validation. Record a verified fix with the implementing commit and regression case. A deferred topic has an explicit condition for reopening.

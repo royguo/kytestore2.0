@@ -1,6 +1,6 @@
 # MetaServer task tables by responsibility
 
-**Implemented for review against main at `e735698`.** Three PostgreSQL tables cover the 16 durable actions in the
+**Merged into main on 2026-12-01 at `4f81508`.** Three PostgreSQL tables cover the 16 durable actions in the
 MetaServer. Each table follows the acknowledgement and scheduling rules of its owning worker. A stable
 subtype identifies the action inside the table. Add a table when a new family needs its own work unit,
 scheduling budget and completion rule. Add a subtype when an existing family already provides all three.

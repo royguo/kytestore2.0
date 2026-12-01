@@ -1,12 +1,20 @@
 # MS catalog contention
 
-**2026-12-01, implemented on the review branch.** Fresh PostgreSQL schema 28 stores 16 actions in three task
-families. Close now reserves its operation receipt before publishing physical work. Group retirement batches
-owner-checked catalog reads, and GC bounds payload prefetch. Review foreground throughput, Close p99 and
-end-to-end Seal confirmations together at 1, 2 and 4 MS service instances. Under contention, serializable retries
-can still repeat part of the Close transaction. Revisit lock ordering only if the repeated work materially
-limits the target workload. [Design](../discussion/metaserver-task-tables.md) ·
-[Benchmark and remaining limits](../benchmarks/metaserver.md#task-family-catalog)
+## Deferred after the three task families landed
+
+On 2026-12-01, main advanced to `4f81508`. PostgreSQL schema 28 stores physical work, catalog maintenance
+and metadata GC in three task families. Close reserves its operation receipt before publishing work. Group
+retirement reads and validates Groups in batches, and GC limits payload prefetch. The following items are
+deferred. [Task ownership](../discussion/metaserver-task-tables.md) · [Mainline benchmark](../benchmarks/metaserver.md#task-family-catalog)
+
+| Priority | Observed bottleneck | Experiment when work resumes |
+|---|---|---|
+| 1. Ordinary physical Delete receipts | Completing 288 Deletes took 0.945 → 1.125 s. Single-item receipts use a general bulk upsert. | Compare a state-only update for a healthy, UID-bound Delete. Validate the generation, binding and Group decision in the same transaction. Measure receipt SQL time and the whole Truncate-to-GC run. |
+| 2. Seal backlog on one MS | After the last foreground Close, the mainline candidate drained 8,775 Seals/s versus 9,843 before the change. Adding unconditional ID bounds in `8123383` helped one MS, but reduced two-MS whole-run throughput by 8.3%. | Compare exact-ID lookups and bounds selected by ID density. Exercise contiguous receipts and receipts spanning multiple allocator ranges on one, two and four MS instances. Track Close p99 alongside drain rate. [Deferred experiment](../benchmarks/metaserver.md#seal-id-range) |
+| 3. Contended Close retries | Early receipt reservation reduced repeated bulk inserts. A serialization retry can still repeat part of a Group publication. | Measure retry counts, WAL and foreground p99 under sustained concurrent publication. Revisit transaction ordering if repeated work limits the deployment's target. |
+| 4. Sustained capacity | Four MS instances confirmed 10,482 Seals/s in a short burst against tmpfs PostgreSQL with simulated disks. | Repeat at a paced offered load on deployment storage with real disk latency. Track the oldest pending ticket, foreground p99 and backlog growth through vacuum cycles. |
+
+## Earlier investigations
 
 On 2026-11-28, schema 11 based on `130b8763cbc2` changed CreateBlob lock ordering, work claiming and route snapshot isolation. Schema 11 held the namespace counter through each durable Create commit. Schema 12 moves the counter to a demand-driven range reservation. The queue and route readers now progress during unrelated catalog writes. [Measured workloads and raw samples](../benchmarks/metaserver.md#schema11-lock-optimization)
 
