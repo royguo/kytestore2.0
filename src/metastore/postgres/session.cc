@@ -306,6 +306,8 @@ class PgSession final : public SqlSession {
       code = Code::kUnavailable;
     else if (state == "40001" || state == "40P01" || state == "55P03")
       code = Code::kBusy;
+    else if (state == "53200")
+      code = Code::kOutOfMemory;  // The backend explicitly rejected this command before acknowledging it.
     else if (state == "57014")
       code = Code::kDeadlineExceeded;
     else if (state == "23505")

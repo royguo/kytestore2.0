@@ -1041,6 +1041,13 @@ static void DriverContract(MetaStoreOptions config) {
   assert(rows.size() == 1 && rows[0][0] == bytes && rows[0][1] == "" && !rows[0][2]);
   assert(a->QueryBytes("SELECT 1", {}, rows).code == Code::kProtocolError);
   Ok(a->Admin("CREATE TABLE probe(id integer PRIMARY KEY,v bytea)"));
+  // An explicit server-side memory rejection aborts the write. A peer can safely use the same key.
+  Ok(a->Begin());
+  auto oom = a->Write("INSERT INTO probe SELECT 0,NULL FROM pg_temp.reject_test_statement('53200')");
+  assert(oom.code == Code::kOutOfMemory);
+  Ok(a->Rollback());
+  Ok(b->Write("INSERT INTO probe VALUES(0,NULL)"));
+  Ok(b->Write("DELETE FROM probe WHERE id=0"));
   Ok(a->Begin());
   Ok(a->Write("INSERT INTO probe VALUES(1,?)", {SqlBytes{bytes}}));
   Ok(a->Savepoint());
