@@ -81,6 +81,12 @@ void Service::Seal(Transaction& tx, BlobRecord& b, uint64_t mapped, std::vector<
   FinalizeActiveGroup(tx, b, g, mapped, notices);
   if (mapped) Save(tx, g);
 }
+bool Service::CanBatchSeals(const GroupRecord& g) {
+  return !g.freeze_operation_id && !g.isolated_slots && g.incidents.empty() &&
+         std::ranges::none_of(g.observations, [](const auto& observation) {
+           return observation && observation->info.disposition.health != kytestore::ReplicaHealth::Healthy;
+         });
+}
 void Service::FinalizeActiveGroup(Transaction& tx, BlobRecord& b, GroupRecord& g, uint64_t mapped,
                                   std::vector<GroupSealNotice>* notices) {
   if (g.freeze_operation_id) b.last_frozen_group = b.active;
@@ -94,11 +100,7 @@ void Service::FinalizeActiveGroup(Transaction& tx, BlobRecord& b, GroupRecord& g
   const auto& slots = g.chunk.plan.replicas;
   // A healthy group needs exactly one Seal per slot. Publish every ticket and both indexes in the map transaction.
   // Recovery and damaged slots interleave inspection, Seal and repair tickets in their existing dependency order.
-  const bool batch = !g.freeze_operation_id && !g.isolated_slots && g.incidents.empty() &&
-                     std::ranges::none_of(g.observations, [](const auto& observation) {
-                       return observation && observation->info.disposition.health != kytestore::ReplicaHealth::Healthy;
-                     });
-  if (batch) {
+  if (CanBatchSeals(g)) {
     StorePage tickets;
     tickets.reserve(3 * slots.size());
     AppendHealthySeals(tx, g, ids_.TakeInTransaction(tx, IdKind::Task, slots.size()), tickets, notices);
@@ -360,10 +362,18 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   b.pending.reset();
   Save(tx, b);
 }
-bool Service::CanPublishClose(const BlobRecord& b) {
-  // The operation key is already reserved. Lock the Blob before choosing this path. A tail made
-  // visible by Sync or a pending ownership change can need recovery decisions outside these rows.
-  return b.private_writer && !b.deleted && !b.active && !b.pending && !b.recovering;
+bool Service::CanPublishClose(Transaction& tx, const BlobRecord& b) {
+  if (!b.private_writer || b.deleted || b.pending || b.recovering) return false;
+  if (!b.active) return true;
+  if (b.staged || b.grants.size() != 1 || b.grants.front() != b.active) return false;
+  // Sync can leave one published tail in the grant. Lock Blob, Session and Group in writer order.
+  // Inspection either commits before this check or sees the sealed Group after Close commits.
+  const auto* session = tx.Get<SessionRecord>({Table::Session, b.owner});
+  if (!session || session->closed) return false;
+  const auto* group = tx.Get<GroupRecord>({Table::Group, b.active});
+  return group && group->state == GroupState::Active && group->blob.low == b.state.blob.low &&
+         group->blob.high == b.state.blob.high && group->chunk.plan.writer_epoch == b.epoch &&
+         !group->staged_progress && !group->verify_task && !group->installation_watches && CanBatchSeals(*group);
 }
 Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out) {
   return CloseWriter(m, w, out, nullptr);

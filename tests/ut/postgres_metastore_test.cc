@@ -782,6 +782,91 @@ static Status RetrySerialization(const auto& attempt) {
   }
 }
 
+enum class TailInspection { Healthy, BeforeClose, Concurrent };
+
+static void ClosePublishedTail(const MetaStoreOptions& config, TailInspection inspection) {
+  const uint64_t scope = 7520 + static_cast<unsigned>(inspection);
+  const bool damaged = inspection != TailInspection::Healthy;
+  SqlMetadataStore writer(config, scope), peer(config, scope);
+  Fixture f(writer, peer, scope);
+  f.options.writer_group_window = 1;
+  f.Restart();
+  BlobId id;
+  Ok(f.a->CreateBlob(f.Mut(), {f.options.unit_capacity, ReplicaType::Replica, "published-tail", {}, 3}, id));
+  SessionLease session;
+  Ok(f.a->CreateSession(f.Mut(), "writer", session));
+  Decision<WriteView> opened;
+  Ok(f.a->OpenWrite(f.Mut(), id, session.session_id, opened));
+  const auto& view = std::get<WriteView>(opened);
+  const auto& grant = view.grant->groups.at(0);
+  f.chunks.CreateUnits(grant);
+  WriterProgress progress{{view.owner, view.view.state.map_version, 0}, f.chunks.Write(grant.plan, "abc")};
+  progress.unpublished.emplace();
+  progress.unpublished->started = 1;
+  Decision<PublishedEnd> synced;
+  Ok(f.a->SyncWriter(f.Mut(), progress, 3, synced));
+  progress.position.map_version = std::get<PublishedEnd>(synced).map_version;
+  BlobReadMap map;
+  Ok(f.b->OpenRead(f.call, id, map));
+  assert(map.info.eof == 3 && map.Locate(0, 3).eligible_slots == 7);
+  auto stale = progress;
+  ++stale.position.owner.epoch;
+  WriterCloseReply ignored;
+  assert(f.b->CloseHandle(f.Mut(), stale, ignored).code == KYTESTORE_CONFLICT && ignored.seals.empty());
+  Ok(f.a->OpenRead(f.call, id, map));
+  assert(map.info.eof == 3);
+
+  // A peer's committed observation changes the same Group that Close will lock. The serializable
+  // path must retain the bad slot and create its repair work alongside the physical Seals.
+  const auto disk = f.root.SessionFor(grant.plan.replicas[0].target);
+  ReplicaObservation observation;
+  if (damaged) {
+    InventoryPage inventory;
+    Ok(f.b->InspectInventory(f.call, disk, 1, {}, 1, inventory));
+    observation = inventory.replicas.at(0);
+    observation.info.disposition.health = kytestore::ReplicaHealth::BrokenReadOnly;
+    observation.info.damage_reasons = KYTESTORE_DAMAGE_MISSING_SUFFIX;
+  }
+  const auto report = [&] {
+    uint64_t accepted = 0;
+    Ok(RetrySerialization([&] { return f.b->ReportReplicaState(f.call, disk, 1, {&observation, 1}, accepted); }));
+    assert(accepted == 1);
+  };
+  std::barrier start(2);
+  std::future<void> background;
+  if (inspection == TailInspection::BeforeClose) report();
+  if (inspection == TailInspection::Concurrent)
+    background = std::async(std::launch::async, [&] {
+      start.arrive_and_wait();
+      report();
+    });
+  const auto operation = f.Mut();
+  WriterCloseReply closed;
+  unsigned begins = 0;
+  begin_count = &begins;
+  lose_commit_reply = !damaged;
+  if (background.valid()) start.arrive_and_wait();
+  const auto status = RetrySerialization([&] { return f.a->CloseHandle(operation, progress, closed); });
+  begin_count = nullptr;
+  if (background.valid()) background.get();
+  if (damaged) {
+    Ok(status);
+    if (inspection == TailInspection::BeforeClose) assert(begins == 2 && closed.seals.empty());
+  } else {
+    assert(status.code == KYTESTORE_OUTCOME_UNKNOWN && !lose_commit_reply && begins == 1);
+  }
+  f.Restart();
+  Ok(f.b->CloseHandle(operation, progress, closed));
+  assert(std::get<AdoptedEnd>(closed.decision).adopted_end == 3 && closed.seals.empty());
+  Ok(f.b->OpenRead(f.call, id, map));
+  assert(map.info.eof == 3 && map.Locate(0, 3).eligible_slots == (damaged ? 6u : 7u));
+  std::vector<ReplicaWork> work;
+  Ok(f.b->ClaimWork(f.call, "verifier", 16, work));
+  assert(std::ranges::count_if(work, [](const auto& item) { return item.Operation() == ReplicaWork::Seal; }) == 3);
+  assert(std::ranges::count_if(work, [](const auto& item) { return item.Operation() == ReplicaWork::Repair; }) ==
+         int(damaged));
+}
+
 static void AtomicPrivateGroupPublication(const MetaStoreOptions& config, bool close_handle) {
   const uint64_t scope = close_handle ? 751 : 75;
   constexpr size_t count = 17;  // One full Group batch and one Group in the second statement.
@@ -1189,6 +1274,9 @@ int Entry(int, char**) {
   SealReceiptWrites(config);
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
+  ClosePublishedTail(config, TailInspection::Healthy);
+  ClosePublishedTail(config, TailInspection::BeforeClose);
+  ClosePublishedTail(config, TailInspection::Concurrent);
   AtomicPrivateGroupPublication(config, false);
   AtomicPrivateGroupPublication(config, true);
   CloseWhileOpeningSharedSession(config);

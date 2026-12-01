@@ -104,7 +104,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
   };
   const auto eligible = [&](Transaction& tx) {
     const auto* blob = tx.Get<BlobRecord>({Table::Blob, scope});
-    return blob && guard(*blob);
+    return blob && guard(tx, *blob);
   };
   if (before) {
     auto s = Transact(m.call, Access::Read, [&](Transaction& tx) {

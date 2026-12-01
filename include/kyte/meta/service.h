@@ -105,8 +105,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   using Action = std::function<Status(Transaction&, Change&)>;
   using Before = std::function<Status()>;                  // External work after returning the preflight connection.
   using ReadInputs = std::function<Status(Transaction&)>;  // Inputs read alongside an undecided receipt.
-  // Predicates authorize only publications whose decisions are protected by the Blob and Session rows.
-  using WriterGuard = bool (*)(const BlobRecord&);
+  // A guard locks the existing rows that protect its decision. Declining rolls back the operation reservation.
+  using WriterGuard = bool (*)(Transaction&, const BlobRecord&);
   using Access = MetadataStore::Access;
   using Targets = std::vector<root::LiveDisk>;
   Status ValidateCall(const Call&) const;
@@ -114,7 +114,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   Status Transact(const Call&, Access, const std::function<Status(Transaction&)>&);
   Status ChangeState(const Mutation&, MutationMethod, uint64_t scope, const Arguments&, Change&, const Action&,
                      const Before& = {}, const ReadInputs& = {}, WriterGuard = nullptr);
-  static bool CanPublishClose(const BlobRecord&);
+  static bool CanPublishClose(Transaction&, const BlobRecord&);
+  static bool CanBatchSeals(const GroupRecord&);
   template <class T>
   static void Output(const Change& c, T& out) {
     out = std::get<T>(c.value);
