@@ -1,0 +1,4 @@
+phase,sql_commands_including_pool_return,transactions,test_blobs,verified_seals
+empty claim,6,2,24,3072
+nonempty claim,10,12,24,3072
+ordinary Seal receipt,9,12,24,3072

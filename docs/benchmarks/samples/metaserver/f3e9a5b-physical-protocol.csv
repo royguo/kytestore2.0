@@ -1,0 +1,120 @@
+trial,mode,protocol_stage,named,sql_family,calls,pg_elapsed_ms
+1,baseline,bind,False,begin,256,0.35
+1,baseline,bind,False,claim Group locks,127,6.827
+1,baseline,bind,False,claim Work locks,127,17.608
+1,baseline,bind,False,commit,256,1.152
+1,baseline,bind,False,delete Ready,254,25.675
+1,baseline,bind,False,due Ready range,129,5.043
+1,baseline,bind,False,entry guard and clock,256,15.542
+1,baseline,bind,False,final guard,256,29.876
+1,baseline,bind,False,pool reset,256,0.325
+1,baseline,bind,False,receipt Work or Group locks,254,24.513
+1,baseline,bind,False,upsert catalog rows,254,189.213
+1,baseline,execute,False,begin,256,0.864
+1,baseline,execute,False,claim Group locks,127,30.316
+1,baseline,execute,False,claim Work locks,127,97.728
+1,baseline,execute,False,commit,256,23.605
+1,baseline,execute,False,delete Ready,254,163.169
+1,baseline,execute,False,due Ready range,129,245.913
+1,baseline,execute,False,entry guard and clock,256,5.374
+1,baseline,execute,False,final guard,256,4.692
+1,baseline,execute,False,pool reset,256,3.225
+1,baseline,execute,False,receipt Work or Group locks,254,138.227
+1,baseline,execute,False,upsert catalog rows,254,963.172
+1,baseline,parse,False,begin,256,1.4
+1,baseline,parse,False,claim Group locks,127,4.12
+1,baseline,parse,False,claim Work locks,127,11.185
+1,baseline,parse,False,commit,256,2.489
+1,baseline,parse,False,delete Ready,254,16.659
+1,baseline,parse,False,due Ready range,129,2.917
+1,baseline,parse,False,entry guard and clock,256,15.775
+1,baseline,parse,False,final guard,256,16.394
+1,baseline,parse,False,pool reset,256,0.941
+1,baseline,parse,False,receipt Work or Group locks,254,12.51
+1,baseline,parse,False,upsert catalog rows,254,97.103
+2,prepared-arrays,bind,False,begin,256,0.587
+2,prepared-arrays,bind,False,commit,256,1.559
+2,prepared-arrays,bind,True,claim Group locks,127,4.679
+2,prepared-arrays,bind,True,claim Work locks,127,9.231
+2,prepared-arrays,bind,True,delete Ready,254,8.095
+2,prepared-arrays,bind,True,due Ready range,129,3.243
+2,prepared-arrays,bind,True,entry guard and clock,256,5.735
+2,prepared-arrays,bind,True,final guard,256,9.86
+2,prepared-arrays,bind,True,receipt Work or Group locks,254,9.805
+2,prepared-arrays,bind,True,upsert catalog rows,254,20.782
+2,prepared-arrays,execute,False,begin,256,1.289
+2,prepared-arrays,execute,False,commit,256,36.302
+2,prepared-arrays,execute,True,claim Group locks,127,33.261
+2,prepared-arrays,execute,True,claim Work locks,127,102.823
+2,prepared-arrays,execute,True,delete Ready,254,172.235
+2,prepared-arrays,execute,True,due Ready range,129,230.409
+2,prepared-arrays,execute,True,entry guard and clock,256,6.236
+2,prepared-arrays,execute,True,final guard,256,4.761
+2,prepared-arrays,execute,True,receipt Work or Group locks,254,140.043
+2,prepared-arrays,execute,True,upsert catalog rows,254,981.815
+2,prepared-arrays,parse,False,begin,256,2.766
+2,prepared-arrays,parse,False,commit,256,2.297
+2,prepared-arrays,parse,True,claim Group locks,2,0.119
+2,prepared-arrays,parse,True,claim Work locks,2,0.245
+2,prepared-arrays,parse,True,delete Ready,2,0.188
+2,prepared-arrays,parse,True,receipt Work or Group locks,3,0.215
+3,prepared,bind,False,begin,258,0.553
+3,prepared,bind,False,commit,258,1.238
+3,prepared,bind,True,claim Group locks,128,4.202
+3,prepared,bind,True,claim Work locks,128,8.891
+3,prepared,bind,True,delete Ready,256,7.384
+3,prepared,bind,True,due Ready range,130,2.74
+3,prepared,bind,True,entry guard and clock,258,4.915
+3,prepared,bind,True,final guard,258,5.951
+3,prepared,bind,True,receipt Work or Group locks,256,10.199
+3,prepared,bind,True,upsert catalog rows,256,34.112
+3,prepared,execute,False,begin,258,1.197
+3,prepared,execute,False,commit,258,38.925
+3,prepared,execute,True,claim Group locks,128,32.992
+3,prepared,execute,True,claim Work locks,128,101.087
+3,prepared,execute,True,delete Ready,256,170.465
+3,prepared,execute,True,due Ready range,130,227.462
+3,prepared,execute,True,entry guard and clock,258,5.347
+3,prepared,execute,True,final guard,258,4.257
+3,prepared,execute,True,receipt Work or Group locks,256,139.008
+3,prepared,execute,True,upsert catalog rows,256,982.976
+3,prepared,parse,False,begin,258,2.33
+3,prepared,parse,False,commit,258,2.019
+3,prepared,parse,True,claim Group locks,3,0.141
+3,prepared,parse,True,claim Work locks,3,0.313
+3,prepared,parse,True,delete Ready,2,0.173
+3,prepared,parse,True,receipt Work or Group locks,2,0.175
+3,prepared,parse,True,upsert catalog rows,4,1.623
+4,baseline,bind,False,begin,256,0.379
+4,baseline,bind,False,claim Group locks,127,7.153
+4,baseline,bind,False,claim Work locks,127,17.934
+4,baseline,bind,False,commit,256,1.244
+4,baseline,bind,False,delete Ready,254,26.602
+4,baseline,bind,False,due Ready range,129,5.238
+4,baseline,bind,False,entry guard and clock,256,16.373
+4,baseline,bind,False,final guard,256,29.471
+4,baseline,bind,False,pool reset,256,0.33
+4,baseline,bind,False,receipt Work or Group locks,254,25.188
+4,baseline,bind,False,upsert catalog rows,254,193.113
+4,baseline,execute,False,begin,256,0.902
+4,baseline,execute,False,claim Group locks,127,30.173
+4,baseline,execute,False,claim Work locks,127,98.82
+4,baseline,execute,False,commit,256,28.922
+4,baseline,execute,False,delete Ready,254,164.807
+4,baseline,execute,False,due Ready range,129,255.591
+4,baseline,execute,False,entry guard and clock,256,5.794
+4,baseline,execute,False,final guard,256,4.926
+4,baseline,execute,False,pool reset,256,3.376
+4,baseline,execute,False,receipt Work or Group locks,254,138.66
+4,baseline,execute,False,upsert catalog rows,254,973.1
+4,baseline,parse,False,begin,256,1.437
+4,baseline,parse,False,claim Group locks,127,4.339
+4,baseline,parse,False,claim Work locks,127,11.603
+4,baseline,parse,False,commit,256,4.394
+4,baseline,parse,False,delete Ready,254,17.325
+4,baseline,parse,False,due Ready range,129,3.122
+4,baseline,parse,False,entry guard and clock,256,16.542
+4,baseline,parse,False,final guard,256,17.28
+4,baseline,parse,False,pool reset,256,1.034
+4,baseline,parse,False,receipt Work or Group locks,254,13.129
+4,baseline,parse,False,upsert catalog rows,254,98.449

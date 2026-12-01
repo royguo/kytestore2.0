@@ -1,6 +1,6 @@
 # MetaServer background work ownership
 
-This review covers the Close, Sync and range-publication changes merged at `e0e7cff` and the subsequent scheduler experiment at `77f9687` on 2026-12-01. A logical Blob decision becomes visible when its catalog transaction commits. MS owns the follow-up work for physical changes. A client may disappear immediately after publication.
+This review covers the Close, Sync and range-publication changes merged at `e0e7cff` and the physical scheduler and PostgreSQL path through `711e831` on 2026-12-01. A logical Blob decision becomes visible when its catalog transaction commits. MS owns the follow-up work for physical changes. A client may disappear immediately after publication.
 
 ## Source tree and owners
 
@@ -31,7 +31,7 @@ src/metaserver/
   sql/store.cc            SqlMetadataStore: pool selection, transaction isolation and row locks
 ```
 
-The standalone host starts separate membership, catalog maintenance, physical work and GC threads. Catalog maintenance expires sessions and expands released mappings into work. The physical coordinator leases work and collects results. By default there are 16 execution lanes per MS, at most two outstanding packets per disk per coordinator, 32 ordinary Seals per disk packet and 256 tickets per claim. GC removes eligible catalog records after their dependencies clear. These jobs have different progress conditions. Placement, replica-health and quorum calculations already take explicit inputs and can run without the scheduler or a database. [Host loops](../../src/metaserver/metaserver.cc) · [Service options](../../include/kyte/meta/service_options.h) · [Disk batch limit](../../include/kytestore/protocol/disk_seal.h) · [GC](../../src/metaserver/metadata_gc.cc)
+The standalone host starts separate membership, catalog maintenance, physical work and GC threads. Catalog maintenance expires sessions and expands released mappings into work. The physical coordinator leases work and collects results. The Photon host defaults to 128 in-flight physical packets per MS, with at most two per disk per coordinator, 32 ordinary Seals per same-disk packet and 256 tickets per claim page. GC removes eligible catalog records after their dependencies clear. These jobs have different progress conditions. Placement, replica-health and quorum calculations already take explicit inputs and can run without the scheduler or a database. [Host loops](../../src/metaserver/metaserver.cc) · [Service options](../../include/kyte/meta/service_options.h) · [Disk batch limit](../../include/kytestore/protocol/disk_seal.h) · [GC](../../src/metaserver/metadata_gc.cc)
 
 ## One physical Seal
 
@@ -69,9 +69,61 @@ At `56289ef`, the standalone disk adapter returned `Unsupported` for each replic
 
 The worker samples an upper due time, walks the ordered Ready keys and wraps once it reaches that bound. A locked Work or Group is deferred without renewing its lease. A separate, nonlocking lookup distinguishes a contended row from a missing dependency. The SQL regression holds the Group or Work lock until the other eligible tickets have been claimed and checks the original generation after release. [Claim policy](../../src/metaserver/background/work_claim.cc) · [PostgreSQL regression](../../tests/ut/postgres_metastore_test.cc)
 
-The foreground, physical work and catalog housekeeping have separate connection budgets. Catalog housekeeping shares its one connection with GC and yields on conflicting row locks. The physical coordinator can complete outstanding calls under pressure. When the foreground pool is saturated, the coordinator remembers that pressure for 250 ms. It admits at most one wave of two tickets per free lane per interval. A brief connection return between requests cannot reopen a full claim page. The catalog clock determines durable lease expiry and the local monotonic clock controls admission. [SQL adapter](../../src/metaserver/sql/store.cc) · [Worker](../../src/metaserver/background/physical_worker.cc)
+The foreground, physical work and catalog housekeeping have separate connection budgets. Catalog housekeeping shares its one connection with GC and yields on conflicting row locks. The physical coordinator can complete outstanding calls under pressure. When the foreground pool is saturated, the coordinator remembers that pressure for 250 ms. It admits at most one wave per interval, capped at 32 tickets and two tickets per free lane. A brief connection return between requests cannot reopen a full claim page. The catalog clock determines durable lease expiry and the local monotonic clock controls admission. [SQL adapter](../../src/metaserver/sql/store.cc) · [Worker](../../src/metaserver/background/physical_worker.cc)
 
 A normal claim uses one transaction for the selected tickets. The result transaction removes the leased Ready keys and publishes the affected Groups and completed tickets together. Exceptional proofs go to their domain handler. Any ambiguous commit retains the generation and UID checks on replay. Per-Group retirements reserve a contiguous span for known Delete tickets through the existing allocator. [Seal receipts](../../src/metaserver/seal_receipts.cc) · [Retirement](../../src/metaserver/lifecycle.cc)
+
+### PostgreSQL commands for an ordinary Seal
+
+At `711e831` the SDK Close decision publishes the new EOF and the physical work in the same transaction. Each affected slot gets a Work body, a time-ordered Ready key and a GC ownership key. These are key families in `ms_records`. Completion removes Ready and marks Work complete. GC later follows the ownership edge. A cached numeric ID range usually supplies the task IDs. [Seal publication](../../src/metaserver/lifecycle.cc) · [Ticket keys](../../src/metaserver/maintenance.cc)
+
+We captured commands from the physical coordinator's PostgreSQL backend in a private 24-Blob run. The 3,072 healthy slot confirmations used 12 nonempty claims and 12 healthy receipt transactions. Two empty claims were also observed. The numbers below count SQL commands executed by PostgreSQL, including connection return after COMMIT. libpq currently waits for each command's result before sending the next one. Per-disk RPC packets and database batches can have different boundaries. [Counts from the PostgreSQL command log](../benchmarks/samples/metaserver/711e831-physical-round-trips.csv)
+
+| Order | Transaction A, claim a due page | Transaction B, record healthy receipts |
+|---:|---|---|
+| 1 | `BEGIN READ COMMITTED` | `BEGIN READ COMMITTED` |
+| 2 | Verify durable writable primary, pin schema version `FOR SHARE`, obtain database time and set the ordered-scan preference for this transaction | Same entry guard |
+| 3 | Scan Ready from cursor to the sampled due time, ordered and bounded, `FOR UPDATE SKIP LOCKED` | Lock Work for all returned task IDs, ordered, `FOR UPDATE` |
+| 4 | Read and lock Work for the due IDs, ordered, `FOR UPDATE SKIP LOCKED` | Lock deduplicated Groups, ordered, `FOR UPDATE` |
+| 5 | Read and lock deduplicated Groups, ordered, `FOR SHARE SKIP LOCKED`. Validate current decision and target in memory | Delete the exact leased Ready keys in one statement and verify affected count |
+| 6 | Delete the old Ready keys in one statement and verify affected count | One bulk UPSERT of completed Work records and each changed Group's merged durable-slot bits |
+| 7 | One bulk UPSERT of Work with incremented claim generation and new Ready keys at lease expiry | Recheck primary durability and schema after possible waits or writes |
+| 8 | Recheck primary durability and schema | `COMMIT`, then publish completion metrics |
+| 9 | `COMMIT`, then release tickets to the executor | Return session to pool with `DISCARD ALL` |
+| 10 | Return session to pool with `DISCARD ALL` | |
+
+A nonempty claim cost ten commands and a healthy receipt batch cost nine. The six commands on an empty claim were begin, entry guard, Ready range, final guard, commit and reset. Both physical transactions use a full rollback on error and omit savepoints. When `SKIP LOCKED` omits dependencies, up to two additional nonlocking existence probes distinguish contention from a corrupt dangling reference. These details are specific to the PostgreSQL adapter. [SQL operations](../../src/metaserver/sql/store.cc) · [Claim](../../src/metaserver/background/work_claim.cc) · [Receipt](../../src/metaserver/seal_receipts.cc)
+
+After A commits, Photon lanes issue CS calls without a SQL lease. First-attempt, ordinary Seals for one disk can share a packet. A warm connection serves that disk directly. A cold connection resolves the node/disk through RS. The MS records a successful bit against that slot's bound UID, revision and expected physical end. Unconfirmed bits take individual reconciliation and a later attempt. An unsupported batch RPC falls back to individual calls. The coordinator flushes collected results when the wave completes, the page fills or 10 ms elapse with work to flush. [Packet selection](../../src/metaserver/background/work_claim.cc) · [Disk execution](../../src/metaserver/background/physical_executor.cc) · [Connection ownership](../../src/metaserver/control_disks.cc)
+
+The receipt transaction rechecks generation, Group decision, target, durable evidence and physical EOF under fresh locks. Another MS can replace an expired claim while a disk call is outstanding. A late owner cannot publish proof for the newer claim. A lost claim acknowledgement leaves the slot recoverable at lease expiry. A lost receipt acknowledgement leaves either a completed Group and task or a claim that can expire and be replayed. The healthy batch can retry Busy up to three times within its deadline. Individual failures, Fence, Check, Repair and Install use `RecordWork` and their own evidence checks. Failed current work is rescheduled with backoff as appropriate. [Claim and generation checks](../../src/metaserver/seal_receipts.cc) · [Domain-specific reconciliation](../../src/metaserver/maintenance.cc)
+
+The two Group reads protect different decisions. The claim checks that MS may still send the physical operation to that bound unit. The receipt rechecks the Group after the RPC and merges proofs against the latest committed sibling bits. A stale in-memory Group can contain both an obsolete binding and an incomplete set of sibling confirmations. Merging statements must preserve these two checks on either side of CS execution.
+
+### Which maintenance work goes through this queue
+
+| Owning loop or action | Source of work and completion |
+|---|---|
+| `MetaServer::RunCatalogLoop` | Calls `Service::Maintain` to expire sessions and turn released prefixes or detached Groups into bounded physical work. The physical coordinator can also receive tasks directly from the transaction publishing a Blob decision. |
+| Seal | An ordinary first attempt can use a same-disk packet. A healthy finalization merges slot confirmations by Group. Binding admission and writer recovery use an individual decision and its proof. |
+| Fence and VerifyTail | The closer records operation- and writer-specific evidence. Its domain handler decides whether the frozen evidence and tail are sufficient to publish the previous writer's extent. |
+| CheckChunk, Install, Repair and Cleanup | A check examines the specified physical binding. Isolation and spare selection use direct evidence and elapsed grace. Installation and verified repair can update the Group binding. Cleanup acts on the authorized old or staged unit. A failure to resolve RS is recorded separately from a directly observed disk failure. |
+| Trim, Delete and InspectCreation | The task carries the authorized range or the identity of the unit to remove. Its individual result advances the current decision or schedules a retry. |
+| `MetaServer::RunGcLoop` | An independent catalog-GC loop reclaims eligible metadata under its own budget. Completed physical Work can remain in the catalog after its Ready entry is gone. |
+
+Only the ordinary healthy Seal path has the measured nine-command result transaction. A single-item physical RPC can still contribute its proof to that batch. Individual reconciliation can also read the Blob, update incidents, schedule successor work or finish a pending writer transition in the same transaction. [Host loops](../../src/metaserver/metaserver.cc) · [Action definitions](../../include/kyte/meta/maintenance.h) · [Individual results](../../src/metaserver/maintenance.cc)
+
+### Opportunities for review
+
+| Candidate | Expected change on a healthy page | Invariant and acceptance check |
+|---|---|---|
+| Combine Ready deletion and catalog UPSERT in a data-modifying CTE | One fewer SQL command and one fewer network exchange in each nonempty transaction. Claim 10 → 9, receipt 9 → 8 with the current reset. | Inputs must touch disjoint keys in this command. New Ready expiry is strictly later than the deleted due key. Return and check the count of deleted rows. Roll back the whole page on mismatch. Test stale generation, a missing Ready key and ambiguous commit. [PostgreSQL data-modifying CTEs](https://www.postgresql.org/docs/15/queries-with.html#QUERIES-WITH-MODIFYING) |
+| Pipeline the receipt's two known lock reads on the same connection | Two commands, one network wait. Both key lists are available from the returned tickets before the Work query completes. | Preserve Work-before-Group locking and drain both protocol results. Validate every real row and binding after both reads. Claim discovers Group IDs by decoding Work, so it has an additional dependency. [libpq pipeline ordering](https://www.postgresql.org/docs/15/libpq-pipeline-mode.html) |
+| Fast empty check on the idle path | A single, guarded, indexed due-key probe can avoid the six-command empty transaction. A hit enters the existing claim transaction. | Use database time and a bounded next poll. A newly committed or newly unlocked ticket must become eligible on the next sweep. Measure idle query rate and wake latency independently of burst throughput. |
+| Narrow session reset to closed catalog transactions | Up to one fewer exchange for each successful eligible transaction. | Explicitly restrict eligible SQL, preserve reset for generic leases, and retire connections after an inconclusive exchange. A generic lease can hold advisory locks, settings and temporary objects. |
+| Revisit the final guard | The initial shared schema lock is held until commit. Bundling the final durability check with the final write is possible if failure aborts the transaction. | An actual PostgreSQL regression weakens synchronous commit during a write. A final check must still precede a confirmed commit. Client pipelining of a scalar check and unconditional COMMIT cannot enforce this rule. |
+
+A separate concurrency experiment can overlap one receipt transaction with the next independent claim on one MS. This would increase database concurrency even if the command count stays fixed. Compare marginal throughput, oldest due ticket and Close p99 on the same primary, under steady arrivals and conflicting Groups. The actual CS call stays between committed claim and receipt. [PostgreSQL guard and contention tests](../../tests/ut/postgres_metastore_test.cc) · [Single-MS measurements](../benchmarks/metaserver.md#postgres-prepared-physical)
 
 ### Baseline review at `56289ef`
 

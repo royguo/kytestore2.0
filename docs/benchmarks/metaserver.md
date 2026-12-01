@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 711e831 and f3e9a5b, PostgreSQL schema 22 | [Single-MS prepared statements, batch writes and task round trips](#postgres-prepared-physical) | 2026-12-01 |
 | 67440d4 and 5607d34, PostgreSQL schema 22 | [PostgreSQL and MS bottlenecks with explicit physical depth](#postgres-ms-attribution) | 2026-12-01 |
 | cebef77, PostgreSQL schema 22 | [Automatic physical depth by MS memory budget](#physical-memory-sizing) | 2026-12-01 |
 | e17d683 and 94fe8e9, PostgreSQL schema 22 | [Photon scheduling for physical maintenance](#photon-physical-scheduler) | 2026-12-01 |
@@ -45,6 +46,67 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="postgres-prepared-physical"></a>
+
+## Single-MS prepared statements and fixed-shape catalog writes
+
+On 2026-12-01, baseline `711e831` and experimental branch `perf/ms-pg-prepared-statements` at `f3e9a5b` used one MS, one RS and PostgreSQL 15.19. PGDATA and WAL occupied tmpfs with fsync, synchronous commit and full-page writes enabled. Clang 16 and libc++ release binaries used disjoint CPU sets for PG (eight physical cores), MS (six) and clients (two). Each process and database started fresh for each trial. There were 16 callers, 32 foreground MS RPC workers, eight foreground PG connections, one physical PG connection and a physical RPC depth of 128. The CS fixture returned immediate proofs for 128 disks on eight nodes. All rates below describe metadata and confirmations. [Harness](../../tests/benchmarks/metaserver_node_postgres.py)
+
+The seven-mode sweep and protocol timings used the experiment working tree before the final commit added the independent `arrays-reset` mode and tightened cleanup after explicit rollback. The successful catalog commit paths in those modes are the same. The independent array-only comparison below and the final native PostgreSQL tests used `f3e9a5b`.
+
+Each burst published 256 logical 4 GiB EC_UAW 4+2 Blobs with 512 KiB stripes, sixteen Groups per Blob and two redo slots per Group. Each successful trial verified 4,096 Groups and all 32,768 durable Seal decisions. The following columns are medians of five trials per configuration in rotating order. The whole-run rate is measured from the first request through the last durable confirmation. Drain throughput counts only outstanding tickets after the last foreground reply.
+
+| SQL and connection policy | Foreground Blobs/s | Durable Seals/s, whole run | Seals/s, drain | Close p99 (ms) |
+|---|---:|---:|---:|---:|
+| Main, unnamed statements and normal pool reset | 65.1 | 4,420 | 10,270 | 734 |
+| Named statements with normal pool reset | 62.7 | 4,235 | 9,495 | 803 |
+| Retain a successfully committed catalog session | 63.8 | 4,462 | 10,659 | 790 |
+| Retain session and cache numbered SQL text on the client | 62.9 | 4,406 | 10,355 | 805 |
+| Retain session and reuse named statements in PG | 66.6 | 4,798 | 11,922 | 780 |
+| Retain session and use fixed-shape array writes, unnamed | 73.1 | 4,960 | 11,227 | 658 |
+| Retain session and combine array writes with named statements | 72.2 | 5,006 | 11,778 | 723 |
+
+Production already caches a number of SQL templates by dialect. Its PostgreSQL driver numbers the parameters and sends an unnamed extended-protocol query per invocation. The named trial uses a bounded, per-connection plan cache, verifies parameter types, prepares cold statements and reuses confirmed names. A normal pool return executes `DISCARD ALL`, which drops those names. An eligible experimental lease contains only MS transaction-local catalog operations. Generic leases and unsuccessful transactions retain the normal reset. The single-command autocommit `CALL` for CreateBlob is unchanged in every arm. Named execution reduces repetitive parse and bind work. Lock acquisition, WAL, COMMIT and the wait for each SQL reply still apply. PostgreSQL chooses between custom and generic plans on its own. [Mainline PostgreSQL driver](../../src/metastore/postgres/session.cc) · [PostgreSQL PREPARE](https://www.postgresql.org/docs/15/sql-prepare.html) · [PostgreSQL DISCARD](https://www.postgresql.org/docs/15/sql-discard.html)
+
+The batch write uses one namespace and two binary `bytea[]` parameters holding keys and encoded row bodies. Every batch size executes the same `INSERT ... SELECT ... FROM unnest(...)` with the original conflict rule and transaction. A 256-row write takes three parameters in place of 768. With session reuse held constant, fixed-shape writes increased whole-run throughput by 11.2% and foreground throughput by 14.6%. The five paired rounds improved on both metrics. Adding named execution to the fixed-shape arm changed median whole-run throughput by a further 0.9%. With the original variable-size SQL and the same session policy, named execution improved whole-run throughput by 7.5% and drain throughput by 11.9%. [Per-trial results including failures](samples/metaserver/f3e9a5b-prepared-trials.csv) · [Array functions](https://www.postgresql.org/docs/15/functions-array.html)
+
+A second, independent A/B kept the original pool reset and unnamed queries in both arms. Five alternating paired burst trials isolated the change to batch writes. Foreground throughput and whole-run completions improved in every pair. Drain-only throughput changed little. This is the smallest candidate for review. [Paired samples](samples/metaserver/f3e9a5b-arrays-reset.csv)
+
+| Same session-reset policy | Foreground Blobs/s | Whole-run Seals/s | Drain Seals/s | Close p99 (ms) |
+|---|---:|---:|---:|---:|
+| Main | 64.8 | 4,486 | 10,655 | 811 |
+| Fixed-shape array writes | 74.7 | 4,904 | 10,738 | 612 |
+| Median change | +15.2% | +9.3% | +0.8% | −24.6% |
+
+**Workload sensitivity.** Three phase-separated trials per mode used 512 Blobs and two Groups per Blob, verifying 8,192 decisions each. Median Close throughput was 461/s on main, 618/s with named statements, 500/s with arrays and 622/s with both. In a separate fixed-arrival test, each successful run offered 64 four-GiB Blobs/s for 16 seconds and verified all 131,072 decisions. Main completed two out of three runs. Its third returned `Busy` with cause `Conflict` at CreateBlob and produced no verified throughput. The combined arm completed all three, with a median of 64.02 foreground Blobs/s, 7,606 durable Seals/s including drain and 58 ms Close p99. The two successful main runs reached 8,105 and 6,339 durable Seals/s. A short offered rate and a final backlog cannot establish sustained capacity at the 8,192/s target.
+
+In the independent array-only comparison, main completed all three fixed-rate runs. One left 124,128 of 131,072 tickets at the last foreground reply and drained to a whole-run rate of 3,926/s. The fixed-shape candidate verified 8,162 and 8,112 durable Seals/s with 256 and 384 tickets remaining at the last reply. The other candidate run (round two) returned `Busy/Conflict` from CreateBlob. Both failing samples across the two sweeps recorded PG serialization errors (`40001`). The pressure policy admits at most 32 new tickets per 250 ms while the foreground pool stays saturated, or 128 tickets/s during that state. The sweep did not measure the fraction of each run spent in the pressure state. Capture that duration, overdue queue age and foreground latency together in a longer run before changing the quota. [Admission policy](../../src/metaserver/background/work_claim.cc) · [Array-only results](samples/metaserver/f3e9a5b-arrays-reset.csv)
+
+**Where a single MS waits.** We collected PostgreSQL parse, bind and execution durations for the physical coordinator's backend during a separate post-foreground drain. Foreground sessions, observer queries and unrelated PG processes are excluded from these duration sums. The phase is bounded by benchmark events. Logging overhead and unmeasured work between PG stages affect this diagnostic. In the uninstrumented five-round burst the main physical drain used a median of 0.84 total PG cores and 0.20 MS cores, versus 5.78 PG cores while the foreground was active.
+
+| Profiled backend | Remaining tickets | Drain wall (s) | PG parse + bind (s) | PG execute (s) | Share of wall in reported PG stages |
+|---|---:|---:|---:|---:|---:|
+| Main, first run | 32,416 | 3.332 | 0.498 | 1.676 | 65.2% |
+| Named + array | 32,480 | 3.006 | 0.079 | 1.709 | 59.5% |
+| Named, variable-size writes | 32,416 | 2.914 | 0.087 | 1.704 | 61.5% |
+| Main, repeat | 32,416 | 3.387 | 0.512 | 1.705 | 65.5% |
+
+Repeated parsing is measurable. Even after removing most of it, execution takes about 1.7 s per drain. Catalog UPSERTs account for 57.1–57.5% of total reported PG time in the two baseline profiles, the due scan 11.7–11.9% and deleting Ready entries 9.4–9.5%. The residual wall time includes libpq, local scheduling, encoding, socket and logging gaps. The single coordinator serializes its claim and proof transactions. Earlier shared-catalog trials with four coordinators on this primary reached 32,177 drain Seals/s. The primary's capacity with this workload exceeds the one-MS drain rate. Establishing its ceiling requires independently scaling SQL work on one MS while monitoring PG CPU, waits, WAL and foreground tail latency. [Backend timings](samples/metaserver/f3e9a5b-physical-timings.csv) · [Per-command protocol timings](samples/metaserver/f3e9a5b-physical-protocol.csv) · [Shared-catalog control](#postgres-ms-attribution) · [Task transaction commands and proposed reductions](../discussion/metaserver-background-work.md#postgresql-commands-for-an-ordinary-seal)
+
+To reproduce a mode on the experimental branch, use a fresh output filename for each run and the release build from that revision. Omit the environment variable on the baseline revision. Replace the example CPU IDs with one hardware thread per physical core on the test machine.
+
+```sh
+KYTE_TEST_PG_DATA_ROOT=/dev/shm KYTE_BENCH_PG_STATEMENTS=prepared-arrays \
+  python3 tests/benchmarks/metaserver_node_postgres.py --build build --output ms-prepared-arrays.csv \
+  --workload mixed --ms-instances 1 --clients 16 --blobs 256 --stripe-kib 512 --rpc-workers 32 \
+  --ms-pool-size 8 --physical-max-inflight 128 --pg-shared-buffers-mib 256 --pg-max-wal-mib 1024 \
+  --pg-cpus 0,2,4,6,8,10,12,14 --ms-cpus 16,18,20,22,24,26 --driver-cpus 28,30 --rounds 1
+```
+
+The experimental values are `reuse`, `text`, `prepared`, `prepared-reset`, `arrays`, `arrays-reset` and `prepared-arrays`. Use `--workload phases --blobs 512` for separate API phases or `--blobs 1024 --arrival-blobs-per-second 64` for the fixed-rate workload.
+
+Across the two sweeps, 73 of 75 timed trials verified every expected receipt, 2,932,736 confirmations in total. The two failed offered-load runs have empty rate fields in the published samples. Smoke tests and instrumented command traces are outside this count. The experimental native PostgreSQL unit case also covers reuse after checkout, cleanup after rollback and reconnect, parameter type changes, binary array contents, atomic rollback on a key collision, and two workers confirming the same Group. Inspect the candidate with `git show f3e9a5b:tests/ut/postgres_metastore_test.cc`. Clang/libc++ verification passed all 72 unified cases and all five chaos suites, including 90 MS trials and 19 real-process cluster scenarios. The installed C and C++ Blob examples also passed.
 
 <a id="postgres-ms-attribution"></a>
 
