@@ -53,7 +53,9 @@ class MetaServer {
                    meta::MetadataStore*);
   root::Result Bind();
   void RunMembershipLoop();
-  void RunMaintenanceLoop(bool physical);
+  bool WaitForMaintenanceTick();
+  void RunCatalogLoop();
+  void RunPhysicalLoop();
   void RunGcLoop();
   void Handle(int fd);
   Lifecycle lifecycle_;

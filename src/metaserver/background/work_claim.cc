@@ -33,6 +33,12 @@ bool WorkClaimWindow::Assign(const ReplicaWork& work) {
   return true;
 }
 
+bool Service::YieldToForeground() {
+  if (!store_.ForegroundBusy()) return false;
+  pressure_yields_.fetch_add(1, std::memory_order_relaxed);
+  return true;
+}
+
 Status Service::ClaimWork(const Call& c, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>& out) {
   bool advanced;
   return ClaimReady(c, worker, limit, out, advanced);
@@ -44,10 +50,11 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
   advanced = false;
   if (worker.empty() || !limit || limit > ServiceOptions::kMaxWorkClaim)
     return {KYTESTORE_INVALID_ARGUMENT, "invalid work request"};
-  // Only the queue scan may skip locked tickets. Revalidate each decision under its task and group locks.
+  // Skip contended dependencies and revalidate every dispatched decision under its task and group locks.
   std::vector<ReplicaWork> batch;
   const auto start = kytestore::SystemUtil::MonotonicMicros();
   auto next = StoreKey{Table::Ready};
+  uint64_t through = window ? window->through_us : 0;
   auto s = Transact(c, Access::ClaimWork, [&](Transaction& tx) -> Status {
     if (options_.claim_lease_us > UINT64_MAX - tx.NowMicros()) return {KYTESTORE_INTERNAL, "claim expiry overflow"};
     if (window) {
@@ -55,32 +62,46 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
       window->assignment.clear();
     }
     const size_t scan = window ? std::min(ServiceOptions::kMaxWorkClaim, 2 * limit + 8) : limit;
-    auto due =
-        tx.Range(window ? window->next : StoreKey{Table::Ready}, {Table::Ready, tx.NowMicros(), UINT64_MAX}, scan);
+    if (!through) through = tx.NowMicros();
+    auto due = tx.Range(window ? window->next : StoreKey{Table::Ready}, {Table::Ready, through, UINT64_MAX}, scan);
     std::vector<StoreKey> keys, removed;
     StorePage writes;
     keys.reserve(due.size());
-    for (const auto& [key, row] : due) keys.push_back({Table::Work, std::get<uint64_t>(row)});
-    tx.PrefetchWorkRows(Table::Work, keys);
+    for (const auto& [key, row] : due) {
+      const auto id = std::get<uint64_t>(row);
+      if (!id || key.index != id) return {KYTESTORE_CORRUPTION, "invalid Ready ticket identity"};
+      keys.push_back({Table::Work, id});
+    }
+    const auto busy_tasks = tx.PrefetchWorkRows(Table::Work, keys, true);
     std::vector<StoreKey> groups;
     groups.reserve(keys.size());
     for (const auto& key : keys)
-      groups.emplace_back(Table::Group, tx.Required<TaskRecord>(key).work.target.chunk.chunk_id);
+      if (!std::binary_search(busy_tasks.begin(), busy_tasks.end(), key))
+        groups.emplace_back(Table::Group, tx.Required<TaskRecord>(key).work.target.chunk.chunk_id);
     std::sort(groups.begin(), groups.end());
     groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
-    tx.PrefetchWorkRows(Table::Group, groups);
+    const auto busy_groups = tx.PrefetchWorkRows(Table::Group, groups, true);
+    busy_tasks_.fetch_add(busy_tasks.size(), std::memory_order_relaxed);
+    busy_groups_.fetch_add(busy_groups.size(), std::memory_order_relaxed);
     if (!due.empty()) last_due_age_us_.store(tx.NowMicros() - due.front().first.owner, std::memory_order_relaxed);
-    bool skipped = false;
     for (const auto& [key, row] : due) {
       // A disk with slow calls must not hide other disks behind it in the due-time index.
       next = key.index == UINT64_MAX ? StoreKey{Table::Ready, key.owner + 1}
                                      : StoreKey{Table::Ready, key.owner, key.index + 1};
 
       const auto id = std::get<uint64_t>(row);
-      auto task = tx.Required<TaskRecord>({Table::Work, id});
+      const StoreKey work_key{Table::Work, id};
+      if (std::binary_search(busy_tasks.begin(), busy_tasks.end(), work_key)) continue;
+      const auto& original = tx.Required<TaskRecord>(work_key);
+      if (original.complete || original.work.ticket.task_id != id ||
+          (original.work.ticket.claim_generation && original.expires != key.owner))
+        return {KYTESTORE_CORRUPTION, "Ready index disagrees with the work ticket"};
+      const StoreKey group_key{Table::Group, original.work.target.chunk.chunk_id};
+      if (std::binary_search(busy_groups.begin(), busy_groups.end(), group_key)) continue;
+      auto task = original;
 
       // Independent slots may share this group. Hold its current revision stable through the claim.
-      const auto& g = tx.Required<GroupRecord>({Table::Group, task.work.target.chunk.chunk_id});
+      const auto& g = tx.Required<GroupRecord>(group_key);
       if (!TaskCurrent(g, task.work)) {
         task.complete = true;
       } else {
@@ -97,10 +118,9 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
                                   now >= issue->first_failed_us &&
                                   now - issue->first_failed_us >= options_.missing_chunk_grace_us;
         }
-        if (window && !window->Assign(task.work)) {
-          skipped = true;
-          continue;
-        }
+        if (window && !window->Assign(task.work)) continue;
+        if (task.work.ticket.claim_generation == UINT64_MAX)
+          return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "work claim generation exhausted"};
         ++task.work.ticket.claim_generation;
         task.expires = tx.NowMicros() + options_.claim_lease_us;
         writes.emplace_back(StoreKey{Table::Ready, task.expires, id}, id);
@@ -110,9 +130,11 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
       writes.emplace_back(StoreKey{Table::Work, id}, std::move(task));
       if (batch.size() == limit) break;
     }
-    if (!skipped || due.empty() || (due.size() < scan && batch.size() < limit)) next = {Table::Ready};
+    // Walk forward over consumed and busy entries. Restart at the oldest due key after this finite sweep;
+    // arrivals and rows unlocked behind the cursor cannot be hidden by a continuously growing backlog.
+    if (due.empty() || (due.size() < scan && batch.size() < limit)) next = {Table::Ready};
     tx.EraseReady(removed);
-    tx.PutTickets(std::move(writes));
+    tx.PutWorkRows(std::move(writes));
     advanced = !removed.empty() || (window && next != StoreKey{Table::Ready});
     return {};
   });
@@ -120,6 +142,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
   work_stage_us_[Claim].fetch_add(kytestore::SystemUtil::MonotonicMicros() - start, std::memory_order_relaxed);
   if (window) {
     window->next = s.ok() ? std::move(next) : StoreKey{Table::Ready};
+    window->through_us = window->next == StoreKey{Table::Ready} ? 0 : through;
   }
   if (s.ok()) out = std::move(batch);
   return s;

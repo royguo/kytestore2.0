@@ -267,8 +267,12 @@ class Transaction {
     }
   }
   // Batch maintenance ticket I/O. Each removed Ready key is logged after commit.
-  virtual void PrefetchWorkRows(Table, std::span<const StoreKey>) const {}
-  virtual void PutTickets(StorePage rows) {
+  // With skip_busy, return the subset held by competing writers, in key order. A missing
+  // claim dependency indicates catalog corruption. Receipt callers perform their own stale-ticket checks.
+  virtual std::vector<StoreKey> PrefetchWorkRows(Table, std::span<const StoreKey>, bool skip_busy = false) const {
+    return {};
+  }
+  virtual void PutWorkRows(StorePage rows) {
     for (auto& [key, row] : rows) Put(std::move(key), std::move(row));
   }
   virtual void EraseReady(std::span<const StoreKey> keys) {
@@ -322,10 +326,10 @@ class MetadataStore {
  public:
   // ClaimWork only selects due tickets and changes their claims. It may skip busy tickets and observe
   // concurrent enqueues on the next poll. All catalog decisions still use serializable transactions.
-  enum class Access { Read, Write, ReadMap, ClaimWork, SealReceipts, GcRead, GcWrite };
+  enum class Access { Read, Write, ReadMap, ClaimWork, WorkResult, SealReceipts, CatalogMaintenance, GcRead, GcWrite };
   static constexpr bool Writable(Access access) {
-    return access == Access::Write || access == Access::ClaimWork || access == Access::SealReceipts ||
-           access == Access::GcWrite;
+    return access == Access::Write || access == Access::WorkResult || access == Access::ClaimWork ||
+           access == Access::SealReceipts || access == Access::CatalogMaintenance || access == Access::GcWrite;
   }
   static constexpr bool Collection(Access access) { return access == Access::GcRead || access == Access::GcWrite; }
   virtual ~MetadataStore() = default;
@@ -355,6 +359,14 @@ class MetadataStore {
   // Only existing tickets and their exact Group keys are touched. Hold exclusive locks through acknowledgement.
   virtual Status RunSealReceipts(const Call& c, const std::function<Status(Transaction&)>& fn) {
     return Run(c, true, fn);
+  }
+  // Advisory load sample. A physical coordinator can slow new claims while foreground connections are occupied.
+  virtual bool ForegroundBusy() const { return false; }
+  virtual Status RunCatalogMaintenance(const Call& call, const std::function<Status(Transaction&)>& action) {
+    return Run(call, true, action);
+  }
+  virtual Status RunWorkResult(const Call& call, const std::function<Status(Transaction&)>& action) {
+    return Run(call, true, action);
   }
   virtual Status RunWorkClaim(const Call& c, const std::function<Status(Transaction&)>& fn) { return Run(c, true, fn); }
   // Resolve the Blob, mapping and groups from one committed catalog view for the entire read.

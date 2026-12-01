@@ -19,6 +19,9 @@ class SqlMetadataStore final : public MetadataStore {
   Status Run(const Call&, bool writable, const std::function<Status(Transaction&)>&) override;
   Status Background(const Call&, bool writable, const std::function<Status(Transaction&)>&) override;
   Status RunSealReceipts(const Call&, const std::function<Status(Transaction&)>&) override;
+  bool ForegroundBusy() const override { return pool_.Saturated(); }
+  Status RunCatalogMaintenance(const Call&, const std::function<Status(Transaction&)>&) override;
+  Status RunWorkResult(const Call&, const std::function<Status(Transaction&)>&) override;
   Status RunWorkClaim(const Call&, const std::function<Status(Transaction&)>&) override;
   Status ReadOne(const Call&, const StoreKey&, std::optional<StoreRow>&) override;
   Status ReadMapSnapshot(const Call&, const std::function<Status(Transaction&)>&) override;
@@ -27,11 +30,13 @@ class SqlMetadataStore final : public MetadataStore {
   template <class Action>
   Status Execute(const Call&, Access, const Action&,
                  metastore::SqlSession::Isolation = metastore::SqlSession::Isolation::SessionDefault);
+  metastore::SqlPool& PoolFor(Access);
   Status Schema(bool apply);
   void LogFailure(const Call&, bool writable, const char* stage, const StoreFailure&);
   std::string endpoint_;
   bool postgres_;
   metastore::SqlPool pool_;
+  metastore::SqlPool physical_pool_;
   metastore::SqlPool background_pool_;
   uint64_t namespace_id_;
   std::array<kytestore::logging::RateLimit, 3> warnings_;

@@ -22,7 +22,14 @@ void Service::Retire(Transaction& tx, GroupRecord& g, bool batch_deletes) {
     g.chunk.uaw.reset();
   }
   StorePage tickets;
-  if (batch_deletes) tickets.reserve(3 * g.chunk.plan.replicas.size());
+  uint64_t next_delete = 0;
+  if (batch_deletes) {
+    const auto deletes = std::ranges::count_if(g.chunk.plan.replicas, [&](const ReplicaSlot& slot) {
+      return !g.delete_revisions[slot.slot] && !(slot.unique_id && g.freeze_operation_id && !g.durable[slot.slot]);
+    });
+    if (deletes) next_delete = ids_.TakeInTransaction(tx, IdKind::Task, deletes);
+    tickets.reserve(3 * deletes);
+  }
   for (const auto& slot : g.chunk.plan.replicas) {
     const auto i = slot.slot;
     if (g.delete_revisions[i]) continue;  // An existing UID-bound cleanup survives retirement.
@@ -34,8 +41,12 @@ void Service::Retire(Transaction& tx, GroupRecord& g, bool batch_deletes) {
     } else {
       // A missing UID requires discovery by creation tag. Publish fresh tickets and their two indexes
       // in the same transaction as the retired group, including when a suffix reuses its logical offsets.
-      Enqueue(tx, g, slot, DeleteWork{slot.unique_id ? 0 : g.creation_tag}, revision, 0,
-              batch_deletes ? &tickets : nullptr);
+      const DeleteWork remove{slot.unique_id ? 0 : g.creation_tag};
+      if (batch_deletes)
+        StoreWork(tx, {{next_delete++, 0, revision}, g.blob, {g.chunk.plan.key, slot}, remove}, tx.NowMicros(),
+                  &tickets);
+      else
+        Enqueue(tx, g, slot, remove, revision);
     }
   }
   if (!tickets.empty()) tx.InsertNew(std::move(tickets));
@@ -496,5 +507,49 @@ Status Service::ConfirmSync(const Call& call, const WriterPosition& position, co
   });
   if (s.ok()) out = result;
   return s;
+}
+Status Service::ApplyUnitReceipt(Transaction& tx, BlobRecord& b, GroupRecord& g, const ReplicaWork& w,
+                                 const UnitWorkReceipt* receipt) {
+  const auto& ticket = w.ticket;
+  const auto& target = w.target;
+  const auto i = target.replica.slot;
+  auto& bound = g.chunk.plan.replicas[i];
+  if (!ValidReceipt(receipt, ticket, target, bound, std::holds_alternative<DeleteWork>(w.action)))
+    return {KYTESTORE_CONFLICT, "missing durable instance receipt"};
+  const auto* deletion = std::get_if<DeleteWork>(&w.action);
+  if (deletion && !bound.unique_id &&
+      (!deletion->creation_tag || deletion->creation_tag != g.creation_tag || receipt->creation_tag != g.creation_tag ||
+       receipt->absent))
+    return {KYTESTORE_CONFLICT, "missing private creation evidence"};
+  if (const auto* seal = std::get_if<SealWork>(&w.action);
+      seal && !bound.unique_id && (!seal->admit || !seal->creation_tag || receipt->creation_tag != g.creation_tag))
+    return {KYTESTORE_CONFLICT, "unbound Seal lacks authorized creation evidence"};
+  if (!receipt->absent) bound.unique_id = receipt->target.replica.unique_id;
+  if (deletion) {
+    if (deletion->creation_tag) {
+      // Persist the observed local UID before a subsequent task can remove it.
+      g.delete_revisions[i] = g.NextDecision();
+      Enqueue(tx, g, bound, DeleteWork{}, g.delete_revisions[i]);
+    } else {
+      g.delete_revisions[i] = 0;
+    }
+  }
+  if (auto* seal = std::get_if<SealWork>(&w.action)) {
+    if (receipt->physical_end != seal->seal_length) return {KYTESTORE_CONFLICT, "wrong durable unit end"};
+    ConfirmSeal(g, i, seal->admit);
+    if (seal->admit && g.state == GroupState::Sealed) {
+      const auto bit = UINT64_C(1) << i;
+      auto issue = std::ranges::find(g.incidents, i, &SlotIncident::slot);
+      if (issue != g.incidents.end()) {
+        CancelSpare(tx, g, *issue, false);
+        g.incidents.erase(issue);
+      }
+      g.observations[i].reset();
+      g.chunk.eligible_slots |= bit;
+      g.isolated_slots &= ~bit;
+      PublishReplicaRoutes(tx, b, g);
+    }
+  }
+  return {};
 }
 }  // namespace kyte::meta

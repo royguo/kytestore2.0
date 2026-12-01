@@ -126,4 +126,47 @@ bool Service::RecoverUaw(Transaction& tx, GroupRecord& g) {
   }
   return true;
 }
+bool Service::ValidFence(const FenceReceipt& receipt, const ReplicaWorkTarget& target, const FenceWork& work) {
+  const auto& observed = receipt.fence.writer;
+  if ((!receipt.fence_revision && !receipt.absent) || observed.creation_tag != work.creation_tag ||
+      observed.freeze_operation_id != work.freeze_operation_id || observed.writer_epoch != work.writer_epoch ||
+      observed.redo_end != work.redo_end || observed.digest_from != work.digest_from ||
+      !BlobValidation::SameLayout(observed.layout, work.layout) || receipt.fence.target.chunk != target.chunk ||
+      !SameUnit(target.replica, receipt.fence.target.replica))
+    return false;
+  const auto& unit = receipt.stable;
+  if (receipt.absent)
+    return !target.replica.unique_id && !unit.unique_id && !unit.length && !receipt.redo && !work.redo_end;
+  if (!unit.unique_id || (target.replica.unique_id && target.replica.unique_id != unit.unique_id) ||
+      !unit.disposition.Valid() || unit.disposition.phase != kytestore::ChunkPhase::Frozen ||
+      unit.readable_end > unit.length || bool(work.redo_end) != bool(receipt.redo))
+    return false;
+  return !receipt.redo ||
+         (target.replica.role == UnitRole::Redo && work.redo_end <= unit.readable_end && receipt.redo->Valid(work));
+}
+
+Status Service::ApplyWriterProof(const BlobRecord& b, GroupRecord& g, const ReplicaWork& w,
+                                 const WorkEvidence& evidence) {
+  const auto& target = w.target;
+  const auto i = target.replica.slot;
+  auto& bound = g.chunk.plan.replicas[i];
+  if (auto* verify = std::get_if<VerifyTailWork>(&w.action)) {
+    auto* proof = std::get_if<VerifiedTail>(&evidence);
+    if (!proof || !b.recovering || b.active != target.chunk.chunk_id || b.epoch != verify->cut.epoch ||
+        proof->hashes.size() != size_t(g.chunk.plan.ec.data_units + g.chunk.plan.ec.parity_units) || !proof->matching ||
+        (proof->matching & ~verify->sources))
+      return {KYTESTORE_CONFLICT, "invalid frozen tail verification receipt"};
+    g.verified_tail = *proof;
+  } else if (auto* fence = std::get_if<FenceWork>(&w.action)) {
+    auto* f = std::get_if<FenceReceipt>(&evidence);
+    if (!f || !b.recovering || b.active != target.chunk.chunk_id || b.epoch != fence->writer_epoch ||
+        !ValidFence(*f, target, *fence))
+      return {KYTESTORE_CONFLICT, "invalid durable fence evidence"};
+    if (bound.unique_id && (f->absent || f->stable.unique_id != bound.unique_id))
+      return {KYTESTORE_CONFLICT, "private freeze instance changed"};
+    if (!f->absent) bound.unique_id = f->stable.unique_id;
+    g.fences[i] = *f;
+  }
+  return {};
+}
 }  // namespace kyte::meta

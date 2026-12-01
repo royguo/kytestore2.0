@@ -19,6 +19,7 @@ Service::Service(uint64_t namespace_id, MetadataStore& store, root::Membership& 
       gc_(store),
       roots_(roots),
       chunks_(chunks),
+      executor_(chunks),
       namespace_id_(namespace_id),
       options_(options),
       placement_(roots, options.placement_refresh_us),
@@ -43,6 +44,10 @@ Status Service::Transact(const Call& call, Access access, const std::function<St
     Status status;
     if (access == Access::SealReceipts)
       status = store_.RunSealReceipts(call, fn);
+    else if (access == Access::CatalogMaintenance)
+      status = store_.RunCatalogMaintenance(call, fn);
+    else if (access == Access::WorkResult)
+      status = store_.RunWorkResult(call, fn);
     else if (access == Access::ClaimWork)
       status = store_.RunWorkClaim(call, fn);
     else if (access == Access::ReadMap)

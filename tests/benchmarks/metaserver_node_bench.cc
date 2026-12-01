@@ -1,3 +1,5 @@
+#include <time.h>
+
 #include <algorithm>
 #include <atomic>
 #include <barrier>
@@ -194,15 +196,23 @@ class Workload {
   uint64_t expected_;
 };
 
+static double CpuSeconds(clockid_t clock) {
+  timespec time{};
+  if (clock_gettime(clock, &time) != 0) throw std::runtime_error("cannot sample benchmark CPU");
+  return time.tv_sec + time.tv_nsec * 1e-9;
+}
+
 // Start the clock before releasing the clients. Per-call latency includes any retry and server queueing.
-static void Measure(std::string_view phase, size_t callers, size_t count, auto action) {
+static double Measure(std::string_view phase, size_t callers, size_t count, auto action) {
   std::vector<std::thread> workers;
   std::vector<std::exception_ptr> errors(callers);
   std::vector<uint64_t> us(count);
+  std::vector<double> driver_cpu(callers);
   std::barrier gate(callers + 1);
   std::atomic<size_t> next{0};
   for (size_t t = 0; t != callers; ++t) {
     workers.emplace_back([&, t] {
+      const auto cpu = CpuSeconds(CLOCK_THREAD_CPUTIME_ID);
       gate.arrive_and_wait();
       try {
         for (size_t i; (i = next.fetch_add(1)) < count;) {
@@ -213,6 +223,7 @@ static void Measure(std::string_view phase, size_t callers, size_t count, auto a
       } catch (...) {
         errors[t] = std::current_exception();
       }
+      driver_cpu[t] = CpuSeconds(CLOCK_THREAD_CPUTIME_ID) - cpu;
     });
   }
   auto begin = Clock::now();
@@ -224,6 +235,7 @@ static void Measure(std::string_view phase, size_t callers, size_t count, auto a
   std::ranges::sort(us);
   std::cout << phase << ',' << count << ',' << sec << ',' << count / sec << ',' << us[(count - 1) / 2] << ','
             << us[(99 * count - 1) / 100] << std::endl;
+  return std::accumulate(driver_cpu.begin(), driver_cpu.end(), 0.0);
 }
 
 // Bind one MS to an empty catalog and wait for RS discovery before starting the clock. Timed mixed workloads drive
@@ -279,10 +291,12 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   Handle warm;
   work.Create(warm, count);
   std::vector<Handle> writers(count);
-  std::cout << "phase,completed,seconds,per_second,p50_us,p99_us\n";
+  std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
+  const auto process_cpu = CpuSeconds(CLOCK_PROCESS_CPUTIME_ID), coordinator_cpu = CpuSeconds(CLOCK_THREAD_CPUTIME_ID);
+  double driver_cpu = 0;
   const auto start = Clock::now();
   if (mixed) {
-    Measure("blob_lifecycle", clients, count, [&](size_t i) {
+    driver_cpu += Measure("blob_lifecycle", clients, count, [&](size_t i) {
       auto& w = writers[i];
       work.Create(w, i);
       work.Session(w);
@@ -295,15 +309,22 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
       work.Close(w);
     });
   } else {
-    Measure("create_blob", clients, count, [&](size_t i) { work.Create(writers[i], i); });
-    Measure("session", clients, count, [&](size_t i) { work.Session(writers[i]); });
-    Measure("open_first", clients, count, [&](size_t i) { work.Open(writers[i]); });
-    Measure("commit_first", clients, count, [&](size_t i) { work.Commit(writers[i]); });
-    Measure("prepare_next", clients, count, [&](size_t i) { work.Prepare(writers[i]); });
-    Measure("commit_next", clients, count, [&](size_t i) { work.Commit(writers[i]); });
-    Measure("close", clients, count, [&](size_t i) { work.Close(writers[i], false); });
-    Measure("end_session", clients, count, [&](size_t i) { work.EndSession(writers[i]); });
+    driver_cpu += Measure("create_blob", clients, count, [&](size_t i) { work.Create(writers[i], i); });
+    driver_cpu += Measure("session", clients, count, [&](size_t i) { work.Session(writers[i]); });
+    driver_cpu += Measure("open_first", clients, count, [&](size_t i) { work.Open(writers[i]); });
+    driver_cpu += Measure("commit_first", clients, count, [&](size_t i) { work.Commit(writers[i]); });
+    driver_cpu += Measure("prepare_next", clients, count, [&](size_t i) { work.Prepare(writers[i]); });
+    driver_cpu += Measure("commit_next", clients, count, [&](size_t i) { work.Commit(writers[i]); });
+    driver_cpu += Measure("close", clients, count, [&](size_t i) { work.Close(writers[i], false); });
+    driver_cpu += Measure("end_session", clients, count, [&](size_t i) { work.EndSession(writers[i]); });
   }
+  const auto ms_cpu = [&] {
+    return CpuSeconds(CLOCK_PROCESS_CPUTIME_ID) - process_cpu - driver_cpu -
+           (CpuSeconds(CLOCK_THREAD_CPUTIME_ID) - coordinator_cpu);
+  };
+  const auto foreground_end = Clock::now();
+  const double foreground_seconds = std::chrono::duration<double>(foreground_end - start).count();
+  const double foreground_cpu = ms_cpu();
   // Ready includes live claims until the receipt commits. Sample backlog once at foreground completion,
   // then verify every published group and every unit's durable receipt outside the clock.
   const size_t groups = count * (mixed ? 16 : 2), tickets = groups * 8;
@@ -330,9 +351,15 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   }
   auto end = Clock::now();
   const double total = std::chrono::duration<double>(end - start).count();
+  const double server_cpu = ms_cpu();
+  const double tail_seconds = std::chrono::duration<double>(end - foreground_end).count();
   const double drain = std::chrono::duration<double>(end - after_foreground).count();
   std::cout << "complete_groups," << groups << ',' << total << ',' << groups / total << ",,\n"
-            << "complete_seals," << tickets << ',' << total << ',' << tickets / total << ",,\n";
+            << "complete_seals," << tickets << ',' << total << ',' << tickets / total << ",,\n"
+            << "ms_cpu_cores,," << server_cpu << ',' << server_cpu / total << ",,\n"
+            << "ms_foreground_cpu_cores,," << foreground_cpu << ',' << foreground_cpu / foreground_seconds << ",,\n"
+            << "ms_drain_cpu_cores,," << server_cpu - foreground_cpu << ','
+            << (server_cpu - foreground_cpu) / tail_seconds << ",," << std::endl;
   if (remaining) std::cout << "drain_backlog," << remaining << ',' << drain << ',' << remaining / drain << ",,\n";
   std::cout << "max_sampled_due_age," << ready_samples << ',' << max_due_age_us / 1e6 << ",,,\n";
   for (const auto& w : writers) {

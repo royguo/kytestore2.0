@@ -20,6 +20,7 @@ struct WorkClaimWindow {
   std::vector<Target> busy;        // One target per RPC still executing from preceding claims.
   size_t free_lanes = 0;           // Execution lanes immediately available on this MS.
   StoreKey next{Table::Ready};     // Inclusive Ready key at which the next indexed scan starts.
+  uint64_t through_us = 0;         // Fixed due-time ceiling for this sweep. Zero starts a fresh sweep.
   std::vector<Packet> packets;     // New RPCs ordered by their first accepted ticket in the due scan.
   std::vector<size_t> assignment;  // Packet index of each accepted ticket in claim order.
 

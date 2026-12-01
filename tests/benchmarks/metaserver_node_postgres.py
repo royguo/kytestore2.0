@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
@@ -13,7 +14,29 @@ from run_rootserver import TEST_SCOPE, Report, expect, running
 from with_postgres import TemporaryPostgres
 
 
-def run_trial(build, env, options):
+def postgres_cpu(pid):
+    # Linux accounts waited-for children on the postmaster; include its still-running backends as well.
+    def ticks(process):
+        fields = Path(f"/proc/{process}/stat").read_text().rsplit(")", 1)[1].split()
+        return sum(int(v) for v in fields[11:15])
+    # A backend that exits while /proc is read moves its totals to the postmaster. Retry that boundary
+    # to avoid counting its CPU twice or omitting it. The fixture owns the entire instance.
+    for _ in range(8):
+        before = ticks(pid)
+        children = Path(f"/proc/{pid}/task/{pid}/children").read_text().split()
+        total = before
+        for child in children:
+            try:
+                total += ticks(child)
+            except (FileNotFoundError, ProcessLookupError):
+                break
+        else:
+            if ticks(pid) == before:
+                return total / os.sysconf("SC_CLK_TCK")
+    raise RuntimeError("could not sample the private PostgreSQL process tree")
+
+
+def run_trial(build, env, options, pg_pid):
     root = build / "kytestore_rootserver"
     subprocess.run([root, "schema", "apply", f"--cluster-id={TEST_SCOPE}"], env=env, check=True)
     with patch.dict(os.environ, env), running(root) as port:
@@ -34,8 +57,26 @@ def run_trial(build, env, options):
             benchmark_env["KYTE_BENCH_MS_RPC_WORKERS"] = str(options.rpc_workers)
         if options.ms_pool_size is not None:
             benchmark_env["KYTE_PG_POOL_SIZE"] = str(options.ms_pool_size)
-        result = subprocess.run(command, env=benchmark_env, stdout=subprocess.PIPE, text=True, check=True, timeout=240)
-    return list(csv.DictReader(result.stdout.splitlines()))
+        with subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True) as proc:
+            lines = []
+            timer = threading.Timer(240, proc.kill)
+            timer.start()
+            try:
+                for line in proc.stdout:
+                    lines.append(line)
+                    if line.startswith("phase,"):
+                        started = postgres_cpu(pg_pid)
+                    if line.startswith("complete_seals,"):
+                        pg_seconds = postgres_cpu(pg_pid) - started
+                        elapsed = float(line.split(",")[2])
+                if proc.wait() != 0:
+                    raise subprocess.CalledProcessError(proc.returncode, command)
+            finally:
+                timer.cancel()
+    rows = list(csv.DictReader(lines))
+    rows.append(dict(phase="pg_cpu_cores", completed="", seconds=pg_seconds, per_second=pg_seconds / elapsed,
+                     p50_us="", p99_us=""))
+    return rows
 
 
 def main():
@@ -70,7 +111,7 @@ def main():
         writer = None
         for trial in range(1, args.rounds + 1):
             with private_database(pg.env) as env:
-                rows = run_trial(build, env, args)
+                rows = run_trial(build, env, args, int((pg.data / "postmaster.pid").read_text().splitlines()[0]))
             for row in rows:
                 entry = dict(round=trial, workload=args.workload, clients=args.clients, blobs=args.blobs,
                              stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,

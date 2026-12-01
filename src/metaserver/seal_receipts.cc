@@ -22,7 +22,8 @@ void Service::ConfirmSeal(GroupRecord& g, size_t slot, bool admitting) {
 
 // The caller groups completions by Blob and Group. Validate against the locked tickets and current instance before
 // changing donor eligibility. Commit each touched group once, together with its tickets and indexes.
-Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed) {
+Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed, std::vector<size_t>& individual) {
+  individual.clear();
   return Transact(c, Access::SealReceipts, [&](Transaction& tx) -> Status {
     std::vector<StoreKey> tasks;
     for (const auto& item : completed) tasks.push_back({Table::Work, item.work.ticket.task_id});
@@ -33,13 +34,14 @@ Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed) {
       if (groups.empty() || groups.back() != group) groups.push_back(group);
     }
     tx.PrefetchWorkRows(Table::Group, groups);
-    return ApplySeals(tx, completed);
+    return ApplySeals(tx, completed, individual);
   });
 }
-Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results) {
+Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::vector<size_t>& individual) {
   std::vector<StoreKey> removed;
   StorePage updates;
-  std::vector<GroupRecord> changed_groups;
+  updates.reserve(results.size() * 2);
+  const auto* begin = results.data();
   while (!results.empty()) {
     const auto& first = results.front().work;
     const auto count = std::ranges::find_if(results,
@@ -52,7 +54,11 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results) {
     // A normal sealed predecessor cannot provide a fence for the active writer. Its donor update only needs
     // the Group lock; pending writer decisions are driven by their own fence, check and verification tickets.
     const auto* current = tx.Get<GroupRecord>({Table::Group, first.target.chunk.chunk_id});
-    if (!current) return {KYTESTORE_CONFLICT, "retired Seal group"};
+    if (!current) {
+      for (const auto& item : results.first(count)) individual.push_back(&item - begin);
+      results = results.subspan(count);
+      continue;
+    }
     auto g = *current;
     bool changed = false;
     for (const auto& item : results.first(count)) {
@@ -60,8 +66,10 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results) {
       const StoreKey key{Table::Work, w.ticket.task_id};
       const auto* original = tx.Get<TaskRecord>(key);
       if (!original || original->work.blob.low != w.blob.low || original->work.blob.high != w.blob.high ||
-          !SameClaim(*original, w.ticket, w.target))
-        return {KYTESTORE_CONFLICT, "superseded Seal claim"};
+          !SameClaim(*original, w.ticket, w.target)) {
+        individual.push_back(&item - begin);
+        continue;
+      }
       if (original->complete) continue;
       const auto* seal = std::get_if<SealWork>(&original->work.action);
       const auto* receipt = std::get_if<UnitWorkReceipt>(&item.evidence);
@@ -69,7 +77,8 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results) {
       if (!seal || seal->admit || !seal->freeze.Empty() || !TaskCurrent(g, original->work) ||
           !ValidReceipt(receipt, w.ticket, w.target, g.chunk.plan.replicas[slot], false) ||
           receipt->physical_end != seal->seal_length) {
-        return {KYTESTORE_CONFLICT, "invalid healthy Seal receipt"};
+        individual.push_back(&item - begin);
+        continue;
       }
       g.chunk.plan.replicas[slot].unique_id = receipt->target.replica.unique_id;
       ConfirmSeal(g, slot, false);
@@ -80,12 +89,11 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results) {
       updates.emplace_back(key, std::move(task));
       changed = true;
     }
-    if (changed) changed_groups.push_back(std::move(g));
+    if (changed) updates.emplace_back(StoreKey{Table::Group, first.target.chunk.chunk_id}, std::move(g));
     results = results.subspan(count);
   }
-  tx.SaveGroups(std::move(changed_groups));
   tx.EraseReady(removed);
-  tx.PutTickets(std::move(updates));
+  tx.PutWorkRows(std::move(updates));
   return {};
 }
 
@@ -106,16 +114,25 @@ Status Service::ReportResults(const Call& c, std::span<WorkResult> completed) {
   if (!healthy.empty()) {
     result = {KYTESTORE_DEADLINE_EXCEEDED, "Seal receipt deadline"};
     const v2::local::IoDeadline deadline(c.timeout_us);
+    std::vector<size_t> individual;
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
       Call retry = c;
       retry.timeout_us = deadline.Remaining();
       if (!retry.timeout_us) break;
-      result = RecordSeals(retry, healthy);
+      result = RecordSeals(retry, healthy, individual);
       if (result.code != KYTESTORE_BUSY) break;
     }
     if (result.ok()) {
-      healthy_batches_.fetch_add(1, std::memory_order_relaxed);
-      healthy_receipts_.fetch_add(healthy.size(), std::memory_order_relaxed);
+      // Only the exceptional proofs need the individual reconciliation transaction. Reordering is local
+      // to the coordinator and happens after commit so a failed attempt cannot change its retry input.
+      size_t accepted = healthy.size();
+      for (auto i = individual.rbegin(); i != individual.rend(); ++i) std::swap(healthy[*i], healthy[--accepted]);
+      ordinary = completed.begin() + accepted;
+      healthy = healthy.first(accepted);
+      if (accepted) {
+        healthy_batches_.fetch_add(1, std::memory_order_relaxed);
+        healthy_receipts_.fetch_add(accepted, std::memory_order_relaxed);
+      }
     }
     if (result.code == KYTESTORE_CONFLICT || result.code == KYTESTORE_NOT_FOUND) {
       ordinary = completed.begin();

@@ -4,6 +4,7 @@
 #include <barrier>
 #include <cassert>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <thread>
 
@@ -20,6 +21,65 @@ static thread_local bool lose_commit_reply = false;
 static thread_local bool lose_create_reply = false;
 static thread_local unsigned* command_count = nullptr;
 static thread_local unsigned* begin_count = nullptr;
+
+// A hot Group or task must leave other decisions claimable. The blocked ticket retains its original
+// generation until release. Missing dependencies are a catalog error and roll back the whole page.
+static void IndependentWorkClaims(MetaStoreOptions config) {
+  config.pool_size = 1;
+  using namespace std::chrono_literals;
+  for (auto table : {Table::Group, Table::Work}) {
+    const uint64_t scope = table == Table::Group ? 175 : 176;
+    SqlMetadataStore writer(config, scope), claimant(config, scope);
+    Fixture f(writer, claimant, scope);
+    f.call.timeout_us = 10'000'000;
+    f.options.claim_lease_us = 30'000'000;
+    f.Restart();
+    const auto blob = f.SeedSealedGroup("locked");
+    f.SeedSealedGroup("independent");
+    ReadView view;
+    Ok(f.a->GetChunks(f.call, blob, {0, 1}, view));
+    StoreKey target{table, view.chunks.front().plan.key.chunk_id};
+    if (table == Table::Work)
+      Ok(writer.Run(f.call, false, [&](Transaction& tx) -> Status {
+        target.owner = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1).front().index;
+        return {};
+      }));
+    std::promise<void> locked, release;
+    auto unblock = release.get_future();
+    auto holding = std::async(std::launch::async, [&] {
+      return writer.Run(f.call, true, [&](Transaction& tx) -> Status {
+        assert(tx.Find(target));
+        locked.set_value();
+        unblock.wait();
+        return {};
+      });
+    });
+    locked.get_future().wait();
+    std::vector<ReplicaWork> free, deferred;
+    auto claim = std::async(std::launch::async, [&] {
+      // Also claim using the same instance whose only foreground connection is held by the writer.
+      auto& service = table == Table::Group ? *f.b : *f.a;
+      return service.ClaimWork(f.call, "second", 6, free);
+    });
+    const bool independent = claim.wait_for(3s) == std::future_status::ready;
+    release.set_value();
+    Ok(holding.get());
+    Ok(claim.get());
+    assert(independent && free.size() == (table == Table::Group ? 3 : 5));
+    Ok(f.a->ClaimWork(f.call, "first", 6, deferred));
+    assert(deferred.size() + free.size() == 6);
+    for (const auto& w : deferred) {
+      assert((table == Table::Group ? w.target.chunk.chunk_id : w.ticket.task_id) == target.owner);
+      assert(w.ticket.claim_generation == 1);
+    }
+    // Insert an impossible ready index to exercise the difference between absence and lock contention.
+    Ok(writer.Run(f.call, true, [&](Transaction& tx) -> Status {
+      tx.Put({Table::Ready, 0, UINT64_MAX}, UINT64_MAX);
+      return {};
+    }));
+    assert(f.a->ClaimWork(f.call, "missing", 6, free).code == KYTESTORE_CORRUPTION && free.empty());
+  }
+}
 
 static void AtomicCreateContract(MetaStoreOptions config) {
   constexpr uint64_t scope = 71;
@@ -624,6 +684,7 @@ int Entry(int, char**) {
   assert(!first.CheckSchema().ok());
   Ok(first.ApplySchema());
   Ok(second.CheckSchema());
+  IndependentWorkClaims(config);
   AtomicCreateContract(config);
   GroupPublicationRetry(config);
   AtomicPrivateGroupPublication(config);

@@ -36,8 +36,15 @@ void ConcurrentWorkerSealContract(Fixture& f, MetadataStore& store) {
     reports.emplace_back([&, service] {
       start.arrive_and_wait();
       uint32_t processed = 0;
-      assert(service->ProcessReplicaWork(f.call, service == f.a.get() ? "ms-a" : "ms-b", 4, processed).ok());
-      assert(processed == 4);
+      const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+      while (processed < 4) {
+        uint32_t count = 0;
+        assert(service->ProcessReplicaWork(f.call, service == f.a.get() ? "ms-a" : "ms-b", 4 - processed, count).ok());
+        processed += count;
+        // A concurrent receipt may hold the Group exclusively. Production coordinators revisit skipped work.
+        if (!count) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        assert(std::chrono::steady_clock::now() < deadline);
+      }
     });
   }
   for (auto& t : reports) t.join();

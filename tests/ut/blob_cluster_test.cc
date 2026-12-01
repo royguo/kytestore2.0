@@ -8,7 +8,9 @@
 #include <set>
 #include <thread>
 
+#include "../../src/metaserver/chunk_control.h"
 #include "kyte/internal_chunk_client.h"
+#include "kyte/meta/service.h"
 #include "kyte/meta/sql_store.h"
 #include "kyte/protocol/uaw_redo.h"
 #include "kyte/root/client.h"
@@ -359,6 +361,7 @@ class Cluster {
     // The two outages partition the eligible set, so at least one forces failover.
     degraded(mirror, 0, {0, 1, 2, 3}, 0, "mirror", true, 2);
     degraded(mirror, 0, {4}, 0, "mirror");
+    VerifyReplicaTrim();
     VerifyPublishedEof();
     VerifySdkSharingAndBatching();
     VerifyUawSpare();
@@ -764,6 +767,72 @@ class Cluster {
     Ok(empty.promise.get_future().get());
     Ok(handle.MultiPRead(overlap, 1));
     assert(overlap[0].bytes_read == 7);
+  }
+
+  void VerifyReplicaTrim() {
+    constexpr size_t page = kytestore::protocol::kPayloadBytes;
+    BlobId id;
+    Ok(sdk_.CreateBlob({1U << 20, ReplicaType::Replica, "worker-trim", {}, 2}, id));
+    BlobHandle writer;
+    Ok(sdk_.OpenBlob(id, BlobOpenMode::Append, writer));
+    auto bytes = Payload(6 * page);
+    Write(writer, bytes, 0);
+    Ok(writer.Close());
+
+    // Submit the authoritative decision through the catalog. Only the standalone MS drives its physical tickets.
+    auto group = Groups(id).at(0);
+    std::vector<ChunkServerEndpoint> seeds;
+    Ok(kyte::root::MembershipPolicy::ParseEndpoints(address_, seeds));
+    kyte::root::RootServerClient roots(seeds);
+    ChunkControl disks(roots, address_, 1);
+    kyte::metastore::MetaStoreOptions config;
+    Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
+    SqlMetadataStore store(config, id.high);
+    Service catalog(id.high, store, roots, disks, {});
+    const Call call{id.high, 2'000'000};
+    const auto key = group.plan.key.chunk_id;
+    const std::array<DiscardedPages, 2> ranges{{{1, 1}, {3, 1}}};
+    TrimDecision trim;
+    Ok(catalog.RecordChunkTrim({call, {id.low, 913}}, key, group.seal_revision, ranges, trim));
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    for (;;) {
+      size_t complete = 0;
+      Ok(store.Run(call, false, [&](Transaction& tx) -> kyte::meta::Status {
+        for (const auto& [member, value] :
+             tx.Range(MetadataGc::MemberKey(id.low, key, 1), MetadataGc::MemberKey(id.low, key, UINT64_MAX), 32)) {
+          const auto& task = tx.Required<TaskRecord>({Table::Work, std::get<uint64_t>(value)});
+          if (task.work.Operation() == ReplicaWork::Trim && task.complete && task.last_error == KYTESTORE_OK)
+            ++complete;
+        }
+        return {};
+      }));
+      if (complete == group.plan.replicas.size()) break;
+      assert(std::chrono::steady_clock::now() < until);
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    for (const auto& slot : group.plan.replicas) {
+      ChunkSdkOptions options;
+      options.host = slot.endpoint.ip;
+      options.port = slot.endpoint.port;
+      options.target = slot.target;
+      ChunkSdk disk;
+      Ok(disk.Open(options));
+      // A discarded CS page can return zeros or a CRC failure. Every retained page still has its original bytes.
+      for (size_t i = 0; i < bytes.size() / page; ++i) {
+        std::string found;
+        const auto status = disk.ReadChunk(slot.unit_chunk_id, i * page, page, found);
+        if (i == 1 || i == 3) {
+          assert((status.ok() && found == std::string(page, '\0')) ||
+                 (status.code == KYTESTORE_CRC_FAILED && found.empty()));
+        } else {
+          Ok(status);
+          assert(found == bytes.substr(i * page, page));
+        }
+      }
+      ChunkInfo info;
+      Ok(disk.GetChunkInfo(slot.unit_chunk_id, info));
+      assert(info.health == KYTESTORE_HEALTH_HEALTHY && info.observed_size == bytes.size());
+    }
   }
 
   void VerifyPublishedEof() {

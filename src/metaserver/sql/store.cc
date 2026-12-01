@@ -17,12 +17,13 @@ using sql::RowCodec;
 
 class SqlTransaction final : public Transaction {
  public:
-  SqlTransaction(SqlSession& db, uint64_t ns, MetadataStore::Access access)
+  SqlTransaction(SqlSession& db, uint64_t ns, MetadataStore::Access access, std::optional<uint64_t> clock = {})
       : db_(db),
         ns_(ns),
         access_(access),
         writable_(MetadataStore::Writable(access)),
-        background_(MetadataStore::Collection(access)) {}
+        yield_locks_(MetadataStore::Collection(access) || access == MetadataStore::Access::CatalogMaintenance),
+        clock_(clock) {}
   static Status Storage(metastore::Result r) {
     // Missing SQL objects describe an unavailable schema. Only a successful SELECT can prove absence.
     if (r.code == metastore::Code::kNotFound) {
@@ -45,6 +46,23 @@ class SqlTransaction final : public Transaction {
     SqlRows rows;
     Require(db.Query((pin_schema ? pinned : sql).For(db), {}, rows));
     VerifyAuthority(db, rows, 2);
+  }
+  // Both physical transactions perform bounded, ordered primary-key work. On a fresh, rapidly growing
+  // Ready index, a bitmap plan can visit the entire backlog and sort before applying LIMIT. Scope this
+  // preference to the transaction; SDK queries, the GC and other pool users keep their own plans.
+  static uint64_t PinPhysicalPage(SqlSession& db) {
+    static const metastore::SqlStatement start([](const metastore::SqlDialect& d) {
+      return "SELECT " + d.Authority() +
+             ",(SELECT version FROM kyte_schema_versions WHERE component='metaserver' FOR SHARE)," + d.Clock() +
+             ",set_config('enable_bitmapscan','off',true)";
+    });
+    SqlRows rows;
+    Require(db.Query(start.For(db), {}, rows));
+    VerifyAuthority(db, rows, 4);
+    uint64_t now = 0;
+    if (!rows[0][2] || !kytestore::SystemUtil::ParseUnsigned(*rows[0][2], now) || !now)
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid SQL lease clock"}};
+    return now;
   }
   static void VerifyAuthority(SqlSession& db, const SqlRows& rows, size_t columns) {
     Require(db.CheckAuthority(rows));
@@ -81,7 +99,7 @@ class SqlTransaction final : public Transaction {
     auto sql = shared;
     if (NonlockingRead()) sql = read;
     if (writable_ && !(access_ == MetadataStore::Access::ClaimWork && key.table == Table::Group))
-      sql = background_ ? try_update : update;
+      sql = yield_locks_ ? try_update : update;
     Require(db_.QueryBytes(sql, {ns_, SqlBytes{encoded}}, rows));
     auto& value = cache_[key];
     if (rows.empty()) return nullptr;
@@ -187,27 +205,43 @@ class SqlTransaction final : public Transaction {
     for (auto& g : groups) rows.emplace_back(StoreKey{Table::Group, g.chunk.plan.key.chunk_id}, std::move(g));
     WriteRows(std::move(rows), true);
   }
-  void PutTickets(StorePage rows) override {
+  void PutWorkRows(StorePage rows) override {
     for (const auto& [key, row] : rows)
-      if (key.table != Table::Work && key.table != Table::Ready) RecordFormat::Invalid();
+      if (key.table != Table::Work && key.table != Table::Ready &&
+          !(access_ == MetadataStore::Access::SealReceipts && key.table == Table::Group))
+        RecordFormat::Invalid();
     WriteRows(std::move(rows), true);
   }
-  void PrefetchWorkRows(Table table, std::span<const StoreKey> keys) const override {
+  std::vector<StoreKey> PrefetchWorkRows(Table table, std::span<const StoreKey> keys, bool skip_busy) const override {
     if (table != Table::Work && table != Table::Group) RecordFormat::Invalid();
-    if (keys.empty()) return;
+    if (keys.empty()) return {};
     std::vector<std::string> encoded;
     std::vector<metastore::SqlParam> params;
     auto predicate = KeyList(table, keys, encoded, params);
-    const auto lock =
-        table == Table::Group && access_ == MetadataStore::Access::ClaimWork ? " FOR SHARE" : " FOR UPDATE";
+    const auto lock = table == Table::Group && skip_busy ? " FOR SHARE" : " FOR UPDATE";
     SqlRows rows;
-    Require(db_.QueryBytesBound(
-        "SELECT record_key,body FROM ms_records WHERE " + predicate + " ORDER BY record_key" + lock, params, rows));
+    Require(db_.QueryBytesBound("SELECT record_key,body FROM ms_records WHERE " + predicate + " ORDER BY record_key" +
+                                    lock + (skip_busy ? " SKIP LOCKED" : ""),
+                                params, rows));
     for (const auto& row : rows) {
       if (row.size() != 2 || !row[0] || !row[1]) RecordFormat::Invalid();
       const auto key = RowCodec::ReadKey(*row[0]);
       cache_.insert_or_assign(key, Decode(key, *row[0], *row[1]));
     }
+    if (!skip_busy || rows.size() == keys.size()) return {};
+    std::vector<StoreKey> busy;
+    for (const auto& key : keys)
+      if (!cache_.contains(key)) busy.push_back(key);
+    if (busy.empty()) RecordFormat::Invalid();
+    std::sort(busy.begin(), busy.end());
+    // The Ready lock pins the dependency. A plain READ COMMITTED probe sees a locked row without waiting;
+    // a committed dangling reference must surface as corruption instead of circulating forever.
+    encoded.clear();
+    params.clear();
+    predicate = KeyList(table, busy, encoded, params);
+    Require(db_.QueryBytesBound("SELECT record_key FROM ms_records WHERE " + predicate, params, rows));
+    if (rows.size() != busy.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "missing work claim dependency"}};
+    return busy;
   }
   void EraseReady(std::span<const StoreKey> keys) override {
     if (keys.empty()) return;
@@ -257,6 +291,8 @@ class SqlTransaction final : public Transaction {
     return affected != 0;
   }
   void RollbackWrites() override {
+    if (access_ == MetadataStore::Access::ClaimWork || access_ == MetadataStore::Access::SealReceipts)
+      throw StoreFailure{{KYTESTORE_INTERNAL, "physical work requires full transaction rollback"}};
     if (!savepoint_) return;
     Require(db_.RollbackToSavepoint());
     // Preserve pointers to unrelated rows. Only rows modified since the savepoint changed visibility.
@@ -325,7 +361,7 @@ class SqlTransaction final : public Transaction {
     if (access_ == MetadataStore::Access::ClaimWork) return sql.claim;
     if (NonlockingRead()) return sql.snapshot;
     if (!writable_) return sql.shared;
-    return background_ ? sql.nowait : sql.update;
+    return yield_locks_ ? sql.nowait : sql.update;
   }
   bool NonlockingRead() const {
     return access_ == MetadataStore::Access::ReadMap || access_ == MetadataStore::Access::GcRead;
@@ -345,6 +381,9 @@ class SqlTransaction final : public Transaction {
     if (!writable_) throw StoreFailure{{KYTESTORE_CONFLICT, "write in a read-only MS transaction"}};
     if (access_ == MetadataStore::Access::ClaimWork && key.table != Table::Ready && key.table != Table::Work)
       throw StoreFailure{{KYTESTORE_INTERNAL, "work claim may only update tickets and their ready indexes"}};
+    // Claims and healthy receipts commit their entire page or roll back. They never retain an operation
+    // rejection inside a partially undone transaction.
+    if (access_ == MetadataStore::Access::ClaimWork || access_ == MetadataStore::Access::SealReceipts) return;
     if (!savepoint_) {
       Require(db_.Savepoint());
       savepoint_ = true;
@@ -355,7 +394,7 @@ class SqlTransaction final : public Transaction {
   const uint64_t ns_;
   const MetadataStore::Access access_;
   const bool writable_;
-  const bool background_;
+  const bool yield_locks_;
   bool savepoint_ = false;
   mutable size_t read_bytes_ = 0;
   mutable std::optional<uint64_t> clock_;
@@ -367,6 +406,13 @@ SqlMetadataStore::SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t
     : endpoint_(options.backend + "://" + options.host + ":" + std::to_string(options.Port()) + "/" + options.database),
       postgres_(options.backend == "postgres"),
       pool_(options, metastore::SqlPool::Isolation::Serializable),
+      physical_pool_(
+          [&] {
+            auto physical = options;
+            physical.pool_size = 1;  // The coordinator owns one catalog transaction at a time.
+            return physical;
+          }(),
+          metastore::SqlPool::Isolation::Serializable),
       background_pool_(
           [&] {
             options.pool_size = 1;
@@ -524,6 +570,26 @@ Status SqlMetadataStore::RunSealReceipts(const Call& call, const std::function<S
   // FOR UPDATE and add our slots. No range or absence check participates in this decision.
   return Execute(call, Access::SealReceipts, action, SqlSession::Isolation::ReadCommittedWrite);
 }
+metastore::SqlPool& SqlMetadataStore::PoolFor(Access access) {
+  switch (access) {
+    case Access::ClaimWork:
+    case Access::SealReceipts:
+    case Access::WorkResult:
+      return physical_pool_;
+    case Access::CatalogMaintenance:
+    case Access::GcRead:
+    case Access::GcWrite:
+      return background_pool_;
+    default:
+      return pool_;
+  }
+}
+Status SqlMetadataStore::RunCatalogMaintenance(const Call& call, const std::function<Status(Transaction&)>& action) {
+  return Execute(call, Access::CatalogMaintenance, action, SqlSession::Isolation::Serializable);
+}
+Status SqlMetadataStore::RunWorkResult(const Call& call, const std::function<Status(Transaction&)>& action) {
+  return Execute(call, Access::WorkResult, action);
+}
 Status SqlMetadataStore::RunWorkClaim(const Call& call, const std::function<Status(Transaction&)>& action) {
   return Execute(call, Access::ClaimWork, action);
 }
@@ -560,7 +626,8 @@ Status SqlMetadataStore::Execute(const Call& call, Access access, const Action& 
   const char* stage = "acquire";
   try {
     std::unique_ptr<SqlSession> db;
-    SqlTransaction::Require((background ? background_pool_ : pool_).Acquire(db));
+    auto& pool = PoolFor(access);
+    SqlTransaction::Require(pool.Acquire(db));
     stage = "begin";
     if (access == Access::GcWrite) isolation = SqlSession::Isolation::Serializable;
     if (access == Access::ClaimWork) isolation = SqlSession::Isolation::ReadCommittedWrite;
@@ -570,9 +637,13 @@ Status SqlMetadataStore::Execute(const Call& call, Access access, const Action& 
     // PostgreSQL serializable SELECTs use a snapshot. Hold the version row across a decision so a schema
     // publication cannot race its commit. InnoDB already locks plain reads at SERIALIZABLE.
     const bool pin_schema = db->Postgres() || access == Access::ClaimWork || access == Access::ReadMap;
-    SqlTransaction::Authority(*db, pin_schema);
+    std::optional<uint64_t> now;
+    if (db->Postgres() && (access == Access::ClaimWork || access == Access::SealReceipts))
+      now = SqlTransaction::PinPhysicalPage(*db);
+    else
+      SqlTransaction::Authority(*db, pin_schema);
     if (expired()) return timeout;
-    SqlTransaction tx(*db, namespace_id_, access);
+    SqlTransaction tx(*db, namespace_id_, access, now);
     stage = "records";
     auto result = action(tx);
     // Check the primary again after lock waits, before publishing either data or a business rejection.

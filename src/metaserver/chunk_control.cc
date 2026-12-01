@@ -66,7 +66,12 @@ Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEv
   auto* seal = std::get_if<SealWork>(&work.action);
   const auto* remove = std::get_if<DeleteWork>(&work.action);
   const auto* repair = std::get_if<RepairWork>(&work.action);
-  if (!seal && !remove && !repair) return {KYTESTORE_UNSUPPORTED, "physical maintenance operation unavailable"};
+  const auto* trim = std::get_if<TrimDecision>(&work.action);
+  if (trim && (slot.role != UnitRole::Replica || !trim->revision || trim->revision != work.ticket.decision_revision ||
+               trim->ranges.empty()))
+    return {KYTESTORE_CONFLICT, "invalid replica Trim decision"};
+  if (!seal && !remove && !repair && !trim)
+    return {KYTESTORE_UNSUPPORTED, "physical maintenance operation unavailable"};
   if (!slot.unique_id && !(remove && remove->creation_tag) && !(seal && seal->admit && seal->creation_tag))
     return {KYTESTORE_CONFLICT, "unbound unit requires a private creation tag"};
   PhysicalAttempt attempt(call.timeout_us);
@@ -95,7 +100,17 @@ Status ChunkControl::ApplyWork(const Call& call, const ReplicaWork& work, WorkEv
     return {};
   }
   UnitWorkReceipt receipt{work.target, work.ticket.decision_revision, 0, true};
-  if (remove && remove->creation_tag) {
+  if (trim) {
+    constexpr uint64_t payload = kytestore::protocol::kPayloadBytes;
+    for (const auto& pages : trim->ranges) {
+      if (!pages.count || pages.first > UINT64_MAX / payload || pages.count > UINT64_MAX / payload - pages.first)
+        return {KYTESTORE_OUT_OF_RANGE, "invalid logical Trim range"};
+      if (!attempt.limit.Remaining()) return {KYTESTORE_DEADLINE_EXCEEDED, "replica Trim deadline"};
+      // Replaying after a partial trim is harmless for this UID. A receipt covers every decided range.
+      s = disk->TrimChunk(slot.unit_chunk_id, slot.unique_id, pages.first * payload, pages.count * payload);
+      if (!s.ok()) return s;
+    }
+  } else if (remove && remove->creation_tag) {
     if (slot.unique_id) return {KYTESTORE_CONFLICT, "creation probe target already bound"};
     kytestore::ChunkInfo info{};
     s = disk->InspectCreation(slot.unit_chunk_id, remove->creation_tag, info);

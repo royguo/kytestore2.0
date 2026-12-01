@@ -8,44 +8,15 @@
 #include "kyte/meta/group_grant_policy.h"
 #include "kyte/meta/id_allocator.h"
 #include "kyte/meta/metadata_gc.h"
+#include "kyte/meta/physical_work.h"
 #include "kyte/meta/placement_directory.h"
+#include "kyte/meta/service_options.h"
 #include "kyte/meta/store.h"
 #include "kyte/root/membership.h"
-#include "kytestore/client/chunk_profile.h"
 
 namespace kyte::meta {
-class PhysicalWorker;
-struct WorkClaimWindow;
-struct ServiceOptions {
-  uint64_t session_lease_us = 60000000;  // Writer session lifetime in microseconds.
-  uint64_t claim_lease_us = 5000000;     // Lifetime of a worker claim in microseconds.
-  uint64_t unit_capacity =
-      kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;  // Default usable bytes in one physical Chunk.
-  uint64_t redo_capacity =
-      kytestore::client::ChunkCreateProfile::kDefaultCapacityBytes;  // Maximum bytes available to one redo Chunk.
-  uint32_t writer_group_window = GroupGrant::kMaxWindow;  // Upper bound on adaptive grants. Zero publishes each Group.
-  uint32_t page_size = 64;                                // Default number of entries in a metadata page.
-  bool enable_uaw = true;                                 // Allow EC_UAW allocations.
-  uint64_t missing_chunk_grace_us = 60'000'000;  // Minimum failure duration before spare replacement in microseconds.
-  uint64_t placement_refresh_us = 5'000'000;     // Interval between placement-directory refreshes in microseconds.
-  uint64_t id_batch_size =
-      1'000'000;  // IDs per background refill. A wider contiguous request raises that refill's size.
-  uint64_t id_low_watermark = 100'000;  // Remaining IDs that trigger prefetch. Zero refills on exhaustion.
-  static constexpr unsigned kMaxPhysicalWorkers = 32;
-  static constexpr uint32_t kMaxWorkClaim = 256;  // Maximum tickets in one physical claim transaction and local page.
-  unsigned physical_workers = 16;  // Maximum concurrent blocking control calls per MS, independent of SDK workers.
-  static constexpr unsigned kPhysicalPerDisk = 2;  // Concurrent maintenance calls admitted per healthy target disk.
-  static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
-  static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;
-  static constexpr uint64_t kUnboundProbeRetryMaxUs = 1'800'000'000;
-  constexpr uint64_t PlacementWalkBudgetUs() const noexcept {
-    return std::max(root::LeasePolicy::kRpcTimeoutUs, 2 * placement_refresh_us);
-  }
-  bool Valid() const;
-};
-
 // The three injected dependencies outlive the service. All authoritative state belongs to the store.
-class Service final : public BlobMetadataClient, public MaintenanceClient {
+class Service final : public BlobMetadataClient, public MaintenanceClient, public PhysicalWorkQueue {
  public:
   Service(uint64_t namespace_id, MetadataStore&, root::Membership&, ChunkControlClient&, ServiceOptions);
   std::string WorkMetricsText() const;
@@ -109,18 +80,15 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status InspectInventory(const Call&, const DiskSession&, uint64_t generation, std::optional<uint64_t> after,
                           uint32_t limit, InventoryPage&);
 
+  bool YieldToForeground() override;
+  PhysicalExecutor& Executor() noexcept { return executor_; }
+  Status ClaimReady(const Call&, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>&, bool& advanced,
+                    WorkClaimWindow* window = nullptr) override;
+  Status ReportResults(const Call&, std::span<WorkResult>) override;
+
  private:
-  friend class PhysicalWorker;
-  struct WorkResult {
-    ReplicaWork work;       // Claimed decision and bound local instance.
-    Status executed;        // Physical attempt outcome, including dependency failures.
-    WorkEvidence evidence;  // CS observation attached to this attempt.
-  };
-  void ExecuteBatch(const Call&, std::span<WorkResult>);
-  void ExecuteWork(const Call&, WorkResult&);
-  Status ReportResults(const Call&, std::span<WorkResult>);
-  Status RecordSeals(const Call&, std::span<WorkResult>);
-  static Status ApplySeals(Transaction&, std::span<WorkResult>);
+  Status RecordSeals(const Call&, std::span<WorkResult>, std::vector<size_t>& individual);
+  static Status ApplySeals(Transaction&, std::span<WorkResult>, std::vector<size_t>& individual);
   static bool SameClaim(const TaskRecord&, const WorkTicket&, const ReplicaWorkTarget&);
   static bool ValidReceipt(const UnitWorkReceipt*, const WorkTicket&, const ReplicaWorkTarget&, const ReplicaSlot&,
                            bool deletion);
@@ -253,8 +221,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   void ScheduleRepair(Transaction&, GroupRecord&, size_t);
   Status AdoptRepair(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWorkTarget&, const RepairWork&,
                      const ReplicaObservation*);
-  Status ClaimReady(const Call&, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>&, bool& advanced,
-                    WorkClaimWindow* window = nullptr);
+  static Status ApplyWriterProof(const BlobRecord&, GroupRecord&, const ReplicaWork&, const WorkEvidence&);
+  Status ApplyUnitReceipt(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWork&, const UnitWorkReceipt*);
   static bool ValidFence(const FenceReceipt&, const ReplicaWorkTarget&, const FenceWork&);
   Status RepairDecision(const Call&, uint64_t, uint16_t, const kytestore::ChunkServerTarget*,
                         const std::optional<ReplicaRevisions>&, RepairView&);
@@ -274,12 +242,13 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   std::array<std::array<std::atomic<uint64_t>, OutcomeCount>, ReplicaWork::Count> work_attempts_{};
   enum WorkStage { Claim, Execute, Report, StageCount };
   std::array<std::atomic<uint64_t>, StageCount> work_stage_us_{}, work_stage_calls_{};
-  std::atomic<uint64_t> seal_rpc_batches_{}, seal_rpc_slots_{};
+  std::atomic<uint64_t> busy_tasks_{}, busy_groups_{}, pressure_yields_{};
   std::atomic<uint64_t> healthy_batches_{}, healthy_receipts_{}, last_due_age_us_{};
   MetadataStore& store_;
   MetadataGc gc_;
   root::Membership& roots_;
   ChunkControlClient& chunks_;
+  PhysicalExecutor executor_;
   const uint64_t namespace_id_;
   const ServiceOptions options_;
   PlacementDirectory placement_;

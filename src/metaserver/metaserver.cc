@@ -1,8 +1,8 @@
 #include "kyte/metaserver.h"
 
+#include "background/physical_worker.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
-#include "physical_worker.h"
 #ifdef KYTE_META_SQL
 #include "kyte/meta/sql_store.h"
 #endif
@@ -110,8 +110,8 @@ Status MetaServer::Start() {
     report_.interval_seconds = network_->heartbeat_interval_seconds;
     try {
       membership_thread_ = std::thread(&MetaServer::RunMembershipLoop, this);
-      scheduler_ = std::thread(&MetaServer::RunMaintenanceLoop, this, false);
-      physical_worker_ = std::thread(&MetaServer::RunMaintenanceLoop, this, true);
+      scheduler_ = std::thread(&MetaServer::RunCatalogLoop, this);
+      physical_worker_ = std::thread(&MetaServer::RunPhysicalLoop, this);
       gc_worker_ = std::thread(&MetaServer::RunGcLoop, this);
     } catch (const std::exception& e) {
       Stop();
@@ -172,30 +172,40 @@ void MetaServer::RunMembershipLoop() {
     } while (std::chrono::steady_clock::now() < next_heartbeat);
   }
 }
-void MetaServer::RunMaintenanceLoop(bool physical) {
-  constexpr uint32_t batch = 16;
-  const uint64_t attempt_us = physical ? std::min<uint64_t>(4'000'000, settings_.claim_lease_us / 2 + 1) : 1'000'000;
-  for (;;) {
+bool MetaServer::WaitForMaintenanceTick() {
+  std::unique_lock lock(stop_mutex_);
+  return !stop_cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_.load(); });
+}
+
+void MetaServer::RunCatalogLoop() {
+  do {
     if (auto* service = Api()) {
-      const meta::Call call{namespace_id_, attempt_us};
       try {
-        if (physical) {
-          meta::PhysicalWorker worker(*service, call, report_.instance_id, settings_.physical_workers);
-          worker.Run(stopping_);
-          return;
-        }
-        auto s = service->Maintain(call, batch);
+        auto s = service->Maintain({namespace_id_, 1'000'000}, 16);
         if (!s.ok())
-          LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s code=%s detail=%s", "scheduler",
-                              kytestore_status_label(s.code), s.message.c_str());
+          LOG_EVERY_N_SECONDS(WARNING, 10, "MS catalog maintenance code=%s detail=%s", kytestore_status_label(s.code),
+                              s.message.c_str());
       } catch (const std::exception& e) {
-        LOG_EVERY_N_SECONDS(WARNING, 10, "MS maintenance worker=%s error=%s", physical ? "physical" : "scheduler",
-                            e.what());
+        LOG_EVERY_N_SECONDS(WARNING, 10, "MS catalog maintenance error=%s", e.what());
       }
     }
-    std::unique_lock lock(stop_mutex_);
-    if (stop_cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_.load(); })) return;
-  }
+  } while (WaitForMaintenanceTick());
+}
+
+void MetaServer::RunPhysicalLoop() {
+  const auto attempt_us = std::min<uint64_t>(4'000'000, settings_.claim_lease_us / 2 + 1);
+  do {
+    if (auto* service = Api()) {
+      try {
+        meta::PhysicalWorker worker(*service, service->Executor(), {namespace_id_, attempt_us}, report_.instance_id,
+                                    settings_.physical_workers, settings_.claim_lease_us);
+        worker.Run(stopping_);
+        return;
+      } catch (const std::exception& e) {
+        LOG_EVERY_N_SECONDS(WARNING, 10, "MS physical worker error=%s", e.what());
+      }
+    }
+  } while (WaitForMaintenanceTick());
 }
 void MetaServer::RunGcLoop() {
   for (;;) {

@@ -1,10 +1,7 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
 #include "kyte/meta/service.h"
-#include "kyte/protocol/openmetrics_counters.h"
 #include "kytestore/log.h"
-#include "kytestore/system_util.h"
 
 namespace kyte::meta {
 uint64_t Service::Enqueue(Transaction& tx, const GroupRecord& g, const ReplicaSlot& slot,
@@ -64,25 +61,6 @@ bool Service::TaskCurrent(const GroupRecord& g, const ReplicaWork& w) {
     return (g.installation_watches & (UINT64_C(1) << slot)) && w.ticket.decision_revision == g.chunk.seal_revision;
   return repair && w.ticket.decision_revision == g.repair_revisions[slot];
 }
-bool Service::ValidFence(const FenceReceipt& receipt, const ReplicaWorkTarget& target, const FenceWork& work) {
-  const auto& observed = receipt.fence.writer;
-  if ((!receipt.fence_revision && !receipt.absent) || observed.creation_tag != work.creation_tag ||
-      observed.freeze_operation_id != work.freeze_operation_id || observed.writer_epoch != work.writer_epoch ||
-      observed.redo_end != work.redo_end || observed.digest_from != work.digest_from ||
-      !BlobValidation::SameLayout(observed.layout, work.layout) || receipt.fence.target.chunk != target.chunk ||
-      !SameUnit(target.replica, receipt.fence.target.replica))
-    return false;
-  const auto& unit = receipt.stable;
-  if (receipt.absent)
-    return !target.replica.unique_id && !unit.unique_id && !unit.length && !receipt.redo && !work.redo_end;
-  if (!unit.unique_id || (target.replica.unique_id && target.replica.unique_id != unit.unique_id) ||
-      !unit.disposition.Valid() || unit.disposition.phase != kytestore::ChunkPhase::Frozen ||
-      unit.readable_end > unit.length || bool(work.redo_end) != bool(receipt.redo))
-    return false;
-  return !receipt.redo ||
-         (target.replica.role == UnitRole::Redo && work.redo_end <= unit.readable_end && receipt.redo->Valid(work));
-}
-
 Status Service::ReportWork(const Call& c, const WorkTicket& ticket, const ReplicaWorkTarget& target,
                            const Status& execution, const WorkEvidence& evidence) {
   return RecordWork(c, ticket, target, execution, evidence, nullptr);
@@ -96,7 +74,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
     placement_.Get(c, 1, directory);
   RouteChange transition = RouteChangeCount;
   uint64_t observed_uid = target.replica.unique_id;
-  auto recorded = Transact(c, Access::Write, [&](Transaction& tx) -> Status {
+  auto recorded = Transact(c, Access::WorkResult, [&](Transaction& tx) -> Status {
     const StoreKey key{Table::Work, ticket.task_id};
     auto* original = tx.Get<TaskRecord>(key);
     if (!original) return {KYTESTORE_NOT_FOUND, "unknown work ticket"};
@@ -187,8 +165,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (reconsider) FinishRecovery(tx, b);
       return {};
     }
-    auto i = target.replica.slot;
-    auto& bound = g.chunk.plan.replicas[i];
+    const auto i = target.replica.slot;
     if (w.Operation() == ReplicaWork::CheckChunk) {
       // ApplyProbe committed the disposition, including any newly staged work.
     } else if (w.Operation() == ReplicaWork::Install) {
@@ -201,66 +178,18 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       if (!r || !r->durable || r->decision_revision != ticket.decision_revision || r->target.chunk != target.chunk ||
           !SameUnit(r->target.replica, target.replica))
         return {KYTESTORE_CONFLICT, "missing conditional cleanup receipt"};
-      if (g.state == GroupState::Retired && SameUnit(bound, target.replica) &&
+      if (g.state == GroupState::Retired && SameUnit(g.chunk.plan.replicas[i], target.replica) &&
           g.delete_revisions[i] == ticket.decision_revision)
         g.delete_revisions[i] = 0;
-    } else if (auto* verify = std::get_if<VerifyTailWork>(&w.action)) {
-      auto* proof = std::get_if<VerifiedTail>(&evidence);
-      if (!proof || !b.recovering || b.active != target.chunk.chunk_id || b.epoch != verify->cut.epoch ||
-          proof->hashes.size() != size_t(g.chunk.plan.ec.data_units + g.chunk.plan.ec.parity_units) ||
-          !proof->matching || (proof->matching & ~verify->sources))
-        return {KYTESTORE_CONFLICT, "invalid frozen tail verification receipt"};
-      g.verified_tail = *proof;
-    } else if (auto* fence = std::get_if<FenceWork>(&w.action)) {
-      auto* f = std::get_if<FenceReceipt>(&evidence);
-      if (!f || !b.recovering || b.active != target.chunk.chunk_id || b.epoch != fence->writer_epoch ||
-          !ValidFence(*f, target, *fence))
-        return {KYTESTORE_CONFLICT, "invalid durable fence evidence"};
-      if (bound.unique_id && (f->absent || f->stable.unique_id != bound.unique_id))
-        return {KYTESTORE_CONFLICT, "private freeze instance changed"};
-      if (!f->absent) bound.unique_id = f->stable.unique_id;
-      g.fences[i] = *f;
+    } else if (w.Operation() == ReplicaWork::VerifyTail || w.Operation() == ReplicaWork::Fence) {
+      auto status = ApplyWriterProof(b, g, w, evidence);
+      if (!status.ok()) return status;
     } else if (auto* repair = std::get_if<RepairWork>(&w.action)) {
       auto status = AdoptRepair(tx, b, g, target, *repair, std::get_if<ReplicaObservation>(&evidence));
       if (!status.ok()) return status;
     } else {
-      auto* receipt = std::get_if<UnitWorkReceipt>(&evidence);
-      if (!ValidReceipt(receipt, ticket, target, bound, std::holds_alternative<DeleteWork>(w.action)))
-        return {KYTESTORE_CONFLICT, "missing durable instance receipt"};
-      const auto* deletion = std::get_if<DeleteWork>(&w.action);
-      if (deletion && !bound.unique_id &&
-          (!deletion->creation_tag || deletion->creation_tag != g.creation_tag ||
-           receipt->creation_tag != g.creation_tag || receipt->absent))
-        return {KYTESTORE_CONFLICT, "missing private creation evidence"};
-      if (const auto* seal = std::get_if<SealWork>(&w.action);
-          seal && !bound.unique_id && (!seal->admit || !seal->creation_tag || receipt->creation_tag != g.creation_tag))
-        return {KYTESTORE_CONFLICT, "unbound Seal lacks authorized creation evidence"};
-      if (!receipt->absent) bound.unique_id = receipt->target.replica.unique_id;
-      if (deletion) {
-        if (deletion->creation_tag) {
-          // Persist the observed local UID before a subsequent task can remove it.
-          g.delete_revisions[i] = g.NextDecision();
-          Enqueue(tx, g, bound, DeleteWork{}, g.delete_revisions[i]);
-        } else {
-          g.delete_revisions[i] = 0;
-        }
-      }
-      if (auto* seal = std::get_if<SealWork>(&w.action)) {
-        if (receipt->physical_end != seal->seal_length) return {KYTESTORE_CONFLICT, "wrong durable unit end"};
-        ConfirmSeal(g, i, seal->admit);
-        if (seal->admit && g.state == GroupState::Sealed) {
-          const auto bit = UINT64_C(1) << i;
-          auto issue = std::ranges::find(g.incidents, i, &SlotIncident::slot);
-          if (issue != g.incidents.end()) {
-            CancelSpare(tx, g, *issue, false);
-            g.incidents.erase(issue);
-          }
-          g.observations[i].reset();
-          g.chunk.eligible_slots |= bit;
-          g.isolated_slots &= ~bit;
-          PublishReplicaRoutes(tx, b, g);
-        }
-      }
+      auto status = ApplyUnitReceipt(tx, b, g, w, std::get_if<UnitWorkReceipt>(&evidence));
+      if (!status.ok()) return status;
     }
     task.complete = true;
     task.last_error = KYTESTORE_OK;
@@ -286,7 +215,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
 }
 Status Service::Maintain(const Call& c, uint32_t limit) {
   if (!limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid maintenance batch size"};
-  return Transact(c, Access::Write, [&](Transaction& tx) -> Status {
+  return Transact(c, Access::CatalogMaintenance, [&](Transaction& tx) -> Status {
     ExpireSessions(tx, limit);
     // Bound ticket expansion even when a single cut released thousands of physical units.
     const auto groups = std::min<uint32_t>(limit, 4);
@@ -296,142 +225,4 @@ Status Service::Maintain(const Call& c, uint32_t limit) {
   });
 }
 
-void Service::ExecuteBatch(const Call& call, std::span<WorkResult> items) {
-  if (items.size() == 1) {
-    ExecuteWork(call, items.front());
-    return;
-  }
-  std::array<kytestore::protocol::DiskSeal, kytestore::protocol::kDiskSealBatch> decisions;
-  for (size_t i = 0; i < items.size(); ++i) {
-    const auto& w = items[i].work;
-    const auto& slot = w.target.replica;
-    const auto& seal = std::get<SealWork>(w.action);
-    decisions[i] = {w.ticket.task_id,           slot.unit_chunk_id, slot.unique_id,
-                    w.ticket.decision_revision, seal.seal_time,     seal.seal_length};
-  }
-  const auto start = kytestore::SystemUtil::MonotonicMicros();
-  control::ReplyHint hint;
-  auto physical = call;
-  physical.reply_hint = &hint;
-  uint64_t confirmed = 0;
-  auto status = chunks_.SealBatch(physical, items.front().work.target.replica, std::span(decisions).first(items.size()),
-                                  confirmed);
-  if (status.code == KYTESTORE_UNSUPPORTED) {
-    for (auto& item : items) ExecuteWork(call, item);
-    return;
-  }
-  if (status.ok() && (confirmed >> items.size())) status = {KYTESTORE_PROTOCOL_ERROR, "unexpected Seal result bits"};
-  for (size_t i = 0; i < items.size(); ++i) {
-    auto& item = items[i];
-    if (!status.ok()) {
-      item.executed = status;
-      if (hint.scope == control::FailureScope::Dependency) item.evidence = ResolutionFailed{};
-    } else if (confirmed & (UINT64_C(1) << i)) {
-      item.evidence = UnitWorkReceipt{item.work.target, decisions[i].revision, decisions[i].end, true};
-    } else {
-      item.executed = {KYTESTORE_OUTCOME_UNKNOWN, "disk did not confirm this Seal in the batch"};
-    }
-  }
-  seal_rpc_batches_.fetch_add(1, std::memory_order_relaxed);
-  seal_rpc_slots_.fetch_add(items.size(), std::memory_order_relaxed);
-  work_stage_calls_[Execute].fetch_add(1, std::memory_order_relaxed);
-  work_stage_us_[Execute].fetch_add(kytestore::SystemUtil::MonotonicMicros() - start, std::memory_order_relaxed);
-}
-
-void Service::ExecuteWork(const Call& c, WorkResult& item) {
-  const auto start = kytestore::SystemUtil::MonotonicMicros();
-  const auto& w = item.work;
-  auto& executed = item.executed;
-  auto& evidence = item.evidence;
-  control::ReplyHint hint;
-  Call physical = c;
-  physical.reply_hint = &hint;
-  if (auto* fence = std::get_if<FenceWork>(&w.action)) {
-    FenceReceipt receipt;
-    executed = chunks_.FenceTail(physical, {w.target, *fence}, receipt);
-    if (executed.ok()) evidence = std::move(receipt);
-  } else
-    executed = chunks_.ApplyWork(physical, w, evidence);
-  if (!executed.ok() && hint.scope == control::FailureScope::Dependency) evidence = ResolutionFailed{};
-  if (auto* probe = std::get_if<ChunkProbe>(&evidence))
-    probe->consider_spare = std::get<CheckChunkWork>(w.action).consider_spare;
-  work_stage_calls_[Execute].fetch_add(1, std::memory_order_relaxed);
-  work_stage_us_[Execute].fetch_add(kytestore::SystemUtil::MonotonicMicros() - start, std::memory_order_relaxed);
-}
-void Service::CountWork(const Call& c, const WorkResult& item, const Status& reported, bool obsolete) {
-  const auto& w = item.work;
-  const auto kind = w.Operation();
-  const auto& slot = w.target.replica;
-  const auto& failure = reported.ok() ? item.executed : reported;
-  if (!failure.ok() && !(reported.ok() && obsolete))
-    LOG_EVERY_N_SECONDS(
-        WARNING, 10, (kytestore::logging::Fields{slot.unique_id, slot.target.node_id, slot.target.disk_id}),
-        "MS physical work op=%.*s phase=%s task=%llu namespace=%llu blob=%llu group=%llu chunk=%llu decision=%llu "
-        "code=%s cause=%s detail=%s",
-        int(ReplicaWork::kNames[kind].size()), ReplicaWork::kNames[kind].data(), reported.ok() ? "execute" : "record",
-        (unsigned long long)w.ticket.task_id, (unsigned long long)w.blob.high, (unsigned long long)w.blob.low,
-        (unsigned long long)w.target.chunk.chunk_id, (unsigned long long)slot.unit_chunk_id,
-        (unsigned long long)w.ticket.decision_revision, kytestore_status_label(failure.code),
-        kytestore_status_label(failure.cause_code), failure.message.c_str());
-  const auto outcome = !reported.ok() ? Unconfirmed : obsolete ? Obsolete : item.executed.ok() ? Complete : Retry;
-  work_attempts_[kind][outcome].fetch_add(1, std::memory_order_relaxed);
-}
-
-// Claim a persistent ticket, issue its physical RPC outside the transaction, then record evidence against
-// the claim generation. A late worker must not publish into a replacement binding.
-Status Service::ProcessReplicaWork(const Call& c, std::string_view worker, uint32_t limit, uint32_t& processed) {
-  processed = 0;
-  if (!limit || limit > ServiceOptions::kMaxWorkClaim)
-    return {KYTESTORE_INVALID_ARGUMENT, "invalid physical work budget"};
-  Status result;
-  std::vector<ReplicaWork> work;
-  while (processed < limit) {
-    bool advanced;
-    auto status = ClaimReady(c, worker, limit - processed, work, advanced);
-    if (!status.ok()) return status;
-    if (!advanced) break;
-    std::vector<WorkResult> completed;
-    completed.reserve(work.size());
-    for (auto& w : work) {
-      auto& item = completed.emplace_back(WorkResult{std::move(w), {}, {}});
-      ExecuteWork(c, item);
-    }
-    processed += std::max<size_t>(1, completed.size());
-    if (completed.empty()) continue;
-    auto reported = ReportResults(c, completed);
-    if (result.ok()) result = std::move(reported);
-  }
-  return result;
-}
-std::string Service::WorkMetricsText() const {
-  protocol::OpenMetricsCounters out;
-  constexpr std::array outcomes{"complete", "retry", "unconfirmed", "obsolete"};
-  out.Family("kytestore_metaserver_physical_work_attempts");
-  for (size_t i = 0; i < ReplicaWork::Count; ++i)
-    for (size_t j = 0; j < outcomes.size(); ++j)
-      out.Sample(work_attempts_[i][j].load(std::memory_order_relaxed),
-                 {{"operation", ReplicaWork::kNames[i]}, {"outcome", outcomes[j]}});
-  out.Family("kytestore_metaserver_replica_route_changes");
-  for (size_t i = 0; i < RouteChangeCount; ++i)
-    out.Sample(route_changes_[i].load(std::memory_order_relaxed), {{"change", kRouteChanges[i]}});
-  constexpr std::array stages{"claim", "execute", "report"};
-  out.Family("kytestore_metaserver_physical_stage_calls");
-  for (size_t i = 0; i < StageCount; ++i) out.Sample(work_stage_calls_[i].load(), {{"stage", stages[i]}});
-  out.Family("kytestore_metaserver_physical_stage_microseconds");
-  for (size_t i = 0; i < StageCount; ++i) out.Sample(work_stage_us_[i].load(), {{"stage", stages[i]}});
-  out.Family("kytestore_metaserver_physical_seal_rpc_batches");
-  out.Sample(seal_rpc_batches_.load(), {});
-  out.Family("kytestore_metaserver_physical_seal_batched_slots");
-  out.Sample(seal_rpc_slots_.load(), {});
-  out.Family("kytestore_metaserver_healthy_seal_batches");
-  out.Sample(healthy_batches_.load(), {});
-  out.Family("kytestore_metaserver_batched_seal_receipts");
-  out.Sample(healthy_receipts_.load(), {});
-  out.GaugeFamily("kytestore_metaserver_last_due_page_age_microseconds");
-  out.Sample(last_due_age_us_.load());
-  chunks_.ConnectionMetrics(out);
-  gc_.Metrics(out);
-  ids_.Metrics(out);
-  return out.Finish();
-}
 }  // namespace kyte::meta

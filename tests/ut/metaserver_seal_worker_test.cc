@@ -2,8 +2,8 @@
 #include <condition_variable>
 #include <thread>
 
-#include "../../src/metaserver/physical_worker.h"
-#include "../../src/metaserver/work_claim.h"
+#include "../../src/metaserver/background/physical_worker.h"
+#include "../../src/metaserver/background/work_claim.h"
 #include "metaserver_fixture.h"
 
 namespace kytestore::tests::metaserver_service {
@@ -127,6 +127,35 @@ class PartialSeals final : public ChunkControlClient {
   const ChunkClient& chunks_;
 };
 
+static void MixedReceiptContract() {
+  Fixture f;
+  f.SeedSealedGroup("one-invalid-receipt");
+  std::vector<ReplicaWork> work;
+  assert(f.a->ClaimWork(f.call, "reporter", 3, work).ok());
+  assert(work.size() == 3);
+  std::vector<WorkResult> receipts;
+  for (const auto& w : work)
+    receipts.push_back(
+        {w, {}, UnitWorkReceipt{w.target, w.ticket.decision_revision, std::get<SealWork>(w.action).seal_length, true}});
+  ++std::get<UnitWorkReceipt>(receipts[1].evidence).physical_end;
+  assert(f.a->ReportResults(f.call, receipts).code == KYTESTORE_CONFLICT);
+  assert(f.a->WorkMetricsText().find("kytestore_metaserver_batched_seal_receipts_total 2\n") != std::string::npos);
+  const auto& w = work[1];
+  assert(f.b->ReportWork(
+                f.call, w.ticket, w.target, {},
+                UnitWorkReceipt{w.target, w.ticket.decision_revision, std::get<SealWork>(w.action).seal_length, true})
+             .ok());
+  assert(f.store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    assert(tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1).empty());
+                    const auto& g = tx.Required<GroupRecord>({Table::Group, w.target.chunk.chunk_id});
+                    assert(std::ranges::all_of(g.durable, [](bool durable) { return durable; }));
+                    return {};
+                  })
+             .ok());
+}
+
 static void PartialBatchContract() {
   Fixture f;
   f.options.claim_lease_us = 1000000;
@@ -145,7 +174,7 @@ static void PartialBatchContract() {
   Service service(f.call.namespace_id, f.store, f.root, disks, f.options);
   const auto run = [&](unsigned expected) {
     // One lane must drain multiple disks from the same bounded page, across a worker restart.
-    PhysicalWorker worker(service, f.call, "ms-partial", 1);
+    PhysicalWorker worker(service, service.Executor(), f.call, "ms-partial", 1, f.options.claim_lease_us);
     std::atomic<bool> stop{};
     std::thread thread([&] { worker.Run(stop); });
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -181,6 +210,7 @@ static void PartialBatchContract() {
 
 void SealWorkerContract() {
   DispatchPlanContract();
+  MixedReceiptContract();
   PartialBatchContract();
   Fixture f;
   f.options.claim_lease_us = 1000000;
@@ -202,7 +232,7 @@ void SealWorkerContract() {
   };
   DelayedSeals disks;
   Service service(f.call.namespace_id, f.store, f.root, disks, f.options);
-  PhysicalWorker worker(service, f.call, "slow-ms", 3);
+  PhysicalWorker worker(service, service.Executor(), f.call, "slow-ms", 3, f.options.claim_lease_us);
   std::atomic<bool> stopping{};
   std::thread pump([&] { worker.Run(stopping); });
   {
