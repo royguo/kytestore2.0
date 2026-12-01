@@ -1,0 +1,27 @@
+trial,close,statements,begin,authority and schema,savepoint,write catalog rows and receipt,lock catalog rows,database clock,cold ID range reservation,insert physical Seal tickets,delete owner or catalog work,update Session expiry task,commit
+sqlOld,1,22,1,2,1,6,4,1,3,1,1,1,1
+sqlOld,2,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,3,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,4,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,5,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,6,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,7,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,8,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,9,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,10,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,11,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,12,19,1,2,1,6,4,1,0,1,1,1,1
+sqlOld,13,19,1,2,1,6,4,1,0,1,1,1,1
+sqlClose,1,21,1,2,0,6,4,1,3,1,1,1,1
+sqlClose,2,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,3,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,4,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,5,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,6,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,7,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,8,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,9,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,10,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,11,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,12,18,1,2,0,6,4,1,0,1,1,1,1
+sqlClose,13,18,1,2,0,6,4,1,0,1,1,1,1

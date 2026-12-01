@@ -1,0 +1,189 @@
+--- /dev/null
++++ b/src/metaserver/background/group_claim_probe.h
+@@ -0,0 +1,20 @@
++#pragma once
++
++#include <cstdlib>
++#include <stdexcept>
++#include <string>
++
++namespace kyte::bench_claim {
++// The benchmark uses a fresh database for each geometry. Every claimant must use the same expression as the index.
++inline thread_local int claim_shard = -1;
++inline unsigned Shards() {
++  static const unsigned count = [] {
++    const char* value = std::getenv("KYTE_LAB_SHARDS");
++    const unsigned long n = value ? std::stoul(value) : 1;
++    if (!n || n > 32 || (n & (n - 1))) throw std::invalid_argument("choose 1, 2, 4, 8, 16 or 32 claim shards");
++    return static_cast<unsigned>(n);
++  }();
++  return count;
++}
++inline std::string Expression() { return "(mod(group_id," + std::to_string(Shards()) + ")::integer)"; }
++}  // namespace kyte::bench_claim
+--- a/src/metaserver/metaserver.cc
++++ b/src/metaserver/metaserver.cc
+@@ -2,6 +2,7 @@
+
+ #include <cinttypes>
+
++#include "background/group_claim_probe.h"
+ #include "background/physical_worker.h"
+ #include "kytestore/log.h"
+ #include "kytestore/system_util.h"
+@@ -231,9 +232,43 @@
+   do {
+     if (auto* service = Api()) {
+       try {
+-        meta::PhysicalWorker worker(*service, service->Executor(), {namespace_id_, attempt_us}, report_.instance_id,
+-                                    settings_);
+-        worker.Run(stopping_);
++        // The benchmark splits one fixed RPC budget across disjoint catalog scans.
++        const unsigned count = kyte::bench_claim::Shards();
++        auto options = settings_;
++        if (options.physical_max_inflight < count || options.physical_max_inflight % count)
++          throw std::invalid_argument("the probe needs a positive integral RPC depth per shard");
++        options.physical_max_inflight /= count;
++        std::atomic<bool> halt{false};
++        std::exception_ptr failure;
++        std::mutex failure_mutex;
++        std::vector<std::thread> workers;
++        workers.reserve(count);
++        auto join = [&] {
++          halt = true;
++          for (auto& worker : workers) worker.join();
++        };
++        try {
++          for (unsigned i = 0; i < count; ++i) {
++            workers.emplace_back([&, i] {
++              try {
++                kyte::bench_claim::claim_shard = i;
++                const auto owner = report_.instance_id + "." + std::to_string(i);
++                meta::PhysicalWorker worker(*service, service->Executor(), {namespace_id_, attempt_us}, owner, options);
++                worker.Run(halt);
++              } catch (...) {
++                std::lock_guard lock(failure_mutex);
++                if (!failure) failure = std::current_exception();
++                halt = true;
++              }
++            });
++          }
++          while (!stopping_ && !halt) std::this_thread::sleep_for(std::chrono::milliseconds(20));
++        } catch (...) {
++          join();
++          throw;
++        }
++        join();
++        if (failure) std::rethrow_exception(failure);
+         return;
+       } catch (const std::exception& e) {
+         LOG_EVERY_N_SECONDS(WARNING, 10, "MS physical worker error=%s", e.what());
+--- a/src/metaserver/sql/physical_tasks.cc
++++ b/src/metaserver/sql/physical_tasks.cc
+@@ -3,6 +3,7 @@
+ #include <algorithm>
+ #include <charconv>
+
++#include "../background/group_claim_probe.h"
+ #include "kyte/meta/metadata_gc.h"
+ #include "kyte/meta/record_format.h"
+ #include "kytestore/system_util.h"
+@@ -218,6 +219,8 @@
+       " THEN payload END";
+   const bool bounded_gc = body && first.table == Table::GcMember && access_ == Access::GcWrite;
+   const auto& selected = bounded_gc ? gc_columns : (body ? TaskColumns() : fields);
++  if (first.table == Table::Ready && kyte::bench_claim::claim_shard >= 0 && access_ == MetadataStore::Access::ClaimWork)
++    predicate += " AND " + kyte::bench_claim::Expression() + " = " + std::to_string(kyte::bench_claim::claim_shard);
+   auto query = "SELECT " + selected + " FROM ms_task_chunk_lifecycle WHERE namespace_id=? AND " + predicate +
+                " ORDER BY " + order;
+   query += reverse ? " DESC LIMIT ?" : " LIMIT ?";
+--- a/src/metaserver/sql/store.cc
++++ b/src/metaserver/sql/store.cc
+@@ -2,6 +2,7 @@
+ #include <map>
+ #include <set>
+
++#include "../background/group_claim_probe.h"
+ #include "catalog_tasks.h"
+ #include "kyte/meta/record_format.h"
+ #include "kyte/meta/sql_store.h"
+@@ -539,7 +540,9 @@
+       physical_pool_(
+           [&] {
+             auto physical = options;
+-            physical.pool_size = 2;  // One claim and one bounded page of confirmed ordinary Seals may overlap.
++            physical.pool_size =
++                2 *
++                kyte::bench_claim::Shards();  // One claim and one bounded page of confirmed ordinary Seals may overlap.
+             return physical;
+           }(),
+           metastore::SqlPool::Isolation::Serializable),
+--- a/src/metaserver/background/physical_executor.cc
++++ b/src/metaserver/background/physical_executor.cc
+@@ -1,8 +1,32 @@
++#include <map>
++
++#include "../../client/cooperative_condition.h"
++#include "group_claim_probe.h"
+ #include "kyte/meta/physical_work.h"
+ #include "kytestore/system_util.h"
+-
+ namespace kyte::meta {
++struct TrialPermit {
++  struct Slots {
++    unsigned count{};                            // Concurrent packets executing on this target.
++    kytestore::client::CooperativeCondition cv;  // Waiting fibers on this target.
++  };
++  static inline std::mutex mutex;
++  static inline std::map<std::pair<std::string, std::string>, Slots> disks;
++  Slots* slot;  // Held entry, stable for the lifetime of the fixed benchmark topology.
++  explicit TrialPermit(const kytestore::ChunkServerTarget& key) {
++    std::unique_lock lock(mutex);
++    slot = &disks[{key.node_id, key.disk_id}];
++    slot->cv.wait(lock, [&] { return slot->count < 2; });
++    ++slot->count;
++  }
++  ~TrialPermit() {
++    std::lock_guard lock(mutex);
++    --slot->count;
++    slot->cv.notify_one();
++  }
++};
+ void PhysicalExecutor::ExecuteBatch(const Call& call, std::span<WorkResult> items) {
++  TrialPermit permit(items.front().work.target.replica.target);
+   if (items.size() == 1) {
+     ExecuteWork(call, items.front());
+     return;
+--- a/tests/benchmarks/metaserver_node_bench.cc
++++ b/tests/benchmarks/metaserver_node_bench.cc
+@@ -14,6 +14,8 @@
+ #include <sstream>
+ #include <stdexcept>
+ #include <thread>
++
++#include "../../src/metaserver/background/group_claim_probe.h"
+
+ #ifdef KYTE_HAS_PHOTON
+ #include "../../src/client/sdk_runtime.h"
+@@ -281,6 +283,7 @@
+ // A paced run measures latency from the scheduled arrival, including time waiting for a free client.
+ static double Measure(std::string_view phase, size_t callers, size_t count, auto action,
+                       unsigned arrivals_per_sec = 0) {
++  // Each claimant owns disjoint Groups and a share of the process RPC depth.
+   std::vector<std::thread> workers;
+   std::vector<std::exception_ptr> errors(callers);
+   std::vector<uint64_t> us(count);
+@@ -387,6 +390,13 @@
+   for (const auto& host : hosts)
+     Require(std::ranges::any_of(membership.metaservers, [&](const auto& ms) { return ms.port == host->port(); }),
+             "benchmark MS failed to register its endpoint");
++  {
++    kyte::metastore::SqlPool admin(options);
++    std::unique_ptr<kyte::metastore::SqlSession> db;
++    Check(admin.Acquire(db));
++    Check(db->Admin("CREATE INDEX ms_lab_group_ready ON ms_task_chunk_lifecycle(namespace_id,(" +
++                    kyte::bench_claim::Expression() + "),available_at_us,task_id) WHERE available_at_us IS NOT NULL"));
++  }
+   auto work_metrics = [&] {
+     std::vector<std::string> nodes;
+     for (const auto& endpoint : membership.metaservers)

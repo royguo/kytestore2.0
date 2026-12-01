@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| f485335 baseline, 833d9a9 server, PostgreSQL schema 28 | [CloseHandle, CPU and durable Seal throughput](#close-publication-locks) | 2026-12-02 |
 | b528268, PostgreSQL schema 28 | [RPC telemetry and disk-local Seal batches](#ms-rpc-observability) | 2026-12-01 to 2026-12-02 |
 | 0d0d332, PostgreSQL schema 28 | [Single MetaServer throughput against PostgreSQL](#single-ms-pg-capacity) | 2026-12-01 |
 | 89614ae and 8123383, PostgreSQL schema 28 | [Receipt ID bounds and their dependence on worker count](#seal-id-range) | 2026-12-01 |
@@ -51,6 +52,272 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="close-publication-locks"></a>
+
+## CloseHandle publication, PostgreSQL contention and Seal throughput
+
+Measured on December 2, 2026, on a 32-vCPU Xeon 8582C VM (16 cores, two SMT threads per core).
+The baseline is `f485335`, PostgreSQL 15, schema 28, Clang 16 and libc++ in Release mode.
+The Close fixture used one MS, one RS, real loopback RPC and a fresh PostgreSQL primary on tmpfs with
+`fsync`, `full_page_writes` and `synchronous_commit` enabled. The default 4 GiB Blob had 16 EC_UAW 4+2
+Groups, a 512 KiB stripe and 64 MiB Chunks. The workload supplied valid device evidence for eight
+slots per Group, including two redo slots. It verified every published EOF, Group and durable slot
+after drain. The simulated CS makes these metadata-plane rates independent of SSD bandwidth.
+[Per-run results](samples/metaserver/f485335-close-publication.csv) · [Per-second CPU](samples/metaserver/f485335-close-cpu-windows.csv)
+
+Close latency here starts when the driver submits the writer's MS RPC and includes Busy retries
+and the final reply. An application can also wait for its handle's queued operations before issuing
+this RPC. A read-only handle closes locally and has no MS publication latency.
+[SDK handle close](../../src/sdk/blob_io.cc)
+
+### Where Close spent its time
+
+A diagnostic baseline of 1,024 independent Blobs produced 10,977 PostgreSQL serialization failures
+across the foreground methods. The server reported a read/write dependency pivot in these failures.
+8,623 aborts surfaced at an insert into `ms_records`. Predicate locks were visible on shared index
+pages and heap tuples. The failure site identifies where PostgreSQL aborted the transaction. It does
+not identify a particular pair of Blob IDs. The instrumented baseline below counted Close-specific
+busy replies separately from foreground SQLSTATE `40001`. [PostgreSQL transaction isolation](https://www.postgresql.org/docs/15/transaction-iso.html)
+
+A separate single-client PG statement trace identified each committed Close by its physical Seal
+insertion. All twelve warm transactions used 19 statements on main and 18 on the candidate,
+including BEGIN and COMMIT. Each variant used **one** INSERT to publish all 128 physical tickets.
+The candidate removed the business SAVEPOINT. The remaining commands covered two authority checks,
+four catalog reads, the lease clock, six catalog writes, owner deletion and the Session expiry task.
+The first Close in each fixture also needed three statements to reserve an ID range. The large
+latency improvement at 96/s came from avoiding failed transaction attempts.
+[Per-Close PG command counts](samples/metaserver/f485335-close-sql.csv)
+
+A separate prototype bound arrays only for varying fields when inserting new Seal tasks. PostgreSQL
+supplied the five initial claim fields, including the empty owner and zero generation. Both versions
+wrote identical task rows. At 96 callers and 32 PG sessions, foreground throughput changed from
+1,501 to 1,491 Blobs/s and whole-run Seal throughput from 19,764 to 20,469/s. At a fixed 96 Blobs/s,
+Close p99 changed from 12.18 to 11.85 ms. The existing insert path remains the simpler choice.
+
+| Offered Blobs/s | Server | Close p50 / p99 (ms) | Close Busy/Conflict | All foreground 40001 | Pending at last Close | Whole-run Seals/s |
+|---:|---|---:|---:|---:|---:|---:|
+| 64 | Main | 7.73 / 113.78 | 2,306 | 2,320 | 384 | 8,145 |
+| 64 | Guarded Close | 7.11 / 12.36 | 0 | 0 | 384 | 8,154 |
+| 96 | Main | 121.25 / 463.89 | 20,805 | 21,458 | 257,536 | 6,157 |
+| 96 | Guarded Close | 6.88 / 12.26 | 0 | 6 | 102,912 | 9,005 |
+
+Each row covers 2,048 Blobs and 262,144 physical decisions. PostgreSQL used eight physical cores,
+MS six and the driver two, with separate masks. Both sides used the same benchmark counters and
+bounded backlog probe. An independent 4,096-Blob pair at 96/s gave Close p99 of 455.56 and
+12.03 ms, respectively. Backlog fell from 519,232 to 83,200. At 64/s both servers already
+kept up with the offered data, so the principal gain was tail latency.
+
+At 96 Blobs/s offered, a 256 MiB Blob containing one Group had a Close p99 of 9.29 ms on main
+and 8.10 ms with all server candidates. Both completed 96 Blobs/s. With 8 GiB Blobs spread over
+32 Groups, main completed 77.4 Blobs/s at 1,375 ms Close p99 and returned 7,372 Close Busy/Conflict
+replies. The candidate completed 95.9 Blobs/s at 16.51 ms Close p99 with zero Close conflicts.
+This case crosses a grant window. A separate 128 GiB Blob spanning 512 Groups published its EOF
+and finished all 4,096 physical confirmations. The capacity-boundary case is one sample.
+
+### Close immediately after Sync
+
+An independent pair published all 16 Groups with Sync, then closed the already visible last Group.
+Each server received 2,048 4 GiB Blobs at an offered 96/s, with 16 warm-up Blobs and the same pinned
+8-worker, 8-session fixture. Both verified 262,144 physical slots after drain.
+
+| Server | Delivered Blobs/s | Sync p99 (ms) | Subsequent Close p50 / p99 (ms) | Close Busy/Conflict |
+|---|---:|---:|---:|---:|
+| Main | 76.6 | 957.15 | 18.98 / 89.02 | 948 |
+| All server candidates, published Group uses serializable Close | 94.3 | 755.79 | 18.68 / 74.77 | 984 |
+| Experimental admission of the sole published Group | 95.9 | 217.28 | 2.39 / 5.57 | 0 |
+
+Here the 16-Group publication moves into Sync, and Close finalizes one visible Group. The confirmed
+private Close optimization applies to a writer with no published active Group. Use
+`--sync-before-close` with the mixed workload to measure this case separately.
+
+The last row is a separate prototype. It also admitted a private writer with zero staged Groups
+and a single remaining grant equal to the active Group ID. At 64 offered Blobs/s, 1,024 lifecycles
+on the candidate and prototype both sustained the offered rate. Close p99 fell from 10.35 to
+7.03 ms and Close conflicts from 14 to zero. One preliminary 96/s prototype trial ended on a
+CreateBlob Busy response and produced no complete measurement. Extending admission to a visible
+Group also reaches physical isolation, repair and fencing decisions. The experimental predicate
+is confined to the benchmark comparison. A production candidate should admit only a healthy
+Group under its lock and exercise concurrent inspection, truncation, session expiry and replay.
+[Active Group finalization](../../src/metaserver/lifecycle.cc)
+
+### High concurrency and background work
+
+| Candidate or control | Set-up | Measured effect | Review decision |
+|---|---|---|---|
+| Guarded Close `c0863c0` | Independent writers, confirmed private Groups | 97.4% lower Close p99 at 96/s | Evaluate independently. The operation, Blob, live Session and Groups are protected until commit. Uncertain and rejected decisions use the existing serializable path. |
+| Native MS heap `f9c2af9` | 64 callers, 24 workers/PG sessions, 2,048 unpaced lifecycles | 658 to 932 Blobs/s, MS foreground CPU from 8.33 to 4.73 cores | Keep the configured allocator. The standalone MS has no process heap ceiling. CS still enforces its budget. |
+| First private writer `1eec55c` | Same unpaced geometry on the native heap | 932 to 1,174 Blobs/s, foreground 40001 from 2,995 to 270. Close p99 moved from 30 to 84 ms at the higher accepted rate. | Evaluate the restricted pristine-Blob path. Compare latency at a fixed arrival rate. |
+| One concurrent receipt page `833d9a9` | 2,048 Blobs at 128/s with eight workers | Whole-run Seals/s from 9,296 to 14,135. Pending work from 166,272 to 55,680. Close p99 from 11.38 to 11.13 ms. | Separate choice. Uses one extra blocking SQL thread and at most one extra physical PG connection. |
+| Explicit SQLSTATE 53200 `cdea4cf` | 64-worker stress then an injected server rejection on a real connection | An explicit server resource failure reached the caller as OutOfMemory. Lost COMMIT replies still follow the uncertain-outcome contract. | Correctness candidate. The incomplete stress run contributes no throughput result. |
+
+With 128 callers, 64 workers and 4,096 unpaced Blobs, overlapping claim and receipt improved whole-run
+Seal throughput from 12,405 to 19,041/s. Foreground changed from 1,138 to 1,098 Blobs/s and Close p99
+from 96.7 to 164.5 ms in that pair. Operators sensitive to burst p99 should evaluate the background
+candidate separately. The overlap preserves one cursor, the global RPC limit and at most two packets
+per disk. The catalog still validates generation, UID, decision revision and EOF before committing the
+Group bitmap and ticket together.
+
+With a simulated 1.5 ms execution delay per disk packet at 96 Blobs/s, Close p99 was 10.89 ms and
+512 of 262,144 slots remained at the last Close. Changing pressure detection from pool occupancy
+to actual foreground checkout waits gave 11.75 ms and 256 remaining slots in the same fixture.
+Under read-heavy unpaced traffic it raised whole-run Seals/s from 11,156 to 12,424 but reduced
+foreground throughput from 172 to 166 Blobs/s. The pressure change was deferred.
+
+The charged-heap profile placed 43.7% and 23.8% of user samples in global heap charge and release
+at 24 workers. A separate public SDK driver and the standalone MS verified 150,000 name-to-ID
+mappings for both allocators at 32 workers. Empty Create throughput changed from 41,668 to
+41,873/s. A 16-worker standalone trial achieved 47,746/s using 2.49 MS cores, 9.72 PG cores
+and 4.71 driver cores. This control isolates the benefit to the allocation-heavy Group publication
+workload. [Standalone Create trials](samples/metaserver/f485335-standalone-create.csv)
+
+### Capacity and limits
+
+A warm 12,288-Blob burst with 64 workers published 1,430 Blobs/s over 8.59 s. It left 1,570,752
+Seals pending at the last foreground reply and confirmed 20,382 Seals/s over the whole run. With
+80 workers and 16,384 Blobs the rates were 1,357 Blobs/s and 20,470 Seals/s respectively.
+The latter figure represents about 160 complete 4 GiB Blob lifecycles/s across this fixture.
+At both worker counts the logically closed Blobs accumulated physical confirmations faster than the
+worker could drain them.
+
+The 80-worker foreground used 6.31 MS, 18.78 PG and 1.07 load-generator cores on average. After
+the initial full-concurrency connection ramp, most one-second MS+PG windows used 24.4–25.1 out of
+32 logical CPUs. The initial pool expands lazily. A separate DWARF profile traced most of its
+OpenSSL algorithm-fetch samples to `PQconnectdbParams` during PostgreSQL authentication.
+Whole-burst CPU includes this work. The steady-state windows exclude partial driver populations
+and count hypervisor steal separately. The host benchmark shares an executable with the driver,
+subtracts its timed threads and reports process attribution separately from host utilization.
+Closing 4,096 Blobs at 64 workers produced 524,288 new task rows. Their bulk insert was the top
+statement by cumulative PostgreSQL execution time. Its 4,096 calls used 74.22 cumulative backend
+seconds and generated 312.6 MB of WAL. Shared wait samples included `BufferContent` and `WALInsert`.
+Statement totals sum the execution time from concurrent PG backends.
+The device simulator used less than 0.1 s of cumulative execution during that drain. PG writers
+and the physical coordinator both constrain throughput.
+[Normalized PG statement totals](samples/metaserver/f485335-pg-statements.csv)
+
+A further stress run established up to 120 foreground PG sessions with 128 RPC workers, 128 clients,
+128 warm-up Blobs and a 15 s PG I/O timeout. The private primary allowed 220 connections. Local SCRAM
+authentication remained enabled, with GSS encryption negotiation disabled for loopback. During the
+8,192 measured lifecycles, MS plus PG used 24.05–24.84 logical CPUs in full one-second samples.
+Foreground throughput was 1,419 Blobs/s, Close p99 was 86.96 ms and whole-run confirmations were
+19,705/s. All 1,048,576 slots were verified. An earlier cold connection-ramp failure is excluded.
+Increasing the geometry to 64 Groups per Blob (16 GiB) and adding twelve full-map readers per
+Close on 80 workers used 23.56–24.97 combined CPUs over 17 full windows. That run published 3,072
+Blobs, checked 36,864 read maps and verified 1,572,864 physical confirmations.
+
+After opening connections with a parallel warm-up, 12,288 Blobs on unrestricted CPUs published
+1,487 Blobs/s. Reserving one physical core for the driver, three for MS and twelve for PG gave
+1,538 Blobs/s. Whole-run throughput stayed near 20,000 Seals/s in both cases. Giving the two
+services one hardware thread on each of the sixteen physical cores yielded a combined 15.21 of
+those 16 CPUs and 1,194 foreground Blobs/s. The restricted mask measures use of one thread per
+core. The unrestricted mask measures how much additional work the SMT siblings support.
+
+In a separate unrestricted run, Linux scheduler switch events for the MS threads and the private
+PG backends accounted for 23.89 logical CPUs across a 2.95 s foreground window. Counting the union
+of both SMT siblings on each physical core gave 14.65 of 16 physical cores with a service task
+running. The capture excluded the load threads and counted only matched switch-in/switch-out intervals.
+The process CPU cgroup had no bandwidth quota. These measurements leave CPU capacity available on
+this host. [Physical-core samples](samples/metaserver/f485335-close-core-occupancy.csv)
+
+In a separate scaling probe, eight hash partitions on `task_id` preserved the primary key and
+three logical indexes. All 786,432 decisions were checked. At 64 workers the matched flat table
+produced 20,769 whole-run Seals/s versus 5,129/s for the partitioned table. Due scans order by
+`(available_at_us, task_id)` across all partitions. The prototype also delivered fewer foreground
+Blobs/s (1,238 versus 1,170). These directional runs overlapped local validation. The prototype
+was discarded. The branch retains the flat production schema.
+
+### Group-local claim experiment
+
+The following probe assigned each entire Group to one SQL claimant inside the same MS process.
+The PostgreSQL table stayed flat. An additional partial index on
+`(namespace_id, mod(group_id, N)::integer, available_at_us, task_id)` served a bounded ordered
+due scan for one remainder. The sum of all lane limits stayed at 128. A shared per-disk permit
+limited execution to two packets per target across claimants. Every slot used the existing claim,
+device proof and receipt transactions.
+
+| Claimants | Foreground Blobs/s | Close p99 (ms) | Seals/s including foreground | Seals/s after last Close |
+|---|---:|---:|---:|---:|
+| 1, branch default | 1,485 | 36.55 | 21,252 | 23,899 |
+| 8, disjoint Groups | 1,372 | 40.05 | 74,862 | 129,380 |
+| 16, disjoint Groups | 1,360 | 42.32 | 83,127 | 156,324 |
+
+Each row used 8,192 Blobs, 96 clients, 32 foreground workers and 32 foreground PG connections.
+Each verified 1,048,576 durable slots. Tasks on distinct disks can still update the same Group
+bitmap. A separate eight-claimant disk split completed only 10,051 Seals/s on 6,144 Blobs.
+The lower foreground rate and higher Close p99 with Group-local claimants matter for independently
+sizing the two paths. In a separate 650 Blobs/s offered run, the 16-claimant prototype accepted
+644 Blobs/s and had 77,536 of 1,572,864 slots pending at the last Close.
+
+With 1.5 ms per simulated disk packet and 480 Blobs/s offered over 34.1 s, the same 16 claimants
+accepted 479.8 Blobs/s at 13.30 ms Close p99. At the last reply 2,949 of 2,097,152 slots remained,
+and the remaining confirmations took 2.04 s. The benchmark validated all maps and slots after drain.
+
+Doubling the physical request limit from 128 to 256 with 16 Group claimants yielded 80,598
+whole-run Seals/s, compared with 83,127 at 128. At depth 256, increasing the number of claimants
+to 32 delivered 76,888/s. Expanding the foreground pool to 112 PG sessions and 80 RPC workers
+with 16 claimants delivered 73,564/s. All three checks kept the two-packet limit on each disk.
+The 128-request run remains the comparison point for the proposed design.
+
+Changing PG shared buffers from 512 MiB to 4 GiB and maximum WAL from 1 GiB to 8 GiB changed
+whole-run throughput from 21,252 to 20,232 Seals/s with one claimant. With 16 claimants and a
+60-connection foreground pool, it changed from 73,794 to 77,323. These are single paired runs.
+The measured throughput changes from the larger cache were within 5% in both pairs.
+
+To reproduce the Group probe, apply the linked benchmark patch to a disposable checkout of
+`2cbfca1`, rebuild `metaserver_node_bench` and run the fixture with `KYTE_LAB_SHARDS=8` or
+`16`. Use a fresh private catalog for each value. The probe uses two PG sessions per claimant
+and static target identities. Its in-flight gauge still reflects an individual claimant. Production
+adoption needs aggregate gauges, bounded target-state lifetime, startup and shutdown handling for
+multiple claimants, and outage and reclaim tests with two MS processes.
+[Group-claim benchmark patch](samples/metaserver/2cbfca1-group-claim-probe.patch)
+
+### Verification
+
+The final Clang/libc++ PostgreSQL suite passed all 72 cases. Real PG regressions exercise two MS
+instances replaying one Close, a lost commit reply, a rejected proof in the second publication batch,
+and a second Blob attaching to a shared Session during Close. The worker regression holds one
+receipt while another claim runs, then exercises failed persistence, shutdown and reclaim.
+RootServer, MetaServer, SDK and cluster chaos passed their seeded runs. The cluster run covered
+19 real-process scenarios. ChunkServer chaos passed its three-trial smoke run. In an additional
+four-CS SPDK AIO run, suspending one member of a three-replica Blob left both healthy slots able
+to commit their Seal receipts within 81 ms. The returning slot confirmed within 14 ms of resuming.
+The SDK verified the original 4 KiB payload after recovery.
+
+A second cluster seed (17011) paused one disk during a three-stripe EC_AW Append and killed the
+writer after it received an uncertain outcome. The successor adopted all 24,576 submitted bytes,
+verified the original contents, and appended its marker without duplicating data. This exposed an
+obsolete assumption in the chaos driver that every EC dispatch contains one stripe. The driver now
+tests both single-stripe and coalesced dispatches and validates the actual submitted range and bytes.
+Six additional single-disk interruption trials covered Replica, EC_AW and EC_UAW. In the two UAW
+trials the successor adopted 8,192 or 24,576 bytes and explicitly retried only the missing 16,493 or
+1,224 bytes, respectively. Each recovered Blob was reopened and read after all trials.
+Four further MS chaos rounds (seeds 17011 through 17014, 38 lifecycles each) exercised transient
+isolation, along with lost RPC and transaction replies. A replica with all routes temporarily hidden
+is retried only when the owning MS has a pending inspection. The chaos driver verifies the current
+binding and every published byte after recovery. The standard unit suite checks that the original
+UID returns for a single-copy Blob and covers multi-stripe EC adoption with missing disks.
+
+Guarded publications intentionally omit the general business savepoint. A storage-level regression
+also attempts a partial rollback after inserting a row. The transaction fails, leaves the key absent,
+and a peer acquires it immediately. This protects subsequent changes to the business callback.
+
+Build the Release benchmark targets and set the PostgreSQL fixture environment described above.
+For a paced baseline, check out `f485335` in a disposable worktree and copy
+`tests/benchmarks/metaserver_node_bench.cc` and `tests/benchmarks/metaserver_node_postgres.py`
+from `b26c4b8` into that worktree before building. This keeps the server and its allocator at baseline.
+Use the same affinities and fixture settings for the candidate. For unrestricted steady-state
+samples, add `--warmup-blobs 128 --cpu-windows`. To verify many independent readers, add
+`--read-opens-per-blob 96`. The fixture records WAL for setup, the timed workload and verification
+combined. Direct SSD performance and a storage-backed PostgreSQL deployment require separate trials.
+
+~~~sh
+python3 tests/benchmarks/metaserver_node_postgres.py \
+  --build build-release --output close-paced.csv --workload mixed --blobs 2048 \
+  --clients 32 --ms-instances 1 --ms-pool-size 8 --rpc-workers 8 \
+  --physical-max-inflight 128 --stripe-kib 512 --arrival-blobs-per-second 96 \
+  --pg-shared-buffers-mib 256 --pg-max-wal-mib 1024 \
+  --pg-cpus 0,2,4,6,8,10,12,14 --ms-cpus 16,18,20,22,24,26 --driver-cpus 28,30
+~~~
 
 <a id="ms-rpc-observability"></a>
 

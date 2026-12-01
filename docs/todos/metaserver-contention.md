@@ -2,6 +2,22 @@
 
 ## Single-MS capacity
 
+**2026-12-02, experiment on `f485335`.** Guarding a confirmed private Close by the operation,
+Blob, Session and granted Group rows removed 20,805 Close Busy/Conflict replies in 2,048 lifecycles
+at 96/s. The optional first writer path is confined to pristine private Blobs. One outstanding healthy
+Seal receipt page can overlap the next claim. On the 128/s workload this raised whole-run confirmations
+from 9,296 to 14,135 slots/s. Review each candidate separately. A short unpaced 64-worker run showed
+a higher Close p99 with receipt overlap. The write-burst ceiling still exceeds durable drain capacity.
+At 80 workers MS and PG occupied about 25 out of 32 logical CPUs on average.
+[Controlled runs and CPU windows](../benchmarks/metaserver.md#close-publication-locks)
+
+| Next experiment | Acceptance criterion |
+|---|---|
+| Close an already published private tail after Sync | With 16 Groups and an offered 96 Blobs/s, admitting one visible Group reduced Close p99 from 74.77 to 5.57 ms in a prototype. Check the Group under lock and race a clean Close against inspection, repair, session expiry, resize and replay. The 16-Group Sync still needs a separate publication analysis. |
+| Reduce the 128 per-slot tasks inserted by a 16-Group Close | Compare a durable per-Group Seal intent and deferred expansion with the existing slot rows. Preserve per-slot authority, target UID, missing-bit retries, generation checks, crash replay and GC. Measure WAL/Blob, foreground p99, verified slots/s and maximum overdue age. |
+| Make Group-local physical SQL concurrency production-ready | A 16-claimant prototype improved whole-run confirmation from 21,252 to 83,127 slots/s while Close p99 rose from 36.55 to 42.32 ms. Bound the idle and failed-claimant cost, aggregate per-disk admission and metrics, then test two MS processes, a failed disk and a returning disk. Review the latency budget before selecting a worker count. |
+| Verify deployment capacity | Compare sustained arrivals against the rate of confirmed slots on a storage-backed PostgreSQL primary and real SPDK AIO disks. Record the oldest due ticket, foreground p99, CPU on MS and PG, and vacuum cycles. |
+
 **2026-12-02, main `b528268`.** Eight foreground RPC workers sustained 55,187 empty Blob Creates/s.
 At 96 logical 4 GiB Blobs/s, 43,503 of 44,825 foreground Busy/Conflict replies came from CloseHandle.
 The last Close left 519,456 Seal tickets outstanding. During drain the coordinator spent 20.47 s

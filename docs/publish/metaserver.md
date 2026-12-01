@@ -196,7 +196,13 @@ sequenceDiagram
     end
 ```
 
-The physical worker reads up to 256 due tickets from the indexed queue. It groups first-attempt healthy Seals by disk, with up to 32 independent decisions per RPC. The coordinator buffers one page. One Photon scheduler thread runs the packets. Each packet occupies one slot until its local outcome is available. Each MS admits at most two outstanding packets for one target disk. A stalled packet parks its own coroutine. A claim waiting locally expires at its lease deadline. [Physical worker](../../src/metaserver/background/physical_worker.cc) · [Claim policy](../../src/metaserver/background/work_claim.cc)
+One coordinator owns the due cursor, the global RPC limit and each disk's packet budget. Once CS has returned
+a successful ordinary Seal with a bound UID, the coordinator may hand off one page of receipts to a dedicated
+SQL writer. The next claim can commit on the second physical SQL connection. A full handoff applies
+backpressure. The coordinator drains that writer before processing mixed or exceptional work and before exit.
+An uncommitted proof remains covered by its durable ticket and lease. [Physical worker](../../src/metaserver/background/physical_worker.cc)
+
+The coordinator reads up to 256 due tickets from the indexed queue. It groups first-attempt healthy Seals by disk, with up to 32 independent decisions per RPC. The coordinator buffers one page. One Photon scheduler thread runs the packets. Each packet occupies one slot until its local outcome is available. Each MS admits at most two outstanding packets for one target disk. A stalled packet parks its own coroutine. A claim waiting locally expires at its lease deadline. [Physical worker](../../src/metaserver/background/physical_worker.cc) · [Claim policy](../../src/metaserver/background/work_claim.cc)
 
 CS validates the target binding and each Chunk's local UID, revision, Seal time and physical EOF. CS processes the entries of one packet sequentially on its owner thread. Requests on separate connections can progress while another request awaits disk I/O. A successful bit acknowledges a locally journaled Seal. The worker records successful siblings and retries missing bits individually to obtain an exact error. A lost RPC reply or a process restart leaves each unresolved slot indexed. The next worker can replay the same decision, including an empty redo unit at EOF zero. [ChunkServer dispatch](../../src/transport/photon_chunk_server.cc) · [Receipt validation](../../src/metaserver/seal_receipts.cc)
 
@@ -204,7 +210,7 @@ Set the base lease with `--physical-claim-lease-ms` (default 30000, range 1–86
 
 MS accepts a matching receipt after lease expiry until another worker claims the task. A failure releases ownership and schedules a retry with backoff. After release or takeover, a receipt from the old grant returns `Conflict`, including one arriving after the new owner completes. A matching receipt for an already completed grant succeeds again. If the CS performed the action but the reply was lost, another worker can execute the same physical decision against the same bound Chunk. Seal uses its UID, EOF and revision, Freeze uses the same operation token, and destructive operations verify the UID or creation tag. The database transaction ends before the first disk RPC. [Claim policy](../../src/metaserver/background/work_claim.cc) · [Individual receipts](../../src/metaserver/maintenance.cc)
 
-The standalone coordinator uses one dedicated SQL connection for physical claims and results. Catalog expiry and range reclamation share a separate maintenance connection with GC. On PostgreSQL a claim reads a bounded page from the physical ticket due index, locks the selected tickets and skips contended Groups. The coordinator revisits skipped rows on its next sweep. When the foreground connection pool is full, it admits up to two tickets per free execution lane, capped at 32 tickets per 250 ms across the process. It retains that limit for 250 ms after observing saturation and continues recording pending receipts. Operators can observe `kytestore_metaserver_physical_claim_busy_rows_total` by row family and `kytestore_metaserver_physical_foreground_yields_total`. [Physical scheduler](../../src/metaserver/background/physical_worker.cc) · [Transaction and pool selection](../../src/metaserver/sql/store.cc)
+The physical SQL pool has two slots, shared by the claim coordinator and the receipt writer. Catalog expiry and range reclamation share a separate maintenance connection with GC. On PostgreSQL a claim reads a bounded page from the physical ticket due index, locks the selected tickets and skips contended Groups. The coordinator revisits skipped rows on its next sweep. When the foreground connection pool is full, it admits up to two tickets per free execution lane, capped at 32 tickets per 250 ms across the process. It retains that limit for 250 ms after observing saturation and continues recording pending receipts. Operators can observe `kytestore_metaserver_physical_claim_busy_rows_total` by row family and `kytestore_metaserver_physical_foreground_yields_total`. [Physical scheduler](../../src/metaserver/background/physical_worker.cc) · [Transaction and pool selection](../../src/metaserver/sql/store.cc)
 
 The worker commits the ordinary successful Seal receipts it has collected, including a subset of one claim. It can flush this subset while another disk is still responding. The completion transaction locks the returned tickets and checks the decision, slot, physical UID and EOF before publishing a new donor. Several slots in one Group share a Group update. The row counts below apply to a single ticket on PostgreSQL. [Batch receipts](../../src/metaserver/seal_receipts.cc) · [PostgreSQL regression](../../tests/ut/postgres_metastore_test.cc)
 
@@ -323,7 +329,42 @@ The SDK assigns one operation ID per metadata mutation and reuses it across retr
 
 ### Catalog storage and authority
 
-PostgreSQL and InnoDB use the catalog primary key `(namespace_id, record_key)`. The binary key orders record type, unsigned owner, unsigned index and exact name bytes. The service maintains its name, reverse name, Blob, group, mapping, session expiry, operation and work entries in this index. Point reads use the catalog key. Range scans use its byte ordering. The access mode determines the locks taken by each backend. Each versioned body includes a CRC32C over its namespace, key and payload. A damaged or misplaced body returns `Corruption`. A missing SQL table returns `Unavailable`. A missing business key can return `NotFound` only after a successful database read.
+PostgreSQL and InnoDB use the catalog primary key `(namespace_id, record_key)`. The binary key orders record type, unsigned owner, unsigned index and exact name bytes. The catalog stores names, Blobs, Groups, mappings, Sessions and operation receipts. PostgreSQL stores physical work in `ms_task_chunk_lifecycle`, with separate tables for catalog maintenance and metadata GC. Point reads use the owning table's key. Range scans use its index ordering. The access mode determines the locks taken by each backend. Each versioned catalog body includes a CRC32C over its namespace, key and payload. A damaged or misplaced body returns `Corruption`. A missing SQL table returns `Unavailable`. A missing business key can return `NotFound` only after a successful database read.
+
+PostgreSQL can grant the first private writer on a pristine Blob and publish its confirmed private
+Groups at Close using `READ COMMITTED`. MS reserves the scoped operation ID, locks the Blob, then checks
+the live Session under its row lock. Close validates each granted Group and its slot receipts, commits
+the map, EOF, physical Seal tickets and operation decision, and releases the writer. All grants acquire
+the Session lock before adding an owner. The last-owner query at Close therefore sees any sibling
+grant that committed before that lock was acquired. A first Open may replay a completed receipt during
+placement preflight. Close replays, rejected evidence, active published tails and ownership recovery
+use the serializable decision path. If the fast attempt declines
+after staging writes, the entire attempt rolls back before fallback. A lost commit reply is resolved
+through the same operation ID. [Writer publication](../../src/metaserver/lifecycle.cc) · [Transaction entry](../../src/metaserver/service.cc)
+
+```mermaid
+sequenceDiagram
+    participant W as SDK writer
+    participant MS as MetaServer
+    participant PG as PostgreSQL
+    participant CS as ChunkServer
+    W->>MS: CloseHandle with operation ID and Append receipts
+    alt Confirmed private publication
+        MS->>PG: Reserve operation and lock Blob, Session and granted Groups
+        MS->>PG: Commit EOF, map, Seal work, writer release and decision
+        PG-->>MS: Durable commit acknowledged
+        par Foreground reply
+            MS-->>W: Adopted EOF and optional Seal hints
+        and Background physical work
+            MS->>CS: Send committed Seal instructions
+            CS-->>MS: Per-Chunk physical results
+            MS->>PG: Confirm matching Group slots and complete their tickets
+        end
+    else Replay, unresolved Append or changed ownership
+        MS->>PG: Resolve through the serializable decision path
+        MS-->>W: Existing decision, pending recovery or error
+    end
+```
 
 PrepareChunkGroup and CommitChunkGroup each begin a separate serializable transaction. Before the first mutation, MS reads primary and WAL settings and pins the schema version with a shared row lock. The two phases can run on different MS instances, with physical CS creation in between. MS reports success for each phase after its own authority checks and durable COMMIT acknowledgement. The entry check issues a SELECT. PG manages WAL flushing and can group concurrent commits. A second check immediately before COMMIT catches changes to durability settings during the transaction. [PostgreSQL WAL](https://www.postgresql.org/docs/15/wal-intro.html)
 
