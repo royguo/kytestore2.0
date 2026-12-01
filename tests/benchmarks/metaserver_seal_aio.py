@@ -95,14 +95,16 @@ def main():
     parser.add_argument("--rounds", type=int, default=3)
     parser.add_argument("--count", type=int, default=64)
     parser.add_argument("--scenario", choices=("all", "outage", "transport"), default="all")
+    parser.add_argument("--memory-limit-mib", type=int, help="per-MS memory estimate for the real service process")
     args = parser.parse_args()
     if args.rounds < 1 or not 1 <= args.count <= 256:
         parser.error("expected positive rounds and 1..256 chunks per sample")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
+    ms_options = () if args.memory_limit_mib is None else (f"--memory-limit-mib={args.memory_limit_mib}",)
     with TemporaryPostgres() as pg, private_database(pg.env) as env, tempfile.TemporaryDirectory(dir=args.data_dir) as tmp:
         cluster = Cluster(args.build.resolve(), env, Path(tmp), output, disk_count=4, image_mib=1024, second_metaserver=False,
-                          disk_options=("--scrub-interval-us=10000",))
+                          disk_options=("--scrub-interval-us=10000",), ms_options=ms_options)
         try:
             cluster.bootstrap()
             if args.scenario != "transport":

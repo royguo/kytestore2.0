@@ -3,18 +3,45 @@
 #include <unistd.h>
 
 #include <cassert>
+#include <climits>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <thread>
 
+#include "kyte/system_memory.h"
 #include "kytestore/thread_placement.h"
 
 namespace kytestore::tests::process_resources {
 using namespace kyte::v2::local;
 class ResourceTest {
  public:
+  static void CheckMemoryCeilings(const std::filesystem::path& root) {
+    using kyte::SystemMemory;
+    const auto membership = root / "membership";
+    std::filesystem::create_directories(root / "pod/ms");
+    std::ofstream(membership) << "0::/pod/ms\n";
+    std::ofstream(root / "memory.max") << "max\n";
+    std::ofstream(root / "pod/memory.max") << "268435456\n";
+    std::ofstream(root / "pod/ms/memory.max") << "536870912\n";
+    assert(SystemMemory::CgroupLimitBytes(SystemMemory::Cgroup::Unified, root, membership) == (256U << 20));
+    std::ofstream(root / "memory.max") << "134217728\n";
+    std::ofstream(membership) << "0::/unmounted/container/path\n";
+    assert(SystemMemory::CgroupLimitBytes(SystemMemory::Cgroup::Unified, root, membership) == (128U << 20));
+    assert(SystemMemory::CgroupLimitBytes(SystemMemory::Cgroup::Unified, root, root / "missing") == (128U << 20));
+    std::ofstream(root / "memory.max") << "0\n";
+    assert(SystemMemory::CgroupLimitBytes(SystemMemory::Cgroup::Unified, root, membership) == 0);
+    std::filesystem::create_directories(root / "memory/ms");
+    std::ofstream(membership) << "3:cpu,cpuacct:/service\n4:memory:/ms\n";
+    const long page = ::sysconf(_SC_PAGESIZE);
+    assert(page > 0);
+    std::ofstream(root / "memory/memory.limit_in_bytes") << LONG_MAX / page * page;
+    assert(!SystemMemory::CgroupLimitBytes(SystemMemory::Cgroup::Legacy, root, membership));
+    std::ofstream(root / "memory/ms/memory.limit_in_bytes") << "335544320\n";
+    assert(SystemMemory::CgroupLimitBytes(SystemMemory::Cgroup::Legacy, root, membership) == (320U << 20));
+  }
   static void Run(const std::string& directory) {
+    CheckMemoryCeilings(std::filesystem::path(directory) / "cgroup");
     cpu_set_t original{};
     assert(::sched_getaffinity(0, sizeof(original), &original) == 0);
     const auto image = directory + "/" + ChunkServerConfig::kAioImageName;

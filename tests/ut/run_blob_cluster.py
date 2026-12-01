@@ -58,7 +58,10 @@ def main(ut, rs, ms, cs):
             check = subprocess.run([ms, "schema", "check", seeds], stderr=disconnected, timeout=10)
         assert check.returncode == 1, check.returncode
         subprocess.run([ms, "schema", "apply", seeds], check=True)
+        invalid = subprocess.run([ms, "serve", seeds, "--memory-limit-mib=63"], capture_output=True, text=True, timeout=5)
+        assert invalid.returncode and "need at least 64 MiB" in invalid.stderr, invalid
         ms_args = [ms, "serve", "--writer-group-window=0", "--port=0", seeds, "--session-lease-ms=6000",
+                   "--memory-limit-mib=1024",
                    "--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250", "--missing-chunk-grace-ms=1200"]
         meta = start("ms", ms_args)
         meta_port = watch("ms", meta, r"listening 127\.0\.0\.1 (\d+)")
@@ -66,6 +69,13 @@ def main(ut, rs, ms, cs):
         while not call(port, ["DISCOVER", "", 0, 64])[7]:
             assert time.monotonic() < deadline and meta.poll() is None
             time.sleep(0.05)
+        def check_memory_plan(observed, expected_depth):
+            assert f"kytestore_metaserver_physical_inflight_limit {expected_depth}\n" in observed
+            assert "kytestore_metaserver_physical_cached_disk_limit 16\n" in observed
+            assert "kytestore_metaserver_memory_budget_bytes 1073741824\n" in observed
+
+        check_memory_plan(subprocess.check_output([ms, "metrics", seeds, f"--endpoint=127.0.0.1:{meta_port}"],
+                                                  text=True), 16)
         driver = start("sdk", [ut, "--case", "blob_cluster_driver", addr], True)
         disks = {}
 
@@ -92,6 +102,7 @@ def main(ut, rs, ms, cs):
                 sample = 'kytestore_metaserver_physical_work_attempts_total{operation="inspect_creation",outcome="complete"}'
                 # The successor reports its own process counters after MS replacement.
                 assert sample in metrics and metrics.endswith("# EOF\n")
+                check_memory_plan(metrics, 8)
                 break
             if line == "EMPTY":
                 expected = set()
@@ -153,7 +164,7 @@ def main(ut, rs, ms, cs):
                 assert re.search(r'inspect_creation",outcome="retry"\} [1-9]\d*', observed)
                 meta.kill()
                 meta.wait(5)
-                meta = start("successor-ms", ms_args)
+                meta = start("successor-ms", [*ms_args, "--physical-max-inflight=8"])
                 meta_port = watch("successor-ms", meta, r"listening 127\.0\.0\.1 (\d+)")
                 watch("successor-ms", meta, r"MetaServer bound namespace_id=(\d+)")
             elif line == "RETURN_FROZEN_DISK":

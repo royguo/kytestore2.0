@@ -9,10 +9,10 @@
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
-#include <fstream>
 #include <sstream>
 
 #include "kyte/protocol/metadata_format.h"
+#include "kyte/system_memory.h"
 #include "kytestore/system_util.h"
 #include "kytestore/thread_placement.h"
 
@@ -27,31 +27,6 @@ int ProcessResources::CpuNode(unsigned cpu) {
       return node;
   }
   return -1;
-}
-uint64_t ProcessResources::CgroupMemoryLimit() {
-  namespace fs = std::filesystem;
-  const fs::path mount = "/sys/fs/cgroup";
-  fs::path current = mount;
-  std::ifstream membership("/proc/self/cgroup");
-  std::string line;
-  while (std::getline(membership, line))
-    if (line.starts_with("0::/")) {
-      const auto candidate = (mount / fs::path(line.substr(3)).relative_path()).lexically_normal();
-      if (candidate.string().starts_with(mount.string() + "/") && fs::exists(candidate / "memory.max"))
-        current = candidate;
-      break;
-    }
-  uint64_t limit = 0;
-  for (;;) {
-    std::ifstream file(current / "memory.max");
-    std::string value;
-    file >> value;
-    uint64_t bytes = 0;
-    if (kytestore::SystemUtil::ParseUnsigned(value, bytes) && bytes) limit = limit ? std::min(limit, bytes) : bytes;
-    if (current == mount) break;
-    current = current.parent_path();
-  }
-  return limit;
 }
 Result ProcessResources::InspectStorage(ChunkServerConfig& c) {
   namespace fs = std::filesystem;
@@ -141,7 +116,7 @@ Result ProcessResources::Inspect(ChunkServerConfig& c, ProcessResourceReport& re
       found.open_fds + c.Maintenance().Fds() + c.fd_reserve + c.rpc.max_connections + c.admin.max_connections;
   if (found.required_fds > found.fd_limit)
     return {Code::kInvalidArgument, "NOFILE cannot cover storage, listeners, connections and FD reserve"};
-  found.cgroup_memory_limit = CgroupMemoryLimit();
+  found.cgroup_memory_limit = SystemMemory::CgroupLimitBytes(SystemMemory::Cgroup::Unified).value_or(0);
   if (found.cgroup_memory_limit && c.memory_plan.required_deployment_bytes > found.cgroup_memory_limit)
     return {Code::kInvalidArgument, "cgroup memory.max is below managed budget plus RSS headroom"};
   report = std::move(found);

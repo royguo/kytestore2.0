@@ -784,11 +784,12 @@ class Cluster {
     std::vector<ChunkServerEndpoint> seeds;
     Ok(kyte::root::MembershipPolicy::ParseEndpoints(address_, seeds));
     kyte::root::RootServerClient roots(seeds);
-    ChunkControl disks(roots, address_, 1);
+    const ServiceOptions options{.physical_max_inflight = 1};
+    ChunkControl disks(roots, address_, options.PhysicalLimits());
     kyte::metastore::MetaStoreOptions config;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
     SqlMetadataStore store(config, id.high);
-    Service catalog(id.high, store, roots, disks, {});
+    Service catalog(id.high, store, roots, disks, options);
     const Call call{id.high, 2'000'000};
     const auto key = group.plan.key.chunk_id;
     const std::array<DiscardedPages, 2> ranges{{{1, 1}, {3, 1}}};

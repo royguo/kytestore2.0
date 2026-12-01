@@ -68,7 +68,10 @@ std::string Service::WorkMetricsText() const {
     out.Sample(i == Execute ? executor_.ElapsedUs() : work_stage_us_[i].load(), {{"stage", stages[i]}});
   out.Gauge("kytestore_metaserver_physical_inflight_packets", executor_.Inflight());
   out.Gauge("kytestore_metaserver_physical_peak_inflight_packets", executor_.PeakInflight());
-  out.Gauge("kytestore_metaserver_physical_inflight_limit", options_.physical_max_inflight);
+  const auto limits = options_.PhysicalLimits();
+  out.Gauge("kytestore_metaserver_physical_inflight_limit", limits.inflight);
+  out.Gauge("kytestore_metaserver_physical_cached_disk_limit", limits.cached_disks);
+  out.Gauge("kytestore_metaserver_memory_budget_bytes", uint64_t(limits.memory_mib) << 20);
   out.Family("kytestore_metaserver_physical_seal_rpc_batches");
   out.Sample(executor_.SealBatches(), {});
   out.Family("kytestore_metaserver_physical_seal_batched_slots");

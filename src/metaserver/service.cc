@@ -4,12 +4,32 @@
 #include <stdexcept>
 
 #include "kyte/protocol/uaw_redo.h"
+#include "kyte/system_memory.h"
+#include "kytestore/c/io_limits.h"
 
 namespace kyte::meta {
+unsigned ServiceOptions::PhysicalExecutionCeiling() noexcept {
+#ifdef KYTE_META_PHOTON
+  return kMaxPhysicalInflight;
+#else
+  return 32;  // Metadata-only embeddings execute packets on native stacks.
+#endif
+}
+PhysicalWorkLimits ServiceOptions::PhysicalLimits() const {
+  return PhysicalLimits(SystemMemory::DeploymentLimitBytes());
+}
+PhysicalWorkLimits ServiceOptions::PhysicalLimits(std::optional<uint64_t> deployment_bytes) const noexcept {
+  // A cached disk retains a dispatcher and up to two Chunk Client stacks even between physical requests.
+  static_assert((uint64_t(kPhysicalSlotMiB) << 20) >= kPhysicalStackBytes + KYTESTORE_CLIENT_DISPATCH_STACK_BYTES +
+                                                          kPhysicalPerDisk * KYTESTORE_CHUNK_CLIENT_LANE_STACK_BYTES);
+  const auto mib = std::min<uint64_t>(memory_limit_mib, deployment_bytes.value_or(UINT64_MAX) >> 20);
+  const auto slots = static_cast<unsigned>(std::min<uint64_t>(kMaxPhysicalInflight, mib / kProcessMiBPerSlot));
+  return {static_cast<uint32_t>(mib), std::min({slots, physical_max_inflight, PhysicalExecutionCeiling()}), slots};
+}
 bool ServiceOptions::Valid() const {
-  return writer_group_window <= GroupGrant::kMaxWindow && physical_max_inflight &&
-         physical_max_inflight <= kMaxPhysicalInflight && session_lease_us && claim_lease_us && unit_capacity &&
-         unit_capacity <= UINT64_MAX / ReadMapInfo::kMaxSlots &&
+  return writer_group_window <= GroupGrant::kMaxWindow && memory_limit_mib >= kProcessMiBPerSlot &&
+         physical_max_inflight && physical_max_inflight <= kMaxPhysicalInflight && session_lease_us && claim_lease_us &&
+         unit_capacity && unit_capacity <= UINT64_MAX / ReadMapInfo::kMaxSlots &&
          (!enable_uaw || redo_capacity > protocol::UawRedo::kBytes) && missing_chunk_grace_us && page_size &&
          page_size <= 256 && id_batch_size && id_low_watermark < id_batch_size && placement_refresh_us &&
          placement_refresh_us <= kMaxPlacementRefreshUs;

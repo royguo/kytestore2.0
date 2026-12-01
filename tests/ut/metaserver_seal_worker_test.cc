@@ -309,15 +309,17 @@ class ParkedDisks final : public PhysicalWorkQueue, public ChunkControlClient {
   bool released = false;
 };
 
-static void InflightContract() {
+static void InflightContract(unsigned expected_depth) {
   ParkedDisks disks;
   PhysicalExecutor execute(disks);
-  PhysicalWorker worker(disks, execute, {1, 1000000}, "depth", disks.kDepth, 1000000);
+  ServiceOptions options;
+  options.memory_limit_mib = expected_depth * ServiceOptions::kProcessMiBPerSlot;
+  PhysicalWorker worker(disks, execute, {1, 1000000}, "depth", options.PhysicalLimits(std::nullopt).inflight, 1000000);
   std::atomic<bool> stop{};
   std::thread pump([&] { worker.Run(stop); });
   std::unique_lock lock(disks.mutex);
-  assert(disks.progress.wait_for(lock, std::chrono::seconds(5), [&] { return disks.active == disks.kDepth; }));
-  assert(!disks.completions && execute.Inflight() == disks.kDepth);
+  assert(disks.progress.wait_for(lock, std::chrono::seconds(5), [&] { return disks.active == expected_depth; }));
+  assert(!disks.completions && execute.Inflight() == expected_depth);
   disks.released = true;
   disks.parked.notify_all();
   disks.progress.notify_all();
@@ -325,18 +327,41 @@ static void InflightContract() {
   stop = true;
   lock.unlock();
   pump.join();
-  assert(!execute.Inflight() && execute.PeakInflight() == disks.kDepth);
+  assert(!execute.Inflight() && execute.PeakInflight() == expected_depth);
 }
 #endif
+static void PhysicalMemoryContract() {
+  ServiceOptions options;
+  constexpr uint64_t mib = 1U << 20;
+  assert(options.PhysicalLimits(std::nullopt).inflight == ServiceOptions::PhysicalExecutionCeiling());
+  assert(options.PhysicalLimits(511 * mib).inflight == 7);
+  assert(options.PhysicalLimits(63 * mib).inflight == 0);
+  assert(options.PhysicalLimits(0).inflight == 0);
+  options.memory_limit_mib = 512;
+  assert(options.PhysicalLimits(UINT64_MAX).inflight == 8);
+  auto limits = options.PhysicalLimits(256 * mib);
+  assert(limits.memory_mib == 256 && limits.inflight == 4 && limits.cached_disks == 4);
+  options.physical_max_inflight = 2;
+  limits = options.PhysicalLimits(std::nullopt);
+  assert(limits.inflight == 2 && limits.cached_disks == 8);
+  options.memory_limit_mib = UINT32_MAX;
+  assert(options.PhysicalLimits(UINT64_MAX).cached_disks == ServiceOptions::kMaxPhysicalInflight);
+  options.memory_limit_mib = 64;
+  assert(options.Valid() && options.PhysicalLimits(std::nullopt).inflight == 1);
+  options.memory_limit_mib = 63;
+  assert(!options.Valid() && !options.PhysicalLimits(std::nullopt).inflight);
+}
 #ifdef KYTE_TEST_METASERVER
 void ColdDiskContract();
 #endif
 void SealWorkerContract() {
+  PhysicalMemoryContract();
 #ifdef KYTE_TEST_METASERVER
   ColdDiskContract();
 #endif
 #ifdef KYTE_HAS_PHOTON
-  InflightContract();
+  InflightContract(ServiceOptions::kMaxPhysicalInflight);
+  InflightContract(4);
 #endif
   DispatchPlanContract();
   MixedReceiptContract();

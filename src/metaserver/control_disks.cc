@@ -20,7 +20,7 @@ Status ControlDisks::Dial(const Call& call, const ReplicaSlot& slot, const v2::l
     try {
       std::call_once(init_, [&] {
         kytestore_io_pool* pool = nullptr;
-        auto code = kytestore_io_pool_create(kNetworkThreads, depth_, &pool);
+        auto code = kytestore_io_pool_create(kNetworkThreads, limits_.inflight, &pool);
         if (code) throw Status{code, "MS physical client runtime unavailable"};
         pool_.reset(pool);
       });
@@ -37,7 +37,7 @@ Status ControlDisks::Dial(const Call& call, const ReplicaSlot& slot, const v2::l
   options.host = std::move(endpoint.ip);
   options.port = endpoint.port;
   options.target = slot.target;
-  options.max_connections = std::min(depth_, ServiceOptions::kPhysicalPerDisk);
+  options.max_connections = std::min(limits_.inflight, ServiceOptions::kPhysicalPerDisk);
   // PhysicalAttempt sets a fresh absolute deadline for every caller, including the first dial.
   options.timeout_us = options.kMaxTimeoutUs;
   options.resolve_target = kytestore_client_resolve_disk;
@@ -60,13 +60,16 @@ Status ControlDisks::Get(const Call& call, const ReplicaSlot& slot, const v2::lo
       return {KYTESTORE_DEADLINE_EXCEEDED, "waiting for physical connection"};
     }
   } else {
-    if (entries_.size() == kMaxCachedDisks) {
+    if (entries_.size() >= limits_.cached_disks) {
       auto oldest = entries_.end();
       for (auto i = entries_.begin(); i != entries_.end(); ++i)
         if (!i->second->opening && i->second.use_count() == 1 &&
             (oldest == entries_.end() || i->second->used < oldest->second->used))
           oldest = i;
-      if (oldest == entries_.end()) return {KYTESTORE_BUSY, "all physical connections are active"};
+      if (oldest == entries_.end()) {
+        if (call.reply_hint) call.reply_hint->scope = control::FailureScope::Dependency;
+        return {KYTESTORE_BUSY, "all physical connections are active"};
+      }
       retired = std::move(oldest->second);
       entries_.erase(oldest);
       evictions_.fetch_add(1, std::memory_order_relaxed);

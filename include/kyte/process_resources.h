@@ -18,7 +18,6 @@ class ProcessResources {
 
  private:
   static int CpuNode(unsigned cpu);
-  static uint64_t CgroupMemoryLimit();
   static Result InspectStorage(ChunkServerConfig&);
   cpu_set_t original_cpus_{};
   bool affinity_changed_ = false, numa_changed_ = false, helpers_configured_ = false;

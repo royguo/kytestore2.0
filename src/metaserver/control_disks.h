@@ -9,6 +9,7 @@
 #include "../client/pooled_chunk_client.h"
 #include "kyte/io_deadline.h"
 #include "kyte/meta/maintenance.h"
+#include "kyte/meta/service_options.h"
 #include "kyte/protocol/openmetrics_counters.h"
 #include "kyte/root/membership.h"
 
@@ -16,8 +17,8 @@ namespace kyte::meta {
 // Each live entry owns the bound CS client for one disk. Cold discovery and dialing run outside the cache mutex.
 class ControlDisks {
  public:
-  ControlDisks(root::Membership& roots, std::string seeds, unsigned depth)
-      : roots_(roots), seeds_(std::move(seeds)), depth_(depth) {}
+  ControlDisks(root::Membership& roots, std::string seeds, PhysicalWorkLimits limits)
+      : roots_(roots), seeds_(std::move(seeds)), limits_(limits) {}
   Status Get(const Call&, const ReplicaSlot&, const v2::local::IoDeadline&, std::shared_ptr<kytestore::ChunkSdk>&);
   void Metrics(protocol::OpenMetricsCounters&) const;
 
@@ -32,11 +33,10 @@ class ControlDisks {
     uint64_t used = 0;                              // Monotonic access order for bounded idle eviction.
   };
   Status Dial(const Call&, const ReplicaSlot&, const v2::local::IoDeadline&, Entry&);
-  static constexpr size_t kMaxCachedDisks = 128;
   static constexpr unsigned kNetworkThreads = 2;
   root::Membership& roots_;
   const std::string seeds_;
-  const unsigned depth_;
+  const PhysicalWorkLimits limits_;
   std::once_flag init_;
   std::unique_ptr<kytestore_io_pool, decltype(&kytestore_io_pool_destroy)> pool_{nullptr, kytestore_io_pool_destroy};
   mutable std::mutex mutex_;

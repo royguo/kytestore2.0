@@ -316,6 +316,11 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   network.rootserver_endpoints = seeds;
   network.port = 0;
   ServiceOptions service;
+  if (const auto* value = std::getenv("KYTE_BENCH_MS_MEMORY_MIB")) {
+    uint64_t parsed = 0;
+    Require(SystemUtil::ParseUnsigned(value, parsed) && parsed <= UINT32_MAX, "invalid MS memory estimate");
+    service.memory_limit_mib = static_cast<uint32_t>(parsed);
+  }
   service.physical_max_inflight = workers;
   service.writer_group_window = window;
   Check(host.Initialize(options, network, disks, service, &store));
@@ -444,13 +449,17 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   }
   const auto metrics = host.Api()->WorkMetricsText();
   auto counter = [&](std::string_view name) {
-    const auto pos = metrics.find(std::string(name) + " ");
+    const auto pos = metrics.find("\n" + std::string(name) + " ");
     Require(pos != std::string::npos, "missing Seal counter");
-    return std::stoull(metrics.substr(pos + name.size() + 1));
+    return std::stoull(metrics.substr(pos + name.size() + 2));
   };
   const auto confirmed = counter("kytestore_metaserver_batched_seal_receipts_total");
   Require(confirmed == tickets, "inconsistent MS receipt accounting");
-  std::cout << "worker_seals," << confirmed << ",,,,\n"
+  const auto depth = counter("kytestore_metaserver_physical_inflight_limit");
+  Require(depth == service.PhysicalLimits().inflight && disks.Peak() <= depth,
+          "physical work exceeded its memory plan");
+  std::cout << "physical_inflight_limit," << depth << ",,,,\n"
+            << "worker_seals," << confirmed << ",,,,\n"
             << "seal_rpc_batches," << counter("kytestore_metaserver_physical_seal_rpc_batches_total") << ",,,,\n"
             << "seal_batched_slots," << counter("kytestore_metaserver_physical_seal_batched_slots_total") << ",,,,\n";
   for (const auto* stage : {"claim", "execute", "report"}) {

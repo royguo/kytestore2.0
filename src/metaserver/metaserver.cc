@@ -28,7 +28,16 @@ Status MetaServer::Configure(const ControlPlaneOptions& options, root::RootServi
   if (!status.ok()) return status;
   status = Validate(options);
   if (!status.ok()) return status;
+  const auto limits = settings.PhysicalLimits();
+  if (limits.memory_mib < meta::ServiceOptions::kProcessMiBPerSlot)
+    return Status::InvalidConfig("MS memory budget cannot fit one physical packet; need at least " +
+                                 std::to_string(meta::ServiceOptions::kProcessMiBPerSlot) + " MiB");
   if (!settings.Valid()) return Status::InvalidConfig("invalid metadata service options");
+  LOG(INFO,
+      "MS memory plan configured_mib=%u effective_mib=%u physical_slot_mib=%u physical_requested_limit=%u "
+      "physical_inflight_limit=%u physical_cache_disk_limit=%u",
+      settings.memory_limit_mib, limits.memory_mib, meta::ServiceOptions::kPhysicalSlotMiB,
+      settings.physical_max_inflight, limits.inflight, limits.cached_disks);
   config_ = options;
   membership_ = &roots;
   chunks_ = &chunks;
@@ -198,7 +207,7 @@ void MetaServer::RunPhysicalLoop() {
     if (auto* service = Api()) {
       try {
         meta::PhysicalWorker worker(*service, service->Executor(), {namespace_id_, attempt_us}, report_.instance_id,
-                                    settings_.physical_max_inflight, settings_.claim_lease_us);
+                                    settings_.PhysicalLimits().inflight, settings_.claim_lease_us);
         worker.Run(stopping_);
         return;
       } catch (const std::exception& e) {

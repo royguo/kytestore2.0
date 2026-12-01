@@ -1,11 +1,18 @@
 #pragma once
 #include <algorithm>
+#include <optional>
 
 #include "kyte/meta/types.h"
 #include "kyte/root/membership.h"
 #include "kytestore/client/chunk_profile.h"
 
 namespace kyte::meta {
+struct PhysicalWorkLimits {
+  uint32_t memory_mib;    // Effective per-MS planning budget in MiB after the deployment ceiling.
+  unsigned inflight;      // Concurrent physical RPC packets. Zero means the budget cannot support one.
+  unsigned cached_disks;  // Bound on open or opening disk clients, including idle clients retained for reuse.
+};
+
 struct ServiceOptions {
   uint64_t session_lease_us = 60000000;  // Writer session lifetime in microseconds.
   uint64_t claim_lease_us = 5000000;     // Lifetime of a worker claim in microseconds.
@@ -25,14 +32,23 @@ struct ServiceOptions {
   static constexpr unsigned kPressureClaimIntervalMs = 250;  // Minimum time between claims under foreground pressure.
   static constexpr uint32_t kMaxWorkClaim = 256;  // Maximum tickets in one physical claim transaction and local page.
   static constexpr unsigned kPressureClaimTickets = 32;  // Maximum tickets per claim while the foreground pool is busy.
-  unsigned physical_max_inflight = kMaxPhysicalInflight;  // Concurrent physical packets per MS, independent of SDK I/O.
   static constexpr unsigned kPhysicalPerDisk = 2;  // Concurrent maintenance calls admitted per healthy target disk.
+  static constexpr unsigned kPhysicalStackBytes = 256U << 10;  // Photon stack reserved for one scheduling lane.
+  static constexpr unsigned kPhysicalSlotMiB = 32;             // Estimate for one packet and one cached disk client.
+  static constexpr unsigned kProcessMiBPerSlot = 2 * kPhysicalSlotMiB;  // Leave half the process budget for other work.
+  static constexpr uint32_t kDefaultMemoryMiB = kMaxPhysicalInflight * kProcessMiBPerSlot;
+  uint32_t memory_limit_mib = kDefaultMemoryMiB;          // Per-process sizing estimate in MiB, independent of PG.
+  unsigned physical_max_inflight = kMaxPhysicalInflight;  // Operator ceiling on the memory-derived packet depth.
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
   static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;
   static constexpr uint64_t kUnboundProbeRetryMaxUs = 1'800'000'000;
   constexpr uint64_t PlacementWalkBudgetUs() const noexcept {
     return std::max(root::LeasePolicy::kRpcTimeoutUs, 2 * placement_refresh_us);
   }
+  static unsigned PhysicalExecutionCeiling() noexcept;
+  // Production reads the deployment ceiling once. The explicit input is in bytes, with nullopt meaning unknown.
+  PhysicalWorkLimits PhysicalLimits() const;
+  PhysicalWorkLimits PhysicalLimits(std::optional<uint64_t> deployment_bytes) const noexcept;
   bool Valid() const;
 };
 

@@ -28,9 +28,11 @@ class SlowDiscovery final : public root::Membership {
   bool release = false;
 };
 
-void ColdDiskContract() {
+static void CheckColdDisks(bool one_cached_disk) {
   SlowDiscovery directory;
-  ControlDisks disks(directory, "127.0.0.1:1", 3);
+  ServiceOptions options;
+  options.memory_limit_mib = (one_cached_disk ? 1 : 3) * ServiceOptions::kProcessMiBPerSlot;
+  ControlDisks disks(directory, "127.0.0.1:1", options.PhysicalLimits(std::nullopt));
   struct Lookup {
     SlowDiscovery& directory;     // Owns the test gate for the first slow lookup.
     ControlDisks& disks;          // Production cache shared by the three callers.
@@ -70,13 +72,28 @@ void ColdDiskContract() {
   submit(calls[1]);
   submit(calls[2]);
   assert(directory.progress.wait_for(lock, std::chrono::seconds(2), [&] { return calls[1].done && calls[2].done; }));
-  assert(!calls[0].done && calls[1].result == KYTESTORE_DEADLINE_EXCEEDED && calls[2].result == KYTESTORE_NOT_FOUND);
-  assert(calls[1].hint.scope == control::FailureScope::Dependency &&
-         calls[2].hint.scope == control::FailureScope::Request);
+  assert(!calls[0].done && calls[1].result == KYTESTORE_DEADLINE_EXCEEDED);
+  assert(calls[1].hint.scope == control::FailureScope::Dependency);
+  assert(calls[2].result == (one_cached_disk ? KYTESTORE_BUSY : KYTESTORE_NOT_FOUND));
+  assert(calls[2].hint.scope == (one_cached_disk ? control::FailureScope::Dependency : control::FailureScope::Request));
   directory.release = true;
   directory.progress.notify_all();
   lock.unlock();
   kytestore_io_pool_destroy(pool);
   assert(directory.slow_lookups == 1 && calls[0].done && calls[0].result == KYTESTORE_NOT_FOUND);
+  if (one_cached_disk) {
+    // After the unsuccessful first dial releases its entry, another disk reaches RS normally.
+    ReplicaSlot slot{};
+    slot.target = {"node", "other"};
+    std::shared_ptr<kytestore::ChunkSdk> disk;
+    control::ReplyHint hint;
+    Call call{1, 2000000, 0, &hint};
+    assert(disks.Get(call, slot, v2::local::IoDeadline(call.timeout_us), disk).code == KYTESTORE_NOT_FOUND);
+    assert(hint.scope == control::FailureScope::Request);
+  }
+}
+void ColdDiskContract() {
+  CheckColdDisks(false);
+  CheckColdDisks(true);
 }
 }  // namespace kytestore::tests::metaserver_service

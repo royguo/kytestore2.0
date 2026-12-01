@@ -28,22 +28,17 @@ PhysicalWorker::PhysicalWorker(PhysicalWorkQueue& queue, PhysicalExecutor& execu
     : queue_(queue), executor_(executor), lease_us_(lease_us), call_(call), instance_(instance) {
   if (!max_inflight || max_inflight > ServiceOptions::kMaxPhysicalInflight)
     throw std::invalid_argument("invalid physical in-flight limit");
-#ifndef KYTE_META_PHOTON
-  // A metadata-only embedding has no coroutine transport. Bound its native stacks independently of the RPC limit.
-  constexpr unsigned kMaxNativeLanes = 32;
-  max_inflight = std::min(max_inflight, kMaxNativeLanes);
-#endif
+  max_inflight = std::min(max_inflight, ServiceOptions::PhysicalExecutionCeiling());
   lanes_ = std::vector<Lane>(max_inflight);
   try {
 #ifdef KYTE_META_PHOTON
     if (auto code = kytestore_io_pool_create(1, max_inflight, &scheduler_))
       throw std::runtime_error(kytestore_status_label(code));
     // Allocate stacks once. Wait for every fiber to register before a claim can be admitted.
-    constexpr size_t kStackBytes = 256U << 10;
     for (auto& lane : lanes_) {
       lane.owner = this;
       const auto code = kytestore_io_post(
-          scheduler_, kStackBytes,
+          scheduler_, ServiceOptions::kPhysicalStackBytes,
           [](void* arg, bool started) {
             auto& slot = *static_cast<Lane*>(arg);
             auto& owner = *slot.owner;

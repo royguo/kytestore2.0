@@ -27,7 +27,7 @@ static int Run(std::string seeds, std::string_view route, bool freeze, unsigned 
   Check(rs.ListDisks({{}, 128}, disks));
   if (disks.empty()) throw std::runtime_error("empty benchmark topology");
   const Call call{directory.namespace_id, 3'000'000};
-  kyte::meta::ChunkControl ms(rs, seeds, callers);
+  kyte::meta::ChunkControl ms(rs, seeds, ServiceOptions{.physical_max_inflight = callers}.PhysicalLimits());
   kytestore_io_pool* runtime = nullptr;
   if (kytestore_io_pool_create(2, callers, &runtime)) throw std::runtime_error("client runtime failed");
   std::unique_ptr<kytestore_io_pool, decltype(&kytestore_io_pool_destroy)> owner(runtime, kytestore_io_pool_destroy);
