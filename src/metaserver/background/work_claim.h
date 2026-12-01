@@ -27,6 +27,8 @@ struct WorkClaimWindow {
   // An existing index joins a packet, packets.size() starts one, and nullopt leaves the ticket eligible.
   static std::optional<size_t> SelectPacket(std::span<const Target> busy, std::span<const Packet> packets,
                                             size_t free_lanes, const Target& target, bool batch);
+  // At saturation allow one immediate wave per pressure interval. Idle SQL capacity admits a full catalog page.
+  static uint32_t ClaimLimit(size_t free_lanes, bool foreground_pressure, bool pressure_turn_due);
   bool Assign(const ReplicaWork& work);
 };
 }  // namespace kyte::meta

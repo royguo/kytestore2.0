@@ -10,6 +10,11 @@ namespace kytestore::tests::metaserver_service {
 using namespace meta_fixture;
 
 static void DispatchPlanContract() {
+  assert(WorkClaimWindow::ClaimLimit(0, false, true) == 0);
+  assert(WorkClaimWindow::ClaimLimit(16, false, false) == ServiceOptions::kMaxWorkClaim);
+  assert(WorkClaimWindow::ClaimLimit(16, true, false) == 0);
+  assert(WorkClaimWindow::ClaimLimit(16, true, true) == 16 * ServiceOptions::kPhysicalPerDisk);
+
   const ChunkServerTarget disk{"node-a", "ssd"}, other{"node-b", "ssd"};
   ReplicaWork seal{};
   seal.target.replica.target = disk;

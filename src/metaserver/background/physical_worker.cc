@@ -58,6 +58,7 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
   auto dispatch_until = Clock::time_point::min();
   auto last_report = Clock::now();
   auto next_pressure_claim = Clock::time_point::min();
+  auto pressure_until = Clock::time_point::min();
   constexpr auto kPressureInterval = std::chrono::milliseconds(ServiceOptions::kPressureClaimIntervalMs);
   done.reserve(ServiceOptions::kMaxWorkClaim);
   for (;;) {
@@ -96,14 +97,19 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
     }
     const auto free = lanes_.size() - window.busy.size();
     if (stopping && free == lanes_.size()) return;
-    // Share database CPU and WAL bandwidth with the foreground. Finish issued work immediately and
-    // admit at least one page per interval even under sustained foreground pressure.
-    if (!stopping && free && next == packets.size() && (now >= next_pressure_claim || !queue_.YieldToForeground())) {
+    // A checkout gap between adjacent SDK calls does not mean the foreground burst has drained.
+    // While it lasts, retire evidence immediately and allow one bounded wave each interval.
+    uint32_t limit = 0;
+    if (!stopping && free && next == packets.size()) {
+      if (queue_.YieldToForeground()) pressure_until = now + kPressureInterval;
+      limit = WorkClaimWindow::ClaimLimit(free, now < pressure_until, now >= next_pressure_claim);
+    }
+    if (limit) {
       bool advanced = false;
       window.free_lanes = free;
       const auto begin = Clock::now();
       next_pressure_claim = begin + kPressureInterval;
-      auto s = queue_.ClaimReady(call_, instance_, ServiceOptions::kMaxWorkClaim, claimed, advanced, &window);
+      auto s = queue_.ClaimReady(call_, instance_, limit, claimed, advanced, &window);
       if (!s.ok()) {
         LOG_EVERY_N_SECONDS(WARNING, 10, "MS physical claim code=%s detail=%s", kytestore_status_label(s.code),
                             s.message.c_str());

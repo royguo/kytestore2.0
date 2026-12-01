@@ -21,6 +21,12 @@ std::optional<size_t> WorkClaimWindow::SelectPacket(std::span<const Target> busy
   return packets.size();
 }
 
+uint32_t WorkClaimWindow::ClaimLimit(size_t free_lanes, bool foreground_pressure, bool pressure_turn_due) {
+  if (!free_lanes || (foreground_pressure && !pressure_turn_due)) return 0;
+  if (!foreground_pressure) return ServiceOptions::kMaxWorkClaim;
+  return std::min<size_t>(ServiceOptions::kMaxWorkClaim, free_lanes * ServiceOptions::kPhysicalPerDisk);
+}
+
 bool WorkClaimWindow::Assign(const ReplicaWork& work) {
   const auto& target = work.target.replica.target;
   // The first batch reply has a success bitmap. A missing bit needs an individual diagnostic on retry.
