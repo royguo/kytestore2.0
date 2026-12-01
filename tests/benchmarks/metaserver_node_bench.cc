@@ -1,3 +1,4 @@
+#include <pthread.h>
 #include <sched.h>
 #include <time.h>
 
@@ -210,6 +211,36 @@ class Workload {
     }
     Require(std::get<AdoptedEnd>(end).adopted_end == h.groups.size() * kGroup, "incorrect closed EOF");
   }
+  void Lifecycle(Handle& h, size_t name) {
+    Create(h, name);
+    Session(h);
+    Open(h);
+    Commit(h);
+    for (unsigned group = 1; group < 16; ++group) {
+      Prepare(h);
+      Commit(h);
+    }
+    Close(h);
+  }
+  void ReadPublished(Handle& h, memory::InstanceBudget& budget) {
+    BlobReadMap map;
+    blob::BlobDirectory::Lease retained(budget);
+    const auto begin = Clock::now();
+    Check(directory_.OpenRead(h.id, map, retained));
+    h.rpc_us["rpc_read_open"].push_back(Micros(begin));
+    Require(
+        map.info.eof == kGroup * h.groups.size() && map.info.blob.high == h.id.high && map.info.blob.low == h.id.low,
+        "reader saw an incorrect Close");
+    size_t i = 0;
+    for (const auto& block : map.blocks) {
+      for (const auto& group : block.groups) {
+        Require(i < h.groups.size() && group.start == i * kGroup && group.group_id == h.groups[i],
+                "reader saw an incorrect Group");
+        ++i;
+      }
+    }
+    Require(i == h.groups.size(), "reader saw an incomplete map");
+  }
   void EndSession(Handle& h) {
     std::monostate ack;
     Request(Op::EndSession, h, ack, h.session.session_id);
@@ -259,6 +290,7 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
   std::atomic<size_t> next{0};
   for (size_t t = 0; t != callers; ++t) {
     workers.emplace_back([&, t] {
+      pthread_setname_np(pthread_self(), "ms-bench-driver");
       const auto cpu = CpuSeconds(CLOCK_THREAD_CPUTIME_ID);
       gate.arrive_and_wait();
       try {
@@ -283,9 +315,11 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
   for (const auto& error : errors)
     if (error) std::rethrow_exception(error);
   double sec = std::chrono::duration<double>(Clock::now() - start).count();
-  std::ranges::sort(us);
-  std::cout << phase << ',' << count << ',' << sec << ',' << count / sec << ',' << us[(count - 1) / 2] << ','
-            << us[(99 * count - 1) / 100] << std::endl;
+  if (!phase.empty()) {
+    std::ranges::sort(us);
+    std::cout << phase << ',' << count << ',' << sec << ',' << count / sec << ',' << us[(count - 1) / 2] << ','
+              << us[(99 * count - 1) / 100] << std::endl;
+  }
   return std::accumulate(driver_cpu.begin(), driver_cpu.end(), 0.0);
 }
 
@@ -377,25 +411,47 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     }
     Require(sched_setaffinity(0, sizeof(mask), &mask) == 0, "cannot pin benchmark driver");
   }
+  // Warm every ID allocator and the writer/receipt paths before measuring parallel publication.
+  // Count only completed work in the measured window, even when the warmup used the same MS.
+  uint64_t read_opens = 0;
+  if (const auto* value = std::getenv("KYTE_BENCH_READ_OPENS"))
+    Require(mixed && SystemUtil::ParseUnsigned(value, read_opens) && read_opens <= 256, "invalid reader count");
+  uint64_t warmups = 0;
+  if (const auto* value = std::getenv("KYTE_BENCH_WARMUP_BLOBS"))
+    Require(mixed && SystemUtil::ParseUnsigned(value, warmups) && warmups <= 128, "invalid mixed workload warmup");
+  if (warmups) {
+    // Establish the ID ranges before admitting concurrent writers. Their RPCs open the SQL
+    // sessions under the same authentication and durability settings as the timed workload.
+    Handle first;
+    work.Lifecycle(first, count + 1);
+    if (warmups > 1)
+      Measure({}, std::min<uint64_t>(clients, warmups - 1), warmups - 1, [&](size_t i) {
+        Handle h;
+        work.Lifecycle(h, count + i + 2);
+      });
+  }
+  constexpr std::string_view kReceipts = "kytestore_metaserver_batched_seal_receipts_total";
+  auto initial_metrics = work_metrics();
+  const auto warm_deadline = Clock::now() + std::chrono::seconds(30);
+  while (Counter(initial_metrics, kReceipts) != warmups * 16 * 8) {
+    Require(Clock::now() < warm_deadline, "warmup Seal drain timed out");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    initial_metrics = work_metrics();
+  }
+  const auto delta = [&](const auto& nodes, std::string_view metric) {
+    return Counter(nodes, metric) - Counter(initial_metrics, metric);
+  };
   std::vector<Handle> writers(count);
   std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
   const auto process_cpu = CpuSeconds(CLOCK_PROCESS_CPUTIME_ID), coordinator_cpu = CpuSeconds(CLOCK_THREAD_CPUTIME_ID);
   double driver_cpu = 0;
   const auto start = Clock::now();
   if (mixed) {
-    driver_cpu += Measure(
+    driver_cpu = Measure(
         "blob_lifecycle", clients, count,
         [&](size_t i) {
-          auto& w = writers[i];
-          work.Create(w, i);
-          work.Session(w);
-          work.Open(w);
-          work.Commit(w);
-          for (unsigned group = 1; group < 16; ++group) {
-            work.Prepare(w);
-            work.Commit(w);
-          }
-          work.Close(w);
+          work.Lifecycle(writers[i], i);
+          for (uint64_t j = 0; j < read_opens; ++j) work.ReadPublished(writers[i], memory);
         },
         static_cast<unsigned>(arrivals_per_sec));
   } else {
@@ -435,12 +491,13 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     }));
     return n;
   };
-  const auto receipts = Counter(foreground_metrics, "kytestore_metaserver_batched_seal_receipts_total");
+  const auto receipts = delta(foreground_metrics, kReceipts);
   Require(receipts <= tickets, "unexpected committed Seal count");
   const auto remaining = tickets - receipts;
   const auto after_foreground = Clock::now();
   while (ready()) {
-    if (Clock::now() - start > std::chrono::minutes(3)) throw std::runtime_error("Seal drain timed out");
+    if (Clock::now() - after_foreground > std::chrono::seconds(180 + tickets / 5000))
+      throw std::runtime_error("Seal drain timed out");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   auto end = Clock::now();
@@ -494,16 +551,16 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
               << times[(99 * times.size() - 1) / 100] << '\n';
   }
   std::cout << "close_conflicts,"
-            << Counter(foreground_metrics,
-                       "kytestore_metaserver_rpc_requests_total{operation=\"close_handle\",outcome=\"busy_conflict\"}")
+            << delta(foreground_metrics,
+                     "kytestore_metaserver_rpc_requests_total{operation=\"close_handle\",outcome=\"busy_conflict\"}")
             << ",,,,\n";
   for (const auto* state : {"40001", "40P01"}) {
     const auto key =
         std::string("kytestore_metaserver_postgres_rejections_total{pool=\"foreground\",sqlstate=\"") + state + "\"}";
-    std::cout << "foreground_sqlstate_" << state << ',' << Counter(foreground_metrics, key) << ",,,,\n";
+    std::cout << "foreground_sqlstate_" << state << ',' << delta(foreground_metrics, key) << ",,,,\n";
   }
   const auto metrics = work_metrics();
-  const auto confirmed = Counter(metrics, "kytestore_metaserver_batched_seal_receipts_total");
+  const auto confirmed = delta(metrics, kReceipts);
   Require(confirmed == tickets, "inconsistent MS receipt accounting");
   const auto depth = Counter(metrics, "kytestore_metaserver_physical_inflight_limit");
   Require(depth == instances * service.PhysicalDepth() && disks.Peak() <= depth,
@@ -514,21 +571,20 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     Require(NodeCounter(metrics[i], "kytestore_metaserver_physical_peak_inflight_packets") <= node_limit,
             "one MS exceeded its physical limit");
     std::cout << "node_" << i + 1 << "_seals,"
-              << NodeCounter(metrics[i], "kytestore_metaserver_batched_seal_receipts_total") << ",,,,\n";
+              << (NodeCounter(metrics[i], kReceipts) - NodeCounter(initial_metrics[i], kReceipts)) << ",,,,\n";
   }
   std::cout << "physical_inflight_limit," << depth << ",,,,\n"
             << "worker_seals," << confirmed << ",,,,\n"
-            << "seal_rpc_batches," << Counter(metrics, "kytestore_metaserver_physical_seal_rpc_batches_total")
-            << ",,,,\n"
-            << "seal_batched_slots," << Counter(metrics, "kytestore_metaserver_physical_seal_batched_slots_total")
+            << "seal_rpc_batches," << delta(metrics, "kytestore_metaserver_physical_seal_rpc_batches_total") << ",,,,\n"
+            << "seal_batched_slots," << delta(metrics, "kytestore_metaserver_physical_seal_batched_slots_total")
             << ",,,,\n";
   for (const auto* stage : {"claim", "execute", "report"}) {
     const auto label = std::string("{stage=\"") + stage + "\"}";
     const auto timer = "kytestore_metaserver_physical_stage_microseconds_total" + label;
     const auto drain_us = Counter(drained_metrics, timer) - Counter(foreground_metrics, timer);
     std::cout << "drain_stage_" << stage << ",," << drain_us / 1e6 << ",,,\n";
-    std::cout << "stage_" << stage << ',' << Counter(metrics, "kytestore_metaserver_physical_stage_calls_total" + label)
-              << ',' << Counter(metrics, "kytestore_metaserver_physical_stage_microseconds_total" + label) / 1e6
+    std::cout << "stage_" << stage << ',' << delta(metrics, "kytestore_metaserver_physical_stage_calls_total" + label)
+              << ',' << delta(metrics, "kytestore_metaserver_physical_stage_microseconds_total" + label) / 1e6
               << ",,,\n";
   }
   if (disk_delay_us) std::cout << "peak_disk_packets," << disks.Peak() << ",,,,\n";
@@ -544,7 +600,7 @@ int main(int argc, char** argv) try {
            window = defaults.writer_group_window, expected_mib = 0;
   if ((argc < 6 || argc > 9) || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
-      !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 4096 ||
+      !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 16384 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
       (argc >= 7 && (!kytestore::SystemUtil::ParseUnsigned(argv[6], workers) || !workers ||
                      workers > kyte::meta::ServiceOptions::kMaxPhysicalInflight)) ||

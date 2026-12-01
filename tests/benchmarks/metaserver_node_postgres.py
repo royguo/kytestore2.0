@@ -1,5 +1,6 @@
 """Measure MS listeners and maintenance workers sharing one PostgreSQL catalog, with simulated CS replies."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager
 import csv
 import os
@@ -7,6 +8,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
@@ -65,6 +67,43 @@ def host_cpu():
     return sum(ticks[i] for i in (0, 1, 2, 5, 6)) / clock, ticks[7] / clock
 
 
+def sample_foreground(pid, pg_pid, clients, stop, rows):
+    """Sample only full seconds with the same set of live driver threads at both ends."""
+    tick_rate = os.sysconf("SC_CLK_TCK")
+
+    def snapshot():
+        drivers = {}
+        for task in Path(f"/proc/{pid}/task").iterdir():
+            try:
+                line = (task / "stat").read_text()
+            except (FileNotFoundError, ProcessLookupError):
+                return None
+            before, _, fields = line.rpartition(")")
+            if before.partition("(")[2] == "ms-bench-driver":
+                fields = fields.split()
+                drivers[task.name] = int(fields[11]) + int(fields[12])
+        if len(drivers) != clients:
+            return None
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        total = (int(fields[11]) + int(fields[12])) / tick_rate
+        driver = sum(drivers.values()) / tick_rate
+        return time.monotonic(), drivers.keys(), (total - driver, postgres_cpu(pg_pid), driver, *host_cpu())
+
+    previous = None
+    while not stop.is_set():
+        try:
+            current = snapshot()
+        except (FileNotFoundError, ProcessLookupError):
+            return
+        if current and previous and previous[1] == current[1]:
+            elapsed = current[0] - previous[0]
+            for label, end, start in zip(("ms", "pg", "driver", "host_busy", "stolen"), current[2], previous[2]):
+                rows.append(dict(phase="window_" + label + "_cores", completed=len(rows) // 5 + 1,
+                                 seconds=elapsed, per_second=(end - start) / elapsed, p50_us="", p99_us=""))
+        previous = current
+        stop.wait(1)
+
+
 def run_trial(build, env, options, pg_pid):
     root = build / "kytestore_rootserver"
     subprocess.run([root, "schema", "apply", f"--cluster-id={TEST_SCOPE}"], env=env, check=True)
@@ -83,6 +122,10 @@ def run_trial(build, env, options, pg_pid):
         # Vary only the MS. The independently started RS retains its normal database pool.
         benchmark_env = env.copy()
         benchmark_env["KYTE_BENCH_MS_INSTANCES"] = str(options.ms_instances)
+        if options.read_opens_per_blob:
+            benchmark_env["KYTE_BENCH_READ_OPENS"] = str(options.read_opens_per_blob)
+        if options.warmup_blobs:
+            benchmark_env["KYTE_BENCH_WARMUP_BLOBS"] = str(options.warmup_blobs)
         if options.rpc_workers is not None:
             benchmark_env["KYTE_BENCH_MS_RPC_WORKERS"] = str(options.rpc_workers)
         if options.ms_pool_size is not None:
@@ -97,9 +140,12 @@ def run_trial(build, env, options, pg_pid):
         wal_before = int(sql(env, wal_position))
         with launch_affinity(options.ms_cpus):
             process = subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True)
-        with process as proc:
-            lines = []
-            timer = threading.Timer(240, proc.kill)
+        with process as proc, ExitStack() as monitor:
+            lines, window_rows = [], []
+            stop = threading.Event()
+            sampler = None
+            timer = threading.Timer(240 + options.blobs * 128 // 5000 +
+                                    options.blobs // (options.arrival_blobs_per_second or options.blobs), proc.kill)
             timer.start()
             try:
                 for line in proc.stdout:
@@ -107,7 +153,12 @@ def run_trial(build, env, options, pg_pid):
                     if line.startswith("phase,"):
                         started = postgres_cpu(pg_pid)
                         host_start = host_cpu()
+                        if options.cpu_windows:
+                            executor = monitor.enter_context(ThreadPoolExecutor(max_workers=1))
+                            sampler = executor.submit(sample_foreground, proc.pid, pg_pid, options.clients,
+                                                      stop, window_rows)
                     if line.startswith("foreground_finished,"):
+                        stop.set()
                         foreground_cpu = postgres_cpu(pg_pid) - started
                         busy, steal = host_cpu()
                         foreground_elapsed = float(line.split(",")[2])
@@ -118,12 +169,15 @@ def run_trial(build, env, options, pg_pid):
                     raise subprocess.CalledProcessError(proc.returncode, command)
             finally:
                 timer.cancel()
+                stop.set()
+                if sampler:
+                    sampler.result()
         wal_bytes = int(sql(env, wal_position)) - wal_before
         table_bytes, index_bytes = map(int, sql(env,
             "SELECT sum(pg_table_size(c.oid)), sum(pg_indexes_size(c.oid)) FROM pg_class c "
             "WHERE c.relnamespace=current_schema()::regnamespace AND c.relkind='r' AND left(c.relname,3)='ms_'"
         ).split("|"))
-    rows = list(csv.DictReader(lines))
+    rows = list(csv.DictReader(lines)) + window_rows
     for phase, value in (("trial_wal_bytes", wal_bytes), ("ms_table_bytes", table_bytes),
                          ("ms_index_bytes", index_bytes)):
         rows.append(dict(phase=phase, completed=value, seconds="", per_second="", p50_us="", p99_us=""))
@@ -143,6 +197,11 @@ def main():
     parser.add_argument("--workload", choices=("phases", "mixed"), required=True)
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
+    parser.add_argument("--cpu-windows", action="store_true", help="sample live MS, PostgreSQL and driver CPU each second")
+    parser.add_argument("--read-opens-per-blob", type=int, default=0,
+                        help="verify the just-published full map with this many independent OpenRead RPCs")
+    parser.add_argument("--warmup-blobs", type=int, default=0,
+                        help="finish these extra mixed lifecycles and drain their tickets before timing")
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
     parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 257), type=int)
     parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
@@ -171,8 +230,12 @@ def main():
         parser.error("a fixed arrival rate requires the mixed workload and a positive 32-bit rate")
     if args.pg_shared_buffers_mib < 1 or args.pg_max_wal_mib < 32:
         parser.error("the private PostgreSQL primary needs at least 1 MiB of buffers and two 16 MiB WAL segments")
-    if args.rounds < 1 or not 1 <= args.clients <= 128 or not 1 <= args.blobs <= 4096:
-        parser.error("expected positive rounds, 1..128 clients and 1..4096 Blobs")
+    if not 0 <= args.read_opens_per_blob <= 256 or (args.read_opens_per_blob and args.workload != "mixed"):
+        parser.error("reader traffic requires the mixed workload and 0..256 read opens per Blob")
+    if not 0 <= args.warmup_blobs <= 128 or (args.warmup_blobs and args.workload != "mixed"):
+        parser.error("warmup requires 0..128 Blobs and the mixed workload")
+    if args.rounds < 1 or not 1 <= args.clients <= 128 or not 1 <= args.blobs <= 16384:
+        parser.error("expected positive rounds, 1..128 clients and 1..16384 Blobs")
     build, output = args.build.resolve(), args.output.resolve()
     # The operator can select a disk-backed directory with KYTE_TEST_PG_DATA_ROOT.
     with output.open("x") as results, ExitStack() as services:
@@ -198,6 +261,10 @@ def main():
                 for key in ("pg_cpus", "ms_cpus", "driver_cpus"):
                     if cpus := getattr(args, key):
                         entry[key] = ",".join(map(str, sorted(cpus)))
+                if args.read_opens_per_blob:
+                    entry["read_opens_per_blob"] = args.read_opens_per_blob
+                if args.warmup_blobs:
+                    entry["warmup_blobs"] = args.warmup_blobs
                 if args.arrival_blobs_per_second is not None:
                     entry["arrival_blobs_per_second"] = args.arrival_blobs_per_second
                 if args.group_window is not None:
