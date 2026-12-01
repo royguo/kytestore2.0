@@ -1,5 +1,6 @@
-"""Measure one MS with its real RPC listener and worker, real PostgreSQL and immediate healthy CS receipts."""
+"""Measure one MS with its real RPC listener, maintenance worker, PostgreSQL primary and simulated CS replies."""
 import argparse
+from contextlib import ExitStack, contextmanager
 import csv
 import os
 from pathlib import Path
@@ -12,6 +13,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
 from postgres_fixture import private_database
 from run_rootserver import TEST_SCOPE, Report, expect, running
 from with_postgres import TemporaryPostgres
+
+
+def cpu_list(value):
+    cpus = {int(item) for item in value.split(",")}
+    if not cpus <= os.sched_getaffinity(0):
+        raise argparse.ArgumentTypeError("CPU outside the runner's affinity mask")
+    return cpus
+
+
+@contextmanager
+def launch_affinity(cpus):
+    # Children and their threads inherit this mask. Restore the driver before starting the next service.
+    previous = os.sched_getaffinity(0)
+    try:
+        if cpus:
+            os.sched_setaffinity(0, cpus)
+        yield
+    finally:
+        if cpus:
+            os.sched_setaffinity(0, previous)
 
 
 def postgres_cpu(pid):
@@ -60,7 +81,9 @@ def run_trial(build, env, options, pg_pid):
         if options.arrival_blobs_per_second is not None:
             benchmark_env["KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"] = str(options.arrival_blobs_per_second)
         benchmark_env["KYTE_BENCH_DISK_DELAY_US"] = str(options.disk_delay_us)
-        with subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True) as proc:
+        with launch_affinity(options.ms_cpus):
+            process = subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True)
+        with process as proc:
             lines = []
             timer = threading.Timer(240, proc.kill)
             timer.start()
@@ -69,6 +92,9 @@ def run_trial(build, env, options, pg_pid):
                     lines.append(line)
                     if line.startswith("phase,"):
                         started = postgres_cpu(pg_pid)
+                    if line.startswith("foreground_finished,"):
+                        foreground_cpu = postgres_cpu(pg_pid) - started
+                        foreground_elapsed = float(line.split(",")[2])
                     if line.startswith("complete_seals,"):
                         pg_seconds = postgres_cpu(pg_pid) - started
                         elapsed = float(line.split(",")[2])
@@ -77,8 +103,10 @@ def run_trial(build, env, options, pg_pid):
             finally:
                 timer.cancel()
     rows = list(csv.DictReader(lines))
-    rows.append(dict(phase="pg_cpu_cores", completed="", seconds=pg_seconds, per_second=pg_seconds / elapsed,
-                     p50_us="", p99_us=""))
+    for phase, cpu, seconds in (("pg_cpu_cores", pg_seconds, elapsed),
+                                ("pg_foreground_cpu_cores", foreground_cpu, foreground_elapsed),
+                                ("pg_drain_cpu_cores", pg_seconds - foreground_cpu, elapsed - foreground_elapsed)):
+        rows.append(dict(phase=phase, completed="", seconds=cpu, per_second=cpu / seconds, p50_us="", p99_us=""))
     return rows
 
 
@@ -94,6 +122,8 @@ def main():
     parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
     parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
     parser.add_argument("--ms-pool-size", type=int, help="MS PostgreSQL connection pool size")
+    parser.add_argument("--pg-cpus", type=cpu_list, help="comma-separated CPU IDs for the private PostgreSQL primary")
+    parser.add_argument("--ms-cpus", type=cpu_list, help="comma-separated CPU IDs for the MS and loopback load driver")
     parser.add_argument("--arrival-blobs-per-second", type=int, help="offer mixed Blob lifecycles at a fixed rate")
     parser.add_argument("--pg-shared-buffers-mib", type=int, default=TemporaryPostgres.DEFAULT_SHARED_BUFFERS_MIB)
     parser.add_argument("--pg-max-wal-mib", type=int, default=TemporaryPostgres.DEFAULT_MAX_WAL_MIB)
@@ -116,8 +146,10 @@ def main():
         parser.error("expected positive rounds, 1..128 clients and 1..4096 Blobs")
     build, output = args.build.resolve(), args.output.resolve()
     # The operator can select a disk-backed directory with KYTE_TEST_PG_DATA_ROOT.
-    with output.open("x") as results, TemporaryPostgres(shared_buffers_mib=args.pg_shared_buffers_mib,
-                                                       max_wal_mib=args.pg_max_wal_mib) as pg:
+    with output.open("x") as results, ExitStack() as services:
+        with launch_affinity(args.pg_cpus):
+            pg = services.enter_context(TemporaryPostgres(shared_buffers_mib=args.pg_shared_buffers_mib,
+                                                         max_wal_mib=args.pg_max_wal_mib))
         writer = None
         for trial in range(1, args.rounds + 1):
             with private_database(pg.env) as env:
@@ -133,6 +165,9 @@ def main():
                     entry["rpc_workers"] = args.rpc_workers
                 if args.ms_pool_size is not None:
                     entry["ms_pool_size"] = args.ms_pool_size
+                for key in ("pg_cpus", "ms_cpus"):
+                    if cpus := getattr(args, key):
+                        entry[key] = ",".join(map(str, sorted(cpus)))
                 if args.arrival_blobs_per_second is not None:
                     entry["arrival_blobs_per_second"] = args.arrival_blobs_per_second
                 if args.group_window is not None:

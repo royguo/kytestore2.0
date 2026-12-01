@@ -30,6 +30,11 @@ static constexpr uint64_t kUnit = UINT64_C(64) << 20, kGroup = 4 * kUnit, kBlob 
 static void Require(bool condition, const char* reason) {
   if (!condition) throw std::runtime_error(reason);
 }
+static uint64_t Counter(const std::string& metrics, std::string_view name) {
+  const auto pos = metrics.find("\n" + std::string(name) + " ");
+  Require(pos != std::string::npos, "missing physical-work counter");
+  return std::stoull(metrics.substr(pos + name.size() + 2));
+}
 static void Check(const auto& status) {
   if (!status.ok()) throw std::runtime_error(status.message);
 }
@@ -371,6 +376,9 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   const auto foreground_end = Clock::now();
   const double foreground_seconds = std::chrono::duration<double>(foreground_end - start).count();
   const double foreground_cpu = ms_cpu();
+  const auto foreground_metrics = host.Api()->WorkMetricsText();
+  // Let the external sampler separate PostgreSQL CPU before and after the last foreground reply.
+  std::cout << "foreground_finished," << count << ',' << foreground_seconds << ",,," << std::endl;
   // Ready includes live claims until the receipt commits. Sample backlog once at foreground completion,
   // then verify every published group and every unit's durable receipt outside the clock.
   const size_t groups = count * (mixed ? 16 : 2), tickets = groups * 8;
@@ -396,6 +404,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   auto end = Clock::now();
+  const auto drained_metrics = host.Api()->WorkMetricsText();
   const double total = std::chrono::duration<double>(end - start).count();
   const double server_cpu = ms_cpu();
   const double tail_seconds = std::chrono::duration<double>(end - foreground_end).count();
@@ -406,6 +415,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
             << "ms_foreground_cpu_cores,," << foreground_cpu << ',' << foreground_cpu / foreground_seconds << ",,\n"
             << "ms_drain_cpu_cores,," << server_cpu - foreground_cpu << ','
             << (server_cpu - foreground_cpu) / tail_seconds << ",," << std::endl;
+  std::cout << "drain_elapsed,," << tail_seconds << ",,," << std::endl;
   if (remaining) std::cout << "drain_backlog," << remaining << ',' << drain << ',' << remaining / drain << ",,\n";
   std::cout << "max_sampled_due_age," << ready_samples << ',' << max_due_age_us / 1e6 << ",,,\n";
   for (const auto& w : writers) {
@@ -443,23 +453,24 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
               << times[(99 * times.size() - 1) / 100] << '\n';
   }
   const auto metrics = host.Api()->WorkMetricsText();
-  auto counter = [&](std::string_view name) {
-    const auto pos = metrics.find("\n" + std::string(name) + " ");
-    Require(pos != std::string::npos, "missing Seal counter");
-    return std::stoull(metrics.substr(pos + name.size() + 2));
-  };
-  const auto confirmed = counter("kytestore_metaserver_batched_seal_receipts_total");
+  const auto confirmed = Counter(metrics, "kytestore_metaserver_batched_seal_receipts_total");
   Require(confirmed == tickets, "inconsistent MS receipt accounting");
-  const auto depth = counter("kytestore_metaserver_physical_inflight_limit");
+  const auto depth = Counter(metrics, "kytestore_metaserver_physical_inflight_limit");
   Require(depth == service.PhysicalDepth() && disks.Peak() <= depth, "physical work exceeded its configured depth");
   std::cout << "physical_inflight_limit," << depth << ",,,,\n"
             << "worker_seals," << confirmed << ",,,,\n"
-            << "seal_rpc_batches," << counter("kytestore_metaserver_physical_seal_rpc_batches_total") << ",,,,\n"
-            << "seal_batched_slots," << counter("kytestore_metaserver_physical_seal_batched_slots_total") << ",,,,\n";
+            << "seal_rpc_batches," << Counter(metrics, "kytestore_metaserver_physical_seal_rpc_batches_total")
+            << ",,,,\n"
+            << "seal_batched_slots," << Counter(metrics, "kytestore_metaserver_physical_seal_batched_slots_total")
+            << ",,,,\n";
   for (const auto* stage : {"claim", "execute", "report"}) {
     const auto label = std::string("{stage=\"") + stage + "\"}";
-    std::cout << "stage_" << stage << ',' << counter("kytestore_metaserver_physical_stage_calls_total" + label) << ','
-              << counter("kytestore_metaserver_physical_stage_microseconds_total" + label) / 1e6 << ",,,\n";
+    const auto timer = "kytestore_metaserver_physical_stage_microseconds_total" + label;
+    const auto drain_us = Counter(drained_metrics, timer) - Counter(foreground_metrics, timer);
+    std::cout << "drain_stage_" << stage << ",," << drain_us / 1e6 << ",,,\n";
+    std::cout << "stage_" << stage << ',' << Counter(metrics, "kytestore_metaserver_physical_stage_calls_total" + label)
+              << ',' << Counter(metrics, "kytestore_metaserver_physical_stage_microseconds_total" + label) / 1e6
+              << ",,,\n";
   }
   if (disk_delay_us) std::cout << "peak_disk_packets," << disks.Peak() << ",,,,\n";
   std::cerr << metrics;
