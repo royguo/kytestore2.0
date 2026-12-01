@@ -2,6 +2,17 @@
 
 ## Single-MS capacity
 
+**2026-12-02, main `b528268`.** Eight foreground RPC workers sustained 55,187 empty Blob Creates/s.
+At 96 logical 4 GiB Blobs/s, 43,503 of 44,825 foreground Busy/Conflict replies came from CloseHandle.
+The last Close left 519,456 Seal tickets outstanding. During drain the coordinator spent 20.47 s
+claiming, 0.12 s executing against simulated disks, and 21.62 s recording results. First profile the
+shared catalog writes in CloseHandle under a paced load. Compare a pressure policy informed by real
+pool waits and due age against the current occupancy rule. Then test overlap of independent claim and
+receipt transactions on separate connections, keeping Group ordering and generation checks. Track
+Close p99, confirmed slots/s and backlog at the last Close together. The single-disk SPDK AIO check
+verified all 3,072 initial Seals. Revisit parallel execution within one packet if a real disk with
+foreground Append shows physical execution dominating. [Measurements and samples](../benchmarks/metaserver.md#ms-rpc-observability)
+
 **2026-12-01, main `0d0d332`.** An ordinary physical Seal uses two database transactions, one to claim
 work and one to validate the CS reply and update the Group and task. Each transaction can serve many Seals.
 The production coordinator serializes these transactions on a single SQL session. While it drained a burst,
@@ -22,11 +33,11 @@ achieved 3.74 times the one-session rate on disjoint Groups. [Measured capacitie
    At 96 Blobs/s the required 12,288 Seals/s already exceed the 11,833/s measured during the isolated
    drain of that run. Repeat the paced workloads and record committed slots/s, foreground p99, database
    cores and serialization retries before selecting a concurrency limit.
-3. Align foreground RPC concurrency with the SQL pool. The standalone MS starts four synchronous
-   listener workers. Its foreground PG pool defaults to eight. The mixed benchmark supplies 32 workers
-   through the embedded server options. Exposing the existing worker count can reproduce the measured
-   CreateBlob improvement with eight callers. Measure foreground SQL occupancy before changing the
-   listener model. Each SDK metadata call also opens a TCP connection and the listener closes it after
+3. The standalone MS now starts eight foreground RPC workers, matching the default foreground PG pool size.
+   Deployments can override the worker count with `--rpc-workers`. The historical mixed benchmark used
+   32 RPC workers. Production metrics now distinguish RPC outcomes by operation, PG slot waits and
+   transaction rejections by pool, and committed physical claims. Use these during a mixed-load run
+   before changing the listener model. Each SDK metadata call also opens a TCP connection and the listener closes it after
    the response. Measure connection setup, RPC queue wait and PG pool wait separately before proposing
    connection reuse. A persistent idle connection must not monopolize one of the listener workers.
    [Server executable](../../tools/metaserver.cc) · [Listener](../../src/common/control_listener.cc) · [Control transport](../../src/client/native_root_transport.cc)

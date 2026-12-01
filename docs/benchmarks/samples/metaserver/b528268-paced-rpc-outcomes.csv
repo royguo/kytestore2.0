@@ -1,0 +1,17 @@
+offered_blobs_per_second,sample,operation,succeeded,busy_conflict,other_failures
+64,near_last_close,create_session,3969,0,0
+64,near_last_close,open_write,3968,5,0
+64,near_last_close,close_handle,3967,2953,0
+64,near_last_close,create_blob,3970,4,0
+96,after_1024_closes,create_session,1087,44,0
+96,after_1024_closes,open_write,1087,372,0
+96,after_1024_closes,close_handle,1072,11490,0
+96,after_1024_closes,create_blob,1089,12,0
+96,after_3072_closes,create_session,3111,62,0
+96,after_3072_closes,open_write,3109,957,0
+96,after_3072_closes,close_handle,3099,32840,0
+96,after_3072_closes,create_blob,3113,14,0
+96,after_4096_closes,create_session,4096,65,0
+96,after_4096_closes,open_write,4096,1240,0
+96,after_4096_closes,close_handle,4096,43503,0
+96,after_4096_closes,create_blob,4097,17,0

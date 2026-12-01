@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| b528268, PostgreSQL schema 28 | [RPC telemetry and disk-local Seal batches](#ms-rpc-observability) | 2026-12-01 to 2026-12-02 |
 | 0d0d332, PostgreSQL schema 28 | [Single MetaServer throughput against PostgreSQL](#single-ms-pg-capacity) | 2026-12-01 |
 | 89614ae and 8123383, PostgreSQL schema 28 | [Receipt ID bounds and their dependence on worker count](#seal-id-range) | 2026-12-01 |
 | e735698 and 89614ae, PostgreSQL schemas 27 and 28 | [Indexed task families, Close and reclamation](#task-family-catalog) | 2026-12-01 |
@@ -51,6 +52,91 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
 
+<a id="ms-rpc-observability"></a>
+
+## RPC telemetry and disk-local Seal batches
+
+### SDK CreateBlob with eight RPC workers
+
+Three interleaved pairs per CPU allocation compared the release MS on `b528268` with the earlier
+`0d0d332` launcher set to eight RPC workers. The SDK, RS and driver were identical in each pair. Both
+arms used a private tmpfs PostgreSQL 15 primary with fsync, synchronous commit and full-page writes,
+eight SQL connections, 16 SDK callers, and 24,576 timed new names per trial. After timing, the driver
+checked every name and all 99,080 catalog rows, including warm-up and seed entries. Every candidate
+scrape reported exactly 24,770 successful Creates and 24,768 successful Lookups. Each summary below
+is the median of three trials. Runs with the larger CPU allocation followed CI completion.
+
+| CPU cores (PG / MS / driver) | Creates/s before → after | Create p50 (µs) | Create p99 (µs) |
+|---|---:|---:|---:|
+| 4 / 2 / 2, shared test host | 35,000 → 34,145 | 417 → 418 | 928 → 923 |
+| 8 / 4 / 4, original peak-test allocation | 55,461 → 55,187 | 274 → 275 | 507 → 522 |
+
+The second comparison reproduces the 50k/s Create-only result through the SDK and the standalone MS.
+Its median throughput difference was −0.5%. These short runs exercise reporting counters on the hot
+path. They do not quantify the cost of emitting the 30-second log summary. [Paired trials](samples/metaserver/b528268-create-rpc-telemetry.csv)
+
+### Complete lifecycles with the new default
+
+On 2026-12-02, one MS on `b528268` had eight foreground RPC workers, eight foreground PG connections,
+one physical SQL session, and 128 physical packet lanes. The driver used 32 clients. The CPU allocation
+was eight cores for PG, six for the MS and two for the driver. Each offered rate used a fresh tmpfs PG
+catalog with 256 MiB shared buffers, a real RS and MS, and simulated CS responses with no delay. Each
+of 4,096 logical 4 GiB Blobs used 16 EC_UAW 4+2 Groups with a 512 KiB stripe, four data units, two
+parity units and two redo units per Group. Both runs verified all 65,536 Groups and all 524,288 Seal
+confirmations. The observer measured the backlog at the final Close by subtracting durable ordinary
+receipts from the known workload and checked all Group bindings after drain.
+
+| Offered Blobs/s | Foreground Blobs/s | Close p50 / p99 (ms) | Pending Seals at final Close | Time to drain (s) | Whole-run Seals/s |
+|---:|---:|---:|---:|---:|---:|
+| 64 | 64.00 | 7.32 / 92.58 | 512 | 0.18 | 8,169 |
+| 96 | 95.82 | 131.52 / 462.85 | 519,456 | 42.73 | 6,134 |
+
+At 96 Blobs/s, foreground publication offers 12,288 new Seal tickets/s. Only 4,832 receipts had
+committed at the final Close. The physical worker observed foreground pool saturation 635 times.
+Under sustained pressure its admission rule permits at most 32 new tickets per 250 ms. Foreground
+checkout waits totaled just 4.74 ms over the run. Pool occupancy and actual checkout waits describe
+different conditions. Once the foreground stopped, the worker drained 12,157 Seals/s. Claim, simulated
+disk execution and receipt recording accumulated 20.47, 0.12 and 21.62 seconds respectively. PG used
+1.27 of its eight assigned cores during drain. Of all 524,288 Seals, 450,491 traveled in 157,206
+multi-item packets, averaging 2.87 items per multi-item packet. [Phase measurements and verified counts](samples/metaserver/b528268-paced-lifecycle.csv)
+
+A network metrics scrape after the last Close identified the foreground operations affected by SQL
+serialization failures. Of 44,825 RPC attempts that returned Busy with Conflict, CloseHandle accounted
+for 43,503 (97.1%), OpenWrite for 1,240, CreateSession for 65 and CreateBlob for 17. The foreground
+pool recorded 44,825 SQLSTATE 40001 errors and zero deadlocks. All logical operations eventually
+completed. The counters identify the RPC that saw the rejection. Identifying the conflicting rows
+or the other transaction requires SQL-level evidence. [RPC outcomes at four observation points](samples/metaserver/b528268-paced-rpc-outcomes.csv)
+
+### First-time Seal on one SPDK AIO disk
+
+On 2026-12-01, a C client submitted the disk-bound Seal batch RPC to a standalone ChunkServer from
+`b528268`. The CS storage path was unchanged. Each lane reused one
+loopback connection and waited for the preceding packet. The device was a 5 GiB SPDK AIO file on a
+shared ext4 virtual block device. The process pinned the CS owner and helpers to separate CPUs. The
+host ran UT on the same volume. Each cell covers three shuffled trials with 128 fresh Chunks per trial.
+The client created each thin Chunk with 64 KiB capacity and appended 4 KiB before timing. It checked
+every reply bit and then read back all 3,072 Chunks to verify the sealed state, physical UID, length,
+revision and Seal time. The timed interval includes the RPC, journal and footer I/O.
+
+| Items per packet | One connection, Chunks/s | One connection, packet p50 (ms) | Two connections, Chunks/s |
+|---:|---:|---:|---:|
+| 1 | 234.5 | 4.19 | 281.0 |
+| 4 | 235.9 | 15.83 | 292.3 |
+| 16 | 223.4 | 67.23 | 287.6 |
+| 32 | 259.0 | 124.57 | 222.2 |
+
+Rates use the total verified count divided by the total elapsed time for each configuration. The
+one-item control uses the same batch RPC. At depth two the 32-item trials ranged from 143 to 309
+Chunks/s. The experiment validates same-disk batching and illustrates sequential processing inside
+a packet. Sizing a production SSD requires measurements with its journal placement and concurrent
+foreground I/O. [Per-trial measurements](samples/metaserver/b528268-spdk-aio-first-seals.csv)
+
+For comparison, the earlier 128-disk *simulated CS* workloads on `0d0d332` had a different batch mix.
+At 64 logical 4 GiB Blobs/s, 393,601 of 524,288 physical Seals entered 148,950 multi-item packets
+(2.64 items per such packet). At 96/s, 450,558 of 524,288 entered 157,105 packets (2.87 per packet).
+An indexed claim sees a bounded page of tasks distributed across many targets. Packet capacity alone
+does not predict its actual fill. [Verified packet counters](samples/metaserver/0d0d332-single-ms-seal-packets.csv)
+
 <a id="single-ms-pg-capacity"></a>
 
 ## Single MetaServer throughput against PostgreSQL
@@ -84,8 +170,8 @@ The normal new-name path already commits one PG procedure call. Increasing only 
 improved throughput by 24.8%. The remaining p50 difference of 82 µs at eight workers includes SDK work,
 connection setup, transport, dispatch and MS record encoding. The current client opens one TCP connection
 per metadata call and the listener closes it after the reply. The benchmark does not assign the whole
-difference to that connection. The standalone MS CLI currently uses four workers. Eight workers in this
-trial were set by a diagnostic launcher.
+difference to that connection. The standalone MS CLI at the tested revision used four workers. Eight workers in this
+trial were set by a diagnostic launcher. The standalone setting is now configurable with `--rpc-workers`.
 [Create implementation](../../src/metaserver/sql/postgres_create.cc) · [SDK control call](../../src/sdk/blob_directory.cc) · [Listener](../../src/common/control_listener.cc)
 
 An independent concurrency sweep measured PG and the load driver during the timed interval. For the
