@@ -1,9 +1,12 @@
 # MS catalog contention
 
-**2026-12-01, proposed.** Consolidate the 16 existing actions into three task tables for physical Chunk
-lifecycle, catalog maintenance and metadata GC. Migrate Seal first within the shared physical table.
-Measure confirmed Seals/s, per-action due age and foreground Close p99 under the same mixed workload.
-[Task families, Blob inspection scope and cutover criteria](../discussion/metaserver-task-tables.md)
+**2026-12-01, implemented on the review branch.** Fresh PostgreSQL schema 28 stores 16 actions in three task
+families. Close now reserves its operation receipt before publishing physical work. Group retirement batches
+owner-checked catalog reads, and GC bounds payload prefetch. Review foreground throughput, Close p99 and
+end-to-end Seal confirmations together at 1, 2 and 4 MS processes. Under contention, serializable retries
+can still repeat part of the Close transaction. Revisit lock ordering only if the repeated work materially
+limits the target workload. [Design](../discussion/metaserver-task-tables.md) ·
+[Benchmark and remaining limits](../benchmarks/metaserver.md#task-family-catalog)
 
 On 2026-11-28, schema 11 based on `130b8763cbc2` changed CreateBlob lock ordering, work claiming and route snapshot isolation. Schema 11 held the namespace counter through each durable Create commit. Schema 12 moves the counter to a demand-driven range reservation. The queue and route readers now progress during unrelated catalog writes. [Measured workloads and raw samples](../benchmarks/metaserver.md#schema11-lock-optimization)
 

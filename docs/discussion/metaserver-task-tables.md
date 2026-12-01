@@ -1,13 +1,13 @@
 # MetaServer task tables by responsibility
 
-**Proposed against main at `e735698`.** Three physical tables cover the 16 durable actions in today's
+**Implemented for review against main at `e735698`.** Three PostgreSQL tables cover the 16 durable actions in the
 MetaServer. Each table follows the acknowledgement and scheduling rules of its owning worker. A stable
 subtype identifies the action inside the table. Add a table when a new family needs its own work unit,
 scheduling budget and completion rule. Add a subtype when an existing family already provides all three.
 
 ## Families and owners
 
-| Proposed table | Durable subtypes | Unit of work and owner |
+| Table | Durable subtypes | Unit of work and owner |
 |---|---|---|
 | `ms_task_chunk_lifecycle` | `Seal`, `Trim`, `Delete`, `InspectCreation`, `Fence`, `VerifyTail`, `CheckChunk`, `Install`, `Repair`, `Cleanup` | One physical ticket. The physical worker claims it, performs I/O outside the transaction and submits evidence. Most tickets address a slot. A VerifyTail ticket addresses a frozen Group and can read several slots. |
 | `ms_task_catalog_maintenance` | `ExpireSession`, `ReclaimPrefix`, `ReclaimDetached` | One resumable catalog operation. The catalog worker advances a bounded page and commits its cursor and any resulting physical tickets together. Session expiry can span many owned Blobs. |
@@ -37,6 +37,8 @@ src/metaserver/
   maintenance.cc             Service::RecordWork and Service::Maintain
   lease_closer.cc, resize.cc Session expiry, prefix reclamation and detached Group retirement
   metadata_gc.cc             MetadataGc for reference checks and bounded collection
+  sql/physical_tasks.cc      PhysicalTasks for ticket storage, due scans, batches and owner lookups
+  sql/catalog_tasks.cc       CatalogTasks for catalog maintenance and GC natural keys and continuations
 ```
 
 Keep the existing worker entry points and the action-specific decisions in their owning modules. The MS store
@@ -50,8 +52,8 @@ lifetimes. The Group membership anchor, writer barriers and GC coordinator lease
 | Table | Primary key | Other indexes and payload |
 |---|---|---|
 | `ms_task_chunk_lifecycle` | `(namespace_id, task_id)` | Due index on `(namespace_id, available_at_us, task_id)` for nonterminal tickets. Ownership index on `(namespace_id, blob_id, group_id, task_id)` across all states. |
-| `ms_task_catalog_maintenance` | `(namespace_id, action, owner_id, subject_id)` | Due index on `(namespace_id, available_at_us, action, owner_id, subject_id)`. ExpireSession uses the session as owner, ReclaimPrefix uses the Blob, and ReclaimDetached uses the Blob plus its original Group as subject. Use zero for an absent subject. |
-| `ms_task_gc` | `(namespace_id, object_kind, object_id)` | Due index on `(namespace_id, available_at_us, object_kind, object_id)`. Store the continuation and the owner identity needed for collection. Different object kinds can use the same numeric ID. |
+| `ms_task_catalog_maintenance` | `(namespace_id, action, owner_id, subject_id)` | Due index on `(namespace_id, action, available_at_us, owner_id, subject_id)`. ExpireSession uses the session as owner, ReclaimPrefix uses the Blob, and ReclaimDetached uses the Blob plus its original Group as subject. Use zero for an absent subject. |
+| `ms_task_gc` | `(namespace_id, object_kind, object_id)` | Due index on `(namespace_id, available_at_us, object_id, object_kind)`. Store the continuation and the owner identity needed for collection. Different object kinds can use the same numeric ID. |
 
 **Physical ticket.** Store the action, Blob and Group IDs, applicable slot and unit binding, decision revision,
 state, next eligible time, claim owner and generation, last error and retry count in typed columns. Retain the
@@ -69,9 +71,9 @@ Group task scan by the last visited task ID. A scheduling replay must preserve a
 
 The physical due index covers retries and expired leases. Pending and leased rows have a non-null
 `available_at_us`; terminal rows have a null value and retain their ownership index entry until collection.
-Use database time. Extend the existing PostgreSQL schema verifier to create and check the partial-index
-predicate when landing the first table. Keep metrics by action to make a growing Fence or Repair backlog
-visible behind Seal traffic. [PG schema verifier](../../src/metastore/postgres/schema.cc) ·
+MS uses database time. The PostgreSQL schema verifier checks the partial-index predicate.
+The catalog worker discovers one action at a time, so its due index leads with the action. GC scans all
+object kinds in deadline order and breaks ties by object ID, then kind. [PG schema verifier](../../src/metastore/postgres/schema.cc) ·
 [PostgreSQL partial indexes](https://www.postgresql.org/docs/15/indexes-partial.html)
 
 ## Claim and completion
@@ -109,7 +111,11 @@ sequenceDiagram
   current bindings and owned tickets, including Cleanup that may reopen after retirement. Serialize the final
   dependency check with new tickets or reopens for that Group. Record confirmed removals in the MS log.
 
-## Migration and acceptance
+## Review and acceptance
+
+The candidate switches all three families together for a fresh PostgreSQL schema (version 28). Existing
+workers and the in-memory transaction contract can exercise each subtype independently. The following
+review order identifies the behavior to verify at each boundary. [Measurements](../benchmarks/metaserver.md#task-family-catalog)
 
 | Step | Scope | Gate |
 |---:|---|---|
@@ -118,13 +124,11 @@ sequenceDiagram
 | 3 | Move session expiry and the two range-reclamation actions to `ms_task_catalog_maintenance`. | Renew a session during expiry, coalesce repeated front truncations, restart mid-page and reuse a detached Group's old offset. Confirm the successor physical work survives each transition. |
 | 4 | Move the Session, Group and Blob candidates to `ms_task_gc`. | Verify collection ordering, continuation, deferred references and a completed Cleanup that becomes eligible again. Keep the Group anchor until the final dependency check. |
 
-During steps 1 and 2 each action has exactly one destination. Normal workers know the claimed action. For an
-untyped ticket reference during this transition, check the two primary-key locations under one consistent
-transaction view and treat a duplicate as corruption. Apply the same bounded two-source check to Group GC,
-and share dispatch budgets across both due sources. Remove this transition code after the final physical
-subtype switches. Use fresh schema revisions under the repository's development policy.
+A physical ticket has one authoritative row throughout its life. The reachability index covers completed
+tickets until collection. An ordinary Seal can acknowledge a compact range of tickets. A proof with
+additional Group effects takes the existing validated transition path, in the same transaction as its receipt.
+The Group membership anchor remains part of the generic catalog until physical and logical references clear.
 
-Run the standard memory-catalog and PostgreSQL UT for each cutover. Exercise MS and cluster chaos for actions
-with external effects. For the first migration compare 1, 2 and 4 MS processes at equal offered load, tracking
-foreground latency, per-action due age, confirmed slots/s, WAL per slot and index size. Record measurements
-before deciding whether scheduling or additional indexes need tuning.
+The benchmark includes foreground Close while workers drain, then a separate Truncate-to-GC workload.
+These exercise different bottlenecks. The MS benchmark uses a local PostgreSQL primary and simulated CS
+responses. The cluster chaos suite exercises the actual RPC and disk path.
