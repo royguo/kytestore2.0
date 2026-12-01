@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| e17d683 and 94fe8e9, PostgreSQL schema 22 | [Photon scheduling for physical maintenance](#photon-physical-scheduler) | 2026-12-01 |
 | 56289ef and 77f9687, PostgreSQL schema 22 | [Bounded physical claims and foreground isolation](#background-claim-capacity) | 2026-12-01 |
 | 679dbc6, PostgreSQL schema 22 | [Foreground publication and physical work under load](#range-worker-capacity) | 2026-12-01 |
 | 97258ad and ad8343e, PostgreSQL schema 19 | [MS-owned physical Seal after Close](#worker-owned-seals) | 2026-11-30 |
@@ -42,6 +43,39 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="photon-physical-scheduler"></a>
+
+## Photon scheduling for physical maintenance
+
+Measured on 2026-12-01 against the native worker at `e17d683` and the Photon worker at `94fe8e9`. One MS and one RS used real loopback RPC and PostgreSQL 15.19 on tmpfs with 32 MiB shared buffers, a 128 MiB WAL target and synchronous commits. The Clang 16/libc++ Release build ran on a Linux VM with 32 logical CPUs. Eight simulated nodes advertised 128 disks. The CS adapter returned identity-checked receipts immediately or waited 20 ms per physical packet. Each trial verified every durable slot in the catalog.
+
+Each 4 GiB EC_UAW 4+2 Blob used 512 KiB stripes and sixteen Groups of eight 64 MiB physical units, including the two redo units. The driver used 16 clients, 32 foreground RPC workers and eight foreground PG connections. Unpaced trials completed 384 Blobs and 49,152 Seals. Paced trials completed 512 Blobs and 65,536 Seals. Results are medians of three independent trials per configuration with run order rotated. Each configuration used a fresh database. The native baseline used the same benchmark delay injection and concurrency measurement. A filesystem inventory ran during part of the unpaced comparison. Bulk deletion began after all measurements finished.
+
+| CS reply and foreground workload | Physical execution | Durable Seals/s | Foreground Blobs/s | Close p99 (ms) | MS cores | PG cores | Drain CPU (ms/1,000 Seals) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Immediate, unpaced | 16 native threads | 3,517 | 60.4 | 957.3 | 1.05 | 3.12 | 31.1 |
+| Immediate, unpaced | Photon, depth 16 | 3,719 | 60.6 | 755.2 | 1.13 | 3.28 | 23.1 |
+| Immediate, unpaced | Photon, depth 128 | 4,333 | 60.0 | 978.5 | 1.29 | 3.71 | 21.0 |
+| 20 ms per packet, unpaced | 16 native threads | 1,387 | 61.7 | 915.1 | 0.44 | 1.38 | 66.9 |
+| 20 ms per packet, unpaced | Photon, depth 16 | 1,358 | 61.5 | 862.0 | 0.43 | 1.34 | 53.7 |
+| 20 ms per packet, unpaced | Photon, depth 128 | 4,021 | 58.4 | 885.9 | 1.19 | 3.53 | 21.1 |
+| Immediate, 40 Blobs/s | 16 native threads | 5,023 | 40.0 | 15.2 | 0.31 | 0.97 | 29.2 |
+| Immediate, 40 Blobs/s | Photon, depth 128 | 5,091 | 40.0 | 16.6 | 0.27 | 0.88 | 22.0 |
+
+Each in-flight slot admits one packet, which can carry up to 32 Seal decisions for one disk. The delayed adapter observed 128 packets waiting at once at depth 128. At the same depth of 16, moving the waiting calls to Photon changed drain CPU by -19.8% under 20 ms replies. Increasing Photon depth to 128 completed 2.90 times as many Seals/s as the native baseline in this workload. Drain CPU divides the MS CPU time after the last foreground reply by the outstanding Seal count at that boundary. Whole-run MS cores exclude the load-driver threads and include foreground service work. PostgreSQL CPU is sampled separately. The paced runs had little work left at that boundary, so use the whole-run CPU comparison for sizing.
+
+At 40 offered Blobs/s, moving from 16 native lanes to the default Photon depth changed MS CPU by -13.0%. Median Close p99 moved from 15.2 to 16.6 ms. A separate depth-128 experiment capped each receipt transaction at 128 tickets. It used 512 report calls versus 303 and produced a Close p99 of 18.5 ms. The implementation retains the existing 256-ticket transaction ceiling. Under an unpaced burst with immediate receipts, average MS CPU rose from 1.05 to 1.29 cores as throughput rose. With 20 ms replies, foreground lifecycle throughput moved from 61.7 to 58.4 Blobs/s. The in-flight limit bounds background RPC admission. Foreground and background still share the host and the PostgreSQL instance.
+
+A separate fixture with four real SPDK AIO ChunkServer processes, RS, MS and PostgreSQL exercised physical recovery. For a 4 KiB, three-replica Blob the probe published the Group with Sync, paused one CS before Close and held it across a physical attempt timeout. Both healthy slots became durable in 68 ms. The paused slot became durable 28 ms after its CS resumed and SDK PRead verified all 4,096 bytes. Those timings describe one recovery run. [Per-trial measurements](samples/metaserver/94fe8e9-photon-physical.csv) · [Disk outage fixture](../../tests/benchmarks/metaserver_seal_aio.py)
+
+Reproduce the default slow-CS configuration with the node benchmark below. Set the delay to zero for immediate receipts. Use `--blobs 512 --arrival-blobs-per-second 40` for the paced measurement. `--physical-max-inflight 16` measures the same scheduler at the old admission depth.
+
+```sh
+python3 tests/benchmarks/metaserver_node_postgres.py --build build --output ms-photon.csv \
+  --workload mixed --clients 16 --blobs 384 --stripe-kib 512 --rpc-workers 32 \
+  --ms-pool-size 8 --physical-max-inflight 128 --disk-delay-us 20000 --rounds 3
+```
 
 <a id="background-claim-capacity"></a>
 
