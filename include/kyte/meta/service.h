@@ -15,6 +15,7 @@
 
 namespace kyte::meta {
 class PhysicalWorker;
+struct WorkClaimWindow;
 struct ServiceOptions {
   uint64_t session_lease_us = 60000000;  // Writer session lifetime in microseconds.
   uint64_t claim_lease_us = 5000000;     // Lifetime of a worker claim in microseconds.
@@ -98,11 +99,12 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status ReportWork(const Call&, const WorkTicket&, const ReplicaWorkTarget&, const Status& execution,
                     const WorkEvidence&) override;
 
-  // Drive a bounded maintenance batch. Failed physical effects remain retryable by another MS.
+  // Expire writer sessions and expand released mappings into bounded physical work in one catalog transaction.
   Status Maintain(const Call&, uint32_t limit);
   void StopIdAllocator() { ids_.Stop(); }
   MetadataGc& Collector() noexcept { return gc_; }
   Status RefreshPlacement(const Call& call) { return placement_.Refresh(call); }
+  // Embedded driver for individual physical calls. The standalone coordinator can batch operations by disk.
   Status ProcessReplicaWork(const Call&, std::string_view worker, uint32_t limit, uint32_t& processed);
   Status InspectInventory(const Call&, const DiskSession&, uint64_t generation, std::optional<uint64_t> after,
                           uint32_t limit, InventoryPage&);
@@ -113,20 +115,6 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
     ReplicaWork work;       // Claimed decision and bound local instance.
     Status executed;        // Physical attempt outcome, including dependency failures.
     WorkEvidence evidence;  // CS observation attached to this attempt.
-  };
-  struct ClaimWindow {
-    struct Packet {
-      kytestore::ChunkServerTarget disk;  // Bound target for every item in this RPC.
-      size_t entries;                     // Number of tickets assigned to this packet.
-      bool batch;                         // True for ordinary first-attempt Seals only.
-    };
-    using Target = kytestore::ChunkServerTarget;
-    std::vector<Target> busy;        // One target per outstanding RPC from earlier claims.
-    std::vector<Packet> packets;     // RPCs from a single bounded claim page, in due order.
-    std::vector<size_t> assignment;  // Packet index for each claimed ticket, in returned order.
-    size_t free_lanes = 0;           // Immediately available execution lanes for non-batched work.
-    StoreKey next{Table::Ready};     // First due key to consider on the next bounded scan.
-    bool Assign(const ReplicaWork&);
   };
   void ExecuteBatch(const Call&, std::span<WorkResult>);
   void ExecuteWork(const Call&, WorkResult&);
@@ -266,7 +254,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient {
   Status AdoptRepair(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWorkTarget&, const RepairWork&,
                      const ReplicaObservation*);
   Status ClaimReady(const Call&, std::string_view worker, uint32_t limit, std::vector<ReplicaWork>&, bool& advanced,
-                    ClaimWindow* window = nullptr);
+                    WorkClaimWindow* window = nullptr);
   static bool ValidFence(const FenceReceipt&, const ReplicaWorkTarget&, const FenceWork&);
   Status RepairDecision(const Call&, uint64_t, uint16_t, const kytestore::ChunkServerTarget*,
                         const std::optional<ReplicaRevisions>&, RepairView&);

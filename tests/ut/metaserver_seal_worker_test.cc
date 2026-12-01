@@ -3,10 +3,65 @@
 #include <thread>
 
 #include "../../src/metaserver/physical_worker.h"
+#include "../../src/metaserver/work_claim.h"
 #include "metaserver_fixture.h"
 
 namespace kytestore::tests::metaserver_service {
 using namespace meta_fixture;
+
+static void DispatchPlanContract() {
+  const ChunkServerTarget disk{"node-a", "ssd"}, other{"node-b", "ssd"};
+  ReplicaWork seal{};
+  seal.target.replica.target = disk;
+  seal.target.replica.unique_id = 7;
+  seal.action = SealWork{};
+  auto sibling = seal;
+  sibling.target.replica.target = other;
+  WorkClaimWindow window;
+  window.free_lanes = 1;
+  window.busy = {disk};
+
+  // Joining a previously planned packet consumes no new lane, even across an intervening disk.
+  assert(window.Assign(seal) && window.Assign(sibling));
+  for (size_t i = 1; i < protocol::kDiskSealBatch; ++i) {
+    assert(window.Assign(seal));
+    assert(window.assignment.back() == 0);
+  }
+  assert(window.packets.size() == 2 && window.packets[0].entries == protocol::kDiskSealBatch);
+  assert(window.packets[1].disk == other && window.packets[1].entries == 1 && window.assignment[1] == 1);
+  const auto count = window.assignment.size();
+  assert(!window.Assign(seal) && window.assignment.size() == count);
+  window.busy.clear();
+  assert(window.Assign(seal) && window.assignment.back() == 2 && window.packets[2].entries == 1);
+
+  // A retry, an unbound or admission Seal, a frozen Seal and a Delete must each start an individual RPC.
+  const auto individual = [&](const ReplicaWork& work) {
+    WorkClaimWindow page;
+    page.free_lanes = 2;
+    assert(page.Assign(seal) && page.Assign(work));
+    assert(page.packets.size() == 2 && !page.packets[1].batch && page.packets[1].entries == 1);
+    assert(!page.Assign(work) && page.assignment.size() == 2);
+    assert(page.Assign(seal) && page.assignment.back() == 0);
+    auto other_work = work;
+    other_work.target.replica.target = other;
+    assert(!page.Assign(other_work) && page.assignment.size() == 3);
+    assert(page.Assign(sibling) && page.assignment.back() == 2);
+  };
+  auto single = seal;
+  single.ticket.claim_generation = 1;
+  individual(single);
+  single = seal;
+  single.target.replica.unique_id = 0;
+  individual(single);
+  single = seal;
+  std::get<SealWork>(single.action).admit = true;
+  individual(single);
+  single = seal;
+  std::get<SealWork>(single.action).freeze = {8, 1};
+  individual(single);
+  single.action = DeleteWork{};
+  individual(single);
+}
 
 // Hold one physical response across a claim takeover and corrupt a sibling's first receipt. The third disk is healthy.
 class DelayedSeals final : public ChunkControlClient {
@@ -125,6 +180,7 @@ static void PartialBatchContract() {
 }
 
 void SealWorkerContract() {
+  DispatchPlanContract();
   PartialBatchContract();
   Fixture f;
   f.options.claim_lease_us = 1000000;

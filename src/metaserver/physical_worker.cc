@@ -1,6 +1,7 @@
 #include "physical_worker.h"
 
 #include "kytestore/log.h"
+#include "work_claim.h"
 
 namespace kyte::meta {
 PhysicalWorker::PhysicalWorker(Service& service, Call call, std::string_view instance, unsigned lanes)
@@ -43,7 +44,7 @@ void PhysicalWorker::Execute(Lane& lane) {
   }
 }
 void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
-  Service::ClaimWindow window;
+  WorkClaimWindow window;
   std::vector<Service::WorkResult> done;
   std::vector<ReplicaWork> claimed;
   // Buffer one claim page so a SQL round trip can serve disks across several lane turns.
