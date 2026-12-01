@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 67440d4 and 5607d34, PostgreSQL schema 22 | [PostgreSQL and MS bottlenecks with explicit physical depth](#postgres-ms-attribution) | 2026-12-01 |
 | cebef77, PostgreSQL schema 22 | [Automatic physical depth by MS memory budget](#physical-memory-sizing) | 2026-12-01 |
 | e17d683 and 94fe8e9, PostgreSQL schema 22 | [Photon scheduling for physical maintenance](#photon-physical-scheduler) | 2026-12-01 |
 | 56289ef and 77f9687, PostgreSQL schema 22 | [Bounded physical claims and foreground isolation](#background-claim-capacity) | 2026-12-01 |
@@ -44,6 +45,57 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="postgres-ms-attribution"></a>
+
+## PostgreSQL and MS bottlenecks with explicit physical depth
+
+On 2026-12-01, revision `67440d4` ran with Clang 16 and libc++ on a 32-vCPU Linux VM with 16 physical cores. A real MS listener and RS used a private PostgreSQL 15.19 primary. PGDATA and WAL were on tmpfs, with 256 MiB of shared buffers, a 1 GiB WAL target, fsync, full-page writes and synchronous commit. One hardware thread per physical core gave PG, MS and the loopback clients disjoint sets of eight, six and two cores. The benchmark applies the client affinity after the service threads start. MS CPU excludes the load and observation threads. PG CPU includes its backends. One core means one CPU-second per wall second.
+
+Each mixed trial used 16 callers, 32 foreground RPC workers, eight foreground PG connections and a depth of 128 unless the table specifies an override. It published 256 logical 4 GiB EC_UAW 4+2 Blobs with 512 KiB stripes, sixteen Groups per Blob, 64 MiB physical units and two additional redo units per Group. The CS adapter represented 128 disks on eight nodes and acknowledged valid physical ends. Every mixed trial in the table verified 4,096 Groups and 32,768 committed Seal receipts. The measurements cover metadata operations and physical confirmations. The Blob data path was simulated.
+
+| Controlled change | Foreground Blobs/s | Close p99 (ms) | Durable Seals/s including foreground and drain | PG cores during foreground | MS cores during foreground |
+|---|---:|---:|---:|---:|---:|
+| PG 8 cores, MS 6 cores | 64.86 | 767 | 4,543 | 5.78 | 1.82 |
+| PG 4 cores | 49.56 | 866 | 3,874 | 3.57 | 1.12 |
+| PG 1 core | 12.19 | 4,043 | 1,334 | 0.99 | 0.39 |
+| MS 1 core | 53.85 | 936 | 3,591 | 4.40 | 0.93 |
+| Physical depth 256 | 64.62 | 804 | 4,335 | 5.84 | 1.77 |
+| Foreground PG pool 16 | 55.00 | 1,084 | 3,876 | 6.64 | 2.28 |
+| Simulated CS response latency 20 ms per packet | 63.36 | 739 | 4,323 | 5.82 | 1.80 |
+
+Each entry is the median of three fresh trials. Run order changed each round. The mixed frontend was much more sensitive to PG cores than to MS cores. Moving eight to sixteen PG connections increased CPU consumption and tail latency at this offered concurrency. In phased trials with 512 Blobs and two Groups each, independent CreateBlob reached 6,356/s on the baseline, 4,596/s with one PG core and 3,719/s with one MS core. OpenWrite reached 1,619/s, 315/s and 1,136/s respectively. The phased Close rates were 471/s, 70/s and 360/s. These phased calls publish two Groups per Blob. The mixed workload publishes sixteen at Close. [Per-trial CPU, latency and drain samples](samples/metaserver/67440d4-postgres-attribution.csv)
+
+Once foreground requests finished, the baseline cleared its pending queue at 10,742 confirmations/s using 0.21 MS cores and 0.86 PG cores. The coordinator spent 92.8% of the drain interval in claim and receipt handling, which includes service-side encoding, SQL round trips, database work and logging. The two stages share one SQL connection and run consecutively. With PG restricted to one core, the pure drain still delivered 10,004/s even though the complete workload fell to 1,334/s. This singles out serial catalog work on the background path. Increasing Photon depth to 256 gave no throughput improvement. [Coordinator loop](../../src/metaserver/background/physical_worker.cc) · [Physical SQL pool](../../src/metaserver/sql/store.cc)
+
+An additional baseline run enabled `pg_stat_statements` and sampled the database before traffic, at the last foreground reply and when the queue drained. During the foreground interval, bulk INSERTs into `ms_records` consumed 84.4% of cumulative statement execution time and generated 95.8% of the 560 MiB of statement-attributed WAL. Bulk UPSERTs accounted for a further 8.3% of execution time. These totals include concurrent transactions and work later rolled back. During the drain, bulk UPSERTs consumed 45.9%, batch key lookups 12.7% and range reads including row bodies 11.5%. A further 20.9% was in key-only range reads, which includes benchmark backlog observation. [Statement timings and WAL](samples/metaserver/67440d4-postgres-statements.csv)
+
+**Shared catalog.** At `5607d34`, one, two or four MS service instances shared one RS, one PG database, one namespace and the same Ready index. Each had its own listener, registration, coordinator and physical SQL connection. All lived in one instrumented process. We kept the aggregate foreground pools at 32 RPC workers and eight SQL connections and the aggregate physical depth at 128. The same 16 clients drove 512 Blobs per burst. Each trial verified 8,192 Groups, all 65,536 physical confirmations and attribution to the instances that committed them. Results are medians of three trials in rotated order.
+
+| MS instances | Physical depth per MS | Foreground Blobs/s | Close p99 (ms) | Durable Seals/s including foreground and drain | Seals/s during drain | PG cores during drain |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 128 | 63.9 | 749 | 4,468 | 10,937 | 0.94 |
+| 2 | 64 | 95.6 | 534 | 7,095 | 18,003 | 1.56 |
+| 4 | 32 | 114.4 | 560 | 9,761 | 32,177 | 2.71 |
+
+The four coordinators each committed 20–28% of the decisions and achieved 2.18 times the single-instance completion rate on the same primary. Splitting the services also splits their foreground pools and admission state. The drain-only columns isolate the period after the last client reply. In a separate control, two OS processes with independent catalogs on the same PG primary achieved 8,655 confirmations/s in aggregate against 4,403/s for one process handling the same total work. [Shared-namespace samples](samples/metaserver/5607d34-shared-namespace.csv) · [Independent-catalog control](samples/metaserver/67440d4-shared-primary.csv)
+
+At a fixed arrival rate of 64 Blobs/s (8,192 Seal decisions/s), each trial offered 1,024 Blobs over 16 seconds. A single MS delivered a median of 63.87 foreground Blobs/s and 8,130 durable confirmations/s including the final drain. Four MS instances delivered 63.92 and 8,152 respectively. Median Close p99 fell from 568 to 176 ms. The four-instance backlog at the last foreground reply ranged from 496 to 3,651 decisions. Every trial drained and verified all 131,072 decisions. The fixed rate limits the observed throughput. Longer persistent-device runs are needed for sustained capacity and tail latency. [Fixed-arrival samples](samples/metaserver/5607d34-paced-shared-namespace.csv)
+
+**Disk-backed control.** At an offered 12 Blobs/s, tmpfs and ext4 both completed all 16,384 decisions per trial. Median Close p99 was 14.6 ms on tmpfs and 15.9 ms on ext4. Three unpaced ext4 runs stopped on CreateBlob. A fourth reproduced `Busy` with cause `Conflict`, with PostgreSQL reporting serialization failures (`40001`) during the run. A failed burst has no verified disk-backed throughput. The tmpfs results measure a real PostgreSQL engine with memory-backed files and omit persistent-device flush latency. [Storage trials and returned status](samples/metaserver/5607d34-postgres-storage.csv)
+
+Reproduce the baseline on a host with the example CPU topology. Select one hardware thread per core and run each configuration against a fresh database.
+
+```sh
+KYTE_TEST_PG_DATA_ROOT=/dev/shm python3 tests/benchmarks/metaserver_node_postgres.py \
+  --build build --output ms-pg-cpu.csv --workload mixed --clients 16 --blobs 256 \
+  --stripe-kib 512 --rpc-workers 32 --ms-pool-size 8 --physical-max-inflight 128 \
+  --pg-shared-buffers-mib 256 --pg-max-wal-mib 1024 --pg-cpus 0,2,4,6,8,10,12,14 \
+  --ms-cpus 16,18,20,22,24,26 --driver-cpus 28,30 --rounds 3
+```
+
+For the four-instance shared-catalog trial, use `--ms-instances 4 --rpc-workers 8 --ms-pool-size 2 --physical-max-inflight 32 --blobs 512` with the same topology.
+For the fixed-arrival trial, use `--blobs 1024 --arrival-blobs-per-second 64`.
 
 <a id="physical-memory-sizing"></a>
 

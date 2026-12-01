@@ -1,0 +1,8 @@
+trial,pgdata,offered_blobs_s,blobs,passed,status,durable_seals,foreground_blobs_s,close_p99_us,seals_s,pg_cores
+burst,ext4,0,256,False,CreateBlob code=busy cause=conflict detail=,,,,,
+paced1,tmpfs,12,128,True,ok,16384,12.0617,14602.1,1530.39,0.29796932503876405
+paced1,ext4,12,128,True,ok,16384,12.0618,15919,1523.1,0.34861020730687
+paced2,ext4,12,128,True,ok,16384,12.0626,15640.9,1529.64,0.3164970590981234
+paced2,tmpfs,12,128,True,ok,16384,12.0734,15223.1,1541.65,0.3189837685250529
+paced3,tmpfs,12,128,True,ok,16384,12.0713,13937.9,1528.11,0.3105850751280114
+paced3,ext4,12,128,True,ok,16384,12.0649,15945.6,1537.02,0.3283425269240872

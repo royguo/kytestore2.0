@@ -1,0 +1,25 @@
+phase,family,calls,plan_ms,execute_ms,wal_bytes,buffer_hits,buffer_reads,block_read_ms,block_write_ms,rows
+foreground,ID reservation,43.0,0.825,2.903,2284.0,411.0,0.0,0.0,0.0,31.0
+foreground,authority / schema / clock,6219.0,231.246,142.241,773273.0,18939.0,0.0,0.0,0.0,6219.0
+foreground,begin,5084.0,0.0,10.727,0.0,0.0,0.0,0.0,0.0,0.0
+foreground,catalog bulk insert,4328.0,2007.004,12639.127,562202678.0,9325781.0,9.0,0.046,56.402,2134656.0
+foreground,catalog bulk upsert,1554.0,131.443,1247.145,15625593.0,250344.0,2.0,0.008,0.708,25480.0
+foreground,catalog delete,2788.0,58.316,37.654,232013.0,16680.0,0.0,0.0,0.0,3461.0
+foreground,catalog key batch lookup,4201.0,96.258,373.341,4176453.0,294262.0,15.0,0.042,0.065,67523.0
+foreground,catalog range with bodies,1317.0,33.406,16.543,337863.0,7085.0,437.0,1.007,1.44,856.0
+foreground,catalog single key lookup,14315.0,177.497,141.768,727234.0,64881.0,23.0,0.076,0.077,9583.0
+foreground,catalog single upsert,5798.0,43.736,220.184,2301811.0,46286.0,10.0,0.059,0.26,5798.0
+foreground,commit,1135.0,0.0,0.678,0.0,0.0,0.0,0.0,0.0,0.0
+foreground,other,18805.0,29.268,64.471,0.0,0.0,0.0,0.0,0.0,5042.0
+foreground,procedure call,250.0,0.0,85.581,345297.0,6791.0,9.0,0.03,0.038,0.0
+drain,authority / schema / clock,811.0,38.212,16.608,29862.0,2430.0,3.0,0.01,0.025,938.0
+drain,begin,405.0,0.0,1.371,0.0,0.0,0.0,0.0,0.0,0.0
+drain,catalog bulk upsert,254.0,101.714,958.727,45935169.0,1008950.0,163.0,0.535,5.024,101300.0
+drain,catalog delete,302.0,20.222,161.694,3505720.0,263903.0,32.0,0.106,0.061,64880.0
+drain,catalog key batch lookup,508.0,35.11,264.737,6377181.0,400066.0,722.0,1.843,1.256,72936.0
+drain,catalog key range / observer,128.0,5.307,436.127,1154173.0,275379.0,25231.0,44.039,58.948,32542.0
+drain,catalog range with bodies,186.0,4.044,240.952,19882170.0,59400.0,27024.0,56.399,45.916,32464.0
+drain,catalog single key lookup,366.0,3.515,3.574,95870.0,1947.0,18.0,0.073,0.013,366.0
+drain,catalog single upsert,48.0,0.311,1.307,10656.0,440.0,0.0,0.0,0.0,48.0
+drain,commit,405.0,0.0,0.31,0.0,0.0,0.0,0.0,0.0,0.0
+drain,other,539.0,1.851,4.162,0.0,0.0,0.0,0.0,0.0,130.0
