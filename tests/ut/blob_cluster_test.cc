@@ -1054,6 +1054,21 @@ class Cluster {
     assert(first.offset == UINT64_MAX && second.offset == UINT64_MAX && !first.length && !second.length);
     Pause("RESUME_UNIT");
   }
+  static void WaitForPhysicalSeals(SqlMetadataStore& db, const Call& call, const StoreKey& group,
+                                   std::chrono::steady_clock::time_point limit) {
+    for (;;) {
+      bool sealed = false;
+      Ok(db.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+        const auto& row = tx.Required<GroupRecord>(group);
+        sealed = !row.durable.empty() &&
+                 std::all_of(row.durable.begin(), row.durable.end(), [](bool value) { return value; });
+        return {};
+      }));
+      if (sealed) break;
+      assert(std::chrono::steady_clock::now() < limit);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
   void VerifyUawSpare() {
     constexpr size_t packet = 4096;
     auto original = Payload(packet + 128);
@@ -1069,14 +1084,21 @@ class Cluster {
       return id;
     };
     const auto id = create("uaw-spare", original);
-    const auto donor = Groups(create("uaw-other", other)).front().plan.replicas.at(1);
+    const auto donor_group = Groups(create("uaw-other", other)).front();
+    const auto donor = donor_group.plan.replicas.at(1);
     const auto group = Groups(id).front();
     const StoreKey key{Table::Group, group.plan.key.chunk_id};
     kyte::metastore::MetaStoreOptions config;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
     SqlMetadataStore db(config, id.high);
+    // Close publishes the logical view first. Wait for the worker to finish changing both groups before
+    // injecting a different, locally valid source. A concurrent Seal receipt can abort the fixture transaction.
+    const Call call{id.high, 1000000};
+    const auto seal_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(25);
+    WaitForPhysicalSeals(db, call, key, seal_deadline);
+    WaitForPhysicalSeals(db, call, {Table::Group, donor_group.plan.key.chunk_id}, seal_deadline);
     auto publish = [&](uint64_t eligible, const ReplicaSlot& source) {
-      Ok(db.Run({id.high, 1000000}, true, [&](Transaction& tx) -> Status {
+      Ok(db.Run(call, true, [&](Transaction& tx) -> Status {
         auto record = tx.Required<GroupRecord>(key);
         // Isolate the final digest check: the substituted data unit passes its
         // local UID and CRC checks. The sealed logical digest is authoritative.
@@ -1440,17 +1462,7 @@ class Cluster {
     kyte::metastore::MetaStoreOptions options;
     Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
     SqlMetadataStore db(options, id.high);
-    for (;;) {
-      bool sealed = false;
-      Ok(db.ReadMapSnapshot({id.high, 1000000}, [&](Transaction& tx) -> Status {
-        const auto& row = tx.Required<GroupRecord>({Table::Group, group.plan.key.chunk_id});
-        sealed = std::all_of(row.durable.begin(), row.durable.end(), [](bool value) { return value; });
-        return {};
-      }));
-      if (sealed) break;
-      assert(std::chrono::steady_clock::now() < limit);
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
+    WaitForPhysicalSeals(db, {id.high, 1000000}, {Table::Group, group.plan.key.chunk_id}, limit);
     uint64_t installed = 0;
     std::thread worker([&] {
       assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) == 0);
