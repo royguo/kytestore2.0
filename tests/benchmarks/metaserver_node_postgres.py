@@ -57,6 +57,14 @@ def postgres_cpu(pid):
     raise RuntimeError("could not sample the private PostgreSQL process tree")
 
 
+def host_cpu():
+    """Return busy and hypervisor-stolen CPU seconds across all logical CPUs on this host."""
+    with open("/proc/stat") as stats:
+        ticks = list(map(int, stats.readline().split()[1:]))
+    clock = os.sysconf("SC_CLK_TCK")
+    return sum(ticks[i] for i in (0, 1, 2, 5, 6)) / clock, ticks[7] / clock
+
+
 def run_trial(build, env, options, pg_pid):
     root = build / "kytestore_rootserver"
     subprocess.run([root, "schema", "apply", f"--cluster-id={TEST_SCOPE}"], env=env, check=True)
@@ -98,8 +106,10 @@ def run_trial(build, env, options, pg_pid):
                     lines.append(line)
                     if line.startswith("phase,"):
                         started = postgres_cpu(pg_pid)
+                        host_start = host_cpu()
                     if line.startswith("foreground_finished,"):
                         foreground_cpu = postgres_cpu(pg_pid) - started
+                        busy, steal = host_cpu()
                         foreground_elapsed = float(line.split(",")[2])
                     if line.startswith("complete_seals,"):
                         pg_seconds = postgres_cpu(pg_pid) - started
@@ -117,7 +127,9 @@ def run_trial(build, env, options, pg_pid):
     for phase, value in (("trial_wal_bytes", wal_bytes), ("ms_table_bytes", table_bytes),
                          ("ms_index_bytes", index_bytes)):
         rows.append(dict(phase=phase, completed=value, seconds="", per_second="", p50_us="", p99_us=""))
-    for phase, cpu, seconds in (("pg_cpu_cores", pg_seconds, elapsed),
+    for phase, cpu, seconds in (("host_foreground_busy_cores", busy - host_start[0], foreground_elapsed),
+                                ("host_foreground_stolen_cores", steal - host_start[1], foreground_elapsed),
+                                ("pg_cpu_cores", pg_seconds, elapsed),
                                 ("pg_foreground_cpu_cores", foreground_cpu, foreground_elapsed),
                                 ("pg_drain_cpu_cores", pg_seconds - foreground_cpu, elapsed - foreground_elapsed)):
         rows.append(dict(phase=phase, completed="", seconds=cpu, per_second=cpu / seconds, p50_us="", p99_us=""))

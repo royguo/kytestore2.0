@@ -17,6 +17,7 @@
 #ifdef KYTE_HAS_PHOTON
 #include "../../src/client/sdk_runtime.h"
 #endif
+#include "../../src/metaserver/blob_rpc.h"
 #include "../../src/sdk/blob_directory.h"
 #include "kyte/io_deadline.h"
 #include "kyte/meta/sql_store.h"
@@ -35,7 +36,7 @@ static void Require(bool condition, const char* reason) {
 }
 static uint64_t NodeCounter(const std::string& metrics, std::string_view name) {
   const auto pos = metrics.find("\n" + std::string(name) + " ");
-  Require(pos != std::string::npos, "missing physical-work counter");
+  Require(pos != std::string::npos, "missing MS benchmark counter");
   return std::stoull(metrics.substr(pos + name.size() + 2));
 }
 static uint64_t Counter(const std::vector<std::string>& metrics, std::string_view name) {
@@ -354,7 +355,8 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
             "benchmark MS failed to register its endpoint");
   auto work_metrics = [&] {
     std::vector<std::string> nodes;
-    for (const auto& host : hosts) nodes.push_back(host->Api()->WorkMetricsText());
+    for (const auto& endpoint : membership.metaservers)
+      Check(BlobRpc::ReadWorkMetrics(call.namespace_id, endpoint, nodes.emplace_back()));
     return nodes;
   };
   memory::InstanceBudget memory(256u << 20);
@@ -416,15 +418,15 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   const auto foreground_metrics = work_metrics();
   // Let the external sampler separate PostgreSQL CPU before and after the last foreground reply.
   std::cout << "foreground_finished," << count << ',' << foreground_seconds << ",,," << std::endl;
-  // Ready includes live claims until the receipt commits. Sample backlog once at foreground completion,
-  // then verify every published group and every unit's durable receipt outside the clock.
+  // Only healthy Seals can retire tickets in this private workload. Subtract committed receipts to
+  // sample backlog without fetching the entire Ready index. Verify every Group and slot after drain.
   const size_t groups = count * (mixed ? 16 : 2), tickets = groups * 8;
   uint64_t max_due_age_us = 0;
   size_t ready_samples = 0;
-  auto ready = [&](size_t limit) {
+  auto ready = [&] {
     size_t n = 0;
-    Check(store.Run(call, false, [&](Transaction& tx) -> Status {
-      const auto keys = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, limit);
+    Check(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+      const auto keys = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1);
       n = keys.size();
       ++ready_samples;
       if (n && keys.front().owner <= tx.NowMicros())
@@ -433,10 +435,11 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     }));
     return n;
   };
-  auto remaining = ready(tickets + 1);
+  const auto receipts = Counter(foreground_metrics, "kytestore_metaserver_batched_seal_receipts_total");
+  Require(receipts <= tickets, "unexpected committed Seal count");
+  const auto remaining = tickets - receipts;
   const auto after_foreground = Clock::now();
-  Require(remaining <= tickets, "unexpected ready work");
-  while (ready(1)) {
+  while (ready()) {
     if (Clock::now() - start > std::chrono::minutes(3)) throw std::runtime_error("Seal drain timed out");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
@@ -489,6 +492,15 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     const double seconds = std::accumulate(times.begin(), times.end(), 0.0) / 1e6;
     std::cout << op << ',' << times.size() << ',' << seconds << ",," << times[(times.size() - 1) / 2] << ','
               << times[(99 * times.size() - 1) / 100] << '\n';
+  }
+  std::cout << "close_conflicts,"
+            << Counter(foreground_metrics,
+                       "kytestore_metaserver_rpc_requests_total{operation=\"close_handle\",outcome=\"busy_conflict\"}")
+            << ",,,,\n";
+  for (const auto* state : {"40001", "40P01"}) {
+    const auto key =
+        std::string("kytestore_metaserver_postgres_rejections_total{pool=\"foreground\",sqlstate=\"") + state + "\"}";
+    std::cout << "foreground_sqlstate_" << state << ',' << Counter(foreground_metrics, key) << ",,,,\n";
   }
   const auto metrics = work_metrics();
   const auto confirmed = Counter(metrics, "kytestore_metaserver_batched_seal_receipts_total");
