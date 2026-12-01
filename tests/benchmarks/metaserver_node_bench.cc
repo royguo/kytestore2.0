@@ -21,6 +21,7 @@
 #include "../../src/metaserver/blob_rpc.h"
 #include "../../src/sdk/blob_directory.h"
 #include "kyte/io_deadline.h"
+#include "kyte/meta/group_grant_policy.h"
 #include "kyte/meta/sql_store.h"
 #include "kyte/metaserver.h"
 #include "kytestore/system_util.h"
@@ -30,7 +31,8 @@ using namespace kyte::meta;
 using Clock = std::chrono::steady_clock;
 using Op = kyte::protocol::MetaIoWire::Op;
 using CatalogOp = kyte::protocol::MetaCatalogWire::Op;
-static constexpr uint64_t kUnit = UINT64_C(64) << 20, kGroup = 4 * kUnit, kBlob = 16 * kGroup;
+static constexpr uint64_t kUnit = UINT64_C(64) << 20, kGroup = 4 * kUnit;
+static constexpr unsigned kDefaultGroupCount = 16;
 
 static void Require(bool condition, const char* reason) {
   if (!condition) throw std::runtime_error(reason);
@@ -134,13 +136,13 @@ struct Handle {
 
 class Workload {
  public:
-  Workload(blob::BlobDirectory& directory, unsigned stripe_kib, uint64_t expected)
-      : directory_(directory), stripe_(stripe_kib << 10), expected_(expected) {}
+  Workload(blob::BlobDirectory& directory, unsigned stripe_kib, uint64_t expected, unsigned groups)
+      : directory_(directory), stripe_(stripe_kib << 10), expected_(expected), groups_(groups) {}
   void Create(Handle& h, size_t i) {
     const auto name = "node-bench/" + std::to_string(i);
     auto begin = Clock::now();
-    auto result =
-        directory_.Catalog(CatalogOp::Create, {kBlob, ReplicaType::EcUaw, name, {4, 2, stripe_}, 0, expected_}, h.id);
+    auto result = directory_.Catalog(CatalogOp::Create,
+                                     {groups_ * kGroup, ReplicaType::EcUaw, name, {4, 2, stripe_}, 0, expected_}, h.id);
     h.rpc_us["rpc_create"].push_back(Micros(begin));
     if (!result.ok())
       throw std::runtime_error(std::string("CreateBlob code=") + client::CodeName(result.code) +
@@ -216,7 +218,7 @@ class Workload {
     Session(h);
     Open(h);
     Commit(h);
-    for (unsigned group = 1; group < 16; ++group) {
+    for (unsigned group = 1; group < groups_; ++group) {
       Prepare(h);
       Commit(h);
     }
@@ -270,6 +272,7 @@ class Workload {
   blob::BlobDirectory& directory_;
   uint32_t stripe_;
   uint64_t expected_;
+  unsigned groups_;
 };
 
 static double CpuSeconds(clockid_t clock) {
@@ -324,10 +327,16 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
 }
 
 // Bind each MS to the same empty catalog and wait for RS discovery before starting the clock. Mixed workloads drive
-// complete 4 GiB Blobs, including all MS-owned physical Seal completions.
+// complete Blobs, including all MS-owned physical Seal completions.
 static int Run(std::string_view root, std::string_view workload, unsigned clients, unsigned count, unsigned stripe_kib,
                unsigned workers, unsigned window, uint64_t expected) {
   const bool mixed = workload == "mixed";
+  uint64_t groups_per_blob = kDefaultGroupCount;
+  if (const auto* value = std::getenv("KYTE_BENCH_GROUPS_PER_BLOB"))
+    Require(mixed && SystemUtil::ParseUnsigned(value, groups_per_blob) && groups_per_blob &&
+                groups_per_blob <= KYTESTORE_BLOB_MAX_CAPACITY_BYTES / kGroup,
+            "mixed Blob capacity must contain between one Group and the public Blob size limit");
+  const auto capacity = groups_per_blob * kGroup;
   uint64_t arrivals_per_sec = 0;
   if (const auto* value = std::getenv("KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"))
     Require(mixed && SystemUtil::ParseUnsigned(value, arrivals_per_sec) && arrivals_per_sec > 0 &&
@@ -395,7 +404,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   };
   memory::InstanceBudget memory(256u << 20);
   blob::BlobDirectory directory(memory, seeds, 5000);
-  Workload work(directory, stripe_kib, expected);
+  Workload work(directory, stripe_kib, expected, static_cast<unsigned>(groups_per_blob));
   Handle warm;
   work.Create(warm, count);
   // The listener, SQL coordinator and Photon worker are running on the MS CPUs. Timed load threads inherit
@@ -432,8 +441,9 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   }
   constexpr std::string_view kReceipts = "kytestore_metaserver_batched_seal_receipts_total";
   auto initial_metrics = work_metrics();
-  const auto warm_deadline = Clock::now() + std::chrono::seconds(30);
-  while (Counter(initial_metrics, kReceipts) != warmups * 16 * 8) {
+  const auto warm_tickets = warmups * groups_per_blob * 8;
+  const auto warm_deadline = Clock::now() + std::chrono::seconds(30 + warm_tickets / 5000);
+  while (Counter(initial_metrics, kReceipts) != warm_tickets) {
     Require(Clock::now() < warm_deadline, "warmup Seal drain timed out");
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
     initial_metrics = work_metrics();
@@ -476,7 +486,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   std::cout << "foreground_finished," << count << ',' << foreground_seconds << ",,," << std::endl;
   // Only healthy Seals can retire tickets in this private workload. Subtract committed receipts to
   // sample backlog without fetching the entire Ready index. Verify every Group and slot after drain.
-  const size_t groups = count * (mixed ? 16 : 2), tickets = groups * 8;
+  const size_t groups = count * (mixed ? groups_per_blob : 2), tickets = groups * 8;
   uint64_t max_due_age_us = 0;
   size_t ready_samples = 0;
   auto ready = [&] {
@@ -524,8 +534,9 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
         uint64_t granted = 0, batches = 0;
         while (granted < w.groups.size()) {
           const auto end = granted * kGroup;
-          const auto horizon = expected > end ? std::min(kBlob - end, expected - end) : kBlob - end;
-          granted += std::min<uint64_t>(window, 1 + (horizon - 1) / kGroup);
+          const auto hint = expected > end ? expected - end : GroupGrantPolicy::kHorizonBytes;
+          const auto horizon = std::min({capacity - end, hint, GroupGrantPolicy::kHorizonBytes});
+          granted += std::min<uint64_t>({window, GroupGrant::kMaxTargets / 8, 1 + (horizon - 1) / kGroup});
           ++batches;
         }
         Require(w.refills + 1 == batches, "unexpected private refill count");

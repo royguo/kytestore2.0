@@ -122,6 +122,8 @@ def run_trial(build, env, options, pg_pid):
         # Vary only the MS. The independently started RS retains its normal database pool.
         benchmark_env = env.copy()
         benchmark_env["KYTE_BENCH_MS_INSTANCES"] = str(options.ms_instances)
+        if options.groups_per_blob is not None:
+            benchmark_env["KYTE_BENCH_GROUPS_PER_BLOB"] = str(options.groups_per_blob)
         if options.read_opens_per_blob:
             benchmark_env["KYTE_BENCH_READ_OPENS"] = str(options.read_opens_per_blob)
         if options.warmup_blobs:
@@ -202,6 +204,8 @@ def main():
                         help="verify the just-published full map with this many independent OpenRead RPCs")
     parser.add_argument("--warmup-blobs", type=int, default=0,
                         help="finish these extra mixed lifecycles and drain their tickets before timing")
+    parser.add_argument("--groups-per-blob", type=int,
+                        help="size and fill each mixed Blob with this many 256 MiB Groups (default 16)")
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
     parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 257), type=int)
     parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
@@ -219,6 +223,8 @@ def main():
     parser.add_argument("--expected-mib", type=int, help="Blob size hint in MiB, requires an explicit group window")
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
+    if args.groups_per_blob is not None and (args.workload != "mixed" or not 1 <= args.groups_per_blob <= 512):
+        parser.error("the mixed workload supports 1..512 Groups per Blob, up to 128 GiB")
     if args.expected_mib is not None and (args.group_window is None or not 0 <= args.expected_mib <= 128 * 1024):
         parser.error("a size hint requires a group window and must be between zero and 131072 MiB")
     if not 0 <= args.disk_delay_us <= 1_000_000:
@@ -251,6 +257,8 @@ def main():
                              stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,
                              pg_max_wal_mib=args.pg_max_wal_mib, **row)
                 entry["disk_delay_us"] = args.disk_delay_us
+                if args.groups_per_blob is not None:
+                    entry["groups_per_blob"] = args.groups_per_blob
                 if args.physical_max_inflight is not None:
                     entry["physical_max_inflight"] = args.physical_max_inflight
                 if args.rpc_workers is not None:
