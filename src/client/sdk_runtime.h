@@ -19,6 +19,9 @@ struct kytestore_io_stats {
   uint32_t peak;     // Highest observed concurrency.
 };
 using kytestore_io_job = void (*)(void*, bool);
+// Process-wide Blob coordinators and their physical-unit jobs can submit work to each other.
+enum class kytestore_io_group { kRequests, kUnits };
+inline constexpr uint32_t kKyteBlobUnitWorkers = 16;
 
 extern "C" {
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_pool_create(uint32_t threads, uint32_t depth, kytestore_io_pool**);
@@ -28,6 +31,8 @@ KYTESTORE_CLIENT_API kytestore_io_stats kytestore_io_pool_stats(const kytestore_
 // could not be allocated, so the job must deliver its failure without doing I/O.
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_post(kytestore_io_pool*, size_t stack_size, kytestore_io_job,
                                                           void*);
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_post_shared(kytestore_io_group, size_t stack_size,
+                                                                 kytestore_io_job, void*);
 KYTESTORE_CLIENT_API kytestore_io_context* kytestore_io_current();
 // Synchronously borrow a native worker for a blocking transport. The callback must contain its exceptions.
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_io_call_native(void (*run)(void*), void*);

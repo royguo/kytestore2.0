@@ -19,7 +19,7 @@ if(KYTE_ENABLE_PHOTON)
     recovery_resources_test.cc metadata_recovery_test.cc process_resources_test.cc journal_rotation_test.cc memory_rpc_test.cc
     chunk_journal_test.cc photon_read_snapshot_test.cc photon_chunk_meta_checkpoint_test.cc photon_recovery_test.cc
     chunk_repair_test.cc chunk_scrub_test.cc photon_chain_test.cc aio_owner_audit.cc chunkserver_admin_test.cc photon_admission_test.cc large_io_test.cc
-    client_runtime_test.cc client_parallel_test.cc internal_chunk_client_test.cc client_c_test.c sdk_test.cc)
+    client_runtime_test.cc sdk_worker_shutdown_test.cc client_parallel_test.cc internal_chunk_client_test.cc client_c_test.c sdk_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_PHOTON=1
     KYTE_TEST_CLIENT="$<TARGET_FILE:kytestore_client>")
   set_source_files_properties(photon_chain_test.cc PROPERTIES COMPILE_DEFINITIONS KYTE_AIO_OWNER_AUDIT=1)

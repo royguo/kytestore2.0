@@ -58,13 +58,19 @@ class IoWorker {
     }
   }
   ~IoWorker() {
+    Stop();
+    Join();
+    close(fd_);
+  }
+  void Stop() {
     {
       std::lock_guard guard(mutex_);
       stopping_ = true;
     }
     Notify();
-    thread_.join();
-    close(fd_);
+  }
+  void Join() {
+    if (thread_.joinable()) thread_.join();
   }
   kytestore_status_t Post(size_t stack, kytestore_io_job run, void* arg) {
     std::lock_guard guard(mutex_);
@@ -146,6 +152,12 @@ class IoWorker {
 
 kytestore_io_pool::kytestore_io_pool(uint32_t depth) : slots(depth) {}
 kytestore_io_pool::~kytestore_io_pool() = default;
+void kytestore_io_pool::Stop() {
+  for (auto& worker : workers) worker->Stop();
+}
+void kytestore_io_pool::Join() {
+  for (auto& worker : workers) worker->Join();
+}
 
 kytestore_status_t kytestore_io_pool_create(uint32_t threads, uint32_t depth, kytestore_io_pool** out) {
   if (!out || !threads || !depth) return KYTESTORE_INVALID_ARGUMENT;

@@ -249,7 +249,7 @@ find_package(CURL 7.85 REQUIRED)
 
   target_compile_definitions(kytestore_sdk_cpp PRIVATE KYTE_BLOB_DATA_CLIENT=1)
   target_link_libraries(kytestore_sdk_cpp PRIVATE kytestore_client)
-  add_library(kytestore_client SHARED src/client/client_c.cc src/client/disk_resolver.cc src/client/sdk_runtime.cc src/client/native_control.cc)
+  add_library(kytestore_client SHARED src/client/client_c.cc src/client/disk_resolver.cc src/client/sdk_runtime.cc src/client/shared_sdk_workers.cc)
   target_link_libraries(kytestore_client PRIVATE kytestore_client_core)
   target_link_libraries(kyte_metaserver PRIVATE kytestore_client)
   target_compile_definitions(kyte_metaserver PRIVATE KYTE_META_PHOTON=1)

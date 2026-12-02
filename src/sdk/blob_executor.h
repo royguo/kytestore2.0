@@ -1,4 +1,5 @@
 #pragma once
+#include "../client/sdk_runtime.h"
 #include "blob_runtime.h"
 
 namespace kytestore::blob {
@@ -7,19 +8,18 @@ namespace kytestore::blob {
 class BlobExecutor {
  public:
   static BlobExecutor& Requests() {
-    static BlobExecutor pool(4);
+    static BlobExecutor pool(kytestore_io_group::kRequests);
     return pool;
   }
-  static constexpr size_t kUnitWorkers = 16, kGroupsPerRead = 4;
+  static constexpr size_t kUnitWorkers = kKyteBlobUnitWorkers, kGroupsPerRead = 4;
   static BlobExecutor& Units() {
-    static BlobExecutor pool(kUnitWorkers);
+    static BlobExecutor pool(kytestore_io_group::kUnits);
     return pool;
   }
 
   template <class Action>
   kytestore_status_t Post(const std::shared_ptr<BlobRuntime>& runtime, Action run) {
 #ifdef KYTE_BLOB_DATA_CLIENT
-    if (startup_) return startup_;
     constexpr size_t stack = 256U << 10;
     struct Job {
       std::shared_ptr<BlobRuntime> owner;    // Runtime retained until the job finishes.
@@ -30,8 +30,8 @@ class BlobExecutor {
     if (!charge.TryGrow(stack + sizeof(Job) + 256)) return KYTESTORE_OUT_OF_MEMORY;
     auto* job = new (std::nothrow) Job{runtime, std::move(run), std::move(charge)};
     if (!job) return KYTESTORE_OUT_OF_MEMORY;
-    auto code = kytestore_io_post(
-        pool_, stack,
+    auto code = kytestore_io_post_shared(
+        group_, stack,
         [](void* arg, bool started) {
           std::unique_ptr<Job> job(static_cast<Job*>(arg));
           job->run(started);
@@ -85,19 +85,7 @@ class BlobExecutor {
   }
 
  private:
-  explicit BlobExecutor(unsigned count) {
-#ifdef KYTE_BLOB_DATA_CLIENT
-    startup_ = kytestore_io_pool_create(count, 1, &pool_);
-#endif
-  }
-  ~BlobExecutor() {
-#ifdef KYTE_BLOB_DATA_CLIENT
-    kytestore_io_pool_destroy(pool_);
-#endif
-  }
-#ifdef KYTE_BLOB_DATA_CLIENT
-  kytestore_io_pool* pool_ = nullptr;
-  kytestore_status_t startup_ = KYTESTORE_OK;
-#endif
+  explicit constexpr BlobExecutor(kytestore_io_group group) : group_(group) {}
+  const kytestore_io_group group_;
 };
 }  // namespace kytestore::blob
