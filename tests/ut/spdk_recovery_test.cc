@@ -149,7 +149,29 @@ void Run(const std::string& image, const std::string& path, int phase) {
       assert(fs.VerifyGarbage(candidate, true).code == Code::kConflict);
       Check(fs.ReadPage(candidate, 4, page));
       assert(page == hidden);
-      Check(fs.Delete(candidate));
+      Check(fs.WritePage(candidate, 4, Page{}));
+      // Reproduce the persisted mapping with a missing header seen after a real disk process exit.
+      // A torn header or any nonzero payload still protects the object from collection.
+      {
+        detail::SpdkBenchAccess::Pin pin;
+        Check(detail::SpdkBenchAccess::PinBlob(fs, candidate, pin));
+        PageBuffer header;
+        Check(fs.AcquirePages(1, header));
+        header.data->fill(std::byte{});
+        header.data->back() = std::byte{1};
+        Check(detail::SpdkBenchAccess::Transfer(fs, pin, 0, header.pages(), true));
+        assert(fs.VerifyGarbage(candidate, true).code == Code::kConflict);
+        header.data->back() = std::byte{};
+        Check(detail::SpdkBenchAccess::Transfer(fs, pin, 0, header.pages(), true));
+      }
+      Check(fs.WritePage(candidate, 4, hidden));
+      assert(fs.VerifyGarbage(candidate, true).code == Code::kConflict);
+      Check(fs.ReadPage(candidate, 4, page));
+      assert(page == hidden);
+      Check(fs.WritePage(candidate, 4, Page{}));
+      Check(fs.DiscoverRepairObject(kv, candidate));
+      Check(store.ReclaimRepairObjects());
+      assert(fs.ReadPage(candidate, 0, page).code == Code::kNotFound);
     }
     Check(store.Create(1));
     Check(store.Append(1, kytestore::tests::ObservedUid(store, 1), 0, std::string(2 * kPayloadBytes + 91, 'a')));

@@ -1554,12 +1554,19 @@ Result PhotonSpdkChunkFS::VerifyGarbage(ChunkObjectKey key, bool empty_create) {
   result = p.Transfer(key, 0, &page, 1, false);
   if (!result.ok()) return result;
   ChunkHeader header;
-  if (!ChunkHeader::Decode(page, header) || header.id != key.id || header.unique_id != it->second.unique_id ||
-      header.options.preallocate == it->second.thin)
-    return {Code::kConflict, "spdk blob mapping and create header disagree"};
-  const auto clusters = p.ClustersFor(header.options.capacity);
-  if (it->second.clusters != (it->second.thin ? std::min(clusters, spdk_bs_total_data_cluster_count(p.bs)) : clusters))
-    return {Code::kConflict, "spdk blob differs from initial create geometry"};
+  const auto disk_clusters = spdk_bs_total_data_cluster_count(p.bs);
+  if (ChunkHeader::Decode(page, header)) {
+    if (header.id != key.id || header.unique_id != it->second.unique_id ||
+        header.options.preallocate == it->second.thin)
+      return {Code::kConflict, "spdk blob mapping and create header disagree"};
+    const auto clusters = p.ClustersFor(header.options.capacity);
+    if (it->second.clusters != (it->second.thin ? std::min(clusters, disk_clusters) : clusters))
+      return {Code::kConflict, "spdk blob differs from initial create geometry"};
+  } else if (!ChunkFormat::ZeroPage(page) || it->second.clusters > disk_clusters) {
+    return {Code::kConflict, "unreferenced spdk blob has an invalid create header or geometry"};
+  }
+  // Create can persist the mapping before writing the header. An all-zero header is safe to retire only
+  // after checking every allocated data and footer page below. Any nonzero undecodable header stays on disk.
   const uint64_t pages = it->second.clusters * spdk_bs_get_cluster_size(p.bs) / kPageBytes,
                  units = kPageBytes / p.io_unit;
   PageBuffer batch;
