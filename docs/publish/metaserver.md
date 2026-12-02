@@ -331,16 +331,20 @@ The SDK assigns one operation ID per metadata mutation and reuses it across retr
 
 PostgreSQL and InnoDB use the catalog primary key `(namespace_id, record_key)`. The binary key orders record type, unsigned owner, unsigned index and exact name bytes. The catalog stores names, Blobs, Groups, mappings, Sessions and operation receipts. PostgreSQL stores physical work in `ms_task_chunk_lifecycle`, with separate tables for catalog maintenance and metadata GC. Point reads use the owning table's key. Range scans use its index ordering. The access mode determines the locks taken by each backend. Each versioned catalog body includes a CRC32C over its namespace, key and payload. A damaged or misplaced body returns `Corruption`. A missing SQL table returns `Unavailable`. A missing business key can return `NotFound` only after a successful database read.
 
-PostgreSQL can grant the first private writer on a pristine Blob and publish its confirmed private
-Groups at Close using `READ COMMITTED`. MS reserves the scoped operation ID, locks the Blob, then checks
-the live Session under its row lock. Close validates each granted Group and its slot receipts, commits
-the map, EOF, physical Seal tickets and operation decision, and releases the writer. All grants acquire
-the Session lock before adding an owner. The last-owner query at Close therefore sees any sibling
-grant that committed before that lock was acquired. A first Open may replay a completed receipt during
-placement preflight. Close replays, rejected evidence, active published tails and ownership recovery
-use the serializable decision path. If the fast attempt declines
-after staging writes, the entire attempt rolls back before fallback. A lost commit reply is resolved
-through the same operation ID. [Writer publication](../../src/metaserver/lifecycle.cc) · [Transaction entry](../../src/metaserver/service.cc)
+OpenWrite grants writer ownership in a serializable transaction, including the first grant on an empty
+Blob. MS computes placement before this transaction and checks the current Blob and live Session before
+assigning the writer epoch and its Group window. Every grant locks the Session before adding an owner.
+When Close checks for the last owner under that lock, it sees previously committed grants to sibling Blobs.
+[Writer grants](../../src/metaserver/groups.cc)
+
+On PostgreSQL, Sync and CloseHandle can publish a confirmed private Group prefix under `READ COMMITTED`.
+MS reserves the scoped operation ID and locks the Blob, Session and affected Groups. A tail already
+visible after Sync qualifies when it still belongs to this writer and passes the health checks under
+its Group lock. MS validates the slot receipts and atomically commits the map, EOF, required Seal
+tickets and operation decision. Sync retains the writer. CloseHandle also releases it. A replay,
+uncertain Append, ownership change or failed publication check uses the serializable path. Any staged
+writes roll back before fallback. A lost commit reply can be resolved with the same operation ID.
+[Writer publication](../../src/metaserver/lifecycle.cc) · [Transaction entry](../../src/metaserver/service.cc)
 
 ```mermaid
 sequenceDiagram

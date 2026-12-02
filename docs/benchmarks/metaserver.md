@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 85ae05f and aa1deab, PostgreSQL schema 28 | [First OpenWrite with the selected Sync, Close and Seal changes](#first-openwrite-review) | 2026-12-02 |
 | afa47fe service, 8674eef driver, PostgreSQL schema 28 | [Atomic batch Sync and single-node capacity under concurrent writers and readers](#private-sync-capacity) | 2026-12-02 |
 | 06417ea service, e8abd1d driver, PostgreSQL schema 28 | [Synchronized Close and single-MS CPU capacity](#synchronized-close-capacity) | 2026-12-02 |
 | f485335 baseline, 833d9a9 server, PostgreSQL schema 28 | [CloseHandle, CPU and durable Seal throughput](#close-publication-locks) | 2026-12-02 |
@@ -54,6 +55,53 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="first-openwrite-review"></a>
+
+## First OpenWrite after the Sync, Close and Seal merge selection
+
+On December 2, 2026, both builds used row-locked private Group publication at Sync and CloseHandle,
+the native MS heap and one overlapping page of physical Seal receipts. The selected build
+(`85ae05f`) grants the first writer in its normal serializable transaction. The experimental build
+(`aa1deab`) also uses a placement snapshot and a row-locked grant for a newly created Blob.
+One successful OpenWrite RPC grants the same Group window in both builds.
+
+One MS and one RS served real loopback RPCs with native PostgreSQL 15.19 on tmpfs. The 32-vCPU
+Xeon 8582C VM ran both Clang 16/libc++ Release builds with all CPUs available. PostgreSQL used
+512 MiB of shared buffers, a 1 GiB WAL target and durable commits. Each trial warmed 16 Blobs,
+then attempted to create, open and close 2,048 fresh 4 GiB Blobs. Each Blob had 16 EC_UAW 4+2 Groups
+with 512 KiB stripes and 64 MiB Chunks. The simulated CS supplied per-slot receipts. Each completed
+trial verified the EOF, all Groups and all 262,144 physical Seal completions.
+
+Each load ran in selected, experimental, experimental, selected order. Values are arithmetic means
+of the two completed runs per build, including the two per-run p99 values. RPC latency includes
+retries on a busy OpenWrite or CloseHandle. The serialization count covers all foreground methods.
+[Individual runs and incomplete trials](samples/metaserver/85ae05f-first-openwrite.csv)
+
+| Offered Blobs/s | RPC workers / PG sessions | Build | Verified runs | Foreground Blobs/s | OpenWrite p99 (ms) | CloseHandle p99 (ms) | Foreground SQLSTATE 40001 per run | Whole-run Seals/s |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| 96 | 8 / 8 | Selected | 2/2 | 95.98 | 11.07 | 12.66 | 4.5 | 12,176 |
+| 96 | 8 / 8 | Experimental | 2/2 | 95.97 | 10.11 | 12.39 | 0 | 12,176 |
+| 512 | 24 / 24 | Selected | 0/2 | — | — | — | — | — |
+| 512 | 24 / 24 | Experimental | 2/2 | 510.83 | 6.34 | 10.49 | 6.5 | 17,804 |
+| Unpaced | 24 / 24 | Selected | 2/2 | 1,118.13 | 92.24 | 25.21 | 2,790.5 | 14,646 |
+| Unpaced | 24 / 24 | Experimental | 2/2 | 1,329.27 | 19.29 | 29.59 | 367.5 | 14,597 |
+
+At 512 offered Blobs/s, CreateBlob returned `Busy` with a `Conflict` cause in both selected runs.
+The driver stops on that catalog response. Those runs supply no throughput or latency estimate.
+A separate PostgreSQL regression forces a serialization rejection while inserting the alias. It
+checks that the name and operation receipt are absent, then retries through a peer MS and verifies
+that both MS instances return the same Blob ID. [Atomic Create regression](../../tests/ut/postgres_metastore_test.cc)
+At saturation the experimental grant raised foreground throughput by 18.9% and reduced OpenWrite
+p99 by 79%. CloseHandle p99 rose by 4.4 ms at the higher delivered rate and physical Seal throughput
+changed by less than 1%. This experiment measures first opens on distinct Blobs. A long-lived writer
+pays that cost once.
+
+To reproduce, run `tests/benchmarks/metaserver_node_postgres.py` with `--workload mixed --blobs 2048
+--warmup-blobs 16 --stripe-kib 512 --groups-per-blob 16 --group-window 16 --physical-max-inflight 128
+--pg-shared-buffers-mib 512 --pg-max-wal-mib 1024 --rounds 1`, supplying the build directory and a fresh
+output path. Use 32 clients for the 96/s case and 64 for the other two cases. Set the worker count, pool
+size and arrival rate from the table. Omit the arrival-rate option for unpaced runs.
 
 <a id="private-sync-capacity"></a>
 
@@ -413,7 +461,7 @@ Group under its lock and exercise concurrent inspection, truncation, session exp
 |---|---|---|---|
 | Guarded Close `c0863c0` | Independent writers, confirmed private Groups | 97.4% lower Close p99 at 96/s | Evaluate independently. The operation, Blob, live Session and Groups are protected until commit. Uncertain and rejected decisions use the existing serializable path. |
 | Native MS heap `f9c2af9` | 64 callers, 24 workers/PG sessions, 2,048 unpaced lifecycles | 658 to 932 Blobs/s, MS foreground CPU from 8.33 to 4.73 cores | Keep the configured allocator. The standalone MS has no process heap ceiling. CS still enforces its budget. |
-| First private writer `1eec55c` | Same unpaced geometry on the native heap | 932 to 1,174 Blobs/s, foreground 40001 from 2,995 to 270. Close p99 moved from 30 to 84 ms at the higher accepted rate. | Evaluate the restricted pristine-Blob path. Compare latency at a fixed arrival rate. |
+| First private writer `1eec55c` | Same unpaced geometry on the native heap | 932 to 1,174 Blobs/s, foreground 40001 from 2,995 to 270. Close p99 moved from 30 to 84 ms at the higher accepted rate. | Deferred on main. See the [matched comparison after the merge selection](#first-openwrite-review). |
 | One concurrent receipt page `833d9a9` | 2,048 Blobs at 128/s with eight workers | Whole-run Seals/s from 9,296 to 14,135. Pending work from 166,272 to 55,680. Close p99 from 11.38 to 11.13 ms. | Separate choice. Uses one extra blocking SQL thread and at most one extra physical PG connection. |
 | Explicit SQLSTATE 53200 `cdea4cf` | 64-worker stress then an injected server rejection on a real connection | An explicit server resource failure reached the caller as OutOfMemory. Lost COMMIT replies still follow the uncertain-outcome contract. | Correctness candidate. The incomplete stress run contributes no throughput result. |
 

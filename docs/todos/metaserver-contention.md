@@ -10,16 +10,17 @@ worker. [Batch publication and mixed-load CPU](../benchmarks/metaserver.md#priva
 
 **2026-12-02, experiment on `f485335`.** Guarding a confirmed private Close by the operation,
 Blob, Session and granted Group rows removed 20,805 Close Busy/Conflict replies in 2,048 lifecycles
-at 96/s. The optional first writer path is confined to pristine private Blobs. One outstanding healthy
+at 96/s. The experimental first-writer path is confined to pristine private Blobs. One outstanding healthy
 Seal receipt page can overlap the next claim. On the 128/s workload this raised whole-run confirmations
-from 9,296 to 14,135 slots/s. Review each candidate separately. A short unpaced 64-worker run showed
+from 9,296 to 14,135 slots/s. Main includes the overlapping receipt page. A short unpaced 64-worker run showed
 a higher Close p99 with receipt overlap. The write-burst ceiling still exceeds durable drain capacity.
 At 80 workers MS and PG occupied about 25 out of 32 logical CPUs on average.
 [Controlled runs and CPU windows](../benchmarks/metaserver.md#close-publication-locks)
 
 | Next experiment | Acceptance criterion |
 |---|---|
-| Guard the confirmed private writer at Sync and Close | Implemented on the experiment branch. Reopen if a verified grant prefix requires retries for unrelated Blobs, a reader observes a partial publication or a replay duplicates physical work. [Close results](../benchmarks/metaserver.md#synchronized-close-capacity) · [Sync results](../benchmarks/metaserver.md#private-sync-capacity) |
+| Guard the confirmed private writer at Sync and Close | Implemented on main. Reopen if a verified grant prefix requires retries for unrelated Blobs, a reader observes a partial publication or a replay duplicates physical work. [Close results](../benchmarks/metaserver.md#synchronized-close-capacity) · [Sync results](../benchmarks/metaserver.md#private-sync-capacity) |
+| Grant the first private writer under row locks | Deferred. OpenWrite on main uses the serializable grant. At 96 fresh Blobs/s both builds sustained the load. At saturation the experimental grant improved foreground throughput by 18.9% while Close p99 rose from 25.2 to 29.6 ms. Revisit when first-open concurrency limits capacity or callers encounter serialization conflicts under load. [Matched comparison](../benchmarks/metaserver.md#first-openwrite-review) |
 | Reduce the 128 per-slot tasks inserted by a 16-Group Close | Compare a durable per-Group Seal intent and deferred expansion with the existing slot rows. Preserve per-slot authority, target UID, missing-bit retries, generation checks, crash replay and GC. Measure WAL/Blob, foreground p99, verified slots/s and maximum overdue age. |
 | Make Group-local physical SQL concurrency production-ready | A 16-claimant prototype improved whole-run confirmation from 21,252 to 83,127 slots/s while Close p99 rose from 36.55 to 42.32 ms. Bound the idle and failed-claimant cost, aggregate per-disk admission and metrics, then test two MS processes, a failed disk and a returning disk. Review the latency budget before selecting a worker count. |
 | Verify deployment capacity | Compare sustained arrivals against the rate of confirmed slots on a storage-backed PostgreSQL primary and real SPDK AIO disks. Record the oldest due ticket, foreground p99, CPU on MS and PG, and vacuum cycles. |
