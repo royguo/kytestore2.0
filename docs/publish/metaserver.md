@@ -247,10 +247,16 @@ All metric names in the table start with `kytestore_metaserver_`. The existing c
 
 #### Sizing the physical worker
 
-Set `--physical-max-inflight=N` on each MS to bound the number of outstanding background RPC packets. The default is 128. The Photon service accepts 1 through 256, covering 128 cached disks with two packets per disk. Restart the MS to apply a change. One packet can carry up to 32 ordinary Seals for the same disk. Lowering the dispatch depth preserves idle connections for reuse. Metadata-only builds that use native threads have an additional 32-worker ceiling.
+Both physical scheduler settings apply at process startup. In a multi-MS deployment, restart one
+instance at a time and verify its effective gauges before moving to the next instance.
 
-Set `--physical-claim-workers=N` (1–16, default 1) to run independent SQL claims and receipt commits.
-The effective count is capped by the physical RPC depth. One worker uses the global due-time index.
+| Startup flag | Default | Range on a Photon MS | What it controls |
+|---|---:|---:|---|
+| `--physical-claim-workers` | 1 | 1–16 | SQL coordinators that claim work and commit receipts. Effective count is the smaller of this setting and the RPC depth. |
+| `--physical-max-inflight` | 128 | 1–256 | Total outstanding background RPC **packets** per MS. One packet can carry up to 32 ordinary Seals for one disk. Native-thread builds cap the effective depth at 32. |
+
+For example, `--physical-claim-workers=4 --physical-max-inflight=128` uses four SQL coordinators
+that share 128 RPC lanes. Unclaimed work stays in the durable database queue. One worker uses the global due-time index.
 With multiple workers, each coordinator walks a set of indexed Group buckets in round-robin order
 and keeps a cursor for each bucket. All slots of a Group share a bucket. The persisted routing is
 stable across MS restarts and across MS instances configured with different worker counts.
@@ -263,6 +269,45 @@ the effective count. Size this using both Close latency and the physical backlog
 Start with the default and compare `kytestore_metaserver_physical_inflight_packets` with `kytestore_metaserver_physical_inflight_limit` while tracking the age of pending tickets and foreground Close p99. If depth stays full and the backlog grows, check CS and PostgreSQL latency before raising it. If foreground Close latency rises under shared database load, lower the depth. At depth one a stalled packet occupies the only slot until its deadline. A depth above two leaves room for other disks when one disk stalls.
 
 An initial estimate is `target Seals/s ÷ mean Seals per packet × mean packet latency in seconds`. For example, 4,000 Seals/s at eight Seals per packet and 20 ms per reply require about ten packets in flight across at least five disks. The startup log and the effective-depth gauge report the selected limit. [Physical worker](../../src/metaserver/background/physical_worker.cc) · [Benchmark history](../benchmarks/metaserver.md)
+
+### Sizing a single MS
+
+Measure physical bytes written per disk and the workload that generates the writes. With full
+EC_UAW 4+2 Groups, six 64 MiB Chunks carry 384 MiB of data and parity. Closing the Group schedules
+eight physical Seals, including its two redo Chunks. At 3 GiB/s of physical writes this is
+64 Seals/s per disk. A fresh 4 GiB Blob fills 16 Groups, so each such disk also generates
+0.5 new Blobs and writer Sessions per second. With half-full Groups or smaller Blobs, measure the
+actual Groups per byte, Seals per Group and Sessions per Blob. Include any extra Syncs, Deletes,
+repairs, or cold map reads in the deployment workload.
+
+For each independently limited operation or queue, divide its measured sustainable rate by its
+demand per disk. Use the lowest result and reserve the capacity required for bursts and failover.
+For Seals, measure confirmed slots per second during live foreground traffic, independently of
+the number of RPC packets. A benchmark that finishes its backlog after writers stop gives a burst
+rate. Qualify a sustained rate on the deployed PG storage and network over several lease and GC
+cycles. Keep foreground p99 and errors within budget, and verify that the count and oldest age of
+eligible physical, Session-expiry and GC tasks return to their baseline across those cycles.
+The `last_due_page_age_microseconds` metric samples a scanned page. For the oldest outstanding
+task, use the first due row in the queue's indexed order. An unexpired lease or a future GC deadline
+can legitimately leave a row in the table.
+[Measured rates and the 100-host sizing model](../benchmarks/metaserver.md#single-ms-disk-budget)
+
+For example, set the psql variable `namespace_id` to the deployed namespace and sample this
+query at a low frequency. It returns the age in seconds of the oldest eligible Session-expiry job,
+or zero when the queue is caught up. The composite due index supports the ordered lookup.
+
+```sql
+WITH clock AS (
+  SELECT (EXTRACT(EPOCH FROM statement_timestamp()) * 1000000)::bigint AS now_us
+)
+SELECT COALESCE((
+  SELECT (clock.now_us - t.available_at_us) / 1000000.0
+  FROM ms_task_catalog_maintenance AS t, clock
+  WHERE t.namespace_id = :namespace_id AND t.action = 14 AND t.available_at_us <= clock.now_us
+  ORDER BY t.available_at_us, t.owner_id, t.subject_id
+  LIMIT 1
+), 0) AS oldest_due_session_seconds;
+```
 
 ### Range publication and physical reclamation
 
@@ -391,6 +436,14 @@ The generic change path establishes a savepoint lazily on its first write, which
 Storage failures abort the transaction. A lost commit acknowledgement returns `OutcomeUnknown` with the database cause. A fresh MS can query the decision before replaying it. The store invokes the callback at most once per attempt. Database time supplies lease timestamps. The configured socket and lock waits can outlast an individual RPC budget. An expired budget detected before COMMIT rolls back the transaction. [Transaction implementation](../../src/metaserver/sql/store.cc) · [Recovery tests](../../tests/ut/run_mysql_ms.py)
 
 ## Retrying an operation
+
+For PostgreSQL `CreateBlob`, `Busy` with cause `Conflict` means the database rejected that
+transaction. Its operation receipt, Blob row, name and reverse name binding all roll back.
+The public SDK returns a Blob ID only on success. Its internal control retries reuse the same
+operation ID across MS endpoints. If an earlier submitted attempt has an unknown outcome, the
+client preserves `OutcomeUnknown` until it obtains a definitive decision. A discarded candidate
+can leave a gap in the Blob ID sequence.
+[Create transaction](../../src/metaserver/sql/postgres_create.cc) · [SDK retry rules](../../src/client/control_endpoint_pool.cc)
 
 Keep the same operation ID, method, scope and business arguments when retrying a control mutation on either MS. The public SDK uses a read-only operation query after an accepted final Unlink or Delete. The query verifies the original method, BlobId and argument digest against the durable receipt. A new binding can reuse the retired name while the original writer fence finishes. Deletion follows the writer-blocking rules below. State changes, the original result and any resulting work commit together. A failed pre-commit transaction rolls back. If a commit reply is lost, the caller may receive `OutcomeUnknown` and replay the mutation. An argument mismatch returns `Conflict`. An `OK` call carrying `Pending` requires another attempt or operation query before the SDK can complete the public operation. Missing, pending and completed decisions have distinct types. Checkin uses its writer epoch and monotonic receipts. [Decision handling](../../src/metaserver/service.cc)
 

@@ -15,7 +15,7 @@ maintenance rows for Sessions.
 
 | Order | Evidence | Next experiment and acceptance |
 |---|---|---|
-| 1. Healthy Seal claim and completion | Candidate `5ecd3ae` parallelizes claims and receipts for disjoint Group buckets within one MS and shares per-disk and foreground-pressure budgets. | Awaiting a merge decision. Evaluate four claimants against the deployment Close p99 budget, the durable Seal rate and the oldest backlog. [100-node comparison and module review](../benchmarks/metaserver.md#group-seal-claim-workers) |
+| 1. Healthy Seal claim and completion | Accepted on main at `df41a9d`. Parallel SQL claimants share per-disk and foreground-pressure budgets. Both concurrency settings are startup parameters. | Qualify the deployment Close p99 and sustainable Seal rate on the actual PG storage and CS network. [100-node comparison and module review](../benchmarks/metaserver.md#group-seal-claim-workers) |
 | 2. Closed writer Sessions | Normal Close already proves that the Session has no other owners, then requeues immediate expiry. Catalog maintenance walks at most 16 Session expiry rows per one-second turn. GC processes up to 32 candidates per busy slice, waits at least 50 ms and opens a separate transaction per candidate. | Move ownerless closed Sessions directly to the expiry-timed GC queue in the Close transaction. Batch GC of eligible Sessions and give genuinely expired writers a separately bounded path. Require bounded expiry and GC queues at 800 fresh handles/s across several lease and GC intervals. Preserve the last-grant expiry, owner check and idempotent Close. |
 | 3. Physical Delete and reclaim | A batch of 32 successful Delete replies used 32 transactions. Each catalog tick expands at most four prefix Groups and four detached Groups, with independent caps on the two queues. | Batch eligible Delete receipts by Group with the existing claim generation, revision and UID checks. Advance reclaim in bounded slices while backlog exists, with a foreground budget. Measure logical deletes/s, released Groups/s, physical capacity returned and foreground p99 at a stated deletion rate. |
 | 4. Unused grants and suffix Truncate | Using 1 of 16 grants added 15 individual Group DELETEs to Close. A 256-Group suffix cut sent 276 commands, including 256 mapping DELETEs. | Add exact-key batch removal at the transaction boundary. Preserve the retired Group identity when an offset is reused, the per-row post-commit removal log and the separate path for an uncertain physical Create. Compare early Close and large-cut p99 with a full-Blob control. |
@@ -24,8 +24,21 @@ maintenance rows for Sessions.
 On December 2, 2026, at 800 offered Blobs/s, four claimants completed 43,833–44,776 durable
 confirmations/s including drain, compared with 21,297–21,992/s on main. Close p99 increased
 from 11.53–12.06 ms to 15.33–15.47 ms. At the last Close, 548,268–570,680 slots still awaited
-confirmation. The 102,400 slots/s full-utilization target and the foreground latency budget both
-need consideration in the merge decision.
+confirmation. The foreground p99 trade-off was accepted. The 102,400 slots/s full-utilization target
+remains open.
+
+**Next experiment: closed writer Session expiry and GC.** A newly closed, ownerless writer still
+passes through the same 16-entry catalog turn as a genuinely expired owner. Compare the current
+path with scheduling that Session directly for GC at its original lease expiry inside the Close
+transaction, then collecting eligible Sessions in bounded batches. Recheck ownership before
+removal and retain takeover handling for abandoned writers. Validate replay of Close, a late
+renewal, shared Sessions, process replacement and competing collectors. First isolate 800
+Session closes/s across several lease and GC intervals, then repeat with physical Seal traffic.
+Record eligible queue depth and age, collection rate, foreground p99 and errors.
+In the paced 128 Blobs/s run the physical backlog drained in 0.88 s while eligible Session
+entries grew by 112.2/s. At 320 Blobs/s the Session backlog grew by 304.0/s. This matches
+the catalog turn's 16-entry limit at both rates.
+[Per-disk demand and paced measurements](../benchmarks/metaserver.md#single-ms-disk-budget)
 
 The catalog expiry and Group reclaim limits come from the production one-second loop. They are
 independent of physical RPC depth. The historical Group-local claimant experiment used 128 disks

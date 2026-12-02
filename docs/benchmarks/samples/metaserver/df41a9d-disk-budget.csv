@@ -1,0 +1,4 @@
+revision,offer_blobs_s,blobs,storage_nodes,disks_per_node,physical_claim_workers,physical_max_inflight,disk_delay_us,equivalent_full_disks,foreground_s,foreground_blobs_s,close_p99_ms,verified_slots,pending_at_last_close,seals_s_until_last_close,whole_run_seals_s,drain_s,final_catalog_rows,final_gc_rows,due_session_growth_s,catalog_age_at_window_end_s,growth_window_start_s,growth_window_end_s
+df41a9d,14,1792,100,16,4,128,1500,28,127.959,14.0047,14.3194,229376,256,1790.6,1791.1,0.104887,0,1283,-0.04,0.514,10.031,120.371
+df41a9d,128,16384,100,16,4,128,1500,256,128.01,127.992,12.4973,2097152,8617,16315.4,16270.8,0.87995,13824,1485,112.2,102.447,10.032,120.41
+df41a9d,320,16384,100,16,4,128,1500,640,51.2118,319.94,11.0429,2097152,329281,34520.8,32211.2,13.8942,14656,1728,304.0,44.279,10.03,50.168

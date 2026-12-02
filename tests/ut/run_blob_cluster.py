@@ -65,7 +65,7 @@ def main(ut, rs, ms, cs):
         for value in ("0", "17"):
             invalid = subprocess.run([ms, "serve", seeds, "--physical-claim-workers=" + value],
                                      capture_output=True, text=True, timeout=5)
-            assert invalid.returncode == 2, invalid
+            assert invalid.returncode == 2 and "physical-claim-workers" in invalid.stderr, invalid
         for value in ("0", "86400001"):
             invalid = subprocess.run([ms, "serve", seeds, "--physical-claim-lease-ms=" + value],
                                      capture_output=True, text=True, timeout=5)

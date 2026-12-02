@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| df41a9d, PostgreSQL schema 29 | [Single-MS disk throughput and Session maintenance budget](#single-ms-disk-budget) | 2026-12-02 |
 | 5ecd3ae, PostgreSQL schema 29 | [Group-local physical Seal claims on 100 storage nodes](#group-seal-claim-workers) | 2026-12-02 |
 | 5cb35e8, PostgreSQL schema 28 | [One MS serving 100 storage nodes and the catalog cost per operation](#hundred-storage-nodes) | 2026-12-02 |
 | 85ae05f and aa1deab, PostgreSQL schema 28 | [First OpenWrite with the selected Sync, Close and Seal changes](#first-openwrite-review) | 2026-12-02 |
@@ -58,6 +59,82 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
 
+<a id="single-ms-disk-budget"></a>
+
+## Single-MS disk throughput and Session maintenance budget
+
+On December 2, 2026, the Group-based Seal scheduler was merged into main at `df41a9d`.
+The following calculation uses 64 MiB physical Chunks, 4 GiB Blobs, full EC_UAW 4+2 stripes
+and one fresh writer Session per Blob. Four data and two parity slots write 384 MiB per Group.
+All eight slots, including the two redo slots, need Seal decisions. A 3 GiB/s physical SSD
+therefore generates 64 Seals/s and 0.5 writer Sessions/s when fully utilized. The sizing model
+assumes 512 KiB user writes aligned to a 512 KiB stripe. The benchmark supplies the corresponding
+Group evidence to MS. The number of online disks alone gives neither request rate.
+
+| Assumed average physical write rate per disk | Required Seals/s per disk | New writer Sessions/s per disk | Disks at the nominal 16 Session expiry entries/s limit |
+|---:|---:|---:|---:|
+| 0.5 GiB/s | 10.67 | 0.0833 | 192 |
+| 1 GiB/s | 21.33 | 0.1667 | 96 |
+| 2 GiB/s | 42.67 | 0.3333 | 48 |
+| 3 GiB/s | 64 | 0.5 | 32 |
+
+The earlier four-claimant bursts committed 46,602–48,777 physical Seals/s with zero added CS delay
+and 26,454/s in a shorter burst with a 1.5 ms CS delay. At 3 GiB/s those rates correspond to
+728–762 and 413 disks, respectively, for the Seal stage alone. They were observed at an offered
+800 Blobs/s. Both configurations accumulated a physical backlog at that rate. PostgreSQL and
+loopback RPC were real. The benchmark simulated 1,600 registered disk endpoints and placed PGDATA
+and WAL on tmpfs with synchronous commits and fsync enabled.
+[Matched trials and environment](#group-seal-claim-workers)
+
+The SDK opens a Session for each write handle. The final owner Close requeues Session expiry as
+immediately eligible. A catalog turn takes up to 16 entries, then sleeps one second. At 800
+independent handles/s, at least 784 more entries/s arrive than that one worker can retire.
+At 3 GiB/s a full 16-disk host adds eight new Sessions/s. Two such hosts already demand the
+worker's nominal upper bound. Shared Sessions, a different Blob size or a different write duty
+cycle change this calculation. Large numbers of idle or predominantly reading disks may generate
+very little of this load.
+[SDK writer Sessions](../../src/sdk/blob_sessions.cc) · [Final owner Close](../../src/metaserver/lifecycle.cc) · [Catalog turn](../../src/metaserver/metaserver.cc) · [Expiry index](../../src/metaserver/lease_closer.cc)
+
+### Paced runs after the merge
+
+The same 32-vCPU VM used PostgreSQL 15.19, 24 foreground RPC workers, 24 foreground PG connections,
+64 clients, four physical SQL claimants, and a total physical depth of 128. The simulated CS
+added 1.5 ms per physical packet. Each run opened a fresh catalog, warmed 16 Blobs, then checked
+every published Group, EOF and physical receipt. An observer sampled only the catalog maintenance
+and GC tables every ten seconds using PostgreSQL time. In this fresh-writer workload the catalog
+maintenance rows belong to writer Sessions. For GC, a queued row may still have a future deadline.
+
+| Offered fresh Blobs/s | Equivalent 3 GiB/s disks | Foreground (s) | Close p99 (ms) | Seals/s during foreground | Seals pending at last Close | Physical drain (s) | Due Session queue growth (entries/s) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 14 | 28 | 127.96 | 14.32 | 1,791 | 256 | 0.10 | −0.04 |
+| 128 | 256 | 128.01 | 12.50 | 16,315 | 8,617 | 0.88 | +112.2 |
+| 320 | 640 | 51.21 | 11.04 | 34,521 | 329,281 | 13.89 | +304.0 |
+
+The three runs verified 4,423,680 physical receipts. Queue growth uses the samples at about
+10 and 120 seconds from the start of trial setup in the two longer runs, and at 10 and
+50 seconds in the shorter run. At 14 Blobs/s there were zero catalog
+maintenance rows after verification. There were still 1,283 GC rows, which include future
+eligibility dates. At 128/s the 120-second sample saw a 102.45-second-old eligible Session,
+and 13,824 catalog maintenance rows remained after verification. At 320/s the process retired
+about 16 eligible Sessions/s while the physical Seal queue also grew. All three runs finished
+their physical work. A longer run with persistent PG is needed to qualify steady-state GC,
+vacuum, disk latency, cold reads and repair under the same foreground SLO.
+[Per-run counts and latency](samples/metaserver/df41a9d-disk-budget.csv) · [Catalog and GC time series](samples/metaserver/df41a9d-session-queue-samples.csv)
+
+For the fresh 4 GiB workload, 28 disk equivalents is a measured starting point for a deployment
+test. The current per-MS Session expiry budget gives a theoretical ceiling of 32 disk equivalents
+for bounded maintenance queues, or 64 GiB/s of logical writes. The physical Seal stage alone
+processed about 539 disk equivalents while the 640-disk load was active. A deployment that keeps
+handles open longer should use its measured Session-close rate to reevaluate which queue limits it.
+
+To reproduce, use the [100-node benchmark command](#hundred-storage-nodes), add
+`--physical-claim-workers=4 --disk-delay-us=1500` and set the offered rate and Blob count
+from the per-run CSV (1,792, 16,384 and 16,384 Blobs respectively). To qualify an online
+deployment, sweep rates using its actual PG storage, network
+and workload. Reserve the site's failover margin below the last rate that meets foreground SLOs
+and keeps the oldest eligible task age bounded across multiple lease and GC cycles.
+[Scheduler settings and an indexed queue-age query](../publish/metaserver.md#sizing-a-single-ms)
+
 <a id="group-seal-claim-workers"></a>
 
 ## Concurrent Group Seal claims on 100 storage nodes
@@ -102,7 +179,7 @@ trial-wide WAL grew from 3.18 to 3.67 GiB, including warmup, foreground work and
 With the default single claimant the candidate also maintains the new partial index and measured
 13.12 ms Close p99. The timings alone cannot isolate the cost of that index.
 
-Keep this candidate on the experiment branch pending a decision on the foreground latency budget.
+The change was accepted on main at `df41a9d` with one claimant as the startup default.
 Four claimants gave the highest completion rate tested. Doubling the trial to 16,384 Blobs left
 1,030,954 of 2,097,152 Seals pending at the last Close. This setting still needs more time to
 complete each burst than the full-write model allows between bursts.

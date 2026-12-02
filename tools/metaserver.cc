@@ -26,7 +26,9 @@ int main(int argc, char** argv) {
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n"
                  "Physical depth is in RPC packets per MS (default "
               << meta::ServiceOptions::kDefaultPhysicalInflight << ", range 1.."
-              << meta::ServiceOptions::kMaxPhysicalInflight << ").\nForeground RPC workers default to "
+              << meta::ServiceOptions::kMaxPhysicalInflight << "). Physical SQL claim workers default to "
+              << meta::GroupClaimPolicy::kDefaultWorkers << " (range 1.." << meta::GroupClaimPolicy::kBuckets
+              << ", capped by depth). Both settings take effect at startup.\nForeground RPC workers default to "
               << MetaServerNetworkOptions::kDefaultRpcWorkers << " (range 1.."
               << MetaServerNetworkOptions::kMaxRpcWorkers << ").\nPerformance summaries default to every "
               << MetaServerNetworkOptions::kDefaultMetricsLogIntervalSeconds << " seconds (range 0.."
@@ -77,9 +79,13 @@ int main(int argc, char** argv) {
       options.claim_lease_us = n * 1000;
     else if (key == "--writer-group-window" && n <= meta::GroupGrant::kMaxWindow)
       options.writer_group_window = n;
-    else if (key == "--physical-claim-workers" && n && n <= meta::GroupClaimPolicy::kBuckets)
+    else if (key == "--physical-claim-workers") {
+      if (!n || n > meta::GroupClaimPolicy::kBuckets) {
+        std::cerr << "physical-claim-workers must be between 1 and " << meta::GroupClaimPolicy::kBuckets << '\n';
+        return 2;
+      }
       options.physical_claim_workers = n;
-    else if (key == "--physical-max-inflight" || key == "--physical-workers") {
+    } else if (key == "--physical-max-inflight" || key == "--physical-workers") {
       if (!n || n > meta::ServiceOptions::kMaxPhysicalInflight) {
         std::cerr << "physical-max-inflight must be between 1 and " << meta::ServiceOptions::kMaxPhysicalInflight
                   << '\n';
