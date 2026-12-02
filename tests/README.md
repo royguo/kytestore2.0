@@ -40,6 +40,11 @@ For a long mixed-API campaign, run the same target with a wall-clock duration. T
 its own native PostgreSQL primary, one RS, two MS processes and nine CS processes. Allow space for
 nine 1 GiB SPDK AIO images on the scratch filesystem. The PostgreSQL data directory uses tmpfs.
 
+Add `--soak-overlap` to hold one MS offline during a disk return, hold a disk offline during an MS
+restart, and suspend two distinct disks in the same latency episode. The manifest records both targets.
+After cold verification the controller requires physical bytes, allocation locators, Chunk metadata
+and pending reclamation to return to their empty-disk baselines.
+
 ```sh
 build-chaos/cluster_chaos --data-dir "$KYTE_TEST_DATA" --output "$KYTE_TEST_OUTPUT/cluster-soak" \
   --seed 6181202 --soak-seconds 3600 --soak-clients 3
@@ -72,7 +77,11 @@ The `single_disk_append_retry` trial stops the first required disk after opening
 
 The SDK wire suite separately drives eight concurrent writers sharing one unreachable disk, checks that unrelated placement keeps accepting writes and counts actual payloads, probes and MS inspection requests. A second real-process check places four Blobs on the same seven-disk replica set. Three writers lose receipts, the fourth sees local rejections, and a read-only probe admits its explicit retry when the disk returns.
 
-The Sync outage trial stops a connected disk and requires the barrier to fail with an empty result. After the disk returns, the same writer retries Sync, verifies its EOF and appends a marker at that offset. Final Sync and truncation decisions allow 12 seconds for MS to reclaim a 5-second work lease if a concurrent database transaction aborts receipt publication. Run `--fault sync_missing_disk --rounds 1 --trials 3` to exercise all three protection modes.
+The Sync outage trial stops every disk after an acknowledged Append. While all disks are stopped,
+the writer must successfully Sync and Stat must report the newly committed EOF through MS. After the
+disks resume, a reader opened before Sync must read the published bytes and the same writer must
+append a marker at exactly that EOF. Run `--fault sync_missing_disk --rounds 1 --trials 3` to
+exercise all three protection modes.
 
 The transient-disk trial keeps the original writer open, stops a disk, requests an MS inspection over the wire, waits for the public mask to withdraw that slot and reads the acknowledged bytes. It restarts the same disk, verifies the original UID, then appends with the same handle. The takeover trial instead kills the writer and requires the old unit to disappear on disk after a successor acquires the lease. To exercise a return near the default grace boundary, use `--fault transient_disk --rounds 1 --trials 1 --return-delay-seconds 52`. Small test images use explicit MS unit reservations. With `--default-chunk-boundary`, the first cluster boots with production MS capacity defaults and 256 MiB images. A public SDK Append crosses the 64 MiB boundary, a fresh reader checks the entire Blob and MS must publish distinct groups for the two adjacent offsets.
 

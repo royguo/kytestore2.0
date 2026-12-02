@@ -788,6 +788,8 @@ def main():
     parser.add_argument("--soak-seconds", type=int, default=0,
                         help="run persistent mixed SDK traffic and randomized outages for this many seconds")
     parser.add_argument("--soak-clients", type=int, default=3, help="independent SDK processes on the soak cluster")
+    parser.add_argument("--soak-overlap", action="store_true",
+                        help="hold another disk or MS offline during selected soak faults")
     parser.add_argument("--fault", choices=FAULTS, action="append", help="limit this campaign to the selected faults")
     parser.add_argument("--return-delay-seconds", type=int, default=0, help="minimum offline time in transient_disk")
     parser.add_argument("--retry-storm-seconds", type=int, default=0,
@@ -804,6 +806,8 @@ def main():
     output = args.output.resolve()
     if args.soak_seconds < 0 or not 3 <= args.soak_clients <= 24:
         parser.error("soak duration must be nonnegative and client count must be 3..24")
+    if args.soak_overlap and not args.soak_seconds:
+        parser.error("overlapping faults require a timed soak")
     if args.soak_seconds:
         if args.backend != "postgres" or args.fault or args.require_fault_coverage or args.scale_directory or args.default_chunk_boundary:
             parser.error("soak owns a private PostgreSQL and runs its own fault and coverage checks")

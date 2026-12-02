@@ -1,9 +1,10 @@
 """Run concurrent public SDK clients against a single, faulted real-process cluster for a wall-clock interval."""
 from collections import Counter
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager, nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -21,8 +22,9 @@ from with_postgres import TemporaryPostgres
 
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "slow_disk", "return_disk", "restart_postgres")
-SPACE = re.compile(rb"disk_space seq=\d+ logical_used_bytes=(\d+) logical_capacity_bytes=\d+ physical_used_bytes=(\d+) "
+SPACE = re.compile(rb"disk_space seq=(\d+) logical_used_bytes=(\d+) logical_capacity_bytes=\d+ physical_used_bytes=(\d+) "
                    rb"physical_known=(\d+) reclaim_pending=(\d+) usable_bytes=(\d+) free_bytes=(\d+)")
+INVENTORY = re.compile(rb"metrics_metadata seq=(\d+) records=(\d+) preparing=(\d+) locators=(\d+)")
 
 
 def utc():
@@ -33,6 +35,16 @@ def save(path, value):
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(value, indent=2) + "\n")
     temporary.replace(path)
+
+
+@contextmanager
+def paused(proc):
+    proc.send_signal(signal.SIGSTOP)
+    try:
+        os.waitid(os.P_PID, proc.pid, os.WSTOPPED | os.WNOWAIT)
+        yield
+    finally:
+        proc.send_signal(signal.SIGCONT)
 
 
 class Actor:
@@ -101,13 +113,21 @@ def disk_space(cluster):
             # Read only the recent metrics. Audit and restart logs on a long-lived disk can be large.
             size = log.seek(0, 2)
             log.seek(max(0, size - 262144))
-            matches = SPACE.findall(log.read())
-        if not matches:
+            data = log.read()
+        inventories = INVENTORY.findall(data)
+        if not inventories:
             return {}
-        used, physical, known, pending, capacity, free = map(int, matches[-1])
+        # A thin Create interrupted before its header may retain a locator with zero allocated bytes.
+        # Pair both measurements from one completed CS snapshot, including during a log write.
+        seq, records, preparing, locators = inventories[-1]
+        space = next((m[1:] for m in reversed(SPACE.findall(data)) if m[0] == seq), None)
+        if not space:
+            return {}
+        used, physical, known, pending, capacity, free = map(int, space)
         if not known:
             return {}
-        rows[role] = dict(logical=used, physical=physical, pending=pending, capacity=capacity, free=free)
+        rows[role] = dict(logical=used, physical=physical, pending=pending, capacity=capacity, free=free,
+                          records=int(records), preparing=int(preparing), locators=int(locators))
     return rows
 
 
@@ -117,7 +137,8 @@ def space_barrier(cluster, initial=None):
     while time.monotonic() < deadline:
         cluster.check_live()
         rows = disk_space(cluster)
-        if rows and all(not (v["logical"] or v["physical"] or v["pending"]) for v in rows.values()):
+        if rows and all(not any(v[k] for k in ("logical", "physical", "pending", "records", "preparing", "locators"))
+                        for v in rows.values()):
             if not initial or rows == initial:
                 # Only an unbound InspectCreation may survive an empty disk. Its creation tag still fences
                 # a delayed private Create. Every other outstanding operation must have drained.
@@ -138,6 +159,7 @@ def run(args, build, output):
     evidence = output / "manifest.json"
     actors = []
     m = dict(suite="cluster-soak", seed=args.seed, requested_seconds=args.soak_seconds, started_utc=utc(),
+             overlapping_faults=args.soak_overlap,
              topology=dict(rootservers=1, metaservers=2, chunkservers=9, backend="private PostgreSQL",
                            layouts=["Replica 3", "EC_AW 4+2", "EC_UAW 4+2"], disk="SPDK AIO"),
              binary_sha256={name: hashlib.sha256((build / name).read_bytes()).hexdigest() for name in
@@ -190,25 +212,33 @@ def run(args, build, output):
                     hold = rng.uniform(4, 9)
                 event = dict(fault=fault, target=victim, at_seconds=round(time.monotonic() - start, 3),
                              hold_seconds=round(hold, 3), recovered=False)
+                secondary = None
+                if args.soak_overlap:
+                    if fault == "return_disk":
+                        secondary = rng.choice(("ms", "ms2"))
+                    elif fault == "restart_ms":
+                        secondary = rng.choice(c.disks)
+                    elif fault == "slow_disk":
+                        secondary = rng.choice([disk for disk in c.disks if disk != victim])
+                if secondary:
+                    event["paused_target"] = secondary
                 m["events"].append(event)
                 save(evidence, m)
-                if fault == "slow_disk":
-                    c.live[victim].send_signal(signal.SIGSTOP)
-                    try:
+                with paused(c.live[secondary]) if secondary else nullcontext():
+                    if fault == "slow_disk":
+                        with paused(c.live[victim]):
+                            wait_until(time.monotonic() + hold)
+                    elif fault == "restart_postgres":
+                        pg.stop("immediate")
+                        try:
+                            wait_until(time.monotonic() + hold)
+                        finally:
+                            pg.start()
+                    else:
+                        c.crash(victim)
                         wait_until(time.monotonic() + hold)
-                    finally:
-                        c.live[victim].send_signal(signal.SIGCONT)
-                elif fault == "restart_postgres":
-                    pg.stop("immediate")
-                    try:
-                        wait_until(time.monotonic() + hold)
-                    finally:
-                        pg.start()
-                else:
-                    c.crash(victim)
-                    wait_until(time.monotonic() + hold)
-                    c.start(victim)
-                    c.ready(victim)
+                        c.start(victim)
+                        c.ready(victim)
                 check()
                 event.update(recovered=True, end_seconds=round(time.monotonic() - start, 3))
                 m["actors"] = [a.snapshot() for a in actors]
