@@ -3,6 +3,7 @@
 // allocation, counter or random-number cost at an injection point.
 #ifdef KYTE_ENABLE_FAULT_INJECTION
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@ struct Rule {
   uint64_t max_hits = UINT64_MAX;              // Maximum allowed triggers.
   client::Code code = client::Code::kIoError;  // Error returned when injecting a failure.
   uint64_t delay_us = 0;                       // Test-only cooperative delay, <= 1 second.
+  std::function<void()> before_delay = {};     // Optional fiber barrier, invoked outside the registry lock.
 };
 struct Stats {
   std::string site;    // Injection point being measured.

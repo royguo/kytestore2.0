@@ -54,6 +54,14 @@ int Entry(int, char**) {
   for (auto& t : workers) t.join();
   auto stats = Snapshot();
   assert(stats[0].calls == 8000 && stats[0].hits == 100);
+  Rule delayed{"observed", 1000000, 0, 1, Code::kIoError, 17};
+  unsigned observed = 0;
+  delayed.before_delay = [&] {
+    assert(Snapshot().front().hits == 1);
+    ++observed;
+  };
+  Configure(1, {delayed});
+  assert(Delay("observed") == 17 && Delay("observed") == 0 && observed == 1);
   Reset();
   return 0;
 }

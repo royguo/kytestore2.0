@@ -41,7 +41,8 @@ class FaultRegistry {
     std::lock_guard lock(mutex);
     states.clear();
   }
-  static bool Inject(const char* site, client::Code& code, uint64_t& delay) {
+  static bool Inject(const char* site, client::Code& code, uint64_t& delay,
+                     std::function<void()>* before_delay = nullptr) {
     if (!enabled.load(std::memory_order_relaxed)) return false;
     std::lock_guard lock(mutex);
     auto it = states.find(site);
@@ -55,6 +56,7 @@ class FaultRegistry {
     ++s.stats.hits;
     code = s.rule.code;
     delay = s.rule.delay_us;
+    if (before_delay) *before_delay = s.rule.before_delay;
     LOG(WARNING, "fault_hit site=%s call=%llu hit=%llu code=%u delay_us=%llu", site, (unsigned long long)call,
         (unsigned long long)s.stats.hits, unsigned(code), (unsigned long long)delay);
     return true;
@@ -76,7 +78,9 @@ bool Inject(const char* site, client::Code& code) {
 uint64_t Delay(const char* site) {
   uint64_t delay = 0;
   client::Code code;
-  FaultRegistry::Inject(site, code, delay);
+  std::function<void()> before_delay;
+  FaultRegistry::Inject(site, code, delay, &before_delay);
+  if (before_delay) before_delay();
   return delay;
 }
 std::vector<Stats> Snapshot() { return FaultRegistry::Snapshot(); }

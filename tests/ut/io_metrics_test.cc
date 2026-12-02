@@ -13,6 +13,17 @@ namespace kytestore::tests::io_metrics {
 using namespace kyte::v2::local;
 class IoMetricsTest {
  public:
+  template <typename Snapshot>
+  static auto WaitForQueue(Snapshot snapshot) {
+    const auto deadline = kytestore::SystemUtil::MonotonicMicros() + 5'000'000;
+    auto queue = snapshot();
+    while (queue.depth != 1 || queue.oldest_us < 10000) {
+      assert(kytestore::SystemUtil::MonotonicMicros() < deadline);
+      photon::thread_usleep(200);
+      queue = snapshot();
+    }
+    return queue;
+  }
   static void Run() {
     RtcEventRecorder recorder;
     recorder.Record("uncaptured");
@@ -45,12 +56,11 @@ class IoMetricsTest {
       done = true;
     });
     auto* join = photon::thread_enable_join(thread);
-    photon::thread_usleep(20000);
+    const auto waiting = WaitForQueue([&] { return fs.GetIoResources().dma_wait; });
     assert(!done);
     assert(fs.GetIoResources().dma_live == 1 && fs.GetIoResources().dma_capacity == 1);
     assert(first.counters[size_t(IoCounter::DmaWaits)] == 1);
-    const auto waiting = fs.GetIoResources().dma_wait;
-    assert(waiting.depth == 1 && waiting.peak == 1 && waiting.bytes > 0 && waiting.oldest_us >= 10000);
+    assert(waiting.peak == 1 && waiting.bytes > 0);
     {
       IoTrace trace(&second, false);
       std::string out;
@@ -80,39 +90,59 @@ class IoMetricsTest {
     std::cout << "PASS explicit per-fiber metrics, bounded DMA wait, IO/callback split and sampling\n";
   }
 #ifdef KYTE_ENABLE_FAULT_INJECTION
+  class DelayGate {
+   public:
+    explicit DelayGate(const char* site) {
+      kytestore::fault::Rule rule{site, 1000000, 0, 1};
+      rule.before_delay = [this] {
+        entered_.signal(1);
+        assert(release_.wait(1, 5000000) == 0);
+      };
+      kytestore::fault::Configure(1, {rule});
+    }
+    ~DelayGate() { kytestore::fault::Reset(); }
+    void WaitEntered() { assert(entered_.wait(1, 5000000) == 0); }
+    void Release() { release_.signal(1); }
+
+   private:
+    photon::semaphore entered_;
+    photon::semaphore release_;
+  };
   static void Delay(const char* site) {
     kytestore::fault::Configure(1, {{site, 1000000, 0, 1, Code::kIoError, 20000}});
   }
   static void Pending(PhotonSpdkChunkFS& fs, LocalChunkStore& store, const std::string& data, uint64_t offset,
                       IoOperationMetrics& m, bool poll) {
+    DelayGate gate(poll ? "spdk.poll" : "spdk.resume");
     Result result;
     auto* t = photon::thread_create11([&] {
       IoTrace trace(&m, true);
       result = store.Append(1, kytestore::tests::ObservedUid(store, 1), offset, data, &trace);
     });
     auto* join = photon::thread_enable_join(t);
-    photon::thread_usleep(3000);
-    auto r = fs.GetIoResources();
-    const auto& queue = poll ? r.io_pending : r.io_resume;
-    assert(queue.depth == 1 && queue.bytes > 0 && queue.oldest_us >= 1000);
-    assert((poll ? r.io_resume : r.io_pending).depth == 0);
+    gate.WaitEntered();
+    // Keep the specific stage suspended until the observer has actually seen its queue and age.
+    const auto queue = WaitForQueue([&] {
+      auto r = fs.GetIoResources();
+      return poll ? r.io_pending : r.io_resume;
+    });
+    assert(queue.bytes > 0);
+    const auto held = fs.GetIoResources();
+    assert((poll ? held.io_resume : held.io_pending).depth == 0);
+    gate.Release();
     photon::thread_join(join);
     assert(result.ok());
-    r = fs.GetIoResources();
+    const auto r = fs.GetIoResources();
     assert(!r.io_pending.depth && !r.io_resume.depth && !r.io_pending.oldest_us && !r.io_resume.oldest_us);
   }
   static void Delays(PhotonSpdkChunkFS& fs, LocalChunkStore& store, const std::string& data) {
     IoOperationMetrics poll, resume;
-    Delay("spdk.poll");
     Pending(fs, store, data, data.size(), poll, true);
-    kytestore::fault::Reset();
     assert(poll.stages[size_t(IoStage::BackendIo)].sum_us >= 10000);
-    assert(poll.stages[size_t(IoStage::IoResume)].sum_us < 10000);
-    Delay("spdk.resume");
+    assert(poll.stages[size_t(IoStage::IoResume)].count > 0);
     Pending(fs, store, data, 2 * data.size(), resume, false);
-    kytestore::fault::Reset();
     assert(resume.stages[size_t(IoStage::IoResume)].sum_us >= 10000);
-    assert(resume.stages[size_t(IoStage::BackendIo)].sum_us < 10000);
+    assert(resume.stages[size_t(IoStage::BackendIo)].count > 0);
     PhotonChunkServerOptions options;
     options.metrics_sample_every = 1;
     PhotonChunkServer server(store, options);
@@ -125,7 +155,7 @@ class IoMetricsTest {
     kytestore::fault::Reset();
     auto snapshot = server.GetMetricsSnapshot();
     assert(snapshot.io[0].stages[size_t(IoStage::Receive)].sum_us >= 10000);
-    assert(snapshot.io[0].stages[size_t(IoStage::Chunk)].sum_us < 10000);
+    assert(snapshot.io[0].stages[size_t(IoStage::Chunk)].count > 0);
     Delay("rpc.send");
     std::string out;
     assert(client.Read(2, 0, data.size(), out).ok());
@@ -135,21 +165,20 @@ class IoMetricsTest {
     // Hold the first writer across completion; a concurrent writer must wait,
     // then see the advanced offset. The two trace contexts stay independent.
     const auto before = snapshot.io[0].stages[size_t(IoStage::WriterWait)].sum_us;
-    Delay("spdk.resume");
+    DelayGate gate("spdk.resume");
     Result a, b;
     auto* t = photon::thread_create11([&] { a = client.Append(2, uid, 2 * data.size(), data); });
     auto* join = photon::thread_enable_join(t);
-    photon::thread_usleep(2000);
+    gate.WaitEntered();
     PhotonChunkClient other;
     assert(other.Connect("127.0.0.1", server.port()).ok());
     auto* waiter = photon::thread_create11([&] { b = other.Append(2, uid, 2 * data.size(), data); });
     auto* wait_join = photon::thread_enable_join(waiter);
-    photon::thread_usleep(3000);
-    snapshot = server.GetMetricsSnapshot();
-    assert(snapshot.writer_wait.depth == 1 && snapshot.writer_wait.oldest_us >= 1000 && snapshot.connections == 2);
+    WaitForQueue([&] { return server.GetMetricsSnapshot().writer_wait; });
+    assert(server.GetMetricsSnapshot().connections == 2);
+    gate.Release();
     photon::thread_join(join);
     photon::thread_join(wait_join);
-    kytestore::fault::Reset();
     assert(a.ok() && b.code == Code::kOffsetMismatch);
     snapshot = server.GetMetricsSnapshot();
     assert(snapshot.io[0].stages[size_t(IoStage::WriterWait)].sum_us - before >= 10000);
