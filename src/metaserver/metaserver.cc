@@ -179,9 +179,9 @@ void MetaServer::RunMembershipLoop() {
     } while (std::chrono::steady_clock::now() < next_heartbeat);
   }
 }
-bool MetaServer::WaitForMaintenanceTick() {
+bool MetaServer::WaitForMaintenanceTick(std::chrono::milliseconds delay) {
   std::unique_lock lock(stop_mutex_);
-  return !stop_cv_.wait_for(lock, std::chrono::seconds(1), [this] { return stopping_.load(); });
+  return !stop_cv_.wait_for(lock, delay, [this] { return stopping_.load(); });
 }
 
 void MetaServer::RunCatalogLoop() {
@@ -189,11 +189,32 @@ void MetaServer::RunCatalogLoop() {
   auto last_us = kytestore::SystemUtil::MonotonicMicros();
   meta::ForegroundRpcMetrics::TotalsSnapshot last_rpc;
   meta::PhysicalWorkSnapshot last_work;
+  meta::ReclaimTurn turn;
+  auto next_expiry = std::chrono::steady_clock::now();
+  std::chrono::milliseconds delay;
   do {
+    delay = std::chrono::seconds(1);
     auto* service = Api();
     if (service) {
       try {
-        auto s = service->Maintain({namespace_id_, 1'000'000}, 16);
+        const auto now = std::chrono::steady_clock::now();
+        const bool expiry_due = now >= next_expiry;
+        // Under foreground pressure reserve one normal tick for expiry and retirement. Extra turns
+        // run only while there is a committed backlog and spare foreground database capacity.
+        if (!expiry_due && service->YieldToForeground()) {
+          delay = std::chrono::milliseconds(100);
+          continue;
+        }
+        auto s = service->Maintain({namespace_id_, 1'000'000}, 16, turn, expiry_due);
+        if (s.ok()) {
+          if (expiry_due) next_expiry = now + std::chrono::seconds(1);
+          if (turn.progressed)
+            delay = std::chrono::milliseconds(5);
+          else
+            delay =
+                std::max(std::chrono::milliseconds(1),
+                         std::chrono::ceil<std::chrono::milliseconds>(next_expiry - std::chrono::steady_clock::now()));
+        }
         if (!s.ok())
           LOG_EVERY_N_SECONDS(WARNING, 10, "MS catalog maintenance code=%s detail=%s", kytestore_status_label(s.code),
                               s.message.c_str());
@@ -224,7 +245,7 @@ void MetaServer::RunCatalogLoop() {
     last_us = now;
     last_rpc = rpc;
     last_work = work;
-  } while (WaitForMaintenanceTick());
+  } while (WaitForMaintenanceTick(delay));
 }
 
 void MetaServer::RunPhysicalLoop() {

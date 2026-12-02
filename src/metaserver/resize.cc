@@ -15,15 +15,31 @@ std::vector<GroupRecord> Service::ReadReferencedGroups(Transaction& tx, const St
       throw StoreFailure{{KYTESTORE_CORRUPTION, "group identity disagrees with reference"}};
   return groups;
 }
-void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
+StorePage Service::NextReclaimJobs(Transaction& tx, Table table, ReclaimSweep& sweep, size_t limit) {
+  StorePage jobs;
+  if (sweep.after < sweep.end) jobs = tx.Range({table, sweep.after + 1}, {table, sweep.end, UINT64_MAX}, limit);
+  if (jobs.empty()) {
+    // Freeze the upper ID for one pass. New arrivals cannot postpone a partially retired Blob on every turn.
+    auto last = tx.Keys({table}, {table, UINT64_MAX, UINT64_MAX}, 1, true);
+    sweep.end = last.empty() ? 0 : last.front().owner;
+    if (sweep.end) jobs = tx.Range({table}, {table, sweep.end, UINT64_MAX}, limit);
+  }
+  sweep.after = jobs.empty() ? 0 : jobs.back().first.owner;
+  return jobs;
+}
+
+void Service::ReclaimPrefix(Transaction& tx, size_t group_limit, ReclaimTurn& turn) {
   // A released prefix never becomes writable again. Coalesce front truncations
   // per Blob and detach a bounded number of mappings in each maintenance turn.
-  const auto jobs = tx.Range({Table::Reclaim}, {Table::Reclaim, UINT64_MAX}, 1);
+  const auto jobs = NextReclaimJobs(tx, Table::Reclaim, turn.prefix, 1);
   if (jobs.empty()) return;
+  turn.progressed = true;
   const auto& [job, row] = jobs.front();
   const auto end = std::get<uint64_t>(row);
   if (!end) throw StoreFailure{{KYTESTORE_CORRUPTION, "zero prefix reclamation end"}};
-  auto mappings = tx.Range({Table::Mapping, job.owner}, {Table::Mapping, job.owner, end - 1}, group_limit);
+  auto mappings = tx.Range({Table::Mapping, job.owner}, {Table::Mapping, job.owner, end - 1}, group_limit + 1);
+  const bool finished = mappings.size() <= group_limit;
+  if (!finished) mappings.pop_back();
   auto groups = ReadReferencedGroups(tx, mappings);
   for (size_t i = 0; i < groups.size(); ++i) {
     const auto& key = mappings[i].first;
@@ -33,10 +49,12 @@ void Service::ReclaimPrefix(Transaction& tx, size_t group_limit) {
     Retire(tx, g, true);
     tx.Erase(key);
   }
-  if (mappings.size() < group_limit) tx.Erase(job);
+  if (finished) tx.Erase(job);
 }
-void Service::ReclaimDetached(Transaction& tx, size_t limit) {
-  auto jobs = tx.Range({Table::Detached}, {Table::Detached, UINT64_MAX, UINT64_MAX}, limit);
+void Service::ReclaimDetached(Transaction& tx, size_t limit, ReclaimTurn& turn) {
+  auto jobs = NextReclaimJobs(tx, Table::Detached, turn.detached, limit);
+  if (jobs.empty()) return;
+  turn.progressed = true;
   auto groups = ReadReferencedGroups(tx, jobs);
   for (size_t i = 0; i < groups.size(); ++i) {
     const auto& key = jobs[i].first;

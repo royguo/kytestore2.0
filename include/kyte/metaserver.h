@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -63,7 +64,7 @@ class MetaServer {
                    meta::MetadataStore*);
   root::Result Bind();
   void RunMembershipLoop();
-  bool WaitForMaintenanceTick();
+  bool WaitForMaintenanceTick(std::chrono::milliseconds delay = std::chrono::seconds(1));
   void RunCatalogLoop();
   void RunPhysicalLoop();
   void RunGcLoop();

@@ -268,7 +268,9 @@ static void ReclaimPrefixChecksOwner() {
     return {};
   }));
   // An invalid zero exclusive end must never wrap and retire every mapping.
-  auto status = f.a->Maintain(f.call, 16);
+  ReclaimTurn cursor;
+  auto status = f.a->Maintain(f.call, 16, cursor, true);
+  assert(!cursor.progressed && !cursor.prefix.after);
   assert(status.code == KYTESTORE_CORRUPTION && status.message == "zero prefix reclamation end");
   GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
     assert(tx.Required<GroupRecord>({Table::Group, first}).state == GroupState::Sealed);
@@ -295,6 +297,52 @@ static void ReclaimPrefixChecksOwner() {
       assert(tx.Required<GroupRecord>({Table::Group, id}).state == GroupState::Retired);
     return {};
   }));
+}
+static void ReclaimRotatesBlobs() {
+  Fixture f;
+  GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    for (uint64_t blob : {51, 52}) {
+      tx.Put({Table::Reclaim, blob}, uint64_t{3});
+      for (uint64_t i = 0; i < 3; ++i) {
+        for (bool detached : {false, true}) {
+          const uint64_t id = blob * 10 + i + (detached ? 3 : 0);
+          GroupRecord g;
+          g.blob = {f.call.namespace_id, blob};
+          g.state = detached ? GroupState::Detached : GroupState::Sealed;
+          g.chunk.plan.key.chunk_id = id;
+          g.chunk.plan.blob_start = i;
+          tx.Put({Table::Group, id}, g);
+          tx.Put(detached ? StoreKey{Table::Detached, blob, id} : StoreKey{Table::Mapping, blob, i}, id);
+        }
+      }
+    }
+    return {};
+  }));
+  ReclaimTurn cursor;
+  constexpr std::array<uint64_t, 7> prefix_order{51, 52, 51, 52, 53, 51, 52};
+  constexpr std::array<uint64_t, 7> detached_order{51, 52, 51, 52, 51, 52, 0};
+  for (size_t i = 0; i < prefix_order.size(); ++i) {
+    GcOk(f.a->Maintain(f.call, 1, cursor, false));
+    assert(cursor.progressed && cursor.prefix.after == prefix_order[i] && cursor.detached.after == detached_order[i]);
+    if (i == 0) {
+      // A newly released higher ID joins the next sweep after both older Blobs have been revisited.
+      GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+        tx.Put({Table::Reclaim, 53}, uint64_t{1});
+        return {};
+      }));
+    }
+  }
+  GcOk(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    for (const uint64_t blob : {51, 52}) {
+      assert(!tx.Find({Table::Reclaim, blob}));
+      assert(tx.Keys({Table::Detached, blob}, {Table::Detached, blob, UINT64_MAX}, 1).empty());
+      for (unsigned i = 0; i < 6; ++i)
+        assert(tx.Required<GroupRecord>({Table::Group, blob * 10 + i}).state == GroupState::Retired);
+    }
+    return {};
+  }));
+  GcOk(f.b->Maintain(f.call, 1, cursor, true));
+  assert(!cursor.progressed && !cursor.prefix.after && !cursor.detached.after);
 }
 static void SessionExpiryHandoff() {
   Fixture f;
@@ -352,6 +400,7 @@ void MetadataGcRecoveryAndFaults() {
   RemovalLogDecisions();
   TruncatedLiveGroup();
   ReclaimPrefixChecksOwner();
+  ReclaimRotatesBlobs();
   Fixture f;
   const uint64_t blob = 810, group = 715, session = 62;
   GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {

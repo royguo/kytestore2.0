@@ -229,15 +229,25 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
   return recorded;
 }
 Status Service::Maintain(const Call& c, uint32_t limit) {
+  ReclaimTurn turn;
+  return Maintain(c, limit, turn, true);
+}
+
+Status Service::Maintain(const Call& c, uint32_t limit, ReclaimTurn& turn, bool expire_sessions) {
   if (!limit || limit > 256) return {KYTESTORE_INVALID_ARGUMENT, "invalid maintenance batch size"};
-  return Transact(c, Access::CatalogMaintenance, [&](Transaction& tx) -> Status {
-    ExpireSessions(tx, limit);
-    // Bound ticket expansion even when a single cut released thousands of physical units.
+  ReclaimTurn next;
+  auto status = Transact(c, Access::CatalogMaintenance, [&](Transaction& tx) -> Status {
+    next = turn;
+    next.progressed = false;
+    if (expire_sessions) ExpireSessions(tx, limit);
+    // Keep the ticket fan-out and the duration of any catalog row lock bounded in every transaction.
     const auto groups = std::min<uint32_t>(limit, 4);
-    ReclaimPrefix(tx, groups);
-    ReclaimDetached(tx, groups);
+    ReclaimPrefix(tx, groups, next);
+    ReclaimDetached(tx, groups, next);
     return {};
   });
+  if (status.ok()) turn = next;
+  return status;
 }
 
 }  // namespace kyte::meta

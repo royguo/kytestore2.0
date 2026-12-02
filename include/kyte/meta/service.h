@@ -15,6 +15,18 @@
 #include "kyte/root/membership.h"
 
 namespace kyte::meta {
+// One catalog worker owns this volatile cursor. Restarting at zero rediscovers all durable work.
+struct ReclaimSweep {
+  uint64_t after = 0;  // Last visited Blob ID in this queue. Zero starts a sweep.
+  uint64_t end = 0;    // Highest eligible Blob ID when this pass began. Zero opens a new pass.
+};
+
+struct ReclaimTurn {
+  ReclaimSweep prefix;      // Position in the queue of released Blob prefixes.
+  ReclaimSweep detached;    // Independent position in the queue of detached Groups.
+  bool progressed = false;  // The last committed turn consumed a marker or retired a Group.
+};
+
 // The three injected dependencies outlive the service. All authoritative state belongs to the store.
 class Service final : public BlobMetadataClient, public MaintenanceClient, public PhysicalWorkQueue {
  public:
@@ -74,6 +86,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
 
   // Expire writer sessions and expand released mappings into bounded physical work in one catalog transaction.
   Status Maintain(const Call&, uint32_t limit);
+  Status Maintain(const Call&, uint32_t limit, ReclaimTurn&, bool expire_sessions);
   void StopIdAllocator() { ids_.Stop(); }
   MetadataGc& Collector() noexcept { return gc_; }
   Status RefreshPlacement(const Call& call) { return placement_.Refresh(call); }
@@ -206,8 +219,9 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
                           uint64_t cap_us = ServiceOptions::kWorkRetryMaxUs);
   static void RecheckFence(Transaction&, const GroupRecord&, size_t slot, uint64_t redo_end, bool backoff);
   bool RecoverUaw(Transaction&, GroupRecord&);
-  void ReclaimDetached(Transaction&, size_t group_limit);
-  void ReclaimPrefix(Transaction&, size_t group_limit);
+  void ReclaimDetached(Transaction&, size_t group_limit, ReclaimTurn&);
+  void ReclaimPrefix(Transaction&, size_t group_limit, ReclaimTurn&);
+  static StorePage NextReclaimJobs(Transaction&, Table, ReclaimSweep&, size_t limit);
   static std::vector<GroupRecord> ReadReferencedGroups(Transaction&, const StorePage&);
   void Seal(Transaction&, BlobRecord&, uint64_t mapped_length, std::vector<GroupSealNotice>* notices = nullptr);
   void FinalizeActiveGroup(Transaction&, BlobRecord&, GroupRecord&, uint64_t mapped, std::vector<GroupSealNotice>*);
