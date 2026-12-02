@@ -361,7 +361,7 @@ class MetadataStore {
     ReadMap,
     ClaimWork,
     WorkResult,
-    SealReceipts,
+    UnitReceipts,
     CatalogMaintenance,
     GcRead,
     GcWrite,
@@ -370,7 +370,7 @@ class MetadataStore {
   };
   static constexpr bool Writable(Access access) {
     return access == Access::Write || access == Access::WorkResult || access == Access::ClaimWork ||
-           access == Access::SealReceipts || access == Access::CatalogMaintenance || access == Access::GcWrite ||
+           access == Access::UnitReceipts || access == Access::CatalogMaintenance || access == Access::GcWrite ||
            access == Access::WriterPublication || access == Access::GcPage;
   }
   static constexpr bool Collection(Access access) {
@@ -406,7 +406,7 @@ class MetadataStore {
     return Background(c, true, fn);
   }
   // Only existing tickets and their exact Group keys are touched. Hold exclusive locks through acknowledgement.
-  virtual Status RunSealReceipts(const Call& c, const std::function<Status(Transaction&)>& fn) {
+  virtual Status RunUnitReceipts(const Call& c, const std::function<Status(Transaction&)>& fn) {
     return Run(c, true, fn);
   }
   // Advisory load sample. A physical coordinator can slow new claims while foreground connections are occupied.

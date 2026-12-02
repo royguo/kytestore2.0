@@ -167,6 +167,11 @@ struct ReplicaWork {
     const auto* seal = std::get_if<SealWork>(&action);
     return seal && !seal->admit && seal->freeze.Empty() && target.replica.unique_id;
   }
+  // A successful ordinary Seal or UID-bound Delete finalizes one slot without follow-up work.
+  bool FinalizesUnit() const {
+    const auto* deletion = std::get_if<DeleteWork>(&action);
+    return OrdinarySeal() || (deletion && !deletion->creation_tag && target.replica.unique_id);
+  }
   Kind Operation() const {
     if (const auto* del = std::get_if<DeleteWork>(&action)) return del->creation_tag ? InspectCreation : Delete;
     if (std::holds_alternative<RepairWork>(action)) return Repair;

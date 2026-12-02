@@ -338,7 +338,7 @@ class SqlTransaction final : public Transaction {
   void PutWorkRows(StorePage rows) override {
     for (const auto& [key, row] : rows)
       if (key.table != Table::Work && key.table != Table::Ready &&
-          !(access_ == MetadataStore::Access::SealReceipts && key.table == Table::Group))
+          !(access_ == MetadataStore::Access::UnitReceipts && key.table == Table::Group))
         RecordFormat::Invalid();
     WriteRows(std::move(rows), true);
   }
@@ -530,7 +530,7 @@ class SqlTransaction final : public Transaction {
   }
   bool RequiresFullRollback() const {
     using Access = MetadataStore::Access;
-    return access_ == Access::ClaimWork || access_ == Access::SealReceipts || access_ == Access::WriterPublication ||
+    return access_ == Access::ClaimWork || access_ == Access::UnitReceipts || access_ == Access::WriterPublication ||
            access_ == Access::GcWrite || access_ == Access::GcPage;
   }
   StoreRow Decode(const StoreKey& key, std::string_view encoded, std::string_view body) const {
@@ -764,15 +764,15 @@ Status SqlMetadataStore::RunWriterPublication(const Call& call, const std::funct
   return Execute(call, Access::WriterPublication, action,
                  postgres_ ? SqlSession::Isolation::ReadCommittedWrite : SqlSession::Isolation::SessionDefault);
 }
-Status SqlMetadataStore::RunSealReceipts(const Call& call, const std::function<Status(Transaction&)>& action) {
+Status SqlMetadataStore::RunUnitReceipts(const Call& call, const std::function<Status(Transaction&)>& action) {
   // A CS confirms existing keys. After a competing disk updates the same Group, read its committed mask under
   // FOR UPDATE and add our slots. No range or absence check participates in this decision.
-  return Execute(call, Access::SealReceipts, action, SqlSession::Isolation::ReadCommittedWrite);
+  return Execute(call, Access::UnitReceipts, action, SqlSession::Isolation::ReadCommittedWrite);
 }
 metastore::SqlPool& SqlMetadataStore::PoolFor(Access access) {
   switch (access) {
     case Access::ClaimWork:
-    case Access::SealReceipts:
+    case Access::UnitReceipts:
     case Access::WorkResult:
       return physical_pool_;
     case Access::CatalogMaintenance:
@@ -854,7 +854,7 @@ Status SqlMetadataStore::Execute(const Call& call, Access access, const Action& 
     // publication cannot race its commit. InnoDB already locks plain reads at SERIALIZABLE.
     const bool pin_schema = db->Postgres() || access == Access::ClaimWork || access == Access::ReadMap;
     std::optional<uint64_t> now;
-    if (db->Postgres() && (access == Access::ClaimWork || access == Access::SealReceipts))
+    if (db->Postgres() && (access == Access::ClaimWork || access == Access::UnitReceipts))
       now = SqlTransaction::PinPhysicalPage(*db);
     else
       SqlTransaction::Authority(*db, pin_schema);

@@ -283,6 +283,84 @@ static void MixedReceiptContract() {
              .ok());
 }
 
+void DeleteReceiptContract(Fixture& f, MetadataStore& store, const std::function<void()>& lose_commit) {
+  const auto blob = f.SeedSealedGroup("delete-receipts");
+  std::vector<ReplicaWork> work;
+  assert(f.a->ClaimWork(f.call, "sealer", 3, work).ok() && work.size() == 3);
+  for (const auto& w : work) {
+    WorkEvidence proof;
+    assert(f.chunks.ApplyWork(f.call, w, proof).ok());
+    assert(f.a->ReportWork(f.call, w.ticket, w.target, {}, proof).ok());
+  }
+  Decision<std::monostate> removed;
+  assert(f.a->DeleteBlob(f.Mut(), blob, removed).ok());
+  assert(f.a->Maintain(f.call, 16).ok());
+  assert(f.a->ClaimWork(f.call, "deleter", 3, work).ok() && work.size() == 3);
+  auto evidence = [&](unsigned i) {
+    const auto& w = work[i];
+    assert(w.Operation() == ReplicaWork::Delete && w.target.replica.unique_id);
+    return WorkResult{w, {}, UnitWorkReceipt{w.target, w.ticket.decision_revision, 0, true, true}};
+  };
+  auto wrong_uid = evidence(1);
+  ++std::get<UnitWorkReceipt>(wrong_uid.evidence).target.replica.unique_id;
+  auto stale = evidence(2);
+  ++stale.work.ticket.claim_generation;
+  std::vector<WorkResult> mixed{evidence(0), wrong_uid, stale, evidence(0)};
+  assert(f.a->ReportResults(f.call, mixed).code == KYTESTORE_CONFLICT);
+  auto verify = [&](size_t accepted) {
+    assert(store
+               .ReadMapSnapshot(
+                   f.call,
+                   [&](Transaction& tx) -> Status {
+                     const auto& group = tx.Required<GroupRecord>({Table::Group, work[0].target.chunk.chunk_id});
+                     for (size_t i = 0; i < work.size(); ++i) {
+                       const auto& w = work[i];
+                       const auto& task = tx.Required<TaskRecord>({Table::Work, w.ticket.task_id});
+                       assert(task.complete == (i < accepted));
+                       assert(group.delete_revisions[w.target.replica.slot] ==
+                              (i < accepted ? 0 : w.ticket.decision_revision));
+                     }
+                     return {};
+                   })
+               .ok());
+  };
+  verify(1);
+  auto late = evidence(2);
+  auto failed = late;
+  failed.executed = {KYTESTORE_IO_TIMEOUT};
+  assert(f.a->ReportResults(f.call, {&failed, 1}).code == KYTESTORE_IO_TIMEOUT);
+  assert(f.b->ReportResults(f.call, {&late, 1}).code == KYTESTORE_CONFLICT);
+  // Advance only this retry's due time. A different MS must acquire a fresh generation through the normal claim.
+  assert(store
+             .Run(f.call, true,
+                  [&](Transaction& tx) -> Status {
+                    const auto* original = tx.Get<TaskRecord>({Table::Work, late.work.ticket.task_id});
+                    assert(original && original->claim_owner.empty() && !original->complete &&
+                           original->last_error == KYTESTORE_IO_TIMEOUT);
+                    auto ready = *original;
+                    ready.expires = 1;
+                    tx.SaveTask(original, std::move(ready));
+                    return {};
+                  })
+             .ok());
+  std::vector<ReplicaWork> again;
+  assert(f.b->ClaimWork(f.call, "replacement", 1, again).ok() && again.size() == 1);
+  assert(again.front().ticket.task_id == work[2].ticket.task_id &&
+         again.front().ticket.claim_generation == work[2].ticket.claim_generation + 1);
+  work[2] = again.front();
+  assert(f.a->ReportResults(f.call, {&late, 1}).code == KYTESTORE_CONFLICT);
+  verify(1);
+  std::vector<WorkResult> retry{evidence(1), evidence(2)};
+  if (lose_commit) {
+    lose_commit();
+    assert(f.b->ReportResults(f.call, retry).code == KYTESTORE_OUTCOME_UNKNOWN);
+  }
+  assert(f.a->ReportResults(f.call, retry).ok());
+  assert(f.b->ReportResults(f.call, retry).ok());
+  verify(3);
+  assert(f.a->PhysicalSnapshot().seal_receipts == 0);
+}
+
 static void PartialBatchContract() {
   Fixture f;
   f.options.claim_lease_us = 1000000;
@@ -568,6 +646,8 @@ void SealWorkerContract() {
   LocalGroupClaimContract();
   LinearLeaseContract();
   MixedReceiptContract();
+  Fixture deletion;
+  DeleteReceiptContract(deletion, deletion.store, {});
   PartialBatchContract();
   Fixture f;
   f.options.claim_lease_us = 1000000;

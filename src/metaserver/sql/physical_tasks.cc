@@ -407,7 +407,7 @@ void PhysicalTasks::Complete(std::span<const std::pair<StoreKey, StoreRow>> rows
       db_.Write("UPDATE ms_task_chunk_lifecycle SET available_at_us=NULL,last_error=0 WHERE namespace_id=? "
                 "AND task_id=ANY(?::numeric[]) AND available_at_us IS NOT NULL",
                 {ns_, ids}, &affected));
-  if (affected != rows.size()) throw StoreFailure{{KYTESTORE_CONFLICT, "physical Seal grant changed"}};
+  if (affected != rows.size()) throw StoreFailure{{KYTESTORE_CONFLICT, "physical work grant changed"}};
 }
 
 static bool SameGrantInputs(const TaskRecord& old, const TaskRecord& t) {
@@ -455,7 +455,7 @@ bool PhysicalTasks::Grant(std::span<const std::pair<StoreKey, StoreRow>> rows) {
 
 void PhysicalTasks::WriteRows(StorePage rows, bool replace) {
   if (rows.empty()) return;
-  if (access_ == MetadataStore::Access::SealReceipts) {
+  if (access_ == MetadataStore::Access::UnitReceipts) {
     Complete(rows);
   } else if (access_ != MetadataStore::Access::ClaimWork || !Grant(rows)) {
     // Large reclamations share one catalog transaction. Bound each parameter array independently.

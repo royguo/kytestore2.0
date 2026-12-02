@@ -1226,6 +1226,10 @@ static void RemovalLogContract(const MetaStoreOptions& config) {
   Fixture f(store, peer, scope);
   metaserver_service::PostgresCatalogTaskContract(f, store);
   metaserver_service::MetadataGcContract(f, store);
+  SqlMetadataStore deletes(config, 77499);
+  Fixture deletion(deletes, deletes, 77499);
+  metaserver_service::DeleteReceiptContract(deletion, deletes, [] { lose_commit_reply = true; });
+  assert(!lose_commit_reply);
 
   const StoreKey key{Table::Sequence, 0, 0, "commit-reply"};
   auto put = [&] {

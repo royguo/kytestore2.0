@@ -53,8 +53,8 @@ Status Service::Transact(const Call& call, Access access, const std::function<St
     Status status;
     if (access == Access::WriterPublication)
       status = store_.RunWriterPublication(call, fn);
-    else if (access == Access::SealReceipts)
-      status = store_.RunSealReceipts(call, fn);
+    else if (access == Access::UnitReceipts)
+      status = store_.RunUnitReceipts(call, fn);
     else if (access == Access::CatalogMaintenance)
       status = store_.RunCatalogMaintenance(call, fn);
     else if (access == Access::WorkResult)

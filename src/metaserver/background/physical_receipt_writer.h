@@ -23,7 +23,7 @@ class PhysicalReceiptWriter {
   }
   bool Submit(std::vector<WorkResult>& page) {
     if (page.size() > ServiceOptions::kMaxWorkClaim ||
-        !std::ranges::all_of(page, [](const WorkResult& r) { return r.executed.ok() && r.work.OrdinarySeal(); }))
+        !std::ranges::all_of(page, [](const WorkResult& r) { return r.executed.ok() && r.work.FinalizesUnit(); }))
       return false;
     WaitForIdle();
     batch_.swap(page);

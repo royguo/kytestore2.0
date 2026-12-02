@@ -102,8 +102,14 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   Status ReportResults(const Call&, std::span<WorkResult>) override;
 
  private:
-  Status RecordSeals(const Call&, std::span<WorkResult>, std::vector<size_t>& individual, size_t& finished);
-  static Status ApplySeals(Transaction&, std::span<WorkResult>, std::vector<size_t>& individual, size_t& finished);
+  struct ReceiptCounts {
+    size_t seals = 0;    // Newly completed ordinary Seal tickets in the committed batch.
+    size_t deletes = 0;  // Newly completed UID-bound Delete tickets in the committed batch.
+  };
+  Status RecordUnitReceipts(const Call&, std::span<WorkResult>, std::vector<size_t>& individual,
+                            ReceiptCounts& finished);
+  static Status ApplyUnitReceipts(Transaction&, std::span<WorkResult>, std::vector<size_t>& individual,
+                                  ReceiptCounts& finished);
   static bool SameClaim(const TaskRecord&, const WorkTicket&, const ReplicaWorkTarget&);
   static bool ValidReceipt(const UnitWorkReceipt*, const WorkTicket&, const ReplicaWorkTarget&, const ReplicaSlot&,
                            bool deletion);
@@ -266,6 +272,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   std::array<std::atomic<uint64_t>, StageCount> work_stage_us_{}, work_stage_calls_{};
   std::atomic<uint64_t> busy_tasks_{}, busy_groups_{}, pressure_yields_{};
   std::atomic<uint64_t> claimed_tickets_{};
+  std::atomic<uint64_t> delete_batches_{}, delete_receipts_{};
   std::atomic<uint64_t> healthy_batches_{}, healthy_receipts_{}, last_due_age_us_{};
   MetadataStore& store_;
   MetadataGc gc_;

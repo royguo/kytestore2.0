@@ -21,12 +21,13 @@ void Service::ConfirmSeal(GroupRecord& g, size_t slot, bool admitting) {
 }
 
 // The caller groups completions by Blob and Group. Validate against the locked tickets and current instance before
-// changing donor eligibility. Commit each touched group once, together with its tickets and indexes.
-Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed, std::vector<size_t>& individual,
-                            size_t& finished) {
+// changing donor eligibility or releasing a retired binding. Commit each touched group once, together with its tickets
+// and indexes.
+Status Service::RecordUnitReceipts(const Call& c, std::span<WorkResult> completed, std::vector<size_t>& individual,
+                                   ReceiptCounts& finished) {
   individual.clear();
-  finished = 0;
-  return Transact(c, Access::SealReceipts, [&](Transaction& tx) -> Status {
+  finished = {};
+  return Transact(c, Access::UnitReceipts, [&](Transaction& tx) -> Status {
     std::vector<StoreKey> tasks;
     for (const auto& item : completed) tasks.push_back({Table::Work, item.work.ticket.task_id});
     tx.PrefetchWorkRows(Table::Work, tasks);
@@ -44,11 +45,11 @@ Status Service::RecordSeals(const Call& c, std::span<WorkResult> completed, std:
       if (groups.empty() || groups.back() != group) groups.push_back(group);
     }
     tx.PrefetchWorkRows(Table::Group, groups);
-    return ApplySeals(tx, completed, individual, finished);
+    return ApplyUnitReceipts(tx, completed, individual, finished);
   });
 }
-Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::vector<size_t>& individual,
-                           size_t& finished) {
+Status Service::ApplyUnitReceipts(Transaction& tx, std::span<WorkResult> results, std::vector<size_t>& individual,
+                                  ReceiptCounts& finished) {
   std::vector<StoreKey> removed;
   StorePage updates;
   updates.reserve(results.size() * 2);
@@ -62,17 +63,17 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::
                                                      entry.work.blob.high != first.blob.high;
                                             }) -
                        results.begin();
-    // A normal sealed predecessor cannot provide a fence for the active writer. Its donor update only needs
-    // the Group lock; pending writer decisions are driven by their own fence, check and verification tickets.
+    // Sealed predecessors and retired Groups cannot decide the active writer fence. Pending writer
+    // operations are driven by their own fence and verification tickets. Neither finalization needs a Blob lock.
     const auto* current = tx.Get<GroupRecord>({Table::Group, first.target.chunk.chunk_id});
-    if (!current) {
+    if (!current || current->blob.low != first.blob.low || current->blob.high != first.blob.high) {
       for (const auto& item : results.first(count)) individual.push_back(&item - begin);
       results = results.subspan(count);
       continue;
     }
     auto g = *current;
     bool changed = false;
-    uint64_t last_finished = 0;
+    uint64_t last_finished = {};
     for (const auto& item : results.first(count)) {
       const auto& w = item.work;
       const StoreKey key{Table::Work, w.ticket.task_id};
@@ -88,23 +89,31 @@ Status Service::ApplySeals(Transaction& tx, std::span<WorkResult> results, std::
       const auto* seal = std::get_if<SealWork>(&original->work.action);
       const auto* receipt = std::get_if<UnitWorkReceipt>(&item.evidence);
       const auto slot = w.target.replica.slot;
-      if (!seal || seal->admit || !seal->freeze.Empty() || !TaskCurrent(g, original->work) ||
-          !ValidReceipt(receipt, w.ticket, w.target, g.chunk.plan.replicas[slot], false) ||
-          receipt->physical_end != seal->seal_length) {
+      if (!original->work.FinalizesUnit() || !TaskCurrent(g, original->work) ||
+          !g.chunk.plan.replicas[slot].unique_id ||
+          !ValidReceipt(receipt, w.ticket, w.target, g.chunk.plan.replicas[slot], !seal) ||
+          (seal && receipt->physical_end != seal->seal_length)) {
         individual.push_back(&item - begin);
         continue;
       }
-      if (!g.durable[slot] || g.chunk.plan.replicas[slot].unique_id != receipt->target.replica.unique_id) {
-        g.chunk.plan.replicas[slot].unique_id = receipt->target.replica.unique_id;
-        ConfirmSeal(g, slot, false);
+      if (seal) {
+        if (!g.durable[slot]) {
+          ConfirmSeal(g, slot, false);
+          changed = true;
+        }
+        ++finished.seals;
+      } else {
+        // TaskCurrent matched the retired Group and its exact pending revision. An absent instance
+        // is also terminal for this UID. Creation-tag probes must still discover and persist their binding.
+        g.delete_revisions[slot] = 0;
         changed = true;
+        ++finished.deletes;
       }
       auto task = *original;
       task.complete = true;
       task.last_error = KYTESTORE_OK;
       tx.SaveTask(original, std::move(task), &updates, &removed);
       last_finished = w.ticket.task_id;
-      ++finished;
     }
     if (changed) updates.emplace_back(StoreKey{Table::Group, first.target.chunk.chunk_id}, std::move(g));
     results = results.subspan(count);
@@ -119,8 +128,7 @@ Status Service::ReportResults(const Call& c, std::span<WorkResult> completed) {
   // Only independent, successful finalizations take the bulk path. Fence, repair and returning sources still use
   // the evidence and state transitions of ReportWork. A stale ticket cannot suppress its healthy siblings.
   auto ordinary = std::partition(completed.begin(), completed.end(), [](const WorkResult& item) {
-    const auto* seal = std::get_if<SealWork>(&item.work.action);
-    return seal && !seal->admit && seal->freeze.Empty() && item.executed.ok();
+    return item.executed.ok() && item.work.FinalizesUnit();
   });
   auto healthy = completed.first(ordinary - completed.begin());
   std::sort(healthy.begin(), healthy.end(), [](const auto& a, const auto& b) {
@@ -129,15 +137,15 @@ Status Service::ReportResults(const Call& c, std::span<WorkResult> completed) {
   });
   Status result;
   if (!healthy.empty()) {
-    result = {KYTESTORE_DEADLINE_EXCEEDED, "Seal receipt deadline"};
+    result = {KYTESTORE_DEADLINE_EXCEEDED, "physical receipt deadline"};
     const v2::local::IoDeadline deadline(c.timeout_us);
     std::vector<size_t> individual;
-    size_t finished = 0;
+    ReceiptCounts finished;
     for (unsigned attempt = 0; attempt < 3; ++attempt) {
       Call retry = c;
       retry.timeout_us = deadline.Remaining();
       if (!retry.timeout_us) break;
-      result = RecordSeals(retry, healthy, individual, finished);
+      result = RecordUnitReceipts(retry, healthy, individual, finished);
       if (result.code != KYTESTORE_BUSY) break;
     }
     if (result.ok()) {
@@ -147,9 +155,13 @@ Status Service::ReportResults(const Call& c, std::span<WorkResult> completed) {
       for (auto i = individual.rbegin(); i != individual.rend(); ++i) std::swap(healthy[*i], healthy[--accepted]);
       ordinary = completed.begin() + accepted;
       healthy = healthy.first(accepted);
-      if (finished) {
+      if (finished.seals) {
         healthy_batches_.fetch_add(1, std::memory_order_relaxed);
-        healthy_receipts_.fetch_add(finished, std::memory_order_relaxed);
+        healthy_receipts_.fetch_add(finished.seals, std::memory_order_relaxed);
+      }
+      if (finished.deletes) {
+        delete_batches_.fetch_add(1, std::memory_order_relaxed);
+        delete_receipts_.fetch_add(finished.deletes, std::memory_order_relaxed);
       }
     }
     if (result.code == KYTESTORE_CONFLICT || result.code == KYTESTORE_NOT_FOUND) {

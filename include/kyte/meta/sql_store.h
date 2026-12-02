@@ -22,7 +22,7 @@ class SqlMetadataStore final : public MetadataStore {
   Status Background(const Call&, bool writable, const std::function<Status(Transaction&)>&) override;
   Status RunGcPage(const Call&, const std::function<Status(Transaction&)>&) override;
   Status RunWriterPublication(const Call&, const std::function<Status(Transaction&)>&) override;
-  Status RunSealReceipts(const Call&, const std::function<Status(Transaction&)>&) override;
+  Status RunUnitReceipts(const Call&, const std::function<Status(Transaction&)>&) override;
   bool ForegroundBusy() const override { return pool_.Saturated(); }
   void Metrics(protocol::OpenMetricsCounters&) const override;
   Status RunCatalogMaintenance(const Call&, const std::function<Status(Transaction&)>&) override;

@@ -97,6 +97,10 @@ void Service::WorkMetrics(protocol::OpenMetricsCounters& out) const {
   out.Sample(healthy_batches_.load(), {});
   out.Family("kytestore_metaserver_batched_seal_receipts");
   out.Sample(healthy_receipts_.load(), {});
+  out.Family("kytestore_metaserver_healthy_delete_batches");
+  out.Sample(delete_batches_.load(), {});
+  out.Family("kytestore_metaserver_batched_delete_receipts");
+  out.Sample(delete_receipts_.load(), {});
   out.Family("kytestore_metaserver_physical_claim_busy_rows");
   out.Sample(busy_tasks_.load(), {{"family", "task"}});
   out.Sample(busy_groups_.load(), {{"family", "group"}});
