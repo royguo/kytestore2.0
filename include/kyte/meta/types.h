@@ -357,6 +357,11 @@ struct WriterProgress {
   size_t PublishablePrivateGroups() const {
     return unpublished ? unpublished->completed.size() + (!outcome_unknown && tail && tail->confirmed_length != 0) : 0;
   }
+  // Every dispatched Create in this window has matching terminal writer evidence.
+  bool HasConfirmedPrivatePrefix() const {
+    return unpublished && !outcome_unknown && unpublished->started &&
+           unpublished->started == PublishablePrivateGroups();
+  }
 };
 
 struct AdoptedEnd {

@@ -362,12 +362,13 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   b.pending.reset();
   Save(tx, b);
 }
-bool Service::CanPublishClose(Transaction& tx, const BlobRecord& b) {
+bool Service::CanPublishPrivateGroups(Transaction& tx, const BlobRecord& b) {
   if (!b.private_writer || b.deleted || b.pending || b.recovering) return false;
   if (!b.active) return true;
-  if (b.staged || b.grants.size() != 1 || b.grants.front() != b.active) return false;
-  // Sync can leave one published tail in the grant. Lock Blob, Session and Group in writer order.
-  // Inspection either commits before this check or sees the sealed Group after Close commits.
+  if (b.staged || b.grants.empty() || b.grants.front() != b.active) return false;
+  // A previous Sync can leave a visible tail at the head of the private grant. Lock Blob, Session
+  // and that Group in writer order. Later grants are read and locked in batches before publication.
+  // An inspection on the visible Group is either observed here or ordered after the writer commits.
   const auto* session = tx.Get<SessionRecord>({Table::Session, b.owner});
   if (!session || session->closed) return false;
   const auto* group = tx.Get<GroupRecord>({Table::Group, b.active});
@@ -388,8 +389,6 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
                             std::vector<GroupSealNotice>* notices) {
   out = {};
   const auto owner = w.position.owner.session_id;
-  const bool fresh_close = notices && w.unpublished && !w.outcome_unknown && w.PublishablePrivateGroups() &&
-                           w.unpublished->started == w.PublishablePrivateGroups();
   auto close_idle = [&](Transaction& tx) {
     // SDK write handles own a session. A shared control session can still have other live Blobs.
     if (notices && tx.Range({Table::OwnerBlob, owner}, {Table::OwnerBlob, owner, UINT64_MAX}, 1).empty()) {
@@ -468,7 +467,7 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
         change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
         return {};
       },
-      {}, {}, fresh_close ? CanPublishClose : nullptr);
+      {}, {}, notices&& w.HasConfirmedPrivatePrefix() ? CanPublishPrivateGroups : nullptr);
   if (status.ok()) {
     Output(committed, out);
     if (notices && !committed.pending) *notices = std::move(committed.notices);
@@ -477,30 +476,29 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
 }
 Status Service::SyncWriter(const Mutation& m, const WriterProgress& w, uint64_t end, Decision<PublishedEnd>& out) {
   const auto id = w.position.owner.blob;
-  return Decide(m, MutationMethod::SyncWriter, id.low, Arguments().Add(w).Add(end), out,
-                [&](Transaction& tx, Change& change) -> Status {
-                  BlobRecord b;
-                  auto s = Load(tx, id, b);
-                  if (!s.ok()) return s;
-                  s = WriterCheck(tx, w.position, b);
-                  if (!s.ok()) return s;
-                  if (b.private_writer != w.unpublished.has_value())
-                    return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
-                  if (b.private_writer) {
-                    s = PublishPrivate(tx, b, w, false, end);
-                    if (s.ok()) change.value = PublishedEnd{end, b.state.map_version};
-                    return s;
-                  }
-                  s = SetProgress(tx, b, w);
-                  if (!s.ok()) return s;
-                  uint64_t eof = b.state.sealed_prefix_end + (w.tail ? w.tail->confirmed_length : 0);
-                  if (end != eof) return {KYTESTORE_OUT_OF_RANGE, "Sync must match the confirmed writer EOF"};
-                  // Append receipts bind this contiguous prefix to its units. Device Seal evidence belongs to repair.
-                  b.state.published_end = std::max(b.state.published_end, end);
-                  change.value = PublishedEnd{b.state.published_end, b.state.map_version};
-                  Save(tx, b);
-                  return {};
-                });
+  return Decide(
+      m, MutationMethod::SyncWriter, id.low, Arguments().Add(w).Add(end), out,
+      [&](Transaction& tx, Change& change) -> Status {
+        BlobRecord b;
+        auto s = WriterCheck(tx, w.position, b);
+        if (!s.ok()) return s;
+        if (b.private_writer != w.unpublished.has_value()) return {KYTESTORE_CONFLICT, "writer grant protocol changed"};
+        if (b.private_writer) {
+          s = PublishPrivate(tx, b, w, false, end);
+          if (s.ok()) change.value = PublishedEnd{end, b.state.map_version};
+          return s;
+        }
+        s = SetProgress(tx, b, w);
+        if (!s.ok()) return s;
+        uint64_t eof = b.state.sealed_prefix_end + (w.tail ? w.tail->confirmed_length : 0);
+        if (end != eof) return {KYTESTORE_OUT_OF_RANGE, "Sync must match the confirmed writer EOF"};
+        // Append receipts bind this contiguous prefix to its units. Device Seal evidence belongs to repair.
+        b.state.published_end = std::max(b.state.published_end, end);
+        change.value = PublishedEnd{b.state.published_end, b.state.map_version};
+        Save(tx, b);
+        return {};
+      },
+      {}, {}, w.HasConfirmedPrivatePrefix() ? CanPublishPrivateGroups : nullptr);
 }
 Status Service::ConfirmSync(const Call& call, const WriterPosition& position, const std::optional<ChunkKey>& key,
                             uint64_t end, PublishedEnd& out) {

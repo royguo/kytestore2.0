@@ -137,7 +137,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     // Reserve the operation before materializing its Group tickets. An indexed read for a missing
     // receipt can create a predicate dependency on unrelated concurrent publications. A duplicate
     // still checks the caller's digest and reads the decision from the original transaction.
-    const bool claimed = publishes_groups && tx.InsertIfAbsent(key, record);
+    const bool claimed = (guard || publishes_groups) && tx.InsertIfAbsent(key, record);
     if (guard && (!claimed || !eligible(tx))) return decline();
     if (!claimed) {
       auto result = replay(tx);

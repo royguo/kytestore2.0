@@ -11,6 +11,7 @@
 
 #include "../../src/metaserver/background/work_claim.h"
 #include "../../src/metaserver/sql/physical_tasks.h"
+#include "../../src/metaserver/sql/row_codec.h"
 #include "kyte/meta/metadata_gc.h"
 #include "kyte/metastore/sql.h"
 #include "kyte/root/store.h"
@@ -782,6 +783,19 @@ static Status RetrySerialization(const auto& attempt) {
   }
 }
 
+static uint64_t WaitForBlockedBackend(SqlSession& db, uint64_t blocker, uint64_t exclude = 0) {
+  SqlRows rows;
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  do {
+    Ok(db.Query(
+        "SELECT pid FROM pg_locks WHERE NOT granted AND ?::int=ANY(pg_blocking_pids(pid)) AND pid<>?::int LIMIT 1",
+        {blocker, exclude}, rows));
+    if (!rows.empty()) return std::stoull(*rows[0][0]);
+    std::this_thread::yield();
+  } while (std::chrono::steady_clock::now() < until);
+  return 0ULL;
+}
+
 enum class TailInspection { Healthy, BeforeClose, Concurrent };
 
 static void ClosePublishedTail(const MetaStoreOptions& config, TailInspection inspection) {
@@ -865,6 +879,100 @@ static void ClosePublishedTail(const MetaStoreOptions& config, TailInspection in
   assert(std::ranges::count_if(work, [](const auto& item) { return item.Operation() == ReplicaWork::Seal; }) == 3);
   assert(std::ranges::count_if(work, [](const auto& item) { return item.Operation() == ReplicaWork::Repair; }) ==
          int(damaged));
+}
+
+// A Sync spanning two SQL batches keeps the previously published map readable until the whole
+// decision commits. A lost reply must replay that same EOF without allocating another set of Seal tickets.
+static void SyncAcrossGroupBatches(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 7541;
+  constexpr size_t count = 17;
+  SqlMetadataStore writer(config, scope), reader(config, scope);
+  Fixture f(writer, reader, scope);
+  f.options.writer_group_window = count;
+  f.Restart();
+  BlobId id;
+  Ok(f.a->CreateBlob(f.Mut(), {count * f.options.unit_capacity, ReplicaType::Replica, "batch-sync", {}, 3}, id));
+  SessionLease session;
+  Ok(f.a->CreateSession(f.Mut(), "owner", session));
+  Decision<WriteView> opened;
+  Ok(f.a->OpenWrite(f.Mut(), id, session.session_id, opened));
+  const auto& view = std::get<WriteView>(opened);
+  const auto& grants = view.grant->groups;
+  assert(grants.size() == count);
+  WriterProgress w{{view.owner, view.view.state.map_version, 0}};
+  Decision<PublishedEnd> result;
+  w.unpublished.emplace();
+  for (size_t i = 0; i < count; ++i) {
+    if (w.tail) w.unpublished->completed.push_back(std::move(*w.tail));
+    f.chunks.CreateUnits(grants[i]);
+    w.tail = f.chunks.Write(grants[i].plan, "x");
+    ++w.unpublished->started;
+    if (i == 0) {
+      Ok(f.a->SyncWriter(f.Mut(), w, 1, result));
+      w.position.map_version = std::get<PublishedEnd>(result).map_version;
+    }
+  }
+  auto check_map = [&](size_t length) {
+    BlobReadMap map;
+    Ok(f.b->OpenRead(f.call, id, map));
+    assert(map.info.eof == length);
+    for (size_t i = 0; i < length; ++i) assert(map.Locate(i, 1).group_id == grants[i].plan.key.chunk_id);
+    Ok(reader.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+      assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, count * 3).size() == (length - 1) * 3);
+      return {};
+    }));
+  };
+  // Reject the last proof after the first batch has written rows. Only a full rollback can retain the old map.
+  auto invalid = w;
+  ++invalid.tail->key.index;
+  const auto rejected = f.Mut();
+  unsigned begins = 0;
+  begin_count = &begins;
+  auto status = RetrySerialization([&] {
+    begins = 0;
+    return f.a->SyncWriter(rejected, invalid, count, result);
+  });
+  begin_count = nullptr;
+  assert(status.code == KYTESTORE_CONFLICT && begins == 2);
+  check_map(1);
+  assert(f.b->SyncWriter(rejected, w, count, result).code == KYTESTORE_CONFLICT);
+  auto stale = w;
+  ++stale.position.owner.epoch;
+  assert(f.b->SyncWriter(f.Mut(), stale, count, result).code == KYTESTORE_CONFLICT);
+
+  SqlPool pool(config);
+  std::unique_ptr<SqlSession> lock;
+  SqlRows rows;
+  Ok(pool.Acquire(lock));
+  Ok(lock->Begin());
+  const auto key = kyte::meta::sql::RowCodec::Key({Table::Group, grants.back().plan.key.chunk_id});
+  Ok(lock->Query("SELECT pg_backend_pid() FROM ms_records WHERE namespace_id=? AND record_key=? FOR UPDATE",
+                 {scope, SqlBytes{key}}, rows));
+  assert(rows.size() == 1);
+  const auto blocker = std::stoull(*rows[0][0]);
+  const auto sync = f.Mut();
+  auto publishing = std::async(std::launch::async, [&] {
+    lose_commit_reply = true;
+    return f.a->SyncWriter(sync, w, count, result);
+  });
+  assert(WaitForBlockedBackend(*lock, blocker));
+  check_map(1);
+  Ok(lock->Commit());
+  assert(publishing.get().code == KYTESTORE_OUTCOME_UNKNOWN);
+  f.Restart();
+  Ok(f.b->SyncWriter(sync, w, count, result));
+  assert(std::get<PublishedEnd>(result).published_end == count);
+  check_map(count);
+  auto close = w;
+  close.position = {w.position.owner, std::get<PublishedEnd>(result).map_version, count - 1};
+  close.unpublished.emplace().started = 1;
+  WriterCloseReply closed;
+  Ok(f.b->CloseHandle(f.Mut(), close, closed));
+  assert(std::get<AdoptedEnd>(closed.decision).adopted_end == count);
+  Ok(reader.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+    assert(tx.Keys({Table::Work}, {Table::Work, UINT64_MAX}, count * 3 + 1).size() == count * 3);
+    return {};
+  }));
 }
 
 static void AtomicPrivateGroupPublication(const MetaStoreOptions& config, bool close_handle) {
@@ -989,17 +1097,6 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
       db->Admin("CREATE TRIGGER pause_shared_open AFTER INSERT ON ms_records FOR EACH ROW "
                 "WHEN (NEW.namespace_id=752 AND get_byte(NEW.record_key,0)=5) EXECUTE FUNCTION pause_shared_open()"));
   Ok(db->Query("SELECT pg_advisory_lock(752)", {}, rows));
-  auto wait_for_waiter = [&](uint64_t blocker, uint64_t exclude = 0) {
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    do {
-      Ok(db->Query(
-          "SELECT pid FROM pg_locks WHERE NOT granted AND ?::int=ANY(pg_blocking_pids(pid)) AND pid<>?::int LIMIT 1",
-          {blocker, exclude}, rows));
-      if (!rows.empty()) return std::stoull(*rows[0][0]);
-      std::this_thread::yield();
-    } while (std::chrono::steady_clock::now() < until);
-    return 0ULL;
-  };
   Ok(db->Query("SELECT pg_backend_pid()", {}, rows));
   const auto observer = std::stoull(*rows[0][0]);
   const auto open_op = f.Mut(), close_op = f.Mut(), race_op = f.Mut();
@@ -1007,16 +1104,16 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
   auto open = std::async(std::launch::async, [&] {
     return RetrySerialization([&] { return f.b->OpenWrite(open_op, sibling, session.session_id, next); });
   });
-  const auto opening = wait_for_waiter(observer);
+  const auto opening = WaitForBlockedBackend(*db, observer);
   auto close = std::async(std::launch::async,
                           [&] { return RetrySerialization([&] { return f.a->CloseHandle(close_op, w, closed); }); });
-  const auto closing = opening ? wait_for_waiter(opening) : 0;
+  const auto closing = opening ? WaitForBlockedBackend(*db, opening) : 0;
   // Both peers saw the initial Blob during placement. Only the first transaction can grant its epoch.
   Decision<WriteView> rejected;
   auto competing = std::async(std::launch::async, [&] {
     return RetrySerialization([&] { return f.a->OpenWrite(race_op, sibling, contender.session_id, rejected); });
   });
-  const auto contender_wait = opening && closing ? wait_for_waiter(opening, closing) : 0;
+  const auto contender_wait = opening && closing ? WaitForBlockedBackend(*db, opening, closing) : 0;
   Ok(db->Query("SELECT pg_advisory_unlock(752)", {}, rows));
   assert(opening && closing && contender_wait);
   Ok(open.get());
@@ -1277,6 +1374,7 @@ int Entry(int, char**) {
   ClosePublishedTail(config, TailInspection::Healthy);
   ClosePublishedTail(config, TailInspection::BeforeClose);
   ClosePublishedTail(config, TailInspection::Concurrent);
+  SyncAcrossGroupBatches(config);
   AtomicPrivateGroupPublication(config, false);
   AtomicPrivateGroupPublication(config, true);
   CloseWhileOpeningSharedSession(config);
