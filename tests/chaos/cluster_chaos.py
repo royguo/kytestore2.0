@@ -240,12 +240,48 @@ class Workload:
     def run(self, action):
         path = self.log_path(action)
         with path.open("wb") as log:
-            result = subprocess.run(self.command(action), env=self.cluster.env, stdout=subprocess.PIPE,
-                                    stderr=log, timeout=120 if action == "capacity-boundary" else 50)
-            log.write(result.stdout)
-        if result.returncode:
-            raise RuntimeError(f"{action} failed ({result.returncode}); see {path}")
-        return result.stdout.decode().splitlines()
+            if action in ("takeover", "uncertain-takeover") and self.row.get("original") and self.cluster.env.get("KYTE_PG_DATABASE"):
+                status, output = self.observe_takeover(action, log)
+            else:
+                result = subprocess.run(self.command(action), env=self.cluster.env, stdout=subprocess.PIPE,
+                                        stderr=log, timeout=120 if action == "capacity-boundary" else 50)
+                status, output = result.returncode, result.stdout
+            log.write(output)
+        if status:
+            raise RuntimeError(f"{action} failed ({status}); see {path}")
+        return output.decode().splitlines()
+
+    def observe_takeover(self, action, log):
+        # Inspect only this Group's indexed tickets while the successor waits. Preserve changes across claimants
+        # and generations so a disk timeout can be distinguished from a stalled decision after a failed run.
+        blob = int(self.row["id"][16:], 16)
+        group = int(self.row["original"]["group"])
+        path = self.cluster.output / f"takeover-{self.row['trial']}.jsonl"
+        start, previous = time.monotonic(), None
+        with path.open("w") as evidence, subprocess.Popen(self.command(action), env=self.cluster.env,
+                                                          stdout=subprocess.PIPE, stderr=log) as child:
+            try:
+                while True:
+                    try:
+                        out, _ = child.communicate(timeout=.7)
+                        return child.returncode, out
+                    except subprocess.TimeoutExpired:
+                        if time.monotonic() - start >= 50:
+                            raise
+                    rows = postgres_fixture.sql(self.cluster.env, (
+                        "SELECT task_id,action,slot,claim_generation,failure_count,last_error,available_at_us "
+                        f"FROM ms_task_chunk_lifecycle WHERE namespace_id={TEST_SCOPE} AND blob_id={blob} "
+                        f"AND group_id={group} ORDER BY task_id"
+                    )).splitlines()
+                    if rows != previous:
+                        evidence.write(json.dumps(dict(elapsed_ms=int((time.monotonic() - start) * 1000),
+                                                       group=group, tickets=rows)) + "\n")
+                        evidence.flush()
+                        previous = rows
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
 
     def barrier(self, stack, action):
         path = self.log_path(action)
@@ -749,6 +785,9 @@ def main():
     parser.add_argument("--scale-directory", action="store_true", help="also verify cold MS placement over 131072 real RS database rows")
     parser.add_argument("--default-chunk-boundary", action="store_true", help="also append and read across a full default-size replicated group")
     parser.add_argument("--require-fault-coverage", action="store_true")
+    parser.add_argument("--soak-seconds", type=int, default=0,
+                        help="run persistent mixed SDK traffic and randomized outages for this many seconds")
+    parser.add_argument("--soak-clients", type=int, default=3, help="independent SDK processes on the soak cluster")
     parser.add_argument("--fault", choices=FAULTS, action="append", help="limit this campaign to the selected faults")
     parser.add_argument("--return-delay-seconds", type=int, default=0, help="minimum offline time in transient_disk")
     parser.add_argument("--retry-storm-seconds", type=int, default=0,
@@ -763,6 +802,13 @@ def main():
     faults = args.fault or FAULTS
     build = args.build_dir.resolve(strict=True)
     output = args.output.resolve()
+    if args.soak_seconds < 0 or not 3 <= args.soak_clients <= 24:
+        parser.error("soak duration must be nonnegative and client count must be 3..24")
+    if args.soak_seconds:
+        if args.backend != "postgres" or args.fault or args.require_fault_coverage or args.scale_directory or args.default_chunk_boundary:
+            parser.error("soak owns a private PostgreSQL and runs its own fault and coverage checks")
+        from cluster_soak import run
+        return run(args, build, output)
     output.mkdir(parents=True, exist_ok=False)
     database = postgres_fixture if args.backend == "postgres" else mysql_fixture
     manifest = dict(suite="cluster", backend=f"external {args.backend}, one RS, two MS processes, public SDK and seven SPDK AIO disks",
@@ -823,6 +869,7 @@ def main():
                                   "lose_writer_after_close": "verify-active", "restart_after_close": "verify-active",
                                   "single_disk_append_retry": "verify-retry"}.get(row["fault"], "verify")
                         cluster.workload(row).run("verify-range" if row["fault"].startswith("range_") else action)
+                        row["final_readback"] = True
                 cluster.check_live()
         passed = [row for row in manifest["trials"] if row["passed"]]
         coverage = {layout: sorted({row["fault"] for row in passed if row["layout"] == layout}) for layout in LAYOUTS}

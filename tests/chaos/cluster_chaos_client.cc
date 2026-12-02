@@ -2,6 +2,7 @@
 #include <iostream>
 #include <thread>
 
+#include "../blob_test_client.h"
 #include "blob_chaos.h"
 #include "kytestore/client/chunk_profile.h"
 
@@ -70,7 +71,7 @@ class ClusterClient {
       Require(sdk_.CreateBlob(options_, duplicate).code == KYTESTORE_ALREADY_EXISTS, "duplicate live Blob name");
       Check(sdk_.LookupBlobId(name_, resolved), "resolve original name after conflict");
       Require(resolved.high == id_.high && resolved.low == id_.low, "conflict changed the name binding");
-      auto writer = Writer(true);
+      auto writer = Writer();
       BlobAppendResult rejected{};
       Require(writer.Append(std::string(options_.capacity_bytes + 1, 'x'), rejected).code == KYTESTORE_OUT_OF_RANGE &&
                   !rejected.length,
@@ -90,7 +91,7 @@ class ClusterClient {
       return;
     }
 
-    Check(sdk_.LookupBlobId(name_, id_), "lookup");
+    AwaitControl("lookup", std::chrono::seconds(8), [&] { return sdk_.LookupBlobId(name_, id_); });
     std::string formatted;
     Check(FormatBlobId(id_, formatted), "format ID");
     Require(formatted == identity, "name resolved to a different Blob");
@@ -342,7 +343,7 @@ class ClusterClient {
                 sdk_.DeleteBlob(retired).code == KYTESTORE_NOT_FOUND,
             "stale removal reached replacement");
     Signal("REBOUND");
-    auto replacement = Writer(true);
+    auto replacement = Writer();
     Require(Write(replacement, marker_, false) == 0, "replacement inherited old data");
     Check(replacement.Close(), "close replacement");
     Verify(marker_);
@@ -361,7 +362,7 @@ class ClusterClient {
     auto separate = options_;
     separate.blob_name = moved;
     Check(sdk_.CreateBlob(separate, id_), "create independent deletion target");
-    auto active = Writer(true);
+    auto active = Writer();
     Require(Write(active, marker_, true) == 0, "independent append");
     Check(remover.DeleteBlob(id_), "delete with active writer");
     BlobAppendResult rejected{};
@@ -468,7 +469,7 @@ class ClusterClient {
     if (create) {
       Check(sdk_.CreateBlob(options_, id_), "create resize Blob");
       uint64_t synced = UINT64_MAX, first = UINT64_MAX;
-      auto writer = Writer(true);
+      auto writer = Writer();
       Check(writer.Sync(synced), "sync empty writer");
       Require(!synced, "empty barrier returned data");
       for (size_t i = 0; i != 4; ++i) {
@@ -548,7 +549,7 @@ class ClusterClient {
     constexpr size_t overlap = 13, suffix = 8192, batch = 1U << 20;
     options_.capacity_bytes = capacity - overlap + suffix;
     Check(sdk_.CreateBlob(options_, id_), "create default-capacity test Blob");
-    auto writer = Writer(true);
+    auto writer = Writer();
     auto blocks = [&](auto consume) {
       for (size_t at = 0; at < capacity - overlap; at += batch)
         consume(at, Payload(seed_ ^ at, std::min(batch, capacity - overlap - at)));
@@ -572,20 +573,24 @@ class ClusterClient {
     std::string reply;
     Require(std::getline(std::cin, reply) && reply == "continue", "lost chaos controller");
   }
-  BlobHandle Writer(bool initial_placement = false) {
-    BlobHandle h;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(35);
-    for (;;) {
-      auto status = sdk_.OpenBlob(id_, BlobOpenMode::Append, h);
-      if (status.ok()) return h;
-      // An MS can still hold its pre-registration placement view on the first
-      // open. Subsequent takeover probes must observe failures directly.
-      const bool waiting =
-          status.code == KYTESTORE_BUSY ||
-          (initial_placement && status.code == KYTESTORE_UNAVAILABLE && status.cause_code == KYTESTORE_OK);
-      if (!waiting || std::chrono::steady_clock::now() >= until) Check(status, "acquire writer");
+  template <class Operation>
+  void AwaitControl(const char* operation, std::chrono::seconds budget, Operation request) {
+    const auto start = std::chrono::steady_clock::now();
+    auto status = tests::AwaitControlReady(request, [&](const Status& s) {
+      const auto elapsed = std::chrono::steady_clock::now() - start;
+      std::cerr << operation << "_retry status=" << kytestore_status_label(s.code)
+                << " cause=" << kytestore_status_label(s.cause_code)
+                << " elapsed_ms=" << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << '\n';
+      if (elapsed >= budget) return false;
       std::this_thread::sleep_for(std::chrono::milliseconds(120));
-    }
+      return true;
+    });
+    Check(status, operation);
+  }
+  BlobHandle Writer() {
+    BlobHandle h;
+    AwaitControl("writer_open", std::chrono::seconds(35), [&] { return sdk_.OpenBlob(id_, BlobOpenMode::Append, h); });
+    return h;
   }
   static size_t Write(BlobHandle& h, std::string_view data, bool async) {
     BlobAppendResult out{};

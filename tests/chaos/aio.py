@@ -22,6 +22,9 @@ import urllib.parse
 import urllib.request
 import urllib.error
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
+from aio_image import FRESH_DISK_START_SECONDS
+
 # Reuse the current wire codec. Its CRC implementation is independent of C++.
 from crash import (SEAL_FIELDS, seal_fields, DATA_HEADER, HEADER, LAYOUT_VERSION, PAGE, PAYLOAD, connect_target, crc, data_page_offset,
                    decode_info, disposition_summary, frame, response, response_with_offset, sealed_footer_offset)
@@ -97,7 +100,10 @@ class AioServer:
             self.process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=env)
         # Fresh AIO stores clear the device. Large create fixtures also enumerate
         # their real Blobs on restart; both steps precede the first RPC.
-        deadline = time.monotonic() + 20 + self.image.stat().st_size / (64 << 20)
+        budget = 20 + self.image.stat().st_size / (64 << 20)
+        if self.starts == 1 and not expected_error:
+            budget = max(budget, FRESH_DISK_START_SECONDS)
+        deadline = time.monotonic() + budget
         while time.monotonic() < deadline:
             log = log_path.read_text(errors="replace")
             code = self.process.poll()

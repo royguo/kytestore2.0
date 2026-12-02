@@ -35,12 +35,12 @@ foreach(line IN LISTS lines)
   endif()
   math(EXPR exports "${exports}+1")
 endforeach()
-foreach(entry IN ITEMS io_pool_create io_pool_destroy io_pool_stats io_post io_current io_park io_wake io_call_native client_open_pooled)
+foreach(entry IN ITEMS io_pool_create io_pool_destroy io_pool_stats io_post io_post_shared io_current io_park io_wake io_call_native client_open_pooled)
   if(NOT symbols MATCHES "kytestore_${entry}@@KYTESTORE_CLIENT_7")
     message(FATAL_ERROR "Missing private SDK runtime entry: ${entry}")
   endif()
 endforeach()
-if(NOT exports EQUAL 48 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
+if(NOT exports EQUAL 49 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_read_unitv@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_7" OR
    NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_7" OR

@@ -1061,6 +1061,10 @@ struct Cases {
     uint64_t end = 0;
     Ok(f.a->CheckinChunk(f.call, Position(writer), receipts, end));
     assert(end == ec.stripe_size_bytes);
+    WriterProgress published{Position(writer), receipts};
+    Decision<PublishedEnd> barrier;
+    Ok(f.a->SyncWriter(f.Mut(), published, end, barrier));
+    published.position.map_version = std::get<PublishedEnd>(barrier).map_version;
     // A second stripe completed only on the first two disks when the writer disappeared.
     for (size_t i = 0; i < 2; ++i) {
       const auto& unit = plan.replicas[i];
@@ -1072,6 +1076,11 @@ struct Cases {
     Ok(f.b->GetChunks(f.call, id, {0, ec.stripe_size_bytes}, view));
     assert(view.chunks.size() == 1 && view.chunks.front().seal_length == ec.stripe_size_bytes &&
            !view.state.open_tail && view.state.sealed_prefix_end == end);
+    // An outage spanning the lease after Sync can fence a delayed Close. The original published extent
+    // survives, and a writer on a fresh session resumes there without submitting those bytes again.
+    Decision<AdoptedEnd> delayed_close;
+    assert(f.b->CloseWriter(f.Mut(), published, delayed_close).code == KYTESTORE_CONFLICT);
+    assert(Open(f, id, Session(f).session_id).append_offset == end);
     for (const auto& slot : plan.replicas) {
       const auto& unit = f.chunks.units.at({slot.unit_chunk_id, slot.slot});
       assert(unit.length == plan.packet_bytes && unit.seal_revision == view.chunks.front().seal_revision);

@@ -36,6 +36,27 @@ Build any target by name with `KYTE_ENABLE_FAULT_INJECTION=ON`. All five can be 
 | `chunkserver_chaos` | One or more CS processes with private SPDK AIO images | Disk, memory and journal failures, process interruption, preserved healthy data and page repair |
 | `cluster_chaos` | Separate public SDK clients, one RS, two MS processes sharing PostgreSQL by default and seven CS processes with private SPDK AIO images | Failover on the connected read disk, full data-path outage, independent and cold restarts, writer death during Append and after acknowledgement, an Append that times out with disk connections open, takeover while an original disk stays offline, and range publication, physical cleanup and offset reuse during disk delay, loss and return |
 
+For a long mixed-API campaign, run the same target with a wall-clock duration. This mode creates
+its own native PostgreSQL primary, one RS, two MS processes and nine CS processes. Allow space for
+nine 1 GiB SPDK AIO images on the scratch filesystem. The PostgreSQL data directory uses tmpfs.
+
+```sh
+build-chaos/cluster_chaos --data-dir "$KYTE_TEST_DATA" --output "$KYTE_TEST_OUTPUT/cluster-soak" \
+  --seed 6181202 --soak-seconds 3600 --soak-clients 3
+```
+
+Each application process maintains its own byte and namespace model and uses a separate SDK to
+observe publication. The three layouts are Replica 3, EC_AW 4+2 and EC_UAW 4+2. Clients shuffle
+Appends, synchronous and asynchronous reads, MultiPRead, Sync, Close, namespace operations and both
+truncations. On an uncertain Append they reacquire the writer and compare adopted bytes before
+submitting a missing suffix. The controller restarts services and the private PG primary, briefly
+stalls disks, and returns offline disks while other clients keep running. Each completed mutation is
+checked through its public API. At the end, fresh clients verify their saved models after a full
+cold restart. The final check compares every disk with its initial free space and inspects outstanding
+physical work. Unbound creation probes are reported separately. The output contains the seed,
+per-API counts and statuses, fault timing, binary digests, model files and process logs. Failed
+runs retain their private AIO images at the scratch path in the manifest. [Cluster campaign findings](../docs/discussion/cluster-chaos-soak.md)
+
 ```sh
 cmake --build build-chaos --target sdk_chaos metaserver_chaos rootserver_chaos chunkserver_chaos cluster_chaos
 build-chaos/sdk_chaos --output /tmp/kyte-sdk-run --seed 17001 --rounds 2 --trials 21 --require-fault-coverage

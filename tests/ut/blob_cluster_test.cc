@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "../../src/metaserver/chunk_control.h"
+#include "../blob_test_client.h"
 #include "kyte/internal_chunk_client.h"
 #include "kyte/meta/service.h"
 #include "kyte/meta/sql_store.h"
@@ -104,16 +105,12 @@ class Cluster {
   }
   void OpenWriterWithRetry(BlobId id, BlobHandle& handle) {
     const auto deadline = SystemUtil::MonotonicMicros() + 30'000'000;
-    for (;;) {
-      auto s = sdk_.OpenBlob(id, BlobOpenMode::Append, handle);
-      if (s.ok()) return;
-      // During takeover, RS may still advertise the stopped MS and the new MS may serialize against maintenance.
-      // Opening the handle has sent no user data. Only retry transient control outcomes within the fixture budget.
-      const bool retry = s.code == KYTESTORE_BUSY || s.code == KYTESTORE_UNAVAILABLE ||
-                         s.code == KYTESTORE_IO_TIMEOUT || s.code == KYTESTORE_DEADLINE_EXCEEDED;
-      if (!retry || SystemUtil::MonotonicMicros() >= deadline) Ok(s);
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    Ok(AwaitControlReady([&] { return sdk_.OpenBlob(id, BlobOpenMode::Append, handle); },
+                         [&](const Status&) {
+                           if (SystemUtil::MonotonicMicros() >= deadline) return false;
+                           std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                           return true;
+                         }));
   }
   void PrivateGroups() {
     for (const auto type : {ReplicaType::Replica, ReplicaType::EcAw, ReplicaType::EcUaw}) {

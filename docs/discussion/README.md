@@ -5,6 +5,7 @@ These notes preserve design decisions, investigations and proposals at the time 
 | Topic | Notes |
 |---|---|
 | MetaServer task storage | [Chunk lifecycle, catalog maintenance and GC task families, indexes and migration plan](metaserver-task-tables.md) |
+| Cluster reliability | [Real-process Blob chaos campaign, data verification and SDK worker shutdown](cluster-chaos-soak.md) |
 | Foreground performance | [SDK, RPC and ChunkServer bottlenecks, priorities and acceptance checks](blob-foreground-performance.md) |
 | SDK and data operations | [Blob SDK v1 API contract](blob-sdk-api.md), [SDK completion order and acceptance checks](blob-sdk-completion.md), [Client library](client-library.md), [single-node API](single-node-api.md), [Chunk model](chunk-model.md), [request origins](request-sources.md), [trim](trim-discard.md) |
 | Integrity, recovery and repair | [Lifecycle recovery](lifecycle-recovery.md), [metadata checkpoints](chunk-meta-checkpoint.md), [capacity and internal writes](chunk-pwrite.md), [replica repair](chunk-repair.md), [repair entry points and routing](chunkserver-local-closure.md) |

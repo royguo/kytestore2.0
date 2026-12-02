@@ -6,6 +6,7 @@
 #include "../../src/sdk/blob_completion.h"
 #include "../../src/sdk/blob_disk_health.h"
 #include "../../src/sdk/blob_read_health.h"
+#include "../blob_test_client.h"
 #include "kytestore/sdk.h"
 
 namespace kytestore::tests::blob_sdk {
@@ -230,7 +231,32 @@ void BlobIds() {
   }
 }
 
+static void WriterOpenDuringDiskReturn() {
+  // A lease can become free while creation of its successor still sees a transient disk error. The next Open
+  // can acquire the writer without duplicating data. Definitive results and an exhausted caller budget escape.
+  const kytestore_status_t answers[] = {KYTESTORE_BUSY, KYTESTORE_UNAVAILABLE, KYTESTORE_IO_TIMEOUT,
+                                        KYTESTORE_DEADLINE_EXCEEDED, KYTESTORE_OK};
+  size_t next = 0;
+  assert(
+      kytestore::tests::AwaitControlReady([&] { return Status{answers[next++]}; }, [](const Status&) { return true; })
+          .ok());
+  assert(next == std::size(answers));
+  for (auto code : {KYTESTORE_CORRUPTION, KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_CONFLICT}) {
+    bool waited = false;
+    auto result = kytestore::tests::AwaitControlReady([&] { return Status{code}; },
+                                                      [&](const Status&) {
+                                                        waited = true;
+                                                        return false;
+                                                      });
+    assert(result.code == code && !waited);
+  }
+  assert(kytestore::tests::AwaitControlReady([] { return Status{KYTESTORE_UNAVAILABLE}; },
+                                             [](const Status&) { return false; })
+             .code == KYTESTORE_UNAVAILABLE);
+}
+
 int Entry(int, char**) {
+  WriterOpenDuringDiskReturn();
   static_assert(!std::is_copy_constructible_v<BlobHandle>);
   static_assert(std::is_nothrow_move_constructible_v<BlobHandle>);
   static_assert(std::is_same_v<decltype(&BlobHandle::Append),
