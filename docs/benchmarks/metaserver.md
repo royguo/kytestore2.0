@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| afa47fe service, 8674eef driver, PostgreSQL schema 28 | [Atomic batch Sync and single-node capacity under concurrent writers and readers](#private-sync-capacity) | 2026-12-02 |
 | 06417ea service, e8abd1d driver, PostgreSQL schema 28 | [Synchronized Close and single-MS CPU capacity](#synchronized-close-capacity) | 2026-12-02 |
 | f485335 baseline, 833d9a9 server, PostgreSQL schema 28 | [CloseHandle, CPU and durable Seal throughput](#close-publication-locks) | 2026-12-02 |
 | b528268, PostgreSQL schema 28 | [RPC telemetry and disk-local Seal batches](#ms-rpc-observability) | 2026-12-01 to 2026-12-02 |
@@ -53,6 +54,141 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="private-sync-capacity"></a>
+
+## Atomic batch Sync and single-node capacity under concurrent writers and readers
+
+Measured December 2, 2026 on a Xeon Platinum 8582C KVM guest with 16 SMT cores (32 logical CPUs). One production
+MS listener and its background worker ran against
+native PostgreSQL 15.19 on tmpfs. The fixture used a 1 GiB shared buffer pool, a 2 GiB WAL target, fsync, full-page
+writes and synchronous commits. Clang 16 and libc++ built the Release binaries. A separate RS registered 128 disks
+on eight logical storage nodes. A simulated CS checked the physical unit identities, revisions and Seal lengths.
+There was no Blob payload traffic or physical SSD in the measurement.
+
+### Publishing sixteen private Groups
+
+Each writer held a distinct 4 GiB Blob with sixteen EC_UAW 4+2 Groups, eight physical slots per Group, 64 MiB
+data units and a 512 KiB stripe. The publication fixture obtained its grants and collected the simulated receipts
+before starting the clock. One timed RPC published EOF and the sixteen Groups. An independent OpenRead checked
+every Group and offset before Close. The test then drained and checked all 262,144 durable physical slots for
+2,048 Blobs. The active tail remains writable at Sync. Its eight Seal tickets become due at Close.
+
+The parent already read and saved Group records in batches of sixteen. It ran Sync at serializable isolation.
+The candidate reserves the operation ID and locks the owning Blob, writer Session and relevant Group rows in
+one transaction. It validates ownership, sequence and each receipt before publishing the map, replay decision
+and physical work together. An ineligible or rejected attempt rolls back before the general decision path runs.
+[Writer admission](../../src/metaserver/lifecycle.cc) ·
+[Group batches](../../src/metaserver/private_groups.cc) · [PG race and replay regressions](../../tests/ut/postgres_metastore_test.cc)
+
+Both arms linked the same benchmark objects. An A–B–B–A sequence used a fresh database per trial, 64 callers,
+32 MS workers and 32 foreground PG sessions. Each completed every Sync and subsequently verified every slot.
+Busy/Conflict counts include intermediate RPC replies retried with the same operation ID.
+
+| Service revision | 16-Group Syncs/s | Sync p50 (ms) | Sync p99 (ms) | Intermediate Sync Busy/Conflict per trial | Verified slots/s, including map checks, Close and drain |
+|---|---:|---:|---:|---:|---:|
+| Parent `fc1c2f9` | 226–227 | 246.16–250.15 | 753.23–757.76 | 21,372 / 21,564 | 12,591–12,714 |
+| Guarded `afa47fe` | 1,929–1,956 | 30.37–31.28 | 81.33–101.53 | 0 / 0 | 13,599–13,641 |
+
+The mean foreground rate improved 8.58 times. Whole-run slot completion improved 7.6%. Two earlier parent
+mixed-lifecycle runs at an offered 96 Blobs/s stopped on CreateBlob Busy/Conflict and produced no verified
+capacity result. The two guarded runs at that rate completed every writer with a Sync p99 of 11.19–11.30 ms.
+[Trial results, including incomplete attempts](samples/metaserver/afa47fe-publication-trials.csv)
+
+The cross-batch regression locks Group 17 on another connection. A second MS observes the old one-byte map
+and zero Seal tickets while the publisher waits. A malformed last proof also preserves that old state. Losing
+the successful COMMIT reply returns OutcomeUnknown. Replaying the same operation after restart yields the
+17-byte map and exactly 48 predecessor Seal tickets. Closing the tail brings the total to 51. This test uses
+three replicas and checks every logical byte against the corresponding Group.
+
+For a write-only steady run, one MS accepted 8,192 complete writer lifecycles at 127.99/s for 64.01 s.
+Sync p99 was 11.31 ms and Close p99 was 7.88 ms. It returned zero Sync conflicts. At the last Close, 904 of
+1,048,576 physical slots were outstanding. All finished 0.26 s later (16,316 verified slots/s including drain).
+An unpaced burst of 4,096 writers reached 1,345 lifecycles/s in its 3.05 s foreground phase.
+Its 524,288 physical slots took 29.49 s overall (17,778/s). For repeated advances of the same active tail,
+512 independent Blobs each published 128 distinct stripe-aligned positions at 14,688–14,734 Sync RPCs/s. These
+workloads distinguish foreground burst capacity, physical completion capacity and the cost of publishing fresh
+progress on an existing mapping. [Writer trials](samples/metaserver/afa47fe-publication-trials.csv)
+
+An independent CPU control used 4,096 fresh 16-Group publications, 64 callers, 32 MS workers and 32 foreground
+PG connections in all three runs. Unrestricted placement reached 2,089 Sync/s (MS 3.20 cores, PG 17.26).
+Restricting PG to eight logical CPUs on eight physical cores reduced throughput to 1,222/s, down 41.5%.
+Restricting the MS service threads to those eight CPUs and placing the writer driver on the other eight physical
+cores gave 2,126/s. For these publications PG concurrency and its write path constrain useful throughput before
+MS exhausts its CPU allocation. Measuring the standalone PG ceiling would require matching these transactions in a
+direct SQL workload.
+
+### Simultaneous map reads and Group publication
+
+The writers used 32 clients and offered 64 complete 4 GiB Blob lifecycles/s on one MS with 64 RPC workers
+and 64 foreground PG sessions. A second load process used 160 readers against 32 already closed Blobs.
+It checked the CRC and complete wire bytes of each map against the originating writer's recorded bindings.
+The sampler subtracted the embedded writer threads from MS process CPU. The external reader, other host work
+and reported hypervisor steal have separate columns. Service CPU is the sum of MS and the private PG process tree
+in the same full one-second intervals. [CPU windows](samples/metaserver/afa47fe-concurrent-cpu.csv)
+
+| Published map | Overlap (s) | Verified opens/s | Completed writers/s | Sync / Close p99 (ms) | MS / PG cores | MS + PG | Both drivers | Host busy |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 48 GiB, 192 Groups | 60.28 | 5,606 | 64.00 | 53.40 / 34.87 | 12.14 / 18.36 | 30.49 | 0.63 | 31.55 |
+| 128 GiB, 512 Groups | 63.33 | 2,340 | 63.77 | 81.82 / 61.21 | 12.52 / 18.38 | 30.90 | 0.42 | 31.82 |
+
+The two dedicated runs verified 344,000 and 160,000 map opens, respectively, and 524,288 physical slots each.
+Both observed zero steal. The two services occupied 95.3% and 96.6% of the 32 logical CPUs during overlap.
+At 128 GiB, 490,312 slots remained at the foreground barrier and the worker took a further 25.70 s to drain.
+
+The previous 48 GiB trial delivered 44.41 of the offered 64 writers/s with a Sync p99 of 2,124.45 ms.
+The current run delivered 64.00/s at 53.40 ms while serving 5,606 verified map opens/s. The previous reader
+issued 340,000 calls and the current reader issued 344,000. Both ran against one MS with the same resource settings.
+At the last Close, 419,600 physical slots still needed confirmation in the current run. After foreground
+completion the worker took 18.41 s to finish them. Sustained capacity requires a bounded queue under ongoing
+arrivals. [Prior trial](#synchronized-close-capacity) · [Per-trial rates and backlog](samples/metaserver/afa47fe-publication-trials.csv)
+
+### PostgreSQL waits and alternatives
+
+A separate PG sampling run on the statement-packing prototype observed 277 backends waiting on `BufferContent`
+during physical-task inserts and 138 during catalog inserts, counted across successive snapshots. WAL insertion waits also appeared on both statements. During repeated
+advances of a published tail the most frequent wait was on the authority and schema-version query. These are
+counts of backends seen by periodic samples. A wait on `BufferContent` identifies contention while accessing a
+shared buffer. It can occur with the entire database on tmpfs. [PG wait samples](samples/metaserver/afa47fe-postgres-waits.csv) ·
+[PostgreSQL 15 wait events](https://www.postgresql.org/docs/15/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW)
+
+| Experimental change | Observed result | Branch decision |
+|---|---|---|
+| Combine the fresh tail's reverse bindings with predecessor rows and reuse the already locked single-Group record | 1,922–1,951 fresh Sync/s in the control and 1,925–1,957 in the probe. For 128 successive real tail advances, 14,688–14,734 vs. 15,126–15,216 Sync/s. | Keep the existing statements. The gain on growing tails was about 3%. |
+| Eight hash partitions for lifecycle tasks by task ID | Fresh Sync rose from 1,948 to 1,985/s. Finishing the 262,144 physical slots took 87.1 s vs. 19.0 s in the unpartitioned control. | Keep the current table and indexes. |
+| Also hash the Group catalog by record key | 1,959 fresh Sync/s. Physical completion took 87.5 s. | Keep the current catalog. |
+| Acquire the schema-version row lock once and recheck authority before commit | 14,979 active-tail Syncs/s, about 2% above the control. | Keep the existing schema guard. |
+| Hold a shared relation lock on the schema-version table for guarded writers | A local PG function implementing the stronger lock reached 15,077 active-tail Syncs/s, about 2.5% above the control. It can block schema updates for other components. | Keep the component-scoped row lock. |
+
+### Verification
+
+Formatting and all 72 unit cases passed with Clang and libc++. The MS chaos runner passed 90 trials and the SDK
+runner passed 42. The RS and single-disk campaigns passed, and real-process cluster chaos passed all 19 scenarios,
+including disk return and writer takeover. Production installation, version checks, public C and C++ synchronous
+and asynchronous examples and the README random-read example passed. The local install test used the private
+`psql` launcher so its unpacked libpq was available after the test cleared the SDK process library path.
+
+### Reproduction
+
+Build both load generators and the RS with the normal PostgreSQL and Photon Release configuration. Each invocation
+needs a new output path. The first command times the publication RPCs. The second keeps an independent stream of
+verified 128 GiB map reads on the same listener while foreground writers create, open, Sync and Close 4 GiB Blobs.
+Every CPU sample in the second command requires active reader and writer processes and a stable set of writer threads.
+
+```sh
+cmake --build build --target metaserver_node_bench metaserver_map_rpc_bench kytestore_rootserver
+export KYTE_TEST_PG_DATA_ROOT=/dev/shm
+export KYTE_PG_IO_TIMEOUT_SECONDS=15 KYTE_PG_POOL_WAIT_MS=12000 PGGSSENCMODE=disable
+python3 tests/benchmarks/metaserver_node_postgres.py --build build --output groups.csv \
+  --workload publish --warmup-blobs 1 --blobs 2048 --clients 64 --groups-per-blob 16 \
+  --rpc-workers 32 --ms-pool-size 32 --physical-max-inflight 128 --rounds 1 \
+  --pg-shared-buffers-mib 1024 --pg-max-wal-mib 2048 --cpu-windows
+python3 tests/benchmarks/metaserver_node_postgres.py --build build --output overlap.csv \
+  --workload mixed --warmup-blobs 32 --blobs 4096 --clients 32 --arrival-blobs-per-second 64 \
+  --sync-before-close --concurrent-map-groups 512 --map-clients 160 --map-calls 160000 \
+  --rpc-workers 64 --ms-pool-size 64 --physical-max-inflight 128 --rounds 1 \
+  --pg-shared-buffers-mib 1024 --pg-max-wal-mib 2048 --cpu-windows
+```
 
 <a id="synchronized-close-capacity"></a>
 

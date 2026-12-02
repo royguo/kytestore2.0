@@ -2,6 +2,12 @@
 
 ## Single-MS capacity
 
+**2026-12-02, confirmed private Sync on `afa47fe`.** Two matched PostgreSQL trials published 16 Groups in one
+Sync for each of 2,048 independent writers. The row-locked path completed 1,929–1,956 publications/s, with zero
+Sync Busy/Conflict replies. The previous path completed 226–227/s. Each arm subsequently verified all 262,144
+physical slots per trial. Track physical completion separately from foreground publication when sizing the
+worker. [Batch publication and mixed-load CPU](../benchmarks/metaserver.md#private-sync-capacity)
+
 **2026-12-02, experiment on `f485335`.** Guarding a confirmed private Close by the operation,
 Blob, Session and granted Group rows removed 20,805 Close Busy/Conflict replies in 2,048 lifecycles
 at 96/s. The optional first writer path is confined to pristine private Blobs. One outstanding healthy
@@ -13,7 +19,7 @@ At 80 workers MS and PG occupied about 25 out of 32 logical CPUs on average.
 
 | Next experiment | Acceptance criterion |
 |---|---|
-| Close an already published private tail after Sync | With 16 Groups and an offered 96 Blobs/s, admitting one visible Group reduced Close p99 from 74.77 to 5.57 ms in a prototype. Check the Group under lock and race a clean Close against inspection, repair, session expiry, resize and replay. The 16-Group Sync still needs a separate publication analysis. |
+| Guard the confirmed private writer at Sync and Close | Implemented on the experiment branch. Reopen if a verified grant prefix requires retries for unrelated Blobs, a reader observes a partial publication or a replay duplicates physical work. [Close results](../benchmarks/metaserver.md#synchronized-close-capacity) · [Sync results](../benchmarks/metaserver.md#private-sync-capacity) |
 | Reduce the 128 per-slot tasks inserted by a 16-Group Close | Compare a durable per-Group Seal intent and deferred expansion with the existing slot rows. Preserve per-slot authority, target UID, missing-bit retries, generation checks, crash replay and GC. Measure WAL/Blob, foreground p99, verified slots/s and maximum overdue age. |
 | Make Group-local physical SQL concurrency production-ready | A 16-claimant prototype improved whole-run confirmation from 21,252 to 83,127 slots/s while Close p99 rose from 36.55 to 42.32 ms. Bound the idle and failed-claimant cost, aggregate per-disk admission and metrics, then test two MS processes, a failed disk and a returning disk. Review the latency budget before selecting a worker count. |
 | Verify deployment capacity | Compare sustained arrivals against the rate of confirmed slots on a storage-backed PostgreSQL primary and real SPDK AIO disks. Record the oldest due ticket, foreground p99, CPU on MS and PG, and vacuum cycles. |

@@ -1,0 +1,68 @@
+profile,wait_class,wait_event,current_statement,backend_samples
+where16,LWLock,BufferContent,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",277
+where16,LWLock,BufferContent,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",138
+where16,running,running,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",111
+where16,running,running,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",93
+where16,LWLock,WALInsert,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",61
+where16,LWLock,WALInsert,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",55
+where16,Lock,extend,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",27
+where16,running,running,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",17
+where16,running,running,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,12
+where16,running,running,"SELECT record_key,body FROM ms_records WHERE namespace_id=$1 A",5
+where16,Client,ClientRead,SELECT body FROM ms_records WHERE namespace_id=$1 AND record_k,5
+where16,Client,ClientRead,"SELECT record_key,body FROM ms_records WHERE namespace_id=$1 A",5
+where16,Client,ClientRead,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",4
+where16,LWLock,WALBufMapping,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",3
+where16,running,running,SELECT body FROM ms_records WHERE namespace_id=$1 AND record_k,3
+where16,LWLock,WALInsert,"SELECT record_key,body FROM ms_records WHERE namespace_id=$1 A",3
+where16,Client,ClientRead,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",3
+where16,Client,ClientRead,COMMIT,2
+where16,running,running,SELECT CAST(EXTRACT(EPOCH FROM statement_timestamp())*1000000 ,2
+where16,LWLock,BufferContent,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",2
+where16,LWLock,WALInsert,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",1
+where16,LWLock,WALBufMapping,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",1
+where16,LWLock,WALInsert,SELECT body FROM ms_records WHERE namespace_id=$1 AND record_k,1
+where16,Client,ClientRead,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,1
+where16,LWLock,BufferContent,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,1
+where16,Client,ClientRead,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",1
+where16,IO,DataFileExtend,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",1
+where16,running,running,BEGIN ISOLATION LEVEL READ COMMITTED,1
+where16,LWLock,WALWrite,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,1
+where16,IO,WALInitWrite,COMMIT,1
+where16,LWLock,WALWrite,COMMIT,1
+whereactive,LWLock,BufferContent,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,374
+whereactive,running,running,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",162
+whereactive,running,running,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,151
+whereactive,running,running,SELECT body FROM ms_records WHERE namespace_id=$1 AND record_k,115
+whereactive,running,running,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",80
+whereactive,running,running,COMMIT,28
+whereactive,LWLock,BufferContent,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",25
+whereactive,running,running,SELECT CAST(EXTRACT(EPOCH FROM statement_timestamp())*1000000 ,19
+whereactive,LWLock,WALInsert,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",18
+whereactive,LWLock,BufferContent,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",13
+whereactive,running,running,BEGIN ISOLATION LEVEL READ COMMITTED,12
+whereactive,IPC,ProcArrayGroupUpdate,COMMIT,12
+whereactive,Client,ClientRead,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,11
+whereactive,LWLock,BufferContent,SELECT body FROM ms_records WHERE namespace_id=$1 AND record_k,10
+whereactive,running,running,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",10
+whereactive,LWLock,WALInsert,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",9
+whereactive,LWLock,WALInsert,SELECT body FROM ms_records WHERE namespace_id=$1 AND record_k,9
+whereactive,LWLock,WALInsert,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",8
+whereactive,LWLock,BufferContent,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",7
+whereactive,LWLock,WALInsert,COMMIT,7
+whereactive,LWLock,WALInsert,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,6
+whereactive,Client,ClientRead,COMMIT,6
+whereactive,LWLock,ProcArray,COMMIT,4
+whereactive,Client,ClientRead,"INSERT INTO ms_records(namespace_id,record_key,body) VALUES($1",3
+whereactive,Client,ClientRead,SELECT body FROM ms_records WHERE namespace_id=$1 AND record_k,3
+whereactive,Client,ClientRead,"INSERT INTO ms_records(namespace_id,record_key,body) SELECT $1",2
+whereactive,running,running,"SELECT task_id,blob_id,group_id,action,decision_revision,place",2
+whereactive,LWLock,WALWrite,COMMIT,2
+whereactive,IO,WALWrite,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,2
+whereactive,running,running,"UPDATE ms_task_chunk_lifecycle SET available_at_us=$1,claim_ow",2
+whereactive,running,running,"UPDATE ms_task_chunk_lifecycle SET available_at_us=NULL,last_e",2
+whereactive,running,running,"SELECT record_key,body FROM ms_records WHERE namespace_id=$1 A",2
+whereactive,IPC,ProcArrayGroupUpdate,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,2
+whereactive,LWLock,WALWrite,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,1
+whereactive,LWLock,WALBufMapping,"INSERT INTO ms_task_chunk_lifecycle(namespace_id,task_id,blob_",1
+whereactive,LWLock,ProcArray,SELECT CASE WHEN pg_is_in_recovery() OR current_setting('trans,1
