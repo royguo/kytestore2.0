@@ -374,6 +374,30 @@ class SqlTransaction final : public Transaction {
     if (rows.size() != busy.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "missing work claim dependency"}};
     return busy;
   }
+  void EraseGroupKeys(std::span<const StoreKey> keys, uint64_t blob) override {
+    if (keys.size() <= 1 || !db_.Postgres()) return Transaction::EraseGroupKeys(keys, blob);
+    // Borrow stable binary encodings for one primary-key lookup per element. RETURNING lists only rows
+    // actually removed, including when a key was already absent or appeared twice in the input.
+    std::vector<std::string> encoded;
+    std::vector<std::string_view> params;
+    encoded.reserve(keys.size());
+    params.reserve(keys.size());
+    for (const auto& key : keys) {
+      if (key.table != Table::Group && (key.table != Table::Mapping || key.owner != blob)) RecordFormat::Invalid();
+      BeforeWrite(key);
+      params.emplace_back(encoded.emplace_back(RowCodec::Key(key)));
+    }
+    SqlRows rows;
+    Require(db_.WriteReturning(
+        "WITH removed AS (DELETE FROM ms_records WHERE namespace_id=? AND record_key=ANY(?::bytea[]) "
+        "RETURNING record_key) SELECT record_key FROM removed",
+        {ns_, metastore::SqlByteArray{params}}, rows));
+    for (const auto& key : keys) cache_.insert_or_assign(key, std::nullopt);
+    for (const auto& row : rows) {
+      if (row.size() != 1 || !row[0]) RecordFormat::Invalid();
+      RecordErase(RowCodec::ReadKey(*row[0]), {blob});
+    }
+  }
   void EraseReady(std::span<const StoreKey> keys) override {
     if (keys.empty()) return;
     if (DerivedTaskIndexes()) RecordFormat::Invalid();

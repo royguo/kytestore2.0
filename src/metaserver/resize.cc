@@ -84,6 +84,8 @@ void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end, RangeRelease* re
     if (mappings.empty()) break;
     auto groups = ReadReferencedGroups(tx, mappings);
     StorePage jobs;
+    std::vector<StoreKey> released;
+    released.reserve(mappings.size());
     std::vector<GroupRecord> detached;
     for (size_t i = 0; i < groups.size(); ++i) {
       auto& g = groups[i];
@@ -100,8 +102,9 @@ void Service::Cut(Transaction& tx, BlobRecord& b, uint64_t end, RangeRelease* re
         jobs.emplace_back(StoreKey{Table::Detached, id, group_id}, group_id);
         detached.push_back(std::move(g));
       }
-      tx.Erase(mappings[i].first);
+      released.push_back(std::move(mappings[i].first));
     }
+    tx.EraseGroupKeys(released, id);
     if (!jobs.empty()) {
       tx.InsertNew(std::move(jobs));
       tx.SaveGroups(std::move(detached));

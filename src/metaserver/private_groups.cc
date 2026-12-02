@@ -272,6 +272,8 @@ void Service::SealPrivateBatch(Transaction& tx, BlobRecord& b, std::span<GroupRe
 }
 
 void Service::RetireGrants(Transaction& tx, BlobRecord& b, size_t started) {
+  std::vector<StoreKey> unused;
+  if (started < b.grants.size()) unused.reserve(b.grants.size() - started);
   for (size_t i = 0; i < b.grants.size(); ++i) {
     const auto id = b.grants[i];
     if (i < started) {
@@ -279,10 +281,11 @@ void Service::RetireGrants(Transaction& tx, BlobRecord& b, size_t started) {
       MaterializeBindings(tx, g);
       Retire(tx, g);
     } else {
-      // The owner closed after draining Create and supplied its dispatch watermark. This ID stays burned.
-      tx.Erase({Table::Group, id}, {b.state.blob.low, id});
+      // Only the suffix past the owner's drained Create watermark was never dispatched. Its IDs stay burned.
+      unused.push_back({Table::Group, id});
     }
   }
+  tx.EraseGroupKeys(unused, b.state.blob.low);
   b.grants.clear();
 }
 

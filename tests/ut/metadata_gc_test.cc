@@ -64,7 +64,46 @@ void PostgresCatalogTaskContract(Fixture& f, MetadataStore& store) {
   }));
 }
 
+static void ExactGroupKeyRemoval(Fixture& f, MetadataStore& store) {
+  constexpr uint64_t blob = 95678;
+  const StoreKey keep{Table::Mapping, blob, 0}, first{Table::Mapping, blob, 4}, second{Table::Mapping, blob, 8};
+  const std::array keys{first, second, first, StoreKey{Table::Mapping, blob, 12}};
+  GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    for (const auto& key : {keep, first, second}) tx.Put(key, uint64_t{11});
+    return {};
+  }));
+  StderrCapture capture;
+  GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    assert(tx.Find(first));
+    tx.EraseGroupKeys(keys, blob);
+    assert(!tx.Find(first) && !tx.Find(second) && tx.Find(keep));
+    tx.DiscardWrites();
+    assert(tx.Find(first) && tx.Find(second));
+    return {};
+  }));
+  GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.EraseGroupKeys(keys, blob);
+    tx.EraseGroupKeys(keys, blob);  // A replay must not generate additional removal log entries.
+    tx.Put(first, uint64_t{17});
+    return {};
+  }));
+  const auto logs = capture.Finish();
+  std::istringstream lines(logs);
+  unsigned removed = 0;
+  for (std::string line; std::getline(lines, line);) {
+    if (line.find("family=mapping owner=95678 ") == line.npos) continue;
+    assert(line.find(" index=4 ") != line.npos || line.find(" index=8 ") != line.npos);
+    ++removed;
+  }
+  assert(removed == 2);
+  GcOk(store.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+    assert(tx.Required<uint64_t>(keep) == 11 && tx.Required<uint64_t>(first) == 17 && !tx.Find(second));
+    return {};
+  }));
+}
+
 void MetadataGcContract(Fixture& f, MetadataStore& store) {
+  ExactGroupKeyRemoval(f, store);
   // The in-memory and SQL backends exercise the same lifecycle, physical evidence and post-commit logs.
   StderrCapture capture;
   BlobCreateOptions options{65536, ReplicaType::Replica, "gc/reused", {}, 3};

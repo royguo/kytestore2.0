@@ -325,6 +325,11 @@ class Transaction {
   virtual std::vector<StoreKey> Keys(const StoreKey& first, const StoreKey& last, size_t limit,
                                      bool reverse = false) const;
   void Erase(const StoreKey&, const RemovalIdentity& = {});
+  // Remove exact Group or Mapping keys belonging to an already validated Blob mutation. Missing keys are
+  // idempotent. Each existing row retains its own post-commit audit entry, including the owning Blob ID.
+  virtual void EraseGroupKeys(std::span<const StoreKey> keys, uint64_t blob) {
+    for (const auto& key : keys) Erase(key, {blob});
+  }
   void LogicalRemoval(uint64_t blob);
   void DiscardWrites();
   MetadataRemovalLog TakeRemovalLog() noexcept { return std::move(removals_); }
