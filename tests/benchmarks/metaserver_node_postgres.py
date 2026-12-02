@@ -158,6 +158,8 @@ def run_trial(build, env, options, pg_pid):
         if options.workload.startswith("reclaim-"):
             benchmark_env.update(KYTE_BENCH_RECLAIM_BLOBS=str(options.reclaim_blobs),
                                  KYTE_BENCH_RECLAIM_LEASE_MS=str(options.reclaim_lease_ms))
+        if options.reclaim_full_writers:
+            benchmark_env["KYTE_BENCH_RECLAIM_FULL_WRITERS"] = "1"
         if options.concurrent_map_groups:
             manifest = Path(fixtures.enter_context(tempfile.TemporaryDirectory(prefix="ms-rpc-maps-"))) / "maps"
             benchmark_env.update(KYTE_BENCH_CONCURRENT_MAP_MANIFEST=str(manifest),
@@ -287,6 +289,8 @@ def main():
                         help="register this many storage nodes with 16 simulated disks each")
     parser.add_argument("--reclaim-blobs", type=int, choices=range(1, 129), default=4,
                         help="closed Blobs to retire concurrently with foreground Close RPCs on a reclaim workload")
+    parser.add_argument("--reclaim-full-writers", action="store_true",
+                        help="pace full writer lifecycles and release victims throughout the same foreground window")
     parser.add_argument("--reclaim-lease-ms", type=int, default=2000,
                         help="claim lease during a reclaim workload, in milliseconds")
     parser.add_argument("--verify-session-gc", action="store_true",
@@ -324,6 +328,8 @@ def main():
     parser.add_argument("--expected-mib", type=int, help="Blob size hint in MiB, requires an explicit group window")
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
+    if args.reclaim_full_writers and not (args.workload.startswith("reclaim-") and args.arrival_blobs_per_second):
+        parser.error("--reclaim-full-writers requires a paced reclamation workload")
     if args.workload.startswith("reclaim-") and (args.ms_instances != 1 or
                                                   not 1 <= args.reclaim_lease_ms <= 86400000 or args.cpu_windows):
         parser.error("reclamation uses a single MS, a bounded claim lease and per-phase queue samples")
@@ -379,7 +385,8 @@ def main():
                              stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,
                              pg_max_wal_mib=args.pg_max_wal_mib, **row)
                 if args.workload.startswith("reclaim-"):
-                    entry.update(reclaim_blobs=args.reclaim_blobs, reclaim_lease_ms=args.reclaim_lease_ms)
+                    entry.update(reclaim_blobs=args.reclaim_blobs, reclaim_lease_ms=args.reclaim_lease_ms,
+                                 reclaim_full_writers=int(args.reclaim_full_writers))
                 entry["physical_claim_workers"] = args.physical_claim_workers
                 entry["disk_delay_us"] = args.disk_delay_us
                 if args.groups_per_blob is not None:

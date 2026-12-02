@@ -398,19 +398,34 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
   return std::accumulate(driver_cpu.begin(), driver_cpu.end(), 0.0);
 }
 
-// Publish full Blobs and open a separate set of short writers before timing. The real catalog and physical
-// workers retire the released Groups while the RPC clients close the short writers at the configured arrival rate.
+static void PrintRpcTimes(std::span<const Handle> writers) {
+  std::map<std::string_view, std::vector<double>> samples;
+  for (const auto& h : writers)
+    for (const auto& [op, times] : h.rpc_us) samples[op].insert(samples[op].end(), times.begin(), times.end());
+  for (auto& [op, times] : samples) {
+    std::ranges::sort(times);
+    const double seconds = std::accumulate(times.begin(), times.end(), 0.0) / 1e6;
+    std::cout << op << ',' << times.size() << ',' << seconds << ",," << times[(times.size() - 1) / 2] << ','
+              << times[(99 * times.size() - 1) / 100] << '\n';
+  }
+}
+
+// Publish and Seal the victims before timing. Short foreground writers close pre-opened handles. Full writers
+// publish every Group while a second client releases victims at the requested fraction of the offered writer rate.
 static void MeasureReclamation(Workload& writers, SqlMetadataStore& store, Service& service, ReadyDisks& disks,
                                const Call& call, const kyte::metastore::MetaStoreOptions& options, bool prefix,
                                size_t released, unsigned clients, unsigned foreground, unsigned rate) {
+  const bool full = std::getenv("KYTE_BENCH_RECLAIM_FULL_WRITERS") != nullptr;
+  Require(!full || rate, "full writer reclamation requires a paced workload");
   std::vector<Handle> victims(released), others(foreground);
   Measure("", clients, released, [&](size_t i) { writers.Lifecycle(victims[i], i); });
-  Measure("", clients, foreground, [&](size_t i) {
-    auto& h = others[i];
-    writers.Create(h, i + released);
-    writers.Session(h);
-    writers.Open(h);
-  });
+  if (!full)
+    Measure("", clients, foreground, [&](size_t i) {
+      auto& h = others[i];
+      writers.Create(h, i + released);
+      writers.Session(h);
+      writers.Open(h);
+    });
   std::set<uint64_t> expected;
   size_t groups = 0;
   Check(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
@@ -434,21 +449,41 @@ static void MeasureReclamation(Workload& writers, SqlMetadataStore& store, Servi
   Check(observer.Acquire(db));
   const auto start = Clock::now();
   auto seconds = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };
-  for (size_t i = 0; i < victims.size(); ++i) {
-    const Mutation m{call, {UINT64_MAX - 5, i + 1}};
-    if (prefix) {
-      Decision<std::monostate> result;
-      Check(service.DeleteBlob(m, victims[i].id, result));
-      Require(std::holds_alternative<std::monostate>(result), "closed Blob deletion should be final");
-    } else {
-      Decision<AdoptedEnd> result;
-      Check(service.TruncateBlob(m, victims[i].id, 0, result));
-      Require(std::get<AdoptedEnd>(result).adopted_end == 0, "suffix cut did not publish an empty Blob");
+  unsigned release_retries = 0;
+  auto submit = [&] {
+    for (size_t i = 0; i < victims.size(); ++i) {
+      if (full) {
+        const auto delay = std::chrono::duration<double>((i + 0.5) * foreground / (double(released) * rate));
+        std::this_thread::sleep_until(start + delay);
+      }
+      const Mutation m{call, {UINT64_MAX - 5, i + 1}};
+      // Keep the operation ID stable when PG aborts a serializable transaction under foreground load.
+      const auto deadline = Clock::now() + std::chrono::microseconds(call.timeout_us);
+      for (;;) {
+        kyte::meta::Status status;
+        if (prefix) {
+          Decision<std::monostate> result;
+          status = service.DeleteBlob(m, victims[i].id, result);
+          if (status.ok())
+            Require(std::holds_alternative<std::monostate>(result), "closed Blob deletion should be final");
+        } else {
+          Decision<AdoptedEnd> result;
+          status = service.TruncateBlob(m, victims[i].id, 0, result);
+          if (status.ok())
+            Require(std::get<AdoptedEnd>(result).adopted_end == 0, "suffix cut did not publish an empty Blob");
+        }
+        if (status.ok()) break;
+        if (status.code != KYTESTORE_BUSY || Clock::now() >= deadline) Check(status);
+        ++release_retries;
+        std::this_thread::sleep_for(std::chrono::microseconds(250));
+      }
     }
-  }
+  };
+  if (!full) submit();
   // Observe both queues in one PG snapshot. GC may already have removed a completed ticket. An empty
   // due index and the exact set of independently observed CS UIDs remain valid after catalog collection.
   auto background = std::async(std::launch::async, [&] {
+    if (full) submit();
     double retired = 0, oldest = 0;
     do {
       kyte::metastore::SqlRows rows;
@@ -468,8 +503,15 @@ static void MeasureReclamation(Workload& writers, SqlMetadataStore& store, Servi
     throw std::runtime_error("reclamation failed to confirm all original disk instances");
   });
   std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
-  Measure(
-      "foreground_close", clients, foreground, [&](size_t i) { writers.Close(others[i]); }, rate);
+  if (full) {
+    Measure(
+        "foreground_lifecycle", clients, foreground, [&](size_t i) { writers.Lifecycle(others[i], i + released); },
+        rate);
+    PrintRpcTimes(others);
+  } else {
+    Measure(
+        "foreground_close", clients, foreground, [&](size_t i) { writers.Close(others[i]); }, rate);
+  }
   const auto [retired, complete, oldest] = background.get();
   Check(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
     for (const auto& h : victims) {
@@ -481,8 +523,17 @@ static void MeasureReclamation(Workload& writers, SqlMetadataStore& store, Servi
     }
     return {};
   }));
+  if (full) {
+    const auto target = expected.size() + foreground * (expected.size() / released);
+    while (service.PhysicalSnapshot().seal_receipts != target) {
+      Require(Clock::now() < timeout, "foreground writer Seal drain timed out");
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    std::cout << "confirmed_writer_seals," << target - expected.size() << ",,,,\n";
+  }
   std::cout << "retire_groups," << groups << ',' << retired << ',' << groups / retired << ",,\n"
             << "complete_deletes," << expected.size() << ',' << complete << ',' << expected.size() / complete << ",,\n"
+            << "release_busy_retries," << release_retries << ",,,,\n"
             << "oldest_due_sample_seconds,," << oldest << ",,,\n";
 }
 
@@ -830,15 +881,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   // Export the writers' original bindings only after every Group and physical Seal has been verified.
   // A separate load process can use these facts to check what the restarted MS publishes.
   if (const auto* path = std::getenv("KYTE_BENCH_MAP_MANIFEST")) WriteManifest(path, writers);
-  std::map<std::string_view, std::vector<double>> samples;
-  for (const auto& h : writers)
-    for (const auto& [op, times] : h.rpc_us) samples[op].insert(samples[op].end(), times.begin(), times.end());
-  for (auto& [op, times] : samples) {
-    std::ranges::sort(times);
-    const double seconds = std::accumulate(times.begin(), times.end(), 0.0) / 1e6;
-    std::cout << op << ',' << times.size() << ',' << seconds << ",," << times[(times.size() - 1) / 2] << ','
-              << times[(99 * times.size() - 1) / 100] << '\n';
-  }
+  PrintRpcTimes(writers);
   std::cout << "sync_conflicts,"
             << delta(foreground_metrics,
                      "kytestore_metaserver_rpc_requests_total{operation=\"sync\",outcome=\"busy_conflict\"}")
