@@ -131,6 +131,7 @@ struct Fixture {
 namespace kytestore::tests::metaserver_service {
 void IdAllocatorContract();
 void SealWorkerContract();
+void LocalGroupClaimContract();
 void GroupBucketClaimContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);
 void ConcurrentWorkerSealContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);
 void GroupDecisionContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&);

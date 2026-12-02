@@ -246,11 +246,32 @@ static void IndependentWorkClaims(MetaStoreOptions config) {
     Fixture f(writer, claimant, scope);
     f.call.timeout_us = 10'000'000;
     f.options.claim_lease_us = 30'000'000;
+    f.options.id_batch_size = 1024;
+    f.options.id_low_watermark = 1;
     f.Restart();
     const auto blob = f.SeedSealedGroup("locked");
-    f.SeedSealedGroup("independent");
+    f.Restart();  // The second Group receives a fresh ID range in a different catalog bucket.
+    const auto other_blob = f.SeedSealedGroup("independent");
     ReadView view;
     Ok(f.a->GetChunks(f.call, blob, {0, 1}, view));
+    if (table == Table::Group) {
+      ReadView other;
+      Ok(f.a->GetChunks(f.call, other_blob, {0, 1}, other));
+      const auto left = GroupClaimPolicy::Bucket(view.chunks.front().plan.key.chunk_id);
+      const auto right = GroupClaimPolicy::Bucket(other.chunks.front().plan.key.chunk_id);
+      assert(left != right);
+      // Keep the first page locked while a separate MS scans both buckets. Filtering after the
+      // global FOR UPDATE would inadvertently hide the second Group from this independent caller.
+      Ok(writer.RunWorkClaim(f.call, [&](Transaction& first) -> Status {
+        const StoreKey start{Table::Ready}, end{Table::Ready, first.NowMicros(), UINT64_MAX};
+        assert(first.ReadyPage(start, end, 64, left).size() == 3);
+        return claimant.RunWorkClaim(f.call, [&](Transaction& peer) -> Status {
+          assert(peer.ReadyPage(start, end, 64, left).empty());
+          assert(peer.ReadyPage(start, end, 64, right).size() == 3);
+          return {};
+        });
+      }));
+    }
     StoreKey target{table, view.chunks.front().plan.key.chunk_id};
     if (table == Table::Work)
       Ok(writer.Run(f.call, false, [&](Transaction& tx) -> Status {
