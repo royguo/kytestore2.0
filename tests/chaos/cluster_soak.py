@@ -113,18 +113,22 @@ def disk_space(cluster):
 
 def space_barrier(cluster, initial=None):
     deadline = time.monotonic() + 150
+    unfinished = "not sampled"
     while time.monotonic() < deadline:
         cluster.check_live()
         rows = disk_space(cluster)
         if rows and all(not (v["logical"] or v["physical"] or v["pending"]) for v in rows.values()):
             if not initial or rows == initial:
-                pending = sql(cluster.env, "SELECT count(*) FILTER(WHERE unique_id<>0),count(*) FILTER(WHERE unique_id=0) "
-                                           "FROM ms_task_chunk_lifecycle WHERE available_at_us IS NOT NULL")
-                bound, unbound = map(int, pending.split("|"))
-                if not bound:
-                    return rows, unbound
+                # Only an unbound InspectCreation may survive an empty disk. Its creation tag still fences
+                # a delayed private Create. Every other outstanding operation must have drained.
+                unfinished = sql(cluster.env, "SELECT action,unique_id=0,count(*) FROM ms_task_chunk_lifecycle "
+                                              "WHERE available_at_us IS NOT NULL GROUP BY action,unique_id=0")
+                counts = {tuple(row.split("|")[:2]): int(row.split("|")[2]) for row in unfinished.splitlines()}
+                probes = counts.pop(("5", "t"), 0)  # ReplicaWork::InspectCreation
+                if not counts:
+                    return rows, probes
         time.sleep(.7)
-    raise TimeoutError(f"physical work or disk capacity did not converge: {rows}")
+    raise TimeoutError(f"physical work or disk capacity did not converge: disks={rows}, tasks={unfinished}")
 
 
 def run(args, build, output):

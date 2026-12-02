@@ -97,7 +97,15 @@ class SoakClient {
     Require(in && in.peek() == EOF, "short or trailing external model");
     Verify();
     CheckName(name_, true);
+    // Every earlier Blob under this actor's prefix was acknowledged as removed before the outage.
+    BlobListPage page;
+    Retry("list_prefix", [&] { return observer_.ListBlobs(prefix_, {}, 2, page); });
+    Require(!page.has_more && page.entries.size() == 1 && page.entries.front().name == name_ &&
+                Equal(page.entries.front().id, id_),
+            "cold prefix retained or resurrected an old binding");
     Retire(false);
+    Retry("list_prefix", [&] { return observer_.ListBlobs(prefix_, {}, 1, page); });
+    Require(!page.has_more && page.entries.empty(), "cold delete retained a visible binding");
     std::cout << "COLD " << length - first_ << std::endl;
   }
 
