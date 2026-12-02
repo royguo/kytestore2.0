@@ -374,14 +374,29 @@ static void SealReceiptWrites(MetaStoreOptions config) {
   Fixture f(writer, peer, scope);
   f.options.claim_lease_us = 30'000'000;
   f.Restart();
+  SqlPool admin(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(admin.Acquire(db));
+  // Force the serialization loss seen when a background ID refill won during setup. A sequence survives
+  // rollback so the retry can succeed. The receipt assertions below still count the exact changed rows.
+  Ok(db->Admin("CREATE SEQUENCE seed_group_attempt"));
+  Ok(
+      db->Admin("CREATE FUNCTION abort_first_seed_group() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN "
+                "IF nextval('seed_group_attempt')=1 THEN RAISE EXCEPTION USING ERRCODE='40001', "
+                "MESSAGE='could not serialize access due to concurrent update'; END IF; RETURN NEW; END $$"));
+  Ok(
+      db->Admin("CREATE TRIGGER abort_seed_group BEFORE UPDATE ON ms_records FOR EACH ROW "
+                "WHEN (NEW.namespace_id=7476 AND get_byte(NEW.record_key,0)=6) "
+                "EXECUTE FUNCTION abort_first_seed_group()"));
   f.SeedSealedGroup("seal-receipt-writes");
+  SqlRows attempts;
+  Ok(db->Query("SELECT last_value FROM seed_group_attempt", {}, attempts));
+  assert(attempts.size() == 1 && std::stoull(*attempts.front().front()) >= 2 && f.chunks.units.size() == 3);
+  Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER abort_seed_group"));
   std::vector<ReplicaWork> work;
   Ok(f.a->ClaimWork(f.call, "owner", 3, work));
   assert(work.size() == 3);
   const auto group = work.front().target.chunk.chunk_id;
-  SqlPool admin(config);
-  std::unique_ptr<SqlSession> db;
-  Ok(admin.Acquire(db));
   auto versions = [&] {
     SqlRows rows;
     Ok(

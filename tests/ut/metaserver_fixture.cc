@@ -461,24 +461,29 @@ void Fixture::Restart() {
 Mutation Fixture::Mut() { return {call, {1, ++sequence}}; }
 // Create and close one published Replica3 group. Its three seal tickets remain eligible for workers.
 BlobId Fixture::SeedSealedGroup(const std::string& name) {
-  const auto check = [](const Status& s) {
+  const auto mutate = [&](const auto& action) {
+    const auto op = Mut();
+    const auto s = RetryConcurrentUpdate([&] { return action(op); });
     if (!s.ok()) throw std::runtime_error(s.message);
   };
   BlobId id;
-  check(a->CreateBlob(Mut(), {65536, ReplicaType::Replica, name, {}, 3}, id));
+  mutate([&](const Mutation& op) { return a->CreateBlob(op, {65536, ReplicaType::Replica, name, {}, 3}, id); });
   SessionLease lease;
-  check(a->CreateSession(Mut(), name, lease));
+  mutate([&](const Mutation& op) { return a->CreateSession(op, name, lease); });
   Decision<WriteView> opened;
-  check(a->OpenWrite(Mut(), id, lease.session_id, opened));
+  mutate([&](const Mutation& op) { return a->OpenWrite(op, id, lease.session_id, opened); });
   const auto& writer = std::get<WriteView>(opened);
   const auto& p = writer.candidate.value();
   WriterPosition pos{writer.owner, writer.view.state.map_version, 0};
   CommittedChunkGroup committed;
-  check(a->CommitChunkGroup(Mut(), {{pos, {}}, p.plan.key, {}, chunks.CreateUnits(p)}, committed));
+  // An aborted catalog transaction can be replayed under its original operation ID. Physical Create and
+  // Append already happened exactly once and their evidence must survive that retry.
+  const auto units = chunks.CreateUnits(p);
+  mutate([&](const Mutation& op) { return a->CommitChunkGroup(op, {{pos, {}}, p.plan.key, {}, units}, committed); });
   pos.map_version = committed.map_version;
   auto proof = chunks.Write(committed.active, std::string(4096, 's'));
   Decision<AdoptedEnd> end;
-  check(a->CloseWriter(Mut(), {pos, proof}, end));
+  mutate([&](const Mutation& op) { return a->CloseWriter(op, {pos, proof}, end); });
   return id;
 }
 void Fixture::ExpireClaims() {
