@@ -81,7 +81,7 @@ if(KYTE_TEST_POSTGRES_INTEGRATION)
       target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_FIO_TOOL="${PROJECT_BINARY_DIR}/fio_tool")
     endif()
   endif()
-  target_sources(kytestore_ut PRIVATE postgres_metastore_test.cc)
+  target_sources(kytestore_ut PRIVATE postgres_metastore_test.cc postgres_session_gc_test.cc)
   target_link_libraries(kytestore_ut PRIVATE PostgreSQL::PostgreSQL)
   target_link_options(kytestore_ut PRIVATE -Wl,--wrap=PQgetResult -Wl,--wrap=PQsendQueryParams
     -Wl,--wrap=PQsendPrepare -Wl,--wrap=PQsendQueryPrepared)

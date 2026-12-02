@@ -190,9 +190,9 @@ class SqlTransaction final : public Transaction {
     }
     if (CatalogTasks::Owns(first.table)) {
       StorePage page;
-      const auto lock = keys_only                                              ? std::string_view{}
-                        : access_ == MetadataStore::Access::CatalogMaintenance ? " FOR UPDATE SKIP LOCKED"
-                                                                               : RowLock();
+      const bool skip_busy = access_ == MetadataStore::Access::CatalogMaintenance ||
+                             (access_ == MetadataStore::Access::GcPage && first.table == Table::GcDue);
+      const auto lock = keys_only ? std::string_view{} : skip_busy ? " FOR UPDATE SKIP LOCKED" : RowLock();
       Require(CatalogTasks::Range(db_, ns_, first, last, limit, reverse, lock, page));
       return page;
     }
@@ -289,6 +289,37 @@ class SqlTransaction final : public Transaction {
     return affected != 0;
   }
   void InsertNew(StorePage rows) override { WriteRows(std::move(rows), false); }
+  bool CloseIdleSession(uint64_t id, const SessionRecord& session) override {
+    if (!db_.Postgres()) return Transaction::CloseIdleSession(id, session);
+    if (session.closed) return false;
+    const StoreKey key{Table::Session, id}, expiry{Table::SessionExpiry, session.expires, id};
+    const SessionRecord closed{session.expires, session.renew_sn, true};
+    BeforeWrite(key);
+    if (!CatalogTasks::CloseIdleSession(db_, ns_, id, closed)) return false;
+    cache_[key] = closed;
+    RecordErase(expiry, {});
+    return true;
+  }
+  size_t CollectIdleSessions(StorePage& due) override {
+    if (!db_.Postgres() || due.empty()) return 0;
+    if (access_ != MetadataStore::Access::GcPage) RecordFormat::Invalid();
+    auto collected = CatalogTasks::CollectIdleSessions(db_, ns_, NowMicros(), due);
+    if (collected.empty()) return 0;
+    std::sort(collected.begin(), collected.end());
+    const auto erased = std::erase_if(due, [&](const auto& entry) {
+      const auto& key = entry.first;
+      if (key.name.size() != 1 || key.name[0] != char(Table::Session) ||
+          !std::binary_search(collected.begin(), collected.end(), key.index))
+        return false;
+      const StoreKey session{Table::Session, key.index};
+      cache_.erase(session);
+      RecordErase(session, {});
+      RecordErase(key, {});
+      return true;
+    });
+    if (erased != collected.size()) RecordFormat::Invalid();
+    return erased;
+  }
   void RescheduleCatalog(const StoreKey& old_key, const StoreKey& new_key, uint64_t progress) override {
     if (!db_.Postgres()) return Transaction::RescheduleCatalog(old_key, new_key, progress);
     BeforeWrite(old_key);
@@ -499,7 +530,8 @@ class SqlTransaction final : public Transaction {
   }
   bool RequiresFullRollback() const {
     using Access = MetadataStore::Access;
-    return access_ == Access::ClaimWork || access_ == Access::SealReceipts || access_ == Access::WriterPublication;
+    return access_ == Access::ClaimWork || access_ == Access::SealReceipts || access_ == Access::WriterPublication ||
+           access_ == Access::GcWrite || access_ == Access::GcPage;
   }
   StoreRow Decode(const StoreKey& key, std::string_view encoded, std::string_view body) const {
     read_bytes_ += body.size();
@@ -720,6 +752,12 @@ Status SqlMetadataStore::Background(const Call& call, bool writable,
                                     const std::function<Status(Transaction&)>& action) {
   return Execute(call, writable ? Access::GcWrite : Access::GcRead, action);
 }
+Status SqlMetadataStore::RunGcPage(const Call& call, const std::function<Status(Transaction&)>& action) {
+  // An owner can be acquired only under a live Session lock. Closed Sessions cannot be reopened;
+  // their exact locked rows and GC tickets are sufficient to retire them at READ COMMITTED.
+  if (!postgres_) return Background(call, true, action);
+  return Execute(call, Access::GcPage, action, SqlSession::Isolation::ReadCommittedWrite);
+}
 Status SqlMetadataStore::RunWriterPublication(const Call& call, const std::function<Status(Transaction&)>& action) {
   // OpenWrite locks the same Session row before inserting an OwnerBlob. At READ COMMITTED the
   // subsequent last-owner lookup sees all owners committed before we acquired that session lock.
@@ -740,6 +778,7 @@ metastore::SqlPool& SqlMetadataStore::PoolFor(Access access) {
     case Access::CatalogMaintenance:
     case Access::GcRead:
     case Access::GcWrite:
+    case Access::GcPage:
       return background_pool_;
     default:
       return pool_;

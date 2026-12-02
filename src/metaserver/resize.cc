@@ -146,8 +146,7 @@ Status Service::Truncate(const Mutation& m, BlobId id, uint64_t end, const Write
       if (!s.ok()) return s;
       if (end >= b.state.sealed_prefix_end)
         return {KYTESTORE_OUT_OF_RANGE, "writer surrender requires a shortening cut"};
-      if (tx.Range({Table::OwnerBlob, owner.session_id}, {Table::OwnerBlob, owner.session_id, UINT64_MAX}, 1).empty())
-        EndSession(tx, owner.session_id, tx.Required<SessionRecord>({Table::Session, owner.session_id}));
+      tx.CloseIdleSession(owner.session_id, tx.Required<SessionRecord>({Table::Session, owner.session_id}));
     } else {
       if (!b.recovering && b.state.published_end == end && end == b.state.CapacityEnd()) {
         change.value = AdoptedEnd{end, b.state.map_version};

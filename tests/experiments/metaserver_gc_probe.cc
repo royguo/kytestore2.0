@@ -196,7 +196,8 @@ static int Run(bool enabled) {
       errors += !s.ok();
       collected += pass.collected;
       std::this_thread::sleep_for(
-          MetadataGc::NextDelay(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started)));
+          MetadataGc::NextDelay(s, pass, std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started),
+                                std::chrono::seconds(1)));
     }
   });
   std::array<std::vector<double>, 3> latencies;

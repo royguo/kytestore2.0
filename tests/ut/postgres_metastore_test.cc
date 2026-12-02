@@ -17,16 +17,17 @@
 #include "kyte/metastore/sql.h"
 #include "kyte/root/store.h"
 #include "metaserver_fixture.h"
+#include "postgres_test_hooks.h"
 #include "sql_transactions.h"
 #include "stderr_capture.h"
 
 namespace kytestore::tests::postgres_metastore_driver {
 using namespace kyte::metastore;
 using namespace meta_fixture;
-static thread_local bool lose_commit_reply = false;
+thread_local bool lose_commit_reply = false;
 static thread_local bool lose_create_reply = false;
-static thread_local unsigned* command_count = nullptr;
-static thread_local unsigned* begin_count = nullptr;
+thread_local unsigned* command_count = nullptr;
+thread_local unsigned* begin_count = nullptr;
 struct BatchCalls {
   unsigned prepares = 0;    // Server-side Parse requests made by the caller under observation.
   unsigned executions = 0;  // Named three-parameter writes made by that caller.
@@ -852,19 +853,7 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   SuccessorPrepareRetry(f, view.owner, committed, second, *db);
 }
 
-// A background ID refill can win a serializable transaction even in a private test database.
-// Mirror an SDK retry with the same mutation. Never replay an ambiguous result.
-static Status RetrySerialization(const auto& attempt) {
-  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-  for (;;) {
-    auto status = attempt();
-    if (status.code != KYTESTORE_BUSY || status.cause_code != KYTESTORE_CONFLICT ||
-        std::chrono::steady_clock::now() >= until)
-      return status;
-  }
-}
-
-static uint64_t WaitForBlockedBackend(SqlSession& db, uint64_t blocker, uint64_t exclude = 0) {
+uint64_t WaitForBlockedBackend(SqlSession& db, uint64_t blocker, uint64_t exclude) {
   SqlRows rows;
   const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   do {
@@ -1209,7 +1198,9 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
          grant.grant->groups.front().plan.key == winner.grant->groups.front().plan.key);
   assert(!closed.seals.empty() && std::get<AdoptedEnd>(closed.decision).adopted_end == 1);
   Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
-    assert(!tx.Required<SessionRecord>({Table::Session, session.session_id}).closed);
+    const auto record = tx.Required<SessionRecord>({Table::Session, session.session_id});
+    assert(!record.closed && tx.Find({Table::SessionExpiry, record.expires, session.session_id}));
+    assert(!tx.Find(MetadataGc::DueKey(Table::Session, session.session_id, record.expires)));
     assert(!tx.Find({Table::OwnerBlob, session.session_id, first.low}));
     assert(tx.Find({Table::OwnerBlob, session.session_id, sibling.low}));
     assert(tx.Required<BlobRecord>({Table::Blob, first.low}).grants.empty());
@@ -1220,7 +1211,10 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
   empty.unpublished.emplace();
   setup([&](const Mutation& operation) { return f.b->CloseHandle(operation, empty, closed); });
   Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
-    assert(tx.Required<SessionRecord>({Table::Session, session.session_id}).closed);
+    const auto record = tx.Required<SessionRecord>({Table::Session, session.session_id});
+    assert(record.closed && !tx.Find({Table::SessionExpiry, record.expires, session.session_id}));
+    assert(tx.Required<uint64_t>(MetadataGc::DueKey(Table::Session, session.session_id, record.expires)) ==
+           record.renew_sn);
     return {};
   }));
   Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER pause_shared_open"));
@@ -1477,6 +1471,7 @@ int Entry(int, char**) {
     Fixture f(writer, peer, scope);
     metaserver_service::ConcurrentWorkerSealContract(f, writer);
   }
+  SessionGcContract(config);
   NameLookupContract(config);
   RemovalLogContract(config);
   TransactionContract(first, second, call);

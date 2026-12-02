@@ -8,26 +8,29 @@
 
 namespace kyte::meta {
 struct GcRound {
-  bool busy = false;       // A bounded batch filled. Schedule another slice.
+  bool busy = false;       // More work may be ready on the next short slice.
   uint32_t examined = 0;   // Due candidates considered, including blocked objects.
   uint32_t collected = 0;  // Candidates completely retired in committed transactions.
   uint32_t deferred = 0;   // Candidates moved to a later check or another page of the same group.
   uint32_t contended = 0;  // Candidates skipped after encountering a foreground lock.
 };
 
-// A namespace-local collector. Only the three transition hooks participate in foreground transactions.
+// A namespace-local collector. Foreground transitions schedule work in their owning metadata transaction.
 class MetadataGc {
  public:
   explicit MetadataGc(MetadataStore& store) : store_(store) {}
   static constexpr unsigned kDefaultIntervalSeconds = 60;
   static constexpr unsigned kMaxIntervalSeconds = 86400;
   static constexpr size_t kCandidatePage = 32, kTaskPage = 8;
+  static constexpr size_t kSessionBatch = 256;  // Maximum due entries inspected by one indexed batch.
   static constexpr uint64_t kLeaseUs = 5'000'000, kDeferredUs = 60'000'000;
   static constexpr size_t kBodyBudget = 256 * 1024;  // Finish an indivisible record, then yield the transaction.
   static constexpr auto kSliceBudget = std::chrono::milliseconds(20);
-  // A busy worker spends at most about a tenth of wall time in the shared database over successive slices.
-  static std::chrono::milliseconds NextDelay(std::chrono::microseconds elapsed);
+  // Active slices yield most database time to foreground work. Transient contention gets a short retry.
+  static std::chrono::milliseconds NextDelay(const Status&, const GcRound&, std::chrono::microseconds elapsed,
+                                             std::chrono::seconds idle);
   static void Schedule(Transaction&, Table object, uint64_t id, uint64_t earliest = 0);
+  static StoreKey DueKey(Table object, uint64_t id, uint64_t due_us);
   static void Member(Transaction&, uint64_t blob, uint64_t group, uint64_t task);
   // Use the same owner key when inserting work and its secondary indexes in one batch.
   static StoreKey MemberKey(uint64_t blob, uint64_t group, uint64_t task);

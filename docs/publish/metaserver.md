@@ -524,16 +524,22 @@ PostgreSQL stores durable background work in three tables. The MS business decis
 | Table | Work item and lookup |
 |---|---|
 | `ms_task_chunk_lifecycle` | One ticket per physical action. Receipts locate it by namespace and ticket ID. A partial index covers pending jobs and lease expiries. An owner index covers all tickets for a Blob and Group, including completed tickets awaiting collection. |
-| `ms_task_catalog_maintenance` | One job per session expiry, released Blob prefix or detached Group. The natural key coalesces repeated requests. Each transaction advances one bounded page and commits the resulting physical work. |
-| `ms_task_gc` | One candidate per namespace, object type and object ID. Its due time and cursor survive restarts. Rescheduling moves that same row. |
+| `ms_task_catalog_maintenance` | One job per active Session expiry, released Blob prefix or detached Group. The natural key coalesces repeated requests. Each transaction advances one bounded page and commits the resulting physical work. |
+| `ms_task_gc` | One candidate per namespace, object type and object ID. Its due time and Group cursor or closed Session renewal hint survive restarts. Rescheduling moves that same row. |
+
+Closing the last write handle or explicitly closing an ownerless Session moves its expiry ticket directly to GC in
+the Close transaction. The Session becomes inactive at commit. Its body and last renewal sequence remain available
+until the original grant expires. Closing one of several handles leaves the shared Session live. Closing an entire
+Session that still owns Blobs queues immediate writer fencing through catalog maintenance. The same fencing path
+repairs abandoned leases. [Session transitions](../../src/metaserver/service.cc) · [Writer Close](../../src/metaserver/lifecycle.cc)
 
 A retired Group keeps a catalog membership anchor until GC has checked its mappings and outstanding physical obligations. Physical tickets disappear only after those dependencies clear. Back up the three tables together with the catalog, allocator and schema metadata. [Physical storage](../../src/metaserver/sql/physical_tasks.cc) · [Catalog and GC storage](../../src/metaserver/sql/catalog_tasks.cc)
 
 | Setting or limit | Behavior |
 |---|---|
-| `--metadata-gc-interval-seconds=60` | Idle and error retry interval in seconds, configurable at startup from 1 through 86400. A nonempty backlog gets shorter slices. |
-| Foreground isolation | One maintenance SQL connection per participating MS, shared with catalog expiry and reclamation. Discovery shares a short transaction with the GC coordinator lease. Authoritative checks use serializable transactions, nonwaiting locking reads and a one-second lock-wait ceiling for remaining statements. A saturated local foreground connection pool makes GC yield. |
-| Scheduling | One five-second lease per namespace. Each candidate has its own transaction. A slice discovers at most 32 due keys, checks up to eight tickets per group, and yields between candidates after 20 ms. A ticket walk yields after about 256 KiB of decoded bodies at record boundaries. Busy slices wait at least 50 ms and nine times their elapsed duration. A single large record or lock wait can exceed the slice target. |
+| `--metadata-gc-interval-seconds=60` | Idle and persistent-error interval in seconds, configurable at startup from 1 through 86400. Busy or timed-out GC retries after one second. A successful Session batch schedules a short follow-up. |
+| Foreground isolation | One maintenance SQL connection per participating MS, shared with catalog expiry and reclamation. Discovery locks the coordinator lease. PostgreSQL can collect expired, ownerless Sessions on that connection at READ COMMITTED. The immutable closed body must match the namespace, key, expiry, renewal sequence and checksum. Blob and Group dependency checks use separate serializable transactions. Contended rows yield to foreground work. A saturated local foreground connection pool makes GC yield. |
+| Scheduling | One five-second lease per namespace. The due index supplies up to 256 candidates. Eligible closed Sessions share one PostgreSQL transaction. The remaining candidates receive individual checks, up to 32 per slice and eight tickets per Group. The worker yields between individual checks after 20 ms. A ticket walk yields after about 256 KiB of decoded bodies at record boundaries. Busy slices wait at least 50 ms and nine times their elapsed duration. A single large record or lock wait can exceed the slice target. |
 | Dependencies | Final unlink or delete schedules the old Blob ID. Final physical receipts, detached mappings, private placements, completed work and closed writer sessions have separate owners. A blocked object is rechecked after 60 seconds. An unreachable UID or unresolved creation tag preserves its own evidence. After either truncate operation a live Blob can release retired groups. A CS deletion receipt acknowledges the durable deletion decision for the physical instance. The CS maintainer returns its storage blocks to the disk independently. |
 | Replay | Mutation receipts, namespace ID reservations, authority revisions and disk registrations survive collection. Replaying the original Create returns its original ID, including after name reuse. A new report for a collected ticket or a new Close for a collected session can return NotFound. |
 

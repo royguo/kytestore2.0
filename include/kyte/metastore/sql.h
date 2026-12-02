@@ -60,6 +60,10 @@ class SqlSession {
     return QueryBound(sql, params, rows);
   }
   virtual Result WriteBound(std::string_view, std::span<const SqlParam>, uint64_t* affected = nullptr) = 0;
+  // Run a data-modifying CTE on an explicit transaction. Its returned rows are provisional until commit.
+  virtual Result WriteReturning(std::string_view, SqlParams, SqlRows&) {
+    return {Code::kUnsupported, "transactional returning writes are unavailable"};
+  }
   // Execute one atomic multi-row statement inside an open transaction. Empty batches have no side effects.
   virtual Result WriteKeyValues(const SqlKeyValueStatement&, uint64_t namespace_id, std::span<const SqlKeyValue>);
   // Invoke a trusted, transaction-local procedure on a fresh lease. Its single bool output is valid only after

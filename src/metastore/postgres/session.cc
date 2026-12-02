@@ -154,6 +154,11 @@ class PgSession final : public SqlSession {
       return {Code::kInvalidArgument, "PostgreSQL write requires DML"};
     return Execute(sql, params, nullptr, affected, !transaction_);
   }
+  Result WriteReturning(std::string_view sql, SqlParams params, SqlRows& rows) override {
+    if (!transaction_ || !sql.starts_with("WITH "))
+      return {Code::kInvalidArgument, "returning CTE requires an open PostgreSQL transaction"};
+    return Execute(sql, params, &rows, nullptr);
+  }
   Result WriteKeyValues(const SqlKeyValueStatement& statement, uint64_t namespace_id,
                         std::span<const SqlKeyValue> rows) override {
     if (rows.empty()) return {};

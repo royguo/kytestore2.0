@@ -258,9 +258,9 @@ void MetaServer::RunGcLoop() {
                             static_cast<unsigned long long>(namespace_id_), round.examined, round.collected,
                             round.deferred);
       }
-      wait = s.ok() && round.busy ? meta::MetadataGc::NextDelay(std::chrono::duration_cast<std::chrono::microseconds>(
-                                        std::chrono::steady_clock::now() - started))
-                                  : std::chrono::milliseconds(1000ULL * network_->metadata_gc_interval_seconds);
+      wait = meta::MetadataGc::NextDelay(
+          s, round, std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - started),
+          std::chrono::seconds(network_->metadata_gc_interval_seconds));
     }
     std::unique_lock lock(stop_mutex_);
     if (stop_cv_.wait_for(lock, wait, [this] { return stopping_.load(); })) return;

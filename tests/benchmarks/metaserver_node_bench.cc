@@ -382,6 +382,41 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
   return std::accumulate(driver_cpu.begin(), driver_cpu.end(), 0.0);
 }
 
+// Drive only the Session RPCs against an independently launched MS so the same client can compare
+// two server revisions without physical Seal traffic. Check that every acknowledged lease is distinct.
+static int RunSessions(std::string_view root, unsigned clients, unsigned count, unsigned rate) {
+  std::vector<ChunkServerEndpoint> seeds;
+  Check(kyte::root::MembershipPolicy::ParseEndpoints(root, seeds));
+  kyte::root::RootServerClient rs(seeds);
+  kyte::root::ServiceDirectory membership;
+  Check(rs.Discover(membership));
+  Require(membership.metaservers.size() == 1, "Session benchmark requires one live MS");
+  memory::InstanceBudget memory(256u << 20);
+  blob::BlobDirectory directory(memory, seeds, 5000);
+  Workload work(directory, 512, 0, 1, false);
+  std::vector<uint64_t> ids(count);
+  std::vector<double> close_us(count);
+  std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
+  Measure(
+      "session_lifecycle", clients, count,
+      [&](size_t i) {
+        Handle handle;
+        handle.id = {membership.namespace_id, 0};
+        work.Session(handle);
+        ids[i] = handle.session.session_id;
+        const auto start = Clock::now();
+        work.EndSession(handle);
+        close_us[i] = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+      },
+      rate);
+  std::ranges::sort(ids);
+  Require(ids.front() && std::ranges::adjacent_find(ids) == ids.end(), "duplicate or empty Session lease");
+  std::ranges::sort(close_us);
+  std::cout << "session_close," << count << ",,," << close_us[(count - 1) / 2] << ','
+            << close_us[(99ULL * count - 1) / 100] << std::endl;
+  return 0;
+}
+
 // Bind each MS to the same empty catalog and wait for RS discovery before starting the clock. Mixed workloads drive
 // complete Blobs, including all MS-owned physical Seal completions.
 static int Run(std::string_view root, std::string_view workload, unsigned clients, unsigned count, unsigned stripe_kib,
@@ -728,12 +763,38 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     std::cout << "writer_verified" << std::endl;
     WaitForMapDriver("done");
   }
+  if (std::getenv("KYTE_BENCH_VERIFY_SESSION_GC")) {
+    // All writers have closed. Keep the real MS loops running until both due indexes and their
+    // Session bodies disappear, including grants whose original expiry lies after the last Close.
+    const auto check_start = Clock::now();
+    for (;;) {
+      bool pending = false;
+      Check(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+        for (auto table : {Table::Session, Table::SessionExpiry, Table::GcDue})
+          pending |= !tx.Keys({table}, {table, UINT64_MAX, UINT64_MAX}, 1).empty();
+        return {};
+      }));
+      if (!pending) break;
+      Require(Clock::now() - check_start < std::chrono::minutes(4), "writer Session GC did not drain");
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+    std::cout << "session_gc_after_verification,," << std::chrono::duration<double>(Clock::now() - check_start).count()
+              << ",,," << std::endl;
+  }
   for (auto& host : hosts) host->Close();
   return 0;
 }
 }  // namespace kytestore::benchmarks::ms_node
 
 int main(int argc, char** argv) try {
+  if (argc == 6 && std::string_view(argv[2]) == "session-clients") {
+    uint64_t clients, count, rate;
+    if (!kytestore::SystemUtil::ParseUnsigned(argv[3], clients) || !clients || clients > 128 ||
+        !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || count < clients || count > 1'000'000 ||
+        !kytestore::SystemUtil::ParseUnsigned(argv[5], rate) || !rate || rate > UINT32_MAX)
+      throw std::invalid_argument("expected RS_ENDPOINT session-clients CLIENTS COUNT RATE");
+    return kytestore::benchmarks::ms_node::RunSessions(argv[1], clients, count, rate);
+  }
   const kyte::meta::ServiceOptions defaults;
   uint64_t callers = 0, count = 0, stripe = 0, workers = defaults.physical_max_inflight,
            window = defaults.writer_group_window, expected_mib = 0;

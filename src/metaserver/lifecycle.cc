@@ -391,10 +391,7 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
   const auto owner = w.position.owner.session_id;
   auto close_idle = [&](Transaction& tx) {
     // SDK write handles own a session. A shared control session can still have other live Blobs.
-    if (notices && tx.Range({Table::OwnerBlob, owner}, {Table::OwnerBlob, owner, UINT64_MAX}, 1).empty()) {
-      const auto session = tx.Required<SessionRecord>({Table::Session, owner});
-      EndSession(tx, owner, session);
-    }
+    if (notices) tx.CloseIdleSession(owner, tx.Required<SessionRecord>({Table::Session, owner}));
   };
   Change committed;
   auto status = ChangeState(

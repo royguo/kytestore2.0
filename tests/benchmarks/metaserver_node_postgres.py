@@ -163,6 +163,8 @@ def run_trial(build, env, options, pg_pid):
         benchmark_env["KYTE_BENCH_MS_CLAIM_WORKERS"] = str(options.physical_claim_workers)
         if options.tail_syncs != 1:
             benchmark_env["KYTE_BENCH_TAIL_SYNCS"] = str(options.tail_syncs)
+        if options.verify_session_gc:
+            benchmark_env["KYTE_BENCH_VERIFY_SESSION_GC"] = "1"
         if options.sync_before_close:
             benchmark_env["KYTE_BENCH_SYNC_BEFORE_CLOSE"] = "1"
         if options.groups_per_blob is not None:
@@ -191,7 +193,7 @@ def run_trial(build, env, options, pg_pid):
             stop = threading.Event()
             sampler = None
             reader = None
-            timer = threading.Timer(240 + options.blobs * 128 // 5000 +
+            timer = threading.Timer(240 + 240 * options.verify_session_gc + options.blobs * 128 // 5000 +
                                     options.blobs // (options.arrival_blobs_per_second or options.blobs), proc.kill)
             timer.start()
             try:
@@ -278,6 +280,8 @@ def main():
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--storage-nodes", type=int, default=8,
                         help="register this many storage nodes with 16 simulated disks each")
+    parser.add_argument("--verify-session-gc", action="store_true",
+                        help="after checking physical Seals, wait for all writer Session bodies and tickets to drain")
     parser.add_argument("--cpu-windows", action="store_true", help="sample live MS, PostgreSQL and driver CPU each second")
     parser.add_argument("--tail-syncs", type=int, default=1,
                         help="publish the last Group in this many stripe-aligned Sync steps on the publish workload")
@@ -329,6 +333,8 @@ def main():
         parser.error("concurrent map reads require 1..512 Groups, warmup Blobs and one mixed MS")
     if not 1 <= args.map_clients <= 512 or not args.map_clients <= args.map_calls <= 10_000_000:
         parser.error("invalid concurrent map reader count or call count")
+    if args.verify_session_gc and args.workload != "mixed":
+        parser.error("--verify-session-gc requires the mixed workload")
     if args.sync_before_close and args.workload != "mixed":
         parser.error("--sync-before-close requires the mixed workload")
     if args.ms_pool_size is not None and args.ms_pool_size < 1:

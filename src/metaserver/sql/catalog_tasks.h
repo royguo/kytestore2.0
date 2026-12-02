@@ -21,5 +21,8 @@ class CatalogTasks {
   static metastore::Result Remove(metastore::SqlSession&, uint64_t ns, const StoreKey&, uint64_t& affected);
   static metastore::Result Reschedule(metastore::SqlSession&, uint64_t ns, const StoreKey& old_key,
                                       const StoreKey& new_key, uint64_t progress, uint64_t& affected);
+  static bool CloseIdleSession(metastore::SqlSession&, uint64_t ns, uint64_t id, const SessionRecord& closed);
+  static std::vector<uint64_t> CollectIdleSessions(metastore::SqlSession&, uint64_t ns, uint64_t now,
+                                                   const StorePage& due);
 };
 }  // namespace kyte::meta::sql

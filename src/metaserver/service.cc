@@ -125,6 +125,10 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
   }
   // A declined publication must roll back before the serializable path can replay a receipt, fence a writer
   // or record a business rejection. SQL, authority and ambiguous commit failures go back to the caller.
+  // Session creation owns a newly allocated ID. Closing an existing Session locks it before checking
+  // any Blob owners. Both can use the same operation reservation and row locks as a writer publication.
+  // Replays and business rejections still fall back to the serializable decision path.
+  bool optimistic = guard || method == MutationMethod::CreateSession || method == MutationMethod::CloseSession;
   bool declined = false;
   const auto decline = [&]() -> Status {
     declined = true;
@@ -137,17 +141,15 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     const bool publishes_groups = method == MutationMethod::OpenWrite || method == MutationMethod::PrepareChunkGroup ||
                                   method == MutationMethod::CommitChunkGroup ||
                                   method == MutationMethod::RefillGroups || method == MutationMethod::CloseWriter;
-    // Reserve the operation before materializing its Group tickets. An indexed read for a missing
-    // receipt can create a predicate dependency on unrelated concurrent publications. A duplicate
-    // still checks the caller's digest and reads the decision from the original transaction.
-    const bool claimed = (guard || publishes_groups) && tx.InsertIfAbsent(key, record);
-    if (guard && (!claimed || !eligible(tx))) return decline();
+    // Reserving a fresh operation avoids a predicate dependency on unrelated writers inserting receipts.
+    const bool claimed = (optimistic || publishes_groups) && tx.InsertIfAbsent(key, record);
+    if (optimistic && (!claimed || (guard && !eligible(tx)))) return decline();
     if (!claimed) {
       auto result = replay(tx);
       if (!result.ok() || completed) return result;
     }
     decision = action(tx, out);
-    if (guard && (!decision.ok() || out.pending)) return decline();
+    if (optimistic && (!decision.ok() || out.pending)) return decline();
     if (!decision.ok()) {
       // A definitive business rejection can be replayed even after names or mappings change.
       switch (decision.code) {
@@ -188,7 +190,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     return {};
   };
   auto call = m.call;
-  if (guard) {
+  if (optimistic) {
     const v2::local::IoDeadline deadline(call.timeout_us);
     call.reply_hint = nullptr;  // An internal rollback must not set the caller's failure scope.
     auto s = Transact(call, Access::WriterPublication, apply);
@@ -196,7 +198,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
       if (s.ok() && m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
       return StoreResult(m.call, std::move(s));
     }
-    guard = nullptr;
+    optimistic = false;
     call = m.call;
     call.timeout_us = deadline.Remaining();
   }
@@ -278,7 +280,7 @@ Status Service::RenewSession(const Call& c, BlobId blob, uint64_t id, uint64_t s
   return s;
 }
 void Service::EndSession(Transaction& tx, uint64_t id, const SessionRecord& session) {
-  if (session.closed) return;
+  if (session.closed || tx.CloseIdleSession(id, session)) return;
   auto closed = session;
   closed.closed = true;
   tx.Put({Table::Session, id}, closed);

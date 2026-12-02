@@ -8,10 +8,16 @@
 namespace kyte::meta {
 static const StoreKey kLeaseKey{Table::GcState};
 static uint64_t After(uint64_t now, uint64_t delay) { return now + std::min(UINT64_MAX - now, delay); }
-static StoreKey Due(Table type, uint64_t id, uint64_t at) {
+StoreKey MetadataGc::DueKey(Table type, uint64_t id, uint64_t at) {
   return {Table::GcDue, at, id, std::string(1, static_cast<char>(type))};
 }
-std::chrono::milliseconds MetadataGc::NextDelay(std::chrono::microseconds elapsed) {
+std::chrono::milliseconds MetadataGc::NextDelay(const Status& status, const GcRound& round,
+                                                std::chrono::microseconds elapsed, std::chrono::seconds idle) {
+  // A saturated pool admits no GC work. Retry at most once a second while pressure persists so a
+  // single transient rejection cannot stall an eligible backlog for the entire idle interval.
+  if (status.code == KYTESTORE_BUSY || status.code == KYTESTORE_DEADLINE_EXCEEDED)
+    return std::min(idle, std::chrono::seconds(1));
+  if (!status.ok() || !round.busy) return idle;
   return std::max(std::chrono::milliseconds(50), std::chrono::ceil<std::chrono::milliseconds>(9 * elapsed));
 }
 StoreKey MetadataGc::MemberKey(uint64_t blob, uint64_t group, uint64_t task) {
@@ -23,7 +29,19 @@ void MetadataGc::Member(Transaction& tx, uint64_t blob, uint64_t group, uint64_t
   tx.Put(MemberKey(blob, group, task), task);
 }
 void MetadataGc::Schedule(Transaction& tx, Table object, uint64_t id, uint64_t earliest) {
-  tx.Put(Due(object, id, std::max(earliest, tx.NowMicros())), uint64_t{0});
+  tx.Put(DueKey(object, id, std::max(earliest, tx.NowMicros())), uint64_t{0});
+}
+bool Transaction::CloseIdleSession(uint64_t id, const SessionRecord& session) {
+  if (session.closed || !Keys({Table::OwnerBlob, id}, {Table::OwnerBlob, id, UINT64_MAX}, 1).empty()) return false;
+  const StoreKey expiry{Table::SessionExpiry, session.expires, id};
+  if (!Find(expiry)) RecordFormat::Invalid();
+  const SessionRecord closed{session.expires, session.renew_sn, true};
+  Put({Table::Session, id}, closed);
+  Erase(expiry);
+  // The deadline and renewal sequence let GC match the complete encoded record. Individual GC
+  // still checks the actual lease and ownership if a ticket was rescheduled or its hint is stale.
+  Put(MetadataGc::DueKey(Table::Session, id, closed.expires), closed.renew_sn);
+  return true;
 }
 bool MetadataGc::Authorized(const GcStateRecord& held, const GcStateRecord& current, uint64_t now) {
   return held.worker == current.worker && held.generation == current.generation && current.expires_us > now;
@@ -132,9 +150,12 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
   const auto start = std::chrono::steady_clock::now();
   GcStateRecord held;
   auto execute = [&]() -> Status {
-    std::vector<StoreKey> keys;
-    auto s = store_.Background(c, true, [&](Transaction& tx) -> Status {
-      if (const auto* existing = tx.Get<GcStateRecord>(kLeaseKey)) held = *existing;
+    StorePage page;
+    size_t batched = 0;
+    bool full = false;
+    auto s = store_.RunGcPage(c, [&](Transaction& tx) -> Status {
+      const auto* existing = tx.Get<GcStateRecord>(kLeaseKey);
+      if (existing) held = *existing;
       const auto now = tx.NowMicros();
       if (held.worker != worker && held.expires_us > now) return {};
       if (held.worker != worker || held.expires_us <= After(now, kLeaseUs / 2)) {
@@ -144,21 +165,34 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
         }
         held.worker = worker;
         held.expires_us = After(now, kLeaseUs);
-        tx.Put(kLeaseKey, held);
+        if (existing) {
+          tx.Put(kLeaseKey, held);
+        } else if (!tx.InsertIfAbsent(kLeaseKey, held)) {
+          // Another collector won the very first lease while this page was reading an absent row.
+          held = {};
+          return {};
+        }
       }
-      // Discover a bounded page on the same checkout as the lease. Each destructive decision
-      // still verifies the generation and current object state in its own short transaction.
-      keys = tx.Keys({Table::GcDue}, Due(Table::Group, UINT64_MAX, now), kCandidatePage);
-      oldest_due_age_us_.store(keys.empty() ? 0 : now - keys.front().owner, std::memory_order_relaxed);
+      // Hold the collector generation through the Session batch. Structural objects and exceptional
+      // Sessions keep their own short transactions and recheck this lease after discovery.
+      page = tx.Range({Table::GcDue}, DueKey(Table::Group, UINT64_MAX, now), kSessionBatch);
+      full = page.size() == kSessionBatch;
+      oldest_due_age_us_.store(page.empty() ? 0 : now - page.front().first.owner, std::memory_order_relaxed);
+      batched = tx.CollectIdleSessions(page);
       return {};
     });
     if (!s.ok() || held.worker != worker) return s;
-    round.busy = keys.size() == kCandidatePage;
-    for (const auto& key : keys) {
-      if (round.examined && std::chrono::steady_clock::now() - start >= kSliceBudget) {
+    round.examined = round.collected = static_cast<uint32_t>(batched);
+    // A steady stream becomes due in small batches. Poll once after making progress so the final
+    // partial batch cannot put the worker to sleep for a full idle interval under continuous load.
+    round.busy = batched != 0 || full || page.size() >= kCandidatePage;
+    size_t individual = 0;
+    for (const auto& [key, hint] : page) {
+      if (individual && (individual >= kCandidatePage || std::chrono::steady_clock::now() - start >= kSliceBudget)) {
         round.busy = true;
         break;
       }
+      ++individual;
       Result result = Result::Done;
       bool visited = false, owns_lease = false;
       s = store_.Background(c, true, [&](Transaction& tx) -> Status {
@@ -175,7 +209,7 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
           tx.Erase(key);
         } else {
           const auto next = After(tx.NowMicros(), result == Result::More ? 1 : kDeferredUs);
-          tx.RescheduleCatalog(key, Due(type, key.index, next), cursor);
+          tx.RescheduleCatalog(key, DueKey(type, key.index, next), cursor);
         }
         visited = true;
         return {};

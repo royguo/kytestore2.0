@@ -33,7 +33,7 @@ enum class Table : uint8_t {
   Reclaim = 13,
   SessionExpiry = 14,
   RemovalLease = 15,  // Blob ID -> last possible writer lease expiry in store microseconds during final removal.
-  GcDue = 16,         // Due time, object ID and one-byte object family. Value is the work cursor.
+  GcDue = 16,         // Due time, object ID and family. Value is the Group work cursor or closed Session renewal hint.
   GcMember = 17,      // Blob, group and ordered task ID. Task zero anchors a retired group.
   GcState = 18,       // Namespace-local collector owner, lease generation and expiry.
   Detached = 19       // (Blob ID, old Group ID) -> Group ID awaiting conditional deletion tickets.
@@ -268,6 +268,12 @@ class Transaction {
     return groups;
   }
   virtual void Put(StoreKey, StoreRow) = 0;
+  // The caller holds the Session row. Close it and move its expiry ticket to GC only if no Blob still
+  // owns the lease. A shared Session remains live. The last grant expiry is the earliest removal time.
+  virtual bool CloseIdleSession(uint64_t id, const SessionRecord&);
+  // A store may retire closed Sessions from this locked GC lease's due page in bulk. Remove only
+  // proven completions from the page. All remaining candidates take the individual validation path.
+  virtual size_t CollectIdleSessions(StorePage&) { return 0; }
   // Move a locked session-expiry or GC job and its progress together. Its old due time is the
   // concurrency witness. Stores with a natural object key update the existing scheduling row.
   virtual void RescheduleCatalog(const StoreKey& old_key, const StoreKey& new_key, uint64_t progress) {
@@ -359,14 +365,17 @@ class MetadataStore {
     CatalogMaintenance,
     GcRead,
     GcWrite,
+    GcPage,
     WriterPublication
   };
   static constexpr bool Writable(Access access) {
     return access == Access::Write || access == Access::WorkResult || access == Access::ClaimWork ||
            access == Access::SealReceipts || access == Access::CatalogMaintenance || access == Access::GcWrite ||
-           access == Access::WriterPublication;
+           access == Access::WriterPublication || access == Access::GcPage;
   }
-  static constexpr bool Collection(Access access) { return access == Access::GcRead || access == Access::GcWrite; }
+  static constexpr bool Collection(Access access) {
+    return access == Access::GcRead || access == Access::GcWrite || access == Access::GcPage;
+  }
   virtual ~MetadataStore() = default;
   // Commit the namespace high-water mark before exposing the range. On any failure the output is empty.
   virtual Status ReserveIds(const Call&, IdKind, uint64_t count, IdRange&) = 0;
@@ -390,6 +399,11 @@ class MetadataStore {
   // GC discovery uses dedicated, bounded capacity. Its destructive decisions remain serializable.
   virtual Status Background(const Call& c, bool writable, const std::function<Status(Transaction&)>& fn) {
     return Run(c, writable, fn);
+  }
+  // Hold the namespace collector lease while discovering due jobs and deleting immutable closed Sessions.
+  // Structural Blob and Group decisions use their own serializable Background transactions.
+  virtual Status RunGcPage(const Call& c, const std::function<Status(Transaction&)>& fn) {
+    return Background(c, true, fn);
   }
   // Only existing tickets and their exact Group keys are touched. Hold exclusive locks through acknowledgement.
   virtual Status RunSealReceipts(const Call& c, const std::function<Status(Transaction&)>& fn) {

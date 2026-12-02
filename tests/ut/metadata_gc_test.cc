@@ -296,7 +296,59 @@ static void ReclaimPrefixChecksOwner() {
     return {};
   }));
 }
+static void SessionExpiryHandoff() {
+  Fixture f;
+  SessionLease lease;
+  BlobId blob;
+  const auto create = f.Mut();
+  GcOk(f.a->CreateSession(create, "gc-writer", lease));
+  SessionLease replay;
+  GcOk(f.b->CreateSession(create, "gc-writer", replay));
+  assert(replay.session_id == lease.session_id);
+  assert(f.b->CreateSession(create, "other-writer", replay).code == KYTESTORE_CONFLICT);
+  GcOk(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "gc/lease", {}, 3}, blob));
+  const auto id = lease.session_id;
+  ++f.store.now;
+  GcOk(f.a->RenewSession(f.call, blob, id, 11, lease));
+  const uint64_t deadline = f.store.now + lease.remaining_lease_us;
+  const StoreKey expiry{Table::SessionExpiry, deadline, id};
+  const auto due = MetadataGc::DueKey(Table::Session, id, deadline);
+  const auto close = f.Mut();
+  f.faults.Once("ms.store.before_commit", KYTESTORE_UNAVAILABLE);
+  assert(f.a->CloseSession(close, id).code == KYTESTORE_UNAVAILABLE);
+  GcOk(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Required<SessionRecord>({Table::Session, id}).closed && tx.Find(expiry) && !tx.Find(due));
+    return {};
+  }));
+  GcOk(f.b->CloseSession(close, id));
+  f.Restart();
+  f.store.now = deadline - 1;
+  GcRound round;
+  GcOk(f.b->Collector().Run(f.call, "gc", round));
+  assert(!round.examined && f.a->RenewSession(f.call, blob, id, 12, lease).code == KYTESTORE_NOT_FOUND);
+  GcOk(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    const auto& session = tx.Required<SessionRecord>({Table::Session, id});
+    assert(session.closed && session.renew_sn == 11 && session.expires == deadline);
+    assert(!tx.Find(expiry) && tx.Required<uint64_t>(due) == 11);
+    return {};
+  }));
+  ++f.store.now;
+  GcOk(f.b->Collector().Run(f.call, "gc", round));
+  assert(round.examined == 1 && round.collected == 1);
+  GcOk(f.a->CloseSession(close, id));
+  assert(f.a->CloseSession(f.Mut(), id).code == KYTESTORE_NOT_FOUND);
+}
+
 void MetadataGcRecoveryAndFaults() {
+  using namespace std::chrono_literals;
+  GcRound idle, active;
+  active.busy = true;
+  assert(MetadataGc::NextDelay({}, idle, 8ms, 60s) == 60s);
+  assert(MetadataGc::NextDelay({}, active, 8ms, 60s) == 72ms);
+  for (auto code : {KYTESTORE_BUSY, KYTESTORE_DEADLINE_EXCEEDED})
+    assert(MetadataGc::NextDelay({code, "retry"}, idle, 1ms, 60s) == 1s);
+  assert(MetadataGc::NextDelay({KYTESTORE_CORRUPTION, "inspect"}, active, 1ms, 60s) == 60s);
+  SessionExpiryHandoff();
   RemovalLogDecisions();
   TruncatedLiveGroup();
   ReclaimPrefixChecksOwner();
