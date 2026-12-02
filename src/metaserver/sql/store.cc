@@ -511,7 +511,7 @@ class SqlTransaction final : public Transaction {
     // These callbacks commit all their writes or roll back the whole transaction. Only the generic
     // decision path retains a rejected operation after undoing part of its work.
     if (access_ == MetadataStore::Access::ClaimWork || access_ == MetadataStore::Access::SealReceipts ||
-        access_ == MetadataStore::Access::ClosePublication)
+        access_ == MetadataStore::Access::WriterPublication)
       return;
     if (!savepoint_) {
       Require(db_.Savepoint());
@@ -712,10 +712,10 @@ Status SqlMetadataStore::Background(const Call& call, bool writable,
                                     const std::function<Status(Transaction&)>& action) {
   return Execute(call, writable ? Access::GcWrite : Access::GcRead, action);
 }
-Status SqlMetadataStore::RunClosePublication(const Call& call, const std::function<Status(Transaction&)>& action) {
+Status SqlMetadataStore::RunWriterPublication(const Call& call, const std::function<Status(Transaction&)>& action) {
   // OpenWrite locks the same Session row before inserting an OwnerBlob. At READ COMMITTED the
   // subsequent last-owner lookup sees all owners committed before we acquired that session lock.
-  return Execute(call, Access::ClosePublication, action,
+  return Execute(call, Access::WriterPublication, action,
                  postgres_ ? SqlSession::Isolation::ReadCommittedWrite : SqlSession::Isolation::SessionDefault);
 }
 Status SqlMetadataStore::RunSealReceipts(const Call& call, const std::function<Status(Transaction&)>& action) {

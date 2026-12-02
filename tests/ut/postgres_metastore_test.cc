@@ -754,6 +754,18 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   SuccessorPrepareRetry(f, view.owner, committed, second, *db);
 }
 
+// A background ID refill can win a serializable transaction even in a private test database.
+// Mirror an SDK retry with the same mutation. Never replay an ambiguous result.
+static Status RetrySerialization(const auto& attempt) {
+  const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  for (;;) {
+    auto status = attempt();
+    if (status.code != KYTESTORE_BUSY || status.cause_code != KYTESTORE_CONFLICT ||
+        std::chrono::steady_clock::now() >= until)
+      return status;
+  }
+}
+
 static void AtomicPrivateGroupPublication(const MetaStoreOptions& config, bool close_handle) {
   const uint64_t scope = close_handle ? 751 : 75;
   constexpr size_t count = 17;  // One full Group batch and one Group in the second statement.
@@ -778,8 +790,7 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config, bool c
   }
   const auto close_writer = [&](Service& ms, const Mutation& op, const WriterProgress& progress,
                                 Decision<AdoptedEnd>& result) {
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
-    for (;;) {
+    return RetrySerialization([&] {
       WriterCloseReply reply;
       auto status = close_handle ? ms.CloseHandle(op, progress, reply) : ms.CloseWriter(op, progress, result);
       if (close_handle) {
@@ -787,11 +798,8 @@ static void AtomicPrivateGroupPublication(const MetaStoreOptions& config, bool c
         assert(reply.seals.empty());
         result = std::move(reply.decision);
       }
-      // The independent ID refill may serialize first. Only replay a rejected SQL attempt with the same ID.
-      if (status.code != KYTESTORE_BUSY || status.cause_code != KYTESTORE_CONFLICT ||
-          std::chrono::steady_clock::now() >= until)
-        return status;
-    }
+      return status;
+    });
   };
   Decision<AdoptedEnd> closed;
   ++w.unpublished->completed.back().key.index;
@@ -846,13 +854,22 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
   Fixture f(store, peer, scope);
   f.options.writer_group_window = 2;
   f.Restart();
-  SessionLease session;
+  const auto setup = [&](const auto& apply) {
+    const auto operation = f.Mut();
+    Ok(RetrySerialization([&] { return apply(operation); }));
+  };
+  SessionLease session, contender;
   BlobId first, sibling;
-  Ok(f.a->CreateSession(f.Mut(), "shared-close-session", session));
-  Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "first", {}, 3}, first));
-  Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "sibling", {}, 3}, sibling));
+  setup([&](const Mutation& operation) { return f.b->CreateSession(operation, "competing-writer", contender); });
+  setup([&](const Mutation& operation) { return f.a->CreateSession(operation, "shared-close-session", session); });
+  setup([&](const Mutation& operation) {
+    return f.a->CreateBlob(operation, {65536, ReplicaType::Replica, "first", {}, 3}, first);
+  });
+  setup([&](const Mutation& operation) {
+    return f.a->CreateBlob(operation, {65536, ReplicaType::Replica, "sibling", {}, 3}, sibling);
+  });
   Decision<WriteView> opened, next;
-  Ok(f.a->OpenWrite(f.Mut(), first, session.session_id, opened));
+  setup([&](const Mutation& operation) { return f.a->OpenWrite(operation, first, session.session_id, opened); });
   const auto& view = std::get<WriteView>(opened);
   const auto& group = view.grant->groups.front();
   f.chunks.CreateUnits(group);
@@ -871,11 +888,12 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
       db->Admin("CREATE TRIGGER pause_shared_open AFTER INSERT ON ms_records FOR EACH ROW "
                 "WHEN (NEW.namespace_id=752 AND get_byte(NEW.record_key,0)=5) EXECUTE FUNCTION pause_shared_open()"));
   Ok(db->Query("SELECT pg_advisory_lock(752)", {}, rows));
-  auto wait_for_waiter = [&](uint64_t blocker) {
+  auto wait_for_waiter = [&](uint64_t blocker, uint64_t exclude = 0) {
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     do {
-      Ok(db->Query("SELECT pid FROM pg_locks WHERE NOT granted AND ?::int=ANY(pg_blocking_pids(pid)) LIMIT 1",
-                   {blocker}, rows));
+      Ok(db->Query(
+          "SELECT pid FROM pg_locks WHERE NOT granted AND ?::int=ANY(pg_blocking_pids(pid)) AND pid<>?::int LIMIT 1",
+          {blocker, exclude}, rows));
       if (!rows.empty()) return std::stoull(*rows[0][0]);
       std::this_thread::yield();
     } while (std::chrono::steady_clock::now() < until);
@@ -883,17 +901,33 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
   };
   Ok(db->Query("SELECT pg_backend_pid()", {}, rows));
   const auto observer = std::stoull(*rows[0][0]);
-  const auto open_op = f.Mut(), close_op = f.Mut();
+  const auto open_op = f.Mut(), close_op = f.Mut(), race_op = f.Mut();
   WriterCloseReply closed;
-  auto open =
-      std::async(std::launch::async, [&] { return f.b->OpenWrite(open_op, sibling, session.session_id, next); });
+  auto open = std::async(std::launch::async, [&] {
+    return RetrySerialization([&] { return f.b->OpenWrite(open_op, sibling, session.session_id, next); });
+  });
   const auto opening = wait_for_waiter(observer);
-  auto close = std::async(std::launch::async, [&] { return f.a->CloseHandle(close_op, w, closed); });
+  auto close = std::async(std::launch::async,
+                          [&] { return RetrySerialization([&] { return f.a->CloseHandle(close_op, w, closed); }); });
   const auto closing = opening ? wait_for_waiter(opening) : 0;
+  // Both peers saw the initial Blob during placement. Only the first transaction can grant its epoch.
+  Decision<WriteView> rejected;
+  auto competing = std::async(std::launch::async, [&] {
+    return RetrySerialization([&] { return f.a->OpenWrite(race_op, sibling, contender.session_id, rejected); });
+  });
+  const auto contender_wait = opening && closing ? wait_for_waiter(opening, closing) : 0;
   Ok(db->Query("SELECT pg_advisory_unlock(752)", {}, rows));
-  assert(opening && closing);
+  assert(opening && closing && contender_wait);
   Ok(open.get());
   Ok(close.get());
+  assert(competing.get().code == KYTESTORE_BUSY);
+  Decision<WriteView> replay;
+  Ok(RetrySerialization([&] { return f.a->OpenWrite(open_op, sibling, session.session_id, replay); }));
+  const auto& winner = std::get<WriteView>(next);
+  const auto& grant = std::get<WriteView>(replay);
+  assert(grant.owner.blob.high == sibling.high && grant.owner.blob.low == sibling.low &&
+         grant.owner.session_id == session.session_id && grant.owner.epoch == winner.owner.epoch &&
+         grant.grant->groups.front().plan.key == winner.grant->groups.front().plan.key);
   assert(!closed.seals.empty() && std::get<AdoptedEnd>(closed.decision).adopted_end == 1);
   Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
     assert(!tx.Required<SessionRecord>({Table::Session, session.session_id}).closed);
@@ -905,7 +939,7 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
   const auto& other = std::get<WriteView>(next);
   WriterProgress empty{{other.owner, other.view.state.map_version, 0}};
   empty.unpublished.emplace();
-  Ok(f.b->CloseHandle(f.Mut(), empty, closed));
+  setup([&](const Mutation& operation) { return f.b->CloseHandle(operation, empty, closed); });
   Ok(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
     assert(tx.Required<SessionRecord>({Table::Session, session.session_id}).closed);
     return {};

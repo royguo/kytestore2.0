@@ -341,7 +341,7 @@ class Transaction {
 class MetadataStore {
  public:
   // ClaimWork only selects due tickets and changes their claims. It may skip busy tickets and observe
-  // concurrent enqueues on the next poll. ClosePublication locks the owning rows before publishing a proven prefix.
+  // concurrent enqueues on the next poll. WriterPublication locks the rows that protect a confirmed writer decision.
   enum class Access {
     Read,
     Write,
@@ -352,12 +352,12 @@ class MetadataStore {
     CatalogMaintenance,
     GcRead,
     GcWrite,
-    ClosePublication
+    WriterPublication
   };
   static constexpr bool Writable(Access access) {
     return access == Access::Write || access == Access::WorkResult || access == Access::ClaimWork ||
            access == Access::SealReceipts || access == Access::CatalogMaintenance || access == Access::GcWrite ||
-           access == Access::ClosePublication;
+           access == Access::WriterPublication;
   }
   static constexpr bool Collection(Access access) { return access == Access::GcRead || access == Access::GcWrite; }
   virtual ~MetadataStore() = default;
@@ -402,9 +402,9 @@ class MetadataStore {
   virtual Status ReadMapSnapshot(const Call& c, const std::function<Status(Transaction&)>& fn) {
     return Run(c, false, fn);
   }
-  // A fresh Close holds the operation key, Blob, session and every published Group through commit.
+  // A fresh writer publication holds the operation key, Blob, session and existing Groups through commit.
   // The callback must roll back in full when any publication precondition fails.
-  virtual Status RunClosePublication(const Call& c, const std::function<Status(Transaction&)>& fn) {
+  virtual Status RunWriterPublication(const Call& c, const std::function<Status(Transaction&)>& fn) {
     return Run(c, true, fn);
   }
 };

@@ -360,11 +360,10 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   b.pending.reset();
   Save(tx, b);
 }
-bool Service::CanPublishClose(Transaction& tx, uint64_t blob_id) {
+bool Service::CanPublishClose(const BlobRecord& b) {
   // The operation key is already reserved. Lock the Blob before choosing this path. A tail made
   // visible by Sync or a pending ownership change can need recovery decisions outside these rows.
-  const auto* b = tx.Get<BlobRecord>({Table::Blob, blob_id});
-  return b && b->private_writer && !b->deleted && !b->active && !b->pending && !b->recovering;
+  return b.private_writer && !b.deleted && !b.active && !b.pending && !b.recovering;
 }
 Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision<AdoptedEnd>& out) {
   return CloseWriter(m, w, out, nullptr);
@@ -459,7 +458,7 @@ Status Service::CloseWriter(const Mutation& m, const WriterProgress& w, Decision
         change.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
         return {};
       },
-      {}, {}, fresh_close);
+      {}, {}, fresh_close ? CanPublishClose : nullptr);
   if (status.ok()) {
     Output(committed, out);
     if (notices && !committed.pending) *notices = std::move(committed.notices);

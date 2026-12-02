@@ -105,14 +105,16 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   using Action = std::function<Status(Transaction&, Change&)>;
   using Before = std::function<Status()>;                  // External work after returning the preflight connection.
   using ReadInputs = std::function<Status(Transaction&)>;  // Inputs read alongside an undecided receipt.
+  // Predicates authorize only publications whose decisions are protected by the Blob and Session rows.
+  using WriterGuard = bool (*)(const BlobRecord&);
   using Access = MetadataStore::Access;
   using Targets = std::vector<root::LiveDisk>;
   Status ValidateCall(const Call&) const;
   static Status StoreResult(const Call&, Status);
   Status Transact(const Call&, Access, const std::function<Status(Transaction&)>&);
   Status ChangeState(const Mutation&, MutationMethod, uint64_t scope, const Arguments&, Change&, const Action&,
-                     const Before& = {}, const ReadInputs& = {}, bool try_close_publication = false);
-  static bool CanPublishClose(Transaction&, uint64_t blob_id);
+                     const Before& = {}, const ReadInputs& = {}, WriterGuard = nullptr);
+  static bool CanPublishClose(const BlobRecord&);
   template <class T>
   static void Output(const Change& c, T& out) {
     out = std::get<T>(c.value);
@@ -126,10 +128,10 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   }
   template <class T>
   Status Decide(const Mutation& m, MutationMethod method, uint64_t scope, const Arguments& a, T& out, const Action& fn,
-                const Before& before = {}, const ReadInputs& inputs = {}) {
+                const Before& before = {}, const ReadInputs& inputs = {}, WriterGuard guard = nullptr) {
     out = {};
     Change change;
-    auto s = ChangeState(m, method, scope, a, change, fn, before, inputs);
+    auto s = ChangeState(m, method, scope, a, change, fn, before, inputs, guard);
     if (s.ok()) Output(change, out);
     return s;
   }
