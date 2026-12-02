@@ -62,6 +62,10 @@ def main(ut, rs, ms, cs):
             invalid = subprocess.run([ms, "serve", seeds, "--physical-max-inflight=" + value],
                                      capture_output=True, text=True, timeout=5)
             assert invalid.returncode == 2 and "physical-max-inflight" in invalid.stderr, invalid
+        for value in ("0", "17"):
+            invalid = subprocess.run([ms, "serve", seeds, "--physical-claim-workers=" + value],
+                                     capture_output=True, text=True, timeout=5)
+            assert invalid.returncode == 2, invalid
         for value in ("0", "86400001"):
             invalid = subprocess.run([ms, "serve", seeds, "--physical-claim-lease-ms=" + value],
                                      capture_output=True, text=True, timeout=5)
@@ -86,7 +90,8 @@ def main(ut, rs, ms, cs):
             assert re.search(r"\binstance_id=[0-9a-f]{32}\b", line), line
             assert f"rpc_workers={workers}" in line.split(), line
 
-        def check_depth(observed, expected_depth):
+        def check_depth(observed, expected_depth, claim_workers=1):
+            assert f"kytestore_metaserver_physical_claim_workers {claim_workers}\n" in observed
             assert f"kytestore_metaserver_physical_inflight_limit {expected_depth}\n" in observed
             assert "kytestore_metaserver_physical_cached_disk_limit 128\n" in observed
 
@@ -118,7 +123,7 @@ def main(ut, rs, ms, cs):
                 sample = 'kytestore_metaserver_physical_work_attempts_total{operation="inspect_creation",outcome="complete"}'
                 # The successor reports its own process counters after MS replacement.
                 assert sample in metrics and metrics.endswith("# EOF\n")
-                check_depth(metrics, 8)
+                check_depth(metrics, 8, claim_workers=3)
                 check_summary("successor-ms", meta, 3)
                 break
             if line == "EMPTY":
@@ -182,7 +187,7 @@ def main(ut, rs, ms, cs):
                 check_summary("ms", meta, 8)
                 meta.kill()
                 meta.wait(5)
-                meta = start("successor-ms", [*ms_args, "--physical-max-inflight=8", "--rpc-workers=3",
+                meta = start("successor-ms", [*ms_args, "--physical-max-inflight=8", "--physical-claim-workers=3", "--rpc-workers=3",
                                                "--metrics-log-interval-seconds=1"])
                 meta_port = watch("successor-ms", meta, r"listening 127\.0\.0\.1 (\d+)")
                 watch("successor-ms", meta, r"MetaServer bound namespace_id=(\d+)")

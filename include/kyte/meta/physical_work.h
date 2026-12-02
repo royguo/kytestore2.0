@@ -16,7 +16,7 @@ struct PhysicalWorkSnapshot {
   uint64_t claim_us = 0;           // Cumulative time in completed claim attempts, in microseconds.
   uint64_t execute_us = 0;         // Cumulative physical execution time across completed packets, in microseconds.
   uint64_t report_us = 0;          // Cumulative time recording completed packets, in microseconds.
-  unsigned inflight = 0;           // Issued physical packets awaiting collection by this coordinator.
+  unsigned inflight = 0;           // Issued physical packets awaiting collection across this MS.
   uint64_t last_due_age_us = 0;    // Age of the first ticket in the last nonempty due page, in microseconds.
 };
 
@@ -42,7 +42,7 @@ class PhysicalExecutor {
   explicit PhysicalExecutor(ChunkControlClient& chunks) : chunks_(chunks) {}
   void ExecuteBatch(const Call&, std::span<WorkResult>);
   void ExecuteWork(const Call&, WorkResult&);
-  // Called by the single claim coordinator when it hands off packets or collects their results.
+  // The dispatch mutex serializes updates to the total across every claim coordinator.
   void SetInflight(unsigned packets) {
     inflight_.store(packets, std::memory_order_relaxed);
     if (packets > peak_.load(std::memory_order_relaxed)) peak_.store(packets, std::memory_order_relaxed);

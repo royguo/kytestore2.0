@@ -249,6 +249,17 @@ All metric names in the table start with `kytestore_metaserver_`. The existing c
 
 Set `--physical-max-inflight=N` on each MS to bound the number of outstanding background RPC packets. The default is 128. The Photon service accepts 1 through 256, covering 128 cached disks with two packets per disk. Restart the MS to apply a change. One packet can carry up to 32 ordinary Seals for the same disk. Lowering the dispatch depth preserves idle connections for reuse. Metadata-only builds that use native threads have an additional 32-worker ceiling.
 
+Set `--physical-claim-workers=N` (1–16, default 1) to run independent SQL claims and receipt commits.
+The effective count is capped by the physical RPC depth. One worker uses the global due-time index.
+With multiple workers, each coordinator walks a set of indexed Group buckets in round-robin order
+and keeps a cursor for each bucket. All slots of a Group share a bucket. The persisted routing is
+stable across MS restarts and across MS instances configured with different worker counts.
+PostgreSQL can open up to two maintenance connections per effective claimant, in addition to the
+foreground and catalog pools. The process still uses a single Photon owner, the same total RPC
+depth and up to two packets per target disk. Foreground pool pressure allows one small claim wave
+across the process per interval. The `kytestore_metaserver_physical_claim_workers` gauge reports
+the effective count. Size this using both Close latency and the physical backlog on your workload.
+
 Start with the default and compare `kytestore_metaserver_physical_inflight_packets` with `kytestore_metaserver_physical_inflight_limit` while tracking the age of pending tickets and foreground Close p99. If depth stays full and the backlog grows, check CS and PostgreSQL latency before raising it. If foreground Close latency rises under shared database load, lower the depth. At depth one a stalled packet occupies the only slot until its deadline. A depth above two leaves room for other disks when one disk stalls.
 
 An initial estimate is `target Seals/s ÷ mean Seals per packet × mean packet latency in seconds`. For example, 4,000 Seals/s at eight Seals per packet and 20 ms per reply require about ten packets in flight across at least five disks. The startup log and the effective-depth gauge report the selected limit. [Physical worker](../../src/metaserver/background/physical_worker.cc) · [Benchmark history](../benchmarks/metaserver.md)
@@ -444,7 +455,7 @@ The per-stream recovery window follows the group's geometry. With stripe size `S
 
 With a SQL driver and Photon enabled, the release includes `kytestore_metaserver`. Set the same metastore connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 17 persists the size hint, remaining numeric ID range, ordered writer grants, absolute staged EOF, and the creation evidence needed to inspect a private Group after owner loss. Group-local decision counters, repair authorities and the claim owner of each physical ticket also use this format.
 
-This revision uses MS schema 28 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 26 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
+This revision uses MS schema 29 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 26 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
 
 ```sh
 kytestore_metaserver schema apply --rootserver-endpoints=127.0.0.1:9700

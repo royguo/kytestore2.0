@@ -160,6 +160,7 @@ def run_trial(build, env, options, pg_pid):
             benchmark_env.update(KYTE_BENCH_CONCURRENT_MAP_MANIFEST=str(manifest),
                                  KYTE_BENCH_CONCURRENT_MAP_GROUPS=str(options.concurrent_map_groups))
         benchmark_env["KYTE_BENCH_MS_INSTANCES"] = str(options.ms_instances)
+        benchmark_env["KYTE_BENCH_MS_CLAIM_WORKERS"] = str(options.physical_claim_workers)
         if options.tail_syncs != 1:
             benchmark_env["KYTE_BENCH_TAIL_SYNCS"] = str(options.tail_syncs)
         if options.sync_before_close:
@@ -294,6 +295,7 @@ def main():
                         help="fill each writer Blob with this many 256 MiB Groups (default 16)")
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
     parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 257), type=int)
+    parser.add_argument("--physical-claim-workers", type=int, choices=range(1, 17), default=1)
     parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
     parser.add_argument("--rpc-workers", choices=range(1, 129), type=int, help="MS foreground RPC workers")
     parser.add_argument("--ms-instances", choices=range(1, 5), default=1, type=int,
@@ -346,7 +348,7 @@ def main():
     # The operator can select a disk-backed directory with KYTE_TEST_PG_DATA_ROOT.
     with output.open("x") as results, ExitStack() as services:
         with launch_affinity(args.pg_cpus):
-            connections = max(100, (args.ms_pool_size or 0) * args.ms_instances + 32)
+            connections = max(100, ((args.ms_pool_size or 0) + 2 * args.physical_claim_workers) * args.ms_instances + 32)
             pg = services.enter_context(TemporaryPostgres(shared_buffers_mib=args.pg_shared_buffers_mib,
                                                          max_wal_mib=args.pg_max_wal_mib, max_connections=connections))
         writer = None
@@ -358,6 +360,7 @@ def main():
                              storage_nodes=args.storage_nodes, disks_per_node=DISKS_PER_NODE,
                              stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,
                              pg_max_wal_mib=args.pg_max_wal_mib, **row)
+                entry["physical_claim_workers"] = args.physical_claim_workers
                 entry["disk_delay_us"] = args.disk_delay_us
                 if args.groups_per_blob is not None:
                     entry["groups_per_blob"] = args.groups_per_blob

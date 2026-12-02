@@ -254,6 +254,12 @@ class Transaction {
   virtual const StoreRow* Find(const StoreKey&) const = 0;
   // Both keys are inclusive. Reverse selects the last matching keys first.
   virtual StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse = false) const = 0;
+  // Return a bounded due page. Stores with a Group bucket index push down the filter. On other stores
+  // the claimant skips foreign Groups and advances its cursor over the entire returned page.
+  virtual StorePage ReadyPage(const StoreKey& first, const StoreKey& last, size_t limit,
+                              std::optional<unsigned> /*bucket*/) const {
+    return Range(first, last, limit);
+  }
   // Read one bounded batch in caller order. The SQL backend fetches all bodies in one query.
   virtual std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const {
     std::vector<GroupRecord> groups;

@@ -152,6 +152,11 @@ static void PhysicalTaskAuthority(MetaStoreOptions config) {
   // A valid action body copied to a different incarnation must never produce even one dispatch from this page.
   assert(f.b->ClaimWork(f.call, "worker", 3, claimed).code == KYTESTORE_CORRUPTION && claimed.empty());
   Ok(db->Write("UPDATE ms_task_chunk_lifecycle SET unique_id=? WHERE namespace_id=? AND task_id=?", {uid, scope, id}));
+  Ok(db->Write("UPDATE ms_task_chunk_lifecycle SET claim_bucket=claim_bucket+1 WHERE namespace_id=? AND task_id=?",
+               {scope, id}));
+  assert(f.b->ClaimWork(f.call, "worker", 3, claimed).code == KYTESTORE_CORRUPTION && claimed.empty());
+  Ok(db->Write("UPDATE ms_task_chunk_lifecycle SET claim_bucket=claim_bucket-1 WHERE namespace_id=? AND task_id=?",
+               {scope, id}));
   Ok(f.b->ClaimWork(f.call, "worker", 3, claimed));
   assert(claimed.size() == 3);
   for (const auto& item : claimed) assert(item.ticket.claim_generation == 1);
@@ -307,11 +312,24 @@ static void LostClaimAcknowledgement(MetaStoreOptions config) {
   Fixture f(writer, peer, scope);
   f.options.claim_lease_us = 30'000'000;
   f.Restart();
-  f.SeedSealedGroup("lost-claim");
+  const auto blob = f.SeedSealedGroup("lost-claim");
+  ReadView view;
+  Ok(f.a->GetChunks(f.call, blob, {0, 1}, view));
+  PhysicalAdmission admission(2);
+  WorkClaimWindow window;
+  window.free_lanes = 3;
+  window.admission = &admission;
+  window.bucket = GroupClaimPolicy::Bucket(view.chunks.front().plan.key.chunk_id);
   std::vector<ReplicaWork> tickets;
+  bool advanced = true;
   lose_commit_reply = true;
-  assert(f.a->ClaimWork(f.call, "unconfirmed", 3, tickets).code == KYTESTORE_OUTCOME_UNKNOWN);
-  assert(tickets.empty() && !lose_commit_reply);
+  assert(f.a->ClaimReady(f.call, "unconfirmed", 3, tickets, advanced, &window).code == KYTESTORE_OUTCOME_UNKNOWN);
+  assert(tickets.empty() && !lose_commit_reply && !advanced && window.packets.empty());
+  // The uncertain grant stays in PostgreSQL, but it cannot consume local disk capacity without a dispatch.
+  for (const auto& slot : view.chunks.front().plan.replicas) {
+    auto first = admission.TryReserve(slot.target);
+    assert(first && admission.TryReserve(slot.target));
+  }
   Ok(f.b->ClaimWork(f.call, "peer", 3, tickets));
   assert(tickets.empty());
   Ok(peer.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
@@ -1390,6 +1408,12 @@ int Entry(int, char**) {
   PhysicalTaskAuthority(config);
   ClaimBatchReuse(config);
   IndependentWorkClaims(config);
+  {
+    constexpr uint64_t scope = 7477;
+    SqlMetadataStore writer(config, scope, 3), peer(config, scope);
+    Fixture f(writer, peer, scope);
+    metaserver_service::GroupBucketClaimContract(f, writer);
+  }
   LostClaimAcknowledgement(config);
   SealReceiptWrites(config);
   AtomicCreateContract(config);

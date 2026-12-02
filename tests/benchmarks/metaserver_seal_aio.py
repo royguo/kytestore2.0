@@ -96,12 +96,15 @@ def main():
     parser.add_argument("--count", type=int, default=64)
     parser.add_argument("--scenario", choices=("all", "outage", "transport"), default="all")
     parser.add_argument("--physical-max-inflight", type=int, help="maximum background RPC packets per MS")
+    parser.add_argument("--physical-claim-workers", type=int, choices=range(1, 17), default=1)
     args = parser.parse_args()
     if args.rounds < 1 or not 1 <= args.count <= 256:
         parser.error("expected positive rounds and 1..256 chunks per sample")
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=False)
-    ms_options = () if args.physical_max_inflight is None else (f"--physical-max-inflight={args.physical_max_inflight}",)
+    ms_options = [f"--physical-claim-workers={args.physical_claim_workers}"]
+    if args.physical_max_inflight is not None:
+        ms_options.append(f"--physical-max-inflight={args.physical_max_inflight}")
     with TemporaryPostgres() as pg, private_database(pg.env) as env, tempfile.TemporaryDirectory(dir=args.data_dir) as tmp:
         cluster = Cluster(args.build.resolve(), env, Path(tmp), output, disk_count=4, image_mib=1024, second_metaserver=False,
                           disk_options=("--scrub-interval-us=10000",), ms_options=ms_options)

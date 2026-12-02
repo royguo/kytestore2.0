@@ -117,6 +117,11 @@ class SqlTransaction final : public Transaction {
     value = Decode(key, encoded, *rows[0][0]);
     return &*value;
   }
+  StorePage ReadyPage(const StoreKey& first, const StoreKey& last, size_t limit,
+                      std::optional<unsigned> bucket) const override {
+    if (db_.Postgres()) return physical_.Range(first, last, limit, false, false, bucket);
+    return Range(first, last, limit, false);
+  }
   StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse) const override {
     return SelectRange(first, last, limit, reverse, false);
   }
@@ -533,14 +538,16 @@ class SqlTransaction final : public Transaction {
   std::set<StoreKey> changed_;
 };
 
-SqlMetadataStore::SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t ns)
+SqlMetadataStore::SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t ns, unsigned claim_workers)
     : endpoint_(options.backend + "://" + options.host + ":" + std::to_string(options.Port()) + "/" + options.database),
       postgres_(options.backend == "postgres"),
       pool_(options, metastore::SqlPool::Isolation::Serializable),
       physical_pool_(
           [&] {
+            if (!claim_workers || claim_workers > GroupClaimPolicy::kBuckets)
+              throw std::invalid_argument("invalid physical SQL claim worker count");
             auto physical = options;
-            physical.pool_size = 2;  // One claim and one bounded page of confirmed ordinary Seals may overlap.
+            physical.pool_size = 2 * claim_workers;  // Each claimant may overlap one receipt with its next claim.
             return physical;
           }(),
           metastore::SqlPool::Isolation::Serializable),

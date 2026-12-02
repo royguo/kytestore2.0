@@ -87,6 +87,7 @@ void Service::WorkMetrics(protocol::OpenMetricsCounters& out) const {
     out.Sample(i == Execute ? executor_.ElapsedUs() : work_stage_us_[i].load(), {{"stage", stages[i]}});
   out.Gauge("kytestore_metaserver_physical_inflight_packets", executor_.Inflight());
   out.Gauge("kytestore_metaserver_physical_peak_inflight_packets", executor_.PeakInflight());
+  out.Gauge("kytestore_metaserver_physical_claim_workers", options_.ClaimWorkers());
   out.Gauge("kytestore_metaserver_physical_inflight_limit", options_.PhysicalDepth());
   out.Family("kytestore_metaserver_physical_seal_rpc_batches");
   out.Sample(executor_.SealBatches(), {});

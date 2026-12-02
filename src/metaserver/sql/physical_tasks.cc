@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 
+#include "kyte/meta/group_claim_policy.h"
 #include "kyte/meta/metadata_gc.h"
 #include "kyte/meta/record_format.h"
 #include "kytestore/system_util.h"
@@ -32,10 +33,12 @@ static constexpr metastore::SqlColumn kColumns[]{{"namespace_id", "bigint unsign
                                                  {"failure_count", "int unsigned"},
                                                  {"last_error", "int unsigned"},
                                                  {"target_failed_since_us", "bigint unsigned"},
+                                                 {"claim_bucket", "tinyint unsigned"},
                                                  {"payload", "mediumblob"}};
 static constexpr metastore::SqlIndex kIndexes[]{
     {"PRIMARY", "namespace_id,task_id", true},
     {"due", "namespace_id,available_at_us,task_id", false, "available_at_us IS NOT NULL"},
+    {"group_due", "namespace_id,claim_bucket,available_at_us,task_id", false, "available_at_us IS NOT NULL"},
     {"group", "namespace_id,blob_id,group_id,task_id", false}};
 static constexpr metastore::SqlTable kTable{"ms_task_chunk_lifecycle", "", kColumns, kIndexes};
 
@@ -58,6 +61,7 @@ enum TaskColumn : size_t {
   kFailures,
   kLastError,
   kFailedSince,
+  kBucket,
   kPayload,
   kTaskColumns
 };
@@ -131,6 +135,7 @@ TaskRecord PhysicalTasks::Read(const std::vector<std::optional<std::string>>& ro
   w.ticket.task_id = Number(row[kTaskId]);
   w.blob = {ns_, Number(row[kBlobId])};
   w.target.chunk.chunk_id = Number(row[kGroupId]);
+  if (Number(row[kBucket]) != GroupClaimPolicy::Bucket(w.target.chunk.chunk_id)) RecordFormat::Invalid();
   const auto action = Number(row[kAction]);
   w.ticket.decision_revision = Number(row[kDecision]);
   w.target.chunk.placement_revision = Number(row[kPlacement]);
@@ -178,8 +183,8 @@ const StoreRow* PhysicalTasks::Find(const StoreKey& key) const {
   return &*value;
 }
 
-StorePage PhysicalTasks::Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse,
-                               bool keys_only) const {
+StorePage PhysicalTasks::Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse, bool keys_only,
+                               std::optional<unsigned> bucket) const {
   StorePage out;
   if (!limit || last < first) return out;
   if (first.table != last.table) RecordFormat::Invalid();
@@ -198,7 +203,11 @@ StorePage PhysicalTasks::Range(const StoreKey& first, const StoreKey& last, size
   } else if (first.table == Table::Ready) {
     fields = "available_at_us,task_id";
     order = reverse ? "available_at_us DESC,task_id" : fields;
-    predicate = "available_at_us IS NOT NULL AND (available_at_us,task_id)";
+    if (bucket) {
+      predicate = "claim_bucket=? AND ";
+      params.emplace_back(uint64_t(*bucket));
+    }
+    predicate += "available_at_us IS NOT NULL AND (available_at_us,task_id)";
     predicate += first.name.empty() ? ">=(?,?)" : ">(?,?)";
     predicate += " AND (available_at_us,task_id)<=(?,?)";
     params.insert(params.end(), {first.owner, first.index, last.owner, last.index});
@@ -344,6 +353,7 @@ uint64_t PhysicalTasks::Write(std::span<const std::pair<StoreKey, StoreRow>> row
     number(kTaskId, key.owner);
     number(kBlobId, w.blob.low);
     number(kGroupId, w.target.chunk.chunk_id);
+    number(kBucket, GroupClaimPolicy::Bucket(w.target.chunk.chunk_id));
     number(kAction, w.Operation());
     number(kDecision, w.ticket.decision_revision);
     number(kPlacement, w.target.chunk.placement_revision);

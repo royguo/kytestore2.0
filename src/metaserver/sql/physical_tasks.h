@@ -19,8 +19,8 @@ class PhysicalTasks {
   static bool Owns(const StoreKey& key) { return key.table == Table::Work || IsProjection(key); }
 
   const StoreRow* Find(const StoreKey&) const;
-  StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse,
-                  bool keys_only = false) const;
+  StorePage Range(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse, bool keys_only = false,
+                  std::optional<unsigned> bucket = std::nullopt) const;
   void WriteRows(StorePage rows, bool replace);
   bool InsertIfAbsent(const StoreKey&, const StoreRow&);
   bool Remove(const StoreKey&);

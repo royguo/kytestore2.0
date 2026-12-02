@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 
+#include "kyte/meta/group_claim_policy.h"
 #include "kyte/meta/types.h"
 #include "kyte/root/membership.h"
 #include "kytestore/client/chunk_profile.h"
@@ -31,6 +32,9 @@ struct ServiceOptions {
   static constexpr unsigned kDefaultPhysicalInflight = 128;    // Default outstanding physical RPC packets per MS.
   static constexpr unsigned kMaxPhysicalInflight = kMaxCachedDisks * kPhysicalPerDisk;
   unsigned physical_max_inflight = kDefaultPhysicalInflight;  // Operator limit across all target disks.
+  unsigned physical_claim_workers =
+      GroupClaimPolicy::kDefaultWorkers;  // Independent SQL claim and receipt pairs sharing one physical RPC budget.
+  unsigned ClaimWorkers() const noexcept { return std::min(physical_claim_workers, PhysicalDepth()); }
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
   static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;
   static constexpr uint64_t kUnboundProbeRetryMaxUs = 1'800'000'000;

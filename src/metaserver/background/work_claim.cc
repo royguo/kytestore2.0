@@ -22,22 +22,43 @@ std::optional<size_t> WorkClaimWindow::SelectPacket(std::span<const Target> busy
   return packets.size();
 }
 
-uint32_t WorkClaimWindow::ClaimLimit(size_t free_lanes, bool foreground_pressure, bool pressure_turn_due) {
-  if (!free_lanes || (foreground_pressure && !pressure_turn_due)) return 0;
-  if (!foreground_pressure) return ServiceOptions::kMaxWorkClaim;
-  return std::min<size_t>(ServiceOptions::kPressureClaimTickets, free_lanes * ServiceOptions::kPhysicalPerDisk);
-}
-
 bool WorkClaimWindow::Assign(const ReplicaWork& work) {
   const auto& target = work.target.replica.target;
   // The first batch reply has a success bitmap. A missing bit needs an individual diagnostic on retry.
   const bool batch = work.OrdinarySeal() && work.ticket.claim_generation == 0;
   const auto index = SelectPacket(busy, packets, free_lanes, target, batch);
   if (!index) return false;
-  if (*index == packets.size()) packets.push_back({target, 0, batch});
+  if (*index == packets.size()) {
+    PhysicalAdmission::Permit permit;
+    if (admission) {
+      permit = admission->TryReserve(target);
+      if (!permit) return false;
+    }
+    packets.push_back({target, 0, batch, std::move(permit)});
+  }
   ++packets[*index].entries;
   assignment.push_back(*index);
   return true;
+}
+
+void WorkClaimSweep::Start(WorkClaimWindow& window) const {
+  if (workers_ == 1) return;
+  window.bucket = bucket_;
+  window.next = cursors_[bucket_].next;
+  window.through_us = cursors_[bucket_].through_us;
+}
+bool WorkClaimSweep::Advance(const WorkClaimWindow& window, bool has_more) {
+  if (workers_ == 1) return has_more;
+  cursors_[bucket_] = {window.next, window.through_us};
+  bucket_ = bucket_ + workers_ < GroupClaimPolicy::kBuckets ? bucket_ + workers_ : id_;
+  if (has_more) {
+    idle_ = 0;
+    return true;
+  }
+  const auto count = 1 + (GroupClaimPolicy::kBuckets - 1 - id_) / workers_;
+  if (++idle_ < count) return true;
+  idle_ = 0;
+  return false;
 }
 
 bool Service::YieldToForeground() {
@@ -63,6 +84,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
   const auto start = kytestore::SystemUtil::MonotonicMicros();
   auto next = StoreKey{Table::Ready};
   uint64_t through = window ? window->through_us : 0;
+  const auto bucket = window ? window->bucket : std::nullopt;
   auto s = Transact(c, Access::ClaimWork, [&](Transaction& tx) -> Status {
     if (window) {
       window->packets.clear();
@@ -71,7 +93,8 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
     const size_t scan = window ? std::min(ServiceOptions::kMaxWorkClaim, 2 * limit + 8) : limit;
     // A saved sweep boundary may be in the future after the metastore clock moves backwards.
     through = through ? std::min(through, tx.NowMicros()) : tx.NowMicros();
-    auto due = tx.Range(window ? window->next : StoreKey{Table::Ready}, {Table::Ready, through, UINT64_MAX}, scan);
+    auto due =
+        tx.ReadyPage(window ? window->next : StoreKey{Table::Ready}, {Table::Ready, through, UINT64_MAX}, scan, bucket);
     std::vector<StoreKey> keys, removed;
     StorePage writes;
     keys.reserve(due.size());
@@ -83,9 +106,11 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
     const auto busy_tasks = tx.PrefetchWorkRows(Table::Work, keys, true);
     std::vector<StoreKey> groups;
     groups.reserve(keys.size());
-    for (const auto& key : keys)
-      if (!std::binary_search(busy_tasks.begin(), busy_tasks.end(), key))
-        groups.emplace_back(Table::Group, tx.Required<TaskRecord>(key).work.target.chunk.chunk_id);
+    for (const auto& key : keys) {
+      if (std::binary_search(busy_tasks.begin(), busy_tasks.end(), key)) continue;
+      const auto group = tx.Required<TaskRecord>(key).work.target.chunk.chunk_id;
+      if (!bucket || GroupClaimPolicy::Bucket(group) == *bucket) groups.emplace_back(Table::Group, group);
+    }
     std::sort(groups.begin(), groups.end());
     groups.erase(std::unique(groups.begin(), groups.end()), groups.end());
     const auto busy_groups = tx.PrefetchWorkRows(Table::Group, groups, true);
@@ -104,6 +129,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
       if (original.complete || original.work.ticket.task_id != id || original.expires != key.owner)
         return {KYTESTORE_CORRUPTION, "Ready index disagrees with the work ticket"};
       const StoreKey group_key{Table::Group, original.work.target.chunk.chunk_id};
+      if (bucket && GroupClaimPolicy::Bucket(group_key.owner) != *bucket) continue;
       if (std::binary_search(busy_groups.begin(), busy_groups.end(), group_key)) continue;
       auto task = original;
 
@@ -154,6 +180,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
     window->through_us = window->next == StoreKey{Table::Ready} ? 0 : through;
   }
   if (!s.ok()) {
+    if (window) window->packets.clear();  // Release tentative disk permits when the claim did not commit.
     advanced = false;
     return s;
   }

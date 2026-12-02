@@ -19,7 +19,8 @@ int main(int argc, char** argv) {
                  "[--listen=IPv4] [--port=N] [--rpc-workers=N] [--metrics-log-interval-seconds=N] "
                  "[--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
                  "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N] "
-                 "[--writer-group-window=0..64] [--physical-max-inflight=N] [--physical-claim-lease-ms=N] "
+                 "[--writer-group-window=0..64] [--physical-max-inflight=N] [--physical-claim-workers=N] "
+                 "[--physical-claim-lease-ms=N] "
                  "[--id-batch-size=N] [--id-low-watermark=N] "
                  "[--metadata-gc-interval-seconds=N]\n       "
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n"
@@ -76,6 +77,8 @@ int main(int argc, char** argv) {
       options.claim_lease_us = n * 1000;
     else if (key == "--writer-group-window" && n <= meta::GroupGrant::kMaxWindow)
       options.writer_group_window = n;
+    else if (key == "--physical-claim-workers" && n && n <= meta::GroupClaimPolicy::kBuckets)
+      options.physical_claim_workers = n;
     else if (key == "--physical-max-inflight" || key == "--physical-workers") {
       if (!n || n > meta::ServiceOptions::kMaxPhysicalInflight) {
         std::cerr << "physical-max-inflight must be between 1 and " << meta::ServiceOptions::kMaxPhysicalInflight

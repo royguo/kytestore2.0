@@ -15,7 +15,8 @@ unsigned ServiceOptions::PhysicalDepth() const noexcept {
 }
 bool ServiceOptions::Valid() const {
   return writer_group_window <= GroupGrant::kMaxWindow && physical_max_inflight &&
-         physical_max_inflight <= kMaxPhysicalInflight && session_lease_us && claim_lease_us && unit_capacity &&
+         physical_max_inflight <= kMaxPhysicalInflight && physical_claim_workers &&
+         physical_claim_workers <= GroupClaimPolicy::kBuckets && session_lease_us && claim_lease_us && unit_capacity &&
          unit_capacity <= UINT64_MAX / ReadMapInfo::kMaxSlots &&
          (!enable_uaw || redo_capacity > protocol::UawRedo::kBytes) && missing_chunk_grace_us && page_size &&
          page_size <= 256 && id_batch_size && id_low_watermark < id_batch_size && placement_refresh_us &&

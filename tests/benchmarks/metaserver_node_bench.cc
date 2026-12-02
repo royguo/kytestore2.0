@@ -414,7 +414,15 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   Check(rs.Discover(membership));
   Require(membership.metaservers.empty(), "benchmark namespace already has a MetaServer");
   const Call call{membership.namespace_id, 3000000};
-  SqlMetadataStore store(options, call.namespace_id);
+  ServiceOptions service;
+  service.physical_max_inflight = workers;
+  service.writer_group_window = window;
+  if (const auto* value = std::getenv("KYTE_BENCH_MS_CLAIM_WORKERS")) {
+    uint64_t n = 0;
+    Require(SystemUtil::ParseUnsigned(value, n) && n && n <= GroupClaimPolicy::kBuckets, "invalid claim workers");
+    service.physical_claim_workers = n;
+  }
+  SqlMetadataStore store(options, call.namespace_id, service.ClaimWorkers());
   Check(store.ApplySchema());
   Check(store.Run(call, false, [](Transaction& tx) -> Status {
     Require(tx.Keys({Table::Blob}, {Table::Blob, UINT64_MAX}, 1).empty() &&
@@ -439,9 +447,6 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   }
   network.rootserver_endpoints = seeds;
   network.port = 0;
-  ServiceOptions service;
-  service.physical_max_inflight = workers;
-  service.writer_group_window = window;
   // The publication-only fixture opens all writers before timing and verifies them before Close.
   if (publication) service.session_lease_us = 600'000'000;
   for (unsigned i = 0; i < instances; ++i) {
@@ -696,6 +701,8 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   for (size_t i = 0; i != hosts.size(); ++i) {
     const auto node_limit = NodeCounter(metrics[i], "kytestore_metaserver_physical_inflight_limit");
     Require(node_limit == service.PhysicalDepth(), "unexpected per-MS physical limit");
+    Require(NodeCounter(metrics[i], "kytestore_metaserver_physical_claim_workers") == service.ClaimWorkers(),
+            "unexpected per-MS claim concurrency");
     Require(NodeCounter(metrics[i], "kytestore_metaserver_physical_peak_inflight_packets") <= node_limit,
             "one MS exceeded its physical limit");
     std::cout << "node_" << i + 1 << "_seals,"

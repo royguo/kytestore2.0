@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kyte/meta/group_claim_policy.h"
 #include "kyte/meta/store.h"
 #include "kyte/metastore/sql.h"
 #include "kytestore/log.h"
@@ -10,8 +11,9 @@ namespace kyte::meta {
 class SqlMetadataStore final : public MetadataStore {
  public:
   static constexpr uint32_t kCatalogSchemaVersion = 26;
-  static constexpr uint32_t kPostgresSchemaVersion = 28;  // Dedicated physical, catalog maintenance and GC queues.
-  SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t namespace_id);
+  static constexpr uint32_t kPostgresSchemaVersion = 29;  // Group-indexed physical work queues.
+  SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t namespace_id,
+                   unsigned claim_workers = GroupClaimPolicy::kDefaultWorkers);
   Status ReserveIds(const Call&, IdKind, uint64_t count, IdRange&) override;
   std::optional<Status> TryCreateBlob(const Call&, const BlobCreateRows&) override;
   Status ApplySchema();

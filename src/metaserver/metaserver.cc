@@ -31,8 +31,9 @@ Status MetaServer::Configure(const ControlPlaneOptions& options, root::RootServi
   status = Validate(options);
   if (!status.ok()) return status;
   if (!settings.Valid()) return Status::InvalidConfig("invalid metadata service options");
-  LOG(INFO, "MS physical worker configured_depth=%u effective_depth=%u per_disk_limit=%u",
-      settings.physical_max_inflight, settings.PhysicalDepth(), meta::ServiceOptions::kPhysicalPerDisk);
+  LOG(INFO, "MS physical worker configured_depth=%u effective_depth=%u claim_workers=%u per_disk_limit=%u",
+      settings.physical_max_inflight, settings.PhysicalDepth(), settings.ClaimWorkers(),
+      meta::ServiceOptions::kPhysicalPerDisk);
   config_ = options;
   membership_ = &roots;
   chunks_ = &chunks;
@@ -48,7 +49,7 @@ root::Result MetaServer::Bind() {
   namespace_id_ = view.namespace_id;
 #ifdef KYTE_META_SQL
   if (!storage_) {
-    auto store = std::make_unique<meta::SqlMetadataStore>(config_, view.namespace_id);
+    auto store = std::make_unique<meta::SqlMetadataStore>(config_, view.namespace_id, settings_.ClaimWorkers());
     auto schema = store->CheckSchema();
     if (!schema.ok()) return {static_cast<root::Code>(schema.code), std::move(schema.message)};
     store_ = std::move(store);

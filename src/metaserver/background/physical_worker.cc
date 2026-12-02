@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <exception>
-#include <semaphore>
 #include <thread>
 
 #ifdef KYTE_META_PHOTON
@@ -11,13 +10,16 @@
 
 #include "kyte/meta/service_options.h"
 #include "kytestore/log.h"
+#include "physical_receipt_writer.h"
 #include "work_claim.h"
 
 namespace kyte::meta {
 struct PhysicalWorker::Lane {
-  PhysicalWorker* owner = nullptr;  // Scheduler that owns this lane and outlives its coroutine.
-  std::vector<WorkResult> items;    // Exclusive to the executing lane until it publishes Complete.
-  State state = State::Idle;        // Handoff state guarded by the owner's mutex.
+  std::condition_variable* completed = nullptr;  // Wakes the SQL coordinator responsible for this subset of RPC lanes.
+  PhysicalAdmission::Permit permit;              // Held until completion on a disk shared with other coordinators.
+  PhysicalWorker* owner = nullptr;               // Scheduler that owns this lane and outlives its coroutine.
+  std::vector<WorkResult> items;                 // Exclusive to the executing lane until it publishes Complete.
+  State state = State::Idle;                     // Handoff state guarded by the owner's mutex.
 #ifdef KYTE_META_PHOTON
   kytestore::client::CooperativeCondition issued;  // Wakes only this lane when a packet is ready or shutdown begins.
 #else
@@ -26,69 +28,23 @@ struct PhysicalWorker::Lane {
 #endif
 };
 
-// Transfer ownership of at most one page to a blocking SQL session. The coordinator continues to
-// own every network lane, its per-disk limit and the claim cursor. Exceptional work stays in order.
-class PhysicalWorker::SealReceipts {
- public:
-  SealReceipts(PhysicalWorkQueue& queue, const Call& call) : queue_(queue), call_(call), thread_([this] { Run(); }) {}
-  ~SealReceipts() {
-    idle_.acquire();
-    stopping_ = true;
-    issued_.release();
-    thread_.join();
-  }
-  bool Submit(std::vector<WorkResult>& page) {
-    if (page.size() > ServiceOptions::kMaxWorkClaim ||
-        !std::ranges::all_of(page, [](const WorkResult& r) { return r.executed.ok() && r.work.OrdinarySeal(); }))
-      return false;
-    WaitForIdle();
-    batch_.swap(page);
-    issued_.release();
-    return true;
-  }
-  void Drain() {
-    WaitForIdle();
-    idle_.release();
-  }
-
- private:
-  void WaitForIdle() {
-    idle_.acquire();
-    if (!failure_) return;
-    // The caller unwinds through the destructor, which still needs to acquire the slot to stop the writer.
-    idle_.release();
-    std::rethrow_exception(failure_);
-  }
-  void Run() noexcept {
-    for (;;) {
-      issued_.acquire();
-      if (stopping_) return;
-      try {
-        queue_.ReportResults(call_, batch_);
-      } catch (...) {
-        failure_ = std::current_exception();
-      }
-      batch_.clear();
-      idle_.release();
-    }
-  }
-  PhysicalWorkQueue& queue_;
-  const Call call_;
-  std::vector<WorkResult> batch_;
-  std::exception_ptr failure_;
-  bool stopping_ = false;
-  std::binary_semaphore idle_{1};
-  std::binary_semaphore issued_{0};
-  std::thread thread_;
-};
-
 PhysicalWorker::PhysicalWorker(PhysicalWorkQueue& queue, PhysicalExecutor& executor, Call call,
                                std::string_view instance, const ServiceOptions& options)
-    : queue_(queue), executor_(executor), lease_us_(options.claim_lease_us), call_(call), instance_(instance) {
-  if (!options.physical_max_inflight || options.physical_max_inflight > ServiceOptions::kMaxPhysicalInflight)
+    : queue_(queue),
+      executor_(executor),
+      lease_us_(options.claim_lease_us),
+      call_(call),
+      instance_(instance),
+      claim_workers_(options.ClaimWorkers()),
+      admission_(claim_workers_) {
+  if (!claim_workers_ || options.physical_claim_workers > GroupClaimPolicy::kBuckets ||
+      !options.physical_max_inflight || options.physical_max_inflight > ServiceOptions::kMaxPhysicalInflight)
     throw std::invalid_argument("invalid physical in-flight limit");
   const unsigned max_inflight = options.PhysicalDepth();
   lanes_ = std::vector<Lane>(max_inflight);
+  completions_ = std::make_unique<std::condition_variable[]>(claim_workers_);
+  for (unsigned id = 0; id < claim_workers_; ++id)
+    for (auto& lane : Lanes(id)) lane.completed = &completions_[id];
   try {
 #ifdef KYTE_META_PHOTON
     if (auto code = kytestore_io_pool_create(1, max_inflight, &scheduler_))
@@ -153,12 +109,49 @@ void PhysicalWorker::Execute(Lane& lane) {
     }
     lock.lock();
     lane.state = State::Complete;
-    completed_.notify_one();
+    lane.permit = {};
+    lane.completed->notify_one();
   }
 }
 void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
-  SealReceipts receipts(queue_, call_);
+  std::atomic<bool> failed{false};
+  std::exception_ptr failure;
+  auto run = [&](unsigned id) {
+    try {
+      RunClaims(id, stopping, failed);
+    } catch (...) {
+      std::lock_guard lock(mutex_);
+      if (!failed.exchange(true)) failure = std::current_exception();
+      for (unsigned i = 0; i < claim_workers_; ++i) completions_[i].notify_one();
+    }
+  };
+  // All workers share the existing Photon owner. Only blocking SQL claim/receipt sessions run in parallel.
+  std::vector<std::thread> threads;
+  threads.reserve(claim_workers_ - 1);
+  try {
+    for (unsigned id = 1; id < claim_workers_; ++id) threads.emplace_back(run, id);
+    run(0);
+  } catch (...) {
+    failed = true;
+    for (auto& thread : threads) thread.join();
+    throw;
+  }
+  for (auto& thread : threads) thread.join();
+  if (failure) std::rethrow_exception(failure);
+}
+
+std::span<PhysicalWorker::Lane> PhysicalWorker::Lanes(unsigned id) {
+  const auto begin = id * lanes_.size() / claim_workers_;
+  const auto end = (id + 1) * lanes_.size() / claim_workers_;
+  return std::span(lanes_).subspan(begin, end - begin);
+}
+
+void PhysicalWorker::RunClaims(unsigned id, const std::atomic<bool>& stopping, const std::atomic<bool>& failed) {
+  PhysicalReceiptWriter receipts(queue_, call_);
+  const auto lanes = Lanes(id);
+  WorkClaimSweep sweep(id, claim_workers_);
   WorkClaimWindow window;
+  if (claim_workers_ > 1) window.admission = &admission_;
   std::vector<WorkResult> done;
   std::vector<ReplicaWork> claimed;
   // Buffer one claim page so a SQL round trip can serve disks across several lane turns.
@@ -169,39 +162,42 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
   size_t next = 0;
   auto grant_started = Clock::now();
   auto last_report = Clock::now();
-  auto next_pressure_claim = Clock::time_point::min();
-  auto pressure_until = Clock::time_point::min();
-  constexpr auto kPressureInterval = std::chrono::milliseconds(ServiceOptions::kPressureClaimIntervalMs);
   done.reserve(ServiceOptions::kMaxWorkClaim);
   for (;;) {
+    const bool draining = stopping || failed;
     window.busy.clear();
     {
       std::lock_guard lock(mutex_);
-      if (stopping) next = packets.size();
+      if (draining) next = packets.size();
       const auto waited_us = static_cast<uint64_t>(
           std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - grant_started).count());
-      for (auto& lane : lanes_) {
+      for (auto& lane : lanes) {
         if (lane.state == State::Complete) {
           std::move(lane.items.begin(), lane.items.end(), std::back_inserter(done));
           lane.items.clear();
           lane.state = State::Idle;
+          --inflight_;
         }
         // First-grant Seal batches share one generation. A reclaimed ticket always owns an individual packet.
         // Use elapsed time to avoid conversion overflow on large leases. An already issued RPC may still report.
-        while (next < packets.size() && waited_us >= packets[next].front().work.ticket.claim_generation * lease_us_)
+        while (next < packets.size() && waited_us >= packets[next].front().work.ticket.claim_generation * lease_us_) {
+          window.packets[next].permit = {};
           ++next;
+        }
         if (lane.state == State::Idle && next < packets.size()) {
+          lane.permit = std::move(window.packets[next].permit);
           lane.items.swap(packets[next++]);
+          ++inflight_;
           lane.state = State::Issued;
           lane.issued.notify_one();
         }
         if (lane.state == State::Issued) window.busy.push_back(lane.items.front().work.target.replica.target);
       }
-      executor_.SetInflight(window.busy.size());
+      executor_.SetInflight(inflight_);
     }
     // Persist available proofs without waiting for a slow peer. Small, immediately ready waves share a transaction.
     const auto now = Clock::now();
-    if (!done.empty() && ((next == packets.size() && window.busy.empty()) || stopping ||
+    if (!done.empty() && ((next == packets.size() && window.busy.empty()) || draining ||
                           done.size() >= ServiceOptions::kMaxWorkClaim || now - last_report >= kReceiptInterval)) {
       if (!receipts.Submit(done)) {
         receipts.Drain();
@@ -215,24 +211,24 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
       }
       last_report = now;
     }
-    const auto free = lanes_.size() - window.busy.size();
-    if (stopping && free == lanes_.size()) {
+    const auto free = lanes.size() - window.busy.size();
+    if (draining && free == lanes.size()) {
       receipts.Drain();
       return;
     }
     // A checkout gap between adjacent SDK calls does not mean the foreground burst has drained.
     // While it lasts, retire evidence immediately and allow one bounded wave each interval.
     uint32_t limit = 0;
-    if (!stopping && free && next == packets.size()) {
-      if (queue_.YieldToForeground()) pressure_until = now + kPressureInterval;
-      limit = WorkClaimWindow::ClaimLimit(free, now < pressure_until, now >= next_pressure_claim);
+    if (!draining && free && next == packets.size()) {
+      limit = admission_.ClaimLimit(id, free, queue_.YieldToForeground(), now);
     }
     if (limit) {
       bool advanced = false;
       window.free_lanes = free;
       const auto begin = Clock::now();
-      next_pressure_claim = begin + kPressureInterval;
+      sweep.Start(window);
       auto s = queue_.ClaimReady(call_, instance_, limit, claimed, advanced, &window);
+      const bool more = sweep.Advance(window, advanced || !claimed.empty());
       if (!s.ok()) {
         LOG_EVERY_N_SECONDS(WARNING, 10, "MS physical claim code=%s detail=%s", kytestore_status_label(s.code),
                             s.message.c_str());
@@ -245,14 +241,14 @@ void PhysicalWorker::Run(const std::atomic<bool>& stopping) {
         next = 0;
         grant_started = begin;
         continue;
-      } else if (advanced) {
+      } else if (more) {
         continue;
       }
     }
     std::unique_lock lock(mutex_);
     const auto wake = done.empty() ? Clock::now() + std::chrono::milliseconds(100) : last_report + kReceiptInterval;
-    completed_.wait_until(lock, wake, [&] {
-      return std::ranges::any_of(lanes_, [](const Lane& lane) { return lane.state == State::Complete; });
+    completions_[id].wait_until(lock, wake, [&] {
+      return std::ranges::any_of(lanes, [](const Lane& lane) { return lane.state == State::Complete; });
     });
   }
 }
