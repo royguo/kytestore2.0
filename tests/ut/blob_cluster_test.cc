@@ -216,7 +216,8 @@ class Cluster {
     Ok(sdk_.LookupBlobId("private-ack-before-exit", id));
     AwaitWriterExpiry(id);
     OpenWriterWithRetry(id, writer);
-    Read(writer, 0, bytes);
+    // The old unit stays offline through this assertion. A bounded second read can use a cooled route.
+    Read(writer, 0, bytes, __LINE__, std::chrono::steady_clock::now() + std::chrono::seconds(15));
     Pause("RECOVERED_PRIVATE");
     // With exactly eight targets the old prefix is readable before a new 4+2 UAW placement is possible.
     // The caller can retry a rejected allocation once the returning disk has renewed its RS membership.
@@ -687,12 +688,14 @@ class Cluster {
     wait(false);
     Pause("REPLACE_MS");
     wait(true);
-    FreshRead(id, Payload(kLostEnd));
+    // The fixture holds a donor offline until both reads finish. Each successful call must return the
+    // complete acknowledged bytes even if an earlier call timed out during the route change.
+    FreshRead(id, Payload(kLostEnd), std::chrono::steady_clock::now() + std::chrono::seconds(15));
     BlobHandle successor;
     OpenWriterWithRetry(id, successor);
     Write(successor, "next", kLostEnd);
     Ok(successor.Close());
-    FreshRead(id, Payload(kLostEnd) + "next");
+    FreshRead(id, Payload(kLostEnd) + "next", std::chrono::steady_clock::now() + std::chrono::seconds(15));
     Pause("RETURN_FROZEN_DISK");
     FreshRead(id, Payload(kLostEnd) + "next");
   }
