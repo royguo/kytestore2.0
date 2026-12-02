@@ -155,6 +155,9 @@ def run_trial(build, env, options, pg_pid):
             command.append(str(options.expected_mib))
         # Vary only the MS. The independently started RS retains its normal database pool.
         benchmark_env = env.copy()
+        if options.workload.startswith("reclaim-"):
+            benchmark_env.update(KYTE_BENCH_RECLAIM_BLOBS=str(options.reclaim_blobs),
+                                 KYTE_BENCH_RECLAIM_LEASE_MS=str(options.reclaim_lease_ms))
         if options.concurrent_map_groups:
             manifest = Path(fixtures.enter_context(tempfile.TemporaryDirectory(prefix="ms-rpc-maps-"))) / "maps"
             benchmark_env.update(KYTE_BENCH_CONCURRENT_MAP_MANIFEST=str(manifest),
@@ -261,6 +264,8 @@ def run_trial(build, env, options, pg_pid):
                          ("ms_index_bytes", index_bytes), ("catalog_maintenance_rows", catalog_rows),
                          ("gc_rows", gc_rows)):
         rows.append(dict(phase=phase, completed=value, seconds="", per_second="", p50_us="", p99_us=""))
+    if options.workload.startswith("reclaim-"):
+        return rows
     pg_tail = "pg_post_publication_cpu_cores" if options.workload == "publish" else "pg_drain_cpu_cores"
     for phase, cpu, seconds in (("host_foreground_busy_cores", busy - host_start[0], foreground_elapsed),
                                 ("host_foreground_stolen_cores", steal - host_start[1], foreground_elapsed),
@@ -275,11 +280,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--workload", choices=("phases", "mixed", "publish"), required=True)
+    parser.add_argument("--workload", choices=("phases", "mixed", "publish", "reclaim-prefix", "reclaim-suffix"), required=True)
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--storage-nodes", type=int, default=8,
                         help="register this many storage nodes with 16 simulated disks each")
+    parser.add_argument("--reclaim-blobs", type=int, choices=range(1, 129), default=4,
+                        help="closed Blobs to retire concurrently with foreground Close RPCs on a reclaim workload")
+    parser.add_argument("--reclaim-lease-ms", type=int, default=2000,
+                        help="claim lease during a reclaim workload, in milliseconds")
     parser.add_argument("--verify-session-gc", action="store_true",
                         help="after checking physical Seals, wait for all writer Session bodies and tickets to drain")
     parser.add_argument("--cpu-windows", action="store_true", help="sample live MS, PostgreSQL and driver CPU each second")
@@ -315,6 +324,9 @@ def main():
     parser.add_argument("--expected-mib", type=int, help="Blob size hint in MiB, requires an explicit group window")
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
+    if args.workload.startswith("reclaim-") and (args.ms_instances != 1 or
+                                                  not 1 <= args.reclaim_lease_ms <= 86400000 or args.cpu_windows):
+        parser.error("reclamation uses a single MS, a bounded claim lease and per-phase queue samples")
     if not 8 <= args.storage_nodes <= (65536 - FIRST_DISK_PORT) // DISKS_PER_NODE:
         parser.error("EC_UAW 4+2 needs eight distinct nodes and each simulated disk needs a valid endpoint port")
     if args.groups_per_blob is not None and (args.workload == "phases" or not 1 <= args.groups_per_blob <= 512):
@@ -366,6 +378,8 @@ def main():
                              storage_nodes=args.storage_nodes, disks_per_node=DISKS_PER_NODE,
                              stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,
                              pg_max_wal_mib=args.pg_max_wal_mib, **row)
+                if args.workload.startswith("reclaim-"):
+                    entry.update(reclaim_blobs=args.reclaim_blobs, reclaim_lease_ms=args.reclaim_lease_ms)
                 entry["physical_claim_workers"] = args.physical_claim_workers
                 entry["disk_delay_us"] = args.disk_delay_us
                 if args.groups_per_blob is not None:

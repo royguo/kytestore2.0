@@ -3,15 +3,19 @@
 #include <time.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <barrier>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <numeric>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <thread>
@@ -59,11 +63,21 @@ class ReadyDisks final : public ChunkControlClient {
   explicit ReadyDisks(uint64_t delay_us) : delay_us_(delay_us) {}
   uint32_t Peak() const { return peak_.load(); }
 
+  bool Deleted(const std::set<uint64_t>& expected) const {
+    std::lock_guard lock(mutex_);
+    return deleted_ == expected;
+  }
   static uint64_t Uid(const ReplicaSlot& slot) { return 16 * slot.unit_chunk_id + slot.slot + 1; }
   Status ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& evidence) override {
     WaitForDisk();
     const auto* seal = std::get_if<SealWork>(&w.action);
     const auto& slot = w.target.replica;
+    if (w.Operation() == ReplicaWork::Delete && slot.unique_id == Uid(slot) && w.ticket.decision_revision) {
+      std::lock_guard lock(mutex_);
+      const bool absent = !deleted_.insert(slot.unique_id).second;
+      evidence = UnitWorkReceipt{w.target, w.ticket.decision_revision, 0, true, absent};
+      return {};
+    }
     if (!seal || slot.unique_id != Uid(slot) || !w.ticket.decision_revision ||
         seal->seal_length != (slot.role == UnitRole::Redo ? 0 : kUnit))
       return {KYTESTORE_CONFLICT, "unexpected physical seal decision"};
@@ -119,6 +133,8 @@ class ReadyDisks final : public ChunkControlClient {
       std::this_thread::sleep_for(std::chrono::microseconds(delay_us_));
     active_.fetch_sub(1, std::memory_order_relaxed);
   }
+  mutable std::mutex mutex_;
+  std::set<uint64_t> deleted_;
   const uint64_t delay_us_;
   std::atomic<uint32_t> active_{}, peak_{};
 };
@@ -382,6 +398,94 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
   return std::accumulate(driver_cpu.begin(), driver_cpu.end(), 0.0);
 }
 
+// Publish full Blobs and open a separate set of short writers before timing. The real catalog and physical
+// workers retire the released Groups while the RPC clients close the short writers at the configured arrival rate.
+static void MeasureReclamation(Workload& writers, SqlMetadataStore& store, Service& service, ReadyDisks& disks,
+                               const Call& call, const kyte::metastore::MetaStoreOptions& options, bool prefix,
+                               size_t released, unsigned clients, unsigned foreground, unsigned rate) {
+  std::vector<Handle> victims(released), others(foreground);
+  Measure("", clients, released, [&](size_t i) { writers.Lifecycle(victims[i], i); });
+  Measure("", clients, foreground, [&](size_t i) {
+    auto& h = others[i];
+    writers.Create(h, i + released);
+    writers.Session(h);
+    writers.Open(h);
+  });
+  std::set<uint64_t> expected;
+  size_t groups = 0;
+  Check(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+    for (const auto& h : victims) {
+      for (const auto& g : tx.ReadGroups(h.groups)) {
+        ++groups;
+        for (const auto& slot : g.chunk.plan.replicas)
+          Require(slot.unique_id == ReadyDisks::Uid(slot) && expected.insert(slot.unique_id).second,
+                  "initial bindings must be unique");
+      }
+    }
+    return {};
+  }));
+  auto timeout = Clock::now() + std::chrono::minutes(3);
+  while (service.PhysicalSnapshot().seal_receipts != expected.size()) {
+    Require(Clock::now() < timeout, "setup did not confirm every Seal");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+  kyte::metastore::SqlPool observer(options);
+  std::unique_ptr<kyte::metastore::SqlSession> db;
+  Check(observer.Acquire(db));
+  const auto start = Clock::now();
+  auto seconds = [&] { return std::chrono::duration<double>(Clock::now() - start).count(); };
+  for (size_t i = 0; i < victims.size(); ++i) {
+    const Mutation m{call, {UINT64_MAX - 5, i + 1}};
+    if (prefix) {
+      Decision<std::monostate> result;
+      Check(service.DeleteBlob(m, victims[i].id, result));
+      Require(std::holds_alternative<std::monostate>(result), "closed Blob deletion should be final");
+    } else {
+      Decision<AdoptedEnd> result;
+      Check(service.TruncateBlob(m, victims[i].id, 0, result));
+      Require(std::get<AdoptedEnd>(result).adopted_end == 0, "suffix cut did not publish an empty Blob");
+    }
+  }
+  // Observe both queues in one PG snapshot. GC may already have removed a completed ticket. An empty
+  // due index and the exact set of independently observed CS UIDs remain valid after catalog collection.
+  auto background = std::async(std::launch::async, [&] {
+    double retired = 0, oldest = 0;
+    do {
+      kyte::metastore::SqlRows rows;
+      Check(
+          db->Query("SELECT EXISTS(SELECT 1 FROM ms_task_catalog_maintenance WHERE namespace_id=? AND action=?),"
+                    "min(available_at_us),floor(extract(epoch from clock_timestamp())*1000000) "
+                    "FROM ms_task_chunk_lifecycle WHERE namespace_id=? AND action=? AND available_at_us IS NOT NULL",
+                    {call.namespace_id, uint64_t(prefix ? Table::Reclaim : Table::Detached), call.namespace_id,
+                     uint64_t(ReplicaWork::Delete)},
+                    rows));
+      const auto& row = rows.at(0);
+      if (!retired && row[0] == "0") retired = seconds();
+      if (row[1]) oldest = std::max(oldest, (std::stod(*row[2]) - std::stod(*row[1])) / 1e6);
+      if (retired && !row[1] && disks.Deleted(expected)) return std::array{retired, seconds(), oldest};
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    } while (Clock::now() < timeout);
+    throw std::runtime_error("reclamation failed to confirm all original disk instances");
+  });
+  std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
+  Measure(
+      "foreground_close", clients, foreground, [&](size_t i) { writers.Close(others[i]); }, rate);
+  const auto [retired, complete, oldest] = background.get();
+  Check(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+    for (const auto& h : victims) {
+      for (const auto id : h.groups) {
+        const auto* g = tx.Get<GroupRecord>({Table::Group, id});
+        Require(!g || (g->state == GroupState::Retired && std::ranges::none_of(g->delete_revisions, std::identity{})),
+                "completed Delete left a live Group binding");
+      }
+    }
+    return {};
+  }));
+  std::cout << "retire_groups," << groups << ',' << retired << ',' << groups / retired << ",,\n"
+            << "complete_deletes," << expected.size() << ',' << complete << ',' << expected.size() / complete << ",,\n"
+            << "oldest_due_sample_seconds,," << oldest << ",,,\n";
+}
+
 // Drive only the Session RPCs against an independently launched MS so the same client can compare
 // two server revisions without physical Seal traffic. Check that every acknowledged lease is distinct.
 static int RunSessions(std::string_view root, unsigned clients, unsigned count, unsigned rate) {
@@ -450,6 +554,17 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   Require(membership.metaservers.empty(), "benchmark namespace already has a MetaServer");
   const Call call{membership.namespace_id, 3000000};
   ServiceOptions service;
+  const bool reclaim = workload == "reclaim-prefix" || workload == "reclaim-suffix";
+  uint64_t reclaim_blobs = 4, reclaim_lease_ms = 2000;
+  if (reclaim) {
+    if (const auto* value = std::getenv("KYTE_BENCH_RECLAIM_BLOBS"))
+      Require(SystemUtil::ParseUnsigned(value, reclaim_blobs) && reclaim_blobs && reclaim_blobs <= 128,
+              "expected 1..128 reclamation victims");
+    if (const auto* value = std::getenv("KYTE_BENCH_RECLAIM_LEASE_MS"))
+      Require(SystemUtil::ParseUnsigned(value, reclaim_lease_ms) && reclaim_lease_ms && reclaim_lease_ms <= 86400000,
+              "invalid benchmark claim lease");
+    service.claim_lease_us = reclaim_lease_ms * 1000;
+  }
   service.physical_max_inflight = workers;
   service.writer_group_window = window;
   if (const auto* value = std::getenv("KYTE_BENCH_MS_CLAIM_WORKERS")) {
@@ -510,6 +625,16 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   blob::BlobDirectory directory(memory, seeds, 5000);
   Workload work(directory, stripe_kib, expected, static_cast<unsigned>(groups_per_blob),
                 publication || std::getenv("KYTE_BENCH_SYNC_BEFORE_CLOSE") != nullptr);
+  if (reclaim) {
+    Require(instances == 1, "reclamation benchmark requires one MS");
+    MeasureReclamation(work, store, *hosts.front()->Api(), disks, call, options, workload == "reclaim-prefix",
+                       reclaim_blobs, clients, count, arrivals_per_sec);
+    for (auto& host : hosts) {
+      host->Stop();
+      host->Close();
+    }
+    return 0;
+  }
   Handle warm;
   work.Create(warm, count);
   // The listener, SQL coordinator and Photon worker are running on the MS CPUs. Timed load threads inherit
@@ -800,7 +925,8 @@ int main(int argc, char** argv) try {
            window = defaults.writer_group_window, expected_mib = 0;
   if ((argc < 6 || argc > 9) ||
       (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed" &&
-       std::string_view(argv[2]) != "publish") ||
+       std::string_view(argv[2]) != "publish" && std::string_view(argv[2]) != "reclaim-prefix" &&
+       std::string_view(argv[2]) != "reclaim-suffix") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 16384 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
@@ -810,7 +936,8 @@ int main(int argc, char** argv) try {
        (!kytestore::SystemUtil::ParseUnsigned(argv[7], window) || window > kyte::meta::GroupGrant::kMaxWindow)) ||
       (argc == 9 && (!kytestore::SystemUtil::ParseUnsigned(argv[8], expected_mib) || expected_mib > (128U << 10))))
     throw std::invalid_argument(
-        "expected RS_ENDPOINT phases|mixed|publish CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_MAX_INFLIGHT "
+        "expected RS_ENDPOINT phases|mixed|publish|reclaim-prefix|reclaim-suffix CALLERS BLOBS STRIPE_KIB(256|512) "
+        "[PHYSICAL_MAX_INFLIGHT "
         "[GROUP_WINDOW "
         "[EXPECTED_MIB]]]");
   return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]), callers, count, stripe, workers,
