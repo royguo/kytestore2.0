@@ -1,6 +1,7 @@
 #include <libpq-fe.h>
 #include <sys/socket.h>
 
+#include <array>
 #include <barrier>
 #include <cassert>
 #include <chrono>
@@ -518,8 +519,23 @@ static void AtomicCreateContract(MetaStoreOptions config) {
                 std::to_string(static_cast<unsigned>(Table::Alias)) + ") EXECUTE FUNCTION reject_create_conflict()"));
   const auto competing = f.Mut();
   const auto retry_options = options("serialization-retry");
+  const auto create_rows = [&] {
+    // Compare all four record families from one independent snapshot, including a Blob or alias with no visible name.
+    constexpr std::array families{Table::Operation, Table::Blob, Table::Name, Table::Alias};
+    std::array<size_t, families.size()> counts{};
+    Ok(second.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
+      for (size_t i = 0; i < families.size(); ++i) {
+        counts[i] = tx.Keys({families[i]}, {families[i], UINT64_MAX, UINT64_MAX}, 64).size();
+        assert(counts[i] < 64);
+      }
+      return {};
+    }));
+    return counts;
+  };
+  const auto before_conflict = create_rows();
   const auto rejected = f.a->CreateBlob(competing, retry_options, id);
   assert(rejected.code == KYTESTORE_BUSY && rejected.cause_code == KYTESTORE_CONFLICT && !id.low);
+  assert(create_rows() == before_conflict);
   assert(f.b->LookupBlobId(f.call, retry_options.blob_name, replay).code == KYTESTORE_NOT_FOUND);
   Ok(f.b->QueryOperation(
       f.call, {competing.operation_id, MutationMethod::CreateBlob, {}, Arguments().Add(retry_options).Hash()},
@@ -529,6 +545,9 @@ static void AtomicCreateContract(MetaStoreOptions config) {
   Ok(f.b->CreateBlob(competing, retry_options, replay));
   Ok(f.a->CreateBlob(competing, retry_options, id));
   assert(id.high == scope && id.low && replay.high == id.high && replay.low == id.low);
+  auto expected = before_conflict;
+  for (auto& count : expected) ++count;
+  assert(create_rows() == expected);
 
   // Hold the schema pin past the caller's budget. The client may lose the reply; a late server cannot publish it.
   SqlRows versions;
