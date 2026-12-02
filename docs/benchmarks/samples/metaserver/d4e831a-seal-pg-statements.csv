@@ -1,0 +1,22 @@
+phase,family,calls,total_execution_s,percent_db_execution_time,planning_s,shared_hits,shared_reads,wal_bytes
+foreground,Insert or replace physical tickets,16381,71.647,37.249,0.78939,22746848,100,1516056074
+foreground,Bulk write catalog records,54492,43.4074,22.567,1.41267,14913908,1232,1138606728
+foreground,Grant owner and generation,2660,23.58748,12.263,0.27734,12655745,12478,615174378
+foreground,Complete physical tickets,5353,14.98707,7.792,0.39503,9181364,387,348123208
+foreground,Write other catalog records,163769,11.02533,5.732,1.4496,1609703,130,110649766
+foreground,Other,354454,7.47326,3.885,9.30075,1521526,267,29746921
+foreground,Lock exact receipt tickets,5354,6.19803,3.222,0.39614,4979443,197,41991280
+foreground,Fetch other catalog records,139019,5.81008,3.021,2.80102,3028450,39879,138500597
+foreground,Stored procedures,16373,5.42407,2.82,0.0,340378,150,27804262
+foreground,Read due tickets by claim bucket,2666,2.49438,1.297,0.19526,717980,38994,233493344
+foreground,Delete catalog records,16384,0.24088,0.125,0.54441,82227,0,1030504
+foreground,Commit transaction,73553,0.05234,0.027,0.0,0,0,0
+drained,Grant owner and generation,5775,35.44015,32.899,0.53771,26462862,62978,1460840402
+drained,Complete physical tickets,11924,24.17577,22.443,0.73463,19504204,7943,775978758
+drained,Lock exact receipt tickets,11923,16.76035,15.559,0.79098,14340411,1253827,190715302
+drained,Bulk write catalog records,11924,13.55814,12.586,0.37535,2556755,1284,185071679
+drained,Fetch other catalog records,17872,6.90608,6.411,0.76434,3536561,455166,387939436
+drained,Read due tickets by claim bucket,6608,6.88078,6.387,0.46884,3356711,304021,568242935
+drained,Other,74657,3.98586,3.7,2.1923,1487950,240509,3956897
+drained,Commit transaction,20591,0.0159,0.015,0.0,0,0,0
+drained,Write other catalog records,1,5e-05,0.0,1e-05,7,0,88

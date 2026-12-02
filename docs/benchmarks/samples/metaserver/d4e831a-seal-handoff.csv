@@ -1,0 +1,5 @@
+trial,receipt_timer_ms,measured_healthy_transactions,measured_slots_per_healthy_tx,foreground_healthy_transactions,foreground_slots_per_healthy_tx,timed_slots_including_warmup,coordinator_flushes,flush_empty_wave,flush_full,flush_timer_or_stop_other,sync_fallback_flushes,mean_reply_to_reap_ms,mean_reply_to_submit_call_ms,pct_reply_to_submit_over_10ms,mean_async_handoff_wait_per_all_slots_ms,async_handoff_wait_worker_seconds,foreground_claim_calls,foreground_claim_seconds,foreground_report_seconds,through_drain_claim_calls,through_drain_claim_seconds,through_drain_report_seconds
+timer10,10,17298,121.24,5382,122.84,2099200,17320,343,0,16977,0,1.0889,9.066,39.85,0.2611,7.542,2684,35.3814,40.4392,9244,107.642,129.196
+timer0,0,80208,26.15,23707,22.11,2099200,80278,486,0,79792,0,2.0101,2.023,5.19,2.6737,193.807,2118,29.1855,57.4447,9402,104.542,247.61
+timer40,40,12920,162.32,2916,157.05,2099200,8612,369,5037,3206,4324,3.3265,18.5065,72.13,1.9719,22.433,1865,23.9716,42.0793,9932,107.32,218.166
+timer10b,10,17290,121.29,5424,122.93,2099200,17313,341,0,16972,0,1.1244,9.1339,40.02,0.3959,13.076,2701,35.1776,40.4838,9387,107.002,135.247

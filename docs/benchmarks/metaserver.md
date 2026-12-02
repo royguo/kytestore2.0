@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| d4e831a, PostgreSQL schema 29 | [Physical Seal dispatch, receipt batching and PostgreSQL capacity](#physical-seal-bottleneck) | 2026-12-02 |
 | 607eb5c, 4956f62 and a60cc7b, PostgreSQL schema 29 | [Closed writer Session turnover and the 100-node Seal budget](#closed-session-turnover) | 2026-12-02 |
 | df41a9d, PostgreSQL schema 29 | [Single-MS disk throughput and Session maintenance budget](#single-ms-disk-budget) | 2026-12-02 |
 | 5ecd3ae, PostgreSQL schema 29 | [Group-local physical Seal claims on 100 storage nodes](#group-seal-claim-workers) | 2026-12-02 |
@@ -59,6 +60,132 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="physical-seal-bottleneck"></a>
+
+## d4e831a — what limits physical Seal confirmation on one MS
+
+On December 2, 2026, one MS on schema 29 ran against PostgreSQL 15.19 on a 16-core,
+32-vCPU Xeon Platinum 8582C host. PGDATA and WAL were on tmpfs, with fsync, synchronous commit
+and full-page writes enabled, 512 MiB of shared buffers and a 1 GiB WAL target. RS registered
+100 storage nodes with 16 disks each. Sixty-four clients used real MS RPCs. A CS test client
+validated the requested identities and lengths and supplied physical Seal replies at the selected
+delay. The measurements cover metadata coordination. Real disk Seal latency, network variability
+and persistent WAL storage require separate deployment tests.
+
+Each end-to-end trial offered 800 new 4 GiB Blobs/s for 16,384 Blobs after 16 warmups. A full
+EC_UAW 4+2 Blob contained 16 Groups of 256 MiB and needed eight physical Seals per Group,
+including its two redo slots. The 100-node sizing model therefore requires 102,400 **committed**
+Seal receipts/s. The benchmark checked the published EOF, all 262,144 Groups and all 2,097,152
+durable slot bits in every completed trial. It used 24 foreground RPC workers, 24 foreground PG
+connections and four physical claim coordinators. The same host ran all measured components.
+
+### End-to-end controls on the merged code
+
+| Simulated CS delay | Total RPC depth | Seals/s during foreground | Seals/s draining backlog | Pending at last Close | Slots per CS request | Slots per MS report | Close p99 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1.5 ms | 128 | 31,388 | 29,490 | 1,453,890 | 1.081 | 121.7 | 13.59 ms |
+| 1.5 ms | 256 | 42,899 | 37,124 | 1,217,935 | 1.082 | 230.9 | 14.46 ms |
+| 0 ms | 128 | 51,739 | 39,621 | 1,036,599 | 1.083 | 225.9 | 14.84 ms |
+| 0 ms | 256 | 54,038 | 43,581 | 989,590 | 1.082 | 229.1 | 15.39 ms |
+
+Foreground rates count only evidence committed by the last Close. All four runs admitted about
+799.5 Blobs/s for 20.5 s and accumulated a backlog. At 1.5 ms, changing only RPC depth raised
+the foreground confirmation rate by 36.7%. Removing the delay at depth 128 raised it by 64.8%.
+At that depth the drain averaged 59.4 lanes inside the CS call, 1.57 coordinators inside claim
+and 1.79 reporters inside report. These counts are overlapping stage times divided by wall time.
+PG used 12.46 cores during foreground and 2.65 during drain. The measurements identify sensitivity
+to dispatch and concurrency before the host runs out of PG CPU. [Matched trial rates, CPU and stage occupancy](samples/metaserver/d4e831a-seal-mixed.csv)
+
+The two batching boundaries matter. MS groups eligible first-generation Seals for one disk
+within a claim page of up to 256 tickets. With 1,600 disks, roughly 1.94 million physical requests
+carried 2.10 million slots. Independently, each coordinator collects replies from many disks
+and hands one page to its SQL writer. One SQL report can therefore commit over a hundred replies
+even when almost every CS request carries one slot. [Disk packet selection](../../src/metaserver/background/work_claim.cc) · [Coordinator and SQL handoff](../../src/metaserver/background/physical_worker.cc)
+
+### Does sending receipts sooner help?
+
+A diagnostic build changed only the receipt interval and added timestamps. The depth was 128
+and the simulated CS delay was 1.5 ms throughout. Each pair of timestamps starts when a lane
+publishes a completed reply. The submit boundary is the coordinator calling the SQL writer.
+The handoff column measures the next wait for the prior asynchronous writer, weighted per slot
+over the entire run. Warmup contributes 2,048 slots to these timings and is excluded from
+throughput and committed transaction counts.
+
+| Receipt interval | Successful receipt transactions | Slots per transaction | Mean reply to submit | Mean async handoff wait | Seals/s during foreground | Seals/s draining backlog |
+|---|---:|---:|---:|---:|---:|---:|
+| 10 ms, two controls | 17,290–17,298 | 121.2–121.3 | 9.07–9.13 ms | 0.26–0.40 ms | 32,259–32,532 | 29,571–31,023 |
+| 0 ms | 80,208 | 26.1 | 2.02 ms | 2.67 ms | 25,579 | 23,592 |
+| 40 ms | 12,920 | 162.3 | 18.51 ms | 1.97 ms | 22,344 | 18,647 |
+
+The 10 ms test also submits when the current wave finishes or the buffer reaches 256. Immediate
+submission cut the time spent holding ready replies but issued 4.6 times as many receipt
+transactions. At 40 ms, 4,324 of 8,612 flushes exceeded the asynchronous writer's 256-slot limit.
+The coordinator drained the prior writer and committed those pages synchronously, reducing RPC
+occupancy to 37.3 lanes during drain. The async handoff column excludes that synchronous service
+time. The default interval had zero synchronous fallbacks in both runs. Retain the current
+timer based on these observations. [Handoff counters](samples/metaserver/d4e831a-seal-handoff.csv) · [Bounded SQL writer](../../src/metaserver/background/physical_receipt_writer.h)
+
+### PostgreSQL with independent, ready receipt pages
+
+The isolated probe used the merged `Service::ClaimWork` and `Service::ReportResults` implementations.
+It closed 256 Blobs, claimed all 32,768 fresh tickets, sorted valid CS proofs by Group and slot,
+and timed the first committed receipt for every slot. Claim and receipt ran in separate phases.
+All receipts updated disjoint, complete Groups. Readback verified every terminal ticket's owner,
+generation and UID, all eight donor bits, Group source revision 9 and an empty Ready queue.
+Each row below is the mean of two fresh-catalog trials. Pinning kept the MS on the same eight
+physical cores for the PG affinity comparison.
+
+| Slots per receipt transaction | Concurrent submitters | PG physical cores available | Receipt slots/s | PG cores used |
+|---:|---:|---:|---:|---:|
+| 32 | 4 | 8 | 38,343 | 2.27 |
+| 128 | 4 | 8 | 26,532 | 3.43 |
+| 256 | 4 | 8 | 44,930 | 3.36 |
+| 256 | 8 | 8 | 85,483 | 6.76 |
+| 256 | 8 | 2 | 27,187 | 1.97 |
+
+With the batch fixed at 256 and eight SQL connections available, doubling active submitters
+nearly doubled receipt throughput. Restricting only PG to two cores reduced the eight-submitter
+rate by 68%. Batch size alone was a poor predictor across these plans and catalog sizes.
+The isolated rate excludes concurrent claims, Blob publication, scheduling and physical RPCs.
+[Per-phase measurements and CPU affinity](samples/metaserver/d4e831a-seal-isolated.csv) · [Receipt validation and donor publication](../../src/metaserver/seal_receipts.cc)
+
+A larger isolated catalog contained 512 Blobs and 65,536 first-time receipts. With 16 physical
+SQL connections, 256-slot pages, twelve physical PG cores and four separate MS cores, the two-run
+means were 60,252, 88,003 and 90,198 receipt slots/s at eight, twelve and sixteen submitters.
+PG consumed 7.14, 10.59 and 10.95 cores respectively. Raising submitters from twelve to sixteen
+bought 2.5%. This shows a PG-side limit for that catalog and CPU allocation once fed enough work.
+Compare submitter counts within each catalog size. Even the largest isolated result leaves
+the 102,400/s target unverified before adding the cost of claims and foreground publication.
+
+### Database execution during backlog drain
+
+A separate run at 1.5 ms and depth 128 enabled `pg_stat_statements` and sampled the database at
+the last Close and at physical drain. It confirmed 32,098 slots/s during foreground. During drain,
+granting the owner and generation took **32.9%** of the summed PG statement execution time, marking
+physical tickets complete took **22.4%**, locking the exact receipt tickets **15.6%**, and bulk
+writing catalog records **12.6%**. These are database statement shares across concurrent sessions.
+They exclude client scheduling and planning and cannot be added to the RPC wall time.
+[Execution time, buffer activity and WAL by statement family](samples/metaserver/d4e831a-seal-pg-statements.csv) · [Physical ticket queries and updates](../../src/metaserver/sql/physical_tasks.cc)
+
+For the next end-to-end comparison, group already-eligible work for the same disk across a bounded
+set of committed claim pages. Dispatch the first available packet immediately. Preserve Group
+ownership, claim generation, per-disk admission and the foreground budget. Compare at fixed depth
+and CS latency, measuring slots per physical packet, durable receipts/s, oldest ticket and Close
+p99. If larger packets expose a catalog limit, measure the grant and completion statements against
+the same Group distribution before changing indexes or adding SQL writers.
+
+To reproduce the four mainline controls, build `metaserver_node_bench` and `kytestore_rootserver`
+with Clang and libc++. Vary `--disk-delay-us` between 0 and 1500 and `--physical-max-inflight`
+between 128 and 256. Use a new output file for each run.
+
+```sh
+python3 tests/benchmarks/metaserver_node_postgres.py --build build --output seal.csv \
+  --workload mixed --clients 64 --blobs 16384 --warmup-blobs 16 --arrival-blobs-per-second 800 \
+  --storage-nodes 100 --groups-per-blob 16 --group-window 16 --stripe-kib 512 \
+  --physical-claim-workers 4 --physical-max-inflight 128 --disk-delay-us 1500 \
+  --rpc-workers 24 --ms-pool-size 24 --pg-shared-buffers-mib 512 --pg-max-wal-mib 1024 --rounds 1
+```
 
 <a id="closed-session-turnover"></a>
 
