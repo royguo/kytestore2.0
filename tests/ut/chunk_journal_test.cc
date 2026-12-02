@@ -302,6 +302,24 @@ void FreezeTransitions() {
   invalid.control.freeze.writer_epoch = 0;
   JournalFormat::Encode(page, disk, invalid);
   assert(!JournalFormat::Decode(page.data(), disk, invalid.chunk_journal_sn, decoded));
+
+  // A missing footer keeps a short replica Frozen and broken. Delete can follow only the durable final
+  // decision, including when recovery starts at a checkpoint between the Freeze and logical deletion.
+  JournalRecord remove{6, freeze.id, damaged.length, 0, ChunkStatus::LogicalDeleted, state.options};
+  remove.unique_id = state.unique_id;
+  assert(ChunkJournalReader::Apply(prior, remove).code == Code::kCorruption);
+  damaged.chunk_journal_sn = 5;
+  damaged.control.target = {11, damaged.length + 1, 99};
+  Check(ChunkJournalReader::Apply(prior, damaged));
+  auto other = remove;
+  ++other.unique_id;
+  assert(ChunkJournalReader::Apply(prior, other).code == Code::kCorruption);
+  Check(ChunkJournalReader::Apply(prior, remove));
+  auto physical = remove;
+  physical.logical_delete_sn = remove.chunk_journal_sn;
+  ++physical.chunk_journal_sn;
+  Check(ChunkJournalReader::Apply(prior, physical));
+  assert(!prior);
 }
 
 int Entry(int argc, char** argv) {

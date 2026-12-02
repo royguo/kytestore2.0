@@ -283,6 +283,10 @@ struct ChunkState : ReplicaControl {
   }
 
   bool WasSealed() const noexcept { return status.phase == ChunkPhase::Sealed; }
+  // A damaged frozen incarnation with a durable final decision may be deleted even when its footer needs repair.
+  bool FreezeBlocksDelete() const noexcept {
+    return status.phase == ChunkPhase::Frozen && !(target.revision && IsBroken(status));
+  }
   bool ReadyForRepair() const noexcept { return IsBroken(status) && (WasSealed() || target.revision != 0); }
   bool CanReplaceWith(const SealTarget& version) const noexcept {
     return ReadyForRepair() && version.revision && (!target.revision || target == version);

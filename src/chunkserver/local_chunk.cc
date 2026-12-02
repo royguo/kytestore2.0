@@ -1427,7 +1427,7 @@ Result LocalChunkStore::Delete(std::uint64_t id, std::uint64_t unique_id) try {
   if (state.unique_id != unique_id) return {Code::kConflict, "delete target unique_id changed"};
   if (!lifecycle_) return {Code::kInvalidArgument, "delete requires lifecycle journal"};
   if (state.NeedsReclaim()) return {};
-  if (state.status.phase == ChunkPhase::Frozen)
+  if (state.FreezeBlocksDelete())
     return {Code::kChunkFrozen, "writer recovery must finalize this instance"};
   if (HasMutation(id) || RepairMutationBlocked(id) || recovering_id_ == id)
     return {Code::kBusy, "chunk mutation or repair in progress"};

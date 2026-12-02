@@ -539,9 +539,13 @@ Status Service::ApplyUnitReceipt(Transaction& tx, BlobRecord& b, GroupRecord& g,
   if (!receipt->absent) bound.unique_id = receipt->target.replica.unique_id;
   if (deletion) {
     if (deletion->creation_tag) {
-      // Persist the observed local UID before a subsequent task can remove it.
+      // The private Create may have reached CS before a lost Freeze reply. Bind its observed UID and carry
+      // the original recovery decision into cleanup, even when no Freeze receipt reached this slot.
       g.delete_revisions[i] = g.NextDecision();
-      Enqueue(tx, g, bound, DeleteWork{}, g.delete_revisions[i]);
+      if (g.freeze_operation_id)
+        EnqueueBindingCleanup(tx, g, i, g.delete_revisions[i]);
+      else
+        Enqueue(tx, g, bound, DeleteWork{}, g.delete_revisions[i]);
     } else {
       g.delete_revisions[i] = 0;
     }

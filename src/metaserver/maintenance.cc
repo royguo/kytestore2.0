@@ -115,6 +115,15 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       *obsolete = true;
       return {};
     }
+    if (execution.code == KYTESTORE_CHUNK_FROZEN && w.Operation() == ReplicaWork::Delete && g.freeze_operation_id &&
+        g.chunk.seal_revision) {
+      // CS can freeze the exact retired UID after its ordinary Delete was scheduled. Transfer this live
+      // decision to a token-bound Seal and Delete. Only that task's physical receipt releases the binding.
+      EnqueueBindingCleanup(tx, g, target.replica.slot, ticket.decision_revision);
+      task.complete = true;
+      tx.SaveTask(original, std::move(task));
+      return {};
+    }
     bool repeat_check = false;
     if (execution.ok() && w.Operation() == ReplicaWork::CheckChunk) {
       const auto* probe = std::get_if<ChunkProbe>(&evidence);

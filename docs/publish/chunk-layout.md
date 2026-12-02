@@ -102,6 +102,11 @@ The ordinary close path can seal a Writable instance directly. Freezing a settle
 
 ## Deletion and disk space
 
+A Frozen Chunk rejects Delete while writer recovery owns its final size. If the matching Seal
+decision is durable and the Chunk needs repair, MS can retire that UID even when its footer could
+not be written. Online deletion and journal replay enforce the same rule. The usual two-stage
+deletion then reclaims its SPDK blob. [Lifecycle implementation](../../src/chunkserver/local_chunk.cc) · [Journal replay regression](../../tests/ut/chunk_journal_test.cc)
+
 Foreground Create and nonempty Append stop at `--stop-writing-capacity-rate=90` by default. The option takes an integer percentage from 1 through 100. Use `KYTE_STOP_WRITING_CAPACITY_RATE` at startup or set `stop_writing_capacity_rate` through the loopback admin `/config` endpoint at runtime. A runtime change applies to new admissions and lasts until restart.
 
 The denominator is the mounted spdk blobstore's usable data clusters. The numerator includes allocated clusters for live, staged and pending-deletion objects. A thin Create needs a header cluster; a thick Create reserves the rounded physical extent including the footer. Before the first storage operation, the server checks the entire request's projected growth and reserves it against concurrent foreground requests. A request may land exactly on the watermark. At or above it, a nonempty Append into an already allocated cluster also returns `NoSpace`. Contention for outstanding reservations can return `Busy`. Reads, empty Appends, Seal, Trim, Delete, reclamation and authorized repair remain available within actual device capacity. Physical reclamation or raising the configured rate reopens write admission. The experimental directory engine uses the data filesystem's occupied and available blocks, excluding free blocks reserved by the filesystem. [Admission](../../src/chunkserver/local_chunk.cc)

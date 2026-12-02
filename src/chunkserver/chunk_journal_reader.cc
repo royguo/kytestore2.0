@@ -212,7 +212,9 @@ Result ChunkJournalReader::Apply(std::optional<ChunkState>& old, const JournalRe
     valid = false;
   if (old && old->freeze.Empty() && !r.control.freeze.Empty() && !new_freeze) valid = false;
   if (old && old->status.phase == ChunkPhase::Frozen) {
-    if (r.status.phase != ChunkPhase::Frozen && r.status.phase != ChunkPhase::Sealed) valid = false;
+    if (r.status.phase != ChunkPhase::Frozen && r.status.phase != ChunkPhase::Sealed &&
+        !(r.status == ChunkStatus::LogicalDeleted && !old->FreezeBlocksDelete()))
+      valid = false;
     if (r.status.phase == ChunkPhase::Frozen &&
         ((r.length > old->length && !(old->pending_write && r.length == old->pending_end)) ||
          (r.length < old->length && (!r.control.target.revision || r.length != r.control.target.size))))
@@ -227,7 +229,11 @@ Result ChunkJournalReader::Apply(std::optional<ChunkState>& old, const JournalRe
   if (!valid || !ChunkFormat::ValidExtent(r.options.capacity, r.length) ||
       (old && old->status != ChunkStatus::LogicalDeleted &&
        (old->options != r.options || old->unique_id != r.unique_id)))
-    return IoUtil::Corrupt("invalid lifecycle transition or capacity");
+    return {Code::kCorruption, "invalid lifecycle transition or capacity: chunk=" + std::to_string(r.id) +
+                                   " unique_id=" + std::to_string(r.unique_id) +
+                                   " chunk_journal_sn=" + std::to_string(r.chunk_journal_sn) +
+                                   " previous_disposition=" + (old ? std::to_string(old->status.Encode()) : "absent") +
+                                   " next_disposition=" + std::to_string(r.status.Encode())};
   old.emplace(r.length, r.status, r.seal_time, r.chunk_journal_sn);
   static_cast<ReplicaControl&>(*old) = r.control;
   old->options = r.options;

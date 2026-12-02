@@ -117,6 +117,7 @@ void TestFreezeEvidence() {
     Check(store.GetInfo(id, proof));
     assert(proof.freeze == token && proof.disposition == ChunkStatus::Frozen && proof.length == 4 &&
            (proof.recovery_flags & client::kWriteRecoveryRequired));
+    assert(store.Delete(id, uid).code == Code::kChunkFrozen);
     assert(store.Append(id, uid, 4, "late").code == Code::kChunkFrozen);
     fs.read_error = Code::kOk;
     result = store.FreezeChunk(id, uid, token, proof);
@@ -143,6 +144,11 @@ void TestFreezeEvidence() {
     std::string out;
     Check(store.Read(id, 0, applied ? 8 : 4, out));
     assert(out == (applied ? "basetail" : "base"));
+    assert(store.Delete(id, uid ^ 1).code == Code::kConflict);
+    Check(store.Delete(id, uid));
+    Check(store.Delete(id, uid));
+    Check(store.GetInfo(id, proof));
+    assert(proof.disposition == ChunkStatus::LogicalDeleted);
   }
   for (bool threw_after_persist : {false, true}) {
     RaceFS fs;

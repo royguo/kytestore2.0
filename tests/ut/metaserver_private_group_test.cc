@@ -317,6 +317,89 @@ static void PrivateTakeover() {
   assert(!block.unique_ids[9 + lost.slot]);
 }
 
+static void FrozenPrivateCleanup() {
+  Fixture f;
+  f.options.writer_group_window = 1;
+  f.Restart();
+  BlobId id;
+  SessionLease session;
+  Decision<WriteView> open;
+  assert(f.a->CreateBlob(f.Mut(), {16384, ReplicaType::Replica, "late-freeze", {}, 3}, id).ok());
+  assert(f.a->CreateSession(f.Mut(), "lost-writer", session).ok());
+  assert(f.a->OpenWrite(f.Mut(), id, session.session_id, open).ok());
+  const auto& group = std::get<WriteView>(open).grant->groups.front();
+  f.chunks.CreateUnits(group);
+  f.store.now += f.options.session_lease_us + 1;
+  assert(f.a->Maintain(f.call, 16).ok());
+  std::vector<ReplicaWork> work;
+  assert(f.a->ClaimWork(f.call, "fence", 16, work).ok() && work.size() == 3);
+  for (size_t i = 0; i < work.size(); ++i) {
+    const auto& w = work[i];
+    FenceReceipt proof;
+    assert(w.Operation() == ReplicaWork::Fence && !w.target.replica.unique_id);
+    assert(f.chunks.FenceTail(f.call, {w.target, std::get<FenceWork>(w.action)}, proof).ok());
+    // All disks froze, but the reply carrying the first UID never reached MS. Two empty votes retire the group.
+    if (i == 0)
+      assert(f.a->ReportWork(f.call, w.ticket, w.target, {KYTESTORE_IO_TIMEOUT}, {}).ok());
+    else
+      assert(f.a->ReportWork(f.call, w.ticket, w.target, {}, proof).ok());
+  }
+  const auto lost = work.front().target.replica;
+  assert(f.a->ClaimWork(f.call, "discover", 16, work).ok() && work.size() == 3);
+  for (const auto& w : work) {
+    WorkEvidence evidence;
+    assert(w.Operation() == (w.target.replica.slot == lost.slot ? ReplicaWork::InspectCreation : ReplicaWork::Cleanup));
+    assert(f.chunks.ApplyWork(f.call, w, evidence).ok());
+    assert(f.a->ReportWork(f.call, w.ticket, w.target, {}, evidence).ok());
+  }
+  f.Restart();
+  assert(f.b->ClaimWork(f.call, "clean", 16, work).ok() && work.size() == 1);
+  auto w = work.front();
+  const auto& unit = f.chunks.units.at({lost.unit_chunk_id, lost.slot});
+  assert(w.Operation() == ReplicaWork::Cleanup && w.target.replica.unique_id == unit.slot.unique_id);
+  const auto& cleanup = std::get<CleanupWork>(w.action);
+  assert(cleanup.seal_revision && cleanup.final_seal && cleanup.final_seal->freeze == unit.freeze);
+  auto foreign = w;
+  ++std::get<CleanupWork>(foreign.action).final_seal->freeze.freeze_operation_id;
+  WorkEvidence receipt;
+  assert(f.chunks.ApplyWork(f.call, foreign, receipt).code == KYTESTORE_CONFLICT);
+
+  // Replay the ordinary Delete actually found in persisted queues after the missed Freeze. Its failing claim
+  // must create one token-bound successor. Replaying the old receipt cannot clear the physical binding.
+  assert(f.store
+             .Run(f.call, true,
+                  [&](Transaction& tx) -> Status {
+                    const auto* original = tx.Get<TaskRecord>({Table::Work, w.ticket.task_id});
+                    auto pending = *original;
+                    pending.work.action = DeleteWork{};
+                    tx.SaveTask(original, std::move(pending));
+                    return {};
+                  })
+             .ok());
+  w.action = DeleteWork{};
+  const auto frozen = f.chunks.ApplyWork(f.call, w, receipt);
+  assert(frozen.code == KYTESTORE_CHUNK_FROZEN);
+  assert(f.b->ReportWork(f.call, w.ticket, w.target, frozen, {}).ok());
+  assert(f.a->ReportWork(f.call, w.ticket, w.target, frozen, {}).ok());
+  assert(f.a->ClaimWork(f.call, "finish", 16, work).ok() && work.size() == 1);
+  const auto& retry = work.front();
+  assert(retry.Operation() == ReplicaWork::Cleanup && retry.ticket.task_id != w.ticket.task_id &&
+         retry.ticket.decision_revision == w.ticket.decision_revision &&
+         retry.target.replica.unique_id == unit.slot.unique_id);
+  assert(f.chunks.ApplyWork(f.call, retry, receipt).ok());
+  assert(f.b->ReportWork(f.call, retry.ticket, retry.target, {}, receipt).ok());
+  assert(f.chunks.units.empty());
+  assert(f.store
+             .Run(f.call, false,
+                  [&](Transaction& tx) -> Status {
+                    const auto& retired = tx.Required<GroupRecord>({Table::Group, group.plan.key.chunk_id});
+                    assert(retired.state == GroupState::Retired &&
+                           std::ranges::all_of(retired.delete_revisions, [](auto rev) { return !rev; }));
+                    return {};
+                  })
+             .ok());
+}
+
 static void UncertainClosePublishesConfirmedPredecessors() {
   Fixture f;
   f.options.writer_group_window = 2;
@@ -542,6 +625,7 @@ void PrivateGroupContract() {
   LargeHintReservesNumbersAcrossFailover();
   OpenWithoutSparePlacement();
   PrivateTakeover();
+  FrozenPrivateCleanup();
   UncertainClosePublishesConfirmedPredecessors();
   Fixture f;
   f.options.writer_group_window = 4;
