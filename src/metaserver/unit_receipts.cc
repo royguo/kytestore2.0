@@ -35,7 +35,7 @@ Status Service::RecordUnitReceipts(const Call& c, std::span<WorkResult> complete
     if (std::ranges::all_of(completed, [&](const auto& item) {
           const auto& w = item.work;
           const auto* t = tx.Get<TaskRecord>({Table::Work, w.ticket.task_id});
-          return t && t->complete && t->work.blob.high == w.blob.high && t->work.blob.low == w.blob.low &&
+          return t && t->Completed() && t->work.blob.high == w.blob.high && t->work.blob.low == w.blob.low &&
                  SameClaim(*t, w.ticket, w.target);
         }))
       return {};
@@ -85,7 +85,7 @@ Status Service::ApplyUnitReceipts(Transaction& tx, std::span<WorkResult> results
       }
       // Input is sorted by ticket within a Group. A repeated success in this batch has the same effect as a
       // replay after COMMIT. A foreign generation still goes through the independent validation above.
-      if (original->complete || last_finished == w.ticket.task_id) continue;
+      if (original->Completed() || last_finished == w.ticket.task_id) continue;
       const auto* seal = std::get_if<SealWork>(&original->work.action);
       const auto* receipt = std::get_if<UnitWorkReceipt>(&item.evidence);
       const auto slot = w.target.replica.slot;
@@ -110,7 +110,7 @@ Status Service::ApplyUnitReceipts(Transaction& tx, std::span<WorkResult> results
         ++finished.deletes;
       }
       auto task = *original;
-      task.complete = true;
+      task.state = TaskState::Completed;
       task.last_error = KYTESTORE_OK;
       tx.SaveTask(original, std::move(task), &updates, &removed);
       last_finished = w.ticket.task_id;
@@ -173,10 +173,11 @@ Status Service::ReportResults(const Call& c, std::span<WorkResult> completed) {
   }
   for (auto it = ordinary; it != completed.end(); ++it) {
     auto& item = *it;
-    bool obsolete = false;
-    auto recorded = RecordWork(c, item.work.ticket, item.work.target, item.executed, item.evidence, &obsolete);
-    CountWork(c, item, recorded, obsolete);
-    if (result.ok() && (!obsolete || !recorded.ok())) result = recorded.ok() ? item.executed : std::move(recorded);
+    WorkOutcome outcome = Complete;
+    auto recorded = RecordWork(c, item.work.ticket, item.work.target, item.executed, item.evidence, &outcome);
+    CountWork(c, item, recorded, outcome);
+    if (result.ok() && (!recorded.ok() || (outcome != Obsolete && outcome != AwaitingReconciliation)))
+      result = recorded.ok() ? item.executed : std::move(recorded);
   }
   work_stage_calls_[Report].fetch_add(1, std::memory_order_relaxed);
   work_stage_us_[Report].fetch_add(kytestore::SystemUtil::MonotonicMicros() - start, std::memory_order_relaxed);

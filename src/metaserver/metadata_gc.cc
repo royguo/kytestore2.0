@@ -85,7 +85,7 @@ MetadataGc::Result MetadataGc::SweepGroup(Transaction& tx, uint64_t id, uint64_t
       if (bound.unit_chunk_id == unit.unit_chunk_id && bound.unique_id == unit.unique_id &&
           bound.target == unit.target) {
         auto again = t;
-        again.complete = false;
+        again.state = TaskState::Scheduled;
         again.claim_owner.clear();
         again.expires = tx.NowMicros();
         tx.SaveTask(&t, std::move(again));

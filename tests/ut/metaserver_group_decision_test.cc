@@ -57,7 +57,7 @@ void ConcurrentWorkerSealContract(Fixture& f, MetadataStore& store) {
                     assert(group.source_revision == 9);
                     const auto tasks = tx.Range({Table::Work}, {Table::Work, UINT64_MAX}, 9);
                     assert(tasks.size() == 8 && tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 1).empty());
-                    for (const auto& [key, row] : tasks) assert(std::get<TaskRecord>(row).complete);
+                    for (const auto& [key, row] : tasks) assert(std::get<TaskRecord>(row).Completed());
                     return {};
                   })
              .ok());

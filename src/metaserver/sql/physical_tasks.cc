@@ -34,6 +34,7 @@ static constexpr metastore::SqlColumn kColumns[]{{"namespace_id", "bigint unsign
                                                  {"last_error", "int unsigned"},
                                                  {"target_failed_since_us", "bigint unsigned"},
                                                  {"claim_bucket", "tinyint unsigned"},
+                                                 {"awaiting_reconciliation", "tinyint unsigned"},
                                                  {"payload", "mediumblob"}};
 static constexpr metastore::SqlIndex kIndexes[]{
     {"PRIMARY", "namespace_id,task_id", true},
@@ -62,6 +63,7 @@ enum TaskColumn : size_t {
   kLastError,
   kFailedSince,
   kBucket,
+  kReconcile,
   kPayload,
   kTaskColumns
 };
@@ -143,8 +145,12 @@ TaskRecord PhysicalTasks::Read(const std::vector<std::optional<std::string>>& ro
   s.slot = Number(row[kSlot]);
   s.target = {*row[kNodeId], *row[kDiskId]};
   s.unique_id = Number(row[kUid]);
-  t.complete = !row[kAvailableAt].has_value();
-  if (!t.complete) t.expires = Number(row[kAvailableAt]);
+  const auto held = Number(row[kReconcile]);
+  if (held > 1 || (held && row[kAvailableAt])) RecordFormat::Invalid();
+  if (row[kAvailableAt])
+    t.expires = Number(row[kAvailableAt]);
+  else
+    t.state = held ? TaskState::AwaitingReconciliation : TaskState::Completed;
   w.ticket.claim_generation = Number(row[kGeneration]);
   t.claim_owner = *row[kOwner];
   t.failures = Number(row[kFailures]);
@@ -164,7 +170,7 @@ TaskRecord PhysicalTasks::Read(const std::vector<std::optional<std::string>>& ro
   reader(version);
   if (version != RecordFormat::kVersion) RecordFormat::Invalid();
   reader(w.target.chunk.index, s.role, s.ordinal, s.endpoint.ip, s.endpoint.port, w.action);
-  if (!reader.bytes.empty() || action != w.Operation()) RecordFormat::Invalid();
+  if (!reader.bytes.empty() || action != w.Operation() || !t.ValidState()) RecordFormat::Invalid();
   return t;
 }
 
@@ -348,12 +354,13 @@ uint64_t PhysicalTasks::Write(std::span<const std::pair<StoreKey, StoreRow>> row
     const auto& w = t.work;
     const auto& s = w.target.replica;
     if (!key.owner || key.owner != w.ticket.task_id || key.index || !key.name.empty() || w.blob.high != ns_ ||
-        !w.blob.low || !w.target.chunk.chunk_id)
+        !w.blob.low || !w.target.chunk.chunk_id || !t.ValidState())
       RecordFormat::Invalid();
     number(kTaskId, key.owner);
     number(kBlobId, w.blob.low);
     number(kGroupId, w.target.chunk.chunk_id);
     number(kBucket, GroupClaimPolicy::Bucket(w.target.chunk.chunk_id));
+    number(kReconcile, t.state == TaskState::AwaitingReconciliation);
     number(kAction, w.Operation());
     number(kDecision, w.ticket.decision_revision);
     number(kPlacement, w.target.chunk.placement_revision);
@@ -362,7 +369,7 @@ uint64_t PhysicalTasks::Write(std::span<const std::pair<StoreKey, StoreRow>> row
     binaries[kNodeId].push_back(s.target.node_id);
     binaries[kDiskId].push_back(s.target.disk_id);
     number(kUid, s.unique_id);
-    if (t.complete)
+    if (!t.Scheduled())
       numbers[kAvailableAt] += "NULL,";
     else
       number(kAvailableAt, t.expires);
@@ -395,7 +402,7 @@ uint64_t PhysicalTasks::Write(std::span<const std::pair<StoreKey, StoreRow>> row
 void PhysicalTasks::Complete(std::span<const std::pair<StoreKey, StoreRow>> rows) {
   std::string ids = "{";
   for (const auto& [key, row] : rows) {
-    if (key.table != Table::Work || !std::get<TaskRecord>(row).complete || !cache_.contains(key))
+    if (key.table != Table::Work || !std::get<TaskRecord>(row).Completed() || !cache_.contains(key))
       RecordFormat::Invalid();
     AppendId(ids, key.owner);
   }
@@ -413,11 +420,12 @@ void PhysicalTasks::Complete(std::span<const std::pair<StoreKey, StoreRow>> rows
 static bool SameGrantInputs(const TaskRecord& old, const TaskRecord& t) {
   const auto& a = old.work;
   const auto& b = t.work;
-  if (!b.OrdinarySeal() || old.complete || t.complete || a.blob.high != b.blob.high || a.blob.low != b.blob.low ||
-      a.target.chunk != b.target.chunk || a.ticket.decision_revision != b.ticket.decision_revision ||
-      a.ticket.task_id != b.ticket.task_id || !b.ticket.claim_generation ||
-      b.ticket.claim_generation - 1 != a.ticket.claim_generation || old.last_error != t.last_error ||
-      old.target_failed_since_us != t.target_failed_since_us || old.failures != t.failures)
+  if (!b.OrdinarySeal() || !old.Scheduled() || !t.Scheduled() || a.blob.high != b.blob.high ||
+      a.blob.low != b.blob.low || a.target.chunk != b.target.chunk ||
+      a.ticket.decision_revision != b.ticket.decision_revision || a.ticket.task_id != b.ticket.task_id ||
+      !b.ticket.claim_generation || b.ticket.claim_generation - 1 != a.ticket.claim_generation ||
+      old.last_error != t.last_error || old.target_failed_since_us != t.target_failed_since_us ||
+      old.failures != t.failures)
     return false;
   const auto* before = std::get_if<SealWork>(&a.action);
   const auto& after = std::get<SealWork>(b.action);

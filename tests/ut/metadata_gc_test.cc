@@ -12,6 +12,59 @@ static void GcOk(const Status& s) {
   if (!s.ok()) std::cerr << "GC contract: " << s.message << '\n';
   assert(s.ok());
 }
+void CreationProbeHandoff(Fixture& f, MetadataStore& store) {
+  f.options.writer_group_window = 1;
+  f.options.creation_probe_max_attempts = 2;
+  f.options.claim_lease_us = 1;
+  f.Restart();
+  BlobId id;
+  SessionLease session;
+  Decision<WriteView> opened;
+  GcOk(f.a->CreateBlob(f.Mut(), {16384, ReplicaType::Replica, "unconfirmed-create", {}, 1}, id));
+  GcOk(f.a->CreateSession(f.Mut(), "writer", session));
+  GcOk(f.a->OpenWrite(f.Mut(), id, session.session_id, opened));
+  const auto& view = std::get<WriteView>(opened);
+  const auto& plan = view.grant->groups.front();
+  WriterProgress writer{{view.owner, view.view.state.map_version, 0}, {}};
+  writer.unpublished.emplace().started = 1;
+  Decision<AdoptedEnd> closed;
+  GcOk(f.a->CloseWriter(f.Mut(), writer, closed));
+  Decision<std::monostate> removed;
+  GcOk(f.b->DeleteBlob(f.Mut(), id, removed));
+  std::vector<ReplicaWork> work;
+  GcOk(f.a->ClaimWork(f.call, "first", 8, work));
+  assert(work.size() == 1 && work.front().Operation() == ReplicaWork::InspectCreation);
+  const auto first = work.front();
+  GcOk(f.a->ReportWork(f.call, first.ticket, first.target, {KYTESTORE_IO_TIMEOUT}, {}));
+  assert(f.b->ReportWork(f.call, first.ticket, first.target, {KYTESTORE_IO_TIMEOUT}, {}).code == KYTESTORE_CONFLICT);
+  f.Restart();
+  f.ExpireClaims();
+  GcOk(f.b->ClaimWork(f.call, "second", 8, work));
+  assert(work.size() == 1 && work.front().ticket.claim_generation == first.ticket.claim_generation + 1);
+  const auto last = work.front();
+  WorkEvidence e;
+  const auto absent = f.chunks.ApplyWork(f.call, last, e);
+  assert(absent.code == KYTESTORE_NOT_FOUND);
+  GcOk(f.b->ReportWork(f.call, last.ticket, last.target, absent, e));
+  f.Restart();
+  f.store.now += 7ULL * 86400 * 1000000;
+  GcRound round;
+  GcOk(f.a->Collector().Run(f.call, "collector", round));
+  GcOk(f.a->ClaimWork(f.call, "later", 8, work));
+  assert(work.empty());
+  assert(f.a->ReportWork(f.call, last.ticket, last.target, {}, {}).code == KYTESTORE_CONFLICT);
+  GcOk(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX, UINT64_MAX}, 1).empty());
+    const auto& t = tx.Required<TaskRecord>({Table::Work, last.ticket.task_id});
+    assert(t.state == TaskState::AwaitingReconciliation && !tx.CanCollectTask(t) && t.failures == 2 &&
+           t.last_error == KYTESTORE_NOT_FOUND &&
+           std::get<DeleteWork>(t.work.action).creation_tag == plan.creation_tag);
+    const auto& g = tx.Required<GroupRecord>({Table::Group, plan.plan.key.chunk_id});
+    assert(g.state == GroupState::Retired && g.delete_revisions.at(0) == last.ticket.decision_revision);
+    assert(tx.Required<BlobRecord>({Table::Blob, id.low}).deleted);
+    return {};
+  }));
+}
 void PostgresCatalogTaskContract(Fixture& f, MetadataStore& store) {
   // A second schedule can wake an object early after a deferred sweep. Preserve its cursor, including
   // when a different object type in this namespace has the same numeric ID.
@@ -475,7 +528,7 @@ void MetadataGcRecoveryAndFaults() {
         t.work.ticket.decision_revision = 7;
         t.work.target.replica = unit;
       }
-      t.complete = i != 1;
+      t.state = i != 1 ? TaskState::Completed : TaskState::Scheduled;
       tx.Put({Table::Work, i}, t);
       MetadataGc::Member(tx, blob, group, i);
     }
@@ -495,7 +548,7 @@ void MetadataGcRecoveryAndFaults() {
   GcOk(f.a->Maintain(f.call, 16));
   GcOk(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
     assert(tx.Range({Table::Work}, {Table::Work, UINT64_MAX}, 32).size() == 2);
-    assert(!tx.Required<TaskRecord>({Table::Work, 2}).complete);
+    assert(!tx.Required<TaskRecord>({Table::Work, 2}).Completed());
     assert(tx.Find({Table::Work, 1}) && tx.Find({Table::Group, group}) && tx.Find({Table::Blob, blob}));
     assert(tx.Find({Table::Session, session}));
     return {};
@@ -504,7 +557,7 @@ void MetadataGcRecoveryAndFaults() {
   GcOk(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
     assert(tx.Required<GroupRecord>({Table::Group, group}).delete_revisions[0] == 0);
     auto t = tx.Required<TaskRecord>({Table::Work, 1});
-    t.complete = true;
+    t.state = TaskState::Completed;
     tx.Put({Table::Work, 1}, t);
     tx.Erase({Table::OwnerBlob, session, blob});
     return {};

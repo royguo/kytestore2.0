@@ -825,7 +825,7 @@ class Cluster {
         for (const auto& [member, value] :
              tx.Range(MetadataGc::MemberKey(id.low, key, 1), MetadataGc::MemberKey(id.low, key, UINT64_MAX), 32)) {
           const auto& task = tx.Required<TaskRecord>({Table::Work, std::get<uint64_t>(value)});
-          if (task.work.Operation() == ReplicaWork::Trim && task.complete && task.last_error == KYTESTORE_OK)
+          if (task.work.Operation() == ReplicaWork::Trim && task.Completed() && task.last_error == KYTESTORE_OK)
             ++complete;
         }
         return {};

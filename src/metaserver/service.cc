@@ -20,7 +20,7 @@ bool ServiceOptions::Valid() const {
          unit_capacity <= UINT64_MAX / ReadMapInfo::kMaxSlots &&
          (!enable_uaw || redo_capacity > protocol::UawRedo::kBytes) && missing_chunk_grace_us && page_size &&
          page_size <= 256 && id_batch_size && id_low_watermark < id_batch_size && placement_refresh_us &&
-         placement_refresh_us <= kMaxPlacementRefreshUs;
+         placement_refresh_us <= kMaxPlacementRefreshUs && creation_probe_max_attempts;
 }
 Service::Service(uint64_t namespace_id, MetadataStore& store, root::Membership& roots, ChunkControlClient& chunks,
                  ServiceOptions options)

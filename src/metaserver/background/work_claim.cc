@@ -126,7 +126,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
       const StoreKey work_key{Table::Work, id};
       if (std::binary_search(busy_tasks.begin(), busy_tasks.end(), work_key)) continue;
       const auto& original = tx.Required<TaskRecord>(work_key);
-      if (original.complete || original.work.ticket.task_id != id || original.expires != key.owner)
+      if (!original.Scheduled() || original.work.ticket.task_id != id || original.expires != key.owner)
         return {KYTESTORE_CORRUPTION, "Ready index disagrees with the work ticket"};
       const StoreKey group_key{Table::Group, original.work.target.chunk.chunk_id};
       if (bucket && GroupClaimPolicy::Bucket(group_key.owner) != *bucket) continue;
@@ -136,7 +136,7 @@ Status Service::ClaimReady(const Call& c, std::string_view worker, uint32_t limi
       // Independent slots may share this group. Hold its current revision stable through the claim.
       const auto& g = tx.Required<GroupRecord>(group_key);
       if (!TaskCurrent(g, task.work)) {
-        task.complete = true;
+        task.state = TaskState::Completed;
         task.claim_owner.clear();
       } else {
         if (task.work.Operation() == ReplicaWork::Install) {

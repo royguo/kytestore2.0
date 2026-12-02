@@ -114,7 +114,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   static bool ValidReceipt(const UnitWorkReceipt*, const WorkTicket&, const ReplicaWorkTarget&, const ReplicaSlot&,
                            bool deletion);
   static void ConfirmSeal(GroupRecord&, size_t slot, bool admitting);
-  void CountWork(const Call&, const WorkResult&, const Status& reported, bool obsolete = false);
+  enum WorkOutcome { Complete, Retry, Unconfirmed, Obsolete, AwaitingReconciliation, OutcomeCount };
+  void CountWork(const Call&, const WorkResult&, const Status& reported, WorkOutcome outcome = Complete);
   struct Change {
     OperationValue value;                  // Result to persist for replay.
     bool pending = false;                  // Deferred decision awaiting completion.
@@ -261,12 +262,11 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   bool ApplyProbe(Transaction&, BlobRecord&, GroupRecord&, TaskRecord&, const ChunkProbe&, const PlacementPolicy*);
   Status PublishInstall(Transaction&, BlobRecord&, GroupRecord&, const ReplicaWork&, const ReplicaObservation*);
   Status RecordWork(const Call&, const WorkTicket&, const ReplicaWorkTarget&, const Status&, const WorkEvidence&,
-                    bool* obsolete);
+                    WorkOutcome* outcome);
   static bool TaskCurrent(const GroupRecord&, const ReplicaWork&);
   enum RouteChange { Isolate, Restore, Relocate, RouteChangeCount };
   static constexpr std::array<std::string_view, RouteChangeCount> kRouteChanges{"isolate", "restore", "relocate"};
   std::array<std::atomic<uint64_t>, RouteChangeCount> route_changes_{};
-  enum WorkOutcome { Complete, Retry, Unconfirmed, Obsolete, OutcomeCount };
   std::array<std::array<std::atomic<uint64_t>, OutcomeCount>, ReplicaWork::Count> work_attempts_{};
   enum WorkStage { Claim, Execute, Report, StageCount };
   std::array<std::atomic<uint64_t>, StageCount> work_stage_us_{}, work_stage_calls_{};

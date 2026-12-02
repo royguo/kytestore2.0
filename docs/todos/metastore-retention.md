@@ -23,8 +23,8 @@ Reopen when production deletion rates outrun the collector, SQL vacuum or purge 
 The December 2 real-process campaign observed `InspectCreation` tickets surviving the deletion of
 their Blob. A successful private Create can lose its UID reply. A later lookup can also reach CS
 before that Create, so an absent result alone cannot prove that the original command will never
-create a Chunk. MS retains the creation tag and retries missing or mismatched instances with capped
-backoff. These probes can retain Group and Blob GC dependencies after disk usage returns to zero.
+create a Chunk. MS retains the creation tag. The ordinary worker backs off and hands the ticket to
+reconciliation after ten failed claims by default. These probes can retain Group and Blob GC dependencies after disk usage returns to zero.
 The timed campaign reports their count separately and requires every other physical task to drain.
 [Campaign results](../discussion/cluster-chaos-soak.md) · [Retry policy](../../src/metaserver/maintenance.cc)
 

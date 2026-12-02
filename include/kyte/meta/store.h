@@ -177,14 +177,23 @@ struct GroupRecord {
     return state == GroupState::Sealed && slot < delete_revisions.size() && delete_revisions[slot] != 0;
   }
 };
+enum class TaskState : uint8_t { Scheduled, Completed, AwaitingReconciliation };
 struct TaskRecord {
   ReplicaWork work;                              // Target, claim and typed work arguments.
   uint64_t expires = 0;                          // Next eligible time or active claim expiry on the metastore clock.
   uint64_t target_failed_since_us = 0;           // First directly observed target failure in microseconds.
-  bool complete = false;                         // An accepted final receipt finished this job.
+  TaskState state = TaskState::Scheduled;        // Only scheduled tasks enter the physical worker's due index.
   uint32_t failures = 0;                         // Number of failed attempts used for backoff.
   kytestore_status_t last_error = KYTESTORE_OK;  // Latest failure status available to the scheduler.
   std::string claim_owner{};  // MS worker incarnation granted this generation. Empty when queued, retained on success.
+  bool Scheduled() const noexcept { return state == TaskState::Scheduled; }
+  bool Completed() const noexcept { return state == TaskState::Completed; }
+  bool ValidState() const noexcept {
+    return Scheduled() || Completed() ||
+           (state == TaskState::AwaitingReconciliation && work.Operation() == ReplicaWork::InspectCreation &&
+            !work.target.replica.unique_id && !expires && claim_owner.empty() && failures &&
+            last_error != KYTESTORE_OK);
+  }
 };
 struct DiskRecord {
   uint64_t session = 0;    // Current registration session of the disk.

@@ -38,6 +38,7 @@ struct ServiceOptions {
   static constexpr uint64_t kMaxPlacementRefreshUs = 60'000'000;
   static constexpr uint64_t kWorkRetryMaxUs = 30'000'000;
   static constexpr uint64_t kUnboundProbeRetryMaxUs = 1'800'000'000;
+  uint32_t creation_probe_max_attempts = 10;  // Failed executions before a retired unbound unit awaits inventory.
   constexpr uint64_t PlacementWalkBudgetUs() const noexcept {
     return std::max(root::LeasePolicy::kRpcTimeoutUs, 2 * placement_refresh_us);
   }

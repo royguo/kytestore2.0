@@ -1562,6 +1562,8 @@ int Entry(int, char**) {
   Fixture gc;
   MetadataGcContract(gc, gc.store);
   MetadataGcRecoveryAndFaults();
+  Fixture probe;
+  CreationProbeHandoff(probe, probe.store);
   Cases::Host();
   Cases::Catalog();
   Cases::NamePrefixPages();

@@ -188,7 +188,7 @@ void Scenario::CheckRead(BlobId id, std::string_view expected) {
           uint64_t due = UINT64_MAX;
           for (const auto& incident : group.incidents) {
             const auto& task = tx.Required<TaskRecord>({Table::Work, incident.task_id});
-            if (!task.complete) due = std::min(due, task.expires);
+            if (!task.Completed()) due = std::min(due, task.expires);
           }
           Check(group.isolated_slots && due != UINT64_MAX, "unreadable retained group has no pending inspection");
           next_inspection = std::max<uint64_t>(1, due);

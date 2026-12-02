@@ -360,7 +360,7 @@ static void LostClaimAcknowledgement(MetaStoreOptions config) {
     assert(ready.size() == 3);
     for (const auto& key : ready) {
       const auto& r = tx.Required<TaskRecord>({Table::Work, key.index});
-      assert(!r.complete && r.work.ticket.claim_generation == 1 && r.claim_owner == "unconfirmed");
+      assert(!r.Completed() && r.work.ticket.claim_generation == 1 && r.claim_owner == "unconfirmed");
       assert(r.expires == key.owner);
     }
     return {};
@@ -436,10 +436,10 @@ static void SealReceiptWrites(MetaStoreOptions config) {
   Ok(peer.ReadMapSnapshot(f.call, [&](Transaction& tx) -> Status {
     const auto& g = tx.Required<GroupRecord>({Table::Group, group});
     assert(g.source_revision == 3 && g.durable[work[0].target.replica.slot] && g.durable[work[1].target.replica.slot]);
-    assert(tx.Required<TaskRecord>({Table::Work, work[1].ticket.task_id}).complete);
+    assert(tx.Required<TaskRecord>({Table::Work, work[1].ticket.task_id}).Completed());
     // The worker has no receipt for the third ticket. Its grant and Ready key survive its siblings' completion.
     const auto& pending = tx.Required<TaskRecord>({Table::Work, work[2].ticket.task_id});
-    assert(!pending.complete && pending.claim_owner == "owner");
+    assert(!pending.Completed() && pending.claim_owner == "owner");
     assert(pending.work.ticket.claim_generation == work[2].ticket.claim_generation);
     assert(pending.work.ticket.decision_revision == work[2].ticket.decision_revision);
     const auto ready = tx.Keys({Table::Ready}, {Table::Ready, UINT64_MAX}, 3);
@@ -1459,6 +1459,12 @@ int Entry(int, char**) {
   PreparedBinaryColumns(config);
   PreparedCatalogWrites(config);
   PhysicalTaskAuthority(config);
+  {
+    constexpr uint64_t scope = 74813;
+    SqlMetadataStore a(config, scope), b(config, scope);
+    Fixture f(a, b, scope);
+    metaserver_service::CreationProbeHandoff(f, a);
+  }
   ClaimBatchReuse(config);
   IndependentWorkClaims(config);
   {

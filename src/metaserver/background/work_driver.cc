@@ -3,22 +3,25 @@
 #include "kytestore/log.h"
 
 namespace kyte::meta {
-void Service::CountWork(const Call& c, const WorkResult& item, const Status& reported, bool obsolete) {
+void Service::CountWork(const Call& c, const WorkResult& item, const Status& reported, WorkOutcome outcome) {
   const auto& w = item.work;
   const auto kind = w.Operation();
   const auto& slot = w.target.replica;
   const auto& failure = reported.ok() ? item.executed : reported;
-  if (!failure.ok() && !(reported.ok() && obsolete))
+  if (!reported.ok()) outcome = Unconfirmed;
+  if (!failure.ok() && outcome != Obsolete)
     LOG_EVERY_N_SECONDS(
         WARNING, 10, (kytestore::logging::Fields{slot.unique_id, slot.target.node_id, slot.target.disk_id}),
         "MS physical work op=%.*s phase=%s task=%llu namespace=%llu blob=%llu group=%llu chunk=%llu decision=%llu "
         "code=%s cause=%s detail=%s",
-        int(ReplicaWork::kNames[kind].size()), ReplicaWork::kNames[kind].data(), reported.ok() ? "execute" : "record",
+        int(ReplicaWork::kNames[kind].size()), ReplicaWork::kNames[kind].data(),
+        outcome == AwaitingReconciliation ? "awaiting_reconciliation"
+        : reported.ok()                   ? "execute"
+                                          : "record",
         (unsigned long long)w.ticket.task_id, (unsigned long long)w.blob.high, (unsigned long long)w.blob.low,
         (unsigned long long)w.target.chunk.chunk_id, (unsigned long long)slot.unit_chunk_id,
         (unsigned long long)w.ticket.decision_revision, kytestore_status_label(failure.code),
         kytestore_status_label(failure.cause_code), failure.message.c_str());
-  const auto outcome = !reported.ok() ? Unconfirmed : obsolete ? Obsolete : item.executed.ok() ? Complete : Retry;
   work_attempts_[kind][outcome].fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -67,7 +70,7 @@ std::string Service::WorkMetricsText() const {
   return out.Finish();
 }
 void Service::WorkMetrics(protocol::OpenMetricsCounters& out) const {
-  constexpr std::array outcomes{"complete", "retry", "unconfirmed", "obsolete"};
+  constexpr std::array outcomes{"complete", "retry", "unconfirmed", "obsolete", "awaiting_reconciliation"};
   out.Family("kytestore_metaserver_physical_work_attempts");
   for (size_t i = 0; i < ReplicaWork::Count; ++i)
     for (size_t j = 0; j < outcomes.size(); ++j)

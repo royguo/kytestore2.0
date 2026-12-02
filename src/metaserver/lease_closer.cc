@@ -61,11 +61,11 @@ void Service::RecheckFence(Transaction& tx, const GroupRecord& g, size_t i, uint
   const auto& original = tx.Required<TaskRecord>({Table::Work, id});
   auto task = original;
   auto& fence = std::get<FenceWork>(task.work.action);
-  if (!task.complete && fence.redo_end == redo_end) return;
+  if (!task.Completed() && fence.redo_end == redo_end) return;
   fence.redo_end = redo_end;
   // Keep the frozen receipt while its ticket sleeps. An inspection can restore
   // this voter before the retry; a different redo cut is checked by its offset.
-  task.complete = false;
+  task.state = TaskState::Scheduled;
   task.claim_owner.clear();  // Revoke the previous proof before the new fence becomes eligible.
   const auto now = tx.NowMicros();
   task.last_error = backoff ? KYTESTORE_CONFLICT : KYTESTORE_OK;
@@ -98,7 +98,7 @@ bool Service::RecoverUaw(Transaction& tx, GroupRecord& g) {
       const bool covered =
           g.verified_tail && FrozenQuorum::CoversTail(p, *tail, decision.eligible & g.verified_tail->matching);
       schedule = verify.cut != *tail ||
-                 ((task.failures || task.complete) && (decision.eligible & ~verify.sources) && !covered);
+                 ((task.failures || task.Completed()) && (decision.eligible & ~verify.sources) && !covered);
       if (!schedule && !covered) return false;
     }
     if (schedule) {

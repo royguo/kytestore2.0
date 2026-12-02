@@ -160,7 +160,7 @@ static void LinearLeaseContract() {
                     assert(queued.size() == 3);
                     for (const auto& key : queued) {
                       const auto& r = tx.Required<TaskRecord>({Table::Work, key.index});
-                      assert(!r.complete && r.expires == key.owner && r.claim_owner.empty() &&
+                      assert(!r.Completed() && r.expires == key.owner && r.claim_owner.empty() &&
                              r.work.ticket.claim_generation == 0);
                     }
                     return {};
@@ -187,7 +187,7 @@ static void LinearLeaseContract() {
   auto verify = [&](std::string_view owner, uint64_t gen) {
     const auto r = facts();
     assert(r.claim_owner == owner && r.work.ticket.claim_generation == gen && r.expires == f.store.now + base * gen &&
-           !r.complete);
+           !r.Completed());
   };
   verify("A", 1);
   WorkClaimWindow future;
@@ -222,7 +222,7 @@ static void LinearLeaseContract() {
   assert(f.chunks.ApplyWork(f.call, third, replay).ok());  // A second application leaves the same UID, bytes and EOF.
   assert(std::get<UnitWorkReceipt>(proof).physical_end == std::get<UnitWorkReceipt>(replay).physical_end);
   assert(f.a->ReportWork(f.call, third.ticket, third.target, {}, replay).ok());
-  assert(f.b->ReportWork(f.call, third.ticket, third.target, {}, replay).ok() && facts().complete);
+  assert(f.b->ReportWork(f.call, third.ticket, third.target, {}, replay).ok() && facts().Completed());
   WorkResult late{first, {}, proof};
   assert(f.b->ReportResults(f.call, {&late, 1}).code == KYTESTORE_CONFLICT);
 
@@ -235,7 +235,7 @@ static void LinearLeaseContract() {
              .Run(f.call, false,
                   [&](Transaction& tx) -> Status {
                     const auto& r = tx.Required<TaskRecord>({Table::Work, retry.ticket.task_id});
-                    assert(r.claim_owner.empty() && r.work.ticket.claim_generation == 3 && !r.complete);
+                    assert(r.claim_owner.empty() && r.work.ticket.claim_generation == 3 && !r.Completed());
                     f.store.now = r.expires;
                     return {};
                   })
@@ -316,7 +316,7 @@ void DeleteReceiptContract(Fixture& f, MetadataStore& store, const std::function
                      for (size_t i = 0; i < work.size(); ++i) {
                        const auto& w = work[i];
                        const auto& task = tx.Required<TaskRecord>({Table::Work, w.ticket.task_id});
-                       assert(task.complete == (i < accepted));
+                       assert(task.Completed() == (i < accepted));
                        assert(group.delete_revisions[w.target.replica.slot] ==
                               (i < accepted ? 0 : w.ticket.decision_revision));
                      }
@@ -335,7 +335,7 @@ void DeleteReceiptContract(Fixture& f, MetadataStore& store, const std::function
              .Run(f.call, true,
                   [&](Transaction& tx) -> Status {
                     const auto* original = tx.Get<TaskRecord>({Table::Work, late.work.ticket.task_id});
-                    assert(original && original->claim_owner.empty() && !original->complete &&
+                    assert(original && original->claim_owner.empty() && !original->Completed() &&
                            original->last_error == KYTESTORE_IO_TIMEOUT);
                     auto ready = *original;
                     ready.expires = 1;

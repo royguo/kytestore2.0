@@ -143,7 +143,8 @@ def space_barrier(cluster, initial=None):
                 # Only an unbound InspectCreation may survive an empty disk. Its creation tag still fences
                 # a delayed private Create. Every other outstanding operation must have drained.
                 unfinished = sql(cluster.env, "SELECT action,unique_id=0,count(*) FROM ms_task_chunk_lifecycle "
-                                              "WHERE available_at_us IS NOT NULL GROUP BY action,unique_id=0")
+                                              "WHERE available_at_us IS NOT NULL OR awaiting_reconciliation=1 "
+                                              "GROUP BY action,unique_id=0")
                 counts = {tuple(row.split("|")[:2]): int(row.split("|")[2]) for row in unfinished.splitlines()}
                 probes = counts.pop(("5", "t"), 0)  # ReplicaWork::InspectCreation
                 if not counts:
