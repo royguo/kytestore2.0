@@ -10,15 +10,52 @@ AIO files. PostgreSQL 15.19 runs on private tmpfs with WAL and synchronous commi
 
 | Scenario | Processes and geometry | What constitutes a pass |
 |---|---|---|
-| Directed fault campaign | One RS, two MS processes, seven CS processes, separate SDK applications. Replica 3, EC_AW 4+2 and EC_UAW 4+2. | Kill writers before or after a receipt, hold individual disks across takeover and resize, restore connectivity, and compare every adopted range with the application's original payload. A separate case crosses the default 64 MiB Chunk boundary. |
-| Concurrent mixed workload | One RS, two MS processes, nine CS processes with 1 GiB images. Each of three applications runs a writer SDK and an independent observer SDK. Use 128 KiB physical data Chunks and 64 KiB EC stripes to exercise Group boundaries frequently. | Randomize append sizes and the order of namespace changes, sparse reads, truncations and offset reuse. Validate bytes, absolute EOF, retained start, name-to-ID bindings and pagination against an independent model. Every layout must successfully exercise the same 23 API cases. |
-| Cold restart and reclamation | Stop all applications after their last publication. Kill every service, crash-restart PostgreSQL and start the services in shuffled order using their original storage. | Fresh applications read the saved model by ID, verify name bindings, then delete the Blobs. Every disk must return to its initial logical usage, physical usage and free capacity. The MS must have zero outstanding UID-bound physical tickets. Count any pending unbound creation probes separately. |
+| Directed fault campaign | One RS, two MS processes, seven CS processes, separate SDK applications. Four replicas, EC_AW 2+2 and EC_UAW 2+2, with 8 KiB EC stripes. | Kill writers before or after a receipt, hold individual disks across takeover and resize, restore connectivity, and compare every adopted range with the application's original payload. A separate case crosses the default 64 MiB Chunk boundary. |
+| Concurrent mixed workload | One RS, two MS processes, nine CS processes with 1 GiB images. Three applications each run a writer SDK and an independent observer SDK. Replica 3, EC_AW 4+2 and EC_UAW 4+2 use 128 KiB data Chunks, with 64 KiB EC stripes to exercise Group boundaries frequently. | Randomize append sizes and the order of namespace changes, sparse reads, truncations and offset reuse. Validate bytes, absolute EOF, retained start, name-to-ID bindings and pagination against an independent model. Every layout must successfully exercise the same 23 API cases. |
+| Cold restart and reclamation | Stop all applications after their last publication. Kill every service, crash-restart PostgreSQL and start the services in shuffled order using their original storage. | Fresh applications read the saved model by ID, verify name bindings, then delete the Blobs. Each disk must return to its empty baseline for logical and physical bytes, free capacity, Chunk metadata, pending reclamation and native allocation locators. MS must have zero outstanding UID-bound physical tickets. Count unbound creation probes separately. |
 
 The controller stops RS, either MS, individual CS processes and the private PG primary, suspends a
 live disk process to delay replies, and brings disconnected disks back. During the timed run these
-faults alternate while the same clients continue issuing operations. The directed suite also exercises
+faults alternate while the same clients continue issuing operations. The overlapping variant runs six
+applications and also holds a second disk or one MS while another service is impaired. The directed suite exercises
 simultaneous data-path loss and abandoned writers. Its larger placement fixture represents 8,192 nodes
 and 131,072 disk rows in the RS catalog. The data planes run on one host.
+
+## Timed results
+
+Each row represents a fresh cluster. The seed fixes input selection and the planned fault order.
+Process and device scheduling determine which requests encounter each fault. The call count includes
+successful SDK results and verification calls, including expected EOF reads. The cold byte count
+covers the final surviving Blobs. Earlier acknowledged contents are verified throughout the workload
+before the applications truncate or delete them. The uncertain Append count includes both synchronous
+and asynchronous calls.
+
+| Build and run | Seed | Mixed time | Blob lifecycles | Successful SDK calls | Recovered fault windows | Uncertain Appends | Cold verified bytes | Remaining disk objects |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| Rolling fixes, first run | 6181202 | 60 min | 4,621 | 515,630 | 167 | 227 | 757,004 | 1 zero-byte locator |
+| Rolling fixes, second run | 6181229 | 60 min | 4,521 | 503,119 | 165 | 192 | 933,825 | 2 zero-byte locators |
+| Pinned services at `b46e6c6` | 6181251 | 60 min | 4,776 | 533,064 | 164 | 172 | 835,005 | 2 zero-byte locators |
+| Installed Release, before empty-object fix | 6181377 | 10 min | 762 | 84,845 | 29 | 26 | 927,541 | 1 locator with 1 MiB allocated |
+| Installed Release at `ba7eaf4`, same seed with strict disk checks | 6181377 | 60 min | 5,889 | 656,259 | 169 | 136 | 736,365 | 0 across nine disks |
+| Installed Release at `ba7eaf4`, six applications with overlapping faults | 6181437 | 20 min | 2,964 | 329,903 | 59 | 101 | 1,484,191 | 0 across nine disks |
+
+The first three runs met their original byte and free-capacity criteria. Re-reading their final CS
+snapshots exposed thin allocation locators even on disks that had recovered every data byte. The
+10-minute run explicitly failed its physical-space criterion. Both conditions are visible to the
+current acceptance check. These timed runs overlap in wall-clock time.
+
+In the two final Release runs, 8,853 Blob lifecycles completed. All three layouts exercised all
+23 API cases. The six-application run included 29 overlapping fault windows. In each run, fresh
+applications verified their published bytes and name bindings after the cluster cold restart. All
+nine disks returned to 1,068,498,944 free bytes each, with zero Chunk records, provisional records
+and native locators. MS had retired every UID-bound physical ticket. It retained 317 unbound creation
+probes after the hour and 195 after the overlapping run. [Probe retention](../todos/metastore-retention.md#unbound-private-create-probes)
+
+During the final hour, independent clients also queried previously deleted names and IDs 780 times.
+They observed 762 `NotFound` results and 18 `Unavailable` results during outages. Across 264 process
+samples the SDK applications used 15,948–18,652 KiB RSS, 30 threads and 105–114 file descriptors
+each. These observations describe this workload on one host. Cross-host partitions and host power
+loss require a separate physical cluster campaign.
 
 ## Findings from the first runs
 
@@ -38,6 +75,65 @@ and 131,072 disk rows in the RS catalog. The data planes run on one host.
    now reacquires writer authority and validates the complete previously acknowledged range before
    publishing again. An uncertain Append follows a separate path that compares every adopted byte
    and submits only its missing suffix. [Application model](../../tests/chaos/cluster_soak_client.cc) · [Lease and Sync regression](../../tests/ut/metaserver_service_test.cc)
+4. During private writer recovery, a disk durably froze its Chunk, but MS missed the reply that
+   contained its UID. Other disks allowed the Group to retire. MS later discovered the UID and
+   scheduled an ordinary Delete, which the frozen Chunk rejected. One ticket reached 107 claims.
+   UID discovery now schedules cleanup with the original writer epoch, freeze operation, final length
+   and seal revision. A worker that encounters an already queued ordinary Delete transfers its decision
+   once. The new ticket owns physical completion. In a rolling run, three pre-existing Delete tickets
+   and one pre-existing cleanup ticket disappeared from the catalog through ordinary maintenance.
+   Direct CS inspection confirmed all four original units were absent. A different UID or freeze
+   token protects a new incarnation. [MS lifecycle](../../src/metaserver/lifecycle.cc) · [Worker regression](../../tests/ut/metaserver_private_group_test.cc)
+5. A short frozen Chunk can retain the authorized Seal decision and report `SealNeedsRepair`. A
+   deleted Blob still needs to release that physical space. CS now permits UID-bound deletion of this
+   damaged incarnation, and its journal reader applies the same transition. An intermediate build
+   accepted the deletion online but rejected it during startup. On the retained 1 GiB AIO disk, both
+   checkpoints failed at journal sequence 37,815. After the correction, both replayed through 38,301
+   to the same 41 records. A copy of those files started successfully and reported the retired unit
+   absent. An undecided frozen Chunk still rejects Delete. [CS lifecycle](../../src/chunkserver/local_chunk.cc) · [Replay regression](../../tests/ut/chunk_journal_test.cc)
+6. A release-build run returned every acknowledged byte but retained 1 MiB on one disk after final
+   deletion. CS had zero logical records and one native mapping. Offline inspection of the retained
+   SPDK image found a valid identity xattr, one extent and 256 all-zero 4 KiB pages, including the
+   header. A process exit can persist a private Create allocation before its header. At `ba7eaf4`,
+   CS can reclaim this object after a complete inventory, matching locator checks, a scan of every
+   allocated page including the footer, and a final check that no current owner references it.
+   A damaged nonzero header or a single nonzero data page still keeps the object. Starting this
+   build on a copy of the original disk returned its free capacity to exactly 1,068,498,944 bytes.
+   Thin objects can also retain a native locator while consuming zero data bytes. The final soak
+   checks both locator and metadata counts against the empty-disk baseline.
+   [SPDK verification](../../src/chunkserver/spdk_chunk.cc) · [Thin and thick regression](../../tests/ut/spdk_recovery_test.cc)
+
+## Directed verification
+
+With the SDK, MS and CS fixes at `b46e6c6`, seed `6181333` passed all 57 combinations of 19 faults
+and three layouts. Each Blob was reopened and verified again after the later faults in its round.
+The default-capacity case read back both sides of 64 MiB and confirmed distinct Group IDs. The
+directory test loaded all 131,072 disk rows after losing one page of a previous refresh.
+
+With the installed Release binaries at `ba7eaf4`, seed `6181473` held a disk offline for 52.20
+seconds in each of the three protection layouts. While the original writer remained alive, MS
+withdrew the slot and a reader verified the acknowledged prefix. After the disk returned within
+the 60-second grace interval, MS restored the same binding and local UID. The original handle
+appended a marker and a fresh reader verified it in all three cases.
+
+The retry storm held a disk offline for eight seconds per layout. In those windows the application
+retried the unresolved handle 579,160 times for EC_AW, 589,466 times for EC_UAW and 564,838 times for
+Replica. Each handle requested one writer-map refresh and produced zero SDK warning or error log
+lines. Recovery adopted the complete 25,826-byte suffix for the Replica writer. The EC writers
+adopted zero bytes and resubmitted precisely 24,576 and 25,183 bytes, respectively. Fresh readers
+verified each final payload and its trailing marker.
+
+In a separate two-MS namespace run, pairs of independent `blob_tool` processes competed to create
+one name and link two different Blob IDs to a shared alias. Across 100 rounds and 34 MS restarts,
+the 200 races each produced one success and one `AlreadyExists`. Independent lookup identified
+the owner. Unlink through the losing ID was rejected, link counts remained correct, and rename,
+unlink and Delete left the prefix empty. [Namespace regression](../../tests/ut/metaserver_service_test.cc)
+
+The complete Clang/libc++ PostgreSQL suite at `ba7eaf4` passed all 73 cases in 355.91 seconds.
+An earlier run while both timed clusters were active exceeded the deadlines of the Blob integration
+case and the metrics fixture's C client. The successful rerun used the same binaries and deadlines
+after the overlapping workload finished. The installed Release C and C++ examples each passed
+synchronous and asynchronous writes and reads, plus README random reads against both Blobs.
 
 ## Reproduction
 
@@ -46,3 +142,16 @@ Build the `cluster_chaos` target with the fault-enabled Clang/libc++ configurati
 takes a new output directory. Its manifest records binary digests, random seeds and the observed
 fault sequence. Preserve the manifest, process logs and external byte models together when investigating
 a failed run. [Build flags and invocation](../../tests/README.md#independent-chaos-suites)
+
+The timed campaign also supports installed Release services. Place the three server executables,
+the `cluster_soak_client` test application and the installed SDK and Client shared libraries in one
+staging directory. Preserve the libraries' soname links. Verify with `ldd` that the application
+resolves those installed libraries. The Python controller injects faults by suspending or restarting
+its own processes. The Release services can keep internal fault injection disabled.
+
+```sh
+LD_LIBRARY_PATH="$KYTE_SOAK_BIN${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+  python3 tests/chaos/cluster_chaos.py --build-dir "$KYTE_SOAK_BIN" \
+  --data-dir "$KYTE_TEST_DATA" --output "$KYTE_TEST_OUTPUT/overlap" \
+  --seed 6181437 --soak-clients 6 --soak-seconds 1200 --soak-overlap
+```

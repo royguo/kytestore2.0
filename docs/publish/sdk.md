@@ -266,6 +266,11 @@ holes use independent transfers. Logical proof verification and partial-range st
 
 ### SDK admission and asynchronous I/O
 
+During normal process exit the SDK closes admission to its shared request and shard workers, then
+joins both pools before releasing their queues or the native control transport. A shard finishing
+late may still report a disk error. A report declined during shutdown leaves the MS responsible for
+its usual health checks. [Shared worker lifetime](../../src/client/shared_sdk_workers.cc)
+
 | Execution context | Work performed |
 |---|---|
 | Application thread | Create, Lookup and Stat call the control plane synchronously. A synchronous Append or PRead on an idle handle starts on the caller. If another request owns the handle's FIFO, the caller queues and waits for its result. |
