@@ -40,6 +40,17 @@ entries grew by 112.2/s. At 320 Blobs/s the Session backlog grew by 304.0/s. Thi
 the catalog turn's 16-entry limit at both rates.
 [Per-disk demand and paced measurements](../benchmarks/metaserver.md#single-ms-disk-budget)
 
+Track writer takeover latency separately when qualifying this change. In the December 2
+real-process test, an EC_UAW 4+2 writer died after acknowledging a private prefix. One disk
+remained suspended. After the writer lease expired, one run exhausted the 30-second writer-open
+budget with `Busy`. Two fresh runs read back the entire acknowledged prefix while the disk
+was still suspended, then appended and reopened the Blob after its return. A successful rerun
+also saw PostgreSQL reject a Fence receipt transaction with SQLSTATE 40001. The original run
+did not retain the per-ticket history needed to attribute its timeout. On recurrence, capture
+the active Group's Fence ticket generations, failure counts and eligibility times alongside MS
+endpoint discovery before setting a takeover latency target.
+[Real-process scenario](../../tests/ut/run_blob_cluster.py) · [Acknowledged prefix and successor checks](../../tests/ut/blob_cluster_test.cc)
+
 The catalog expiry and Group reclaim limits come from the production one-second loop. They are
 independent of physical RPC depth. The historical Group-local claimant experiment used 128 disks
 and immediate CS responses. The current 1,600-disk workload also needs a real-network run with
