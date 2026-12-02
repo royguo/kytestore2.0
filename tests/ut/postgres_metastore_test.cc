@@ -468,6 +468,29 @@ static void AtomicCreateContract(MetaStoreOptions config) {
   SqlPool admin(config);
   std::unique_ptr<SqlSession> db;
   Ok(admin.Acquire(db));
+  // A concurrent writer can abort Create with SQLSTATE 40001. Reject the alias insert and verify
+  // that a second MS can replay the same request without a stray name or operation receipt.
+  Ok(
+      db->Admin("CREATE FUNCTION reject_create_conflict() RETURNS trigger LANGUAGE plpgsql AS "
+                "$$ BEGIN RAISE EXCEPTION 'test Create conflict' USING ERRCODE='40001'; END $$"));
+  Ok(
+      db->Admin("CREATE TRIGGER reject_create_conflict AFTER INSERT ON ms_records FOR EACH ROW "
+                "WHEN (NEW.namespace_id=71 AND get_byte(NEW.record_key,0)=" +
+                std::to_string(static_cast<unsigned>(Table::Alias)) + ") EXECUTE FUNCTION reject_create_conflict()"));
+  const auto competing = f.Mut();
+  const auto retry_options = options("serialization-retry");
+  const auto rejected = f.a->CreateBlob(competing, retry_options, id);
+  assert(rejected.code == KYTESTORE_BUSY && rejected.cause_code == KYTESTORE_CONFLICT && !id.low);
+  assert(f.b->LookupBlobId(f.call, retry_options.blob_name, replay).code == KYTESTORE_NOT_FOUND);
+  Ok(f.b->QueryOperation(
+      f.call, {competing.operation_id, MutationMethod::CreateBlob, {}, Arguments().Add(retry_options).Hash()},
+      receipt));
+  assert(std::holds_alternative<OperationNotRecorded>(receipt));
+  Ok(db->Admin("ALTER TABLE ms_records DISABLE TRIGGER reject_create_conflict"));
+  Ok(f.b->CreateBlob(competing, retry_options, replay));
+  Ok(f.a->CreateBlob(competing, retry_options, id));
+  assert(id.high == scope && id.low && replay.high == id.high && replay.low == id.low);
+
   // Hold the schema pin past the caller's budget. The client may lose the reply; a late server cannot publish it.
   SqlRows versions;
   constexpr auto pin = "SELECT version FROM kyte_schema_versions WHERE component='metaserver' FOR UPDATE";
@@ -1108,7 +1131,7 @@ static void CloseWhileOpeningSharedSession(const MetaStoreOptions& config) {
   auto close = std::async(std::launch::async,
                           [&] { return RetrySerialization([&] { return f.a->CloseHandle(close_op, w, closed); }); });
   const auto closing = opening ? WaitForBlockedBackend(*db, opening) : 0;
-  // Both peers saw the initial Blob during placement. Only the first transaction can grant its epoch.
+  // A competing Session starts OpenWrite before the first grant commits. Only one may acquire the Blob.
   Decision<WriteView> rejected;
   auto competing = std::async(std::launch::async, [&] {
     return RetrySerialization([&] { return f.a->OpenWrite(race_op, sibling, contender.session_id, rejected); });
