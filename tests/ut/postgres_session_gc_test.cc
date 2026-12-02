@@ -1,6 +1,7 @@
 #include <barrier>
 #include <future>
 
+#include "../../src/metaserver/sql/catalog_tasks.h"
 #include "../../src/metaserver/sql/row_codec.h"
 #include "kyte/meta/metadata_gc.h"
 #include "metaserver_fixture.h"
@@ -185,9 +186,55 @@ static void ClosedSessionBatch(const MetaStoreOptions& config) {
   }));
 }
 
+static void CollectionBoundsTicketReads(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 7514, due = 100;
+  SqlPool pool(config);
+  std::unique_ptr<SqlSession> db;
+  Ok(pool.Acquire(db));
+  // Temporary tables reproduce a newly populated catalog before its first autoanalyze. Other tests
+  // and the host's autovacuum timing cannot change their statistics or the measured tuple visits.
+  Ok(db->Admin("CREATE TEMP TABLE ms_records (LIKE public.ms_records INCLUDING ALL)"));
+  Ok(db->Admin("CREATE TEMP TABLE ms_task_gc (LIKE public.ms_task_gc INCLUDING ALL)"));
+  Ok(db->Begin(SqlSession::Isolation::ReadCommittedWrite));
+  Ok(
+      db->Write("INSERT INTO ms_task_gc(namespace_id,object_kind,object_id,available_at_us,progress) "
+                "SELECT ?,?,i,CASE WHEN i<=? THEN 100 ELSE 200 END,0 FROM generate_series(1,16384) i",
+                {scope, uint64_t(Table::Session), uint64_t(MetadataGc::kSessionBatch)}));
+  Ok(
+      db->Write("INSERT INTO ms_records(namespace_id,record_key,body) "
+                "SELECT ?,decode('09','hex')||int8send(i::bigint)||int8send(0),decode('00','hex') "
+                "FROM generate_series(1,16384) i",
+                {scope}));
+  StorePage page;
+  for (uint64_t id = 1; id <= MetadataGc::kSessionBatch; ++id) {
+    const auto key = kyte::meta::sql::RowCodec::Key({Table::Session, id});
+    const auto body = kyte::meta::sql::RowCodec::Encode(scope, key, SessionRecord{due, 0, true});
+    Ok(db->Write("INSERT INTO ms_records(namespace_id,record_key,body) VALUES(?,?,?)",
+                 {scope, SqlBytes{key}, SqlBytes{body}}));
+    page.emplace_back(MetadataGc::DueKey(Table::Session, id, due), uint64_t{0});
+  }
+  const auto tuple_reads = [&] {
+    SqlRows rows;
+    Ok(
+        db->Query("SELECT sum(seq_tup_read+idx_tup_fetch) FROM pg_stat_xact_user_tables "
+                  "WHERE relid IN ('pg_temp.ms_task_gc'::regclass,'pg_temp.ms_records'::regclass)",
+                  {}, rows));
+    return std::stoull(*rows.at(0).at(0));
+  };
+  const auto before = tuple_reads();
+  assert(kyte::meta::sql::CatalogTasks::CollectIdleSessions(*db, scope, due, page).size() == page.size());
+  // Both catalogs permit a few lookup and delete visits per identity. A namespace scan exceeds this bound.
+  assert(tuple_reads() - before <= 6 * page.size());
+  SqlRows rows;
+  Ok(db->Query("SELECT count(*) FROM ms_task_gc WHERE available_at_us=200", {}, rows));
+  assert(std::stoull(*rows.at(0).at(0)) == 16384 - page.size());
+  Ok(db->Rollback());
+}
+
 void SessionGcContract(const MetaStoreOptions& config) {
   SessionDecisionReplay(config);
   FirstCollectorLease(config);
   ClosedSessionBatch(config);
+  CollectionBoundsTicketReads(config);
 }
 }  // namespace kytestore::tests::postgres_metastore_driver

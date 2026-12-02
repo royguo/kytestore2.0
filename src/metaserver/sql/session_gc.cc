@@ -69,18 +69,20 @@ std::vector<uint64_t> CatalogTasks::CollectIdleSessions(SqlSession& db, uint64_t
   // The CRC-bound Session body must match the closed grant byte for byte. A different body, a live
   // owner or a locked row stays on the ordinary GC path. Assert that both deletes reached storage
   // before returning identities for the transaction's post-commit removal log. The row locks pin each
-  // ctid for this statement. Both DELETEs are subsets of the same unique ready rows, so equal counts
-  // prove both removed exactly that set without joining two returned ID lists quadratically.
+  // ctid for this statement. The lateral limit binds each probe to one unique input key even before
+  // PostgreSQL has analyzed a growing catalog. The first owner key proves the Session is still held.
+  // Both DELETEs are subsets of the same unique ready rows.
   constexpr std::string_view sql =
-      "WITH ready AS MATERIALIZED (SELECT t.object_id,t.ctid AS job_tid,s.ctid AS session_tid FROM "
+      "WITH ready AS MATERIALIZED (SELECT w.id AS object_id,r.job_tid,r.session_tid FROM "
       "unnest(?::numeric[],?::numeric[],?::bytea[],?::bytea[],?::bytea[],?::bytea[]) "
-      "AS w(id,due,key,body,lo,hi) JOIN ms_task_gc t ON t.namespace_id=? AND t.object_kind=? "
-      "AND t.object_id=w.id AND t.available_at_us=w.due JOIN ms_records s ON s.namespace_id=t.namespace_id "
-      "AND s.record_key=w.key AND s.body=w.body WHERE NOT EXISTS (SELECT 1 FROM ms_records o "
-      "WHERE o.namespace_id=t.namespace_id AND o.record_key BETWEEN w.lo AND w.hi) "
-      "ORDER BY t.object_id FOR UPDATE OF t,s SKIP LOCKED),"
-      "removed AS (DELETE FROM ms_records s USING ready r WHERE s.ctid=r.session_tid RETURNING 1),"
-      "finished AS (DELETE FROM ms_task_gc t USING ready r WHERE t.ctid=r.job_tid RETURNING 1) "
+      "AS w(id,due,key,body,lo,hi) CROSS JOIN LATERAL (SELECT t.ctid AS job_tid,s.ctid AS session_tid "
+      "FROM ms_task_gc t JOIN ms_records s ON s.namespace_id=t.namespace_id AND s.record_key=w.key "
+      "AND s.body=w.body WHERE t.namespace_id=? AND t.object_kind=? AND t.object_id=w.id "
+      "AND t.available_at_us=w.due AND (SELECT 1 FROM ms_records o WHERE o.namespace_id=t.namespace_id "
+      "AND o.record_key BETWEEN w.lo AND w.hi ORDER BY o.record_key LIMIT 1) IS NULL "
+      "LIMIT 1 FOR UPDATE OF t,s SKIP LOCKED) r),"
+      "removed AS (DELETE FROM ms_records WHERE ctid=ANY(ARRAY(SELECT session_tid FROM ready)) RETURNING 1),"
+      "finished AS (DELETE FROM ms_task_gc WHERE ctid=ANY(ARRAY(SELECT job_tid FROM ready)) RETURNING 1) "
       "SELECT object_id FROM ready UNION ALL SELECT NULL::numeric WHERE "
       "(SELECT count(*) FROM removed)<>(SELECT count(*) FROM ready) OR "
       "(SELECT count(*) FROM finished)<>(SELECT count(*) FROM ready)";
