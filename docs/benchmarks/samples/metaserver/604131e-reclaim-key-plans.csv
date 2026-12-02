@@ -1,0 +1,5 @@
+plan_mode,rows_in_catalog,keys,scan,index,matched_rows,execution_ms
+force_generic_plan,1000000,15,Index Scan,ms_records_pkey,15,0.289
+force_generic_plan,1000000,128,Index Scan,ms_records_pkey,128,1.619
+force_custom_plan,1000000,15,Index Scan,ms_records_pkey,15,0.245
+force_custom_plan,1000000,128,Index Scan,ms_records_pkey,128,1.892

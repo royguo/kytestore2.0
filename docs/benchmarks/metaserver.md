@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| fcb8aa5 through 604131e, PostgreSQL schema 29 | [Bounded reclamation, Delete receipts and exact-key removal](#reclaim-pipeline) | 2026-12-02 |
 | fcb8aa5, PostgreSQL schema 29 | [Space reclamation and writer replay costs](#reclaim-and-writer-replay) | 2026-12-02 |
 | d4e831a, PostgreSQL schema 29 | [Physical Seal dispatch, receipt batching and PostgreSQL capacity](#physical-seal-bottleneck) | 2026-12-02 |
 | 607eb5c, 4956f62 and a60cc7b, PostgreSQL schema 29 | [Closed writer Session turnover and the 100-node Seal budget](#closed-session-turnover) | 2026-12-02 |
@@ -62,6 +63,137 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
 
+<a id="reclaim-pipeline"></a>
+
+## Foreground Close and physical space reclamation
+
+On December 2, 2026 we compared main at `fcb8aa5` with three cumulative candidates on one 32-vCPU
+Xeon Platinum 8582C VM. Clang 16 and libc++ built the services. Each run used a fresh PostgreSQL
+15.19 database on tmpfs with fsync and synchronous commit enabled, 512 MiB shared buffers and a
+1 GiB WAL size setting. One MS used 24 RPC workers, 24 foreground PG connections, four physical
+claim workers and depth 128. The RS, MS listener, catalog scheduler and physical workers were real.
+The capacity runs modeled a 1.5 ms asynchronous CS reply. A separate SPDK AIO test measured actual
+allocation and checked data through the public SDK.
+
+### Reclamation with foreground traffic
+
+Each small trial published four full 4 GiB EC_UAW 4+2 Blobs, waited for 512 successful Seals and
+then deleted the Blobs or truncated each to zero. A Group covers 256 MiB of logical data across
+four 64 MiB data Chunks, two parity Chunks and two redo Chunks. Sixteen concurrent RPC clients
+closed 400 separate pre-opened empty writers at 200 arrivals/s during retirement. The directory
+contained eight nodes with sixteen disk registrations per node. A fresh database was used for each
+cell in each of two sweeps, in opposing order. The driver submitted each release through the MS
+service and timed foreground writers through the network RPC listener. Ranges below span both trials.
+
+| Cumulative revision | Delete, seconds to issue all work | Delete, seconds to confirm all UIDs | Truncate, seconds to confirm all UIDs | Foreground short Close p99 across both paths |
+|---|---:|---:|---:|---:|
+| `fcb8aa5` baseline | 20.14–20.20 | 20.14–20.20 | 16.21–16.25 | 11.22–15.11 ms |
+| `cff16c9` rotate Blobs and run extra bounded turns | 1.02–2.17 | 7.29–8.36 | 7.13–7.26 | 13.65–15.16 ms |
+| `68419c7` also batch healthy UID-bound Delete receipts | 1.07–1.14 | 1.20–1.22 | 1.21–1.23 | 13.52–15.55 ms |
+| `604131e` also delete exact catalog keys per page | 1.04–1.13 | 1.16–1.22 | 1.05–1.31 | 8.50–8.83 ms |
+
+The first change moves retirement off the one-second cadence during backlog. The second removes the
+per-slot transaction bottleneck exposed by that faster producer. On the final candidate the largest
+sampled age of an eligible physical Delete across the small trials was 167 ms. The observer reads
+the oldest currently due ticket every 10 ms. A re-leased ticket has a new due time. Every original UID
+must reach the simulated disk, every pending deletion revision must clear or be collected, and the due
+index must drain. This oracle works when GC collects completed rows between samples. The paired runs
+used a two-second first claim lease to bound contention retries. [Paired queue and latency samples](samples/metaserver/604131e-reclaim-queues.csv)
+
+With the production 30-second first lease, separate Delete and Truncate runs confirmed all 512 UIDs
+in 1.26 s and 1.28 s respectively. These two correctness runs are excluded from the paired ranges.
+[Production-lease samples](samples/metaserver/604131e-reclaim-production-lease.csv)
+
+A second pair of trials released 32 Blobs at once, totaling 512 Groups and 4,096 physical Deletes.
+Delete retired 195 Groups/s and confirmed 1,523 units/s. Truncate retired 189 Groups/s and confirmed
+1,469 units/s. Short Close p99 was 8.79 and 8.45 ms respectively. At 800 new full Blobs/s and a
+1% removal rate the budget is 128 Groups/s and 1,024 Deletes/s. These bursts exceed that removal
+budget in isolation. Simultaneous sustained ingress and reclamation on deployment storage still need
+qualification. [Large backlog samples](samples/metaserver/604131e-reclaim-queues.csv)
+
+### Database work by operation
+
+The instrumented service driver counted libpq sends, including transaction boundaries and statement
+preparation, in two fresh catalogs per revision. The two runs recorded the same counts for the
+listed calls. The Group and Mapping keys use the existing namespace/record-key primary key.
+
+| Operation | Baseline sends | Final sends | Committed transactions, before → after |
+|---|---:|---:|---:|
+| 32 successful UID-bound Delete receipts | 352 | 9 | 32 → 1 |
+| Close after using 0 / 1 / 8 / 16 of 16 grants | 30 / 32 / 25 / 17 | 15 / 18 / 18 / 17 | 1 → 1 |
+| Truncate 1 / 16 / 256 whole Groups | 16 / 31 / 276 | 16 / 16 / 22 | 1 → 1 |
+
+The 256-Group cut executed two mapping DELETEs of 128 exact keys each. Validation, detached jobs and
+the revised Blob view commit together. PostgreSQL returns the rows it actually removed and the
+transaction emits their individual audit entries after a confirmed commit. [Command samples](samples/metaserver/604131e-reclaim-commands.csv)
+
+We also ran `EXPLAIN (ANALYZE, BUFFERS)` against one million catalog rows. PostgreSQL used
+`ms_records_pkey` for both 15-key and 128-key deletes with either a forced generic or a forced
+custom plan. Each query matched precisely the requested keys. [Query plan samples](samples/metaserver/604131e-reclaim-key-plans.csv)
+
+### Full writer and live disk checks
+
+At 800 offered arrivals/s, 64 concurrent clients shared a run of 4,096 full Blob lifecycles.
+The RS advertised 100 nodes with 16 disks per node. Baseline throughput was 798.08–798.17 Blobs/s
+and the candidate delivered 797.93–798.00. Full writer Close RPC p99 was 14.89–15.34 ms on the
+baseline and 15.07–16.79 ms on the candidate. The candidate still had 385,621–389,486 outstanding
+Seals at the final Close.
+[Verified writer measurements](samples/metaserver/604131e-reclaim-full-writers.csv)
+
+A separate three-replica test ran the SDK, RS, MS and three real CS processes with independent 64 MiB
+SPDK AIO backing images. Six 128 KiB Groups consumed 18 MiB of allocated space across the three
+Blobstores. Truncating to two Groups and immediately appending distinct data at the reused offset
+left three live Groups and 9 MiB allocated. Independent readers verified every byte of the retained
+prefix and replacement after cleanup. Deleting the Blob restored all three pools to their original
+63 MiB free per disk, with zero logical bytes, zero allocated data bytes and no pending reclamation.
+These figures describe reusable Blobstore clusters. The AIO backing images keep their configured
+length. [Per-disk observations](samples/metaserver/604131e-reclaim-spdk-space.csv)
+
+### Combined writer and reclamation workload
+
+The mixed test paced 800 full writer lifecycles/s and released eight older, fully sealed Blobs/s
+on the same MS. Every writer published sixteen Groups. The driver checked its acknowledged EOF
+and the MS-confirmed Seal count. Independently it checked the released Group state, Delete queue
+and the set of UIDs observed at the simulated disks. The MS used its production 30-second
+initial claim lease. Each explicit `Busy` on DeleteBlob or TruncateBlob was retried with the
+original operation ID within the call budget and counted in the sample.
+
+| Release overlapping 1,600 full writers | Baseline → final writers/s | Baseline → final Close RPC p99 | Baseline → final time to retire 256 Groups | Baseline → final time to confirm 2,048 Deletes |
+|---|---:|---:|---:|---:|
+| Delete 16 Blobs | 794.45 → 795.11 | 17.89 → 15.63 ms | 80.60 → 2.08 s | 80.60 → 7.59 s |
+| Truncate 16 Blobs | 795.37 → 792.85 | 14.48 → 15.21 ms | 64.52 → 2.11 s | 64.71 → 7.60 s |
+
+Each row used one fresh database per revision and confirmed all 204,800 writer Seals. Three
+explicit serialization retries were needed for Delete on the candidate. Final throughput for
+Deletes was about 270 confirmations/s from the start of writer arrivals through the last removal.
+The physical worker shares its claim and completion capacity with Seals. The larger removal-only
+burst with short Closes reached 1,469–1,523 confirmations/s.
+[Combined workload samples](samples/metaserver/604131e-reclaim-mixed-writers.csv)
+
+A longer candidate run offered 6,400 full writers over eight seconds and deleted 64 older Blobs.
+It delivered 798.59 writers/s, 14.24 ms Close p99 and 819,200 confirmed writer Seals. The catalog
+retired 1,024 Groups in 7.99 s (128.22 Groups/s). The 8,192 physical Deletes took 26.98 s from
+the start of arrivals (303.68/s), including about 19 s after the writer window. At the 1%
+removal assumption, the catalog kept pace with the 128 Groups/s input while physical confirmation
+fell short of 1,024 Deletes/s. This finite, simulated-disk run leaves sustained full-rate operation
+unqualified. [Longer combined sample](samples/metaserver/604131e-reclaim-mixed-writers.csv)
+
+To repeat the queue experiment, run the following against the release build with the PostgreSQL
+benchmark dependencies. Select `reclaim-suffix` for a tail cut or set `--reclaim-blobs 32` for the
+larger backlog. The claim lease is a benchmark option and can be set to the production default of
+30,000 ms. To reproduce the mixed run add `--reclaim-full-writers` and set `--storage-nodes 100`,
+`--clients 64`, `--blobs 1600`, `--reclaim-blobs 16`, `--arrival-blobs-per-second 800` and
+`--reclaim-lease-ms 30000`. [Benchmark driver](../../tests/benchmarks/metaserver_node_postgres.py)
+
+```sh
+python3 tests/benchmarks/metaserver_node_postgres.py --build "$BUILD" --output "$OUT" \
+  --workload reclaim-prefix --clients 16 --blobs 400 --storage-nodes 8 --groups-per-blob 16 \
+  --group-window 16 --expected-mib 4096 --stripe-kib 512 --physical-max-inflight 128 \
+  --physical-claim-workers 4 --disk-delay-us 1500 --rpc-workers 24 --ms-pool-size 24 \
+  --arrival-blobs-per-second 200 --pg-shared-buffers-mib 512 --pg-max-wal-mib 1024 \
+  --reclaim-blobs 4 --reclaim-lease-ms 2000 --rounds 2
+```
+
 <a id="reclaim-and-writer-replay"></a>
 
 ## fcb8aa5 — space reclamation and writer replay costs
@@ -115,7 +247,7 @@ per-key audit. A dispatched or uncertain Create still needs physical reconciliat
 Delete receipts have a different cost. Each slot runs its own transaction even when a caller passes
 32 proofs to `ReportResults`. For healthy retired Groups, a batch can validate generation, decision,
 binding and absence per slot and publish the accepted subset together. Stale or failed siblings
-must preserve their individual outcomes. [Current command counts](samples/metaserver/fcb8aa5-nonseal-command-counts.csv) · [Grant retirement](../../src/metaserver/private_groups.cc) · [Receipt dispatch](../../src/metaserver/seal_receipts.cc)
+must preserve their individual outcomes. [Current command counts](samples/metaserver/fcb8aa5-nonseal-command-counts.csv) · [Grant retirement](../../src/metaserver/private_groups.cc) · [Receipt dispatch](../../src/metaserver/unit_receipts.cc)
 
 ### Long-lived OpenWrite replay records
 
@@ -234,7 +366,7 @@ With the batch fixed at 256 and eight SQL connections available, doubling active
 nearly doubled receipt throughput. Restricting only PG to two cores reduced the eight-submitter
 rate by 68%. Batch size alone was a poor predictor across these plans and catalog sizes.
 The isolated rate excludes concurrent claims, Blob publication, scheduling and physical RPCs.
-[Per-phase measurements and CPU affinity](samples/metaserver/d4e831a-seal-isolated.csv) · [Receipt validation and donor publication](../../src/metaserver/seal_receipts.cc)
+[Per-phase measurements and CPU affinity](samples/metaserver/d4e831a-seal-isolated.csv) · [Receipt validation and donor publication](../../src/metaserver/unit_receipts.cc)
 
 A larger isolated catalog contained 512 Blobs and 65,536 first-time receipts. With 16 physical
 SQL connections, 256-slot pages, twelve physical PG cores and four separate MS cores, the two-run
@@ -561,7 +693,7 @@ src/metaserver/background/
   physical_worker.cc                              PhysicalWorker assigns the shared Photon lanes and collects results.
   physical_receipt_writer.h                       PhysicalReceiptWriter commits one page while the next claim proceeds.
 src/metaserver/sql/physical_tasks.cc               PhysicalTasks owns the PostgreSQL due index and task row encoding.
-src/metaserver/seal_receipts.cc                    Service validates generation, disk binding, revision and EOF.
+src/metaserver/unit_receipts.cc                    Service validates generation, disk binding, revision and EOF.
 ```
 
 `GroupClaimPolicy` maps a Group to
@@ -691,7 +823,7 @@ The command counts measure healthy, uncontended operations. They do not predict 
 themselves. For example, a single 128-ticket INSERT still creates 128 indexed rows. A bulk
 mapping removal would have to preserve the old Group identities, the audit records of actual
 removals and the atomic publication of the new EOF before an offset can be reused.
-[Writer grants](../../src/metaserver/private_groups.cc) · [Seal and Delete receipts](../../src/metaserver/seal_receipts.cc) · [Suffix removal](../../src/metaserver/resize.cc)
+[Writer grants](../../src/metaserver/private_groups.cc) · [Seal and Delete receipts](../../src/metaserver/unit_receipts.cc) · [Suffix removal](../../src/metaserver/resize.cc)
 
 In the 128-slot claim, PostgreSQL selected and locked the due tickets, locked the distinct
 Groups, then updated the ticket owners, generations and deadlines in bulk. Completing the batch
@@ -1544,7 +1676,7 @@ connections the same receipt transaction sustained 3.74 times the baseline. The 
 establishes what this PG host can process for independent, full pages through the service. Real batches can
 touch the same Group, run while writers publish new work and compete for IO and CPU. The isolated phases
 exclude coordinator scheduling and use leases long enough to avoid reclaims during the experiment.
-[Receipt validation and donor updates](../../src/metaserver/seal_receipts.cc)
+[Receipt validation and donor updates](../../src/metaserver/unit_receipts.cc)
 
 Holding eight submitters and eight sessions fixed and varying **only PG CPU** gave 20,085, 38,800, 69,811
 and 108,798 confirmed slots/s at one, two, four and eight PG cores. PG used 0.95, 1.96, 3.70 and 6.17
@@ -2026,7 +2158,7 @@ Two interventions exposed the effect of SQL concurrency.
 * On tmpfs, limiting only the PostgreSQL server and its children to four and then eight vCPUs raised median throughput from 3,349 to 5,248 confirmations/s over two 768-Blob runs per setting. The MS, RS and senders retained the same CPU affinity, with 32 MS RPC workers, eight SQL connections and 16 callers throughout. The PG CPU limit applies to both RS and MS queries on the shared server.
 * With 16 MS RPC workers and 16 callers, increasing MS connections from eight to 16 reduced throughput from 6,352 to 4,971/s in paired 384-Blob trials. Database rollbacks rose from 1,118 to 3,788 and sampled active sessions waiting on transaction IDs increased from 0.86 to 1.27. The logs also contained SQLSTATE `40001`. The rollback counter includes all rollbacks in the measured database. With the same 16-worker, 16-connection setup, one 32-caller trial failed to receive a Close response.
 
-The longer 32-worker tmpfs trials executed a median 321,823 catalog SELECTs, 403,357 INSERT or UPSERT calls and 92,899 DELETEs against `ms_records` for 196,608 completed slots. At 64 workers and 48 writers on tmpfs, natural batching increased the median confirmations per disk report from 2.33 to 6.49. The same 196,608 confirmations took a median 266,837 SELECTs, 298,514 INSERT or UPSERT calls and 40,375 DELETEs. A disk currently confirms a batch in one transaction. Reports arriving from different disks can re-read and update the same Group. Measure bounded batches of already queued reports from multiple disks. Verify each session and ticket, update each Group once and acknowledge the disks only after commit. Send a lone report immediately. Use a persistent primary to test latency, retries, oldest Ready age and failover under mixed foreground load. [Receipt implementation](../../src/metaserver/seal_receipts.cc) · [Per-trial rates, waits and WAL counters](samples/metaserver/d00c2f9-pg-media-capacity.csv)
+The longer 32-worker tmpfs trials executed a median 321,823 catalog SELECTs, 403,357 INSERT or UPSERT calls and 92,899 DELETEs against `ms_records` for 196,608 completed slots. At 64 workers and 48 writers on tmpfs, natural batching increased the median confirmations per disk report from 2.33 to 6.49. The same 196,608 confirmations took a median 266,837 SELECTs, 298,514 INSERT or UPSERT calls and 40,375 DELETEs. A disk currently confirms a batch in one transaction. Reports arriving from different disks can re-read and update the same Group. Measure bounded batches of already queued reports from multiple disks. Verify each session and ticket, update each Group once and acknowledge the disks only after commit. Send a lone report immediately. Use a persistent primary to test latency, retries, oldest Ready age and failover under mixed foreground load. [Receipt implementation](../../src/metaserver/unit_receipts.cc) · [Per-trial rates, waits and WAL counters](samples/metaserver/d00c2f9-pg-media-capacity.csv)
 
 To reproduce the 32-worker storage comparison, set `BUILD_DIR` to the directory containing the benchmark and RS binaries, and `PG_DISK_DIR` to a private writable directory on the target disk. Both filesystems need space for the catalog and WAL. Use fresh output filenames for each campaign.
 
@@ -2058,7 +2190,7 @@ On 2026-11-30, the writer-assisted benchmark at `d00c2f9` ran three trials each 
 
 Every logged lock acquisition crossing the threshold within these receipt commands occurred during the Group locking read. Percentages divide each stage’s cumulative Execute time by the total for accepted receipt commands in the same trial. Group read timings include lookup, row fetch and any lock wait. Execute times can overlap across connections and exclude client transport, database connection acquisition, RS resolution, and PostgreSQL Parse and Bind time. Detailed logging was enabled for attribution. Use the separate capacity measurements for sizing.
 
-The six trials contained 12,204 accepted report transactions. Each began at `READ COMMITTED`, checked primary and schema, locked the requested Work tickets in one query, then read and rewrote each touched Group. The first write created a savepoint. The transaction deleted the Ready index entries, saved the completed Work tickets, sampled the database clock, inserted the deletion audit manifest, checked primary and schema again and committed. The pooled connection then issued `DISCARD ALL`. For a batch of `N` valid new receipts touching `G` distinct Groups, all transactions matched `10 + 2 × G + ceil(N / 32)` sequential SQL commands including connection reset. A single receipt took 13 commands. Each Group occupied eight distinct disks and underwent eight Group row updates across independent disk reports. [Receipt application](../../src/metaserver/seal_receipts.cc) · [SQL transaction](../../src/metaserver/sql/store.cc) · [Audit manifest](../../src/metaserver/metadata_audit.cc)
+The six trials contained 12,204 accepted report transactions. Each began at `READ COMMITTED`, checked primary and schema, locked the requested Work tickets in one query, then read and rewrote each touched Group. The first write created a savepoint. The transaction deleted the Ready index entries, saved the completed Work tickets, sampled the database clock, inserted the deletion audit manifest, checked primary and schema again and committed. The pooled connection then issued `DISCARD ALL`. For a batch of `N` valid new receipts touching `G` distinct Groups, all transactions matched `10 + 2 × G + ceil(N / 32)` sequential SQL commands including connection reset. A single receipt took 13 commands. Each Group occupied eight distinct disks and underwent eight Group row updates across independent disk reports. [Receipt application](../../src/metaserver/unit_receipts.cc) · [SQL transaction](../../src/metaserver/sql/store.cc) · [Audit manifest](../../src/metaserver/metadata_audit.cc)
 
 <a id="writer-seal-capacity"></a>
 
@@ -2092,7 +2224,7 @@ With 128 SSDs sustaining 3 GiB/s of physical writes each, full-stripe EC 4+2 has
 
 At least nine eligible storage nodes are needed to continue allocating eight-distinct-node Groups after losing one host. The eight-host trial topology has 1 PiB of raw capacity. A 1 EiB raw deployment at 128 TiB per host would have 8,192 storage hosts. A bandwidth test on the smaller set cannot validate that catalog size or failure behavior. [Placement and device assumptions](#single-ms-uaw4-2) · [Single-SDK payload measurements](blob-foreground.md#concurrent-writers) · [CS admission defaults](../../include/kyte/admission.h)
 
-For the next control-plane test, measure the time spent waiting for an MS worker, validating the RS disk session, and committing each receipt batch. Compare bounded receipt concurrency and Group-update contention while keeping foreground callers and the same shared PostgreSQL primary under load. The nominal gate is 64 completed Blob lifecycles/s and 8,192 durable Seals/s with bounded oldest ticket age and no foreground timeouts. The headroom test doubles both rates, then removes an MS and repeats at nominal load. [Disk session validation](../../src/metaserver/replicas.cc) · [Receipt transaction](../../src/metaserver/seal_receipts.cc)
+For the next control-plane test, measure the time spent waiting for an MS worker, validating the RS disk session, and committing each receipt batch. Compare bounded receipt concurrency and Group-update contention while keeping foreground callers and the same shared PostgreSQL primary under load. The nominal gate is 64 completed Blob lifecycles/s and 8,192 durable Seals/s with bounded oldest ticket age and no foreground timeouts. The headroom test doubles both rates, then removes an MS and repeats at nominal load. [Disk session validation](../../src/metaserver/replicas.cc) · [Receipt transaction](../../src/metaserver/unit_receipts.cc)
 
 ```sh
 # Use a writable disk-backed directory for PostgreSQL.
@@ -2145,7 +2277,7 @@ Each mixed trial created 96 four-GiB Blobs with 64 MiB physical Chunks, EC_UAW 4
 
 At 16 workers, the four-GiB grant changed foreground throughput by +58.5% and fully drained receipt throughput by -31.0%. The per-Group writer makes 15 successor Prepare calls and 16 Commit calls per Blob. The four-GiB grant avoids all 31. The underestimated hint uses one refill. All three policies still generate 128 independent durable physical receipts. With 32 physical workers the four-GiB grant completed 2.00 times the 16-worker receipt rate.
 
-The 16-worker adaptive trials accumulated median stage times of 19.98 s for claims, 5.96 s for reports and 0.034 s across the immediate physical calls. These elapsed counters include SQL and scheduling. The coordinator reports each completed batch before issuing the next claim. Measure due-index scanning, distinct Group fetches, claim rewrites, SQL lock waits and commit time separately to target the largest contributor. [Physical coordinator](../../src/metaserver/background/physical_worker.cc) · [Claim transaction](../../src/metaserver/maintenance.cc) · [Receipt transaction](../../src/metaserver/seal_receipts.cc)
+The 16-worker adaptive trials accumulated median stage times of 19.98 s for claims, 5.96 s for reports and 0.034 s across the immediate physical calls. These elapsed counters include SQL and scheduling. The coordinator reports each completed batch before issuing the next claim. Measure due-index scanning, distinct Group fetches, claim rewrites, SQL lock waits and commit time separately to target the largest contributor. [Physical coordinator](../../src/metaserver/background/physical_worker.cc) · [Claim transaction](../../src/metaserver/maintenance.cc) · [Receipt transaction](../../src/metaserver/unit_receipts.cc)
 
 For a four-GiB UAW Blob, a healthy Close publishes 16 mappings, 128 reverse unit bindings and three task/index rows per physical Seal, totaling 528 inserted logical records plus Group, Blob and operation updates. SQL already batches the rows. Fresh receipts first pass through StagePrivate and then SealStaged reads and saves those same Groups in the same transaction. A candidate change would validate and finalize each newly confirmed Group once during a publishing barrier, retaining private staging on a refill and atomic visibility for the entire barrier. [Private publication](../../src/metaserver/private_groups.cc)
 

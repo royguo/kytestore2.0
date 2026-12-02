@@ -15,6 +15,17 @@ Seals/s. The following experiments address other costs.
 | 3. Exact-key deletion | Short Close adds 15 SQL sends for 15 unused private Groups. A 256-Group suffix truncation sends 256 mapping DELETEs. | Delete exact keys per page in the existing transaction and log each actual removal after commit. Test a concurrent append reusing the truncated offset, failed Create outcomes and untouched sibling mappings. |
 | Writer-only experiment | With random-looking node and disk IDs, default PG storage used 9.64 KiB per 16-Group OpenWrite replay value. Offline lossless packing used 5.08 KiB. | Compare selective encoding of large decisions with native PG storage on a growing catalog. Measure OpenWrite and replay p99, foreground throughput, WAL/Blob and total relation growth. Preserve the original result byte-for-byte across restart and peer replay. |
 
+The first three experiments are implemented independently on `perf/ms-reclaim-pipeline` and await
+maintainer selection. The scheduler at `cff16c9` drains a finite sweep without expanding the
+foreground lock budget. `68419c7` reduces 32 healthy physical Delete transactions to one.
+`604131e` reduces a 256-Group Truncate from 276 PG sends to 22. The 512-Group backlog exceeded the
+128 Groups/s removal budget in both directions with concurrent short Closes. With 6,400 complete
+writers paced at 800/s and 1% concurrent Delete, catalog retirement kept pace at 128.22 Groups/s.
+Confirming 8,192 physical Deletes took 26.98 s (303.68/s against 1,024/s required). Track time
+from enqueuing a Delete to claiming it alongside Seal traffic before qualifying sustained ingress
+and reclamation on deployment storage. Writer replay compression and
+disk-local Seal packing remain separate experiments. [Results and reproduction](../benchmarks/metaserver.md#reclaim-pipeline)
+
 [Matched command counts, queue progression and replay-value measurements](../benchmarks/metaserver.md#reclaim-and-writer-replay)
 
 ### Capacity gate for 100 storage nodes

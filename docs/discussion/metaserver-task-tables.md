@@ -33,7 +33,7 @@ include/kyte/meta/
 src/metaserver/
   background/work_claim.cc   Service::ClaimReady and WorkClaimWindow for admission and leases
   background/physical_worker.cc  PhysicalWorker for bounded dispatch and collection
-  seal_receipts.cc           Service::ReportResults for bulk Seal proofs
+  unit_receipts.cc           Service::ReportResults for ordinary Seal and UID-bound Delete proofs
   maintenance.cc             Service::RecordWork and Service::Maintain
   lease_closer.cc, resize.cc Session expiry, prefix reclamation and detached Group retirement
   metadata_gc.cc             MetadataGc for reference checks and bounded collection
@@ -105,7 +105,7 @@ sequenceDiagram
   is idempotent. If 29 of 32 Seals have valid proofs, commit those 29 and merge their donor changes once per
   affected Group in the same transaction. Retry explicit failures with backoff and let unanswered leases expire.
   A late worker cannot overwrite a newer grant. Reopening a Fence or Cleanup invalidates the old claim and
-  preserves its generation counter. [Receipt handling](../../src/metaserver/seal_receipts.cc)
+  preserves its generation counter. [Receipt handling](../../src/metaserver/unit_receipts.cc)
 - Catalog and GC work can lock a due job, recheck the object, apply one page and advance or delete the job in a
   single short transaction. Keep their separate budgets. Before removing a Group, check its membership anchor,
   current bindings and owned tickets, including Cleanup that may reopen after retirement. Serialize the final
