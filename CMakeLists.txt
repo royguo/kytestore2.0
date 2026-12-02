@@ -80,7 +80,7 @@ target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver
   src/metaserver/catalog.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/private_groups.cc src/metaserver/lifecycle.cc
   src/metaserver/resize.cc
   src/metaserver/lease_closer.cc src/metaserver/frozen_quorum.cc src/metaserver/tail_verification.cc src/metaserver/replica_health.cc src/metaserver/replica_isolation.cc src/metaserver/replicas.cc src/metaserver/maintenance.cc
-  src/metaserver/metadata_gc.cc src/metaserver/metadata_audit.cc src/metaserver/unit_receipts.cc src/metaserver/background/work_claim.cc
+  src/metaserver/creation_authority.cc src/metaserver/background/disk_reconciliation.cc src/metaserver/metadata_gc.cc src/metaserver/metadata_audit.cc src/metaserver/unit_receipts.cc src/metaserver/background/work_claim.cc
   src/metaserver/background/work_driver.cc src/metaserver/background/physical_executor.cc
   src/metaserver/background/physical_admission.cc src/metaserver/background/physical_worker.cc)
 target_link_libraries(kyte_metaserver PRIVATE OpenSSL::Crypto)

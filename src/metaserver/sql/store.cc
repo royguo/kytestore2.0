@@ -215,6 +215,29 @@ class SqlTransaction final : public Transaction {
   }
 
  public:
+  std::vector<bool> ExistingKeys(std::span<const StoreKey> keys) const override {
+    if (keys.empty()) return {};
+    std::string sql = "SELECT record_key FROM ms_records WHERE namespace_id=? AND record_key IN (";
+    std::vector<metastore::SqlParam> params{ns_};
+    std::vector<std::string> encoded;
+    encoded.reserve(keys.size());
+    for (const auto& key : keys) {
+      encoded.push_back(RowCodec::Key(key));
+      params.emplace_back(SqlBytes{encoded.back()});
+      sql += "?,";
+    }
+    sql.back() = ')';
+    SqlRows rows;
+    Require(db_.QueryBytesBound(sql, params, rows));
+    std::set<std::string_view> present;
+    for (const auto& row : rows) {
+      if (row.size() != 1 || !row.front()) RecordFormat::Invalid();
+      present.emplace(*row.front());
+    }
+    std::vector<bool> found;
+    for (const auto& key : encoded) found.push_back(present.contains(key));
+    return found;
+  }
   std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const override {
     if (ids.empty()) return {};
     std::string sql = "SELECT record_key,body FROM ms_records WHERE namespace_id=? AND record_key IN (";
@@ -641,7 +664,7 @@ void SqlMetadataStore::LogFailure(const Call& call, bool writable, const char* s
 
 Status SqlMetadataStore::Schema(bool apply) {
   using namespace metastore;
-  static_assert(RecordFormat::kVersion == 18, "Bump the MS schema version when changing stored rows");
+  static_assert(RecordFormat::kVersion == 19, "Bump the MS schema version when changing stored rows");
   static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 1041);
   static constexpr SqlColumn columns[] = {
       {"namespace_id", "bigint unsigned"}, {"record_key", "varbinary(1041)"}, {"body", "mediumblob"}};

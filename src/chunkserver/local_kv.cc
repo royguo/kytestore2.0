@@ -1,3 +1,5 @@
+#include <unistd.h>
+
 #include <algorithm>
 
 #include "kyte/local_chunk.h"
@@ -27,6 +29,7 @@ MetadataStats MemoryLocalKV::Metadata() const {
 }
 void MemoryLocalKV::Adopt(MemoryLocalKV& other) {
   if (!IsOwner() || !other.IsOwner() || budget_ != other.budget_ || preparing_ || other.preparing_) std::terminate();
+  inventory_incarnation_ = other.inventory_incarnation_ = 0;
   index_.swap(other.index_);
   records_.swap(other.records_);
   std::swap(free_head_, other.free_head_);
@@ -169,6 +172,32 @@ Result MemoryLocalKV::EraseDeleted(uint64_t id, uint64_t chunk_journal_sn) {
   FreeSlot(it->second);
   index_.erase(it);
   return {};
+}
+Result MemoryLocalKV::Inventory(const kytestore::protocol::InventoryCursor& from, uint32_t limit,
+                                kytestore::protocol::ChunkInventoryPage& out) try {
+  using kytestore::protocol::ChunkInventoryPage;
+  out = {};
+  if (!IsOwner() || !from.Valid() || !limit || limit > ChunkInventoryPage::kMaxSlots)
+    return {Code::kInvalidArgument, "invalid inventory request"};
+  if (!inventory_incarnation_ &&
+      (::getentropy(&inventory_incarnation_, sizeof(inventory_incarnation_)) || !inventory_incarnation_))
+    return {Code::kIoError, "cannot initialize directory incarnation"};
+  if (from.incarnation && (from.incarnation != inventory_incarnation_ || from.ceiling > records_.size()))
+    return {Code::kConflict, "directory changed during inventory"};
+  const uint64_t ceiling = from.incarnation ? from.ceiling : records_.size();
+  const auto end = from.position + std::min<uint64_t>(limit, ceiling - from.position);
+  out.units.reserve(end - from.position);
+  for (auto i = from.position; i < end; ++i) {
+    const auto& record = records_[i];
+    const auto& s = record.state;
+    if (record.version && s.status != ChunkStatus::LogicalDeleted)
+      out.units.push_back({record.id, s.unique_id, s.replacement ? 0 : s.options.creation_tag, s.options.Flags()});
+  }
+  out.cursor = {inventory_incarnation_, end, ceiling};
+  return {};
+} catch (const std::bad_alloc&) {
+  out = {};
+  return {Code::kOutOfMemory, {}};
 }
 Result MemoryLocalKV::CopyBatch(std::size_t& cursor, std::size_t limit, std::size_t batch,
                                 std::vector<KVRecord>& output) const {

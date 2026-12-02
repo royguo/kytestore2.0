@@ -58,7 +58,7 @@ submitting a missing suffix. The controller restarts services and the private PG
 stalls disks, and returns offline disks while other clients keep running. Each completed mutation is
 checked through its public API. At the end, fresh clients verify their saved models after a full
 cold restart. The final check compares every disk with its initial free space and inspects outstanding
-physical work. Unbound creation probes are reported separately. The output contains the seed,
+physical work. All scheduled tickets and parked creation probes must drain once every disk returns. The output contains the seed,
 per-API counts and statuses, fault timing, binary digests, model files and process logs. Failed
 runs retain their private AIO images at the scratch path in the manifest. [Cluster campaign findings](../docs/discussion/cluster-chaos-soak.md)
 

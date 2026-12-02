@@ -122,7 +122,8 @@ class Cluster:
             # Crash trials can lose several generations before disks return. Fit their linearly growing grants
             # within the 45 s physical convergence check, including time for discovery and CS verification.
             args = ["kytestore_metaserver", "serve", f"--port={port}", self.seeds, "--session-lease-ms=4000",
-                    "--physical-claim-lease-ms=2000", "--metadata-gc-interval-seconds=1"]
+                    "--physical-claim-lease-ms=2000", "--metadata-gc-interval-seconds=1",
+                    "--inventory-interval-seconds=2", "--creation-probe-max-attempts=3"]
             args.extend(self.ms_options)
             if not self.default_chunks:
                 args.extend(["--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250"])

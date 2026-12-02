@@ -237,8 +237,7 @@ struct PhotonChunkJournal::Impl {
     if (!status.ok() || state.chunk_journal_sn < last_record.chunk_journal_sn ||
         (state.chunk_journal_sn == last_record.chunk_journal_sn &&
          (state.unique_id != last_record.unique_id || state.status != last_record.status ||
-          state.seal_time != last_record.seal_time || !state.options.SameStorage(last_record.options) ||
-          state.options.creation_tag != last_record.options.creation_tag ||
+          state.seal_time != last_record.seal_time || state.options != last_record.options ||
           state.recheck_pending != last_record.recheck_pending ||
           ((last_record.install || last_record.replaces_unique_id) && !state.replacement) ||
           !(static_cast<const ReplicaControl&>(state) == last_record.control) ||

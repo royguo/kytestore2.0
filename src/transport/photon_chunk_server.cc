@@ -460,9 +460,14 @@ struct PhotonChunkServer::Impl {
                  (op == Operation::Delete && (length || offset > uint64_t(DeleteMode::Notify))) ||
                  (op == Operation::Create && (!create_options.SetFlags(length) || (!offset && length))))
           invalid = Code::kInvalidArgument;
+        else if (op == Operation::Inventory &&
+                 (!length || length > kytestore::protocol::ChunkInventoryPage::kMaxSlots ||
+                  !kytestore::protocol::InventoryCursor{id, offset, FrameCodec::Decode(request, HeaderSlot::UniqueId)}
+                       .Valid()))
+          invalid = Code::kInvalidArgument;
         else if (op == Operation::Sync && (length || offset > uint64_t(INT64_MAX)))
           invalid = Code::kInvalidArgument;
-        else if (FrameCodec::IsRepairControl(op) && source != uint64_t(RpcRequestSource::Internal))
+        else if (FrameCodec::RequiresInternalSource(op) && source != uint64_t(RpcRequestSource::Internal))
           invalid = Code::kInvalidArgument;
         else if ((op == Operation::ReplicaInfo || op == Operation::OpenReplica || op == Operation::Repair ||
                   op == Operation::ScheduleInstall) &&
@@ -500,9 +505,9 @@ struct PhotonChunkServer::Impl {
           ++admission_stats.sdk_requests;
         AdmissionScope scope{admission};
         std::optional<kytestore::metrics::QueueTracker::Ticket> repair_ticket;
-        const bool repair_rpc = FrameCodec::IsRepairControl(op) || view.id.has_value() ||
-                                (op == Operation::Seal && source == uint64_t(RpcRequestSource::Internal));
-        if (repair_rpc) {
+        const bool background_rpc = FrameCodec::RequiresInternalSource(op) || view.id.has_value() ||
+                                    (op == Operation::Seal && source == uint64_t(RpcRequestSource::Internal));
+        if (background_rpc) {
           // A validated source view can read while SDK permits are exhausted.
           const auto bytes = op == Operation::Read ? length : 0;
           if (bytes && bytes > ChunkRepairOptions::kMaxInflightSourceBytes - repair_requests.Snapshot().bytes) {
@@ -514,7 +519,7 @@ struct PhotonChunkServer::Impl {
               break;
             continue;
           }
-          repair_ticket.emplace().Enter(repair_requests, bytes);
+          if (op != Operation::Inventory) repair_ticket.emplace().Enter(repair_requests, bytes);
         } else {
           const auto reserved =
               kytestore::client::PayloadReservation(op == Operation::Append || op == Operation::Read ? length : 0);
@@ -640,11 +645,11 @@ struct PhotonChunkServer::Impl {
         kytestore::tracing::StageTimer dispatch(trace->detail(), IoStage::Dispatch);
         events.Record("rpc_request");
         Result result;
-        if (repair_rpc && stopping)
+        if (background_rpc && stopping)
           result = {Code::kUnavailable, "server draining before execution"};
-        else if (repair_rpc && deadline.Expired())
+        else if (background_rpc && deadline.Expired())
           result = IoDeadline::Rejected();
-        else if (repair_rpc && membership && !membership->MayServe(kytestore::SystemUtil::MonotonicMicros())) {
+        else if (background_rpc && membership && !membership->MayServe(kytestore::SystemUtil::MonotonicMicros())) {
           result = {Code::kUnavailable, "RootServer registration expired before dispatch"};
         } else if (batch_seal) {
           // The whole bounded body passed CRC. Each item acquires only its own writer guard and reports after the
@@ -704,6 +709,10 @@ struct PhotonChunkServer::Impl {
             FrameCodec::Encode(reply, RepairReplySlot::Published, receipt.published);
             output.assign(reinterpret_cast<const char*>(reply.data()), reply.size());
           }
+        } else if (op == Operation::Inventory) {
+          kytestore::protocol::ChunkInventoryPage page;
+          result = store.Inventory({id, offset, FrameCodec::Decode(request, HeaderSlot::UniqueId)}, length, page);
+          if (result.ok()) output = page.Encode();
         } else if (op == Operation::Info) {
           ChunkInfo info;
           result = store.GetInfo(id, info, FrameCodec::Decode(request, HeaderSlot::UniqueId));

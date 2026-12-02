@@ -63,11 +63,11 @@ void MetadataRemovalLog::Write(const Call& call, bool collection) const noexcept
   if (dropped_)
     LOG(WARNING, "event=metadata_removal_log_dropped namespace_id=%" PRIu64 " count=%zu", call.namespace_id, dropped_);
   if (entries_.empty() || !kytestore::logging::Enabled(kytestore::logging::Level::INFO)) return;
-  static constexpr std::array names{"sequence",      "session", "blob",      "name",     "alias",
-                                    "owner_blob",    "group",   "mapping",   "physical", "operation",
-                                    "work",          "ready",   "disk",      "reclaim",  "session_expiry",
-                                    "removal_lease", "gc_due",  "gc_member", "gc_state", "detached"};
-  static_assert(names.size() == size_t(Table::Detached) + 1);
+  static constexpr std::array names{"sequence", "session",  "blob",           "name",          "alias",  "owner_blob",
+                                    "group",    "mapping",  "physical",       "operation",     "work",   "ready",
+                                    "disk",     "reclaim",  "session_expiry", "removal_lease", "gc_due", "gc_member",
+                                    "gc_state", "detached", "inventory",      "creation_key"};
+  static_assert(names.size() == size_t(Table::Last) + 1);
   // Hex preserves arbitrary key bytes. Bound each fragment so the common logger can fit even a maximum-length name.
   constexpr char hex[] = "0123456789abcdef";
   constexpr size_t fragment = 512;

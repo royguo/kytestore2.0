@@ -12,7 +12,7 @@ AIO files. PostgreSQL 15.19 runs on private tmpfs with WAL and synchronous commi
 |---|---|---|
 | Directed fault campaign | One RS, two MS processes, seven CS processes, separate SDK applications. Four replicas, EC_AW 2+2 and EC_UAW 2+2, with 8 KiB EC stripes. | Kill writers before or after a receipt, hold individual disks across takeover and resize, restore connectivity, and compare every adopted range with the application's original payload. A separate case crosses the default 64 MiB Chunk boundary. |
 | Concurrent mixed workload | One RS, two MS processes, nine CS processes with 1 GiB images. Three applications each run a writer SDK and an independent observer SDK. Replica 3, EC_AW 4+2 and EC_UAW 4+2 use 128 KiB data Chunks, with 64 KiB EC stripes to exercise Group boundaries frequently. | Randomize append sizes and the order of namespace changes, sparse reads, truncations and offset reuse. Validate bytes, absolute EOF, retained start, name-to-ID bindings and pagination against an independent model. Every layout must successfully exercise the same 23 API cases. |
-| Cold restart and reclamation | Stop all applications after their last publication. Kill every service, crash-restart PostgreSQL and start the services in shuffled order using their original storage. | Fresh applications read the saved model by ID, verify name bindings, then delete the Blobs. Each disk must return to its empty baseline for logical and physical bytes, free capacity, Chunk metadata, pending reclamation and native allocation locators. MS must have zero outstanding UID-bound physical tickets. Count unbound creation probes separately. |
+| Cold restart and reclamation | Stop all applications after their last publication. Kill every service, crash-restart PostgreSQL and start the services in shuffled order using their original storage. | Fresh applications read the saved model by ID, verify name bindings, then delete the Blobs. Each disk must return to its empty baseline for logical and physical bytes, free capacity, Chunk metadata, pending reclamation and native allocation locators. The current gate requires zero runnable or parked physical tickets. The December 2 runs measured unbound probes separately. |
 
 The controller stops RS, either MS, individual CS processes and the private PG primary, suspends a
 live disk process to delay replies, and brings disconnected disks back. During the timed run these
@@ -102,6 +102,50 @@ loss require a separate physical cluster campaign.
    Thin objects can also retain a native locator while consuming zero data bytes. The final soak
    checks both locator and metadata counts against the empty-disk baseline.
    [SPDK verification](../../src/chunkserver/spdk_chunk.cc) · [Thin and thick regression](../../tests/ut/spdk_recovery_test.cc)
+
+## Private Create reconciliation
+
+The December 3 campaign added a catalog check to the cold-restart gate. With every disk back online,
+the test requires zero runnable physical tickets and zero parked creation probes, in addition to the
+existing capacity, native locator and byte-model checks. The test uses a two-second inventory interval
+and parks a probe after three failed executions. Production defaults are one day and ten failures.
+
+Seed 17076 exposed a missing EC identity field during a 210-second run. One disk retained a zero-length
+Chunk with 1 MiB allocated. Its checkpoint and operation journal agreed on its UID and Create tag.
+The physical header identified EC_UAW slot 5 of Group 3002557. Catalog GC had already removed the
+reverse mapping for physical ID 3002563. After a CS restart, the in-memory profile defaulted to Replica,
+so inventory checked that tag against Group 3002563 and kept the object. Reclamation correctly failed
+the test even though the SDK byte checks had passed.
+
+CS metadata format 18 preserves the opaque layout tag and shard ordinal alongside the range count in
+the existing control record. The memory directory can report those values without loading physical
+headers on each inventory. The 4 KiB journal record and 256-byte checkpoint record retain their sizes.
+The SPDK process regression abruptly exits after writing two tagged EC units, then checks the profile,
+UID and tag of both through the inventory interface. One unit is recovered from a checkpoint and the
+other from journal replay. [Recovery regression](../../tests/ut/spdk_recovery_test.cc) · [Encoding](../../include/kyte/protocol/metadata_encoding.h)
+
+The following runs use pinned format-18 binaries, private PostgreSQL, two MS processes and nine SPDK AIO disks.
+Each application keeps an independent byte model. The fault window count includes forced process restarts,
+temporary disk loss and delayed replies. Cold readback covers the surviving Blobs before their final deletion.
+
+| Seed | SDK applications | Mixed duration | Blob lifecycles | Successful SDK calls | Recovered fault windows | Cold verified bytes | Disk and MS reclamation |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 17076 | 3 | 210 s | 296 | 33,310 | 10 | 834,224 | All nine disks at their initial free capacity, zero locators and zero pending physical tickets |
+| 17120 | 6 | 240 s | 850 | 94,677 | 11 | 1,543,561 | All nine disks at their initial free capacity, zero locators and zero pending physical tickets |
+
+Both cold restarts also ended with zero directory records and zero parked probes. Twelve of the
+21 fault windows combined two service or disk faults. Each of the three layouts exercised all
+23 workload API cases in both runs.
+
+The full Clang 16/libc++ suite with PostgreSQL on tmpfs passed all 73 cases in 333.47 seconds.
+In an earlier overlapping run, the C client in `rootserver_process` timed out while two other
+nine-disk fixtures were formatting on the same host. The final suite and timed campaigns ran
+sequentially with the same request deadlines. The independent MS campaign (seeds 17120–17122)
+passed 90 trials with 2,817 injected failures across all 14 fault sites, including inventory RPCs.
+Its 8,192 nodes and 131,072 disks are modeled placements. The timed campaigns above used real
+processes on one host. The separate single-disk SPDK AIO smoke test at seed 17001 recovered every
+acknowledged byte in three abrupt exits and verified all six pages after a three-page repair.
+[MS fault harness](../../tests/chaos/metaserver_chaos.cc) · [CS fault harness](../../tests/chaos/aio.py)
 
 ## Directed verification
 

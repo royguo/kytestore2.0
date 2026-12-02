@@ -68,6 +68,7 @@ class MetaServer {
   void RunCatalogLoop();
   void RunPhysicalLoop();
   void RunGcLoop();
+  void RunInventoryLoop();
   void Handle(int fd);
   Lifecycle lifecycle_;
   ControlPlaneOptions config_;
@@ -84,7 +85,7 @@ class MetaServer {
   protocol::ControlListener listener_;
   meta::ForegroundRpcMetrics rpc_metrics_;
   root::MetaServerReport report_;
-  std::thread membership_thread_, scheduler_, physical_worker_, gc_worker_;
+  std::thread membership_thread_, scheduler_, physical_worker_, gc_worker_, inventory_worker_;
   std::mutex stop_mutex_;
   std::condition_variable stop_cv_;
   std::atomic<bool> stopping_{false};

@@ -74,7 +74,8 @@ struct ChunkServerClient::Impl {
     }
     if (input.size() > ClientOptions::kMaxAppendBatch) return {Code::kInvalidArgument, "too many append segments"};
     photon::scoped_lock guard(lock);
-    if (!explicitly_bound && (recovery_mode || (op == Operation::Delete && offset == uint64_t(DeleteMode::Notify))))
+    if (!explicitly_bound && (recovery_mode || op == Operation::Inventory ||
+                              (op == Operation::Delete && offset == uint64_t(DeleteMode::Notify))))
       return {Code::kInvalidArgument, "physical notification or recovery requires an expected node and disk"};
     if (!stream) return {Code::kUnavailable, "client disconnected", true, false};
     const auto now = SystemUtil::MonotonicMicros();
@@ -118,8 +119,8 @@ struct ChunkServerClient::Impl {
     vectors[0] = {request.data(), request.size()};
     for (size_t i = 0; i < input.size(); ++i) vectors[i + 1] = {const_cast<char*>(input[i].data()), input[i].size()};
     Header response{};
-    const bool mutation =
-        op != Operation::Read && op != Operation::Info && op != Operation::OpenReplica && op != Operation::ReplicaInfo;
+    const bool mutation = op != Operation::Read && op != Operation::Info && op != Operation::Inventory &&
+                          op != Operation::OpenReplica && op != Operation::ReplicaInfo;
     {
       ClientStageScope send(trace, KYTESTORE_CLIENT_SEND);
       if (trace) {
@@ -165,7 +166,8 @@ struct ChunkServerClient::Impl {
                           : (op == Operation::OpenReplica || op == Operation::ReplicaInfo) ? ReplicaFields{}.size()
                           : op == Operation::Repair                                        ? RepairReply{}.size()
                                                                                            : 0;
-    if (!code && bytes - prefix != expected) {
+    if (!code && (op == Operation::Inventory ? !protocol::ChunkInventoryPage::ValidSize(bytes, length)
+                                             : bytes - prefix != expected)) {
       stream.reset();
       return NormalizeTransport({Code::kProtocolError, "unexpected RPC result length", true, mutation});
     }
@@ -503,6 +505,18 @@ Result ChunkServerClient::ReadVectorSize(std::span<const iovec> buffers, size_t&
     bytes += v.iov_len;
   }
   return {};
+}
+Result ChunkServerClient::Inventory(const protocol::InventoryCursor& cursor, uint32_t limit,
+                                    protocol::ChunkInventoryPage& page) {
+  page = {};
+  if (!cursor.Valid() || !limit || limit > protocol::ChunkInventoryPage::kMaxSlots)
+    return {Code::kInvalidArgument, "invalid inventory cursor"};
+  std::string body;
+  auto s = impl_->Call(Operation::Inventory, cursor.incarnation, cursor.position, limit, {}, body, nullptr, nullptr,
+                       false, nullptr, nullptr, {}, 0, cursor.ceiling);
+  if (s.ok() && !protocol::ChunkInventoryPage::Decode(body, cursor, limit, page))
+    return {Code::kProtocolError, "invalid inventory response"};
+  return s;
 }
 Result ChunkServerClient::GetInfo(uint64_t id, ChunkInfo& info, uint64_t creation_tag) {
   info = {};

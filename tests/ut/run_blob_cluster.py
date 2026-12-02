@@ -205,7 +205,7 @@ def main(ut, rs, ms, cs):
         meta.wait(10)
         private_args = [arg if arg != "--port=0" else f"--port={meta_port}" for arg in ms_args
                         if not arg.startswith("--writer-group-window=")]
-        meta = start("private-ms", [*private_args, "--metrics-log-interval-seconds=0"])
+        meta = start("private-ms", [*private_args, "--inventory-interval-seconds=1", "--metrics-log-interval-seconds=0"])
         watch("private-ms", meta, r"MetaServer bound namespace_id=(\d+)")
         for mode in ("private-groups", "private-writer", "private-takeover"):
             child = start(mode, [ut, "--case", "blob_cluster_driver", addr, mode], mode != "private-groups")
@@ -225,7 +225,8 @@ def main(ut, rs, ms, cs):
                 child.stdin.write("continue\n")
                 child.stdin.flush()
             if child.wait(45):
-                raise AssertionError((mode, (path / (mode + ".log")).read_text()[-4000:]))
+                raise AssertionError((mode, (path / (mode + ".log")).read_text()[-4000:],
+                                      (path / "private-ms.log").read_text()[-4000:]))
 
         metrics = subprocess.check_output([ms, "metrics", seeds, f"--endpoint=127.0.0.1:{meta_port}"], text=True)
         check_depth(metrics, 128)

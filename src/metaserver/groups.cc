@@ -1,5 +1,3 @@
-#include <unistd.h>
-
 #include <algorithm>
 #include <cstring>
 
@@ -93,8 +91,7 @@ PreparedChunkGroup Service::Allocate(Transaction& tx, BlobRecord& b, const Group
   g.blob = b.state.blob;
   g.chunk.plan = p;
   g.state = GroupState::Prepared;
-  if (::getentropy(&g.creation_tag, sizeof(g.creation_tag)) || !g.creation_tag)
-    throw StoreFailure{{KYTESTORE_IO_ERROR, "unable to allocate physical creation proof"}};
+  g.creation_tag = creation_.Tag(namespace_id_, group_id);
   g.durable.resize(targets.size());
   g.observations.resize(targets.size());
   g.repair_revisions.resize(targets.size());
@@ -248,6 +245,8 @@ bool Service::CanGrantFirstWriter(Transaction&, const BlobRecord& b) {
 // Grant an epoch only after resolving the previous owner. A private writer can take over an existing
 // prefix even when RS has too few targets for the next allocation. Its next Append must obtain a full plan.
 Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decision<WriteView>& out) {
+  if (auto status = ValidateCall(m.call); !status.ok()) return status;
+  if (auto status = creation_.Load(store_, m.call); !status.ok()) return status;
   const v2::local::IoDeadline deadline(m.call.timeout_us);
   PlacementInputs inputs;
   PlacementWindow window;
@@ -331,6 +330,8 @@ Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailP
   return s;
 }
 Status Service::PrepareChunkGroup(const Mutation& m, const PrepareChunkGroupRequest& r, PreparedChunkGroup& out) {
+  if (auto status = ValidateCall(m.call); !status.ok()) return status;
+  if (auto status = creation_.Load(store_, m.call); !status.ok()) return status;
   if (r.private_grant) return ReplaceGrant(m, r, out);
   const auto id = r.position.owner.blob;
   if (r.failed_create_slots && !r.replace_candidate) {

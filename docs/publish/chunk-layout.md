@@ -113,13 +113,29 @@ The denominator is the mounted spdk blobstore's usable data clusters. The numera
 
 Per-disk metrics include `kytestore_chunkserver_disk_usable_bytes`, `kytestore_chunkserver_disk_free_bytes`, `kytestore_chunkserver_disk_stop_writing_percent` and `kytestore_chunkserver_disk_write_watermark_rejections_total`. The periodic `disk_space` log includes the same measurements. [Metrics encoder](../../src/service/metrics_encoder.cc)
 
-The chunk operation journal and chunk meta checkpoint use metadata format 17. Both persist the creation tag, including across restart and journal compaction. A checkpoint record remains 256 bytes. Its CRC covers the tag and lifecycle policy. Delete flushes a `logical_deleted` record containing the local instance UID before publishing the tombstone. The mandatory local recovery pass visits pending tombstones alongside replicas awaiting a recheck. After current readers release their references, it deletes the spdk blob, confirms durable absence, then flushes a `physical_deleted` record referencing the original logical deletion's `chunk_journal_sn`. Only then can the directory release the slot and accept a new Create for that ID. Replaying either a checkpoint or the journal can resume this sequence, including a restart after the device already freed the object. [Local operations](../../src/chunkserver/local_chunk.cc) · [Recovery](../../src/chunkserver/chunk_recovery.cc)
+The chunk operation journal and chunk meta checkpoint use metadata format 18. Both preserve the creation tag, layout tag and shard ordinal across restart and journal compaction. The physical Chunk header retains its existing format. A checkpoint record remains 256 bytes. Its CRC covers the tag and lifecycle policy. Delete flushes a `logical_deleted` record containing the local instance UID before publishing the tombstone. The mandatory local recovery pass visits pending tombstones alongside replicas awaiting a recheck. After current readers release their references, it deletes the spdk blob, confirms durable absence, then flushes a `physical_deleted` record referencing the original logical deletion's `chunk_journal_sn`. Only then can the directory release the slot and accept a new Create for that ID. Replaying either a checkpoint or the journal can resume this sequence, including a restart after the device already freed the object. [Local operations](../../src/chunkserver/local_chunk.cc) · [Recovery](../../src/chunkserver/chunk_recovery.cc)
 
 The directory accounts for live logical EOF bytes and declared live capacity on each state change. Both drop at logical deletion. Physical usage counts allocated spdk blobstore data clusters, including allocations pending deletion and repair objects. Thin replicas consume clusters as they grow. Each chunk meta checkpoint records totals for the logical records it contains and the most recent physical sample. Startup rebuilds logical totals from recovered metadata and samples the mounted device for current physical usage. [Directory](../../src/chunkserver/local_kv.cc) · [Checkpoint](../../src/chunkserver/photon_chunk_meta_checkpoint.cc)
 
 Periodic `disk_space` logs and the `kytestore_chunkserver_disk_logical_used_bytes`, `kytestore_chunkserver_disk_logical_capacity_bytes` and `kytestore_chunkserver_disk_physical_used_bytes` gauges report these values per disk. An unavailable physical sample omits that gauge and sets `physical_known=0` in the log. [Metrics](../../src/service/metrics_encoder.cc)
 
 Trim preserves the sealed EOF and declared capacity. The default SPDK engine consults the spdk blob allocation map, writes zeroes to the allocated portions of the requested range and flushes. Existing clusters stay allocated and holes in a thin replica stay sparse, including on repeated Trim. The physical usage and write watermark therefore stay the same for this operation. A whole repair can create a thinner replacement by skipping entire discarded clusters. The old instance counts toward physical usage until reclamation. [SPDK Trim and cluster accounting](../../src/chunkserver/spdk_chunk.cc)
+
+## Disk inventory
+
+MS calls the internal `Inventory` RPC on an identity-bound connection to a registered disk. The first
+request supplies an empty cursor and a slot limit of 1–128. CS captures the directory incarnation and
+its exclusive slot ceiling. Each page advances by the number of slots examined, including empty or
+logically deleted slots. A page with no live entries can still have a successor. A changed directory
+incarnation returns `Conflict` so MS restarts at slot zero. Creates outside the captured ceiling or in
+already visited slots are visible to later walks.
+
+CS reads the owner thread's in-memory directory. Each live entry carries the Chunk ID, local UID,
+opaque Create tag and physical creation profile. Installed repair replacements carry zero inventory
+tag. The reply has a 24-byte cursor and 32 bytes per entry, up to 4,120 bytes before RPC framing.
+The existing frame CRC covers the response. CS reads no payload pages for this operation. Conditional
+Delete uses the existing journal and local reclamation path.
+[Wire format](../../include/kytestore/protocol/chunk_inventory.h) · [Directory walk](../../src/chunkserver/local_kv.cc) · [MS decisions](metaserver.md#interrupted-physical-creation)
 
 ## Disk metadata capacity
 

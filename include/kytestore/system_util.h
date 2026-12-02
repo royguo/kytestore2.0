@@ -76,6 +76,10 @@ class SystemUtil {
     static const uint64_t start = UnixNanos();
     return start;
   }
+  // Add a duration to an absolute time in the same units, saturating at the largest representable deadline.
+  static constexpr uint64_t DeadlineAfter(uint64_t now, uint64_t duration) noexcept {
+    return duration > UINT64_MAX - now ? UINT64_MAX : now + duration;
+  }
   static uint64_t MonotonicNanos() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
         .count();

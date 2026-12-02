@@ -5,6 +5,7 @@
 
 #include "kyte/meta/arguments.h"
 #include "kyte/meta/client.h"
+#include "kyte/meta/creation_authority.h"
 #include "kyte/meta/group_grant_policy.h"
 #include "kyte/meta/id_allocator.h"
 #include "kyte/meta/metadata_gc.h"
@@ -87,13 +88,18 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   // Expire writer sessions and expand released mappings into bounded physical work in one catalog transaction.
   Status Maintain(const Call&, uint32_t limit);
   Status Maintain(const Call&, uint32_t limit, ReclaimTurn&, bool expire_sessions);
+  Status LoadCreationAuthority(const Call& c) {
+    if (auto s = ValidateCall(c); !s.ok()) return s;
+    return creation_.Load(store_, c);
+  }
   void StopIdAllocator() { ids_.Stop(); }
   MetadataGc& Collector() noexcept { return gc_; }
   Status RefreshPlacement(const Call& call) { return placement_.Refresh(call); }
   // Embedded driver for individual physical calls. The standalone coordinator can batch operations by disk.
   Status ProcessReplicaWork(const Call&, std::string_view worker, uint32_t limit, uint32_t& processed);
-  Status InspectInventory(const Call&, const DiskSession&, uint64_t generation, std::optional<uint64_t> after,
-                          uint32_t limit, InventoryPage&);
+  Status InspectInventory(const Call&, const DiskSession&, const InventoryCursor&, uint32_t limit, ChunkInventoryPage&);
+  // Claim one page, release SQL before contacting the disk, then checkpoint only a matching claim.
+  Status ReconcileDisk(const Call&, const DiskSession&, bool& more, uint64_t* retry_after_us = nullptr);
 
   bool YieldToForeground() override;
   PhysicalExecutor& Executor() noexcept { return executor_; }
@@ -166,7 +172,9 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   static bool Live(Transaction&, uint64_t session);
   Status WriterCheck(Transaction&, const WriterPosition&, BlobRecord&) const;
   Status ReadMap(Transaction&, const BlobRecord&, const ChunkRange&, ReadView&) const;
-  Status ValidateDiskSession(const Call&, const DiskSession&);
+  Status ValidateDiskSession(const Call&, const DiskSession&, root::ChunkServerEndpoint* route = nullptr);
+  Status ReadInventoryPage(const Call&, const DiskSession&, const root::ChunkServerEndpoint&, const InventoryCursor&,
+                           uint32_t limit, ChunkInventoryPage&);
   struct GroupPlacement {
     Targets disks;          // Ordered disk binding for each slot in the candidate.
     uint64_t first_id = 0;  // First locally reserved Chunk ID, zero when placement was unnecessary.
@@ -276,6 +284,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   std::atomic<uint64_t> healthy_batches_{}, healthy_receipts_{}, last_due_age_us_{};
   MetadataStore& store_;
   MetadataGc gc_;
+  CreationAuthority creation_;
+  std::atomic<uint64_t> inventory_pages_{}, inventory_units_{}, inventory_orphans_{}, inventory_failures_{};
   root::Membership& roots_;
   ChunkControlClient& chunks_;
   PhysicalExecutor executor_;

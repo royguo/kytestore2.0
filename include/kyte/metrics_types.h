@@ -42,9 +42,9 @@ struct OperationMetrics {
 };
 struct RpcMetricsSnapshot {
   static constexpr std::array<std::string_view, 17> kOperations = {
-      "invalid",    "create", "append",        "read",         "sync",   "delete",       "trim",
-      "info",       "",       "mark_readonly", "open_replica", "repair", "replica_info", "schedule_install",
-      "quarantine", "seal",   "freeze"};
+      "invalid",    "create",    "append",        "read",         "sync",   "delete",       "trim",
+      "info",       "inventory", "mark_readonly", "open_replica", "repair", "replica_info", "schedule_install",
+      "quarantine", "seal",      "freeze"};
   static constexpr size_t kFreezeOperation = kOperations.size() - 1;
   static constexpr size_t kCodeCount = kytestore::client::kStatusCodeCount;
   std::array<OperationMetrics, kOperations.size()> operations{};                // Counters indexed by operation.

@@ -1,6 +1,6 @@
 # MS metadata garbage collection
 
-**Status** Updated 2026-12-02. Confirmed removals use the ordinary MS process log. The original schema-10 churn fixture retained 2,176 historical rows after physical work drained. The collector releases tombstones, retired groups, physical lookup rows, completed tickets and expired sessions. Mutation decisions continue to support indefinite replay. The latest cluster campaign also measured outstanding private Create probes after disk reclamation. [Original inventory](../benchmarks/metaserver.md#metaserver-history-growth) · [Implementation and operating contract](../publish/metaserver.md#metadata-garbage-collection-and-deletion-audit)
+**Status** Updated 2026-12-03. Confirmed removals use the ordinary MS process log. The original schema-10 churn fixture retained 2,176 historical rows after physical work drained. The collector releases tombstones, retired groups, physical lookup rows, completed tickets and expired sessions. Mutation decisions continue to support indefinite replay. The latest cluster campaign also measured outstanding private Create probes after disk reclamation. [Original inventory](../benchmarks/metaserver.md#metaserver-history-growth) · [Implementation and operating contract](../publish/metaserver.md#metadata-garbage-collection-and-deletion-audit)
 
 | Record family | Ownership and collection |
 |---|---|
@@ -25,7 +25,7 @@ their Blob. A successful private Create can lose its UID reply. A later lookup c
 before that Create, so an absent result alone cannot prove that the original command will never
 create a Chunk. MS retains the creation tag. The ordinary worker backs off and hands the ticket to
 reconciliation after ten failed claims by default. These probes can retain Group and Blob GC dependencies after disk usage returns to zero.
-The timed campaign reports their count separately and requires every other physical task to drain.
+The December 2 timed campaign counted them separately and required every other physical task to drain.
 [Campaign results](../discussion/cluster-chaos-soak.md) · [Retry policy](../../src/metaserver/maintenance.cc)
 
 At the end of three independent one-hour runs, the MS had 347, 345 and 336 pending unbound
@@ -37,7 +37,20 @@ overlapping-fault run retained 195. All nine disks in each run had zero native l
 returned to their initial free capacity. Estimating the probe backlog's steady-state size or growth
 rate requires a longer retention measurement.
 
-Before imposing an age limit, define how a returning disk rejects a delayed Create for a retired
-tag. Verify expiry across both MS and CS restarts, including a Create whose reply was lost. Then
-measure whether outstanding probes and their catalog dependencies reach a stable bound under
-repeated writer loss. [Grant retirement](../../src/metaserver/private_groups.cc)
+On December 3, the ordinary worker gained a configurable retry ceiling and a durable handoff.
+A separate MS worker now reads each registered disk's directory, verifies catalog ownership in batches
+and rechecks the exact local incarnation before deletion. GC can release a parked task after a full
+walk started after its handoff. Late private Creates remain recognizable by a namespace-derived tag
+after Group GC. The real-process regression checks an unpublished grant, delayed Create and foreign UID
+across Replica, EC_AW and EC_UAW. A separate SPDK process regression checks that a restart preserves
+the layout and shard ordinal required to recognize an EC orphan. The soak reclamation gate requires zero
+parked and runnable physical tasks after all disks return.
+[Implementation and operating contract](../publish/metaserver.md#interrupted-physical-creation) · [Real-process regression](../../tests/ut/blob_cluster_test.cc)
+
+**Open** Measure the full walk interval at production disk density and under sustained SQL pressure.
+For example, 131,072 directory slots (8 TiB in 64 MiB units) need 1,024 pages. At 50 ms between
+pages, pacing alone takes about 51 seconds per disk. For one MS walking 1,600 such disks sequentially,
+that is about 23 hours before RPC, SQL and foreground yields. Use observed directory slot counts,
+including free slots below the high-water mark, when sizing a deployment. The configured interval
+is a scheduling target. An indefinitely absent disk retains its parked tasks until a separate disk
+decommissioning decision.

@@ -279,7 +279,7 @@ void FileChain(const std::string& directory) {
   PhotonChunkClient sdk;
   InternalChunkClient internal;
   Check(sdk.Connect("127.0.0.1", server.port()));
-  Check(internal.Connect("127.0.0.1", server.port()));
+  Check(internal.Connect("127.0.0.1", server.port(), 2'000'000, {rpc.node_id, rpc.disk_id}));
   Check(internal.Create(42));
   ChunkInfo target;
   Check(internal.GetInfo(42, target));
@@ -304,6 +304,22 @@ void FileChain(const std::string& directory) {
   Check(internal.Seal(42, seal));
   // A target-bound batch can confirm a replay and an empty unit despite a stale UID in the same frame.
   Check(internal.Create(43));
+  kytestore::protocol::ChunkInventoryPage page;
+  Check(internal.Inventory({}, 1, page));
+  assert(!page.Done() && page.units.size() == 1 && page.units[0].id == 42 && page.units[0].uid == target.unique_id);
+  const auto cursor = page.cursor;
+  PhotonChunkClient user;
+  Check(user.Connect("127.0.0.1", server.port(), 2'000'000, {rpc.node_id, rpc.disk_id}));
+  kytestore::protocol::ChunkInventoryPage forbidden;
+  assert(user.Inventory({}, 1, forbidden).code == Code::kInvalidArgument);
+  Check(internal.Create(44));  // Outside the captured high water.
+  Check(internal.Inventory(cursor, 1, page));
+  assert(page.Done() && page.units.size() == 1 && page.units[0].id == 43);
+  auto stale = cursor;
+  stale.incarnation ^= 1;
+  assert(internal.Inventory(stale, 1, page).code == Code::kConflict);
+  Check(internal.Inventory({}, 3, page));
+  assert(page.Done() && page.units.size() == 3 && page.units.back().id == 44);
   ChunkInfo empty;
   Check(internal.GetInfo(43, empty));
   PhotonChunkClient bound;

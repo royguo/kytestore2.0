@@ -160,6 +160,8 @@ Status Service::ApplyPrivateGroups(Transaction& tx, BlobRecord& b, PrivateGroupU
 
 Status Service::RefillGroups(const Mutation& m, const WriterProgress& w, const std::optional<ChunkKey>& last,
                              GroupGrant& out) {
+  if (auto status = ValidateCall(m.call); !status.ok()) return status;
+  if (auto status = creation_.Load(store_, m.call); !status.ok()) return status;
   const auto id = w.position.owner.blob;
   const v2::local::IoDeadline deadline(m.call.timeout_us);
   PlacementInputs inputs;

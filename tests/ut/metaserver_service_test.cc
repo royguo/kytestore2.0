@@ -278,12 +278,13 @@ struct Cases {
     const auto& disk = first.replicas[0].target;
     auto d = f.root.SessionFor(disk);
     Ok(f.a->Heartbeat(f.call, d));
-    InventoryPage inventory;
-    Ok(f.a->InspectInventory(f.call, d, 1, {}, 1, inventory));
+    ChunkInventoryPage inventory;
+    Ok(f.a->InspectInventory(f.call, d, {}, 1, inventory));
     const bool also_on_disk = std::any_of(rotation.active.replicas.begin(), rotation.active.replicas.end(),
                                           [&](const auto& slot) { return slot.target == disk; });
-    assert(inventory.replicas.size() == 1 && bool(inventory.next_after_chunk_id) == also_on_disk);
-    auto o = inventory.replicas[0];
+    assert(inventory.units.size() == 1 && !inventory.Done() == also_on_disk);
+    assert(inventory.units.front().id == first.replicas[0].unit_chunk_id);
+    auto o = f.chunks.Observe(first.replicas[0]);
     o.info.disposition.health = ReplicaHealth::BrokenReadOnly;
     o.info.damage_range_count = 1;
     o.info.damage_reasons = KYTESTORE_DAMAGE_PAGE_CRC;
@@ -910,12 +911,12 @@ struct Cases {
       assert(range.Source(count - 1).target == plan.replicas.back().target);
       const auto& short_unit = plan.replicas[1];
       const auto disk = f.root.SessionFor(short_unit.target);
-      InventoryPage inventory;
-      Ok(f.b->InspectInventory(f.call, disk, 1, {}, 1, inventory));
-      assert(inventory.replicas.size() == 1 && inventory.replicas[0].slot == short_unit.slot &&
-             inventory.replicas[0].info.disposition.health == ReplicaHealth::Healthy);
+      ChunkInventoryPage inventory;
+      Ok(f.b->InspectInventory(f.call, disk, {}, 1, inventory));
+      assert(inventory.units.size() == 1 && inventory.units[0].id == short_unit.unit_chunk_id);
       uint64_t accepted = 0;
-      Ok(f.a->ReportReplicaState(f.call, disk, 1, inventory.replicas, accepted));
+      const auto report = f.chunks.Observe(short_unit);
+      Ok(f.a->ReportReplicaState(f.call, disk, 1, {&report, 1}, accepted));
       BlobReadMap refreshed;
       Ok(f.b->OpenRead(f.call, id, refreshed));
       assert(refreshed.info.map_version == map.info.map_version &&
@@ -974,9 +975,10 @@ struct Cases {
     uint64_t end = 0;
     Ok(f.a->CheckinChunk(f.call, Position(writer), progress, end));
     const auto disk = f.root.SessionFor(plan.replicas[0].target);
-    InventoryPage inventory;
-    Ok(f.a->InspectInventory(f.call, disk, 1, {}, 1, inventory));
-    auto observation = inventory.replicas.at(0);
+    ChunkInventoryPage inventory;
+    Ok(f.a->InspectInventory(f.call, disk, {}, 1, inventory));
+    assert(inventory.units.at(0).id == plan.replicas[0].unit_chunk_id);
+    auto observation = f.chunks.Observe(plan.replicas[0]);
     observation.info.disposition.health = ReplicaHealth::BrokenReadOnly;
     observation.info.damage_reasons = KYTESTORE_DAMAGE_MISSING_SUFFIX;
     uint64_t accepted = 0;

@@ -3,11 +3,12 @@
 #include <algorithm>
 #include <chrono>
 
+#include "kyte/meta/creation_authority.h"
 #include "kyte/meta/record_format.h"
+#include "kytestore/system_util.h"
 
 namespace kyte::meta {
 static const StoreKey kLeaseKey{Table::GcState};
-static uint64_t After(uint64_t now, uint64_t delay) { return now + std::min(UINT64_MAX - now, delay); }
 StoreKey MetadataGc::DueKey(Table type, uint64_t id, uint64_t at) {
   return {Table::GcDue, at, id, std::string(1, static_cast<char>(type))};
 }
@@ -74,6 +75,27 @@ MetadataGc::Result MetadataGc::SweepGroup(Transaction& tx, uint64_t id, uint64_t
     const auto& t = tx.Required<TaskRecord>(ticket);
     const auto& w = t.work;
     if (w.blob.low != blob || w.target.chunk.chunk_id != id || w.ticket.task_id != task_id) RecordFormat::Invalid();
+    if (t.state == TaskState::AwaitingReconciliation) {
+      const auto& unit = w.target.replica;
+      const auto* scan = tx.Get<DiskInventoryRecord>({Table::Inventory, 0, 0, unit.target.disk_id});
+      if (!scan || !scan->completed || scan->completed < t.target_failed_since_us) continue;
+      const auto slot = unit.slot;
+      if (slot >= g->delete_revisions.size() || g->chunk.plan.key != w.target.chunk ||
+          g->delete_revisions[slot] != w.ticket.decision_revision ||
+          g->chunk.plan.replicas[slot].target != unit.target ||
+          g->chunk.plan.replicas[slot].unit_chunk_id != unit.unit_chunk_id || unit.unique_id ||
+          std::get<DeleteWork>(w.action).creation_tag != g->creation_tag)
+        RecordFormat::Invalid();
+      const auto& authority = tx.Required<CreationKeyRecord>({Table::CreationKey});
+      if (CreationAuthority::Tag(authority, g->blob.high, id) != g->creation_tag) RecordFormat::Invalid();
+      // The completed walk covers this handoff. Any Create arriving later is independently identifiable
+      // from its namespace tag after the Group disappears. Release the decision and ticket atomically.
+      auto released = *g;
+      released.delete_revisions[slot] = 0;
+      tx.Put({Table::Group, id}, std::move(released));
+      tx.EraseTask(member, {blob, id, task_id, 0, w.ticket.decision_revision, unit.target});
+      return Result::More;
+    }
     if (!tx.CanCollectTask(t)) continue;
     const auto& unit = w.target.replica;
     // A cleanup may have finished while the group was sealed. Its revision still excluded the old
@@ -158,13 +180,13 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
       if (existing) held = *existing;
       const auto now = tx.NowMicros();
       if (held.worker != worker && held.expires_us > now) return {};
-      if (held.worker != worker || held.expires_us <= After(now, kLeaseUs / 2)) {
+      if (held.worker != worker || held.expires_us <= kytestore::SystemUtil::DeadlineAfter(now, kLeaseUs / 2)) {
         if (held.worker != worker || now >= held.expires_us) {
           if (held.generation == UINT64_MAX) RecordFormat::Invalid();
           ++held.generation;
         }
         held.worker = worker;
-        held.expires_us = After(now, kLeaseUs);
+        held.expires_us = kytestore::SystemUtil::DeadlineAfter(now, kLeaseUs);
         if (existing) {
           tx.Put(kLeaseKey, held);
         } else if (!tx.InsertIfAbsent(kLeaseKey, held)) {
@@ -208,7 +230,8 @@ Status MetadataGc::Run(const Call& c, std::string_view worker, GcRound& round) {
         if (result == Result::Done) {
           tx.Erase(key);
         } else {
-          const auto next = After(tx.NowMicros(), result == Result::More ? 1 : kDeferredUs);
+          const auto next =
+              kytestore::SystemUtil::DeadlineAfter(tx.NowMicros(), result == Result::More ? 1 : kDeferredUs);
           tx.RescheduleCatalog(key, DueKey(type, key.index, next), cursor);
         }
         visited = true;

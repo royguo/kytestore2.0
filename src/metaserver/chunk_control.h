@@ -17,8 +17,9 @@ class ChunkControl final : public ChunkControlClient {
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) override;
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override;
-  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
-                              InventoryPage&) override;
+  Status RemoveInventoryUnit(const Call&, const DiskSession&, const InventoryUnit&) override;
+  Status ListReplicaInventory(const Call&, const DiskSession&, const kytestore::ChunkServerEndpoint&,
+                              const InventoryCursor&, uint32_t, ChunkInventoryPage&) override;
 
  private:
   static bool EndpointUnavailable(const kytestore::client::Result&);

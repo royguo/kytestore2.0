@@ -11,7 +11,7 @@
 #include "kytestore/client/types.h"
 #include "kytestore/protocol/disk_seal.h"
 namespace kytestore::wire {
-inline constexpr uint64_t kMagic = 0x4b59544500000017ULL;
+inline constexpr uint64_t kMagic = 0x4b59544500000018ULL;
 inline constexpr size_t kHardLimit = KYTESTORE_IO_HARD_LIMIT;
 inline constexpr size_t kMaxErrorBytes = 4096;
 inline constexpr size_t kWorkQuantum = 1U << 20;
@@ -73,6 +73,7 @@ enum class Operation : uint64_t {
   Delete = 5,
   Trim = 6,
   Info = 7,
+  Inventory = 8,
   MarkReadOnly = 9,
   OpenReplica = 10,
   Repair = 11,
@@ -192,9 +193,9 @@ class FrameCodec {
   }
   static Operation GetOperation(uint64_t word) { return static_cast<Operation>(word & 0xff); }
   static uint64_t GetSource(uint64_t word) { return word >> 56; }
-  static constexpr bool IsRepairControl(Operation op) {
-    return op == Operation::OpenReplica || op == Operation::ReplicaInfo || op == Operation::Repair ||
-           op == Operation::Quarantine || op == Operation::ScheduleInstall;
+  static constexpr bool RequiresInternalSource(Operation op) {
+    return op == Operation::Inventory || op == Operation::OpenReplica || op == Operation::ReplicaInfo ||
+           op == Operation::Repair || op == Operation::Quarantine || op == Operation::ScheduleInstall;
   }
   static bool OneWay(const Header& request) {
     const auto op = GetOperation(Decode(request, HeaderSlot::OperationOrStatus));
@@ -204,7 +205,7 @@ class FrameCodec {
   static bool ValidOperation(uint64_t word) {
     const auto op = GetOperation(word);
     if (GetSource(word) > 1 || (word & 0x00ffffffffffff00ULL & ~kGroupedAppend) || op < Operation::Create ||
-        (op > Operation::Info && op < Operation::MarkReadOnly) || op > Operation::Seal)
+        op > Operation::Seal)
       return false;
     return op == Operation::Append || !(word & kGroupedAppend);
   }

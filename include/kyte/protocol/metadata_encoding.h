@@ -22,7 +22,10 @@ class MetadataEncoding {
   // identity without increasing the 256-byte chunk meta checkpoint record.
   static constexpr size_t kPageFieldBytes = 7;
   static_assert(uint64_t(INT64_MAX) / kPayloadBytes + 1 < (uint64_t{1} << 56));
-  static void PutControl(char* p, const ReplicaControl& c, uint8_t policy = 0) {
+  // The range count fits in one byte. The next three store the immutable Create profile
+  // (layout and shard ordinal), shared by the operation journal and the 256-byte checkpoint.
+  static_assert(DamageInfo::kMaxRanges <= UINT8_MAX);
+  static void PutControl(char* p, const ReplicaControl& c, const ChunkCreateProfile& profile, uint8_t policy = 0) {
     Put(p, c.target.revision);
     Put(p + 8, c.target.size);
     Put(p + 16, c.target.time);
@@ -33,16 +36,17 @@ class MetadataEncoding {
     Put(p + 168, c.freeze.freeze_operation_id);
     Put(p + 176, c.pending_end);
     Put(p + 184, c.pending_crc, 4);
+    Put(p + 45, profile.Flags() >> 8, 3);
     if (!c.damage) return;
     Put(p + 40, c.damage->reasons, 4);
-    Put(p + 44, c.damage->count, 4);
+    Put(p + 44, c.damage->count, 1);
     for (size_t i = 0; i < c.damage->count; ++i) {
       auto* range = p + 48 + 2 * kPageFieldBytes * i;
       Put(range, c.damage->pages[i].first, kPageFieldBytes);
       Put(range + kPageFieldBytes, c.damage->pages[i].count, kPageFieldBytes);
     }
   }
-  static bool GetControl(const char* p, ReplicaControl& c, uint8_t* policy = nullptr) {
+  static bool GetControl(const char* p, ReplicaControl& c, ChunkCreateProfile& profile, uint8_t* policy = nullptr) {
     c = {};
     c.target = {Get(p), Get(p + 8), Get(p + 16)};
     if (!c.target.revision && (c.target.size || c.target.time)) return false;
@@ -64,7 +68,8 @@ class MetadataEncoding {
     if (!c.verify_old_tail && (c.old_tail_write_seq_sn || c.old_tail_crc)) return false;
     DamageInfo damage;
     damage.reasons = Get(p + 40, 4);
-    damage.count = Get(p + 44, 4);
+    damage.count = Get(p + 44, 1);
+    if (!profile.SetFlags((Get(p + 45, 3) << 8) | uint32_t(profile.preallocate))) return false;
     if ((damage.reasons & ~DamageInfo::kReasons) || damage.count > DamageInfo::kMaxRanges ||
         (damage.count && !(damage.reasons & PageChecksum)))
       return false;

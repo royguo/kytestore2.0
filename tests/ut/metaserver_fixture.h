@@ -78,9 +78,12 @@ class ChunkClient final : public ChunkControlClient {
   TailProgress Write(const ChunkPlan&, std::string_view, uint64_t version = 1, bool durable = false);
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override;
   Status ApplyWork(const Call&, const ReplicaWork&, WorkEvidence&) override;
-  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
-                              InventoryPage&) override;
+  Status RemoveInventoryUnit(const Call&, const DiskSession&, const InventoryUnit&) override;
+  Status ListReplicaInventory(const Call&, const DiskSession&, const kytestore::ChunkServerEndpoint&,
+                              const InventoryCursor&, uint32_t, ChunkInventoryPage&) override;
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t& upper_bound) override;
+  std::function<void()> before_inventory_reply;  // One-shot test hook after the MS page claim commits.
+  ReplicaObservation Observe(const ReplicaSlot&) const;
   struct Unit {
     ChunkKey group;                               // Owning logical group.
     ReplicaSlot slot;                             // Simulated physical binding.

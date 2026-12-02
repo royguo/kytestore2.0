@@ -412,27 +412,49 @@ Status ChunkClient::ApplyWork(const Call&, const ReplicaWork& w, WorkEvidence& o
   out = r;
   return faults_.Check("ms.cs.after_apply");
 }
-Status ChunkClient::ListReplicaInventory(const Call&, const DiskSession& disk, uint64_t generation,
-                                         std::optional<uint64_t> after, uint32_t limit, InventoryPage& out) {
+ReplicaObservation ChunkClient::Observe(const ReplicaSlot& slot) const {
+  const auto& u = units.at({slot.unit_chunk_id, slot.slot});
+  ReplicaObservation o{u.epoch, u.group.placement_revision, slot.slot};
+  o.info.id = slot.unit_chunk_id;
+  o.info.unique_id = u.slot.unique_id;
+  o.info.readable_end = o.info.length = u.length;
+  o.info.seal_revision = u.seal_revision;
+  if (u.seal_revision) o.info.disposition = ChunkStatus::Sealed;
+  return o;
+}
+Status ChunkClient::ListReplicaInventory(const Call&, const DiskSession& disk, const kytestore::ChunkServerEndpoint&,
+                                         const InventoryCursor& from, uint32_t limit, ChunkInventoryPage& out) {
+  if (auto hook = std::exchange(before_inventory_reply, {})) hook();
   auto s = faults_.Check("ms.cs.inventory");
   if (!s.ok()) return s;
-  out = {generation};
+  if (offline_disks.contains(disk.target.disk_id)) return {KYTESTORE_UNAVAILABLE, "disk offline"};
+  std::vector<InventoryUnit> all;
   for (const auto& [key, unit] : units) {
-    if (unit.slot.target != disk.target || key.first <= after.value_or(0)) continue;
-    if (out.replicas.size() == limit) {
-      out.next_after_chunk_id = out.replicas.back().info.id;
-      break;
+    if (unit.slot.target != disk.target) continue;
+    kytestore::client::ChunkCreateProfile p;
+    if (unit.slot.role != UnitRole::Replica) {
+      p.replica_type = ReplicaType::EcUaw;
+      p.ec_shard_index = unit.slot.slot;
     }
-    ReplicaObservation o{unit.epoch, unit.group.placement_revision, unit.slot.slot};
-    o.info.id = key.first;
-    o.info.unique_id = unit.slot.unique_id;
-    o.info.length = unit.length;
-    o.info.readable_end = unit.length;
-    o.info.seal_revision = unit.seal_revision;
-    if (unit.seal_revision) o.info.disposition = ChunkStatus::Sealed;
-    out.replicas.push_back(o);
+    all.push_back({key.first, unit.slot.unique_id, unit.creation_tag, p.Flags()});
   }
+  auto ceiling = from.incarnation ? from.ceiling : all.size();
+  if (from.incarnation && from.incarnation != disk.session_id) return {KYTESTORE_CONFLICT, "mock disk restarted"};
+  const auto next = from.position + std::min<uint64_t>(limit, ceiling - from.position);
+  out = {{disk.session_id, next, ceiling}};
+  for (auto i = from.position; i < std::min<uint64_t>(next, all.size()); ++i) out.units.push_back(all[i]);
   return {};
+}
+Status ChunkClient::RemoveInventoryUnit(const Call&, const DiskSession& disk, const InventoryUnit& observed) {
+  if (offline_disks.contains(disk.target.disk_id)) return {KYTESTORE_UNAVAILABLE, "disk offline"};
+  auto s = faults_.Check("ms.cs.inventory_delete");
+  if (!s.ok()) return s;
+  std::erase_if(units, [&](const auto& pair) {
+    const auto& u = pair.second;
+    return pair.first.first == observed.id && u.slot.target == disk.target && u.slot.unique_id == observed.uid &&
+           u.creation_tag == observed.creation_tag;
+  });
+  return faults_.Check("ms.cs.inventory_delete_reply");
 }
 ServiceOptions Fixture::Options() {
   ServiceOptions options;

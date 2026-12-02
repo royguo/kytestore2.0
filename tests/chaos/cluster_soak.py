@@ -133,24 +133,22 @@ def disk_space(cluster):
 
 def space_barrier(cluster, initial=None):
     deadline = time.monotonic() + 150
-    unfinished = "not sampled"
+    def unfinished():
+        return sql(cluster.env, "SELECT action,awaiting_reconciliation,count(*) FROM ms_task_chunk_lifecycle "
+                                "WHERE available_at_us IS NOT NULL OR awaiting_reconciliation=1 "
+                                "GROUP BY action,awaiting_reconciliation")
     while time.monotonic() < deadline:
         cluster.check_live()
         rows = disk_space(cluster)
         if rows and all(not any(v[k] for k in ("logical", "physical", "pending", "records", "preparing", "locators"))
                         for v in rows.values()):
             if not initial or rows == initial:
-                # Only an unbound InspectCreation may survive an empty disk. Its creation tag still fences
-                # a delayed private Create. Every other outstanding operation must have drained.
-                unfinished = sql(cluster.env, "SELECT action,unique_id=0,count(*) FROM ms_task_chunk_lifecycle "
-                                              "WHERE available_at_us IS NOT NULL OR awaiting_reconciliation=1 "
-                                              "GROUP BY action,unique_id=0")
-                counts = {tuple(row.split("|")[:2]): int(row.split("|")[2]) for row in unfinished.splitlines()}
-                probes = counts.pop(("5", "t"), 0)  # ReplicaWork::InspectCreation
-                if not counts:
-                    return rows, probes
+                # All disks have returned. The ordinary worker, inventory and catalog GC must also
+                # converge, including probes handed to a different MS across the cold restart.
+                if not unfinished():
+                    return rows, 0
         time.sleep(.7)
-    raise TimeoutError(f"physical work or disk capacity did not converge: disks={rows}, tasks={unfinished}")
+    raise TimeoutError(f"physical work or disk capacity did not converge: disks={rows}, tasks={unfinished()!r}")
 
 
 def run(args, build, output):

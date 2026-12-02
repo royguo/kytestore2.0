@@ -24,6 +24,7 @@
 #include "kyte/metadata_budget.h"
 #include "kyte/repair_bandwidth.h"
 #include "kytestore/memory.h"
+#include "kytestore/protocol/chunk_inventory.h"
 #include "kytestore/system_util.h"
 
 namespace kyte::v2::local {
@@ -51,6 +52,10 @@ class LocalKV {
   virtual Result PrepareCreate(std::uint64_t id) = 0;
   virtual void CancelCreate(std::uint64_t id) noexcept = 0;
   virtual Result EraseDeleted(uint64_t, uint64_t) { return {Code::kUnsupported, {}}; }
+  virtual Result Inventory(const kytestore::protocol::InventoryCursor&, uint32_t,
+                           kytestore::protocol::ChunkInventoryPage&) {
+    return {Code::kUnsupported, "directory inventory unavailable"};
+  }
   virtual MetadataStats Metadata() const { return {}; }
   virtual void InvalidateSnapshot() noexcept {}
 };
@@ -68,6 +73,8 @@ class MemoryLocalKV final : public LocalKV {
   Result Put(std::uint64_t id, const ChunkState& state) override;
   Result PrepareCreate(std::uint64_t id) override;
   void CancelCreate(std::uint64_t id) noexcept override;
+  Result Inventory(const kytestore::protocol::InventoryCursor& cursor, uint32_t limit,
+                   kytestore::protocol::ChunkInventoryPage& out) override;
   MetadataStats Metadata() const override;
   Result EraseDeleted(uint64_t id, uint64_t delete_chunk_journal_sn) override;
   bool HasBrokenChunks() const {
@@ -103,6 +110,7 @@ class MemoryLocalKV final : public LocalKV {
   size_t free_head_ = SIZE_MAX, preparing_ = 0, committed_ = 0, recovery_pending_ = 0, reclaim_pending_ = 0;
   std::array<uint64_t, KYTESTORE_CHUNK_STATE_COUNT> states_{};
   bool snapshot_valid_ = true;
+  uint64_t inventory_incarnation_ = 0;  // Created lazily on the owner thread, invalidated on directory replacement.
 };
 class ChunkFS {
  public:
@@ -240,6 +248,11 @@ class LocalChunkStore {
     bandwidth_.SetWait(sleep, yield);
   }
   std::size_t CachedTailBytes() const noexcept { return *resident_tail_pages_ * kPageBytes; }
+  Result Inventory(const kytestore::protocol::InventoryCursor& cursor, uint32_t limit,
+                   kytestore::protocol::ChunkInventoryPage& out) {
+    if (IsFenced()) return {Code::kJournalUnavailable, "directory lifecycle is fenced"};
+    return kv_->Inventory(cursor, limit, out);
+  }
   bool AcceptsNewGroups() const;
   bool IsFenced() const noexcept { return lifecycle_failed_; }
   void ConfigureRepair(const ChunkRepairOptions& options) {

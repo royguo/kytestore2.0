@@ -112,6 +112,98 @@ class Cluster {
                            return true;
                          }));
   }
+  void ReconcileLateCreates(ReplicaType type) {
+    const bool ec = type != ReplicaType::Replica;
+    BlobId id;
+    Ok(sdk_.CreateBlob({8U << 20, type, "inventory/" + std::to_string(static_cast<unsigned>(type)),
+                        ec ? EcLayout{4, 2, 16384} : EcLayout{}, static_cast<uint16_t>(ec ? 0 : 3), 4U << 20},
+                       id));
+    BlobHandle writer;
+    OpenWriterWithRetry(id, writer);
+    kyte::metastore::MetaStoreOptions config;
+    Ok(kyte::metastore::MetaStoreOptions::FromEnvironment(config));
+    SqlMetadataStore store(config, id.high);
+    GroupRecord grant;
+    const Call call{id.high, 3'000'000};
+    Ok(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+      const auto& blob = tx.Required<BlobRecord>({Table::Blob, id.low});
+      assert(blob.grants.size() >= 2);
+      grant = tx.Required<GroupRecord>({Table::Group, blob.grants.back()});
+      return {};
+    }));
+    // Deliver one independent Create before Close and one delayed managed Create after Close.
+    // Both use real grant unit IDs on identity-bound disks.
+    std::array<ChunkSdk, 3> disks;
+    std::array<uint64_t, 3> uids{};
+    const auto create = [&](size_t i, uint64_t tag) {
+      const auto& slot = grant.chunk.plan.replicas[i];
+      ChunkSdkOptions opts;
+      opts.host = slot.endpoint.ip;
+      opts.port = slot.endpoint.port;
+      opts.target = slot.target;
+      Ok(disks[i].Open(opts));
+      Ok(disks[i].CreateUnit(slot.unit_chunk_id, grant.chunk.plan.unit_capacity_bytes, type,
+                             ec ? slot.slot : KYTESTORE_NO_EC_SHARD, uids[i], tag));
+    };
+    const auto& mine = grant.chunk.plan.replicas.front();
+    const auto& foreign = grant.chunk.plan.replicas[1];
+    const auto& private_unit = grant.chunk.plan.replicas[2];
+    create(2, grant.creation_tag);
+    uint64_t check_from = 0;
+    Ok(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+      check_from = tx.NowMicros();
+      assert(!tx.Find({Table::Physical, private_unit.unit_chunk_id}));
+      return {};
+    }));
+    const auto inspected_by = std::chrono::steady_clock::now() + std::chrono::seconds(15);
+    for (;;) {
+      bool covered = false;
+      Ok(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+        const auto* scan = tx.Get<DiskInventoryRecord>({Table::Inventory, 0, 0, private_unit.target.disk_id});
+        covered = scan && scan->completed >= check_from;
+        return {};
+      }));
+      if (covered) break;
+      assert(std::chrono::steady_clock::now() < inspected_by);
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    ChunkInfo private_info{};
+    Ok(disks[2].InspectCreation(private_unit.unit_chunk_id, grant.creation_tag, private_info));
+    assert(private_info.unique_id == uids[2] && private_info.phase == KYTESTORE_PHASE_UNSEALED);
+    Ok(disks[2].AppendChunk(private_unit.unit_chunk_id, uids[2], 0, "frozen orphan"));
+    Ok(disks[2].FreezeChunk(private_unit.unit_chunk_id, uids[2], {7, 13}, private_info));
+    assert(private_info.phase == KYTESTORE_PHASE_FROZEN);
+    create(1, grant.creation_tag ^ 1);  // Independent incarnation sharing a physical ID.
+    Ok(disks[1].AppendChunk(foreign.unit_chunk_id, uids[1], 0, "keep"));
+    Ok(writer.Close());
+    Ok(store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+      assert(!tx.Find({Table::Group, grant.chunk.plan.key.chunk_id}) &&
+             !tx.Find({Table::Physical, mine.unit_chunk_id}));
+      return {};
+    }));
+    // Deliver the old Create on a real SPDK AIO disk after its catalog authority has been collected.
+    create(0, grant.creation_tag);
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    for (;;) {
+      const auto absent = [&](size_t i) {
+        ChunkInfo state{};
+        const auto s = disks[i].GetChunkInfo(grant.chunk.plan.replicas[i].unit_chunk_id, state);
+        if (s.code == KYTESTORE_NOT_FOUND) return true;
+        Ok(s);
+        return state.phase == KYTESTORE_PHASE_LOGICAL_DELETED;
+      };
+      if (absent(0) && absent(2)) break;
+      assert(std::chrono::steady_clock::now() < until);
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    ChunkInfo keep{};
+    Ok(disks[1].GetChunkInfo(foreign.unit_chunk_id, keep));
+    assert(keep.unique_id == uids[1] && keep.observed_size == 4 && keep.phase == KYTESTORE_PHASE_UNSEALED);
+    std::string preserved;
+    Ok(disks[1].ReadChunk(foreign.unit_chunk_id, 0, 4, preserved));
+    assert(preserved == "keep");
+    Ok(disks[1].DeleteChunk(foreign.unit_chunk_id, uids[1]));
+  }
   void PrivateGroups() {
     for (const auto type : {ReplicaType::Replica, ReplicaType::EcAw, ReplicaType::EcUaw}) {
       const bool ec = type != ReplicaType::Replica;
@@ -167,6 +259,7 @@ class Cluster {
       Read(reader, original_end, more);
       FreshRead(id, bytes + more);
       Ok(reader.Close());
+      ReconcileLateCreates(type);
     }
   }
   // A killed writer still owns its lease until the metastore clock expires it. Start the takeover

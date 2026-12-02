@@ -337,11 +337,17 @@ void Scenario::Trial(unsigned trial) {
   const auto& original_slot = original.replicas.front();
   const auto disk = f_.root.SessionFor(original_slot.target);
   Run("disk heartbeat", [&](Service& ms) { return ms.Heartbeat(f_.call, disk); });
-  InventoryPage inventory;
-  // This disk can still hold older groups. Seek its ordered inventory to the physical unit under test.
-  Run("physical inventory", [&](Service& ms) {
-    return ms.InspectInventory(f_.call, disk, trial + 1, original_slot.unit_chunk_id - 1, 1, inventory);
-  });
+  InventoryCursor cursor;
+  bool observed = false;
+  do {
+    ChunkInventoryPage page;
+    Run("physical inventory", [&](Service& ms) { return ms.InspectInventory(f_.call, disk, cursor, 32, page); });
+    observed = std::ranges::any_of(page.units, [&](const auto& u) {
+      return u.id == original_slot.unit_chunk_id && u.uid == original_slot.unique_id;
+    });
+    cursor = page.cursor;
+  } while (!observed && cursor.position < cursor.ceiling);
+  auto original_observation = f_.chunks.Observe(original_slot);
   RepairView view;
   Run("sealed topology",
       [&](Service& ms) { return ms.GetRepairTopology(f_.call, original.key.chunk_id, 0, {}, view); });
@@ -376,8 +382,8 @@ void Scenario::Trial(unsigned trial) {
   Check(replacement.append_offset == bytes.size(), "writer takeover adopted wrong EOF");
   CheckRead(id, bytes);
   if (count >= 3) {
-    Check(!inventory.replicas.empty(), "sealed replica absent from inventory");
-    auto damaged = inventory.replicas.front();
+    Check(observed, "sealed replica absent from inventory");
+    auto damaged = original_observation;
     Check(damaged.info.id == original_slot.unit_chunk_id && damaged.info.unique_id == original_slot.unique_id,
           "unexpected physical replica");
     damaged.info.disposition.health = ReplicaHealth::BrokenReadOnly;

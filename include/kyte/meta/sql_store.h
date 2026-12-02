@@ -10,9 +10,9 @@ namespace kyte::meta {
 // ApplySchema is an explicit deployment step. Serving a different or missing schema fails closed.
 class SqlMetadataStore final : public MetadataStore {
  public:
-  static constexpr uint32_t kCatalogSchemaVersion = 27;
+  static constexpr uint32_t kCatalogSchemaVersion = 28;
   static constexpr uint32_t kPostgresSchemaVersion =
-      30;  // Physical work can await reconciliation outside the due index.
+      31;  // Namespace creation authority and per-disk inventory cursors.
   SqlMetadataStore(metastore::MetaStoreOptions options, uint64_t namespace_id,
                    unsigned claim_workers = GroupClaimPolicy::kDefaultWorkers);
   Status ReserveIds(const Call&, IdKind, uint64_t count, IdRange&) override;

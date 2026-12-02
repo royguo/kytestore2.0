@@ -8,6 +8,7 @@
 #include <string_view>
 
 #include "kytestore/client/result.h"
+#include "kytestore/protocol/chunk_inventory.h"
 
 namespace kytestore::client {
 struct ClientGroupTrace;
@@ -45,6 +46,7 @@ class ChunkServerClient {
   Result ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers, ClientGroupTrace* trace = nullptr,
                    uint64_t uid = 0);
   static Result ReadVectorSize(std::span<const iovec>, size_t& bytes);
+  Result Inventory(const protocol::InventoryCursor&, uint32_t limit, protocol::ChunkInventoryPage&);
   Result GetInfo(std::uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0);
   // Buffer may contain partial bytes on failure; caller must discard them.
   Result ReadInto(std::uint64_t id, std::uint64_t offset, std::size_t length, void* output,

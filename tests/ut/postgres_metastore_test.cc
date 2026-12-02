@@ -738,6 +738,9 @@ static void GroupPublicationRetry(MetaStoreOptions config) {
   config.pool_size = 1;
   SqlMetadataStore first(config, scope), second(config, scope);
   Fixture f(first, second, scope);
+  // OpenWrite is measured on a ready server. Production initializes the namespace key before advertising MS.
+  Ok(f.a->LoadCreationAuthority(f.call));
+  Ok(f.b->LoadCreationAuthority(f.call));
   BlobId id{};
   Ok(f.a->CreateBlob(f.Mut(), {65536, ReplicaType::Replica, "rotate", {}, 3}, id));
   SessionLease lease;
@@ -920,9 +923,10 @@ static void ClosePublishedTail(const MetaStoreOptions& config, TailInspection in
   const auto disk = f.root.SessionFor(grant.plan.replicas[0].target);
   ReplicaObservation observation;
   if (damaged) {
-    InventoryPage inventory;
-    Ok(f.b->InspectInventory(f.call, disk, 1, {}, 1, inventory));
-    observation = inventory.replicas.at(0);
+    ChunkInventoryPage inventory;
+    Ok(f.b->InspectInventory(f.call, disk, {}, 1, inventory));
+    assert(inventory.units.at(0).id == grant.plan.replicas[0].unit_chunk_id);
+    observation = f.chunks.Observe(grant.plan.replicas[0]);
     observation.info.disposition.health = kytestore::ReplicaHealth::BrokenReadOnly;
     observation.info.damage_reasons = KYTESTORE_DAMAGE_MISSING_SUFFIX;
   }
@@ -1279,7 +1283,7 @@ static void RemovalLogContract(const MetaStoreOptions& config) {
   Ok(pool.Acquire(db));
   SqlRows rows;
   Ok(db->Query("SELECT count(*) FROM ms_records WHERE namespace_id=? AND get_byte(record_key,0)>?",
-               {scope, uint64_t(Table::Detached)}, rows));
+               {scope, uint64_t(Table::Last)}, rows));
   assert(rows.size() == 1 && rows[0][0] == "0");
 }
 

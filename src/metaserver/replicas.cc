@@ -5,7 +5,7 @@
 #include "kyte/meta/service.h"
 
 namespace kyte::meta {
-Status Service::ValidateDiskSession(const Call& c, const DiskSession& disk) {
+Status Service::ValidateDiskSession(const Call& c, const DiskSession& disk, root::ChunkServerEndpoint* route) {
   if (c.namespace_id != namespace_id_) return {KYTESTORE_NAMESPACE_MISMATCH, "wrong metadata namespace"};
   if (!options_.Valid() || !disk.target.Valid() || !disk.session_id)
     return {KYTESTORE_INVALID_ARGUMENT, "invalid namespace or disk identity"};
@@ -22,6 +22,7 @@ Status Service::ValidateDiskSession(const Call& c, const DiskSession& disk) {
     return {static_cast<kytestore_status_t>(result.code), result.message};
   }
   if (session != disk.session_id) return {KYTESTORE_CONFLICT, "superseded disk session"};
+  if (route) *route = std::move(endpoint);
   return {};
 }
 Status Service::Heartbeat(const Call& c, const DiskSession& d) {
@@ -123,24 +124,21 @@ Status Service::ReportReplicaState(const Call& c, const DiskSession& disk, uint6
   if (s.ok()) accepted = sn;
   return s;
 }
-Status Service::InspectInventory(const Call& c, const DiskSession& disk, uint64_t generation,
-                                 std::optional<uint64_t> after, uint32_t limit, InventoryPage& out) {
+Status Service::InspectInventory(const Call& c, const DiskSession& disk, const InventoryCursor& cursor, uint32_t limit,
+                                 ChunkInventoryPage& out) {
   out = {};
-  if (!generation || !limit || limit > 1024) return {KYTESTORE_INVALID_ARGUMENT, "invalid inventory cursor"};
-  auto s = ValidateDiskSession(c, disk);
+  if (!cursor.Valid() || !limit || limit > ChunkInventoryPage::kMaxSlots)
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid inventory cursor"};
+  root::ChunkServerEndpoint route;
+  auto s = ValidateDiskSession(c, disk, &route);
+  return s.ok() ? ReadInventoryPage(c, disk, route, cursor, limit, out) : s;
+}
+Status Service::ReadInventoryPage(const Call& c, const DiskSession& disk, const root::ChunkServerEndpoint& route,
+                                  const InventoryCursor& cursor, uint32_t limit, ChunkInventoryPage& out) {
+  ChunkInventoryPage page;
+  auto s = chunks_.ListReplicaInventory(c, disk, route, cursor, limit, page);
   if (!s.ok()) return s;
-  InventoryPage page;
-  s = chunks_.ListReplicaInventory(c, disk, generation, after, limit, page);
-  if (!s.ok()) return s;
-  if (page.scan_generation != generation || page.replicas.size() > limit)
-    return {KYTESTORE_PROTOCOL_ERROR, "invalid inventory generation or size"};
-  uint64_t last = after.value_or(0);
-  for (const auto& r : page.replicas) {
-    if (r.info.id <= last) return {KYTESTORE_PROTOCOL_ERROR, "inventory is not ordered"};
-    last = r.info.id;
-  }
-  if (page.next_after_chunk_id && (page.replicas.empty() || *page.next_after_chunk_id != last))
-    return {KYTESTORE_PROTOCOL_ERROR, "inventory cursor made no progress"};
+  if (!page.Valid(cursor, limit)) return {KYTESTORE_PROTOCOL_ERROR, "inventory cursor or page length differs"};
   out = std::move(page);
   return {};
 }

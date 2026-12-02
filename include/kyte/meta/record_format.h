@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 18;
+  static constexpr uint8_t kVersion = 19;
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -30,7 +30,13 @@ class RecordFormat {
       io(v.creation_tag);
     else if constexpr (std::is_same_v<U, StoreKey>)
       io(v.table, v.owner, v.index, v.name);
-    else if constexpr (std::is_same_v<U, GcStateRecord>)
+    else if constexpr (std::is_same_v<U, CreationKeyRecord>)
+      io(v.bytes);
+    else if constexpr (std::is_same_v<U, DiskInventoryRecord>) {
+      io(v.session, v.generation, v.lease_until, v.next_due, v.started, v.completed, v.cursor.incarnation,
+         v.cursor.position, v.cursor.ceiling);
+      if (!v.session || !v.generation || !v.cursor.Valid()) Invalid();
+    } else if constexpr (std::is_same_v<U, GcStateRecord>)
       io(v.worker, v.generation, v.expires_us);
     else if constexpr (std::is_same_v<U, SessionRecord>)
       io(v.expires, v.renew_sn, v.closed);
@@ -251,6 +257,10 @@ class RecordFormat {
         return 5;
       case Table::Disk:
         return 6;
+      case Table::Inventory:
+        return 8;
+      case Table::CreationKey:
+        return 9;
       case Table::GcState:
         return 7;
       default:

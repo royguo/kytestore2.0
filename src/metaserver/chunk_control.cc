@@ -11,6 +11,19 @@
 #include "kyte/protocol/uaw_tail.h"
 
 namespace kyte::meta {
+class DiskControlRuntime {
+ public:
+  DiskControlRuntime()
+      : owned_(!photon::CURRENT),
+        ready_(!owned_ || photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) == 0) {}
+  ~DiskControlRuntime() {
+    if (owned_ && ready_) photon::fini();
+  }
+  bool Ready() const { return ready_; }
+
+ private:
+  bool owned_, ready_;
+};
 class PhysicalAttempt {
  public:
   explicit PhysicalAttempt(uint64_t timeout)
@@ -234,15 +247,8 @@ Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, c
     return status(r);
   }
   // The native control worker owns this runtime and the short-lived identity-checked inspection connection.
-  const bool init = !photon::CURRENT;
-  if (init && photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) < 0)
-    return {KYTESTORE_INTERNAL, "cannot start physical inspection runtime"};
-  struct Runtime {
-    bool owned;  // Whether this scope owns Photon initialization.
-    ~Runtime() {
-      if (owned) photon::fini();
-    }
-  } runtime{init};
+  DiskControlRuntime runtime;
+  if (!runtime.Ready()) return {KYTESTORE_INTERNAL, "cannot start physical inspection runtime"};
   v2::local::InternalChunkClient disk;
   if (limit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "inspection deadline before CS connect"};
   kytestore::ChunkServerTarget observed;
@@ -440,8 +446,66 @@ Status ChunkControl::FenceTail(const Call& call, const FenceRequest& request, Fe
   out = std::move(receipt);
   return {};
 }
-Status ChunkControl::ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
-                                          InventoryPage&) {
-  return {KYTESTORE_UNSUPPORTED, "remote inventory is unavailable"};
+// Discovery and disk binding take place on the control thread. Only a reply from the named disk can
+// retire an observed incarnation. A missing RS route or a dropped reply leaves the page unacknowledged.
+template <class Action>
+static Status OnInventoryDisk(const v2::local::IoDeadline& budget, const kytestore::ChunkServerTarget& target,
+                              const root::ChunkServerEndpoint& endpoint, Action action) {
+  return kytestore::client::NativeControl::Call([&]() -> Status {
+    DiskControlRuntime runtime;
+    if (!runtime.Ready()) return {KYTESTORE_INTERNAL, "cannot start inventory runtime"};
+    if (budget.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "inventory discovery expired"};
+    v2::local::InternalChunkClient disk;
+    auto r = disk.Connect(endpoint.ip, endpoint.port, budget.Remaining(), target);
+    if (r.ok() && !budget.Expired())
+      r = action(disk, budget);
+    else if (r.ok())
+      return {KYTESTORE_DEADLINE_EXCEEDED, "inventory connect expired"};
+    return {static_cast<kytestore_status_t>(r.code), r.message, static_cast<kytestore_status_t>(r.cause)};
+  });
+}
+Status ChunkControl::ListReplicaInventory(const Call& call, const DiskSession& target,
+                                          const root::ChunkServerEndpoint& route, const InventoryCursor& cursor,
+                                          uint32_t limit, ChunkInventoryPage& page) {
+  return OnInventoryDisk(v2::local::IoDeadline(call.timeout_us), target.target, route,
+                         [&](auto& disk, const auto& budget) {
+                           auto s = disk.SetTimeout(budget.Remaining());
+                           return s.ok() ? disk.Inventory(cursor, limit, page) : s;
+                         });
+}
+Status ChunkControl::RemoveInventoryUnit(const Call& call, const DiskSession& target, const InventoryUnit& unit) {
+  using namespace kytestore::client;
+  if (!unit.id || !unit.uid || !unit.creation_tag) return {KYTESTORE_INVALID_ARGUMENT, "unbound inventory deletion"};
+  v2::local::IoDeadline deadline(call.timeout_us);
+  root::ChunkServerEndpoint endpoint;
+  uint64_t session = 0;
+  auto route = roots_.Resolve(target.target.node_id, target.target.disk_id, endpoint, deadline.Remaining(), &session);
+  if (!route.ok()) return {static_cast<kytestore_status_t>(route.code), route.message};
+  if (session != target.session_id) return {KYTESTORE_CONFLICT, "inventory delete disk registration changed"};
+  return OnInventoryDisk(deadline, target.target, endpoint, [&](auto& disk, const auto& budget) -> Result {
+    ChunkInfo info;
+    auto s = disk.SetTimeout(budget.Remaining());
+    if (s.ok()) s = disk.GetInfo(unit.id, info, unit.creation_tag);
+    if (s.code == Code::kNotFound || s.code == Code::kConflict || s.code == Code::kChunkDeleted) return {};
+    if (!s.ok() || info.unique_id != unit.uid) return s;
+    if (info.disposition.phase == kytestore::ChunkPhase::Frozen) {
+      // Registration, namespace, catalog absence, tag and UID already identify this retired instance.
+      // Consume its local freeze token before Delete. Replay an existing Seal verbatim after a lost reply.
+      kytestore_seal_info_t seal{};
+      seal.unique_id = unit.uid;
+      seal.revision = info.seal_revision ? info.seal_revision : 1;
+      seal.seal_time = info.seal_revision ? info.target_seal_time : kytestore::SystemUtil::UnixMicros();
+      seal.final_size = info.seal_revision ? info.final_size : 0;
+      if (budget.Expired()) return {Code::kDeadlineExceeded, "inventory Seal deadline"};
+      s = disk.SetTimeout(budget.Remaining());
+      if (s.ok()) s = disk.Seal(unit.id, seal, info.freeze);
+      if (s.code == Code::kNotFound || s.code == Code::kChunkDeleted) return {};
+      if (!s.ok() && s.code != Code::kSealNeedsRepair) return s;
+    }
+    if (budget.Expired()) return {Code::kDeadlineExceeded, "inventory Delete deadline"};
+    s = disk.SetTimeout(budget.Remaining());
+    if (s.ok()) s = disk.Delete(unit.id, unit.uid);
+    return s.code == Code::kNotFound || s.code == Code::kChunkDeleted ? Result{} : s;
+  });
 }
 }  // namespace kyte::meta

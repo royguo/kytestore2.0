@@ -3,6 +3,7 @@
 #include <spdk/blob.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cassert>
 #include <iostream>
 
@@ -137,6 +138,8 @@ void Run(const std::string& image, const std::string& path, int phase) {
   std::string out;
   constexpr ChunkFreezeToken freeze{9, 117};
   ChunkInfo observation;
+  const ChunkCreateProfile checkpoint_profile{fs.LogicalCapacity(), false, ReplicaType::EcAw, 5, 0xbad71};
+  const ChunkCreateProfile journal_profile{fs.LogicalCapacity(), false, ReplicaType::EcUaw, 6, 0xbad72};
   if (phase == 0) {
     // A zero first page is insufficient proof. Exercise both allocation modes on SPDK AIO.
     for (bool thick : {false, true}) {
@@ -175,12 +178,12 @@ void Run(const std::string& image, const std::string& path, int phase) {
     }
     Check(store.Create(1));
     Check(store.Append(1, kytestore::tests::ObservedUid(store, 1), 0, std::string(2 * kPayloadBytes + 91, 'a')));
-    Check(store.Create(14));
+    Check(store.Create(14, checkpoint_profile));
     Check(store.FreezeChunk(14, ObservedUid(store, 14), freeze, observation));
     assert(!observation.length && !observation.seal_revision);
     PhotonChunkMetaCheckpoint cp(path, meta.disk_id());
     Check(cp.Dump(kv, 1));
-    Check(store.Create(15));
+    Check(store.Create(15, journal_profile));
     const auto frozen_uid = ObservedUid(store, 15);
     Check(store.Append(15, frozen_uid, 0, "journal-only"));
     Check(store.FreezeChunk(15, frozen_uid, freeze, observation));
@@ -246,6 +249,19 @@ void Run(const std::string& image, const std::string& path, int phase) {
     ::_exit(0);              // Abrupt process exit: no Blobstore unload, chunk_meta_checkpoint or journal destructor.
 
   } else {
+    // After an abrupt exit, inventory must still identify both a checkpointed EC unit and
+    // a journal-only unit. A replicated default here leaves a managed orphan on disk indefinitely.
+    protocol::ChunkInventoryPage inventory;
+    Check(store.Inventory({}, inventory.kMaxSlots, inventory));
+    assert(inventory.Done());
+    const auto verify_unit = [&](uint64_t id, const ChunkCreateProfile& expected) {
+      const auto entry = std::find_if(inventory.units.begin(), inventory.units.end(),
+                                      [id](const auto& unit) { return unit.id == id; });
+      assert(entry != inventory.units.end() && entry->profile == expected.Flags() &&
+             entry->creation_tag == expected.creation_tag && entry->uid == ObservedUid(store, id));
+    };
+    verify_unit(14, checkpoint_profile);
+    verify_unit(15, journal_profile);
     Check(kv.Get(14, state));
     Check(store.FreezeChunk(14, state.unique_id, freeze, observation));
     assert(observation.disposition == ChunkStatus::Frozen && observation.freeze == freeze && !observation.length);

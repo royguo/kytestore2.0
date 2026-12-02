@@ -15,6 +15,7 @@ static void GcOk(const Status& s) {
 void CreationProbeHandoff(Fixture& f, MetadataStore& store) {
   f.options.writer_group_window = 1;
   f.options.creation_probe_max_attempts = 2;
+  f.options.inventory_interval_seconds = 1;
   f.options.claim_lease_us = 1;
   f.Restart();
   BlobId id;
@@ -64,6 +65,91 @@ void CreationProbeHandoff(Fixture& f, MetadataStore& store) {
     assert(tx.Required<BlobRecord>({Table::Blob, id.low}).deleted);
     return {};
   }));
+
+  const auto& slot = plan.plan.replicas.front();
+  auto disk = f.root.SessionFor(slot.target);
+  const StoreKey progress{Table::Inventory, 0, 0, disk.target.disk_id};
+  // Release a durable timer explicitly so PostgreSQL exercises the exact same schedule as the controlled clock.
+  auto due = [&] {
+    GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+      auto scan = tx.Required<DiskInventoryRecord>(progress);
+      scan.next_due = 0;
+      tx.Put(progress, scan);
+      return {};
+    }));
+  };
+  bool more = false;
+  f.chunks.offline_disks.insert(disk.target.disk_id);
+  assert(f.a->ReconcileDisk(f.call, disk, more).code == KYTESTORE_UNAVAILABLE && !more);
+  GcOk(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Required<DiskInventoryRecord>(progress).completed);
+    assert(tx.Required<TaskRecord>({Table::Work, last.ticket.task_id}).state == TaskState::AwaitingReconciliation);
+    return {};
+  }));
+  f.chunks.offline_disks.clear();
+  due();
+  f.Restart();
+  GcOk(f.b->ReconcileDisk(f.call, disk, more));
+  assert(!more);
+  for (unsigned i = 0; i < 6; ++i) {
+    GcOk(f.a->Maintain(f.call, 16));
+    GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+      MetadataGc::Schedule(tx, Table::Group, plan.plan.key.chunk_id);
+      MetadataGc::Schedule(tx, Table::Blob, id.low);
+      return {};
+    }));
+    GcOk(f.a->Collector().Run(f.call, "collector", round));
+  }
+  GcOk(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    for (const auto& k : {StoreKey{Table::Work, last.ticket.task_id}, StoreKey{Table::Group, plan.plan.key.chunk_id},
+                          StoreKey{Table::Physical, slot.unit_chunk_id}, StoreKey{Table::Blob, id.low}})
+      assert(!tx.Find(k));
+    return {};
+  }));
+  // The old Create finally reaches disk after the empty walk, catalog GC and an MS restart.
+  f.chunks.CreateUnits(plan);
+  const auto identity = std::pair{slot.unit_chunk_id, slot.slot};
+  const auto old = f.chunks.units.at(identity);
+  due();
+  f.faults.Once("ms.cs.inventory_delete_reply", KYTESTORE_OUTCOME_UNKNOWN);
+  assert(f.a->ReconcileDisk(f.call, disk, more).code == KYTESTORE_OUTCOME_UNKNOWN &&
+         !f.chunks.units.contains(identity));
+  due();
+  f.Restart();
+  GcOk(f.b->ReconcileDisk(f.call, disk, more));
+  // The same numeric unit recreated by an independent owner survives subsequent inventories.
+  auto& other = f.chunks.units[identity];
+  other = old;
+  ++other.slot.unique_id;
+  other.creation_tag ^= 1;
+  due();
+  GcOk(f.a->ReconcileDisk(f.call, disk, more));
+  assert(f.chunks.units.at(identity).slot.unique_id == old.slot.unique_id + 1);
+  auto stale = disk;
+  ++stale.session_id;
+  assert(f.b->ReconcileDisk(f.call, stale, more).code == KYTESTORE_CONFLICT);
+  due();
+  f.chunks.before_inventory_reply = [&] {
+    bool again = false;
+    uint64_t wait = 0;
+    GcOk(f.b->ReconcileDisk(f.call, disk, again, &wait));
+    assert(!again && wait > 0);  // The first MS released its database connection but still owns the page.
+    GcOk(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+      auto expired = tx.Required<DiskInventoryRecord>(progress);
+      expired.lease_until = tx.NowMicros();
+      tx.Put(progress, expired);
+      return {};
+    }));
+    GcOk(f.b->ReconcileDisk(f.call, disk, again));
+  };
+  assert(f.a->ReconcileDisk(f.call, disk, more).code == KYTESTORE_CONFLICT);
+  assert(f.chunks.units.at(identity).slot.unique_id == old.slot.unique_id + 1);
+  due();
+  f.options.inventory_interval_seconds = 0;
+  f.Restart();
+  f.chunks.units[identity] = old;
+  GcOk(f.a->ReconcileDisk(f.call, disk, more));
+  assert(!more && f.chunks.units.contains(identity));  // A restore can inspect disks with automatic collection paused.
 }
 void PostgresCatalogTaskContract(Fixture& f, MetadataStore& store) {
   // A second schedule can wake an object early after a deferred sweep. Preserve its cursor, including

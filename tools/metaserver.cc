@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
                  "[--writer-group-window=0..64] [--physical-max-inflight=N] [--physical-claim-workers=N] "
                  "[--physical-claim-lease-ms=N] [--creation-probe-max-attempts=N] "
                  "[--id-batch-size=N] [--id-low-watermark=N] "
-                 "[--metadata-gc-interval-seconds=N]\n       "
+                 "[--metadata-gc-interval-seconds=N] [--inventory-interval-seconds=N]\n       "
                  "kytestore_metaserver metrics --rootserver-endpoints=IPv4:port [--endpoint=IPv4:port]\n"
                  "Physical depth is in RPC packets per MS (default "
               << meta::ServiceOptions::kDefaultPhysicalInflight << ", range 1.."
@@ -77,6 +77,8 @@ int main(int argc, char** argv) {
       network.metadata_gc_interval_seconds = n;
     else if (key == "--physical-claim-lease-ms" && n && n <= 86'400'000)
       options.claim_lease_us = n * 1000;
+    else if (key == "--inventory-interval-seconds" && n <= UINT32_MAX)
+      options.inventory_interval_seconds = n;
     else if (key == "--creation-probe-max-attempts" && n && n <= UINT32_MAX)
       options.creation_probe_max_attempts = n;
     else if (key == "--writer-group-window" && n <= meta::GroupGrant::kMaxWindow)

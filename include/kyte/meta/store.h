@@ -36,7 +36,10 @@ enum class Table : uint8_t {
   GcDue = 16,         // Due time, object ID and family. Value is the Group work cursor or closed Session renewal hint.
   GcMember = 17,      // Blob, group and ordered task ID. Task zero anchors a retired group.
   GcState = 18,       // Namespace-local collector owner, lease generation and expiry.
-  Detached = 19       // (Blob ID, old Group ID) -> Group ID awaiting conditional deletion tickets.
+  Detached = 19,      // (Blob ID, old Group ID) -> Group ID awaiting conditional deletion tickets.
+  Inventory = 20,     // Stable disk ID -> fenced inventory progress, independent of its heartbeat.
+  CreationKey = 21,   // Singleton namespace authority for original private Create tags.
+  Last = CreationKey  // Highest durable catalog table tag.
 };
 struct StoreKey {
   Table table;         // Logical MS table determining key interpretation.
@@ -179,9 +182,10 @@ struct GroupRecord {
 };
 enum class TaskState : uint8_t { Scheduled, Completed, AwaitingReconciliation };
 struct TaskRecord {
-  ReplicaWork work;                              // Target, claim and typed work arguments.
-  uint64_t expires = 0;                          // Next eligible time or active claim expiry on the metastore clock.
-  uint64_t target_failed_since_us = 0;           // First directly observed target failure in microseconds.
+  ReplicaWork work;      // Target, claim and typed work arguments.
+  uint64_t expires = 0;  // Next eligible time or active claim expiry on the metastore clock.
+  uint64_t target_failed_since_us =
+      0;  // First direct failure, or handoff time for a parked Create probe, in store microseconds.
   TaskState state = TaskState::Scheduled;        // Only scheduled tasks enter the physical worker's due index.
   uint32_t failures = 0;                         // Number of failed attempts used for backoff.
   kytestore_status_t last_error = KYTESTORE_OK;  // Latest failure status available to the scheduler.
@@ -191,7 +195,7 @@ struct TaskRecord {
   bool ValidState() const noexcept {
     return Scheduled() || Completed() ||
            (state == TaskState::AwaitingReconciliation && work.Operation() == ReplicaWork::InspectCreation &&
-            !work.target.replica.unique_id && !expires && claim_owner.empty() && failures &&
+            !work.target.replica.unique_id && !expires && claim_owner.empty() && failures && target_failed_since_us &&
             last_error != KYTESTORE_OK);
   }
 };
@@ -204,6 +208,18 @@ struct GcStateRecord {
   std::string worker;       // Process incarnation currently entitled to collect in this namespace.
   uint64_t generation = 0;  // Increments when another process acquires the lease.
   uint64_t expires_us = 0;  // Metastore time at which another worker may take over.
+};
+struct DiskInventoryRecord {
+  uint64_t session = 0;      // RS registration whose disk directory is being inspected.
+  uint64_t generation = 0;   // Fences a late page reply after another MS acquired the disk.
+  uint64_t lease_until = 0;  // Page claim expiry in metastore microseconds, zero between pages.
+  uint64_t next_due = 0;     // Earliest next pass or failed-page retry in metastore microseconds.
+  uint64_t started = 0;      // Metastore time when this bounded inventory walk began.
+  uint64_t completed = 0;    // Start time of the last fully acknowledged walk on this disk.
+  InventoryCursor cursor;    // Next stable slot and directory incarnation for the current pass.
+};
+struct CreationKeyRecord {
+  std::array<uint8_t, 32> bytes{};  // Immutable namespace key for private Create tags, included in catalog backups.
 };
 struct RemovalIdentity {
   uint64_t blob = 0;                    // Namespace-local Blob ID if known.
@@ -229,7 +245,7 @@ class MetadataRemovalLog {
   size_t dropped_ = 0;
 };
 using StoreRow = std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, OperationRecord, TaskRecord, DiskRecord,
-                              GcStateRecord>;
+                              GcStateRecord, DiskInventoryRecord, CreationKeyRecord>;
 using StorePage = std::vector<std::pair<StoreKey, StoreRow>>;
 
 struct BlobCreateRows {
@@ -268,6 +284,13 @@ class Transaction {
   virtual StorePage ReadyPage(const StoreKey& first, const StoreKey& last, size_t limit,
                               std::optional<unsigned> /*bucket*/) const {
     return Range(first, last, limit);
+  }
+  // Query catalog keys on one snapshot. Missing Groups are expected during physical inventory.
+  virtual std::vector<bool> ExistingKeys(std::span<const StoreKey> keys) const {
+    std::vector<bool> found;
+    found.reserve(keys.size());
+    for (const auto& key : keys) found.push_back(Find(key) != nullptr);
+    return found;
   }
   // Read one bounded batch in caller order. The SQL backend fetches all bodies in one query.
   virtual std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const {

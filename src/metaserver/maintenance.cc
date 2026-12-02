@@ -185,6 +185,7 @@ Status Service::RecordWork(const Call& c, const WorkTicket& ticket, const Replic
       task.claim_owner.clear();  // Reject late results during backoff. Only a committed grant advances generation.
       if (inspect && task.failures >= options_.creation_probe_max_attempts) {
         // Stop dispatching this ticket. The tag and deletion revision still own any late physical Create.
+        task.target_failed_since_us = tx.NowMicros();
         task.state = TaskState::AwaitingReconciliation;
         task.expires = 0;
         if (outcome) *outcome = AwaitingReconciliation;

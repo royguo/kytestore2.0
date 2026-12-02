@@ -167,7 +167,49 @@ Both OpenRead and GetChunks derive eligibility from the same group body. OpenRea
 
 ### Interrupted physical creation
 
-MS records one random nonzero creation tag with each private placement before the SDK sends Create. On retirement, its indexed work queue probes each unbound planned target. The CS returns its local UID only for the matching tag on the expected node and disk. MS persists that UID and enqueues conditional Delete in the same transaction. Retrying the delete after a lost reply uses the recorded UID. An unrelated replacement survives either a tag mismatch or a UID mismatch. A missing unbound unit might still be created by a delayed request. Its probe stays pending, with jittered exponential backoff up to 30 minutes. Recovery does not require a cluster inventory scan. [MS cleanup](../../src/metaserver/maintenance.cc) · [Physical work client](../../src/metaserver/chunk_control.cc)
+MS persists a private Group grant before the SDK creates its physical Chunks. The grant contains one opaque
+64-bit creation tag derived from the namespace, the never-reused Group ID and a key held in the metastore.
+The SDK passes the tag to CS. Each disk generates its own UID. For Replica, the physical Chunk ID equals the
+Group ID. For EC_AW and EC_UAW, MS derives the Group ID from the physical ID and the shard ordinal.
+This lets MS recognize a delayed private Create even after collecting the last Group row. The namespace key
+and monotonic ID allocator must be restored together with the authoritative catalog.
+[Tag derivation](../../src/metaserver/creation_authority.cc) · [Group placement](../../src/metaserver/groups.cc)
+
+| Observation | MS action |
+|---|---|
+| Retired Group, Create reply missing | Probe the planned node and disk with the original tag. A matching UID schedules a conditional Delete or frozen-instance cleanup. After ten failed executions by default, park the probe and retain its deletion revision. |
+| Disk offline, stale page or interrupted walk | Keep the parked ticket. A completed walk whose start time covers the handoff allows catalog GC to release the exact ticket and revision. The existing dependency checks then govern Group and Blob collection. |
+| Disk entry has a catalog Group or physical binding | Preserve the entry. This includes a writer's unpublished private Group, which can have no reverse binding yet. |
+| Both keys absent, creation tag matches this namespace and Group | Recheck disk registration and inspect the tag and UID on CS. Delete the matching incarnation. A frozen orphan first consumes its local freeze token through Seal. A later Create arriving after this walk is eligible on a subsequent walk. |
+| Independent Create, installed repair replacement or a different UID | Preserve the local incarnation. Inventory cannot authorize deletion from a numeric Chunk ID alone. |
+
+```mermaid
+sequenceDiagram
+    participant M as MS reconciler
+    participant P as PostgreSQL
+    participant D as Registered CS disk
+    M->>P: Claim one disk page by session and generation
+    M->>D: Read directory slots from cursor
+    D-->>M: Physical IDs, UIDs, tags, profiles and next cursor
+    M->>P: Batch-check Group and physical keys
+    opt Retired managed incarnation with both keys absent
+        M->>D: Check creation tag and observed UID
+        M->>D: Finalize if frozen, then delete by UID
+    end
+    M->>P: Check generation and commit page or full-walk watermark
+    Note over M,P: GC can release matching parked probes covered by the watermark
+```
+
+Set `--creation-probe-max-attempts` for the ordinary probe limit and `--inventory-interval-seconds` for the
+interval between successful walks of a disk (default 86,400 seconds). During a catalog restore, set the interval
+to zero on every MS to pause automatic inventory until catalog and disk ownership agree. Each CS reply covers at most 128 directory
+slots. MS releases the database connection before disk I/O, uses a five-second claim for each page, and yields
+between pages and when the foreground SQL pool is saturated. A full walk can certify a parked ticket while
+the Group row still protects its physical Chunk. In that case a later walk collects the orphan after Group GC.
+Permanently offline disks keep their parked evidence. Metrics under `kytestore_metaserver_inventory_` count
+successful pages, observed units, reconciled orphan observations and failed page executions. Confirmed page
+progress precedes the `event=inventory_orphan_reconciled` log with node, disk, Group, physical Chunk and UID.
+[Reconciler](../../src/metaserver/background/disk_reconciliation.cc) · [GC](../../src/metaserver/metadata_gc.cc) · [CS wire contract](chunk-layout.md#disk-inventory)
 
 ### Physical Seal and Freeze execution
 
@@ -210,7 +252,7 @@ Set the base lease with `--physical-claim-lease-ms` (default 30000, range 1–86
 
 MS accepts a matching receipt after lease expiry until another worker claims the task. A failure releases ownership and schedules a retry with backoff. After release or takeover, a receipt from the old grant returns `Conflict`, including one arriving after the new owner completes. A matching receipt for an already completed grant succeeds again. If the CS performed the action but the reply was lost, another worker can execute the same physical decision against the same bound Chunk. Seal uses its UID, EOF and revision, Freeze uses the same operation token, and destructive operations verify the UID or creation tag. The database transaction ends before the first disk RPC. [Claim policy](../../src/metaserver/background/work_claim.cc) · [Individual receipts](../../src/metaserver/maintenance.cc)
 
-A retired Group with a missing Create acknowledgement retains the original disk, unit ID, creation tag and deletion revision. After `--creation-probe-max-attempts` failed claims (default 10), MS moves its unbound `InspectCreation` ticket to `AwaitingReconciliation` in the receipt transaction. The ordinary due index excludes this state across restarts. Transport errors and negative observations consume attempts and leave the ownership evidence intact. UID-bound Delete, Seal and repair keep their individual retry policies.
+Only retired unbound `InspectCreation` tickets enter `AwaitingReconciliation`. They leave the normal due index across restarts. UID-bound Delete, Seal and repair retain their individual retry policies. [Inventory handoff](#interrupted-physical-creation)
 
 The physical SQL pool reserves two connections per claim worker so a coordinator can claim the next page while its receipt writer commits. Catalog expiry and range reclamation share a separate maintenance connection with GC. On PostgreSQL a claim reads a bounded page from the physical ticket due index, locks the selected tickets and skips contended Groups. The coordinator revisits skipped rows on its next sweep. When the foreground connection pool is full, it admits up to two tickets per free execution lane, capped at 32 tickets per 250 ms across the process. It retains that limit for 250 ms after observing saturation and continues recording pending receipts. Operators can observe `kytestore_metaserver_physical_claim_busy_rows_total` by row family and `kytestore_metaserver_physical_foreground_yields_total`. [Physical scheduler](../../src/metaserver/background/physical_worker.cc) · [Transaction and pool selection](../../src/metaserver/sql/store.cc)
 
@@ -508,16 +550,16 @@ UAW is enabled by default. The Blob's persisted geometry determines the roles, p
 
 The per-stream recovery window follows the group's geometry. With stripe size `S`, fragment size `F`, redo count `m` and trailer size `T`, its byte limit is `min(S + ceil(S / 4096) * T, 2 * F + T + floor(2 MiB / m))`. For 8+3 with 64 KiB fragments this is 539,520 bytes. The SDK snapshots when another delta would exceed the limit or cross a fragment. Physical redo capacity still limits the stream and can trigger group rotation. The writer, reader, MS and repair client use the same policy. Upgrade these components together. The MS data RPC uses envelope `KBI16`, and UAW plans require layout 2. [Redo window policy](../../include/kyte/protocol/uaw_redo.h)
 
-With a SQL driver and Photon enabled, the release includes `kytestore_metaserver`. Set the same metastore connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 18 persists the size hint, remaining numeric ID range, ordered writer grants, absolute staged EOF, and the creation evidence needed to inspect a private Group after owner loss. Group-local decision counters, repair authorities and the claim owner of each physical ticket also use this format.
+With a SQL driver and Photon enabled, the release includes `kytestore_metaserver`. Set the same metastore connection environment as RootServer, then run the following commands with the RS seeds for this cluster. MS record format 19 persists the size hint, remaining numeric ID range, ordered writer grants, absolute staged EOF, and the creation evidence needed to inspect a private Group after owner loss. Group-local decision counters, repair authorities and the claim state of each physical ticket, the namespace creation key and the disk inventory cursor also use this format.
 
-This revision uses MS schema 30 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 27 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
+This revision uses MS schema 31 on PostgreSQL. For an empty catalog, `schema apply` installs the creation procedure and verifies its identity, body, invoker settings and the physical tables before publishing the version. Repeating the command verifies that same format. A different version or populated unversioned catalog is rejected. PostgreSQL stores binary keys and row envelopes in logged tables. The optional MySQL backend uses schema 28 with InnoDB and needs at least 8 KiB pages with the DYNAMIC row format to index a 1024-byte Blob name. Deploy matching SDK and MS wire versions for either window setting. [Schema definition](../../src/metaserver/sql/store.cc) · [Wire format](../../include/kyte/protocol/meta_io.h)
 
 ```sh
 kytestore_metaserver schema apply --rootserver-endpoints=127.0.0.1:9700
 kytestore_metaserver serve --rootserver-endpoints=127.0.0.1:9700 --port=9800
 ```
 
-A disk resolves its sealed repair topology through the network host, including physical UIDs, slot roles, geometry, protected tail and discard revision. Before a whole-unit journal switch, it registers a durable installation observation in MS. The standalone worker verifies the healthy installed instance and its sealed extent on the bound disk, then publishes the replacement UID transactionally. Remote inventory reconciliation remains pending. [Standalone host](../../tools/metaserver.cc) · [Physical work](../../src/metaserver/chunk_control.cc)
+A disk resolves its sealed repair topology through the network host, including physical UIDs, slot roles, geometry, protected tail and discard revision. Before a whole-unit journal switch, it registers a durable installation observation in MS. The standalone worker verifies the healthy installed instance and its sealed extent on the bound disk, then publishes the replacement UID transactionally. A separate MS worker queries disk directories to reconcile retired private Creates. [Standalone host](../../tools/metaserver.cc) · [Physical work](../../src/metaserver/chunk_control.cc)
 
 ## Metadata garbage collection and deletion audit
 

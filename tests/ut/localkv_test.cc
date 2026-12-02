@@ -44,6 +44,28 @@ int Entry(int, char**) {
     total += batch.size();
   }
   assert(total == 99999);
+  MemoryLocalKV physical(2);
+  ChunkState live{};
+  live.unique_id = 9;
+  live.options.creation_tag = 777;
+  assert(physical.PrepareCreate(33).ok() && physical.Put(22, live).ok());
+  kytestore::protocol::ChunkInventoryPage page;
+  assert(physical.Inventory({}, 1, page).ok() && page.units.empty() && !page.Done());
+  const auto checkpoint = page.cursor;
+  physical.CancelCreate(33);
+  live.unique_id = 10;
+  live.replacement = true;
+  assert(physical.Put(33, live).ok());
+  assert(physical.Inventory(checkpoint, 1, page).ok() && page.Done());
+  assert(page.units.size() == 1 && page.units[0].id == 22 && page.units[0].creation_tag == 777);
+  assert(physical.Inventory({}, 2, page).ok() && page.units.size() == 2);
+  assert(page.units[0].id == 33 && page.units[0].uid == 10 && !page.units[0].creation_tag);
+  auto bytes = page.Encode();
+  kytestore::protocol::ChunkInventoryPage decoded;
+  assert(kytestore::protocol::ChunkInventoryPage::Decode(bytes, {}, 2, decoded) && decoded.units.size() == 2);
+  bytes.resize(bytes.size() - 1);
+  assert(!kytestore::protocol::ChunkInventoryPage::Decode(bytes, {}, 2, decoded));
+  assert(physical.Inventory({}, 129, page).code == Code::kInvalidArgument);
   std::cout << "PASS owner confinement, growth, stable snapshot high-watermark, versions\n";
   return 0;
 }

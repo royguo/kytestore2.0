@@ -57,7 +57,10 @@ root::Result MetaServer::Bind() {
   }
 #endif
   if (!storage_) return {root::Code::kUnsupported, "missing metadata storage backend"};
-  api_ = std::make_unique<meta::Service>(namespace_id_, *storage_, *membership_, *chunks_, settings_);
+  auto candidate = std::make_unique<meta::Service>(namespace_id_, *storage_, *membership_, *chunks_, settings_);
+  auto authority = candidate->LoadCreationAuthority({namespace_id_, 1'500'000});
+  if (!authority.ok()) return {static_cast<root::Code>(authority.code), authority.message};
+  api_ = std::move(candidate);
   LOG(INFO, "MetaServer bound namespace_id=%llu", static_cast<unsigned long long>(namespace_id_));
   return {};
 }
@@ -120,6 +123,7 @@ Status MetaServer::Start() {
       scheduler_ = std::thread(&MetaServer::RunCatalogLoop, this);
       physical_worker_ = std::thread(&MetaServer::RunPhysicalLoop, this);
       gc_worker_ = std::thread(&MetaServer::RunGcLoop, this);
+      if (settings_.inventory_interval_seconds) inventory_worker_ = std::thread(&MetaServer::RunInventoryLoop, this);
     } catch (const std::exception& e) {
       Stop();
       return {ErrorCode::kStartupFailed, e.what()};
@@ -263,6 +267,58 @@ void MetaServer::RunPhysicalLoop() {
     }
   } while (WaitForMaintenanceTick());
 }
+void MetaServer::RunInventoryLoop() {
+  using namespace std::chrono_literals;
+  // Walk the RS directory in bounded pages, including full disks that decline new placements.
+  // A disk gets at most one network request in flight. Yield between pages and advance past outages.
+  root::DiskPage listing;
+  using Clock = std::chrono::steady_clock;
+  auto next_due = Clock::time_point::max();
+  while (!stopping_) {
+    auto wait = 50ms;
+    if (auto* service = Api()) {
+      std::vector<root::LiveDisk> disks;
+      auto listed = membership_->ListDisks(listing, disks, 1'500'000);
+      if (listed.ok()) {
+        for (const auto& disk : disks) {
+          bool more = true;
+          while (more && !stopping_) {
+            if (!service->YieldToForeground()) {
+              uint64_t retry_us = 0;
+              auto s = service->ReconcileDisk({namespace_id_, 2'000'000}, {{disk.node_id, disk.disk_id}, disk.session},
+                                              more, &retry_us);
+              if (!s.ok() && !retry_us) retry_us = 1'000'000;
+              if (retry_us) next_due = std::min(next_due, Clock::now() + std::chrono::microseconds(retry_us));
+              if (!s.ok()) {
+                LOG_EVERY_N_SECONDS(WARNING, 30, (kytestore::logging::Fields{0, disk.node_id, disk.disk_id}),
+                                    "MS inventory namespace=%llu code=%s detail=%s", (unsigned long long)namespace_id_,
+                                    kytestore_status_label(s.code), s.message.c_str());
+              }
+            }
+            if (more) {
+              std::unique_lock lock(stop_mutex_);
+              if (stop_cv_.wait_for(lock, 50ms, [this] { return stopping_.load(); })) return;
+            }
+          }
+        }
+        if (disks.size() >= listing.limit)
+          listing.after_disk_id = disks.back().disk_id;
+        else {
+          listing.after_disk_id.clear();
+          wait =
+              next_due == Clock::time_point::max()
+                  ? std::chrono::milliseconds(std::chrono::seconds(std::min(settings_.inventory_interval_seconds, 60U)))
+                  : std::max(50ms, std::chrono::duration_cast<std::chrono::milliseconds>(next_due - Clock::now()));
+          next_due = Clock::time_point::max();
+        }
+      } else
+        wait = 5s;
+    } else
+      wait = 1s;
+    std::unique_lock lock(stop_mutex_);
+    if (stop_cv_.wait_for(lock, wait, [this] { return stopping_.load(); })) return;
+  }
+}
 void MetaServer::RunGcLoop() {
   for (;;) {
     auto wait = std::chrono::milliseconds(1000);
@@ -299,7 +355,7 @@ void MetaServer::Stop() noexcept {
     stopping_ = true;
   }
   stop_cv_.notify_all();
-  for (auto* t : {&membership_thread_, &scheduler_, &physical_worker_, &gc_worker_})
+  for (auto* t : {&membership_thread_, &scheduler_, &physical_worker_, &gc_worker_, &inventory_worker_})
     if (t->joinable()) t->join();
   if (api_) api_->StopIdAllocator();
   listener_.Stop();

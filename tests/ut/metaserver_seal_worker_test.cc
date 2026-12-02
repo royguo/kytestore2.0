@@ -92,8 +92,8 @@ class DelayedSeals final : public ChunkControlClient {
     return {};
   }
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override { return {KYTESTORE_UNSUPPORTED}; }
-  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
-                              InventoryPage&) override {
+  Status ListReplicaInventory(const Call&, const DiskSession&, const kytestore::ChunkServerEndpoint&,
+                              const InventoryCursor&, uint32_t, ChunkInventoryPage&) override {
     return {KYTESTORE_UNSUPPORTED};
   }
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }
@@ -132,8 +132,8 @@ class PartialSeals final : public ChunkControlClient {
     return {};
   }
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override { return {KYTESTORE_UNSUPPORTED}; }
-  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
-                              InventoryPage&) override {
+  Status ListReplicaInventory(const Call&, const DiskSession&, const kytestore::ChunkServerEndpoint&,
+                              const InventoryCursor&, uint32_t, ChunkInventoryPage&) override {
     return {KYTESTORE_UNSUPPORTED};
   }
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }
@@ -490,8 +490,8 @@ class ParkedDisks final : public PhysicalWorkQueue, public ChunkControlClient {
     return {};
   }
   Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) override { return {KYTESTORE_UNSUPPORTED}; }
-  Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t, std::optional<uint64_t>, uint32_t,
-                              InventoryPage&) override {
+  Status ListReplicaInventory(const Call&, const DiskSession&, const kytestore::ChunkServerEndpoint&,
+                              const InventoryCursor&, uint32_t, ChunkInventoryPage&) override {
     return {KYTESTORE_UNSUPPORTED};
   }
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }

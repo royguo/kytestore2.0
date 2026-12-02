@@ -191,6 +191,11 @@ static void Test(const std::string& dir) {
 
 void DispositionEncoding() {
   ChunkState state{8192, ChunkStatus::Sealed, 0, 7};
+  // An empty EC unit can outlive its Group and a CS restart. Both recovery paths must
+  // return the original profile so inventory can associate the tag with the correct Group.
+  state.options.replica_type = kytestore::ReplicaType::EcUaw;
+  state.options.ec_shard_index = 5;
+  state.options.preallocate = true;
   state.options.creation_tag = 0xfedcba9876543210ULL;
   state.options.capacity = 16384;
   state.unique_id = 28;
@@ -200,6 +205,7 @@ void DispositionEncoding() {
   ChunkMetaCheckpointFormat::EncodeRecord(checkpoint.data(), 42, state.JournaledState());
   KVRecord decoded;
   assert(ChunkMetaCheckpointFormat::DecodeRecord(checkpoint, decoded));
+  assert(decoded.state.options == state.options);
   assert(decoded.state.WasSealed() && decoded.state.length == 8192 && decoded.state.ReadableEnd() == kPayloadBytes);
   JournalRecord record{8, 42, state.length, 0, state.status, state.options};
   record.unique_id = state.unique_id;
@@ -208,7 +214,7 @@ void DispositionEncoding() {
   JournalFormat::Encode(block, disk, record);
   JournalRecord replay;
   assert(JournalFormat::Decode(block.data(), disk, 8, replay) && replay.status == state.status &&
-         replay.options.creation_tag == state.options.creation_tag && replay.read_limit == state.read_limit);
+         replay.options == state.options && replay.read_limit == state.read_limit);
   auto prior = std::optional{state};
   replay.read_limit = UINT64_MAX;
   assert(ChunkJournalReader::Apply(prior, replay).code == Code::kCorruption);

@@ -10,7 +10,7 @@ class IoDeadline {
   IoDeadline() = default;
   explicit IoDeadline(uint64_t timeout_us) {
     const auto now = kytestore::SystemUtil::MonotonicMicros();
-    expires_ = now + std::min(timeout_us, UINT64_MAX - now);
+    expires_ = kytestore::SystemUtil::DeadlineAfter(now, timeout_us);
   }
   uint64_t Remaining() const {
     if (expires_ == UINT64_MAX) return UINT64_MAX;

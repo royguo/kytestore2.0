@@ -70,6 +70,14 @@ std::string Service::WorkMetricsText() const {
   return out.Finish();
 }
 void Service::WorkMetrics(protocol::OpenMetricsCounters& out) const {
+  out.Family("kytestore_metaserver_inventory_pages");
+  out.Sample(inventory_pages_.load());
+  out.Family("kytestore_metaserver_inventory_units");
+  out.Sample(inventory_units_.load());
+  out.Family("kytestore_metaserver_inventory_orphans");
+  out.Sample(inventory_orphans_.load());
+  out.Family("kytestore_metaserver_inventory_failures");
+  out.Sample(inventory_failures_.load());
   constexpr std::array outcomes{"complete", "retry", "unconfirmed", "obsolete", "awaiting_reconciliation"};
   out.Family("kytestore_metaserver_physical_work_attempts");
   for (size_t i = 0; i < ReplicaWork::Count; ++i)

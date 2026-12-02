@@ -44,6 +44,10 @@ class InternalChunkClient final {
   Result ReadIntoV(uint64_t id, uint64_t offset, std::span<const iovec> buffers) {
     return rpc_.ReadIntoV(id, offset, buffers);
   }
+  Result Inventory(const kytestore::protocol::InventoryCursor& cursor, uint32_t limit,
+                   kytestore::protocol::ChunkInventoryPage& page) {
+    return rpc_.Inventory(cursor, limit, page);
+  }
   Result GetInfo(uint64_t id, ChunkInfo& info, uint64_t creation_tag = 0) {
     return rpc_.GetInfo(id, info, creation_tag);
   }

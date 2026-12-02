@@ -5,6 +5,7 @@
 
 #include "kyte/meta/types.h"
 #include "kytestore/client/types.h"
+#include "kytestore/protocol/chunk_inventory.h"
 
 namespace kyte::meta {
 struct DiskSession {
@@ -223,18 +224,20 @@ class MaintenanceClient {
                             const WorkEvidence&) = 0;
 };
 
-struct InventoryPage {
-  uint64_t scan_generation = 0;                 // Inventory scan generation echoed across pages.
-  std::vector<ReplicaObservation> replicas;     // Bindings observed on this page.
-  std::optional<uint64_t> next_after_chunk_id;  // Absent only on the final page.
-};
+using kytestore::protocol::ChunkInventoryPage;
+using kytestore::protocol::InventoryCursor;
+using kytestore::protocol::InventoryUnit;
 
 // Outbound MS-to-CS operations. Existing CS methods serve Seal, Trim and Delete.
 class ReplicaInspectionClient {
  public:
   virtual ~ReplicaInspectionClient() = default;
   virtual Status FenceTail(const Call&, const FenceRequest&, FenceReceipt&) = 0;
-  virtual Status ListReplicaInventory(const Call&, const DiskSession&, uint64_t scan_generation,
-                                      std::optional<uint64_t> after_chunk_id, uint32_t limit, InventoryPage&) = 0;
+  virtual Status ListReplicaInventory(const Call&, const DiskSession&, const kytestore::ChunkServerEndpoint&,
+                                      const InventoryCursor&, uint32_t limit, ChunkInventoryPage&) = 0;
+  // Verify the observed tag and UID again on the bound disk before applying a conditional Delete.
+  virtual Status RemoveInventoryUnit(const Call&, const DiskSession&, const InventoryUnit&) {
+    return {KYTESTORE_UNSUPPORTED, "inventory cleanup is unavailable"};
+  }
 };
 }  // namespace kyte::meta
