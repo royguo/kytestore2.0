@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 5ecd3ae, PostgreSQL schema 29 | [Group-local physical Seal claims on 100 storage nodes](#group-seal-claim-workers) | 2026-12-02 |
 | 5cb35e8, PostgreSQL schema 28 | [One MS serving 100 storage nodes and the catalog cost per operation](#hundred-storage-nodes) | 2026-12-02 |
 | 85ae05f and aa1deab, PostgreSQL schema 28 | [First OpenWrite with the selected Sync, Close and Seal changes](#first-openwrite-review) | 2026-12-02 |
 | afa47fe service, 8674eef driver, PostgreSQL schema 28 | [Atomic batch Sync and single-node capacity under concurrent writers and readers](#private-sync-capacity) | 2026-12-02 |
@@ -56,6 +57,125 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="group-seal-claim-workers"></a>
+
+## Concurrent Group Seal claims on 100 storage nodes
+
+On December 2, 2026, main at `af53899` and candidate `5ecd3ae` ran the same EC_UAW 4+2
+workload on one 32-vCPU Xeon Platinum 8582C VM, using Clang 16, libc++, and PostgreSQL 15.19
+with PGDATA and WAL on tmpfs. Each fresh primary used fsync, synchronous commit, 512 MiB of
+shared buffers and a 1 GiB WAL target. The RS registered 100 nodes with 16 disks each. Clients
+sent real loopback RPCs to the MS. The CS dependency returned a per-slot proof after the configured
+delay. Every completed run checked the published Blob EOF, all Groups and every durable slot.
+A separate SPDK AIO case suspended and resumed a real CS.
+
+At 800 new 4 GiB Blobs/s, 16 Groups per Blob and eight physical slots per Group, the target is
+102,400 durable Seals/s. The foreground interval runs through the last Close. Its Seal rate counts
+only receipts already committed by that point. The whole-run rate includes the additional time
+required to finish the physical backlog. The tests used 64 clients, 24 foreground RPC workers,
+24 foreground PG connections and 128 physical RPC lanes per MS. Each claimant can overlap two PG
+sessions. The candidate keeps one Photon I/O owner and two outstanding packets per target disk.
+The [trial data](samples/metaserver/5ecd3ae-group-claim-workers.csv) include foreground and drain
+CPU, WAL volume, last-Close backlog and final catalog maintenance counts.
+
+### Matched high-load comparison
+
+Each trial offered 800 Blobs/s for 8,192 Blobs, with zero simulated CS delay. The number after
+the revision is the number of SQL claimants per MS.
+
+| Trial | Foreground Blobs/s | Close p99 (ms) | Seals/s during foreground | Seals/s including drain | Pending at last Close | Drain (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Main, 1 | 799.05 | 11.53 | 16,927 | 21,992 | 875,008 | 37.43 |
+| Main, 1, repeat | 799.21 | 12.06 | 17,267 | 21,297 | 871,552 | 38.98 |
+| Candidate, 1 | 799.15 | 13.12 | 16,442 | 21,178 | 880,000 | 39.26 |
+| Candidate, 2, fresh-database repeat | 799.09 | 13.64 | 30,387 | 34,991 | 737,000 | 19.71 |
+| Candidate, 4 | 798.99 | 15.33 | 46,602 | 43,833 | 570,680 | 13.67 |
+| Candidate, 4, repeat | 798.82 | 15.47 | 48,777 | 44,776 | 548,268 | 13.16 |
+| Candidate, 8, fresh-database repeat | 799.05 | 16.88 | 31,947 | 32,376 | 720,991 | 22.13 |
+| Candidate, 16 | 798.92 | 33.60 | 16,312 | 28,724 | 881,291 | 26.25 |
+
+Four claimants sustained 43,833–44,776 Seals/s including drain, about twice the mainline rate.
+During the foreground interval they committed 45.5–47.6% of the modeled 102,400 slots/s.
+Close p99 increased from 11.53–12.06 ms to 15.33–15.47 ms. In the first matched pair,
+trial-wide WAL grew from 3.18 to 3.67 GiB, including warmup, foreground work and catalog maintenance.
+With the default single claimant the candidate also maintains the new partial index and measured
+13.12 ms Close p99. The timings alone cannot isolate the cost of that index.
+
+Keep this candidate on the experiment branch pending a decision on the foreground latency budget.
+Four claimants gave the highest completion rate tested. Doubling the trial to 16,384 Blobs left
+1,030,954 of 2,097,152 Seals pending at the last Close. This setting still needs more time to
+complete each burst than the full-write model allows between bursts.
+
+### Other offered rates and failures
+
+The candidate rows used four claimants per MS.
+
+| Trial | Foreground Blobs/s | Close p99 (ms) | Seals/s during foreground | Seals/s including drain | Pending at last Close | Drain (s) |
+|---|---:|---:|---:|---:|---:|---:|
+| Main, 96 Blobs/s, 2,048 Blobs | 95.98 | 12.86 | 12,273 | 12,226 | 256 | 0.10 |
+| 96 Blobs/s, 2,048 Blobs | 95.96 | 13.12 | 12,246 | 12,179 | 760 | 0.18 |
+| 256 Blobs/s, 8,192 Blobs | 255.94 | 11.61 | 32,370 | 31,531 | 12,388 | 1.25 |
+| 800 Blobs/s, 16,384 Blobs | 799.43 | 14.86 | 52,018 | 39,801 | 1,030,954 | 32.19 |
+| 800 Blobs/s, 4,096 Blobs, 1.5 ms/CS packet | 797.91 | 14.41 | 26,454 | 30,166 | 388,450 | 12.25 |
+| Two MS, 256 Blobs/s, 4,096 Blobs, 1.5 ms/CS packet | 255.86 | 11.72 | 32,562 | 31,876 | 2,976 | 0.44 |
+
+The first two- and eight-claimant trials stopped on a foreground `CreateBlob Busy/Conflict`.
+Both configurations completed on fresh databases. Both mainline trials completed and also recorded
+SQLSTATE 40001 during foreground work. The study does not establish which change caused the two
+client-visible conflicts. The CSV records incomplete trials with empty throughput fields. The
+PostgreSQL Create regression forces a serialization failure and checks that replay on another MS
+yields one Blob and one name.
+
+An earlier trial hashed individual Group IDs. Eight claimants completed 27,073 Seals/s at
+16.99 ms Close p99. A separate four-claimant profiling run also stopped on CreateBlob Busy/Conflict.
+In two 4,096-Blob diagnostic runs with 526,336 slots including warmup, the receipt ticket SELECT
+used 3.76 million shared-buffer hits on main and 29.02 million with eight Group-bucket claimants.
+Its cumulative execution time rose from 3.49 to 33.62 seconds across all sessions.
+PostgreSQL used the Group-bucket index for due tasks and primary keys for receipt validation.
+These measurements identify extra database work as concurrency increases. Establishing the
+standalone PG throughput ceiling requires a separate test.
+
+In the four-CS SPDK AIO test, one CS process was suspended. Two healthy Replica3 slots confirmed
+in 144 ms. After resumption the remaining slot confirmed in 13 ms, and the client verified the
+contents of all 4,096 bytes.
+
+### Code boundaries and checks
+
+```text
+include/kyte/meta/group_claim_policy.h             GroupClaimPolicy defines the stable catalog bucket.
+src/metaserver/background/
+  work_claim.{h,cc}                               WorkClaimSweep rotates cursors. Service locks and grants tickets.
+  physical_admission.{h,cc}                       PhysicalAdmission owns process-wide disk and pressure limits.
+  physical_worker.cc                              PhysicalWorker assigns the shared Photon lanes and collects results.
+  physical_receipt_writer.h                       PhysicalReceiptWriter commits one page while the next claim proceeds.
+src/metaserver/sql/physical_tasks.cc               PhysicalTasks owns the PostgreSQL due index and task row encoding.
+src/metaserver/seal_receipts.cc                    Service validates generation, disk binding, revision and EOF.
+```
+
+`GroupClaimPolicy` maps a Group to
+`SplitMix64::Mix(group_id / 256) % 16`. Each coordinator rotates its buckets after a page and
+retains the time ceiling and cursor of each finite sweep. A provisional disk permit travels with
+the packet from planning to completion and is released on rollback, uncertain commit or shutdown.
+A missing COMMIT response dispatches no packet. A peer can regrant after expiry, and only the
+current generation can publish a new durable slot. The single-worker configuration retains the
+global due-time scan. All configurations maintain the new partial index, including those running
+one claimant. The logical-store fallback can scan a superset and advances over skipped rows.
+
+The standard suite covers uneven assignments, shared disk permits, a failed grant COMMIT reply,
+partial and late proofs, MS replacement with a different worker count, a stalled disk, and proof
+replay. A two-connection PostgreSQL test holds the tickets for one bucket and requires an
+independent transaction to lock the other bucket before the first transaction finishes.
+All 72 unit cases and the five chaos
+suites passed locally with Clang and libc++. The networked MS ran its production receipt validation
+and stored the final maps and proofs in PostgreSQL.
+[Claim and admission tests](../../tests/ut/metaserver_group_claim_test.cc) · [PostgreSQL lock and replay tests](../../tests/ut/postgres_metastore_test.cc)
+
+Run the high-load trials with the command below for the baseline and add
+`--physical-claim-workers=4` for the candidate. Set the worker count to reproduce each variant.
+The real-CS test accepts `--scenario outage --physical-claim-workers 4` and paths to the build,
+scratch directory and output directory.
+[100-node benchmark command](#hundred-storage-nodes) · [SPDK AIO test driver](../../tests/benchmarks/metaserver_seal_aio.py)
 
 <a id="hundred-storage-nodes"></a>
 
