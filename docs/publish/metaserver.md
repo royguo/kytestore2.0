@@ -533,6 +533,12 @@ until the original grant expires. Closing one of several handles leaves the shar
 Session that still owns Blobs queues immediate writer fencing through catalog maintenance. The same fencing path
 repairs abandoned leases. [Session transitions](../../src/metaserver/service.cc) · [Writer Close](../../src/metaserver/lifecycle.cc)
 
+For each Session in a due page, PostgreSQL looks up its exact ticket and encoded Session body and
+checks the first key in its Blob-owner range. A live owner, a different body or a locked row leaves
+the Session available for rechecking. The same statement removes the locked bodies and tickets and
+checks both deletion counts. A rollback preserves both rows. If the commit reply is lost, the next
+scan observes the durable result. [Session collection](../../src/metaserver/sql/session_gc.cc)
+
 A retired Group keeps a catalog membership anchor until GC has checked its mappings and outstanding physical obligations. Physical tickets disappear only after those dependencies clear. Back up the three tables together with the catalog, allocator and schema metadata. [Physical storage](../../src/metaserver/sql/physical_tasks.cc) · [Catalog and GC storage](../../src/metaserver/sql/catalog_tasks.cc)
 
 | Setting or limit | Behavior |

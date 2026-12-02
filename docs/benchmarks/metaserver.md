@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 607eb5c, 4956f62 and a60cc7b, PostgreSQL schema 29 | [Closed writer Session turnover and the 100-node Seal budget](#closed-session-turnover) | 2026-12-02 |
 | df41a9d, PostgreSQL schema 29 | [Single-MS disk throughput and Session maintenance budget](#single-ms-disk-budget) | 2026-12-02 |
 | 5ecd3ae, PostgreSQL schema 29 | [Group-local physical Seal claims on 100 storage nodes](#group-seal-claim-workers) | 2026-12-02 |
 | 5cb35e8, PostgreSQL schema 28 | [One MS serving 100 storage nodes and the catalog cost per operation](#hundred-storage-nodes) | 2026-12-02 |
@@ -58,6 +59,126 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="closed-session-turnover"></a>
+
+## Closed writer Session turnover and the 100-node Seal budget
+
+On December 2, 2026 we tested main at `607eb5c`, batched Session collection at `4956f62` and the
+final key-driven PostgreSQL plan at `a60cc7b` on the same 32-vCPU host. Each full
+16-disk node at 3 GiB/s of physical writes per SSD supplies 32 GiB/s of user data with full EC_UAW
+4+2 stripes. A 4 GiB Blob uses sixteen 256 MiB Groups. Each Group needs six data/parity Seals and two
+redo Seals. The redo slots contribute to the Seal count even for the full-stripe workload. At 100 nodes
+the control plane must admit **800 fresh writers/s**, publish **12,800 Groups/s** and durably confirm
+**102,400 physical Seals/s** while both maintenance queues remain bounded. Partial stripes, shorter
+Blobs or a different per-disk write rate change this budget.
+
+### Mixed foreground and background traffic
+
+One MS served 64 clients with 24 foreground RPC workers and 24 foreground PostgreSQL connections.
+PostgreSQL 15.19 used a fresh catalog on tmpfs, 512 MiB of shared buffers, synchronous commits and
+fsync. The benchmark registered 100 storage nodes with 16 disk identities each. A simulated CS added
+1.5 ms per packet. Four physical claim workers shared a depth of 128. Each run warmed 16 Blobs and
+then created and closed 16,384 more. The driver checked the published EOFs, all 262,144 Group
+mappings and 2,097,152 durable Seal results. The candidate runs also checked that Session bodies
+and both maintenance queues eventually reached zero. User data and physical SSD bandwidth were
+represented by the Group evidence. [Mixed workload and full-map checks](../../tests/benchmarks/metaserver_node_bench.cc)
+
+| Revision | Offered Blobs/s | Admitted Blobs/s | Close p99 | Seals/s during writers | Pending Seals at last Close | Seal drain |
+|---|---:|---:|---:|---:|---:|---:|
+| Main `607eb5c` | 800 | 799.52 | 12.91 ms | 32,581 | 1,429,422 | 45.76 s |
+| Intermediate `4956f62` | 800 | 799.51 | 14.15 ms | 31,522 | 1,451,099 | 47.36 s |
+| Final `a60cc7b`, trial 1 | 800 | 799.49 | 13.83 ms | 31,587 | 1,449,753 | 46.17 s |
+| Final `a60cc7b`, trial 2 | 800 | 799.49 | 13.55 ms | 32,025 | 1,440,774 | 46.14 s |
+| Final `a60cc7b` | 192 | 191.98 | 11.71 ms | 24,472 | 8,595 | 1.79 s |
+
+The Seal rate during writers is the number of durable confirmations at the last Close divided by
+the foreground duration. At 800 arrivals/s that interval was 20.50 s. Reaching the target would require
+**3.20–3.24 times** the final trials' observed concurrent Seal rate. At the 24-node equivalent load the
+foreground ran for 85.35 s and the remaining Seals drained in 1.79 s. The high-rate trials correspond
+to 30.8–31.3 full nodes for the Seal stage alone. A production sizing decision also requires stable queue
+age with sustained traffic, a persistent primary and a measured CS network latency distribution.
+The high-rate trials saw Close p99 increase by 0.64–0.93 ms and concurrent Seal throughput decrease
+by 1.7–3.0% versus the single baseline. Each row is one finite trial. [Measured rates, queue sizes and CPU](samples/metaserver/a60cc7b-session-and-seal-capacity.csv)
+
+At 800 arrivals/s the baseline still had 14,752 expiry entries and 1,632 GC entries at the end
+of verification. The intermediate version's oldest sampled eligible GC ticket reached 78.2 s,
+and the MS logged GC transaction deadlines. In the two final high-rate trials the oldest sampled
+eligible ticket reached 58.7 s and 0.69 s. Neither trial logged a GC transaction deadline. The
+second reported a transient pool wait and retried. At 192 arrivals/s the sampled age reached 56.7 s.
+An empty due page after collecting the warmup Sessions can put the worker to sleep for its configured
+60 s idle interval. After Group verification the high-rate trials needed 30.13 s and 0.02 s to confirm
+that every Session body and both queues had drained. The moderate trial needed 25.13 s. Those waits are
+outside the foreground and physical drain times. [Sampled times and due counts](samples/metaserver/a60cc7b-mixed-session-queues.csv)
+
+Across the first final high-rate run, including drain, the worker sent 1,939,999 packets for
+2,097,152 slots, averaging 1.081 slots per packet. Only 14.6% of slots traveled in a multi-slot packet.
+PostgreSQL used 12.50 cores and the
+MS used 2.26 cores during the foreground interval. A fully occupied depth of 128 with exactly 1.5 ms
+per packet would need at least 1.20 slots per packet to reach 102,400/s, even before paying claim,
+scheduling and receipt costs. The next experiment should measure packet formation and durable receipt
+processing separately at matched offered rates. [Physical executor](../../src/metaserver/background/physical_executor.cc)
+
+### Cost and safety of Session collection
+
+A final owner Close transfers the existing Session deadline into the GC queue in the same transaction.
+PostgreSQL performs the Session update, expiry removal and ticket insert in one DML statement. The
+collector takes up to 256 due entries from `ms_task_gc_due`. Sessions and their owner ranges use the
+catalog primary key. Once the collector locks the exact body and ticket it removes both together.
+The test measured one transaction and nine libpq sends, including connection reset, for both two and
+256 eligible Sessions. The change reuses schema 29 and its existing indexes. [SQL and ownership checks](../../src/metaserver/sql/session_gc.cc) · [PostgreSQL regressions](../../tests/ut/postgres_session_gc_test.cc)
+
+A second trial of `4956f62` exposed a plan change before the first automatic catalog analysis.
+PostgreSQL estimated one GC ticket for the namespace and kind. The catalog contained 16,400, so it
+scanned those tickets before matching the 256 input IDs. The resulting GC transaction repeatedly
+exceeded its 1.5 s budget. At `a60cc7b` each selected Session drives an exact ticket and record
+lookup. The primary-key range lookup stops at the first Blob owner. Both deletes take only the
+locked tuple IDs. A unit test creates two disposable tables with 16,384 unrelated rows each and
+checks the number of tuples visited inside the transaction. It reproduced the excessive reads on
+the earlier revision and passes on the final query. [PostgreSQL regression](../../tests/ut/postgres_session_gc_test.cc)
+
+With current catalog statistics, a probe populated one million unrelated operation-shaped records,
+80,000 Session records and 80,000 tickets. Discovering 256 due rows took 0.180 ms. Validating and
+removing them took 3.034 ms, compared with 3.335 ms for the preceding query. Each timing covers one
+warm plan and excludes transport, commit and audit emission. [Final PostgreSQL plan](samples/metaserver/a60cc7b-session-gc-plan.txt) · [Earlier plan](samples/metaserver/4956f62-session-gc-plan.txt)
+
+The Session-only driver used 32 clients and standalone RS and MS processes with real RPC and PostgreSQL
+on tmpfs with 32 MiB shared buffers. Each client created and explicitly closed a fresh Session.
+The driver checked uniqueness of every granted ID. The two short runs used the same 4 s lease and
+2 s idle GC period so the comparison includes several collection cycles.
+
+| Revision | Sessions and lease | Session lifecycles/s | CloseSession p99 | Durable Session bodies at final check | Time from start to final check |
+|---|---|---:|---:|---:|---:|
+| Main `607eb5c` | 32,000, 4 s | 799.958 | 4.39 ms | 31,360 | 44.85 s |
+| Candidate `a60cc7b` | 32,000, 4 s | 799.939 | 3.99 ms | 0 | 44.45 s |
+| Candidate `a60cc7b` | 192,000, 60 s | 799.992 | 4.15 ms | 0 | 300.81 s |
+
+The last run used the default 60 s lease and 60 s idle collection interval. It admitted writers for
+240 s. The scheduled CreateSession-to-CloseSession p99 was 6.70 ms, including client scheduling.
+About 48,000 retained Sessions correspond to one minute of grants at 800/s. The oldest sampled
+**eligible** ticket peaked at 0.655 s (527 tickets). From 90 s to the last writer, no sample exceeded
+42 eligible tickets or 53 ms in age. Both queues and the Session bodies reached zero about one lease
+after admissions ended. [Trial summaries](samples/metaserver/a60cc7b-session-turnover.csv) · [Queue samples](samples/metaserver/a60cc7b-session-queues.csv)
+
+The standard PostgreSQL tests cover a competing first collector, an owner attaching while the last
+handle closes, a late renewal, duplicate requests across MS instances, a lost commit response,
+unsigned Session IDs and a suppressed ticket delete. They verify that a failed removal preserves
+both the record and the ticket. [Session and collector tests](../../tests/ut/postgres_session_gc_test.cc) · [Shared-owner race](../../tests/ut/postgres_metastore_test.cc) · [Expiry tests](../../tests/ut/metadata_gc_test.cc)
+
+To repeat the mixed and Session-only measurements, set `BUILD` to a Release build containing
+`metaserver_node_bench` and the server executables. Each command creates a disposable PostgreSQL
+catalog. Choose new output filenames for each trial.
+
+```sh
+python3 tests/benchmarks/metaserver_node_postgres.py --build "$BUILD" --workload mixed \
+  --storage-nodes 100 --clients 64 --blobs 16384 --warmup-blobs 16 --arrival-blobs-per-second 800 \
+  --rpc-workers 24 --ms-pool-size 24 --physical-claim-workers 4 --physical-max-inflight 128 \
+  --disk-delay-us 1500 --groups-per-blob 16 --group-window 16 --stripe-kib 512 \
+  --pg-shared-buffers-mib 512 --pg-max-wal-mib 1024 --rounds 1 --verify-session-gc --output mixed.csv
+python3 tests/ut/with_postgres.py python3 tests/benchmarks/metaserver_session_postgres.py \
+  --server-build "$BUILD" --driver "$BUILD/metaserver_node_bench" --count 192000 --rate 800 \
+  --lease-ms 60000 --gc-interval 60 --sample-seconds 3 --require-drain --output sessions.csv
+```
 
 <a id="single-ms-disk-budget"></a>
 

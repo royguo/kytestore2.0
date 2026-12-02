@@ -1,0 +1,81 @@
+Limit  (cost=0.42..18.12 rows=256 width=23) (actual rows=256 loops=1)
+  Buffers: shared hit=262
+  ->  LockRows  (cost=0.42..5532.52 rows=79984 width=23) (actual rows=256 loops=1)
+        Buffers: shared hit=262
+        ->  Index Scan using ms_task_gc_due on ms_task_gc  (cost=0.42..4732.68 rows=79984 width=23) (actual rows=256 loops=1)
+              Index Cond: ((namespace_id = '7'::numeric) AND (ROW(available_at_us, object_id, object_kind) >= ROW('0'::numeric, '0'::numeric, 0)) AND (ROW(available_at_us, object_id, object_kind) <= ROW('100000'::numeric, '999999'::numeric, 6)))
+              Buffers: shared hit=6
+Planning:
+  Buffers: shared hit=43 read=2 written=2
+Planning Time: 0.138 ms
+Execution Time: 0.180 ms
+Append  (cost=4925.65..4944.09 rows=257 width=32) (actual rows=256 loops=1)
+  Buffers: shared hit=4831 read=33 dirtied=33 written=33
+  CTE ready
+    ->  Nested Loop  (cost=0.86..4835.18 rows=256 width=44) (actual rows=256 loops=1)
+          Buffers: shared hit=3295 read=33 dirtied=33 written=33
+          ->  Function Scan on w  (cost=0.02..2.58 rows=256 width=192) (actual rows=256 loops=1)
+          ->  Subquery Scan on r  (cost=0.84..18.87 rows=1 width=12) (actual rows=1 loops=256)
+                Buffers: shared hit=3295 read=33 dirtied=33 written=33
+                ->  Limit  (cost=0.84..18.86 rows=1 width=24) (actual rows=1 loops=256)
+                      Buffers: shared hit=3295 read=33 dirtied=33 written=33
+                      ->  LockRows  (cost=0.84..18.86 rows=1 width=24) (actual rows=1 loops=256)
+                            Buffers: shared hit=3295 read=33 dirtied=33 written=33
+                            ->  Nested Loop  (cost=0.84..18.85 rows=1 width=24) (actual rows=1 loops=256)
+                                  Buffers: shared hit=2783 read=33 written=33
+                                  ->  Index Scan using ms_task_gc_due on ms_task_gc t  (cost=0.42..10.39 rows=1 width=11) (actual rows=1 loops=256)
+                                        Index Cond: ((namespace_id = '7'::numeric) AND (available_at_us = w.due) AND (object_id = w.id) AND (object_kind = '1'::smallint))
+                                        Filter: ((SubPlan 1) IS NULL)
+                                        Buffers: shared hit=1792
+                                        SubPlan 1
+                                          ->  Limit  (cost=0.43..1.94 rows=1 width=22) (actual rows=0 loops=256)
+                                                Buffers: shared hit=768
+                                                ->  Index Only Scan using ms_records_pkey on ms_records o  (cost=0.43..8194.24 rows=5400 width=22) (actual rows=0 loops=256)
+                                                      Index Cond: ((namespace_id = t.namespace_id) AND (record_key >= $3) AND (record_key <= $4))
+                                                      Heap Fetches: 0
+                                                      Buffers: shared hit=768
+                                  ->  Index Scan using ms_records_pkey on ms_records s  (cost=0.43..8.45 rows=1 width=11) (actual rows=1 loops=256)
+                                        Index Cond: ((namespace_id = '7'::numeric) AND (record_key = w.key))
+                                        Filter: (body = w.body)
+                                        Buffers: shared hit=991 read=33 written=33
+  CTE removed
+    ->  Delete on ms_records  (cost=5.13..45.23 rows=10 width=6) (actual rows=256 loops=1)
+          Buffers: shared hit=768
+          InitPlan 3 (returns $10)
+            ->  CTE Scan on ready ready_1  (cost=0.00..5.12 rows=256 width=6) (actual rows=256 loops=1)
+          ->  Tid Scan on ms_records  (cost=0.01..40.11 rows=10 width=6) (actual rows=256 loops=1)
+                TID Cond: (ctid = ANY ($10))
+                Buffers: shared hit=256
+  CTE finished
+    ->  Delete on ms_task_gc  (cost=5.13..45.23 rows=10 width=6) (actual rows=256 loops=1)
+          Buffers: shared hit=768
+          InitPlan 5 (returns $13)
+            ->  CTE Scan on ready ready_2  (cost=0.00..5.12 rows=256 width=6) (actual rows=256 loops=1)
+          ->  Tid Scan on ms_task_gc  (cost=0.01..40.11 rows=10 width=6) (actual rows=256 loops=1)
+                TID Cond: (ctid = ANY ($13))
+                Buffers: shared hit=256
+  ->  CTE Scan on ready  (cost=0.00..5.12 rows=256 width=32) (actual rows=256 loops=1)
+        Buffers: shared hit=3295 read=33 dirtied=33 written=33
+  ->  Result  (cost=12.02..12.03 rows=1 width=32) (actual rows=0 loops=1)
+        One-Time Filter: (($16 <> $17) OR ($18 <> $19))
+        Buffers: shared hit=1536
+        InitPlan 7 (returns $16)
+          ->  Aggregate  (cost=0.23..0.24 rows=1 width=8) (actual rows=1 loops=1)
+                Buffers: shared hit=768
+                ->  CTE Scan on removed  (cost=0.00..0.20 rows=10 width=0) (actual rows=256 loops=1)
+                      Buffers: shared hit=768
+        InitPlan 8 (returns $17)
+          ->  Aggregate  (cost=5.76..5.77 rows=1 width=8) (actual rows=1 loops=1)
+                ->  CTE Scan on ready ready_3  (cost=0.00..5.12 rows=256 width=0) (actual rows=256 loops=1)
+        InitPlan 9 (returns $18)
+          ->  Aggregate  (cost=0.23..0.24 rows=1 width=8) (actual rows=1 loops=1)
+                Buffers: shared hit=768
+                ->  CTE Scan on finished  (cost=0.00..0.20 rows=10 width=0) (actual rows=256 loops=1)
+                      Buffers: shared hit=768
+        InitPlan 10 (returns $19)
+          ->  Aggregate  (cost=5.76..5.77 rows=1 width=8) (actual rows=1 loops=1)
+                ->  CTE Scan on ready ready_4  (cost=0.00..5.12 rows=256 width=0) (actual rows=256 loops=1)
+Planning:
+  Buffers: shared hit=80 read=4 written=4
+Planning Time: 0.669 ms
+Execution Time: 3.034 ms

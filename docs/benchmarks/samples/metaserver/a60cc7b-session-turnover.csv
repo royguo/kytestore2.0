@@ -1,0 +1,4 @@
+revision,sample,sessions,lease_s,idle_gc_interval_s,foreground_s,lifecycles_per_s,close_session_p99_ms,scheduled_lifecycle_p99_ms,max_sample_due_expiry_while_writing,max_sample_due_gc_while_writing,max_sample_gc_age_while_writing_s,last_sample_s,expiry_rows_at_end,gc_rows_at_end,durable_sessions_at_end
+607eb5c,main-accelerated,32000,4,2,40.0021,799.958,4.3909,6.804,30286,32,1.399,44.846,31328,32,31360
+a60cc7b,candidate-accelerated,32000,4,2,40.0031,799.939,3.9864,6.689,0,56,0.069,44.45,0,0,0
+a60cc7b,candidate-default,192000,60,60,240.002,799.992,4.1502,6.695,0,527,0.655,300.806,0,0,0
