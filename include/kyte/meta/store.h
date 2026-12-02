@@ -341,7 +341,8 @@ class Transaction {
 class MetadataStore {
  public:
   // ClaimWork only selects due tickets and changes their claims. It may skip busy tickets and observe
-  // concurrent enqueues on the next poll. WriterPublication locks the rows that protect a confirmed Sync or Close.
+  // concurrent enqueues on the next poll. WriterPublication serializes private grants and confirmed writer
+  // barriers on their owning rows.
   enum class Access {
     Read,
     Write,

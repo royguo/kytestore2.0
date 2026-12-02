@@ -107,9 +107,11 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     return blob && guard(tx, *blob);
   };
   if (before) {
-    auto s = Transact(m.call, Access::Read, [&](Transaction& tx) {
+    // Placement is advisory. Recheck eligibility under the Blob lock after external discovery.
+    auto s = Transact(m.call, guard ? Access::ReadMap : Access::Read, [&](Transaction& tx) {
       auto result = replay(tx);
       if (result.ok() && !completed && inputs) result = inputs(tx);
+      if (result.ok() && !completed && guard && !eligible(tx)) guard = nullptr;
       return result;
     });
     if (!s.ok()) return s;

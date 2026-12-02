@@ -331,9 +331,12 @@ The SDK assigns one operation ID per metadata mutation and reuses it across retr
 
 PostgreSQL and InnoDB use the catalog primary key `(namespace_id, record_key)`. The binary key orders record type, unsigned owner, unsigned index and exact name bytes. The catalog stores names, Blobs, Groups, mappings, Sessions and operation receipts. PostgreSQL stores physical work in `ms_task_chunk_lifecycle`, with separate tables for catalog maintenance and metadata GC. Point reads use the owning table's key. Range scans use its index ordering. The access mode determines the locks taken by each backend. Each versioned catalog body includes a CRC32C over its namespace, key and payload. A damaged or misplaced body returns `Corruption`. A missing SQL table returns `Unavailable`. A missing business key can return `NotFound` only after a successful database read.
 
-OpenWrite grants writer ownership in a serializable transaction, including the first grant on an empty
-Blob. MS computes placement before this transaction and checks the current Blob and live Session before
-assigning the writer epoch and its Group window. Every grant locks the Session before adding an owner.
+With private Group windows enabled, PostgreSQL can grant the first writer on a newly created Blob
+under `READ COMMITTED`. OpenWrite reads placement inputs from a snapshot and computes placement
+outside the write transaction. It then reserves the operation ID, locks the Blob, rechecks its
+initial map, empty grant history and lack of an owner, and verifies the live Session under lock
+before committing the epoch and Group window. A competing grant or an existing ownership history
+uses the serializable decision path. Every grant locks the Session before adding an owner.
 When Close checks for the last owner under that lock, it sees previously committed grants to sibling Blobs.
 [Writer grants](../../src/metaserver/groups.cc)
 

@@ -64,7 +64,8 @@ On December 2, 2026, both builds used row-locked private Group publication at Sy
 the native MS heap and one overlapping page of physical Seal receipts. The selected build
 (`85ae05f`) grants the first writer in its normal serializable transaction. The experimental build
 (`aa1deab`) also uses a placement snapshot and a row-locked grant for a newly created Blob.
-One successful OpenWrite RPC grants the same Group window in both builds.
+One successful OpenWrite RPC grants the same Group window in both builds. Main subsequently adopted
+the first-writer path tested in the experimental build.
 
 One MS and one RS served real loopback RPCs with native PostgreSQL 15.19 on tmpfs. The 32-vCPU
 Xeon 8582C VM ran both Clang 16/libc++ Release builds with all CPUs available. PostgreSQL used
@@ -461,7 +462,7 @@ Group under its lock and exercise concurrent inspection, truncation, session exp
 |---|---|---|---|
 | Guarded Close `c0863c0` | Independent writers, confirmed private Groups | 97.4% lower Close p99 at 96/s | Evaluate independently. The operation, Blob, live Session and Groups are protected until commit. Uncertain and rejected decisions use the existing serializable path. |
 | Native MS heap `f9c2af9` | 64 callers, 24 workers/PG sessions, 2,048 unpaced lifecycles | 658 to 932 Blobs/s, MS foreground CPU from 8.33 to 4.73 cores | Keep the configured allocator. The standalone MS has no process heap ceiling. CS still enforces its budget. |
-| First private writer `1eec55c` | Same unpaced geometry on the native heap | 932 to 1,174 Blobs/s, foreground 40001 from 2,995 to 270. Close p99 moved from 30 to 84 ms at the higher accepted rate. | Deferred on main. See the [matched comparison after the merge selection](#first-openwrite-review). |
+| First private writer `1eec55c` | Same unpaced geometry on the native heap | 932 to 1,174 Blobs/s, foreground 40001 from 2,995 to 270. Close p99 moved from 30 to 84 ms at the higher accepted rate. | Adopted after the [matched comparison](#first-openwrite-review). |
 | One concurrent receipt page `833d9a9` | 2,048 Blobs at 128/s with eight workers | Whole-run Seals/s from 9,296 to 14,135. Pending work from 166,272 to 55,680. Close p99 from 11.38 to 11.13 ms. | Separate choice. Uses one extra blocking SQL thread and at most one extra physical PG connection. |
 | Explicit SQLSTATE 53200 `cdea4cf` | 64-worker stress then an injected server rejection on a real connection | An explicit server resource failure reached the caller as OutOfMemory. Lost COMMIT replies still follow the uncertain-outcome contract. | Correctness candidate. The incomplete stress run contributes no throughput result. |
 

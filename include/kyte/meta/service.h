@@ -115,6 +115,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   Status ChangeState(const Mutation&, MutationMethod, uint64_t scope, const Arguments&, Change&, const Action&,
                      const Before& = {}, const ReadInputs& = {}, WriterGuard = nullptr);
   static bool CanPublishPrivateGroups(Transaction&, const BlobRecord&);
+  static bool CanGrantFirstWriter(Transaction&, const BlobRecord&);
   static bool CanBatchSeals(const GroupRecord&);
   template <class T>
   static void Output(const Change& c, T& out) {

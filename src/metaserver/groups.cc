@@ -238,6 +238,13 @@ Status Service::SetProgress(Transaction& tx, BlobRecord& b, const WriterProgress
   if (s.ok()) Save(tx, g);
   return s;
 }
+bool Service::CanGrantFirstWriter(Transaction&, const BlobRecord& b) {
+  // A never-opened Blob has no predecessor, ownership history or visible map to scan. The new
+  // Groups use preallocated identities. OpenWrite locks the Session before attaching the Blob.
+  return !b.deleted && !b.epoch && !b.owner && !b.pending && !b.recovering && !b.active && !b.prepared &&
+         !b.last_frozen_group && !b.next_index && b.grants.empty() && !b.state.sealed_prefix_end &&
+         b.state.map_version == BlobState::kInitialMapVersion;
+}
 // Grant an epoch only after resolving the previous owner. A private writer can take over an existing
 // prefix even when RS has too few targets for the next allocation. Its next Append must obtain a full plan.
 Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decision<WriteView>& out) {
@@ -301,7 +308,8 @@ Status Service::OpenWrite(const Mutation& m, BlobId id, uint64_t session, Decisi
           window.size = GroupGrantPolicy::Plan(b.state, b.expected_blob_size_bytes, b.state.sealed_prefix_end,
                                                options_.unit_capacity, options_.writer_group_window);
         return ReadPlacement(tx, b, inputs);
-      });
+      },
+      options_.writer_group_window ? CanGrantFirstWriter : nullptr);
 }
 Status Service::CheckinChunk(const Call& c, const WriterPosition& p, const TailProgress& t, uint64_t& out) {
   out = 0;
