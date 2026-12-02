@@ -18,6 +18,10 @@ from run_rootserver import TEST_SCOPE, Report, expect, running
 from with_postgres import TemporaryPostgres
 
 
+DISKS_PER_NODE = 16
+FIRST_DISK_PORT = 23000
+
+
 def cpu_list(value):
     cpus = {int(item) for item in value.split(",")}
     if not cpus <= os.sched_getaffinity(0):
@@ -114,13 +118,33 @@ def sample_foreground(pid, pg_pid, clients, stop, rows, map_pid=None):
         stop.wait(1)
 
 
+def register_storage_nodes(port, nodes):
+    count = nodes * DISKS_PER_NODE
+    for i in range(count):
+        disk = Report(f"{1 + i // DISKS_PER_NODE:032x}", f"{256 + i:032x}", FIRST_DISK_PORT + i,
+                      f"{1024 + i:032x}", period=3600)
+        expect(port, disk.fields())
+    # Validate every placement candidate before starting the timed MS workload.
+    seen, cursor = 0, ""
+    while True:
+        entries = expect(port, ["LIST", cursor, 64])[7]
+        for node, disk, _, endpoint_port, _, eligible, lease in entries:
+            if (node != f"{1 + seen // DISKS_PER_NODE:032x}" or disk != f"{256 + seen:032x}" or
+                    endpoint_port != FIRST_DISK_PORT + seen or not eligible or lease <= 0):
+                raise RuntimeError(f"unexpected registered disk at index {seen}")
+            seen += 1
+            cursor = disk
+        if len(entries) < 64:
+            break
+    if seen != count:
+        raise RuntimeError(f"registered {count} disks but discovered {seen}")
+
+
 def run_trial(build, env, options, pg_pid):
     root = build / "kytestore_rootserver"
     subprocess.run([root, "schema", "apply", f"--cluster-id={TEST_SCOPE}"], env=env, check=True)
     with patch.dict(os.environ, env), running(root) as port, ExitStack() as fixtures:
-        for i in range(128):
-            disk = Report(f"{1 + i // 16:032x}", f"{256 + i:032x}", 23000 + i, f"{1024 + i:032x}", period=3600)
-            expect(port, disk.fields())
+        register_storage_nodes(port, options.storage_nodes)
         command = [build / "metaserver_node_bench", f"127.0.0.1:{port}", options.workload,
                    str(options.clients), str(options.blobs), str(options.stripe_kib)]
         if options.physical_max_inflight is not None or options.group_window is not None:
@@ -225,9 +249,14 @@ def run_trial(build, env, options, pg_pid):
             "SELECT sum(pg_table_size(c.oid)), sum(pg_indexes_size(c.oid)) FROM pg_class c "
             "WHERE c.relnamespace=current_schema()::regnamespace AND c.relkind='r' AND left(c.relname,3)='ms_'"
         ).split("|"))
+        # A verified physical Seal drain can still leave session expiry and GC work in the catalog.
+        catalog_rows, gc_rows = map(int, sql(env,
+            "SELECT (SELECT count(*) FROM ms_task_catalog_maintenance), (SELECT count(*) FROM ms_task_gc)"
+        ).split("|"))
     rows = list(csv.DictReader(lines)) + window_rows
     for phase, value in (("trial_wal_bytes", wal_bytes), ("ms_table_bytes", table_bytes),
-                         ("ms_index_bytes", index_bytes)):
+                         ("ms_index_bytes", index_bytes), ("catalog_maintenance_rows", catalog_rows),
+                         ("gc_rows", gc_rows)):
         rows.append(dict(phase=phase, completed=value, seconds="", per_second="", p50_us="", p99_us=""))
     pg_tail = "pg_post_publication_cpu_cores" if options.workload == "publish" else "pg_drain_cpu_cores"
     for phase, cpu, seconds in (("host_foreground_busy_cores", busy - host_start[0], foreground_elapsed),
@@ -246,6 +275,8 @@ def main():
     parser.add_argument("--workload", choices=("phases", "mixed", "publish"), required=True)
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
+    parser.add_argument("--storage-nodes", type=int, default=8,
+                        help="register this many storage nodes with 16 simulated disks each")
     parser.add_argument("--cpu-windows", action="store_true", help="sample live MS, PostgreSQL and driver CPU each second")
     parser.add_argument("--tail-syncs", type=int, default=1,
                         help="publish the last Group in this many stripe-aligned Sync steps on the publish workload")
@@ -278,6 +309,8 @@ def main():
     parser.add_argument("--expected-mib", type=int, help="Blob size hint in MiB, requires an explicit group window")
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
+    if not 8 <= args.storage_nodes <= (65536 - FIRST_DISK_PORT) // DISKS_PER_NODE:
+        parser.error("EC_UAW 4+2 needs eight distinct nodes and each simulated disk needs a valid endpoint port")
     if args.groups_per_blob is not None and (args.workload == "phases" or not 1 <= args.groups_per_blob <= 512):
         parser.error("mixed and publish support 1..512 Groups per Blob, up to 128 GiB")
     if args.expected_mib is not None and (args.group_window is None or not 0 <= args.expected_mib <= 128 * 1024):
@@ -322,6 +355,7 @@ def main():
                 rows = run_trial(build, env, args, int((pg.data / "postmaster.pid").read_text().splitlines()[0]))
             for row in rows:
                 entry = dict(round=trial, workload=args.workload, clients=args.clients, blobs=args.blobs,
+                             storage_nodes=args.storage_nodes, disks_per_node=DISKS_PER_NODE,
                              stripe_kib=args.stripe_kib, pg_shared_buffers_mib=args.pg_shared_buffers_mib,
                              pg_max_wal_mib=args.pg_max_wal_mib, **row)
                 entry["disk_delay_us"] = args.disk_delay_us

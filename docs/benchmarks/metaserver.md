@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 5cb35e8, PostgreSQL schema 28 | [One MS serving 100 storage nodes and the catalog cost per operation](#hundred-storage-nodes) | 2026-12-02 |
 | 85ae05f and aa1deab, PostgreSQL schema 28 | [First OpenWrite with the selected Sync, Close and Seal changes](#first-openwrite-review) | 2026-12-02 |
 | afa47fe service, 8674eef driver, PostgreSQL schema 28 | [Atomic batch Sync and single-node capacity under concurrent writers and readers](#private-sync-capacity) | 2026-12-02 |
 | 06417ea service, e8abd1d driver, PostgreSQL schema 28 | [Synchronized Close and single-MS CPU capacity](#synchronized-close-capacity) | 2026-12-02 |
@@ -55,6 +56,120 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="hundred-storage-nodes"></a>
+
+## One MS serving 100 storage nodes
+
+The sizing model uses 100 hosts with sixteen 8 TiB SSDs each, a physical write budget of 3 GiB/s
+per drive at a 512 KiB I/O size, 64 MiB physical Chunks, full 4 GiB Blobs and EC_UAW 4+2 with a
+512 KiB stripe. A 256 MiB logical Group has four data, two parity and two redo slots. The full-stripe
+budget assumes zero redo payload and includes the two empty redo Chunks in the physical Seal count.
+
+| Demand at full write utilization | Per second |
+|---|---:|
+| Raw / user data bandwidth | 4,800 / 3,200 GiB |
+| Fresh Blobs created, opened and closed | 800 each |
+| Group records published | 12,800 |
+| Physical Chunk Seals to confirm | 102,400 |
+
+With one Session per writer and a grant of 16 Groups, the baseline makes 3,200 foreground RPCs/s
+across CreateBlob, CreateSession, OpenWrite and CloseHandle. The SDK can use each of these 16 Groups
+directly until publication. Additional Syncs, cold reader opens, lease renewals, partial Blobs and
+reclamation change the demand. At 10% and 25% of the full write rate, Seal demand is 10,240 and
+25,600 slots/s respectively. The installed capacity alone gives no required write rate.
+
+### Measured foreground and maintenance capacity
+
+A 32-vCPU Xeon Platinum 8582C VM hosted one production MS listener, one RS, loopback clients and
+PostgreSQL 15.19. PGDATA and WAL were on tmpfs, with synchronous commits, fsync, 512 MiB of shared
+buffers and a 1 GiB WAL target. RS registered all 1,600 simulated endpoints and the driver checked
+the paginated directory before timing. Sixty-four clients ran through 24 MS RPC workers, 24
+foreground PG connections and a physical RPC depth of 128. Each trial used a new catalog, warmed
+16 Blobs and checked the published EOF, every Group and every durable physical slot. The CS
+dependency returned simulated proofs. Loopback RPC, metadata transactions and workers ran real
+code. Across six completed trials the driver verified 28,672 measured Blobs and 3,670,016 slots.
+[Individual trials and CPU samples](samples/metaserver/5cb35e8-hundred-storage-nodes.csv)
+
+| Offered Blobs/s | Blobs per trial × trials | Simulated CS delay | Foreground Blobs/s | Close p99 (ms) | Seal slots/s during foreground | Pending at last Close | Seconds to drain | Slots/s including drain |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 96 | 4,096 × 2 | 0 | 95.98 | 12.64–12.76 | 12,270–12,276 | 384–640 | 0.17–0.21 | 12,226–12,235 |
+| 800 | 4,096 × 2 | 0 | 797.94–798.20 | 11.75–11.86 | 12,493–12,871 | 458,240–460,160 | 19.92–20.56 | 20,409–20,923 |
+| 800 | 8,192 × 1 | 0 | 799.09 | 11.54 | 17,805 | 866,048 | 37.19 | 22,102 |
+| 800 | 4,096 × 1 | 1.5 ms per packet | 797.92 | 11.81 | 12,443 | 460,416 | 21.05 | 20,024 |
+
+Foreground Seal throughput counts durable receipts by the last foreground response and divides by
+the same foreground interval. For the 8,192-Blob run, 182,528 of 1,048,576 receipts committed in
+10.25 seconds. Keeping up with the modeled arrival rate requires 5.75 times that service rate. The
+following 37.19 seconds had no new writers. During that drain PG used 1.53 logical cores and MS
+used 0.38. The measured path overlaps one claim and one receipt page on two PG connections. The
+experiment leaves headroom to test independent Groups concurrently. It does not establish the
+maximum PG throughput. At 1,600 disks the simulated physical path averaged about 1.08 slots per
+packet at the target rate. Keep real connection setup, disk-local batching and slow disks in the
+next test. [Worker](../../src/metaserver/background/physical_worker.cc) · [SQL connection budgets](../../src/metaserver/sql/store.cc)
+
+The lower offered rate kept the physical queue small for 42.7 seconds, while closed Sessions
+accumulated separately. After physical verification, 3,200–3,296 catalog maintenance rows and
+816–912 GC rows remained. These writer-only runs generate Session expiry and Session GC work. GC
+rows may be waiting for their eligibility time. In the longer 800/s run, 7,168 catalog maintenance
+rows remained after physical verification. Every normal last-owner Close reschedules its Session
+expiry. A single MS examines at most 16 expiry entries per one-second maintenance turn. This
+bound applies even after the physical Seal bottleneck is removed. A steady-state deployment gate
+must track both queues across several lease intervals, with a populated catalog and persistent PG.
+[Session close](../../src/metaserver/lifecycle.cc) · [Expiry processing](../../src/metaserver/lease_closer.cc) · [Maintenance loop](../../src/metaserver/metaserver.cc)
+
+To reproduce the 8,192-Blob run, build the Release benchmark and run the following command on an
+otherwise idle host with the PostgreSQL fixture available. Use `--blobs 4096` for the other rows,
+then set the offered rate and `--disk-delay-us` from the table. The older 800/s pair predates
+the two final catalog row gauges. The corresponding CSV cells are empty.
+
+```sh
+python3 tests/benchmarks/metaserver_node_postgres.py \
+  --build build-release --output ms-100-nodes.csv --workload mixed \
+  --storage-nodes 100 --ms-instances 1 --clients 64 --rpc-workers 24 --ms-pool-size 24 \
+  --blobs 8192 --warmup-blobs 16 --groups-per-blob 16 --group-window 16 --stripe-kib 512 \
+  --physical-max-inflight 128 --arrival-blobs-per-second 800 --pg-shared-buffers-mib 512 \
+  --pg-max-wal-mib 1024 --rounds 1
+```
+
+### PostgreSQL sends by operation
+
+Two independent fresh PostgreSQL 15.19 catalogs ran the production Service and SQL adapter from
+`5cb35e8` with a single sequential caller. The fixture supplied placement and CS evidence. A
+thread-local libpq counter recorded `PQsendQueryParams`, `PQsendPrepare` and `PQsendQueryPrepared`
+around each service call. Counts include BEGIN, COMMIT, authority checks, observed prepares and pool
+resets. A single autocommit statement can therefore have zero explicit COMMIT sends. Async ID refills
+on a different thread are outside the count. Both runs warmed the ID allocators and verified EOF,
+all claimed Seal and Delete receipts in the 1–16 Group lifecycle cases, and the returned EOF on
+large truncations. [Per-call counts and transaction boundaries](samples/metaserver/5cb35e8-operation-commands.csv)
+
+| Successful operation | Client sends | Catalog work that determines the count |
+|---|---:|---|
+| CreateBlob / LookupBlobId / list by name prefix | 1 / 2 / 6 | Create inserts the operation, Blob, name and alias in one autocommit command. Lookup includes a pool reset. List uses one ordered range query per page. |
+| CreateSession / first OpenWrite with 16 grants | 11 / 22 | Session uses one transaction. Open uses a read snapshot and a guarded write transaction. Placement and ID allocation can wait outside the write transaction. |
+| Refill with 16 new Groups | 26 | Two transactions stage the preceding receipts and grant the next window. A full 4 GiB Blob fits the initial grant. |
+| Sync with 16 Groups / Close with 16 fully used grants | 16 / 19 | Each barrier commits once. Close publishes all 16 Groups and inserts 128 Seal tickets together. Closing 256 staged Groups took 78 sends in one transaction. |
+| Close with 1 or 8 of 16 grants used | 34 / 27 | Each undispatched grant contributes a separate DELETE in the writer transaction. |
+| OpenRead for 16 / 256 sealed Groups | 8 / 10 | One mapping range and one bulk Group read per page of 128. An unchanged sealed map took 6 sends. Cached SDK data requests reach CS directly. |
+| Healthy Seal claim / receipt for 128 slots | 8 / 9 | One transaction for each batch. The claim sends include a pool reset. The receipt sends include one prepare. |
+| DeleteBlob after Close / FTruncate on 16 Groups | 18 / 14 | Each commits the logical decision once. Physical removal runs later. |
+| Physical Delete receipts for 32 healthy slots | 352 | 32 transactions, each with ten statements through COMMIT and a pool reset. |
+| Truncate to zero for 1 / 16 / 256 sealed Groups | 16 / 31 / 276 | One foreground transaction. It removes each old mapping with an individual DELETE and writes detached work in batches. |
+
+The command counts measure healthy, uncontended operations. They do not predict latency by
+themselves. For example, a single 128-ticket INSERT still creates 128 indexed rows. A bulk
+mapping removal would have to preserve the old Group identities, the audit records of actual
+removals and the atomic publication of the new EOF before an offset can be reused.
+[Writer grants](../../src/metaserver/private_groups.cc) · [Seal and Delete receipts](../../src/metaserver/seal_receipts.cc) · [Suffix removal](../../src/metaserver/resize.cc)
+
+In the 128-slot claim, PostgreSQL selected and locked the due tickets, locked the distinct
+Groups, then updated the ticket owners, generations and deadlines in bulk. Completing the batch
+locked the tickets and Groups again, finalized the matching tickets in one UPDATE and saved the
+changed Group records in bulk. The RPCs occur between these two transactions. An ordinary
+Delete completion took a separate serializable transaction for each slot, including a
+savepoint, the current ticket and catalog reads, the writes and the commit. A batch implementation
+can validate one Group once and commit the accepted subset as long as each slot still matches
+its claim generation, decision revision and physical UID. [Claim algorithm](../../src/metaserver/background/work_claim.cc) · [PostgreSQL task adapter](../../src/metaserver/sql/physical_tasks.cc)
 
 <a id="first-openwrite-review"></a>
 

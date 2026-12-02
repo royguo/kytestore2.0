@@ -2,6 +2,37 @@
 
 ## Single-MS capacity
 
+### Capacity gate for 100 storage nodes
+
+Reviewed on December 2, 2026 against `5cb35e8`. The target workload creates and closes 800 fresh
+4 GiB Blobs/s and generates 102,400 physical Seal decisions/s. Scale the rates by the expected
+write duty cycle. Qualify foreground latency, the oldest due work and all maintenance queues
+together. A run that drains its physical Seals can still leave closed Sessions awaiting processing.
+On 1,600 disks the 8,192-Blob trial accepted 799.09 Blobs/s. At the last Close, 866,048 of
+1,048,576 Seal receipts remained. After physical verification, the catalog still held 7,168
+maintenance rows for Sessions.
+[Sizing model, catalog calls and measurements](../benchmarks/metaserver.md#hundred-storage-nodes)
+
+| Order | Evidence | Next experiment and acceptance |
+|---|---|---|
+| 1. Healthy Seal claim and completion | A page of 128 slots used eight libpq sends to claim and nine to complete. One coordinator and two PG connections serve this path. An earlier Group-local prototype reached 83,127 slots/s with foreground load. | Assign disjoint Group IDs to bounded SQL claim/receipt workers inside one MS. Share per-disk permits and a foreground latency budget. Drive 800 Blobs/s on the 1,600-disk directory until old-ticket age stabilizes at 102,400 completions/s. Verify late generations, partial disk replies, restart and two-MS contention. |
+| 2. Closed writer Sessions | Normal Close already proves that the Session has no other owners, then requeues immediate expiry. Catalog maintenance walks at most 16 Session expiry rows per one-second turn. GC processes up to 32 candidates per busy slice, waits at least 50 ms and opens a separate transaction per candidate. | Move ownerless closed Sessions directly to the expiry-timed GC queue in the Close transaction. Batch GC of eligible Sessions and give genuinely expired writers a separately bounded path. Require bounded expiry and GC queues at 800 fresh handles/s across several lease and GC intervals. Preserve the last-grant expiry, owner check and idempotent Close. |
+| 3. Physical Delete and reclaim | A batch of 32 successful Delete replies used 32 transactions. Each catalog tick expands at most four prefix Groups and four detached Groups, with independent caps on the two queues. | Batch eligible Delete receipts by Group with the existing claim generation, revision and UID checks. Advance reclaim in bounded slices while backlog exists, with a foreground budget. Measure logical deletes/s, released Groups/s, physical capacity returned and foreground p99 at a stated deletion rate. |
+| 4. Unused grants and suffix Truncate | Using 1 of 16 grants added 15 individual Group DELETEs to Close. A 256-Group suffix cut sent 276 commands, including 256 mapping DELETEs. | Add exact-key batch removal at the transaction boundary. Preserve the retired Group identity when an offset is reused, the per-row post-commit removal log and the separate path for an uncertain physical Create. Compare early Close and large-cut p99 with a full-Blob control. |
+| 5. First OpenWrite and grant refill | A first grant of 16 Groups used 22 sends across two transactions. Refill used 26. Each full 4 GiB Blob fits the first grant. A cache-hit Append or PRead uses zero MS SQL. | Revisit batching snapshot reads when foreground admission or latency becomes the bottleneck. Keep Session expiration, operation replay, takeover and the locked commit-time recheck. |
+
+The catalog expiry and Group reclaim limits come from the production one-second loop. They are
+independent of physical RPC depth. The historical Group-local claimant experiment used 128 disks
+and immediate CS responses. The current 1,600-disk workload also needs a real-network run with
+slow and recovering disks before setting production worker or connection limits.
+[Catalog loop](../../src/metaserver/metaserver.cc) · [Session expiry](../../src/metaserver/lease_closer.cc) · [GC slices](../../src/metaserver/metadata_gc.cc) · [Group-local experiment](../benchmarks/metaserver.md#close-publication-locks)
+
+Long-lived catalogs also retain mutation decisions for replay. At 800 fresh writer lifecycles/s
+continuously, CreateBlob, CreateSession, OpenWrite and CloseHandle together add about 276 million
+decision records per day. Sustaining that workload over a day requires space
+reclamation. Exercise aged data, WAL, vacuum and index size in the capacity gate. Expiring decisions
+requires an enforceable replay horizon across MS failover. [Metadata retention](metastore-retention.md)
+
 **2026-12-02, confirmed private Sync on `afa47fe`.** Two matched PostgreSQL trials published 16 Groups in one
 Sync for each of 2,048 independent writers. The row-locked path completed 1,929–1,956 publications/s, with zero
 Sync Busy/Conflict replies. The previous path completed 226–227/s. Each arm subsequently verified all 262,144
