@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from unittest.mock import patch
@@ -67,8 +68,8 @@ def host_cpu():
     return sum(ticks[i] for i in (0, 1, 2, 5, 6)) / clock, ticks[7] / clock
 
 
-def sample_foreground(pid, pg_pid, clients, stop, rows):
-    """Sample only full seconds with the same set of live driver threads at both ends."""
+def sample_foreground(pid, pg_pid, clients, stop, rows, map_pid=None):
+    """Count full windows with live writers and, when selected, an independent active reader."""
     tick_rate = os.sysconf("SC_CLK_TCK")
 
     def snapshot():
@@ -87,9 +88,17 @@ def sample_foreground(pid, pg_pid, clients, stop, rows):
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
         total = (int(fields[11]) + int(fields[12])) / tick_rate
         driver = sum(drivers.values()) / tick_rate
-        return time.monotonic(), drivers.keys(), (total - driver, postgres_cpu(pg_pid), driver, *host_cpu())
+        values = (total - driver, postgres_cpu(pg_pid), driver, *host_cpu())
+        if map_pid is not None:
+            fields = Path(f"/proc/{map_pid}/stat").read_text().rsplit(")", 1)[1].split()
+            if fields[0] == "Z":
+                return None
+            values += ((int(fields[11]) + int(fields[12])) / tick_rate,)
+        return time.monotonic(), drivers.keys(), values
 
     previous = None
+    index = 0
+    labels = ("ms", "pg", "driver", "host_busy", "stolen", "map_driver")
     while not stop.is_set():
         try:
             current = snapshot()
@@ -97,8 +106,9 @@ def sample_foreground(pid, pg_pid, clients, stop, rows):
             return
         if current and previous and previous[1] == current[1]:
             elapsed = current[0] - previous[0]
-            for label, end, start in zip(("ms", "pg", "driver", "host_busy", "stolen"), current[2], previous[2]):
-                rows.append(dict(phase="window_" + label + "_cores", completed=len(rows) // 5 + 1,
+            index += 1
+            for label, end, start in zip(labels, current[2], previous[2]):
+                rows.append(dict(phase="window_" + label + "_cores", completed=index,
                                  seconds=elapsed, per_second=(end - start) / elapsed, p50_us="", p99_us=""))
         previous = current
         stop.wait(1)
@@ -107,7 +117,7 @@ def sample_foreground(pid, pg_pid, clients, stop, rows):
 def run_trial(build, env, options, pg_pid):
     root = build / "kytestore_rootserver"
     subprocess.run([root, "schema", "apply", f"--cluster-id={TEST_SCOPE}"], env=env, check=True)
-    with patch.dict(os.environ, env), running(root) as port:
+    with patch.dict(os.environ, env), running(root) as port, ExitStack() as fixtures:
         for i in range(128):
             disk = Report(f"{1 + i // 16:032x}", f"{256 + i:032x}", 23000 + i, f"{1024 + i:032x}", period=3600)
             expect(port, disk.fields())
@@ -121,7 +131,13 @@ def run_trial(build, env, options, pg_pid):
             command.append(str(options.expected_mib))
         # Vary only the MS. The independently started RS retains its normal database pool.
         benchmark_env = env.copy()
+        if options.concurrent_map_groups:
+            manifest = Path(fixtures.enter_context(tempfile.TemporaryDirectory(prefix="ms-rpc-maps-"))) / "maps"
+            benchmark_env.update(KYTE_BENCH_CONCURRENT_MAP_MANIFEST=str(manifest),
+                                 KYTE_BENCH_CONCURRENT_MAP_GROUPS=str(options.concurrent_map_groups))
         benchmark_env["KYTE_BENCH_MS_INSTANCES"] = str(options.ms_instances)
+        if options.tail_syncs != 1:
+            benchmark_env["KYTE_BENCH_TAIL_SYNCS"] = str(options.tail_syncs)
         if options.sync_before_close:
             benchmark_env["KYTE_BENCH_SYNC_BEFORE_CLOSE"] = "1"
         if options.groups_per_blob is not None:
@@ -143,16 +159,40 @@ def run_trial(build, env, options, pg_pid):
         wal_position = "SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')"
         wal_before = int(sql(env, wal_position))
         with launch_affinity(options.ms_cpus):
-            process = subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE, text=True)
+            process = subprocess.Popen(command, env=benchmark_env, stdout=subprocess.PIPE,
+                                       stdin=subprocess.PIPE if options.concurrent_map_groups else None, text=True)
         with process as proc, ExitStack() as monitor:
             lines, window_rows = [], []
             stop = threading.Event()
             sampler = None
+            reader = None
             timer = threading.Timer(240 + options.blobs * 128 // 5000 +
                                     options.blobs // (options.arrival_blobs_per_second or options.blobs), proc.kill)
             timer.start()
             try:
                 for line in proc.stdout:
+                    if line.startswith("map_server_ready,"):
+                        port = line.strip().split(",")[1]
+                        reader = monitor.enter_context(subprocess.Popen(
+                            [build / "metaserver_map_rpc_bench", port, manifest, str(options.map_clients),
+                             str(options.map_calls)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                        if reader.stderr.readline().strip() != "begin_reads":
+                            raise RuntimeError("concurrent map verification failed during warmup")
+                        proc.stdin.write("start\n")
+                        proc.stdin.flush()
+                        continue
+                    if line.strip() == "writer_verified":
+                        result, error = reader.communicate(timeout=240)
+                        if reader.returncode or error.strip() != "end_reads":
+                            raise RuntimeError(f"concurrent map verification failed: {error}")
+                        count, seconds, rate, p50, p99 = result.strip().split(",")
+                        if int(count) != options.map_calls:
+                            raise RuntimeError("incomplete concurrent map count")
+                        window_rows.append(dict(phase="verified_map_reads", completed=count, seconds=seconds,
+                                                per_second=rate, p50_us=p50, p99_us=p99))
+                        proc.stdin.write("done\n")
+                        proc.stdin.flush()
+                        continue
                     lines.append(line)
                     if line.startswith("phase,"):
                         started = postgres_cpu(pg_pid)
@@ -160,7 +200,7 @@ def run_trial(build, env, options, pg_pid):
                         if options.cpu_windows:
                             executor = monitor.enter_context(ThreadPoolExecutor(max_workers=1))
                             sampler = executor.submit(sample_foreground, proc.pid, pg_pid, options.clients,
-                                                      stop, window_rows)
+                                                      stop, window_rows, reader.pid if reader else None)
                     if line.startswith("foreground_finished,"):
                         stop.set()
                         foreground_cpu = postgres_cpu(pg_pid) - started
@@ -174,6 +214,10 @@ def run_trial(build, env, options, pg_pid):
             finally:
                 timer.cancel()
                 stop.set()
+                if proc.poll() is None:
+                    proc.kill()
+                if reader and reader.poll() is None:
+                    reader.kill()
                 if sampler:
                     sampler.result()
         wal_bytes = int(sql(env, wal_position)) - wal_before
@@ -185,11 +229,12 @@ def run_trial(build, env, options, pg_pid):
     for phase, value in (("trial_wal_bytes", wal_bytes), ("ms_table_bytes", table_bytes),
                          ("ms_index_bytes", index_bytes)):
         rows.append(dict(phase=phase, completed=value, seconds="", per_second="", p50_us="", p99_us=""))
+    pg_tail = "pg_post_publication_cpu_cores" if options.workload == "publish" else "pg_drain_cpu_cores"
     for phase, cpu, seconds in (("host_foreground_busy_cores", busy - host_start[0], foreground_elapsed),
                                 ("host_foreground_stolen_cores", steal - host_start[1], foreground_elapsed),
                                 ("pg_cpu_cores", pg_seconds, elapsed),
                                 ("pg_foreground_cpu_cores", foreground_cpu, foreground_elapsed),
-                                ("pg_drain_cpu_cores", pg_seconds - foreground_cpu, elapsed - foreground_elapsed)):
+                                (pg_tail, pg_seconds - foreground_cpu, elapsed - foreground_elapsed)):
         rows.append(dict(phase=phase, completed="", seconds=cpu, per_second=cpu / seconds, p50_us="", p99_us=""))
     return rows
 
@@ -198,18 +243,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--workload", choices=("phases", "mixed"), required=True)
+    parser.add_argument("--workload", choices=("phases", "mixed", "publish"), required=True)
     parser.add_argument("--clients", type=int, required=True)
     parser.add_argument("--blobs", type=int, required=True)
     parser.add_argument("--cpu-windows", action="store_true", help="sample live MS, PostgreSQL and driver CPU each second")
+    parser.add_argument("--tail-syncs", type=int, default=1,
+                        help="publish the last Group in this many stripe-aligned Sync steps on the publish workload")
     parser.add_argument("--sync-before-close", action="store_true",
                         help="publish the writer EOF by Sync before measuring Close on the mixed workload")
     parser.add_argument("--read-opens-per-blob", type=int, default=0,
                         help="verify the just-published full map with this many independent OpenRead RPCs")
+    parser.add_argument("--concurrent-map-groups", type=int, default=0,
+                        help="open independently verified warm maps of this many Groups while writers run")
+    parser.add_argument("--map-clients", type=int, default=160, help="concurrent readers on the same MS listener")
+    parser.add_argument("--map-calls", type=int, default=340000, help="total concurrent map reads to verify")
     parser.add_argument("--warmup-blobs", type=int, default=0,
-                        help="finish these extra mixed lifecycles and drain their tickets before timing")
+                        help="finish these extra Blobs and drain their tickets before timing")
     parser.add_argument("--groups-per-blob", type=int,
-                        help="size and fill each mixed Blob with this many 256 MiB Groups (default 16)")
+                        help="fill each writer Blob with this many 256 MiB Groups (default 16)")
     parser.add_argument("--stripe-kib", choices=(256, 512), type=int, default=512)
     parser.add_argument("--physical-max-inflight", "--physical-workers", choices=range(1, 257), type=int)
     parser.add_argument("--disk-delay-us", type=int, default=0, help="simulated latency per physical CS packet")
@@ -220,40 +271,51 @@ def main():
     parser.add_argument("--pg-cpus", type=cpu_list, help="comma-separated CPU IDs for the private PostgreSQL primary")
     parser.add_argument("--ms-cpus", type=cpu_list, help="comma-separated CPU IDs for MS service threads")
     parser.add_argument("--driver-cpus", type=cpu_list, help="CPU IDs for load threads, which otherwise inherit MS CPUs")
-    parser.add_argument("--arrival-blobs-per-second", type=int, help="offer mixed Blob lifecycles at a fixed rate")
+    parser.add_argument("--arrival-blobs-per-second", type=int, help="offer writer Blobs at a fixed rate")
     parser.add_argument("--pg-shared-buffers-mib", type=int, default=TemporaryPostgres.DEFAULT_SHARED_BUFFERS_MIB)
     parser.add_argument("--pg-max-wal-mib", type=int, default=TemporaryPostgres.DEFAULT_MAX_WAL_MIB)
     parser.add_argument("--group-window", choices=range(65), type=int)
     parser.add_argument("--expected-mib", type=int, help="Blob size hint in MiB, requires an explicit group window")
     parser.add_argument("--rounds", type=int, default=3)
     args = parser.parse_args()
-    if args.groups_per_blob is not None and (args.workload != "mixed" or not 1 <= args.groups_per_blob <= 512):
-        parser.error("the mixed workload supports 1..512 Groups per Blob, up to 128 GiB")
+    if args.groups_per_blob is not None and (args.workload == "phases" or not 1 <= args.groups_per_blob <= 512):
+        parser.error("mixed and publish support 1..512 Groups per Blob, up to 128 GiB")
     if args.expected_mib is not None and (args.group_window is None or not 0 <= args.expected_mib <= 128 * 1024):
         parser.error("a size hint requires a group window and must be between zero and 131072 MiB")
     if not 0 <= args.disk_delay_us <= 1_000_000:
         parser.error("disk latency must be between 0 and 1000000 microseconds")
+    if not 1 <= args.tail_syncs <= 512 or (args.tail_syncs != 1 and
+            (args.workload != "publish" or (256 * 1024) % (args.tail_syncs * args.stripe_kib))):
+        parser.error("publish tail steps must evenly divide a Group into whole stripes")
+    if args.workload == "publish" and args.group_window == 0:
+        parser.error("publish measures private Groups and requires a positive window")
+    if args.concurrent_map_groups and (not 1 <= args.concurrent_map_groups <= 512 or args.workload != "mixed" or
+                                      not args.warmup_blobs or args.ms_instances != 1):
+        parser.error("concurrent map reads require 1..512 Groups, warmup Blobs and one mixed MS")
+    if not 1 <= args.map_clients <= 512 or not args.map_clients <= args.map_calls <= 10_000_000:
+        parser.error("invalid concurrent map reader count or call count")
     if args.sync_before_close and args.workload != "mixed":
         parser.error("--sync-before-close requires the mixed workload")
     if args.ms_pool_size is not None and args.ms_pool_size < 1:
         parser.error("MS PostgreSQL pool size must be positive")
     if args.arrival_blobs_per_second is not None and (
-            args.workload != "mixed" or not 1 <= args.arrival_blobs_per_second <= 2**32 - 1):
-        parser.error("a fixed arrival rate requires the mixed workload and a positive 32-bit rate")
+            args.workload == "phases" or not 1 <= args.arrival_blobs_per_second <= 2**32 - 1):
+        parser.error("mixed and publish accept a positive 32-bit arrival rate")
     if args.pg_shared_buffers_mib < 1 or args.pg_max_wal_mib < 32:
         parser.error("the private PostgreSQL primary needs at least 1 MiB of buffers and two 16 MiB WAL segments")
     if not 0 <= args.read_opens_per_blob <= 256 or (args.read_opens_per_blob and args.workload != "mixed"):
         parser.error("reader traffic requires the mixed workload and 0..256 read opens per Blob")
-    if not 0 <= args.warmup_blobs <= 128 or (args.warmup_blobs and args.workload != "mixed"):
-        parser.error("warmup requires 0..128 Blobs and the mixed workload")
+    if not 0 <= args.warmup_blobs <= 128 or (args.warmup_blobs and args.workload == "phases"):
+        parser.error("warmup requires 0..128 Blobs on mixed or publish")
     if args.rounds < 1 or not 1 <= args.clients <= 128 or not 1 <= args.blobs <= 16384:
         parser.error("expected positive rounds, 1..128 clients and 1..16384 Blobs")
     build, output = args.build.resolve(), args.output.resolve()
     # The operator can select a disk-backed directory with KYTE_TEST_PG_DATA_ROOT.
     with output.open("x") as results, ExitStack() as services:
         with launch_affinity(args.pg_cpus):
+            connections = max(100, (args.ms_pool_size or 0) * args.ms_instances + 32)
             pg = services.enter_context(TemporaryPostgres(shared_buffers_mib=args.pg_shared_buffers_mib,
-                                                         max_wal_mib=args.pg_max_wal_mib))
+                                                         max_wal_mib=args.pg_max_wal_mib, max_connections=connections))
         writer = None
         for trial in range(1, args.rounds + 1):
             with private_database(pg.env) as env:
@@ -270,6 +332,11 @@ def main():
                 if args.rpc_workers is not None:
                     entry["rpc_workers"] = args.rpc_workers
                 entry["ms_instances"] = args.ms_instances
+                if args.workload == "publish":
+                    entry["tail_syncs"] = args.tail_syncs
+                if args.concurrent_map_groups:
+                    entry.update(concurrent_map_groups=args.concurrent_map_groups, map_clients=args.map_clients,
+                                 map_calls=args.map_calls)
                 if args.sync_before_close:
                     entry["sync_before_close"] = True
                 if args.ms_pool_size is not None:

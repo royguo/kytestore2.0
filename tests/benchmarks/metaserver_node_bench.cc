@@ -89,15 +89,15 @@ class ReadyDisks final : public ChunkControlClient {
     return {KYTESTORE_UNSUPPORTED};
   }
   Status InspectTail(const Call&, const ChunkPlan&, uint64_t&) override { return {KYTESTORE_UNSUPPORTED}; }
-  static UawProgress Proof(const ChunkPlan& plan, bool full) {
+  static UawProgress Proof(const ChunkPlan& plan, uint64_t end) {
     Require(plan.capacity_bytes == kGroup && plan.replicas.size() == 8, "unexpected group capacity or placement width");
-    const auto end = full ? kGroup : 0;
-    UawProgress p{uint64_t(full), end, end};
+    Require(end <= kGroup && end % plan.ec.stripe_size_bytes == 0, "expected a stripe-aligned publication");
+    UawProgress p{end / plan.ec.stripe_size_bytes, end, end};
     for (auto slot : plan.replicas) {
       if (!slot.unique_id) slot.unique_id = Uid(slot);
       Require(slot.unique_id == Uid(slot), "candidate UID changed");
       p.units.push_back(
-          {plan.key, slot, plan.writer_epoch, p.version, full && slot.role != UnitRole::Redo ? kUnit : 0});
+          {plan.key, slot, plan.writer_epoch, p.version, slot.role != UnitRole::Redo ? end / plan.ec.data_units : 0});
     }
     return p;
   }
@@ -134,6 +134,22 @@ struct Handle {
   std::vector<uint64_t> groups;  // Published Group IDs in file order, checked after the timed phases.
   std::map<std::string_view, std::vector<double>> rpc_us;  // Per-method wall time in microseconds for this writer.
 };
+
+static void WriteManifest(const char* path, std::span<const Handle> writers) {
+  std::ofstream file(path);
+  for (const auto& h : writers) {
+    file << h.id.high << ' ' << h.id.low << ' ' << h.groups.size() * kGroup;
+    for (const auto group : h.groups) file << ' ' << group;
+    file << '\n';
+  }
+  file.close();
+  Require(bool(file), "cannot write the published map manifest");
+}
+
+static void WaitForMapDriver(std::string_view expected) {
+  std::string message;
+  Require(std::getline(std::cin, message) && message == expected, "concurrent map driver did not reach its barrier");
+}
 
 class Workload {
  public:
@@ -191,12 +207,12 @@ class Workload {
     if (h.writer.unpublished) {
       const auto& p = h.grant.groups.at(h.next++).plan;
       h.writer.unpublished->started = h.next;
-      h.writer.tail = TailProgress{p.key, kGroup, {}, ReadyDisks::Proof(p, true)};
+      h.writer.tail = TailProgress{p.key, kGroup, {}, ReadyDisks::Proof(p, kGroup)};
       h.groups.push_back(p.key.chunk_id);
       return;
     }
     const auto& c = h.candidate;
-    const CommitChunkGroupRequest request{h.writer, c.plan.key, c.predecessor, ReadyDisks::Proof(c.plan, false), true};
+    const CommitChunkGroupRequest request{h.writer, c.plan.key, c.predecessor, ReadyDisks::Proof(c.plan, 0), true};
     CommittedChunkGroup reply;
     Request(Op::CommitChunkGroup, h, reply, request);
     const auto end = h.groups.size() * kGroup;
@@ -206,7 +222,7 @@ class Workload {
     h.groups.push_back(reply.active.key.chunk_id);
     h.writer.position.map_version = reply.map_version;
     h.writer.position.sealed_prefix_end = end;
-    h.writer.tail = TailProgress{reply.active.key, kGroup, {}, ReadyDisks::Proof(reply.active, true)};
+    h.writer.tail = TailProgress{reply.active.key, kGroup, {}, ReadyDisks::Proof(reply.active, kGroup)};
   }
   void Close(Handle& h, bool release_session = true) {
     Decision<AdoptedEnd> end;
@@ -219,29 +235,47 @@ class Workload {
     }
     Require(std::get<AdoptedEnd>(end).adopted_end == h.groups.size() * kGroup, "incorrect closed EOF");
   }
-  void Lifecycle(Handle& h, size_t name) {
-    Create(h, name);
-    Session(h);
-    Open(h);
+  void FillGrant(Handle& h) {
     Commit(h);
     for (unsigned group = 1; group < groups_; ++group) {
       Prepare(h);
       Commit(h);
     }
-    if (sync_before_close_) {
-      const auto end = h.groups.size() * kGroup;
-      Decision<PublishedEnd> decision;
-      Request(Op::Sync, h, decision, h.writer, end);
-      const auto& published = std::get<PublishedEnd>(decision);
-      Require(published.published_end == end, "incorrect synced EOF");
-      h.writer.position.map_version = published.map_version;
-      // The SDK retains the last active tail after Sync. Earlier private Groups are already published.
-      if (h.writer.unpublished) {
-        h.writer.unpublished.emplace();
-        h.writer.unpublished->started = 1;
-        h.writer.position.sealed_prefix_end = end - kGroup;
-      }
+  }
+  void Sync(Handle& h) {
+    const auto start = (h.groups.size() - 1) * kGroup;
+    const auto end = start + h.writer.tail->confirmed_length;
+    Decision<PublishedEnd> decision;
+    Request(Op::Sync, h, decision, h.writer, end);
+    const auto& published = std::get<PublishedEnd>(decision);
+    Require(published.published_end == end, "incorrect synced EOF");
+    h.writer.position.map_version = published.map_version;
+    // The SDK retains the last active tail after Sync. Earlier private Groups are already published.
+    if (h.writer.unpublished) {
+      h.writer.unpublished.emplace();
+      h.writer.unpublished->started = 1;
+      h.writer.position.sealed_prefix_end = start;
     }
+  }
+  void Publish(Handle& h, unsigned tail_syncs) {
+    if (tail_syncs == 1) {
+      Sync(h);
+      return;
+    }
+    // The first call publishes all predecessors. Each later call certifies new stripes on the same tail.
+    const auto& plan = h.grant.groups.at(h.next - 1).plan;
+    for (unsigned step = 1; step <= tail_syncs; ++step) {
+      const auto end = step * (kGroup / tail_syncs);
+      h.writer.tail = TailProgress{plan.key, end, {}, ReadyDisks::Proof(plan, end)};
+      Sync(h);
+    }
+  }
+  void Lifecycle(Handle& h, size_t name) {
+    Create(h, name);
+    Session(h);
+    Open(h);
+    FillGrant(h);
+    if (sync_before_close_) Sync(h);
     Close(h);
   }
   void ReadPublished(Handle& h, memory::InstanceBudget& budget) {
@@ -252,7 +286,7 @@ class Workload {
     h.rpc_us["rpc_read_open"].push_back(Micros(begin));
     Require(
         map.info.eof == kGroup * h.groups.size() && map.info.blob.high == h.id.high && map.info.blob.low == h.id.low,
-        "reader saw an incorrect Close");
+        "reader saw a different published Blob or EOF");
     size_t i = 0;
     for (const auto& block : map.blocks) {
       for (const auto& group : block.groups) {
@@ -352,18 +386,24 @@ static double Measure(std::string_view phase, size_t callers, size_t count, auto
 // complete Blobs, including all MS-owned physical Seal completions.
 static int Run(std::string_view root, std::string_view workload, unsigned clients, unsigned count, unsigned stripe_kib,
                unsigned workers, unsigned window, uint64_t expected) {
-  const bool mixed = workload == "mixed";
+  const bool publication = workload == "publish";
+  const bool parallel_writers = workload != "phases";
+  uint64_t tail_syncs = 1;
+  if (const auto* value = std::getenv("KYTE_BENCH_TAIL_SYNCS"))
+    Require(publication && SystemUtil::ParseUnsigned(value, tail_syncs) && tail_syncs && tail_syncs <= 512 &&
+                kGroup % (tail_syncs * stripe_kib * 1024) == 0,
+            "tail Sync steps must evenly divide the Group into complete stripes");
   uint64_t groups_per_blob = kDefaultGroupCount;
   if (const auto* value = std::getenv("KYTE_BENCH_GROUPS_PER_BLOB"))
-    Require(mixed && SystemUtil::ParseUnsigned(value, groups_per_blob) && groups_per_blob &&
+    Require(parallel_writers && SystemUtil::ParseUnsigned(value, groups_per_blob) && groups_per_blob &&
                 groups_per_blob <= KYTESTORE_BLOB_MAX_CAPACITY_BYTES / kGroup,
-            "mixed Blob capacity must contain between one Group and the public Blob size limit");
+            "writer capacity must contain between one Group and the public Blob size limit");
   const auto capacity = groups_per_blob * kGroup;
   uint64_t arrivals_per_sec = 0;
   if (const auto* value = std::getenv("KYTE_BENCH_BLOB_ARRIVALS_PER_SECOND"))
-    Require(mixed && SystemUtil::ParseUnsigned(value, arrivals_per_sec) && arrivals_per_sec > 0 &&
+    Require(parallel_writers && SystemUtil::ParseUnsigned(value, arrivals_per_sec) && arrivals_per_sec > 0 &&
                 arrivals_per_sec <= UINT32_MAX,
-            "a paced run needs a positive 32-bit arrival rate and the mixed workload");
+            "paced writer workloads require a positive 32-bit arrival rate");
   kyte::metastore::MetaStoreOptions options;
   Check(kyte::metastore::MetaStoreOptions::FromEnvironment(options));
   Require(options.backend == "postgres", "requires a private PostgreSQL database");
@@ -402,6 +442,8 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   ServiceOptions service;
   service.physical_max_inflight = workers;
   service.writer_group_window = window;
+  // The publication-only fixture opens all writers before timing and verifies them before Close.
+  if (publication) service.session_lease_us = 600'000'000;
   for (unsigned i = 0; i < instances; ++i) {
     auto& host = hosts.emplace_back(std::make_unique<kyte::v2::MetaServer>());
     // Each coordinator claims work from the same Ready index through its own connection and service identity.
@@ -427,7 +469,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   memory::InstanceBudget memory(256u << 20);
   blob::BlobDirectory directory(memory, seeds, 5000);
   Workload work(directory, stripe_kib, expected, static_cast<unsigned>(groups_per_blob),
-                std::getenv("KYTE_BENCH_SYNC_BEFORE_CLOSE") != nullptr);
+                publication || std::getenv("KYTE_BENCH_SYNC_BEFORE_CLOSE") != nullptr);
   Handle warm;
   work.Create(warm, count);
   // The listener, SQL coordinator and Photon worker are running on the MS CPUs. Timed load threads inherit
@@ -447,24 +489,33 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   // Count only completed work in the measured window, even when the warmup used the same MS.
   uint64_t read_opens = 0;
   if (const auto* value = std::getenv("KYTE_BENCH_READ_OPENS"))
-    Require(mixed && SystemUtil::ParseUnsigned(value, read_opens) && read_opens <= 256, "invalid reader count");
+    Require(parallel_writers && SystemUtil::ParseUnsigned(value, read_opens) && read_opens <= 256,
+            "invalid reader count");
   uint64_t warmups = 0;
   if (const auto* value = std::getenv("KYTE_BENCH_WARMUP_BLOBS"))
-    Require(mixed && SystemUtil::ParseUnsigned(value, warmups) && warmups <= 128, "invalid mixed workload warmup");
+    Require(parallel_writers && SystemUtil::ParseUnsigned(value, warmups) && warmups <= 128, "invalid writer warmup");
+  const auto* map_manifest = std::getenv("KYTE_BENCH_CONCURRENT_MAP_MANIFEST");
+  uint64_t warm_groups = groups_per_blob;
+  if (map_manifest) {
+    const auto* value = std::getenv("KYTE_BENCH_CONCURRENT_MAP_GROUPS");
+    Require(value && SystemUtil::ParseUnsigned(value, warm_groups) && warm_groups && warm_groups <= 512 && warmups &&
+                workload == "mixed" && instances == 1,
+            "concurrent map reads require one mixed MS and warm writer maps");
+  }
   if (warmups) {
-    // Establish the ID ranges before admitting concurrent writers. Their RPCs open the SQL
-    // sessions under the same authentication and durability settings as the timed workload.
-    Handle first;
-    work.Lifecycle(first, count + 1);
+    // Warm the ordinary writer path or seed larger independent maps for the concurrent reader.
+    Workload seed(directory, stripe_kib, warm_groups * kGroup, static_cast<unsigned>(warm_groups), false);
+    auto& warm_work = map_manifest ? seed : work;
+    std::vector<Handle> maps(warmups);
+    warm_work.Lifecycle(maps.front(), count + 1);
     if (warmups > 1)
-      Measure({}, std::min<uint64_t>(clients, warmups - 1), warmups - 1, [&](size_t i) {
-        Handle h;
-        work.Lifecycle(h, count + i + 2);
-      });
+      Measure({}, std::min<uint64_t>(clients, warmups - 1), warmups - 1,
+              [&](size_t i) { warm_work.Lifecycle(maps[i + 1], count + i + 2); });
+    if (map_manifest) WriteManifest(map_manifest, maps);
   }
   constexpr std::string_view kReceipts = "kytestore_metaserver_batched_seal_receipts_total";
   auto initial_metrics = work_metrics();
-  const auto warm_tickets = warmups * groups_per_blob * 8;
+  const auto warm_tickets = warmups * warm_groups * 8;
   const auto warm_deadline = Clock::now() + std::chrono::seconds(30 + warm_tickets / 5000);
   while (Counter(initial_metrics, kReceipts) != warm_tickets) {
     Require(Clock::now() < warm_deadline, "warmup Seal drain timed out");
@@ -475,11 +526,33 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     return Counter(nodes, metric) - Counter(initial_metrics, metric);
   };
   std::vector<Handle> writers(count);
+  if (publication) {
+    Require(window && !read_opens, "publication requires private Groups and a write-only timed phase");
+    // Keep independent catalog setup outside the measurement. A confirmed Create is required for every input.
+    for (size_t i = 0; i < writers.size(); ++i) work.Create(writers[i], i);
+    Measure({}, std::min(8u, clients), count, [&](size_t i) {
+      work.Session(writers[i]);
+      work.Open(writers[i]);
+      work.FillGrant(writers[i]);
+    });
+    // Allocator startup and grant acquisition can retry independently of Sync. Attribute only timed RPCs here.
+    initial_metrics = work_metrics();
+  }
+  if (map_manifest) {
+    // The reader checks its warm responses before the writer clock starts. Keep this endpoint alive until both finish.
+    std::cout << "map_server_ready," << hosts.front()->port() << std::endl;
+    WaitForMapDriver("start");
+  }
   std::cout << "phase,completed,seconds,per_second,p50_us,p99_us" << std::endl;
   const auto process_cpu = CpuSeconds(CLOCK_PROCESS_CPUTIME_ID), coordinator_cpu = CpuSeconds(CLOCK_THREAD_CPUTIME_ID);
   double driver_cpu = 0;
   const auto start = Clock::now();
-  if (mixed) {
+  if (publication) {
+    driver_cpu = Measure(
+        "publish_groups", clients, count,
+        [&](size_t i) { work.Publish(writers[i], static_cast<unsigned>(tail_syncs)); },
+        static_cast<unsigned>(arrivals_per_sec));
+  } else if (parallel_writers) {
     driver_cpu = Measure(
         "blob_lifecycle", clients, count,
         [&](size_t i) {
@@ -504,12 +577,13 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   const auto foreground_end = Clock::now();
   const double foreground_seconds = std::chrono::duration<double>(foreground_end - start).count();
   const double foreground_cpu = ms_cpu();
+  const double foreground_driver_cpu = driver_cpu;
   const auto foreground_metrics = work_metrics();
   // Let the external sampler separate PostgreSQL CPU before and after the last foreground reply.
   std::cout << "foreground_finished," << count << ',' << foreground_seconds << ",,," << std::endl;
   // Only healthy Seals can retire tickets in this private workload. Subtract committed receipts to
   // sample backlog without fetching the entire Ready index. Verify every Group and slot after drain.
-  const size_t groups = count * (mixed ? groups_per_blob : 2), tickets = groups * 8;
+  const size_t groups = count * (parallel_writers ? groups_per_blob : 2), tickets = groups * 8;
   uint64_t max_due_age_us = 0;
   size_t ready_samples = 0;
   auto ready = [&] {
@@ -525,8 +599,20 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     return n;
   };
   const auto receipts = delta(foreground_metrics, kReceipts);
-  Require(receipts <= tickets, "unexpected committed Seal count");
-  const auto remaining = tickets - receipts;
+  const size_t published_tickets = publication ? tickets - count * 8 : tickets;
+  Require(receipts <= published_tickets, "unpublished physical tickets were acknowledged");
+  const auto pending_at_barrier = published_tickets - receipts;
+  std::cout << "pending_after_foreground," << pending_at_barrier << ",,,,\n";
+  if (publication) {
+    // Check every map through an independent OpenRead before Close can publish any missing state.
+    driver_cpu += Measure("verify_sync_and_close", std::min(8u, clients), count, [&](size_t i) {
+      work.ReadPublished(writers[i], memory);
+      work.Close(writers[i]);
+    });
+  }
+  const auto dispatched = publication ? delta(work_metrics(), kReceipts) : receipts;
+  Require(dispatched <= tickets, "unexpected receipt after Close");
+  const auto remaining = tickets - dispatched;
   const auto after_foreground = Clock::now();
   while (ready()) {
     if (Clock::now() - after_foreground > std::chrono::seconds(180 + tickets / 5000))
@@ -543,10 +629,11 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
             << "complete_seals," << tickets << ',' << total << ',' << tickets / total << ",,\n"
             << "ms_cpu_cores,," << server_cpu << ',' << server_cpu / total << ",,\n"
             << "ms_foreground_cpu_cores,," << foreground_cpu << ',' << foreground_cpu / foreground_seconds << ",,\n"
-            << "driver_foreground_cpu_cores,," << driver_cpu << ',' << driver_cpu / foreground_seconds << ",,\n"
-            << "ms_drain_cpu_cores,," << server_cpu - foreground_cpu << ','
-            << (server_cpu - foreground_cpu) / tail_seconds << ",," << std::endl;
-  std::cout << "drain_elapsed,," << tail_seconds << ",,," << std::endl;
+            << "driver_foreground_cpu_cores,," << foreground_driver_cpu << ','
+            << foreground_driver_cpu / foreground_seconds << ",,\n"
+            << (publication ? "ms_post_publication_cpu_cores,," : "ms_drain_cpu_cores,,") << server_cpu - foreground_cpu
+            << ',' << (server_cpu - foreground_cpu) / tail_seconds << ",," << std::endl;
+  std::cout << "drain_elapsed,," << drain << ",,," << std::endl;
   if (remaining) std::cout << "drain_backlog," << remaining << ',' << drain << ',' << remaining / drain << ",,\n";
   std::cout << "max_sampled_due_age," << ready_samples << ',' << max_due_age_us / 1e6 << ",,,\n";
   for (const auto& w : writers) {
@@ -577,16 +664,7 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   }
   // Export the writers' original bindings only after every Group and physical Seal has been verified.
   // A separate load process can use these facts to check what the restarted MS publishes.
-  if (const auto* path = std::getenv("KYTE_BENCH_MAP_MANIFEST")) {
-    std::ofstream file(path);
-    for (const auto& h : writers) {
-      file << h.id.high << ' ' << h.id.low << ' ' << h.groups.size() * kGroup;
-      for (const auto group : h.groups) file << ' ' << group;
-      file << '\n';
-    }
-    file.close();
-    Require(bool(file), "cannot write the published map manifest");
-  }
+  if (const auto* path = std::getenv("KYTE_BENCH_MAP_MANIFEST")) WriteManifest(path, writers);
   std::map<std::string_view, std::vector<double>> samples;
   for (const auto& h : writers)
     for (const auto& [op, times] : h.rpc_us) samples[op].insert(samples[op].end(), times.begin(), times.end());
@@ -596,6 +674,10 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
     std::cout << op << ',' << times.size() << ',' << seconds << ",," << times[(times.size() - 1) / 2] << ','
               << times[(99 * times.size() - 1) / 100] << '\n';
   }
+  std::cout << "sync_conflicts,"
+            << delta(foreground_metrics,
+                     "kytestore_metaserver_rpc_requests_total{operation=\"sync\",outcome=\"busy_conflict\"}")
+            << ",,,,\n";
   std::cout << "close_conflicts,"
             << delta(foreground_metrics,
                      "kytestore_metaserver_rpc_requests_total{operation=\"close_handle\",outcome=\"busy_conflict\"}")
@@ -635,6 +717,10 @@ static int Run(std::string_view root, std::string_view workload, unsigned client
   }
   if (disk_delay_us) std::cout << "peak_disk_packets," << disks.Peak() << ",,,,\n";
   for (const auto& node : metrics) std::cerr << node;
+  if (map_manifest) {
+    std::cout << "writer_verified" << std::endl;
+    WaitForMapDriver("done");
+  }
   for (auto& host : hosts) host->Close();
   return 0;
 }
@@ -644,7 +730,9 @@ int main(int argc, char** argv) try {
   const kyte::meta::ServiceOptions defaults;
   uint64_t callers = 0, count = 0, stripe = 0, workers = defaults.physical_max_inflight,
            window = defaults.writer_group_window, expected_mib = 0;
-  if ((argc < 6 || argc > 9) || (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed") ||
+  if ((argc < 6 || argc > 9) ||
+      (std::string_view(argv[2]) != "phases" && std::string_view(argv[2]) != "mixed" &&
+       std::string_view(argv[2]) != "publish") ||
       !kytestore::SystemUtil::ParseUnsigned(argv[3], callers) || !callers || callers > 128 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[4], count) || !count || count > 16384 ||
       !kytestore::SystemUtil::ParseUnsigned(argv[5], stripe) || (stripe != 256 && stripe != 512) ||
@@ -654,7 +742,7 @@ int main(int argc, char** argv) try {
        (!kytestore::SystemUtil::ParseUnsigned(argv[7], window) || window > kyte::meta::GroupGrant::kMaxWindow)) ||
       (argc == 9 && (!kytestore::SystemUtil::ParseUnsigned(argv[8], expected_mib) || expected_mib > (128U << 10))))
     throw std::invalid_argument(
-        "expected RS_ENDPOINT phases|mixed CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_MAX_INFLIGHT "
+        "expected RS_ENDPOINT phases|mixed|publish CALLERS BLOBS STRIPE_KIB(256|512) [PHYSICAL_MAX_INFLIGHT "
         "[GROUP_WINDOW "
         "[EXPECTED_MIB]]]");
   return kytestore::benchmarks::ms_node::Run(argv[1], std::string_view(argv[2]), callers, count, stripe, workers,
