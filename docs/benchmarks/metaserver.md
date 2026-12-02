@@ -4,6 +4,7 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| fcb8aa5, PostgreSQL schema 29 | [Space reclamation and writer replay costs](#reclaim-and-writer-replay) | 2026-12-02 |
 | d4e831a, PostgreSQL schema 29 | [Physical Seal dispatch, receipt batching and PostgreSQL capacity](#physical-seal-bottleneck) | 2026-12-02 |
 | 607eb5c, 4956f62 and a60cc7b, PostgreSQL schema 29 | [Closed writer Session turnover and the 100-node Seal budget](#closed-session-turnover) | 2026-12-02 |
 | df41a9d, PostgreSQL schema 29 | [Single-MS disk throughput and Session maintenance budget](#single-ms-disk-budget) | 2026-12-02 |
@@ -60,6 +61,91 @@ Blob creation on PostgreSQL and MySQL, catalog growth, index access, SDK open an
 | 0dc0c5a working tree | [MySQL cost of creating an empty Blob](#metaserver-create) | 2026-11-24 |
 | 61e674ca and schema probe | [MetaServer index probe](#metaserver-index-probe) | 2026-11-24 |
 | 0dc0c5a working tree | [Blob mapping lookup through MetaServer and MySQL](#metaserver-mapping) | 2026-11-24 |
+
+<a id="reclaim-and-writer-replay"></a>
+
+## fcb8aa5 — space reclamation and writer replay costs
+
+On December 2, 2026 we checked three MS paths on `main` with Clang 16, libc++ and PostgreSQL
+15.19. Each fixture used a fresh database on tmpfs with fsync and synchronous commit. The 100-node
+model publishes 800 fresh 4 GiB Blobs/s, each with sixteen 256 MiB EC_UAW 4+2 Groups. The retirement
+rate is an independent input. For example, deleting one full Blob for every hundred created requires
+retiring 128 Groups/s.
+
+### Time between retirement batches
+
+We closed four full Blobs and confirmed all 512 physical Seals. In one catalog we deleted all
+four Blobs. In another we truncated each Blob to zero. We called the production `Maintain(16)` and
+counted committed work between turns. The driver omitted the daemon's one-second sleep to separate
+the scheduling limit from SQL service time. In each case we then claimed and confirmed exactly 512
+distinct physical Delete tickets with the expected local UIDs. The CS replies were simulated.
+
+| Operation | Source queue | Groups retired | Turns to empty queue | Sum of time inside Maintain |
+|---|---|---:|---:|---:|
+| Delete four closed Blobs | Reclaim, one prefix marker per Blob | 64 | 20 | 163 ms |
+| Truncate four closed Blobs to zero | Detached, one marker per Group | 64 | 16 | 175 ms |
+
+The daemon waits a second between catalog turns. Each turn may expand four prefix Groups and
+four detached Groups independently. In the prefix run, every fifth turn removed an exhausted
+marker and produced zero tickets. For a stream of these 16-Group Deletes this gives at most
+3.2 Groups/s on one MS before SQL time. The suffix queue has a separate ceiling of 4 Groups/s.
+These limits apply to issuing physical work. Disk space becomes available later, after the CS performs
+the deletion. A bounded extra turn when work remains can reuse idle time while giving Session expiry
+and foreground transactions their own budgets. [Per-turn queue counts](samples/metaserver/fcb8aa5-reclaim-turns.csv) · [Catalog cadence](../../src/metaserver/metaserver.cc) · [Prefix and detached work](../../src/metaserver/resize.cc)
+
+### SQL round trips paid per record
+
+Two independent catalogs ran the same service calls with a single caller, warm ID ranges, test
+placement and controlled CS receipts. The counts include observed libpq sends for transaction
+control, prepares and pool reset. Both runs returned the expected Blob EOF and confirmed the
+healthy Delete tickets in the ordinary lifecycle cases.
+
+| Operation | PostgreSQL sends | Committed transactions |
+|---|---:|---:|
+| Close after using 1 / 8 / 16 of 16 private Groups | 32 / 25 / 17 | 1 each |
+| Truncate 1 / 16 / 256 sealed Groups to zero | 16 / 31 / 276 | 1 each |
+| Report 32 successful physical Delete receipts | 352 | 32 |
+| CreateBlob / first OpenWrite with 16 grants | 1 / 22 | 1 autocommit / 2 |
+| Cold OpenRead over 16 / 256 Groups | 8 / 10 | 1 each |
+
+A short Close deletes each undispatched grant individually. Suffix truncation deletes each old
+mapping individually in the foreground transaction so another writer can immediately reuse the
+offset. Both are candidates for deleting exact keys in bounded sets while retaining the post-commit
+per-key audit. A dispatched or uncertain Create still needs physical reconciliation. Physical
+Delete receipts have a different cost. Each slot runs its own transaction even when a caller passes
+32 proofs to `ReportResults`. For healthy retired Groups, a batch can validate generation, decision,
+binding and absence per slot and publish the accepted subset together. Stale or failed siblings
+must preserve their individual outcomes. [Current command counts](samples/metaserver/fcb8aa5-nonseal-command-counts.csv) · [Grant retirement](../../src/metaserver/private_groups.cc) · [Receipt dispatch](../../src/metaserver/seal_receipts.cc)
+
+### Long-lived OpenWrite replay records
+
+A separate loopback run created, opened and closed 256 full Blobs through MS and verified 4,096
+Groups and 32,768 durable slots. RS held 100 nodes and 1,600 disks. Both node and disk IDs were
+32 hexadecimal characters. We repeated the workload with sequential IDs and with deterministic
+pseudorandom IDs of the same length. Both runs kept all four completed mutation decisions per
+Blob and one setup-only CreateBlob. Each first OpenWrite returned sixteen complete placement plans.
+The durable operation value contains the original reply so another MS can replay it after the writer
+closes or the current routing changes.
+
+| ID distribution | Encoded OpenWrite decision | PG default stored value | PG LZ4 stored value | Offline Zstd level 1 stored value |
+|---|---:|---:|---:|---:|
+| Sequential | 15.95 KiB | 2.81 KiB | 3.59 KiB | 1.69 KiB |
+| Pseudorandom | 15.95 KiB | 9.64 KiB | 9.21 KiB | 5.08 KiB |
+
+Values are means of 256 actual encoded decisions for each ID distribution. We reinserted all
+values into temporary PG columns and used `pg_column_size`. The default and LZ4 columns used
+PostgreSQL's native compression. The offline candidate compressed the existing bytes with Zstd
+1.5.4 level 1 and added a five-byte version and length header. We verified every decompressed
+value byte-for-byte. On pseudorandom IDs, compression and decompression took approximately 60
+and 20 microseconds per value in a single-threaded lab loop including wrapper and buffer copies.
+
+At 800 new writers/s sustained for 24 hours, the pseudorandom sample projects **635 GiB/day**
+in OpenWrite values with the default PG storage, or **335 GiB/day** with the offline candidate.
+These estimates exclude keys, tuple and TOAST overhead, index pages, WAL and replicas. They measure
+value size. Throughput, end-to-end OpenWrite p99 and total database space still need a matched trial.
+Keeping replay indefinitely also grows the number of operations regardless of encoding. Changing its
+retention requires a separate replay contract across SDK retries, MS restart and failover.
+[Inventory by mutation](samples/metaserver/fcb8aa5-replay-values.csv) · [Compression trials](samples/metaserver/fcb8aa5-replay-codecs.csv) · [Persisted replay result](../../src/metaserver/service.cc)
 
 <a id="physical-seal-bottleneck"></a>
 

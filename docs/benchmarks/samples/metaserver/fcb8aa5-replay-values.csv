@@ -1,0 +1,9 @@
+identity,method,rows,encoded_bytes,stored_value_bytes
+sequential,CreateSession,256,22528,22784
+sequential,CreateBlob,257,18504,18761
+sequential,OpenWrite,256,4181504,735663
+sequential,CloseHandle,256,18432,18688
+random,CreateSession,256,22528,22784
+random,CreateBlob,257,18504,18761
+random,OpenWrite,256,4181504,2525922
+random,CloseHandle,256,18432,18688

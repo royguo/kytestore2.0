@@ -2,6 +2,21 @@
 
 ## Single-MS capacity
 
+### Next MS experiments after deferring disk-local Seal batching
+
+Reviewed on December 2, 2026 at `fcb8aa5`. Disk-local Seal batching is deferred until the
+physical Seal queue is revisited. The 100-node qualification still requires 102,400 durable
+Seals/s. The following experiments address other costs.
+
+| Order | Where it pays | Experiment and acceptance |
+|---|---|---|
+| 1. Reclaim scheduling | Even deleting 1% of the full-rate Blob arrivals requires 128 Groups/s. The single-MS prefix queue retired 64 Groups in 20 turns and the suffix queue in 16. | Keep each transaction small. While ready work remains, allow extra bounded retirement turns independently of Session expiry, rotate between Blobs, yield to foreground load and back off on contention. Measure actual space released, oldest ticket and foreground Close p99 under concurrent writers and Deletes. |
+| 2. Healthy physical Delete receipts | 32 accepted proofs currently incur 32 transactions. This becomes the next gate as retirement feeds more work. | Batch current UID-bound evidence by Group, commit accepted slots and preserve individual fallback. Verify missing targets, stale generations, replacements, duplicates and uncertain commits with two MS instances. |
+| 3. Exact-key deletion | Short Close adds 15 SQL sends for 15 unused private Groups. A 256-Group suffix truncation sends 256 mapping DELETEs. | Delete exact keys per page in the existing transaction and log each actual removal after commit. Test a concurrent append reusing the truncated offset, failed Create outcomes and untouched sibling mappings. |
+| Writer-only experiment | With random-looking node and disk IDs, default PG storage used 9.64 KiB per 16-Group OpenWrite replay value. Offline lossless packing used 5.08 KiB. | Compare selective encoding of large decisions with native PG storage on a growing catalog. Measure OpenWrite and replay p99, foreground throughput, WAL/Blob and total relation growth. Preserve the original result byte-for-byte across restart and peer replay. |
+
+[Matched command counts, queue progression and replay-value measurements](../benchmarks/metaserver.md#reclaim-and-writer-replay)
+
 ### Capacity gate for 100 storage nodes
 
 Reviewed on December 2, 2026 against `5cb35e8`. The target workload creates and closes 800 fresh
@@ -15,7 +30,7 @@ maintenance rows for Sessions.
 
 | Order | Evidence | Next experiment and acceptance |
 |---|---|---|
-| 1. Healthy Seal claim and completion | At 800 fresh Blobs/s, merged main at `d4e831a` confirmed 31,388 slots/s during writes at depth 128 and 42,899 at depth 256 with 1.5 ms CS replies. The target is 102,400/s. A disk request averaged 1.08 slots. The SQL handoff at depth 128 averaged 121 slots per report. Both immediate flushing and a 40 ms interval reduced throughput. | Keep the 10 ms interval. Test bounded same-disk aggregation across ready claim pages at fixed depth, preserving Group ownership, per-disk limits and immediate dispatch. Track durable slots/s, oldest ticket and Close p99. The grant, completion and receipt-lock statements are the next SQL candidates. [Matched experiments and SQL attribution](../benchmarks/metaserver.md#physical-seal-bottleneck) |
+| 1. Healthy Seal claim and completion (deferred) | At 800 fresh Blobs/s, merged main at `d4e831a` confirmed 31,388 slots/s during writes at depth 128 and 42,899 at depth 256 with 1.5 ms CS replies. The target is 102,400/s. A disk request averaged 1.08 slots. The SQL handoff at depth 128 averaged 121 slots per report. Both immediate flushing and a 40 ms interval reduced throughput. | Retain the 10 ms interval. When this experiment reopens, test bounded same-disk aggregation across ready claim pages at fixed depth, preserving Group ownership, per-disk limits and immediate dispatch. Track durable slots/s, oldest ticket and Close p99. The grant, completion and receipt-lock statements are the next SQL candidates. [Matched experiments and SQL attribution](../benchmarks/metaserver.md#physical-seal-bottleneck) |
 | 2. Closed writer Sessions | Merged into main at `d4e831a`. One MS admitted 192,000 fresh Sessions over four minutes at 799.992/s. CloseSession p99 was 4.15 ms. All Session bodies and tickets drained after the final grant expired. The collector processes up to 256 Sessions in one transaction and nine sends including pool return. | The two final 100-node bursts saw peak eligible GC ages of 58.7 s and 0.69 s, both within the default idle interval. Track queue age and foreground p99 over multiple lease periods on a mature mixed catalog. Preserve fencing for abandoned owners. [Session turnover and regression coverage](../benchmarks/metaserver.md#closed-session-turnover) |
 | 3. Physical Delete and reclaim | A batch of 32 successful Delete replies used 32 transactions. Each catalog tick expands at most four prefix Groups and four detached Groups, with independent caps on the two queues. | Batch eligible Delete receipts by Group with the existing claim generation, revision and UID checks. Advance reclaim in bounded slices while backlog exists, with a foreground budget. Measure logical deletes/s, released Groups/s, physical capacity returned and foreground p99 at a stated deletion rate. |
 | 4. Unused grants and suffix Truncate | Using 1 of 16 grants added 15 individual Group DELETEs to Close. A 256-Group suffix cut sent 276 commands, including 256 mapping DELETEs. | Add exact-key batch removal at the transaction boundary. Preserve the retired Group identity when an offset is reused, the per-row post-commit removal log and the separate path for an uncertain physical Create. Compare early Close and large-cut p99 with a full-Blob control. |

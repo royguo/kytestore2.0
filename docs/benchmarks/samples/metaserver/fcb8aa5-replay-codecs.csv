@@ -1,0 +1,3 @@
+identity,rows,body_bytes,pg_default_column_bytes,pg_lz4_column_bytes,pg_zstd1_envelope_column_bytes,median_encode_us,median_decode_us,zstd_version
+sequential,256,4181504,735663,941767,442488,33.709,15.054,1.5.4
+random,256,4181504,2525922,2413558,1331557,59.519,20.287,1.5.4
