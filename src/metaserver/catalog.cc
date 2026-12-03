@@ -143,24 +143,34 @@ Status Service::HardLinkBlob(const Mutation& m, BlobId id, std::string_view name
                   return {};
                 });
 }
-Status Service::RenameBlob(const Mutation& m, BlobId id, std::string_view old_name, std::string_view new_name) {
-  std::monostate unused;
+Status Service::RenameBlob(const Mutation& m, BlobId id, std::string_view old_name, std::string_view new_name,
+                           RenameMode mode, Decision<std::monostate>& out) {
   return Decide(
-      m, MutationMethod::RenameBlob, id.low, Arguments().Add(id).Add(old_name).Add(new_name), unused,
-      [&](Transaction& tx, Change&) -> Status {
-        BlobRecord b;
-        auto s = Load(tx, id, b);
+      m, MutationMethod::RenameBlob, id.low, Arguments::Rename(id, old_name, new_name, mode), out,
+      [&](Transaction& tx, Change& change) -> Status {
+        if (!BlobValidation::ValidRenameMode(mode) || !BlobValidation::ValidName({old_name.data(), old_name.size()}) ||
+            !BlobValidation::ValidName({new_name.data(), new_name.size()}))
+          return {KYTESTORE_INVALID_ARGUMENT, "invalid rename name or mode"};
+        BlobRecord source;
+        auto s = Load(tx, id, source);
         if (!s.ok()) return s;
-        if (!BlobValidation::ValidName({new_name.data(), new_name.size()}) ||
-            !BlobValidation::ValidName({old_name.data(), old_name.size()}))
-          return {KYTESTORE_INVALID_ARGUMENT, "invalid rename"};
-        StoreKey old{Table::Name, 0, 0, std::string(old_name)}, next{Table::Name, 0, 0, std::string(new_name)};
-        auto* bound = tx.Get<uint64_t>(old);
+        const StoreKey old{Table::Name, 0, 0, std::string(old_name)}, next{Table::Name, 0, 0, std::string(new_name)};
+        const auto* bound = tx.Get<uint64_t>(old);
         if (!bound || *bound != id.low) return {KYTESTORE_CONFLICT, "original name no longer belongs to blob"};
         if (old == next) return {};
-        if (tx.Find(next)) return {KYTESTORE_ALREADY_EXISTS, "destination name is occupied"};
+        if (const auto* target = tx.Get<uint64_t>(next)) {
+          if (mode == RenameMode::NoReplace) return {KYTESTORE_ALREADY_EXISTS, "destination name is occupied"};
+          if (*target == id.low) return {};  // Both hard links already name the intended object.
+          auto victim = tx.Required<BlobRecord>({Table::Blob, *target});
+          if (victim.deleted || !victim.state.link_count)
+            throw StoreFailure{{KYTESTORE_CORRUPTION, "destination references a retired Blob"}};
+          if (victim.pending) return {KYTESTORE_BUSY, "destination Blob has a pending decision"};
+          // The source owns the replay key. The displaced Blob owns its fence and reclamation.
+          RemoveBinding(tx, victim, next, OpKey(id.low, m.operation_id), change);
+        }
+        // Both directions move at one commit. A reader can observe either binding at the destination.
         tx.Erase(old, {id.low});
-        tx.Erase({Table::Alias, id.low, 0, old.name});
+        tx.Erase({Table::Alias, id.low, 0, old.name}, {id.low});
         tx.Put(next, id.low);
         tx.Put({Table::Alias, id.low, 0, next.name}, id.low);
         return {};
@@ -255,26 +265,34 @@ Status Service::Remove(const Mutation& m, BlobId id, std::optional<std::string_v
     const StoreKey key{Table::Name, 0, 0, bound_name};
     auto* binding = tx.Get<uint64_t>(key);
     if (!binding || *binding != id.low) return {KYTESTORE_CONFLICT, "name no longer belongs to blob"};
-    tx.Erase(key, {id.low});
-    tx.Erase({Table::Alias, id.low, 0, bound_name}, {id.low});
-    if (!--b.state.link_count) {
-      b.deleted = true;
-      tx.LogicalRemoval(id.low);
-      MetadataGc::Schedule(tx, Table::Blob, id.low);
-      ++b.state.map_version;
-      if (b.active || !b.grants.empty()) {
-        b.pending = operation;
-        BeginFence(tx, b);
-        change.pending = true;
-      } else {
-        DropCandidate(tx, b);
-        tx.Put({Table::Reclaim, id.low}, UINT64_MAX);
-        ReleaseWriter(tx, b);
-      }
-    }
-    Save(tx, b);
+    RemoveBinding(tx, b, key, operation, change);
     return {};
   });
+}
+// Removing a final binding makes the ID unavailable immediately. The durable pending key lets the
+// fence worker complete the caller's receipt after a restart, including a cross-Blob replacement.
+void Service::RemoveBinding(Transaction& tx, BlobRecord& b, const StoreKey& key, const StoreKey& operation,
+                            Change& change) {
+  const auto id = b.state.blob;
+  tx.Erase(key, {id.low});
+  tx.Erase({Table::Alias, id.low, 0, key.name}, {id.low});
+  if (!--b.state.link_count) {
+    b.deleted = true;
+    tx.LogicalRemoval(id.low);
+    MetadataGc::Schedule(tx, Table::Blob, id.low);
+    ++b.state.map_version;
+    if (b.active || !b.grants.empty()) {
+      b.pending = operation;
+      BeginFence(tx, b);
+      change.pending = true;
+      change.fence_blob = id.low;
+    } else {
+      DropCandidate(tx, b);
+      tx.Put({Table::Reclaim, id.low}, UINT64_MAX);
+      ReleaseWriter(tx, b);
+    }
+  }
+  Save(tx, b);
 }
 Status Service::UnlinkBlob(const Mutation& m, BlobId id, std::string_view name, Decision<std::monostate>& out) {
   return Remove(m, id, name, out);

@@ -487,7 +487,8 @@ static void AtomicCreateContract(MetaStoreOptions config) {
 
   const auto refused = f.Mut();
   assert(f.a->CreateBlob(refused, options("fresh"), replay).code == KYTESTORE_ALREADY_EXISTS && !replay.low);
-  Ok(f.b->RenameBlob(f.Mut(), id, "fresh", "renamed-fresh"));
+  Decision<std::monostate> renamed;
+  Ok(f.b->RenameBlob(f.Mut(), id, "fresh", "renamed-fresh", RenameMode::NoReplace, renamed));
   assert(f.b->CreateBlob(refused, options("fresh"), replay).code == KYTESTORE_ALREADY_EXISTS);
   Ok(f.b->CreateBlob(f.Mut(), options("fresh"), replay));
   assert(replay.low != id.low);
@@ -1287,6 +1288,74 @@ static void RemovalLogContract(const MetaStoreOptions& config) {
   assert(rows.size() == 1 && rows[0][0] == "0");
 }
 
+static void ReplaceBindingContract(const MetaStoreOptions& config) {
+  constexpr uint64_t scope = 7491;
+  SqlMetadataStore primary(config, scope), peer(config, scope);
+  Fixture f(primary, peer, scope);
+  constexpr size_t rounds = 12;
+  std::array<BlobId, 2 * rounds + 1> ids{};
+  const auto temporary = [](size_t i) { return "publish/" + std::to_string(i); };
+  std::array<Mutation, 2 * rounds> ops{};
+  for (size_t i = 0; i < ids.size(); ++i) {
+    const auto name = i == ops.size() ? std::string("MANIFEST") : temporary(i);
+    Ok(f.a->CreateBlob(f.Mut(), {8192, ReplicaType::Replica, name, {}, 1}, ids[i]));
+    if (i < ops.size()) ops[i] = f.Mut();
+  }
+  // Lose the COMMIT acknowledgement on an occupied name and replay via a different MS connection.
+  BlobId staged{}, previous{}, found{};
+  Ok(f.a->CreateBlob(f.Mut(), {8192, ReplicaType::Replica, "ack.tmp", {}, 1}, staged));
+  Ok(f.a->CreateBlob(f.Mut(), {8192, ReplicaType::Replica, "ack", {}, 1}, previous));
+  const auto lost = f.Mut();
+  Decision<std::monostate> acknowledged;
+  lose_commit_reply = true;
+  assert(f.a->RenameBlob(lost, staged, "ack.tmp", "ack", RenameMode::ReplaceExisting, acknowledged).code ==
+             KYTESTORE_OUTCOME_UNKNOWN &&
+         !lose_commit_reply);
+  Ok(f.b->RenameBlob(lost, staged, "ack.tmp", "ack", RenameMode::ReplaceExisting, acknowledged));
+  Ok(f.b->LookupBlobId(f.call, "ack", found));
+  assert(found.low == staged.low);
+  BlobState retired;
+  assert(f.a->StatBlob(f.call, previous, retired).code == KYTESTORE_NOT_FOUND);
+  // Each round races two independent MS connections against a lookup in a third transaction.
+  // A publisher that lost serialization retries the same operation. Every lookup must resolve a live binding.
+  std::barrier round(3);
+  const auto publish = [&](size_t side, Service& ms) {
+    for (size_t r = 0; r < rounds; ++r) {
+      const auto i = 2 * r + side;
+      const auto name = temporary(i);
+      Decision<std::monostate> result;
+      round.arrive_and_wait();
+      Status status;
+      for (unsigned attempt = 0; attempt < 6; ++attempt) {
+        status = ms.RenameBlob(ops[i], ids[i], name, "MANIFEST", RenameMode::ReplaceExisting, result);
+        if (status.code != KYTESTORE_BUSY) break;
+      }
+      Ok(status);
+      assert(std::holds_alternative<std::monostate>(result));
+      round.arrive_and_wait();
+    }
+  };
+  std::thread left(publish, 0, std::ref(*f.a)), right(publish, 1, std::ref(*f.b));
+  BlobId observed{};
+  for (size_t r = 0; r < rounds; ++r) {
+    round.arrive_and_wait();
+    for (int read = 0; read < 5; ++read) {
+      Ok(f.b->LookupBlobId(f.call, "MANIFEST", observed));
+      assert(observed.high == scope && std::ranges::any_of(ids, [&](auto id) { return id.low == observed.low; }));
+    }
+    round.arrive_and_wait();
+    Ok(f.a->LookupBlobId(f.call, "MANIFEST", observed));
+    assert(observed.low == ids[2 * r].low || observed.low == ids[2 * r + 1].low);
+  }
+  left.join();
+  right.join();
+  BlobState state;
+  for (const auto& id : ids) {
+    auto s = f.b->StatBlob(f.call, id, state);
+    assert(id.low == observed.low ? s.ok() && state.link_count == 1 : s.code == KYTESTORE_NOT_FOUND);
+  }
+}
+
 static void NameLookupContract(const MetaStoreOptions& config) {
   constexpr uint64_t scope = 73;
   SqlMetadataStore store(config, scope);
@@ -1502,6 +1571,7 @@ int Entry(int, char**) {
   }
   SessionGcContract(config);
   NameLookupContract(config);
+  ReplaceBindingContract(config);
   RemovalLogContract(config);
   TransactionContract(first, second, call);
   IdRange ids;

@@ -132,10 +132,11 @@ class Peers {
         Require(!operation_changed_, "receipt replay changed identity, extent or arguments");
       } else if (fault_ == Fault::PendingRemoval) {
         Check(sdk.UnlinkBlob(id, "seeded"), "wait for final unlink decision");
+        Check(sdk.RenameBlob(id, "staged", "current", RenameMode::ReplaceExisting), "wait for displaced writer fence");
         const auto late = sdk.DeleteBlob(id);
         Require(late.code == KYTESTORE_OUTCOME_UNKNOWN && late.cause_code == KYTESTORE_DEADLINE_EXCEEDED,
                 "unfinished deletion reported a definite outcome");
-        Require(removals_ == 2 && !operation_changed_, "pending poll replayed or changed the accepted mutation");
+        Require(removals_ == 3 && !operation_changed_, "pending poll replayed or changed the accepted mutation");
         const auto malformed = sdk.HardLinkBlob(id, "alias");
         Require(malformed.code == KYTESTORE_OUTCOME_UNKNOWN && malformed.cause_code == KYTESTORE_PROTOCOL_ERROR,
                 "malformed mutation acknowledgement reported a definite outcome");
@@ -616,26 +617,40 @@ class Peers {
       }
     } else if (h.op == Op::HardLink) {
       reply(uint8_t{1});  // A successful HardLink has no result body.
-    } else if (h.op == Op::DeleteBlob || h.op == Op::Unlink) {
+    } else if (h.op == Op::DeleteBlob || h.op == Op::Unlink || h.op == Op::Rename) {
       ++removals_;
       removal_id_ = h.id;
-      removing_name_ = h.op == Op::Unlink;
+      removal_op_ = h.op;
+      if (h.op == Op::Rename) {
+        RowReader request(input);
+        BlobId source;
+        std::string_view from, to;
+        RenameMode mode;
+        request(source, from, to, mode);
+        if (!request.bytes.empty() || source.high != kId.high || source.low != kId.low || from != "staged" ||
+            to != "current" || mode != RenameMode::ReplaceExisting)
+          operation_changed_ = true;
+      }
       reply(Decision<std::monostate>{Pending{1000}});
     } else if (h.op == Op::QueryOperation) {
       OperationQuery q;
       RowReader reader(input);
       reader(q);
-      const auto method = removing_name_ ? MutationMethod::UnlinkBlob : MutationMethod::DeleteBlob;
-      const std::optional<std::string_view> name =
-          removing_name_ ? std::optional<std::string_view>("seeded") : std::nullopt;
+      const bool unlink = removal_op_ == Op::Unlink, rename = removal_op_ == Op::Rename;
+      const auto method = rename   ? MutationMethod::RenameBlob
+                          : unlink ? MutationMethod::UnlinkBlob
+                                   : MutationMethod::DeleteBlob;
+      const auto args =
+          rename ? Arguments::Rename(kId, "staged", "current", RenameMode::ReplaceExisting)
+                 : Arguments::Removal(kId, unlink ? std::optional<std::string_view>("seeded") : std::nullopt);
       if (!reader.bytes.empty() || removal_id_ == OperationId{} || q.operation_id != removal_id_ ||
           q.method != method || !q.blob || q.blob->high != kId.high || q.blob->low != kId.low ||
-          q.arguments_digest != Arguments::Removal(kId, name).Hash())
+          q.arguments_digest != args.Hash())
         operation_changed_ = true;
-      if (++hits_ >= 2 && removing_name_)
+      if (++hits_ >= 2 && (unlink || rename))
         reply(OperationState{CompletedOperation{}});
       else
-        reply(OperationState{Pending{removing_name_ ? uint64_t{1000} : UINT64_MAX}});
+        reply(OperationState{Pending{unlink || rename ? uint64_t{1000} : UINT64_MAX}});
     } else
       return;
     Catalog::Frame frame;
@@ -937,7 +952,7 @@ class Peers {
   std::array<std::atomic<unsigned>, 2> append_calls_{};
   // Catalog requests are serialized by the single mock MS listener worker.
   bool created_ = false;
-  bool removing_name_ = false;
+  kyte::protocol::MetaIoWire::Op removal_op_ = kyte::protocol::MetaIoWire::Op::DeleteBlob;
   kyte::meta::OperationId removal_id_{}, sync_operation_{}, resize_operation_{};
   std::atomic<unsigned> removals_{0};
   std::pair<uint64_t, uint64_t> operation_{};

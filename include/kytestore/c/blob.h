@@ -48,6 +48,9 @@ enum {
   KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT = 3,
   KYTESTORE_BLOB_MAX_GROUP_UNITS = 64
 };
+// Select whether a rename may atomically replace an occupied destination.
+enum { KYTESTORE_BLOB_RENAME_NO_REPLACE = 0, KYTESTORE_BLOB_RENAME_REPLACE_EXISTING = 1 };
+
 enum { KYTESTORE_BLOB_READ_ONLY = 0, KYTESTORE_BLOB_APPEND = 1 };
 #define KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES (UINT64_C(512) << 20)
 #define KYTESTORE_BLOB_MAX_CAPACITY_BYTES (UINT64_C(128) << 30)
@@ -152,6 +155,14 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_hard_link(kytestore_bl
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_rename(kytestore_blob_client_t*, kytestore_blob_id_t id,
                                                                  kytestore_blob_string_view_t old_name,
                                                                  kytestore_blob_string_view_t new_name);
+// The short rename entry point uses NO_REPLACE. REPLACE_EXISTING moves the supplied source binding
+// onto a new or occupied name. Two names already bound to this ID remain intact in replacement mode.
+// A final-link displacement fences the old writer before success, with the new binding visible at commit.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_rename_with_mode(kytestore_blob_client_t*,
+                                                                           kytestore_blob_id_t id,
+                                                                           kytestore_blob_string_view_t old_name,
+                                                                           kytestore_blob_string_view_t new_name,
+                                                                           uint32_t mode);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_unlink(kytestore_blob_client_t*, kytestore_blob_id_t id,
                                                                  kytestore_blob_string_view_t name);
 // Supply limit name slots (1..256). An empty cursor starts enumeration. Each

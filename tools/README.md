@@ -30,6 +30,7 @@ blob_tool stat --id "$id"
 blob_tool check --id "$id"
 blob_tool link --id "$id" --name bench/alias
 blob_tool rename --id "$id" --name bench/alias --new-name bench/archive
+blob_tool rename --id "$id" --name bench/archive --new-name bench/current --mode replace-existing
 blob_tool unlink --id "$id" --name bench/archive
 ```
 

@@ -13,6 +13,7 @@
 
 namespace kyte::meta {
 using kytestore::BlobId;
+using kytestore::RenameMode;
 using kytestore::ReplicaType;
 using kytestore::Status;
 using kytestore::protocol::DiscardedPages;

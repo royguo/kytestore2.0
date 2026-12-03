@@ -148,8 +148,10 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
               r, output, [&](auto id, auto name, auto&) { return service->HardLinkBlob(m, id, name); });
           break;
         case Wire::Op::Rename:
-          s = InvokeBlobMethod<std::monostate, BlobId, std::string_view, std::string_view>(
-              r, output, [&](auto id, auto from, auto to, auto&) { return service->RenameBlob(m, id, from, to); });
+          s = InvokeBlobMethod<Decision<std::monostate>, BlobId, std::string_view, std::string_view, RenameMode>(
+              r, output, [&](auto id, auto from, auto to, auto mode, auto& out) {
+                return service->RenameBlob(m, id, from, to, mode, out);
+              });
           break;
         case Wire::Op::Unlink:
           s = InvokeBlobMethod<Decision<std::monostate>, BlobId, std::string_view>(

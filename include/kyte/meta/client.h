@@ -13,7 +13,8 @@ class BlobCatalog {
   virtual Status CreateBlob(const Mutation&, const kytestore::BlobCreateOptions&, BlobId& id) = 0;
   virtual Status LookupBlobId(const Call&, std::string_view name, BlobId& id) = 0;
   virtual Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) = 0;
-  virtual Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name) = 0;
+  virtual Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name, RenameMode,
+                            Decision<std::monostate>&) = 0;
   virtual Status UnlinkBlob(const Mutation&, BlobId, std::string_view name, Decision<std::monostate>&) = 0;
   virtual Status ListBlobs(const Call&, std::string_view prefix, std::string_view after_name, uint32_t limit,
                            kytestore::BlobListPage&) = 0;

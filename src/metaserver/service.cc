@@ -85,14 +85,14 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
   if (!m.operation_id.high && !m.operation_id.low) return {KYTESTORE_INVALID_ARGUMENT, "missing operation ID"};
   const auto key = OpKey(scope, m.operation_id);
   const auto digest = args.Hash();
-  bool completed = false;
+  bool replayed = false;
   Status decision;
   auto replay = [&](Transaction& tx) -> Status {
     const auto* record = tx.Get<OperationRecord>(key);
     if (!record) return {};
     if (auto check = record->CheckReplay(method, digest); !check.ok()) return check;
     if (const auto* result = std::get_if<CompletedOperation>(&record->state)) {
-      completed = true;
+      replayed = true;
       decision = result->status;
       out.value = result->value;
       if (auto* lease = std::get_if<SessionLease>(&out.value)) {
@@ -100,6 +100,12 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
         lease->remaining_lease_us =
             session && !session->closed && session->expires > tx.NowMicros() ? session->expires - tx.NowMicros() : 0;
       }
+    } else if (method == MutationMethod::RenameBlob && std::holds_alternative<Pending>(record->state)) {
+      // Both names already moved at commit. A later publication may even have reused the source.
+      // Only the displaced writer's fence can finish this receipt.
+      replayed = true;
+      decision = {};
+      out.pending = true;
     }
     return {};
   };
@@ -111,12 +117,12 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     // Placement is advisory. Recheck eligibility under the Blob lock after external discovery.
     auto s = Transact(m.call, guard ? Access::ReadMap : Access::Read, [&](Transaction& tx) {
       auto result = replay(tx);
-      if (result.ok() && !completed && inputs) result = inputs(tx);
-      if (result.ok() && !completed && guard && !eligible(tx)) guard = nullptr;
+      if (result.ok() && !replayed && inputs) result = inputs(tx);
+      if (result.ok() && !replayed && guard && !eligible(tx)) guard = nullptr;
       return result;
     });
     if (!s.ok()) return s;
-    if (completed) {
+    if (replayed) {
       if (m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
       return decision;
     }
@@ -136,7 +142,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
   };
   auto apply = [&](Transaction& tx) -> Status {
     out = {};  // Discard unpublished outputs, including Close hints, on a transaction retry.
-    completed = false;
+    replayed = false;
     OperationRecord record{method, digest, Pending{1000}};
     const bool publishes_groups = method == MutationMethod::OpenWrite || method == MutationMethod::PrepareChunkGroup ||
                                   method == MutationMethod::CommitChunkGroup ||
@@ -146,7 +152,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     if (optimistic && (!claimed || (guard && !eligible(tx)))) return decline();
     if (!claimed) {
       auto result = replay(tx);
-      if (!result.ok() || completed) return result;
+      if (!result.ok() || replayed) return result;
     }
     decision = action(tx, out);
     if (optimistic && (!decision.ok() || out.pending)) return decline();
@@ -172,12 +178,12 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
       // with the final rejection, or honor the competing decision that acquired it in between.
       if (tx.InsertIfAbsent(key, record)) return {};
       auto check = replay(tx);
-      if (!check.ok() || completed) return check;
+      if (!check.ok() || replayed) return check;
       return {KYTESTORE_BUSY, "competing request has a pending group operation"};
     }
     tx.Put(key, std::move(record));
     if (out.pending && scope) {
-      auto* current = tx.Get<BlobRecord>({Table::Blob, scope});
+      auto* current = tx.Get<BlobRecord>({Table::Blob, out.fence_blob ? out.fence_blob : scope});
       if (current && current->pending == key) {
         auto b = *current;
         FinishPending(tx, b);

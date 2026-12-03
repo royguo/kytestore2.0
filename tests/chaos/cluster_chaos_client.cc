@@ -39,7 +39,7 @@ class ClusterClient {
       settings.max_ec_append_batch_bytes = (seed_ % 2 ? 3 : 1) * options_.ec.stripe_size_bytes;
     // Publishing a fence or seal receipt can lose a SERIALIZABLE conflict. Allow the 5 s MS work lease to
     // be reclaimed before checking the final decision. Physical source and data I/O keep their short deadlines.
-    if (action == "namespace-reuse" || action == "resize" || action == "sync-outage")
+    if (action == "namespace-reuse" || action == "namespace-replace" || action == "resize" || action == "sync-outage")
       settings.request_timeout_ms = 12000;
     // Build the multi-Group fixture on repeatedly reopened disks before arming the short control-path oracle.
     if (action == "range-outage") settings.write_timeout_ms = 8000;
@@ -96,7 +96,8 @@ class ClusterClient {
     Check(FormatBlobId(id_, formatted), "format ID");
     Require(formatted == identity, "name resolved to a different Blob");
     if (action == "range-outage" || action == "finish-range" || action == "verify-range") return RangeRelease(action);
-    if (action == "namespace-reuse") return NamespaceReuse();
+    if (action == "namespace-reuse" || action == "namespace-replace")
+      return NamespaceReuse(action == "namespace-replace");
     if (action == "close-outage") {
       auto writer = Writer();
       Require(Write(writer, step_, false) == base_.size(), "write before losing the Seal target");
@@ -311,7 +312,7 @@ class ClusterClient {
     std::cout << "READMITTED " << stat.used_size_bytes << std::endl;
   }
 
-  void NamespaceReuse() {
+  void NamespaceReuse(bool replace) {
     auto writer = Writer();
     BlobHandle reader;
     Check(sdk_.OpenBlob(id_, BlobOpenMode::ReadOnly, reader), "open original reader");
@@ -327,25 +328,48 @@ class ClusterClient {
     Check(sdk_.UnlinkBlob(id_, moved), "remove extra binding");
     Require(Write(writer, step_, true) == base_.size(), "namespace mutation changed writer offset");
     ReadExactly(reader, 0, base_, false);
-    Signal("READY");
     const auto retired = id_;
-    Check(sdk_.UnlinkBlob(retired, name_), "confirm final unlink while one disk stays offline");
+    BlobId incoming{};
+    const auto temporary = name_ + "/manifest.tmp";
+    if (replace) {
+      auto staged = options_;
+      staged.blob_name = temporary;
+      Check(sdk_.CreateBlob(staged, incoming), "create temporary manifest");
+      id_ = incoming;
+      auto next = Writer();
+      Require(Write(next, marker_, false) == 0, "write temporary manifest");
+      Check(next.Close(), "publish temporary data before replacing the name");
+      id_ = retired;
+    }
+    Signal("READY");
+    if (replace)
+      Check(sdk_.RenameBlob(incoming, temporary, name_, RenameMode::ReplaceExisting),
+            "replace while a disk is offline");
+    else
+      Check(sdk_.UnlinkBlob(retired, name_), "confirm final unlink while one disk stays offline");
     BlobAppendResult stale_append{};
     Require(!writer.Append(step_, stale_append).ok() && !stale_append.length, "retired writer acknowledged data");
     BlobId found{};
     BlobStat stat;
-    Require(sdk_.StatBlob(retired, stat).code == KYTESTORE_NOT_FOUND &&
-                sdk_.LookupBlobId(name_, found).code == KYTESTORE_NOT_FOUND,
-            "retired object visible in new metadata reads");
-    Check(sdk_.CreateBlob(options_, id_), "reuse name during physical cleanup");
+    Require(sdk_.StatBlob(retired, stat).code == KYTESTORE_NOT_FOUND, "retired ID visible in new metadata reads");
+    if (replace) {
+      Check(sdk_.LookupBlobId(name_, id_), "look up installed manifest");
+      Require(id_.low == incoming.low && sdk_.LookupBlobId(temporary, found).code == KYTESTORE_NOT_FOUND,
+              "incorrect replacement bindings");
+    } else {
+      Require(sdk_.LookupBlobId(name_, found).code == KYTESTORE_NOT_FOUND, "unlinked name still visible");
+      Check(sdk_.CreateBlob(options_, id_), "reuse name during physical cleanup");
+    }
     Require(id_.high == retired.high && id_.low != retired.low, "recycled Blob ID");
     Require(sdk_.UnlinkBlob(retired, name_).code == KYTESTORE_NOT_FOUND &&
                 sdk_.DeleteBlob(retired).code == KYTESTORE_NOT_FOUND,
             "stale removal reached replacement");
     Signal("REBOUND");
-    auto replacement = Writer();
-    Require(Write(replacement, marker_, false) == 0, "replacement inherited old data");
-    Check(replacement.Close(), "close replacement");
+    if (!replace) {
+      auto replacement = Writer();
+      Require(Write(replacement, marker_, false) == 0, "replacement inherited old data");
+      Check(replacement.Close(), "close replacement");
+    }
     Verify(marker_);
     char prefix[16]{};
     size_t got = 0;

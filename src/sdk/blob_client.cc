@@ -85,15 +85,6 @@ class BlobClient {
     if (!client->runtime->directory.Matches(id)) return {KYTESTORE_NAMESPACE_MISMATCH, KYTESTORE_OK};
     return Guard([&] { return Public(action(client->runtime->directory)); });
   }
-  template <class... Names>
-  static kytestore_blob_status_t Bind(kytestore_blob_client_t* client, BlobId id, BlobDirectory::Wire::Op op,
-                                      Names... names) {
-    return Metadata(client, id, [&](BlobDirectory& directory) {
-      std::monostate result;
-      kyte::meta::OperationId operation{};
-      return directory.RequestWhenReady(operation, op, id, result, id, std::string_view(names.data, names.size)...);
-    });
-  }
 };
 }  // namespace kytestore::blob
 
@@ -196,16 +187,30 @@ kytestore_blob_status_t kytestore_blob_lookup_id(kytestore_blob_client_t* client
 kytestore_blob_status_t kytestore_blob_rename(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                               kytestore_blob_string_view_t old_name,
                                               kytestore_blob_string_view_t new_name) {
-  if (!BlobValidation::ValidName(old_name) || !BlobValidation::ValidName(new_name)) {
+  return kytestore_blob_rename_with_mode(client, id, old_name, new_name, KYTESTORE_BLOB_RENAME_NO_REPLACE);
+}
+
+kytestore_blob_status_t kytestore_blob_rename_with_mode(kytestore_blob_client_t* client, kytestore_blob_id_t id,
+                                                        kytestore_blob_string_view_t old_name,
+                                                        kytestore_blob_string_view_t new_name, uint32_t mode) {
+  const auto policy = static_cast<kytestore::RenameMode>(mode);
+  if (!BlobValidation::ValidRenameMode(policy) || !BlobValidation::ValidName(old_name) ||
+      !BlobValidation::ValidName(new_name))
     return BlobClient::Invalid;
-  }
-  return BlobClient::Bind(client, id, kyte::protocol::MetaIoWire::Op::Rename, old_name, new_name);
+  return BlobClient::Metadata(client, id, [&](auto& directory) {
+    return directory.Rename(id, {old_name.data, old_name.size}, {new_name.data, new_name.size}, policy);
+  });
 }
 
 kytestore_blob_status_t kytestore_blob_hard_link(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                                  kytestore_blob_string_view_t new_name) {
   if (!BlobValidation::ValidName(new_name)) return BlobClient::Invalid;
-  return BlobClient::Bind(client, id, kyte::protocol::MetaIoWire::Op::HardLink, new_name);
+  return BlobClient::Metadata(client, id, [&](auto& directory) {
+    std::monostate result;
+    kyte::meta::OperationId operation{};
+    return directory.RequestWhenReady(operation, kyte::protocol::MetaIoWire::Op::HardLink, id, result, id,
+                                      std::string_view(new_name.data, new_name.size));
+  });
 }
 
 kytestore_blob_status_t kytestore_blob_unlink(kytestore_blob_client_t* client, kytestore_blob_id_t id,

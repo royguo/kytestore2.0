@@ -21,6 +21,8 @@ int main() {
   assert(sdk.CreateBlob({4096, kytestore::ReplicaType::Replica, "logs/current"}, id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.LookupBlobId("logs/current", id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.RenameBlob({1, 2}, "logs/current", "logs/old").code == KYTESTORE_UNAVAILABLE);
+  assert(sdk.RenameBlob({1, 2}, "logs/current", "MANIFEST", kytestore::RenameMode::ReplaceExisting).code ==
+         KYTESTORE_UNAVAILABLE);
   assert(sdk.TruncateBlob({1, 2}, 17).code == KYTESTORE_UNAVAILABLE);
   uint64_t offset = 150;
   assert(sdk.FTruncateBlob({1, 2}, offset, offset).code == KYTESTORE_UNAVAILABLE && !offset);

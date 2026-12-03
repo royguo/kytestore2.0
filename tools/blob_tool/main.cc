@@ -11,7 +11,7 @@ static constexpr std::string_view kUsage = R"(blob_tool COMMAND [--rs HOST:PORT,
   stat|check --id ID
   create --name NAME --capacity BYTES [--layout replica|ec_aw|ec_uaw] [--copies N | --data N --parity N --stripe BYTES]
   link|unlink --id ID --name NAME
-  rename --id ID --name OLD --new-name NEW
+  rename --id ID --name OLD --new-name NEW [--mode no-replace|replace-existing]
   delete --id ID
 check reads the published retained interval through the SDK. A hard link appears as a separate listing entry.
 )";
@@ -124,8 +124,12 @@ static int Run(std::string_view cmd, const Arguments& args) {
     auto name = args.Required("--name");
     s = cmd == "link" ? sdk.HardLinkBlob(id, name) : sdk.UnlinkBlob(id, name);
   } else if (cmd == "rename") {
-    args.Only({"--id", "--name", "--new-name"});
-    s = sdk.RenameBlob(id, args.Required("--name"), args.Required("--new-name"));
+    args.Only({"--id", "--name", "--new-name", "--mode"});
+    const auto mode = args.Get("--mode", "no-replace");
+    if (mode != "no-replace" && mode != "replace-existing")
+      throw std::invalid_argument("--mode must be no-replace or replace-existing");
+    s = sdk.RenameBlob(id, args.Required("--name"), args.Required("--new-name"),
+                       mode == "no-replace" ? RenameMode::NoReplace : RenameMode::ReplaceExisting);
   } else
     throw std::invalid_argument("unknown command");
   return s.ok() ? 0 : Failed(s);

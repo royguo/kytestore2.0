@@ -53,7 +53,15 @@ def main(rs, ms, cs, blob, admin, *fio):
             return value
         first = create("tool/")
         second = create("tool/z")
-        create("other")
+        other = create("other")
+        occupied = create("publish")
+        move = [blob, "rename", "--id", other, "--name", "other", "--new-name", "publish"]
+        run(*move, ok=False)
+        run(*move, "--mode", "typo", ok=False)
+        assert run(blob, "lookup", "--name", "publish").strip() == occupied
+        run(*move, "--mode", "replace-existing")
+        assert run(blob, "lookup", "--name", "publish").strip() == other
+        run(blob, "stat", "--id", occupied, ok=False)
         run(blob, "link", "--id", first, "--name", "tool/link")
         assert run(blob, "list", "--prefix", "tool/", "--limit", "2").splitlines() == [
             first + "\ttool/", first + "\ttool/link", "has_more=1"]

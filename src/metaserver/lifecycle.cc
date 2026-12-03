@@ -332,7 +332,8 @@ void Service::FinishRecovery(Transaction& tx, BlobRecord& b) {
 void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   if (!b.pending) return;
   auto op = tx.Required<OperationRecord>(*b.pending);
-  const bool removal = op.method == MutationMethod::UnlinkBlob || op.method == MutationMethod::DeleteBlob;
+  const bool removal = op.method == MutationMethod::UnlinkBlob || op.method == MutationMethod::DeleteBlob ||
+                       (op.method == MutationMethod::RenameBlob && b.pending->owner != b.state.blob.low);
   if (removal != b.deleted ||
       (!removal && op.method != MutationMethod::TruncateBlob && op.method != MutationMethod::CloseWriter))
     throw StoreFailure{{KYTESTORE_CORRUPTION, "unexpected pending writer fence"}};

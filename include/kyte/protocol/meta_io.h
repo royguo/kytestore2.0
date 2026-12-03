@@ -65,7 +65,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  // Version 16 binds range release notifications and optional writer surrender to the resize decision.
-  static constexpr std::string_view kMagic = "KBI16";
+  // Version 17 includes the Rename mode and can return a pending displaced-writer fence.
+  static constexpr std::string_view kMagic = "KBI17";
 };
 }  // namespace kyte::protocol

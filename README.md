@@ -19,7 +19,7 @@ A Blob is a named, append-only byte stream. Open it by its stable ID after creat
 | Read several ranges | `MultiPRead`, `MultiPReadAsync` | `kytestore_blob_multipread` |
 | Publish and close | `Sync`, `Close` | `kytestore_blob_sync`, `kytestore_blob_close` |
 | Truncate tail or release prefix | `TruncateBlob`, `FTruncateBlob` | `kytestore_blob_truncate`, `kytestore_blob_ftruncate` |
-| Manage names | `HardLinkBlob`, `RenameBlob`, `ListBlobNames`, `ListBlobs` | `kytestore_blob_hard_link`, `kytestore_blob_rename`, `kytestore_blob_list_names`, `kytestore_blob_list` |
+| Manage names | `HardLinkBlob`, `RenameBlob`, `ListBlobNames`, `ListBlobs` | `kytestore_blob_hard_link`, `kytestore_blob_rename`, `kytestore_blob_rename_with_mode`, `kytestore_blob_list_names`, `kytestore_blob_list` |
 | Unlink or delete | `UnlinkBlob`, `DeleteBlob` | `kytestore_blob_unlink`, `kytestore_blob_delete` |
 | Release local resources | `BlobHandle` and `Sdk` destructors | `kytestore_blob_handle_release`, `kytestore_blob_client_release` |
 

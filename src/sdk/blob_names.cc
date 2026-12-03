@@ -5,6 +5,16 @@
 #include "kyte/meta/arguments.h"
 
 namespace kytestore::blob {
+Status BlobDirectory::Rename(BlobId blob, std::string_view from, std::string_view to, RenameMode mode) {
+  using namespace kyte::meta;
+  BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));
+  OperationQuery query{{}, MutationMethod::RenameBlob, blob, Arguments::Rename(blob, from, to, mode).Hash()};
+  Decision<std::monostate> decision;
+  auto status = RequestWhenReady(query.operation_id, Wire::Op::Rename, blob, decision, blob, from, to, mode);
+  std::monostate result;
+  return Complete(std::move(status), query, decision, result);
+}
+
 Status BlobDirectory::Remove(BlobId blob, std::optional<std::string_view> name) {
   using namespace kyte::meta;
   BlobDeadline scope(BlobDeadline::Current().Capped(timeout_us_));

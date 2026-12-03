@@ -193,9 +193,11 @@ class Sdk {
   Status HardLinkBlob(BlobId id, std::string_view new_name) const {
     return detail::BlobStatus(kytestore_blob_hard_link(client_, id, detail::BlobView(new_name)));
   }
-  Status RenameBlob(BlobId id, std::string_view old_name, std::string_view new_name) const {
-    return detail::BlobStatus(
-        kytestore_blob_rename(client_, id, detail::BlobView(old_name), detail::BlobView(new_name)));
+  // Move the name currently bound to id. Replacement preserves all other hard links to either Blob.
+  Status RenameBlob(BlobId id, std::string_view old_name, std::string_view new_name,
+                    RenameMode mode = RenameMode::NoReplace) const {
+    return detail::BlobStatus(kytestore_blob_rename_with_mode(client_, id, detail::BlobView(old_name),
+                                                              detail::BlobView(new_name), static_cast<uint32_t>(mode)));
   }
   Status UnlinkBlob(BlobId id, std::string_view name) const {
     return detail::BlobStatus(kytestore_blob_unlink(client_, id, detail::BlobView(name)));

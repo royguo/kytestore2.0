@@ -192,6 +192,8 @@ void BlobNames() {
     if (!invalid.empty()) assert(sdk.ListBlobNames(original, invalid, 1, page).code == KYTESTORE_INVALID_ARGUMENT);
   }
   assert(sdk.RenameBlob({}, "log/current", "log/old").code == KYTESTORE_INVALID_ARGUMENT);
+  assert(sdk.RenameBlob(original, "log/current", "log/old", static_cast<RenameMode>(UINT32_MAX)).code ==
+         KYTESTORE_INVALID_ARGUMENT);
   assert(sdk.RenameBlob(original, "log/current", "log/current").code == KYTESTORE_UNAVAILABLE);
   BlobStat stat{};
   stat.first_valid_offset = stat.used_size_bytes = stat.link_count = 4;

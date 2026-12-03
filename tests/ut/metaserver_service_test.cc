@@ -175,7 +175,8 @@ struct Cases {
     left.join();
     right.join();
     assert((x.ok() && y.code == KYTESTORE_ALREADY_EXISTS) || (y.ok() && x.code == KYTESTORE_ALREADY_EXISTS));
-    Ok(f.a->RenameBlob(f.Mut(), id, "alpha", "beta"));
+    Decision<std::monostate> renamed;
+    Ok(f.a->RenameBlob(f.Mut(), id, "alpha", "beta", RenameMode::NoReplace, renamed));
     BlobNamePage page;
     Ok(f.a->ListBlobNames(f.call, id, "", 1, page));
     assert(page.has_more && page.names == std::vector<std::string>{"beta"});
@@ -560,6 +561,117 @@ struct Cases {
     Ok(f.a->StatBlob(f.call, id, state));
     assert(state.sealed_prefix_end == 23 && state.open_tail->checkin_length == 0);
   }
+  static void ReplaceName() {
+    Fixture f;
+    const auto a = Create(f, "manifest.tmp"), b = Create(f, "MANIFEST");
+    Ok(f.a->HardLinkBlob(f.Mut(), b, "previous"));
+    Decision<std::monostate> result;
+    const auto op = f.Mut();
+    const auto replace = [&](const Mutation& m, RenameMode mode) {
+      return f.b->RenameBlob(m, a, "manifest.tmp", "MANIFEST", mode, result);
+    };
+    assert(replace(f.Mut(), static_cast<RenameMode>(UINT32_MAX)).code == KYTESTORE_INVALID_ARGUMENT);
+    assert(replace(f.Mut(), RenameMode::NoReplace).code == KYTESTORE_ALREADY_EXISTS);
+    assert(f.a->RenameBlob(f.Mut(), b, "manifest.tmp", "MANIFEST", RenameMode::ReplaceExisting, result).code ==
+           KYTESTORE_CONFLICT);
+    Ok(f.a->RenameBlob(f.Mut(), b, "previous", "MANIFEST", RenameMode::ReplaceExisting, result));
+    BlobNamePage page;
+    Ok(f.b->ListBlobNames(f.call, b, {}, 4, page));
+    assert((page.names == std::vector<std::string>{"MANIFEST", "previous"}));
+    // A rollback preserves both bindings. A lost commit reply must replay even after another publisher wins.
+    f.faults.Once("ms.store.before_commit", KYTESTORE_UNAVAILABLE);
+    assert(replace(op, RenameMode::ReplaceExisting).code == KYTESTORE_UNAVAILABLE);
+    BlobId found;
+    Ok(f.a->LookupBlobId(f.call, "MANIFEST", found));
+    assert(found.low == b.low);
+    Ok(f.a->LookupBlobId(f.call, "manifest.tmp", found));
+    assert(found.low == a.low);
+    f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
+    assert(replace(op, RenameMode::ReplaceExisting).code == KYTESTORE_OUTCOME_UNKNOWN);
+    f.Restart();
+    Ok(f.a->LookupBlobId(f.call, "MANIFEST", found));
+    assert(found.low == a.low && f.a->LookupBlobId(f.call, "manifest.tmp", found).code == KYTESTORE_NOT_FOUND);
+    BlobState state;
+    Ok(f.b->StatBlob(f.call, b, state));
+    assert(state.link_count == 1);
+    Ok(f.b->ListBlobNames(f.call, b, {}, 4, page));
+    assert(page.names == std::vector<std::string>{"previous"});
+    Ok(f.a->RenameBlob(f.Mut(), b, "previous", "MANIFEST", RenameMode::ReplaceExisting, result));
+    Ok(replace(op, RenameMode::ReplaceExisting));
+    assert(std::holds_alternative<std::monostate>(result));
+    assert(replace(op, RenameMode::NoReplace).code == KYTESTORE_CONFLICT);
+    Ok(f.a->LookupBlobId(f.call, "MANIFEST", found));
+    assert(found.low == b.low && f.a->StatBlob(f.call, a, state).code == KYTESTORE_NOT_FOUND);
+    Ok(f.a->RenameBlob(f.Mut(), b, "MANIFEST", "new-name", RenameMode::ReplaceExisting, result));
+    Ok(f.a->RenameBlob(f.Mut(), b, "new-name", "new-name", RenameMode::ReplaceExisting, result));
+    Ok(f.b->LookupBlobId(f.call, "new-name", found));
+    assert(found.low == b.low);
+  }
+
+  static void ReplaceActiveWriter(bool private_groups) {
+    Fixture f;
+    if (private_groups) {
+      f.options.writer_group_window = 2;
+      f.Restart();
+    }
+    const auto old = Create(f, "MANIFEST"), incoming = Create(f, "tmp");
+    const auto lease = Session(f);
+    Decision<WriteView> opened;
+    Ok(f.a->OpenWrite(f.Mut(), old, lease.session_id, opened));
+    auto view = std::get<WriteView>(opened);
+    if (private_groups) {
+      assert(view.grant && view.grant->groups.size() == 2);
+      f.chunks.CreateUnits(view.grant->groups.front());  // The second grant was never used or published.
+    } else {
+      view = BindFirst(f, std::move(view));
+    }
+    const auto plan = private_groups ? view.grant->groups.front().plan : view.view.state.open_tail->plan;
+    const auto tail = f.chunks.Write(plan, "old contents");
+    for (const auto& unit : plan.replicas) f.chunks.offline_disks.insert(unit.target.disk_id);
+    const auto op = f.Mut();
+    Decision<std::monostate> result;
+    const auto replace = [&] {
+      return f.b->RenameBlob(op, incoming, "tmp", "MANIFEST", RenameMode::ReplaceExisting, result);
+    };
+    Ok(replace());
+    assert(std::holds_alternative<Pending>(result));
+    f.Restart();
+    BlobId found;
+    Ok(f.a->LookupBlobId(f.call, "MANIFEST", found));
+    assert(found.low == incoming.low);
+    // Publish a third object and reuse the temporary name while the original writer still needs fencing.
+    // A duplicate delivery must observe only its own receipt, including after the incoming Blob was retired.
+    const auto third = Create(f, "tmp");
+    Ok(f.a->RenameBlob(f.Mut(), third, "tmp", "MANIFEST", RenameMode::ReplaceExisting, result));
+    Ok(replace());
+    assert(std::holds_alternative<Pending>(result));
+    // Private grant inspections become eligible at lease expiry. Published groups can probe immediately.
+    const auto offline = f.Pump();
+    assert(private_groups ? offline.ok() : offline.code == KYTESTORE_UNAVAILABLE);
+    OperationQuery query{op.operation_id, MutationMethod::RenameBlob, incoming,
+                         Arguments::Rename(incoming, "tmp", "MANIFEST", RenameMode::ReplaceExisting).Hash()};
+    OperationState receipt;
+    Ok(f.a->QueryOperation(f.call, query, receipt));
+    assert(std::holds_alternative<Pending>(receipt));
+    f.chunks.offline_disks.clear();
+    f.store.now += f.options.session_lease_us + ServiceOptions::kWorkRetryMaxUs + 1;
+    for (int i = 0; i < 3; ++i) {
+      const auto cleanup = f.Pump();
+      assert(cleanup.ok() ||
+             (private_groups && cleanup.code == KYTESTORE_NOT_FOUND));  // The unused grant has no CS unit.
+    }
+    f.Restart();
+    Ok(replace());
+    assert(std::holds_alternative<std::monostate>(result));
+    Ok(f.a->QueryOperation(f.call, query, receipt));
+    assert(std::get<CompletedOperation>(receipt).status.ok());
+    uint64_t end = 0;
+    assert(f.b->CheckinChunk(f.call, Position(view), tail, end).code == KYTESTORE_NOT_FOUND);
+    Ok(f.b->LookupBlobId(f.call, "MANIFEST", found));
+    assert(found.low == third.low);
+    assert(f.chunks.units.empty());
+  }
+
   static void PartitionedRemoval(ReplicaType type, uint64_t online, bool early, bool unlink) {
     Fixture f;
     BlobId id{};
@@ -1416,7 +1528,8 @@ void ContentionContract(Fixture& f) {
   Cases::Ok(statuses[won]);
   assert(statuses[1 - won].code == KYTESTORE_ALREADY_EXISTS && !ids[1 - won].low);
   auto id = ids[won];
-  Cases::Ok(f.b->RenameBlob(f.Mut(), id, "contended", "moved"));
+  Decision<std::monostate> renamed;
+  Cases::Ok(f.b->RenameBlob(f.Mut(), id, "contended", "moved", RenameMode::NoReplace, renamed));
   assert(f.a->CreateBlob(mutations[1 - won], options, ids[1 - won]).code == KYTESTORE_ALREADY_EXISTS);
   Cases::Ok(f.b->CreateBlob(mutations[won], options, ids[won]));
   assert(ids[won].low == id.low);
@@ -1568,6 +1681,9 @@ int Entry(int, char**) {
   CreationProbeHandoff(probe, probe.store);
   Cases::Host();
   Cases::Catalog();
+  Cases::ReplaceName();
+  Cases::ReplaceActiveWriter(false);
+  Cases::ReplaceActiveWriter(true);
   Cases::NamePrefixPages();
   Cases::PrivateCreation();
   PrivateGroupContract();

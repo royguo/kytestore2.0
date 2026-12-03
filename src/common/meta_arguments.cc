@@ -6,6 +6,11 @@
 #include "kyte/meta/blob_validation.h"
 
 namespace kyte::meta {
+Arguments Arguments::Rename(BlobId id, std::string_view from, std::string_view to, RenameMode mode) {
+  Arguments args;
+  args.Add(id).Add(from).Add(to).Add(static_cast<uint32_t>(mode));
+  return args;
+}
 Arguments Arguments::Removal(BlobId id, std::optional<std::string_view> name) {
   Arguments args;
   args.Add(id);

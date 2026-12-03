@@ -26,12 +26,12 @@ from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "pause_all_disks",
           "kill_acknowledged_writer", "kill_submitted_writer", "stall_append", "cold_restart", "takeover_missing_disk",
-          "transient_disk", "namespace_reuse", "resize_restart", "sync_missing_disk", "single_disk_append_retry",
+          "transient_disk", "namespace_reuse", "namespace_replace", "resize_restart", "sync_missing_disk", "single_disk_append_retry",
           "lose_writer_after_close", "restart_after_close", "range_disk_return", "range_slow_disk", "range_restart")
 LAYOUTS = ("replica", "aw", "uaw")
 # These oracles observe bindings or an in-flight data RPC before the writer publishes its first byte.
 # Run them against the per-Group publication protocol. The other faults exercise default adaptive writers.
-PUBLISHED_ACTIVE_FAULTS = {"stall_append", "takeover_missing_disk", "transient_disk", "namespace_reuse",
+PUBLISHED_ACTIVE_FAULTS = {"stall_append", "takeover_missing_disk", "transient_disk", "namespace_reuse", "namespace_replace",
                            "single_disk_append_retry"}
 
 
@@ -474,10 +474,10 @@ class Workload:
             return "reconcile-retry"
         return "takeover" if row["append_ack_seen"] else "uncertain-takeover"
 
-    def namespace_reuse(self, rng):
+    def namespace_reuse(self, rng, fault):
         row, c = self.row, self.cluster
         with ExitStack() as stack:
-            writer, event, log = self.barrier(stack, "namespace-reuse")
+            writer, event, log = self.barrier(stack, fault.replace("_", "-"))
             active = self.routes()
             sealed = [Binding(*line.split()) for line in self.probe("routes", c.address, row["id"], "0")]
             original = rng.choice(active)
@@ -663,8 +663,8 @@ class Workload:
         row["id"], row["base_bytes"] = match[1], int(match[2])
         if fault.startswith("range_"):
             return self.release_range(rng)
-        if fault == "namespace_reuse":
-            return self.namespace_reuse(rng)
+        if fault in ("namespace_reuse", "namespace_replace"):
+            return self.namespace_reuse(rng, fault)
         if fault in ("lose_writer_after_close", "restart_after_close"):
             return self.lose_writer_after_close(rng, fault == "restart_after_close")
         finish = "extend"
@@ -870,7 +870,8 @@ def main():
                 # Reopen every earlier Blob after subsequent independent faults.
                 for row in manifest["trials"]:
                     if row["round"] == n:
-                        action = {"namespace_reuse": "verify-replacement", "resize_restart": "verify-resize",
+                        action = {"namespace_reuse": "verify-replacement", "namespace_replace": "verify-replacement",
+                                  "resize_restart": "verify-resize",
                                   "lose_writer_after_close": "verify-active", "restart_after_close": "verify-active",
                                   "single_disk_append_retry": "verify-retry"}.get(row["fault"], "verify")
                         cluster.workload(row).run("verify-range" if row["fault"].startswith("range_") else action)

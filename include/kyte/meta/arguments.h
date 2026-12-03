@@ -8,6 +8,7 @@ namespace kyte::meta {
 // Canonical length-prefixed business arguments. Transport budgets and tracing are excluded.
 class Arguments {
  public:
+  static Arguments Rename(BlobId, std::string_view from, std::string_view to, RenameMode);
   static Arguments Removal(BlobId, std::optional<std::string_view> name);
   Arguments& Add(uint64_t);
   Arguments& Add(std::string_view);

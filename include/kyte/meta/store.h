@@ -105,7 +105,7 @@ struct BlobRecord {
   bool deleted = false;          // Last name has been retired.
   bool recovering = false;       // Writer fencing and EOF recovery are in progress.
   // A pending destructive decision excludes new writers while CS evidence is collected.
-  std::optional<StoreKey> pending;  // Persisted control mutation awaiting its decision.
+  std::optional<StoreKey> pending;  // Receipt fulfilled by this fence. A replacing rename owns it under the source ID.
   uint64_t requested_end = 0;       // Requested boundary of the pending operation.
   uint64_t last_frozen_group = 0;   // Placement hint until the successor binds a fresh group.
   uint64_t ConfirmedEnd() const { return staged ? staged_end : state.sealed_prefix_end; }

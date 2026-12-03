@@ -98,7 +98,9 @@ void Scenario::RaceName(BlobId id, const std::string& name) {
   Check(winners == 1, "competing name operations had the wrong number of winners");
   const auto rename = f_.Mut();
   auto renamed = alias + "-moved";
-  Run("rename winning alias", [&](Service& ms) { return ms.RenameBlob(rename, id, alias, renamed); });
+  Wait<std::monostate>("rename winning alias", [&](Service& ms, auto& out) {
+    return ms.RenameBlob(rename, id, alias, renamed, RenameMode::NoReplace, out);
+  });
   BlobNamePage names;
   Run("enumerate live aliases", [&](Service& ms) { return ms.ListBlobNames(f_.call, id, "", 4, names); });
   Check(names.names == std::vector<std::string>{name, renamed} && !names.has_more,

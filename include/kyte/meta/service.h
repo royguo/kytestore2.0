@@ -38,7 +38,8 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   Status CreateBlob(const Mutation&, const kytestore::BlobCreateOptions&, BlobId& id) override;
   Status LookupBlobId(const Call&, std::string_view name, BlobId& id) override;
   Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) override;
-  Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name) override;
+  Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name, RenameMode,
+                    Decision<std::monostate>&) override;
   Status UnlinkBlob(const Mutation&, BlobId, std::string_view name, Decision<std::monostate>&) override;
   Status ListBlobs(const Call&, std::string_view prefix, std::string_view after_name, uint32_t limit,
                    kytestore::BlobListPage&) override;
@@ -123,9 +124,10 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   enum WorkOutcome { Complete, Retry, Unconfirmed, Obsolete, AwaitingReconciliation, OutcomeCount };
   void CountWork(const Call&, const WorkResult&, const Status& reported, WorkOutcome outcome = Complete);
   struct Change {
-    OperationValue value;                  // Result to persist for replay.
-    bool pending = false;                  // Deferred decision awaiting completion.
-    RangeRelease release;                  // Optional UID-bound deletion hints, discarded on rollback and replay.
+    OperationValue value;     // Result to persist for replay.
+    bool pending = false;     // Deferred decision awaiting completion.
+    uint64_t fence_blob = 0;  // Local ID of a displaced writer to fence. Zero uses the operation's own Blob.
+    RangeRelease release;     // Optional UID-bound deletion hints, discarded on rollback and replay.
     std::vector<GroupSealNotice> notices;  // First delivery from the committed transaction attempt only.
   };
   using Action = std::function<Status(Transaction&, Change&)>;
@@ -252,6 +254,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   };
   void Cut(Transaction&, BlobRecord&, uint64_t end, RangeRelease* release = nullptr);
   void FinishPending(Transaction&, BlobRecord&);
+  void RemoveBinding(Transaction&, BlobRecord&, const StoreKey& name, const StoreKey& operation, Change&);
   Status Remove(const Mutation&, BlobId, std::optional<std::string_view>, Decision<std::monostate>&);
   static Status BindObservation(GroupRecord&, const kytestore::ChunkServerTarget&, const ReplicaObservation&);
   static void PublishReplicaRoutes(Transaction&, BlobRecord&, GroupRecord&);

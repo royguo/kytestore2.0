@@ -7,6 +7,9 @@
 namespace kyte::meta {
 class BlobValidation {
  public:
+  static bool ValidRenameMode(RenameMode mode) noexcept {
+    return mode == RenameMode::NoReplace || mode == RenameMode::ReplaceExisting;
+  }
   static bool ValidName(kytestore_blob_string_view_t name) noexcept {
     return name.data && name.size && name.size <= KYTESTORE_BLOB_NAME_MAX_BYTES &&
            !std::memchr(name.data, '\0', name.size);

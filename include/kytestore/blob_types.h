@@ -10,6 +10,11 @@
 namespace kytestore {
 using BlobId = kytestore_blob_id_t;
 
+enum class RenameMode : uint32_t {
+  NoReplace = KYTESTORE_BLOB_RENAME_NO_REPLACE,             // An occupied, distinct destination returns AlreadyExists.
+  ReplaceExisting = KYTESTORE_BLOB_RENAME_REPLACE_EXISTING  // Atomically publish over the destination binding.
+};
+
 struct BlobCreateOptions {
   static constexpr uint64_t kMaxCapacityBytes = KYTESTORE_BLOB_MAX_CAPACITY_BYTES;
   uint64_t capacity_bytes = 0;                      // Maximum retained logical bytes, from one byte through 128 GiB.

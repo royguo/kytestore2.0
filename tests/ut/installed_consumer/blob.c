@@ -39,6 +39,9 @@ int main(void) {
   assert(kytestore_blob_lookup_id(client, name, NULL).code == KYTESTORE_INVALID_ARGUMENT);
   assert(kytestore_blob_rename(client, (kytestore_blob_id_t){1, 2}, name, (kytestore_blob_string_view_t){"logs/old", 8})
              .code == KYTESTORE_UNAVAILABLE);
+  assert(kytestore_blob_rename_with_mode(client, object, name, (kytestore_blob_string_view_t){"logs/next", 9},
+                                         KYTESTORE_BLOB_RENAME_REPLACE_EXISTING)
+             .code == KYTESTORE_UNAVAILABLE);
   assert(kytestore_blob_stat(client, (kytestore_blob_id_t){1, 2}, &stat).code == KYTESTORE_UNAVAILABLE);
   assert(!stat.link_count && !stat.first_valid_offset);
   assert(kytestore_blob_hard_link(client, object, name).code == KYTESTORE_UNAVAILABLE);
