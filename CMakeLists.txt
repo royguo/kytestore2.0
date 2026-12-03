@@ -5,7 +5,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR
    AND "$ENV{CC}" STREQUAL "" AND "$ENV{CXX}" STREQUAL "")
   set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ClangLibcxx.cmake" CACHE FILEPATH "KyteStore native toolchain")
 endif()
-project(KyteStore2 VERSION 2.0.1 LANGUAGES C CXX)
+project(KyteStore2 VERSION 2.0.2 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -118,7 +118,7 @@ install(FILES include/kytestore/c/blob.h include/kytestore/c/status.h DESTINATIO
 configure_package_config_file(cmake/KyteStoreClientConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
-  VERSION 14.0.0 COMPATIBILITY SameMajorVersion)
+  VERSION ${PROJECT_VERSION} COMPATIBILITY SameMajorVersion)
 install(EXPORT KyteStoreClientTargets NAMESPACE KyteStore:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
   DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)

@@ -7,7 +7,7 @@ The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(blob_app LANGUAGES C)
-find_package(KyteStoreClient 14 CONFIG REQUIRED)
+find_package(KyteStoreClient 2 CONFIG REQUIRED)
 add_executable(blob_app main.c)
 target_link_libraries(blob_app PRIVATE KyteStore::sdk)
 ```
@@ -472,7 +472,7 @@ In your application's `CMakeLists.txt`, link the installed target. C application
 ```cmake
 cmake_minimum_required(VERSION 3.20)
 project(chunk_example LANGUAGES CXX)
-find_package(KyteStoreClient 14 CONFIG REQUIRED)
+find_package(KyteStoreClient 2 CONFIG REQUIRED)
 add_executable(chunk_example example.cc)
 target_link_libraries(chunk_example PRIVATE KyteStore::client)
 ```

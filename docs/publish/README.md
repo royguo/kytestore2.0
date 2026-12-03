@@ -2,6 +2,8 @@
 
 | Module or feature | Contents |
 |---|---|
+| [KyteStore v2.0.2](releases/v2.0.2.md) | First formal open-source release and source installation instructions |
+| [Single-node quickstart](quickstart.md) | Start the services with PostgreSQL and read back a Blob |
 | [Build and installation](build.md) | Linux prerequisites, Photon build options and the exported CMake targets |
 | [KyteStore v2.0.1](releases/v2.0.1.md) | First KyteStore 2.0 read/write demo, Linux bundle and checksum verification |
 | [SDK](sdk.md) | Chunk and Blob interfaces, append receipts, read buffers, seal decisions and slow RPC traces |

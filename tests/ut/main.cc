@@ -158,6 +158,7 @@ int Entry(int, char**) {
                                 std::string("-DCLIENT=") + KYTE_TEST_CLIENT,
                                 std::string("-DSERVER=") + KYTE_TEST_SERVER,
                                 "-DBLOB_SDK=" KYTE_TEST_BLOB_SDK,
+                                "-DPACKAGE_BUILD=" KYTE_TEST_BUILD_DIR,
                                 "-DIO_ENGINES=" KYTE_TEST_IO_ENGINES};
 #ifdef KYTE_TEST_METASERVER
   args.emplace_back("-DMETASERVER=" KYTE_TEST_METASERVER);

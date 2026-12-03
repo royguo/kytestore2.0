@@ -1,3 +1,12 @@
+# CMake consumers select the product release while the shared library keeps its independent ABI version.
+load_cache("${PACKAGE_BUILD}" READ_WITH_PREFIX product_ CMAKE_PROJECT_VERSION CMAKE_PROJECT_VERSION_MAJOR)
+set(PACKAGE_FIND_VERSION "${product_CMAKE_PROJECT_VERSION}")
+set(PACKAGE_FIND_VERSION_MAJOR "${product_CMAKE_PROJECT_VERSION_MAJOR}")
+include("${PACKAGE_BUILD}/KyteStoreClientConfigVersion.cmake")
+if(NOT PACKAGE_VERSION_EXACT OR NOT PACKAGE_VERSION_COMPATIBLE)
+  message(FATAL_ERROR "SDK package version ${PACKAGE_VERSION} does not match product release ${PACKAGE_FIND_VERSION}")
+endif()
+
 execute_process(COMMAND "${NM}" -D --defined-only "${BLOB_SDK}"
   RESULT_VARIABLE code OUTPUT_VARIABLE blob_symbols)
 if(NOT code EQUAL 0)
