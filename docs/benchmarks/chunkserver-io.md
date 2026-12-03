@@ -4,6 +4,7 @@ End-to-end disk performance, request semantics, concurrency and historical build
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 8829540 | [Chunk fio against the guest block devices](#fio-native-block) | 2026-12-03 |
 | 424c7c6 and ae50061 | [Native fio, the Chunk Client and SPDK AIO completion](#fio-spdk-aio) | 2026-12-03 |
 | a2a8782 and 34911ba | [64 KiB AIO regression check](#reviewed-spdk-aio) | 2026-11-23 |
 | bd095cf working tree, wire v12 | [Append with a cached local instance UID](#append-instance) | 2026-11-22 |
@@ -15,6 +16,98 @@ End-to-end disk performance, request semantics, concurrency and historical build
 | aff76b80 and related builds identified per row | [Single-node build and workload provenance](#client-and-crc-provenance) | 2026-11-17 |
 | Historical LocalKV and binary-identified builds | [LocalKV and file I/O provenance](#localkv-and-file-provenance) | 2026-11-16 |
 | Binaries 0895e3c52908 and c943c4a1a9b2 | [Concurrent reads and a single writer on one Chunk: isolated A/B tests](#concurrent-read-performance) | 2026-11-16 |
+
+<a id="fio-native-block"></a>
+
+## Chunk fio against the guest block devices
+
+On December 3, 2026, we compared the Chunk Client over loopback TCP with native fio on the two virtio disks visible to a 32-vCPU Linux 5.15.120 VM. `/dev/vdb` held the 1 TiB data volume. `/dev/vda1` on the 256 GiB system disk supplied a second guest block target. The guest does not expose the physical drives or host cache policy. The CS and C Client binaries match commit `336a2ec`, merged into `main` at `8829540`. Both fio binaries report 3.33. The release ships a Blob fio engine. These measurements used a separately built synchronous `chunk_fio` operator plugin linked to the matching C Client. [Binary fingerprints](samples/fio-block-device/binaries.csv)
+
+Each primary read cell used three eight-second runs with a rotating engine order, 32 MiB of initialized data per job, a fixed random seed and one outstanding request per job. Each job addressed a distinct Chunk or file extent. Native fio used Linux AIO and direct I/O. The raw reader opened the mounted block device with `--readonly` and `allow_file_create=0`. Each job stayed within a written FIEMAP extent of a dedicated file. The harness compared the first and last blocks through file and block descriptors. The direct-file reader used the corresponding logical extent of the same file. The CS used a separate SPDK AIO image on the same disk, page and RPC CRCs, the default 64-page DMA batch, polling and unlimited foreground bandwidth. Each CS received two logical CPUs. All read fixtures passed fio CRC32C verification before timing. [Individual runs](samples/fio-block-device/runs.csv)
+
+At one outstanding request, Chunk fio retained 98.7% of raw 512 KiB random-read throughput and 40.5% at 4 KiB. At 16 single-flight readers the respective 4 KiB rates reached 40.2 and 40.3 MiB/s. A single asynchronous native job reached 43.5 MiB/s, leaving about an 8% gap to that higher baseline.
+
+### Random reads on the data disk
+
+Bandwidth is the median in application MiB/s. Each percentage divides median Chunk bandwidth by median baseline bandwidth. P99 is the median of each run’s fio total-latency percentile across its jobs.
+
+| IO | Jobs | Raw block MiB/s | Direct file MiB/s | Chunk MiB/s | Chunk / raw | Raw P99 ms | Chunk P99 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 4 KiB | 1 | 11.6 | 12.1 | 4.7 | 40.5% | 0.635 | 1.384 |
+| 4 KiB | 4 | 35.3 | 32.1 | 16.6 | 47.0% | 0.799 | 1.630 |
+| 4 KiB | 16 | 40.3 | 40.2 | 40.2 | 99.6% | 3.064 | 2.900 |
+| 64 KiB | 1 | 103.6 | 107.0 | 59.7 | 57.6% | 0.938 | 1.794 |
+| 64 KiB | 4 | 184.3 | 183.3 | 172.8 | 93.7% | 2.638 | 2.441 |
+| 64 KiB | 16 | 184.3 | 183.8 | 173.5 | 94.1% | 10.682 | 11.207 |
+| 512 KiB | 1 | 184.4 | 183.5 | 182.0 | 98.7% | 3.195 | 3.686 |
+| 512 KiB | 4 | 183.9 | 182.2 | 182.3 | 99.1% | 17.433 | 15.794 |
+| 512 KiB | 16 | 183.5 | 183.0 | 183.7 | 100.1% | 85.459 | 56.361 |
+
+A separate asynchronous native control used one job on a single 32 MiB range. Its depths below are kernel AIO depths. `chunk_fio` issues one synchronous RPC per job, so the primary comparison uses the same number of single-flight jobs on both sides.
+
+| IO | Native QD16 MiB/s | Native QD32 MiB/s |
+|---|---:|---:|
+| 4 KiB | 43.4 | 43.5 |
+| 64 KiB | 184.8 | 184.3 |
+| 512 KiB | 183.8 | 183.7 |
+
+### Sequential writes on the data disk
+
+Both disks held live filesystems. The write control used new private, preallocated ext4 files on `/dev/vdb` with direct I/O. Chunk fio appended sequentially to fresh thin-provisioned Chunks. The measured acknowledgement was ordinary I/O completion without a per-request flush. Each writer issued 16 MiB at 4 KiB or 64 MiB at the larger sizes. One 512 KiB writer contributed 128 latency samples per short run. A raw-write ceiling requires a disposable unmounted volume.
+
+| IO | Writers | Direct file MiB/s | Chunk MiB/s | Chunk / file | File P99 ms | Chunk P99 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 KiB | 1 | 9.5 | 5.5 | 58.5% | 0.717 | 1.303 |
+| 4 KiB | 4 | 30.4 | 18.0 | 59.3% | 0.864 | 1.597 |
+| 64 KiB | 1 | 112.5 | 60.2 | 53.5% | 0.856 | 2.007 |
+| 64 KiB | 4 | 234.6 | 187.3 | 79.8% | 2.408 | 2.736 |
+| 512 KiB | 1 | 467.2 | 187.1 | 40.1% | 1.581 | 3.916 |
+| 512 KiB | 4 | 234.0 | 223.6 | 95.5% | 17.433 | 17.170 |
+
+The longer 512 KiB control wrote 1 GiB per run. It used larger Chunk capacities to keep a single stream running. Short-file throughput can include bursts that a longer write cannot sustain.
+
+| Writers | MiB per writer | Direct file MiB/s | Chunk MiB/s | Chunk / file | File P99 ms | Chunk P99 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| 1 | 1024 | 186.5 | 183.0 | 98.1% | 3.195 | 4.014 |
+| 4 | 256 | 186.9 | 183.8 | 98.3% | 17.433 | 17.170 |
+
+### Concurrent system and data disks
+
+Two fio processes ran simultaneously. Each disk had its own CS, loopback endpoint and CPU pair. Clients used separate CPU sets. Each result is the median of per-round total bytes divided by the elapsed time spanning both fio job windows. The QD4 read used four distinct ranges per disk. The QD16 read used one shared range per disk, sixteen single-flight Chunk readers or one native asynchronous job. The write used four independent writers per disk with the same finite write sizes as the single-disk test.
+
+| IO | Raw / Chunk read at QD4 per disk, MiB/s | Raw / Chunk read at QD16 per disk, MiB/s | File write / Chunk Append at QD4 per disk, MiB/s |
+|---|---:|---:|---:|
+| 4 KiB | 51.8 / 33.5 | 64.5 / 59.5 | 51.7 / 38.8 |
+| 64 KiB | 353.0 / 329.9 | 353.5 / 332.0 | 418.6 / 369.1 |
+| 512 KiB | 348.9 / 348.3 | 351.2 / 351.0 | 396.3 / 395.7 |
+
+### Cost of a single-flight request
+
+Each 4096-byte data page carries a 14-byte header and 4082 payload bytes. A 4 KiB logical request usually touches two physical pages. In the separate QD1 control the CS process accounted for 2.65 disk bytes per application byte, including background work. During the interleaved native fio runs, the same CS with no foreground clients read 2.95 MiB/s. Subtracting that round’s idle rate over the Chunk job window gives an estimated 2.00 physical bytes per logical byte. Native 4 KiB and 8 KiB random reads delivered 3,096 and 2,622 IOPS respectively. Chunk 4 KiB reads delivered 1,212 IOPS. Comparing operations per second keeps the two native request sizes on the same scale. [Chunk page format](../../include/kytestore/protocol/chunk_pages.h)
+
+A separate probe forced one server trace per request on a single connection. It checked random reads against the original bytes and timed consecutive appends. Each direction contained 1,000 requests at 4 KiB, 400 at 64 KiB and 160 at 512 KiB. The client clock brackets the synchronous C API call. The CS clock ends at its response trace. Backend time spans SPDK submission through callback on the owner. The residuals below are calculated per request before taking medians. The interval outside the server trace includes transport, Client scheduling, tracing and the return to the caller. [Trace summaries](samples/fio-block-device/trace-summary.csv)
+
+| Operation | C API P50 µs | CS P50 µs | Backend P50 µs | Other CS time P50 µs | Outside CS interval P50 µs | Median backend submissions |
+|---|---:|---:|---:|---:|---:|---:|
+| 4 KiB Read | 609.5 | 270.0 | 265.0 | 5.0 | 348.1 | 1 |
+| 4 KiB Append | 875.7 | 395.5 | 386.5 | 7.0 | 516.1 | 1 |
+| 64 KiB Read | 674.4 | 391.0 | 379.0 | 13.0 | 266.7 | 1 |
+| 64 KiB Append | 794.7 | 500.0 | 478.0 | 19.0 | 269.5 | 1 |
+| 512 KiB Read | 2080.9 | 1356.5 | 1278.0 | 72.0 | 747.9 | 3 |
+| 512 KiB Append | 2422.5 | 1918.0 | 1801.5 | 107.0 | 523.0 | 3 |
+
+All 1,000 traced 4 KiB reads and 1,000 appends used one backend submission per request. Median callback-to-coroutine resumption was 1 µs in both directions. The largest interval to instrument next is the client submission, socket exchange and completion handoff outside the CS trace. Forced per-request logging adds overhead to this probe. The untraced fio measurements above determine throughput and P99.
+
+The CSV includes application byte and operation counts, fio run durations and latency percentiles. `job_iodepth` and `jobs` give the two concurrency controls. Guest-wide sector counters include competing processes. `owner_read_bytes` and `owner_write_bytes` are Linux process I/O counters from the diagnostic fixture. `fio_end_ms` aligns simultaneous jobs.
+
+Set `KYTE_CS_ENDPOINT` to the test CS for the Chunk engine. Use one fio job section per file, extent or Chunk ID with identical block sizes, concurrency, random seed and runtime. A single native read on an initialized, verified extent can be reproduced with the following parameters.
+
+```sh
+fio --readonly --allow_file_create=0 --ioengine=libaio --direct=1 --invalidate=0 --thread=1 \
+  --name=raw-read --filename="$TEST_BLOCK_DEVICE" --offset="$VERIFIED_PHYSICAL_OFFSET" \
+  --size=32m --bs=4k --rw=randread --iodepth=1 --randrepeat=1 --randseed=27341 \
+  --norandommap=1 --time_based=1 --runtime=8 --lat_percentiles=1 --output-format=json
+```
 
 <a id="fio-spdk-aio"></a>
 
