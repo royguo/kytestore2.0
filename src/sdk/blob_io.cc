@@ -461,11 +461,11 @@ Status BlobIo::WritePart(std::string_view& bytes, unsigned stripes, bool& redo_f
   progress_.outcome_unknown = false;
   return {};
 }
-bool BlobIo::CanBatch(bool append, uint64_t offset, size_t prefix, size_t total) const {
-  if (!append) {
-    const auto [first, eof] = ReadableRange();
-    return offset >= first && offset <= eof && total <= eof - offset;
-  }
+bool BlobIo::CoversRead(uint64_t offset, size_t bytes) const {
+  const auto [first, eof] = ReadableRange();
+  return offset >= first && offset <= eof && bytes <= eof - offset;
+}
+bool BlobIo::CanBatchAppends(size_t prefix, size_t total) const {
   if (!writer_ || !progress_.tail || activation_ || replace_candidate_ || prepare_id_.high || prepare_id_.low ||
       progress_.outcome_unknown || end_ > view_.state.CapacityEnd() || total > view_.state.CapacityEnd() - end_ ||
       total > plan_.capacity_bytes - progress_.tail->confirmed_length)
@@ -660,7 +660,8 @@ Status BlobIo::Truncate(uint64_t) { return {KYTESTORE_UNSUPPORTED, {}}; }
 Status BlobIo::PublishForFrontCut(uint64_t) { return {KYTESTORE_UNSUPPORTED, {}}; }
 void BlobIo::RefreshAfterWriteFailure() noexcept {}
 Status BlobIo::Sync(uint64_t&) { return {KYTESTORE_UNSUPPORTED, {}}; }
-bool BlobIo::CanBatch(bool, uint64_t, size_t, size_t) const { return false; }
+bool BlobIo::CoversRead(uint64_t, size_t) const { return false; }
+bool BlobIo::CanBatchAppends(size_t, size_t) const { return false; }
 Status BlobIo::Open(std::weak_ptr<BlobHandleState> handle) {
   return {KYTESTORE_UNSUPPORTED, "ChunkServer transport is disabled in this build"};
 }

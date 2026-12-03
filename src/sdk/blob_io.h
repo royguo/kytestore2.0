@@ -25,10 +25,11 @@ class BlobIo {
   Status Truncate(uint64_t end);
   Status PublishForFrontCut(uint64_t before);
   void RefreshAfterWriteFailure() noexcept;
-  bool CanBatch(bool append, uint64_t offset, size_t prefix, size_t total) const;
+  bool CoversRead(uint64_t offset, size_t bytes) const;
+  bool CanBatchAppends(size_t prefix, size_t total) const;
   Status Append(std::string_view, kytestore_blob_append_result_t&);
   Status Read(uint64_t, char*, size_t, size_t&, bool speculative = false);
-  Status MultiRead(std::span<kytestore_blob_read_range_t>);
+  Status MultiRead(std::span<kytestore_blob_read_range_t>, bool speculative = false);
   static void FailReadRanges(std::span<kytestore_blob_read_range_t> ranges, kytestore_status_t error) noexcept {
     for (auto& r : ranges) {
       r.bytes_read = 0;

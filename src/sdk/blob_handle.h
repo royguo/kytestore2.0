@@ -107,8 +107,7 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
   static constexpr size_t kBatchJobs = 16;
   using Batch = std::array<Job, kBatchJobs>;
 
-  kytestore_blob_status_t Execute(const Operation& op, BlobDeadline::Deadline deadline, uint64_t budget,
-                                  bool speculative = false) {
+  kytestore_blob_status_t Execute(const Operation& op, BlobDeadline::Deadline deadline, uint64_t budget) {
     if (deadline.Expired()) return op.Fail(KYTESTORE_DEADLINE_EXCEEDED);
     try {
       BlobDeadline scope(deadline, op.append ? deadline.ExpiresUs() + std::min(budget, kMaxReceiptUs) : 0);
@@ -124,8 +123,8 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
         auto s = io_.Sync(*op.published_end);
         return {s.code, s.cause_code};
       }
-      auto s = op.append ? io_.Append({op.input, op.bytes}, *op.append)
-                         : io_.Read(op.offset, op.output, op.bytes, *op.read, speculative);
+      auto s =
+          op.append ? io_.Append({op.input, op.bytes}, *op.append) : io_.Read(op.offset, op.output, op.bytes, *op.read);
       return {s.code, s.cause_code};
     } catch (const std::bad_alloc&) {
       return op.Fail(KYTESTORE_OUT_OF_MEMORY);
@@ -139,59 +138,67 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
         bool(first.op.append) != bool(next.op.append) || total >= KYTESTORE_APPEND_BATCH_TARGET ||
         next.op.bytes > KYTESTORE_APPEND_BATCH_TARGET - total)
       return false;
-    if (!first.op.append && next.op.offset != first.op.offset + total) return false;
-    return io_.CanBatch(first.op.append != nullptr, first.op.offset, total, total + next.op.bytes);
+    if (first.op.append) return io_.CanBatchAppends(total, total + next.op.bytes);
+    return io_.CoversRead(first.op.offset, first.op.bytes) && io_.CoversRead(next.op.offset, next.op.bytes);
+  }
+  bool RunReadBatch(std::span<Job> jobs, BlobDeadline::Deadline deadline) {
+    std::array<kytestore_blob_read_range_t, kBatchJobs> descriptors;
+    auto ranges = std::span(descriptors).first(jobs.size());
+    for (size_t i = 0; i < jobs.size(); ++i) {
+      const auto& op = jobs[i].op;
+      ranges[i] = {op.offset, op.output, op.bytes, 0, {}};
+    }
+    // Separate PRead calls may reuse a destination. Execute those in FIFO order so that each callback sees
+    // its own bytes. Disjoint outputs can borrow the same scatter planner as public MultiPRead.
+    size_t bytes = 0;
+    if (BlobReadPlanner::ValidateRanges(ranges.data(), ranges.size(), bytes).code) return false;
+    try {
+      BlobDeadline scope(deadline);
+      if (!io_.MultiRead(ranges, /*speculative=*/true).ok()) return false;
+    } catch (...) {
+      // No completion has been published. Retry individually with the original error and timeout semantics.
+      return false;
+    }
+    if (std::any_of(ranges.begin(), ranges.end(), [](const auto& r) { return r.bytes_read != r.length; })) return false;
+    runtime_->metrics.Batched(false, jobs.size());
+    for (auto& job : jobs) {
+      if (job.deadline.Expired()) job.status = job.op.Fail(KYTESTORE_DEADLINE_EXCEEDED);
+    }
+    return true;
   }
   bool RunBatch(std::span<Job> jobs, size_t bytes) {
     auto& first = jobs.front();
     auto deadline = first.deadline;
     for (const auto& job : jobs)
       if (job.deadline.ExpiresUs() < deadline.ExpiresUs()) deadline = job.deadline;
+    if (deadline.Expired()) return false;
+    if (!first.op.append) return RunReadBatch(jobs, deadline);
     Lease scratch(runtime_->memory);
-    if (deadline.Expired() || !scratch.TryGrow(bytes + 64)) return false;
+    if (!scratch.TryGrow(bytes + 64)) return false;
     std::unique_ptr<char[]> buffer;
     try {
       buffer.reset(new char[bytes]);
     } catch (const std::bad_alloc&) {
       return false;
     }
+    size_t pos = 0;
+    for (const auto& job : jobs) {
+      std::memcpy(buffer.get() + pos, job.op.input, job.op.bytes);
+      pos += job.op.bytes;
+    }
     kytestore_blob_append_result_t range{};
-    size_t read = 0, pos = 0;
     auto op = first.op;
     op.bytes = bytes;
-    if (op.append) {
-      for (const auto& job : jobs) {
-        std::memcpy(buffer.get() + pos, job.op.input, job.op.bytes);
-        pos += job.op.bytes;
-      }
-      op.input = buffer.get();
-      op.append = &range;
-    } else {
-      op.output = buffer.get();
-      op.read = &read;
-    }
-    // An unsuccessful combined read leaves the individual calls their usual
-    // stale-map refresh allowance and their own absolute deadlines.
-    const auto status = Execute(op, deadline, first.budget_us, !op.append);
-    // An unresolved append may have reached every unit. Each original caller
-    // gets OutcomeUnknown and its invalid range, and no payload is replayed.
-    if (status.code != KYTESTORE_OK && !op.append) return false;
-    if (!op.append && read != bytes) return false;
-    runtime_->metrics.Batched(bool(op.append), jobs.size());
+    op.input = buffer.get();
+    op.append = &range;
+    // An unresolved append may have reached every unit. Each original caller receives its own status, and
+    // no payload is replayed after a partial or unconfirmed write.
+    const auto status = Execute(op, deadline, first.budget_us);
+    runtime_->metrics.Batched(true, jobs.size());
     pos = 0;
     for (auto& job : jobs) {
       job.status = status;
-      if (status.code == KYTESTORE_OK) {
-        if (op.append)
-          *job.op.append = {range.offset + pos, job.op.bytes};
-        else {
-          std::memcpy(job.op.output, buffer.get() + pos, job.op.bytes);
-          if (job.deadline.Expired())
-            job.status = job.op.Fail(KYTESTORE_DEADLINE_EXCEEDED);
-          else
-            *job.op.read = job.op.bytes;
-        }
-      }
+      if (!status.code) *job.op.append = {range.offset + pos, job.op.bytes};
       pos += job.op.bytes;
     }
     return true;
@@ -238,6 +245,7 @@ class BlobHandleState : public std::enable_shared_from_this<BlobHandleState> {
           else
             job.status = Execute(job.op, job.deadline, job.budget_us);
         }
+        if (combined && job.op.read && !job.status.code) *job.op.read = job.op.bytes;
         if (job.op.append && job.status.code && job.status.code != KYTESTORE_CANCELLED && !failure) {
           failure = job.status.code;
           {

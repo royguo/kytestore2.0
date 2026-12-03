@@ -12,7 +12,7 @@ using kyte::protocol::ReadSources;
 // RPC result. Keep a bounded physical window even if the Blob has tiny packets and the caller requests 64 MiB.
 class BlobIo::MultiReadPass {
  public:
-  static Status Execute(BlobIo& io, std::span<kytestore_blob_read_range_t> ranges) {
+  static Status Execute(BlobIo& io, std::span<kytestore_blob_read_range_t> ranges, bool speculative) {
     const auto ec = io.writer_ ? io.view_.state.ec : io.read_map_->map.info.ec;
     const size_t packet = ec.data_units ? ec.stripe_size_bytes / ec.data_units : 0;
     size_t fragments = 0;
@@ -23,7 +23,7 @@ class BlobIo::MultiReadPass {
     // worst-case number of packets including an unaligned first byte before selecting this workspace.
     if (fragments <= kInlineFragments) {
       Window<kInlineFragments> window;
-      return MultiReadPass(io, ranges, window.parts, window.jobs).Run();
+      return MultiReadPass(io, ranges, window.parts, window.jobs).Run(speculative);
     }
     memory::InstanceBudget::Lease charge(io.runtime_->memory);
     if (!charge.TryGrow(sizeof(Window<kFragments>) + 128)) {
@@ -31,7 +31,7 @@ class BlobIo::MultiReadPass {
       return {KYTESTORE_OUT_OF_MEMORY, {}};
     }
     auto window = std::make_unique<Window<kFragments>>();
-    return MultiReadPass(io, ranges, window->parts, window->jobs).Run();
+    return MultiReadPass(io, ranges, window->parts, window->jobs).Run(speculative);
   }
 
  private:
@@ -43,11 +43,19 @@ class BlobIo::MultiReadPass {
     policy_.parallelism = std::min(policy_.parallelism, io_.disks_.RpcLimit());
   }
 
-  Status Run() {
+  Status Run(bool speculative) {
+    // A speculative FIFO batch leaves each original PRead its own deadline and map-refresh allowance.
+    attempt_.refreshed = speculative;
+    // The FIFO already bounds the combined bytes. Preserve a contiguous replica read as one physical RPC
+    // even when its caller destinations are scattered. EC keeps its packet and parallel-work limits.
+    if (speculative &&
+        (io_.writer_ ? io_.view_.state.replica_type : io_.read_map_->map.info.replica_type) == ReplicaType::Replica)
+      policy_.unit_bytes = KYTESTORE_APPEND_BATCH_TARGET;
     const auto [first, end] = io_.ReadableRange();
     Status eof_status;
-    if (!io_.writer_ && std::any_of(ranges_.begin(), ranges_.end(),
-                                    [&](const auto& r) { return r.offset >= first && r.offset + r.length > end; })) {
+    if (!speculative && !io_.writer_ && std::any_of(ranges_.begin(), ranges_.end(), [&](const auto& r) {
+          return r.offset >= first && r.offset + r.length > end;
+        })) {
       attempt_.refreshed = true;
       // Retain time for ranges already covered by the cached map when MS is unreachable.
       const bool cached = std::any_of(ranges_.begin(), ranges_.end(), [&](const auto& r) {
@@ -76,7 +84,7 @@ class BlobIo::MultiReadPass {
     }
     for (const auto& r : ranges_)
       if (r.status.code) {
-        io_.runtime_->metrics.Failed();
+        if (!speculative) io_.runtime_->metrics.Failed();
         return {r.status.code, {}, r.status.cause_code};
       }
     return {};
@@ -369,17 +377,17 @@ class BlobIo::MultiReadPass {
 };
 #endif
 
-Status BlobIo::MultiRead(std::span<kytestore_blob_read_range_t> ranges) {
+Status BlobIo::MultiRead(std::span<kytestore_blob_read_range_t> ranges, bool speculative) {
   if (ranges.empty()) return {};
   if (ranges.size() == 1) {
     auto& r = ranges.front();
     r.bytes_read = 0;
-    auto status = Read(r.offset, static_cast<char*>(r.buffer), r.length, r.bytes_read);
+    auto status = Read(r.offset, static_cast<char*>(r.buffer), r.length, r.bytes_read, speculative);
     r.status = {status.code, status.cause_code};
     return status;
   }
 #ifdef KYTE_BLOB_DATA_CLIENT
-  return MultiReadPass::Execute(*this, ranges);
+  return MultiReadPass::Execute(*this, ranges, speculative);
 #else
   FailReadRanges(ranges, KYTESTORE_UNSUPPORTED);
   return {KYTESTORE_UNSUPPORTED, {}};

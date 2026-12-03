@@ -1077,6 +1077,38 @@ class Cluster {
     assert(Metric(reader, "kytestore_sdk_blob_batched_requests_total{operation=\"pread\"}") == count);
     assert(Metric(reader, "kytestore_sdk_blob_disk_connections_total") == 1);
     {
+      Gate queued;
+      Ok(a.PReadAsync(0, nullptr, 0, zero, queued));
+      queued.entered.get_future().wait();
+      constexpr std::array<size_t, 4> offsets{6, 1, 6, 0};
+      std::array<Completion, offsets.size()> sparse;
+      for (size_t i = 0; i < offsets.size(); ++i) Ok(a.PReadAsync(offsets[i], &output[i], 1, got[i], sparse[i]));
+      queued.release.set_value();
+      for (size_t i = 0; i < offsets.size(); ++i) {
+        Ok(sparse[i].promise.get_future().get());
+        assert(got[i] == 1 && output[i] == data[offsets[i]]);
+      }
+      assert(Metric(reader, "kytestore_sdk_blob_batched_requests_total{operation=\"pread\"}") ==
+             count + offsets.size());
+    }
+    {
+      // Separate requests may overlap in application memory. The first callback must still see its own bytes.
+      Gate queued, first;
+      Completion second;
+      char shared[3]{};
+      size_t first_read = 0, second_read = 0;
+      Ok(a.PReadAsync(0, nullptr, 0, zero, queued));
+      queued.entered.get_future().wait();
+      Ok(a.PReadAsync(0, shared, 3, first_read, first));
+      Ok(a.PReadAsync(3, shared + 1, 2, second_read, second));
+      queued.release.set_value();
+      first.entered.get_future().wait();
+      assert(first_read == 3 && std::string_view(shared, 3) == "012");
+      first.release.set_value();
+      Ok(second.promise.get_future().get());
+      assert(second_read == 2 && std::string_view(shared, 3) == "034");
+    }
+    {
       Gate gate;
       Completion timeout, scatter;
       Ok(a.PReadAsync(0, nullptr, 0, zero, gate));

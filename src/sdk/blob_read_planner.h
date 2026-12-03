@@ -1,12 +1,14 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstddef>
 #include <span>
 #include <tuple>
 
 #include "kyte/protocol/read_sources.h"
+#include "kytestore/c/blob.h"
 #include "kytestore/c/io_limits.h"
 #include "kytestore/replica_type.h"
 
@@ -15,6 +17,37 @@ namespace kytestore::blob {
 // destination is scattered across stripes in the caller's buffer.
 class BlobReadPlanner {
  public:
+  // Validate every borrowed interval before queue admission or touching any output. Only destinations must be
+  // disjoint. Sorting their addresses leaves the descriptors and the caller's error ordering intact.
+  static kytestore_blob_status_t ValidateRanges(const kytestore_blob_read_range_t* ranges, size_t count,
+                                                size_t& bytes) {
+    bytes = 0;
+    if (count > KYTESTORE_BLOB_MAX_READ_RANGES) return {KYTESTORE_REQUEST_TOO_LARGE, 0};
+    if (!count) return {};
+    const auto descriptors = reinterpret_cast<uintptr_t>(ranges);
+    if (!ranges || count * sizeof(*ranges) > UINTPTR_MAX - descriptors) return {KYTESTORE_INVALID_ARGUMENT, 0};
+    const auto end = descriptors + count * sizeof(*ranges);
+    std::array<std::pair<uintptr_t, uintptr_t>, KYTESTORE_BLOB_MAX_READ_RANGES> destinations;
+    size_t used = 0;
+    for (const auto& range : std::span(ranges, count)) {
+      if (range.length > KYTESTORE_IO_HARD_LIMIT - bytes) return {KYTESTORE_REQUEST_TOO_LARGE, 0};
+      if (range.length > UINT64_MAX - range.offset) return {KYTESTORE_OFFSET_OVERFLOW, 0};
+      if (!range.length) continue;
+      const auto at = reinterpret_cast<uintptr_t>(range.buffer);
+      if (!at || range.length > UINTPTR_MAX - at) return {KYTESTORE_INVALID_ARGUMENT, 0};
+      const auto limit = at + range.length;
+      if (at < end && descriptors < limit) return {KYTESTORE_INVALID_ARGUMENT, 0};
+      destinations[used++] = {at, limit};
+      bytes += range.length;
+    }
+    if (used > 1) {
+      std::sort(destinations.begin(), destinations.begin() + used);
+      for (size_t i = 1; i < used; ++i)
+        if (destinations[i].first < destinations[i - 1].second) return {KYTESTORE_INVALID_ARGUMENT, 0};
+    }
+    return {};
+  }
+
   static constexpr size_t kMaxSegments = 64;
   struct Policy {
     size_t unit_bytes = 256U << 10;      // Target bytes per EC unit RPC. A single larger packet stays intact.
