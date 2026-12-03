@@ -2,10 +2,14 @@
 
 #include <array>
 #include <cstring>
+#include <limits>
 #if (defined(__x86_64__) || defined(__i386__)) && (defined(__GNUC__) || defined(__clang__)) && \
     !defined(KYTE_CRC32C_FORCE_PORTABLE)
 #define KYTE_X86_CRC32C 1
 #include <nmmintrin.h>
+#ifdef KYTE_HAVE_ISAL_CRC32C
+#include <crc.h>
+#endif
 #endif
 
 namespace kyte::v2::local {
@@ -72,6 +76,20 @@ __attribute__((target("sse4.2"))) static std::uint32_t HardwareImpl(std::uint32_
   std::uint32_t crc = ~initial;
   const char* data = bytes.data();
   std::size_t size = bytes.size();
+#ifdef KYTE_HAVE_ISAL_CRC32C
+  // Keep short headers on the scalar instruction path. ISA-L folds larger buffers in parallel and accepts
+  // the unfinalized CRC. Its historical API takes a mutable pointer and a signed 32-bit byte count.
+  if (size >= 256) {
+    constexpr auto kMaxBlock = static_cast<size_t>(std::numeric_limits<int>::max());
+    auto* input = reinterpret_cast<unsigned char*>(const_cast<char*>(data));
+    while (size > kMaxBlock) {
+      crc = crc32_iscsi(input, static_cast<int>(kMaxBlock), crc);
+      input += kMaxBlock;
+      size -= kMaxBlock;
+    }
+    return ~crc32_iscsi(input, static_cast<int>(size), crc);
+  }
+#endif
 #ifdef __x86_64__
   crc = Parallel<1024>(crc, data, size, kShift1024);
   crc = Parallel<256>(crc, data, size, kShift256);
