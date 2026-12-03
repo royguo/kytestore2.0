@@ -1,0 +1,72 @@
+{
+  "baseline": "424c7c6",
+  "crc_revision": "ae50061",
+  "sdk_revision": "336a2ec",
+  "platform": "single-host x86-64 virtio ext4, SPDK AIO, Clang 16 libc++, PostgreSQL 15 on tmpfs, fio 3.33",
+  "first_native_job_launch_utc": "2026-12-03T13:13:14Z",
+  "last_fio_measurement_utc": "2026-12-03T14:49:33Z",
+  "elapsed_minutes": 96.31,
+  "measured_jobs": {
+    "native": 24,
+    "chunk": 79,
+    "blob": 166,
+    "total": 269
+  },
+  "measured_fio_logical_GiB": 251.497,
+  "summed_fio_job_runtime_seconds": 3677.5,
+  "crc_kernel_measurements": 264,
+  "separate_fio_full_readback_jobs": 71,
+  "standard_unit_suite": {
+    "passed": 73,
+    "failed": 0,
+    "seconds": 340.82
+  },
+  "overlapping_callback_probe": {
+    "baseline_first_callback": "034",
+    "candidate_first_callback": "012",
+    "final_buffer_both": "034"
+  },
+  "sdk_chaos": {
+    "seed": 20261203,
+    "trials": 32,
+    "passed": true
+  },
+  "cluster_chaos": {
+    "seed": 20261203,
+    "trials": [
+      {
+        "fault": "pause_all_disks",
+        "layout": "aw",
+        "reopened_and_verified": true
+      },
+      {
+        "fault": "restart_disk",
+        "layout": "aw",
+        "reopened_and_verified": true
+      },
+      {
+        "fault": "range_slow_disk",
+        "layout": "uaw",
+        "reopened_and_verified": true
+      },
+      {
+        "fault": "namespace_replace",
+        "layout": "uaw",
+        "reopened_and_verified": true
+      }
+    ]
+  },
+  "cluster_soak": {
+    "seed": 20261204,
+    "requested_seconds": 90,
+    "events": [
+      "restart_ms",
+      "return_disk",
+      "slow_disk"
+    ],
+    "clients": 3,
+    "verified_cold_read_bytes": 833750,
+    "unbound_work_after_reclamation": 0,
+    "passed": true
+  }
+}

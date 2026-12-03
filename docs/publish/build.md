@@ -24,6 +24,8 @@ the ISA-L archive built with SPDK. An SDK-only build can use a system ISA-L deve
 selected backend at configure time. Set `-DKYTE_ENABLE_ISAL=OFF` to build the portable scalar encoder. Both encoders
 produce the same data, parity and UAW redo bytes. [Stripe encoder](../../src/sdk/stripe_encoder.cc)
 
+On x86 with SSE4.2, builds with the ISA-L CRC header and library also use its runtime-dispatched CRC32C for buffers of 256 bytes or more. Small headers use the processor's CRC instruction. Builds without ISA-L use the existing SSE4.2 or portable CRC32C implementation. All paths produce the same on-disk and wire checksums. [Checksum implementation](../../src/common/crc32c.cc)
+
 ## RootServer
 
 Install `libpq-dev` for RS and MS. Direct CMake builds, `build.sh` and CI enable PostgreSQL. The test dependency installer also provides the PostgreSQL server and client programs for disposable integration tests. An optional MySQL connector build requires `-DKYTE_ENABLE_MYSQL=ON` and its development libraries. [RootServer deployment](rootserver.md) · [Test guide](../../tests/README.md)

@@ -1,0 +1,9 @@
+profile,sample_count_perf,named_memcpy_memmove_self_percent,named_crc32_self_percent
+0-crc-b-1-r-64-16-1-cs,4K,1.32,1.21
+0-crc-b-1-r-64-16-1-sdk,344,0.58,4.07
+0-crc-b-1-s-64-8-1-cs,5K,1.11,2.41
+0-crc-b-1-s-64-8-1-sdk,354,33.9,7.06
+1-wide-b-1-r-64-16-1-cs,5K,1.12,0.96
+1-wide-b-1-r-64-16-1-sdk,359,0.84,6.13
+1-wide-b-1-s-64-8-1-cs,5K,1.44,2.56
+1-wide-b-1-s-64-8-1-sdk,275,0.73,13.09

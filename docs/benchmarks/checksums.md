@@ -4,8 +4,24 @@ Isolated CRC kernels and RPC integrity overhead. Each entry identifies the teste
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 424c7c6 and ae50061 | [ISA-L CRC32C for page and wire checks](#fio-page-crc) | 2026-12-03 |
 | aff76b80 working trees, wire v3 | [RPC CRC32C and large I/O verification](#rpc-crc-performance) | 2026-11-17 |
 | Binaries b27eebbcf726 and 07bc05a9e2d6 | [CRC optimization: isolated A/B tests on the same host](#crc-performance) | 2026-11-16 |
+
+<a id="fio-page-crc"></a>
+
+## CRC32C in the fio data path
+
+On December 3, 2026, two Clang 16/libc++ Release builds ran on one pinned Xeon Platinum 8582C vCPU. Each call consumed the CRC returned by its predecessor. Six alternating trials used the same unaligned bytes and seed for both revisions. The rotating case advanced by one cache-line-rounded input through 64 MiB. The repeated case read the same address. Each pair produced identical CRCs. [Per-round measurements](samples/fio-paths/crc32c.csv)
+
+| Input | Repeated buffer, SSE4.2 → ISA-L (GiB/s) | Rotating 64 MiB, SSE4.2 → ISA-L (GiB/s) |
+|---|---:|---:|
+| 256 bytes | 6.97 → 21.33 | 6.93 → 17.60 |
+| 4,092 bytes, the checksummed portion of a data page | 17.93 → 75.82 | 16.80 → 26.39 |
+| 64 KiB | 20.20 → 68.11 | 17.13 → 24.84 |
+| 512 KiB | 20.41 → 67.86 | 17.10 → 24.85 |
+
+The production dispatcher selects ISA-L starting at 256 bytes when the build and CPU support it. The lower-size path handles the 32-byte address context, RPC headers and short payloads. Verification included the Castagnoli test vectors, arbitrary incremental seeds, unaligned inputs, the portable and SSE-only builds, and a single zero-filled input of 2 GiB + 15 bytes across ISA-L's signed length boundary. See the [Chunk fio measurements](chunkserver-io.md#fio-spdk-aio) for the device-limited result.
 
 <a id="rpc-crc-performance"></a>
 

@@ -4,6 +4,7 @@ End-to-end disk performance, request semantics, concurrency and historical build
 
 | Tested version | Measurement | Run date (local) |
 |---|---|---|
+| 424c7c6 and ae50061 | [Native fio, the Chunk Client and SPDK AIO completion](#fio-spdk-aio) | 2026-12-03 |
 | a2a8782 and 34911ba | [64 KiB AIO regression check](#reviewed-spdk-aio) | 2026-11-23 |
 | bd095cf working tree, wire v12 | [Append with a cached local instance UID](#append-instance) | 2026-11-22 |
 | bd095cf working trees | [Latency breakdown for single-flight 4 KiB Append](#append-latency) | 2026-11-22 |
@@ -14,6 +15,62 @@ End-to-end disk performance, request semantics, concurrency and historical build
 | aff76b80 and related builds identified per row | [Single-node build and workload provenance](#client-and-crc-provenance) | 2026-11-17 |
 | Historical LocalKV and binary-identified builds | [LocalKV and file I/O provenance](#localkv-and-file-provenance) | 2026-11-16 |
 | Binaries 0895e3c52908 and c943c4a1a9b2 | [Concurrent reads and a single writer on one Chunk: isolated A/B tests](#concurrent-read-performance) | 2026-11-16 |
+
+<a id="fio-spdk-aio"></a>
+
+## Native fio and the Chunk data path
+
+On December 3, 2026, fio 3.33 ran on an ext4 volume backed by a virtio block device. The VM exposed 32 logical CPUs on an Intel Xeon Platinum 8582C. Native fio used Linux AIO and direct I/O on a fully written, private 512 MiB file. Each matrix cell ran twice for six seconds after a one-second ramp. Chunk fio used the internal C Client over loopback TCP and a real ChunkServer with a private SPDK AIO image on the same volume. Each synchronous Chunk job owned its own Chunk. P99 includes fio submission and completion. [Native fio samples](samples/fio-paths/native.csv)
+
+| Operation | Native QD1 MiB/s | Native QD16 MiB/s | Native QD1 P99 |
+|---|---:|---:|---:|
+| 4 KiB random read | 11.0 | 39.1 | 0.635 ms |
+| 64 KiB random read | 92.6 | 179.6 | 1.008 ms |
+| 512 KiB random read | 179.7 | 178.7 | 3.080 ms |
+| 4 KiB sequential write | 9.4 | 39.1 | 0.733 ms |
+| 512 KiB sequential write | 179.7 | 179.3 | 3.113 ms |
+
+With one 512 KiB random reader, Chunk throughput was 178.0 MiB/s on the baseline and 177.4 MiB/s with the accelerated CRC. A 4 KiB logical read typically spans two 4 KiB physical pages because each page carries 14 bytes of framing. The device, physical byte count and concurrency all matter when estimating software overhead. [Checksum measurements](checksums.md#fio-page-crc)
+
+To reproduce a single-disk control, set `KYTE_CS_ENDPOINT` to a test CS and `KYTE_BENCH_CHUNK` to an unused numeric Chunk ID. Repeat the job with one ID per writer for a multi-job run. Native fio used an ordinary private file on the same data volume with `--ioengine=libaio --direct=1`.
+
+```sh
+chunk_fio --thread=1 --name=fill --filename="$KYTE_BENCH_CHUNK" --rw=write --bs=64k --size=48m \
+  --verify=crc32c --do_verify=0 --verify_state_save=0
+chunk_fio --thread=1 --name=check --filename="$KYTE_BENCH_CHUNK" --rw=read --bs=64k --size=48m \
+  --verify=crc32c --verify_fatal=1 --verify_state_load=0
+chunk_fio --thread=1 --name=measure --filename="$KYTE_BENCH_CHUNK" --rw=randread --bs=64k --size=48m \
+  --iodepth=1 --randrepeat=1 --norandommap=1 --time_based=1 --ramp_time=1 --runtime=12 --lat_percentiles=1
+```
+
+### Polling and completion events
+
+The same `ae50061` binary ran in poll, interrupt, interrupt, poll order on the same images. Both modes completed I/O on the Photon/SPDK owner. An independent four-second user-mode CPU profile of four 64 KiB Chunk readers on the baseline attributed 26.5% of the server samples to Photon yield, 18.2% to SPDK ticks, 18.1% to the Photon idler, 2.3% to CRC32C and 1.3% to libc memmove. The measurements below include the full CS process. CPU values divide its CPU time over the fio invocation by measured application MiB, including setup and ramp time in the numerator. [Chunk fio samples](samples/fio-paths/chunk.csv)
+
+| Load | Poll → interrupt MiB/s | Poll → interrupt P99 | Poll → interrupt CS CPU ms/MiB |
+|---|---:|---:|---:|
+| 4 KiB random read, one job | 4.74 → 4.34 | 1.43 → 1.55 ms | 120.27 → 12.60 |
+| 4 KiB random read, four jobs | 16.41 → 16.71 | 1.66 → 1.62 ms | 62.34 → 6.26 |
+| 64 KiB random read, four jobs | 167.98 → 168.70 | 2.44 → 2.69 ms | 6.33 → 0.73 |
+| 512 KiB random read, one job | 175.84 → 177.20 | 3.77 → 3.85 ms | 4.94 → 0.55 |
+| 4 KiB sequential Append, one job | 5.64 → 4.67 | 1.34 → 1.52 ms | 97.81 → 12.81 |
+| 512 KiB sequential Append, one job | 187.57 → 167.02 | 4.00 → 10.29 ms | 4.69 → 0.63 |
+
+For CPU-constrained deployments using Linux AIO, `--spdk-aio-interrupts` merits a workload-specific trial. Polling delivered better foreground write latency on this VM. The comparative runs used the same affinity, checksums and memory budgets. Both data paths verified the seeded bytes before timing reads. For the end-to-end Blob measurements see the [SDK fio study](blob-reads.md#fio-ready-reads).
+
+### DMA block size
+
+One Chunk reader compared `--batch-pages=64` and `256` in A/B/B/A order. A 4 KiB physical page makes these 256 KiB and 1 MiB DMA blocks. Both configurations had device queue depth 32, a 96 MiB request DMA budget, a 384 MiB SPDK arena and a 1,536 MiB process budget. At depth 32, the two cached pools warm 16 MiB with 64 pages or 64 MiB with 256 pages. An initial attempt with a 128 MiB SPDK arena returned `out_of_memory` when warming the larger pools. The timed comparison used two configurations that both successfully opened the same disk and read the same verified contents. [Pool initialization](../../src/chunkserver/spdk_chunk.cc) · [Chunk samples, campaign `dmablocks`](samples/fio-paths/chunk.csv)
+
+| Random read, one outstanding | 64 → 256 pages, MiB/s | 64 → 256 pages, P99 |
+|---|---:|---:|
+| 4 KiB | 5.26 → 4.63 | 1.34 → 1.40 ms |
+| 64 KiB | 57.74 → 59.37 | 1.81 → 1.78 ms |
+| 512 KiB | 158.52 → 174.86 | 13.20 → 3.41 ms |
+| 1 MiB | 171.77 → 175.56 | 11.09 → 6.59 ms |
+| 4 MiB | 176.26 → 176.37 | 23.59 → 23.59 ms |
+
+One 12-second sample on the smaller blocks pulled the 512 KiB median down. A second comparison reversed the binary order and ran 22 seconds per job, twice per setting. The 512 KiB read measured 176.62 → 174.81 MiB/s, with P99 of 3.72 → 3.49 ms. The 4 KiB control measured 4.80 → 4.94 MiB/s. The larger block delivered no repeatable large-read throughput advantage to justify its additional warm DMA memory on this device. The default stays at 64 pages. [Confirmation samples, campaign `dmacheck`](samples/fio-paths/chunk.csv)
 
 <a id="reviewed-spdk-aio"></a>
 
