@@ -20,11 +20,11 @@ KyteStore is a plugin-first, general-purpose distributed BLOB storage system tha
 
 ## Architecture
 
-![C11, C++17 and Java via JNI access the Blob SDK. The RocksDB FileSystem and Object SDK plugin slots sit above its public C ABI. RootServer and MetaServer use PostgreSQL. Each ChunkServer process serves one disk.](assets/kytestore-architecture.png)
+![Applications access the Blob SDK through C11, C++17 or application-provided JNI. The SDK plugin extension points are RocksDB, Object and FS. RootServer and MetaServer use PostgreSQL. The SDK sends data directly to one ChunkServer process per disk.](assets/kytestore-architecture.png)
 
 C applications call the public ABI in `libkytestore_sdk`. The C++17 wrapper uses the same ABI, and Java applications can reach it through an application-provided JNI adapter. [SDK interface](docs/design/sdk.md#blob-interface)
 
-SDK plugins use the same Blob API. The diagram shows the reserved integration points for a RocksDB FileSystem and an object SDK. [SDK plugins](docs/design/sdk.md#sdk-plugins)
+RocksDB and Object are reserved SDK extension points for database files and object keys. FS shows where a distributed filesystem adapter would use the same Blob API. [SDK plugins](docs/design/sdk.md#sdk-plugins)
 
 The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. [System design and guides](docs/design/README.md)
 
