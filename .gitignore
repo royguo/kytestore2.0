@@ -1,0 +1,23 @@
+# Local build and runtime artifacts
+/build*/
+/output/
+/cmake-build*/
+/.cache/
+/.ccache/
+/.vscode/
+/.idea/
+/CMakeUserPresets.json
+__pycache__/
+*.pyc
+/kytestore-ms-audit.log
+/data/
+/tmp/
+core
+core.*
+# Test runs write disposable output.
+/tests/**/results/
+
+# Local reference material
+/review/
+/docs/discussion/
+/docs/discussions/

@@ -1,0 +1,27 @@
+#pragma once
+
+#include <chrono>
+#include <optional>
+#include <string>
+
+#include "kyte/metastore/schema.h"
+
+namespace kyte::metastore {
+// Each pool connects to one writable endpoint and one database namespace.
+struct MetaStoreOptions {
+  static constexpr uint16_t kPostgresPort = 5432, kMysqlPort = 3306;
+  std::string backend = "postgres";           // Selected storage backend.
+  std::string host = "127.0.0.1";             // Database server address.
+  std::string database;                       // Schema containing this component's tables.
+  std::string user;                           // Database account name.
+  std::string password;                       // Database account credential.
+  std::string tls_ca;                         // CA file for validating the server certificate.
+  std::optional<uint16_t> port;               // Explicit TCP port. An omitted port selects the driver default.
+  unsigned pool_size = 8;                     // Maximum pooled connections.
+  std::chrono::milliseconds pool_wait{2000};  // Maximum time to wait for a pool slot.
+  unsigned io_timeout_seconds = 3;            // Socket I/O timeout in seconds.
+  uint16_t Port() const noexcept { return port.value_or(backend == "mysql" ? kMysqlPort : kPostgresPort); }
+  Result Validate() const;
+  static Result FromEnvironment(MetaStoreOptions&);
+};
+}  // namespace kyte::metastore

@@ -1,0 +1,22 @@
+# KyteStore documentation
+
+| Area | What to look for |
+|---|---|
+| [System design and guides](design/README.md) | The Blob SDK, control-plane services, Chunk storage and repair, and build instructions |
+| [Release notes](../releases/README.md) | Significant changes in each tagged version |
+| [Work checklist](../TODO.md) | Future work explicitly requested by the repository owner |
+| [Benchmark reports](benchmarks/) | Reports selected for inclusion at the repository owner's explicit request |
+
+## Follow a request
+
+| Question | Sequence |
+|---|---|
+| Who protects an Append that leaves a partial stripe? | [Writer, data, parity and redo units](design/sdk.md#redundancy-at-blob-creation) |
+| When does a read reach MetaServer? | [Opening and refreshing a read handle](design/sdk.md#opening-and-refreshing-a-read-handle) |
+| When can other readers see a new group? | [Publishing a UAW group](design/metaserver.md#publishing-a-group) |
+| How does a disk join the cluster and recover its local data? | [Disk registration](design/rootserver.md#how-a-disk-joins-the-cluster) · [Restart inspection](design/chunk-layout.md#seal-and-restart) |
+| When does a repaired replica become visible? | [Repair and verified publication](design/replica-repair.md#repairing-a-sealed-local-replica) |
+
+The public Blob SDK reference covers creation, handles, append receipts and reads. [Blob API](design/sdk.md#blob-interface)
+
+Operators working on an individual disk can build the single-node Chunk SDK example. Contributors can find the language and diagram conventions in the documentation rules. [Chunk SDK example](design/sdk.md#build-a-single-node-chunk-sdk-example) · [Documentation rules](AGENTS.md)

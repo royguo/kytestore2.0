@@ -1,0 +1,144 @@
+#include "kyte/rootserver.h"
+
+#include <arpa/inet.h>
+#include <openssl/crypto.h>
+
+#include "kyte/io_deadline.h"
+#include "kyte/protocol/control_socket.h"
+#include "kyte/protocol/root_rpc.h"
+#include "kytestore/log.h"
+
+namespace kyte::v2 {
+RootServer::~RootServer() { Close(); }
+Status RootServer::Initialize(const RootServerOptions& options) {
+  auto status = lifecycle_.CheckCanInitialize();
+  if (!status.ok()) return status;
+  status = Validate(options.metastore);
+  if (!status.ok()) return status;
+  if (!options.cluster_id) return Status::InvalidConfig("RootServer requires a nonzero cluster ID");
+  in_addr addr{};
+  if (inet_pton(AF_INET, options.listen_address.c_str(), &addr) != 1 ||
+      options.listen_address.find('\0') != std::string::npos || !options.workers ||
+      options.workers > RootServerOptions::kMaxWorkers)
+    return Status::InvalidConfig("invalid RootServer IPv4 listen address or worker count");
+  std::string token;
+  if (!options.disk_admin_token_file.empty()) {
+    const auto s = root::DiskPolicy::ReadToken(options.disk_admin_token_file, token);
+    if (!s.ok()) return Status::InvalidConfig(s.message);
+  }
+  disk_admin_token_ = std::move(token);
+  options_ = options;
+  lifecycle_.MarkInitialized();
+  return {};
+}
+Status RootServer::Start() {
+  if (state() != ModuleState::kInitialized) return Status::InvalidState("start requires successful initialization");
+  auto opened = root::RootStore::Open(options_.metastore, options_.cluster_id, store_);
+  if (!opened.ok()) return {ErrorCode::kStartupFailed, opened.message};
+  ready_.store(false, std::memory_order_relaxed);
+  stopping_ = false;
+  auto bound =
+      listener_.Start(options_.listen_address, options_.port, options_.workers, [this](int fd) { Handle(fd); });
+  if (!bound.ok()) return bound;
+  try {
+    readiness_ = std::thread(&RootServer::AwaitStore, this);
+  } catch (const std::exception& error) {
+    StopListener();
+    return {ErrorCode::kStartupFailed, error.what()};
+  }
+  return lifecycle_.Start();
+}
+void RootServer::AwaitStore() {
+  unsigned delay_ms = 100;
+  for (;;) {
+    try {
+      auto status = store_->Schema(root::RootStore::SchemaAction::Check);
+      if (status.ok()) {
+        ready_.store(true, std::memory_order_release);
+        LOG(INFO, "RootServer membership ready cluster_id=%llu namespace_id=%llu",
+            static_cast<unsigned long long>(options_.cluster_id),
+            static_cast<unsigned long long>(store_->namespace_id()));
+        return;
+      }
+      LOG_EVERY_N_SECONDS(WARNING, 5, "RootServer waiting for metastore schema code=%s detail=%s",
+                          kytestore::client::CodeName(status.code), status.message.c_str());
+    } catch (const std::exception& error) {
+      LOG_EVERY_N_SECONDS(ERROR, 5, "RootServer schema probe failed detail=%s", error.what());
+    }
+    std::unique_lock lock(stop_mutex_);
+    if (stop_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms), [this] { return stopping_; })) return;
+    delay_ms = std::min(2 * delay_ms, RootServerOptions::kDependencyRetryMaxMs);
+  }
+}
+void RootServer::Handle(int fd) {
+  root::RootWire::Frame frame{};
+  local::IoDeadline deadline(RootServerOptions::kFrameTimeoutUs);
+  if (!protocol::ControlSocket::Transfer(fd, frame, false, deadline)) return;
+  root::RootWire::Request req{};
+  root::RootWire::Reply reply{};
+  reply.heartbeat.status = root::RootWire::Decode(frame, req);
+  if (reply.heartbeat.status.ok() && !ready_.load(std::memory_order_acquire)) {
+    reply.heartbeat.status = {root::Code::kUnavailable,
+                              "waiting for writable metastore and verified RootServer schema"};
+    reply.heartbeat.status.control_hint.scope = control::FailureScope::Endpoint;
+  }
+  if (reply.heartbeat.status.ok()) {
+    reply.namespace_id = store_->namespace_id();
+    if (req.namespace_id && req.namespace_id != reply.namespace_id)
+      reply.heartbeat.status = {root::Code::kNamespaceMismatch, "RootServer belongs to a different namespace"};
+  }
+  std::vector<root::ChunkServerEndpoint> metas;
+  std::vector<root::LiveDisk> disks;
+  if (reply.heartbeat.status.ok()) {
+    if (req.op == root::RootWire::Request::Report)
+      reply.heartbeat = store_->Report(req.report, req.session);
+    else if (req.op == root::RootWire::Request::Policy) {
+      if (disk_admin_token_.empty() || req.disk_policy.token.size() != disk_admin_token_.size() ||
+          CRYPTO_memcmp(req.disk_policy.token.data(), disk_admin_token_.data(), disk_admin_token_.size()) != 0)
+        reply.heartbeat.status = {root::Code::kInvalidArgument,
+                                  "disk administration is disabled or credential rejected"};
+      else
+        reply.heartbeat = store_->ManageDisk(req.disk_policy);
+    } else if (req.op == root::RootWire::Request::PublishMeta)
+      reply.heartbeat.status = store_->PublishMeta(req.meta);
+    else if (req.op == root::RootWire::Request::Discover) {
+      reply.heartbeat.status = store_->ListMeta(req.after, req.page.limit, metas);
+      reply.count = metas.size();
+    } else if (req.op == root::RootWire::Request::List) {
+      reply.heartbeat.status = store_->ListDisks(req.page, disks, deadline.Remaining());
+      reply.count = disks.size();
+    } else
+      reply.heartbeat.status = store_->Resolve(req.report.node_id, req.report.disk_ids[0], reply.endpoint,
+                                               deadline.Remaining(), &reply.heartbeat.session);
+  }
+  root::RootWire::Encode(reply, frame);
+  if (!protocol::ControlSocket::Transfer(fd, frame, true, deadline)) return;
+  for (const auto& endpoint : metas) {
+    root::RootWire::Encode(endpoint, frame);
+    if (!protocol::ControlSocket::Transfer(fd, frame, true, deadline)) return;
+  }
+  if (!disks.empty()) {
+    std::vector<root::RootWire::Frame> records(disks.size());
+    for (size_t i = 0; i < disks.size(); ++i) root::RootWire::Encode(disks[i], records[i]);
+    protocol::ControlSocket::Transfer(fd, root::RootWire::PageBytes(records), true, deadline);
+  }
+}
+void RootServer::StopListener() noexcept {
+  {
+    std::lock_guard lock(stop_mutex_);
+    stopping_ = true;
+  }
+  stop_cv_.notify_all();
+  listener_.Stop();
+  if (readiness_.joinable()) readiness_.join();
+  store_.reset();
+}
+void RootServer::Stop() noexcept {
+  StopListener();
+  lifecycle_.Stop();
+}
+void RootServer::Close() noexcept {
+  Stop();
+  lifecycle_.Close();
+}
+}  // namespace kyte::v2

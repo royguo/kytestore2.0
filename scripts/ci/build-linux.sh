@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Use the same compiler and dependency prefixes for the test and release builds.
+set -euo pipefail
+mode=${1:?Usage: build-linux.sh tests|install|bundle DEPENDENCY_DIR BUILD_DIR [OUTPUT_DIR]}
+deps=${2:?Specify the compiled dependency directory}
+build=${3:?Specify the build directory}
+prefix="$deps/prefix"
+multiarch=$(gcc -print-multiarch)
+jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
+export PKG_CONFIG_PATH="$deps/spdk/dpdk/build/lib/pkgconfig"
+options=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/ClangLibcxx.cmake" -DKYTE_CLANGXX=/usr/bin/clang++-16
+    -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=OFF -DKYTE_ENABLE_PHOTON=ON "-DPHOTON_ROOT=$deps/photon"
+    -DKYTE_ENABLE_SPDK=ON "-DSPDK_ROOT=$deps/spdk"
+    "-DKYTE_URING_INCLUDE=$prefix/include" "-DKYTE_URING_LIBRARY=$prefix/lib/liburing.so"
+    "-DLIBAIO_LIBRARY=/usr/lib/$multiarch/libaio.so" "-DCURL_LIBRARY_RELEASE=/usr/lib/$multiarch/libcurl.so"
+    "-DProtobuf_INCLUDE_DIR=$prefix/include" "-DProtobuf_LIBRARY=$prefix/lib/libprotobuf.a"
+    "-DProtobuf_LITE_LIBRARY=$prefix/lib/libprotobuf-lite.a" -DProtobuf_PROTOC_EXECUTABLE=/usr/bin/protoc
+    "-DSNAPPY_INCLUDE_DIR=$prefix/include" "-DSNAPPY_LIBRARY=$prefix/lib/libsnappy.a")
+
+case "$mode" in
+    tests)
+        cmake -S . -B "$build" "${options[@]}" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+            -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON -DKYTE_BUILD_BENCHMARKS=OFF
+        cmake --build "$build" --parallel "$jobs" --target sdk_chaos metaserver_chaos rootserver_chaos chunkserver_chaos cluster_chaos
+        cmake -S . -B "$build" -DBUILD_TESTING=ON -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_TEST_POSTGRES_INTEGRATION=ON
+        cmake --build "$build" --parallel "$jobs" --target kytestore_ut
+        ;;
+    install|bundle)
+        output=${4:?Specify the output directory}
+        args=(--build-dir "$build" --output "$output" --jobs "$jobs")
+        if [[ $mode == install ]]; then
+            args+=(--install-only)
+        else
+            export KYTE_LICENSE_DIR="$deps/licenses"
+        fi
+        exec ./build.sh "${args[@]}" -- "${options[@]}"
+        ;;
+    *) echo "Unknown build mode: $mode" >&2; exit 2 ;;
+esac

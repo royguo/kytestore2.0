@@ -1,0 +1,14 @@
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -37,4 +37,5 @@
+ photon_option(PHOTON_ENABLE_LIBCURL      BOOL   ON    "enable libcurl")
+ photon_option(PHOTON_DEFAULT_LOG_LEVEL   STRING "0"   "default log level")
++photon_option(PHOTON_ENABLE_FILE_CACHE   BOOL   ON    "build the filesystem cache module")
+ photon_option(PHOTON_BUILD_OCF_CACHE     BOOL   OFF   "enable ocf cache")
+ photon_option(PHOTON_ENABLE_KCP          BOOL   OFF   "enable kcp")
+@@ -168,4 +169,5 @@
+         SOURCES io/iocp.cpp)
+ photon_module(cache
++        OPTION  PHOTON_ENABLE_FILE_CACHE
+         ENABLE  LINUX
+         SOURCES fs/cache/*.cpp fs/cache/full_file_cache/*.cpp fs/cache/persistent_cache/*.cpp)

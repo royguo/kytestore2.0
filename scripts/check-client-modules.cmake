@@ -1,0 +1,116 @@
+# CMake consumers select the product release while the shared library keeps its independent ABI version.
+load_cache("${PACKAGE_BUILD}" READ_WITH_PREFIX product_ CMAKE_PROJECT_VERSION CMAKE_PROJECT_VERSION_MAJOR)
+set(PACKAGE_FIND_VERSION "${product_CMAKE_PROJECT_VERSION}")
+set(PACKAGE_FIND_VERSION_MAJOR "${product_CMAKE_PROJECT_VERSION_MAJOR}")
+include("${PACKAGE_BUILD}/KyteStoreClientConfigVersion.cmake")
+if(NOT PACKAGE_VERSION_EXACT OR NOT PACKAGE_VERSION_COMPATIBLE)
+  message(FATAL_ERROR "SDK package version ${PACKAGE_VERSION} does not match product release ${PACKAGE_FIND_VERSION}")
+endif()
+
+execute_process(COMMAND "${NM}" -D --defined-only "${BLOB_SDK}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE blob_symbols)
+if(NOT code EQUAL 0)
+  message(FATAL_ERROR "Cannot inspect Blob SDK exports")
+endif()
+string(REPLACE "\n" ";" blob_lines "${blob_symbols}")
+set(blob_exports "")
+foreach(line IN LISTS blob_lines)
+  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_BLOB_14(@@KYTESTORE_BLOB_14)?$")
+    continue()
+  endif()
+  if(NOT line MATCHES " T kytestore_blob_([a-z_]+)@@KYTESTORE_BLOB_14$")
+    message(FATAL_ERROR "Unexpected Blob SDK export: ${line}")
+  endif()
+  list(APPEND blob_exports "${CMAKE_MATCH_1}")
+endforeach()
+list(SORT blob_exports)
+if(NOT blob_exports STREQUAL "append;append_with_timeout;client_init;client_init_with_io_options;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list;list_names;lookup_id;metrics_text;multipread;multipread_with_timeout;open;pread;pread_with_timeout;rename;rename_with_mode;stat;sync;truncate;unlink")
+  message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
+endif()
+execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE symbols ERROR_VARIABLE error)
+if(NOT code EQUAL 0)
+  message(FATAL_ERROR "Cannot inspect client exports: ${error}")
+endif()
+string(REPLACE "\n" ";" lines "${symbols}")
+set(exports 0)
+foreach(line IN LISTS lines)
+  # llvm-nm also prints the version suffix on the absolute ELF version node.
+  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_CLIENT_7(@@KYTESTORE_CLIENT_7)?$")
+    continue()
+  endif()
+  if(NOT line MATCHES " T kytestore_[a-z0-9_]+@@KYTESTORE_CLIENT_7$")
+    message(FATAL_ERROR "Unexpected client ABI export: ${line}")
+  endif()
+  math(EXPR exports "${exports}+1")
+endforeach()
+foreach(entry IN ITEMS io_pool_create io_pool_destroy io_pool_stats io_post io_post_shared io_current io_park io_wake io_call_native client_open_pooled)
+  if(NOT symbols MATCHES "kytestore_${entry}@@KYTESTORE_CLIENT_7")
+    message(FATAL_ERROR "Missing private SDK runtime entry: ${entry}")
+  endif()
+endforeach()
+if(NOT exports EQUAL 49 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_read_unitv@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_client_exchange_deadline@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_client_exchange_trace@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_client_open_target@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_with_profile@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_appendv_with_result@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_append_with_result@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_mark_readonly@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_sync@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_freeze@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_notify_delete@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_seal_batch@@KYTESTORE_CLIENT_7" OR
+   NOT symbols MATCHES "kytestore_chunk_seal_frozen@@KYTESTORE_CLIENT_7")
+  message(FATAL_ERROR "Unexpected Client C ABI (found ${exports} exports): ${symbols}")
+endif()
+
+# A version script restricts definitions. Check imports and loader dependencies
+# as well so an application cannot supply or interpose the SDK's Photon runtime.
+find_program(READELF NAMES readelf llvm-readelf REQUIRED)
+foreach(library IN ITEMS "${BLOB_SDK}" "${CLIENT}")
+  execute_process(COMMAND "${READELF}" --wide --dynamic --dyn-syms "${library}"
+    RESULT_VARIABLE code OUTPUT_VARIABLE elf ERROR_VARIABLE error)
+  if(NOT code EQUAL 0)
+    message(FATAL_ERROR "Cannot inspect dynamic dependencies of ${library}: ${error}")
+  endif()
+  string(TOLOWER "${elf}" elf)
+  if(elf MATCHES "(\\(needed\\)|[ \t]und[ \t]+)[^\n]*photon[^\n]*")
+    message(FATAL_ERROR "${library} references an external Photon runtime: ${CMAKE_MATCH_0}")
+  endif()
+endforeach()
+
+execute_process(COMMAND "${NM}" -C --defined-only "${CLIENT}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE symbols)
+if(NOT code EQUAL 0 OR symbols MATCHES "kyte::v2::local::(ChunkRepairer|LocalChunkStore|MemoryLocalKV|PhotonChunkServer|PhotonFileChunkFS|PhotonSpdkChunkFS|DiskMetadataDirectory|PhotonChunkJournal|PhotonChunkMetaCheckpoint|RecoverChunks|ChunkServerAdminEndpoint|ChunkServerMetricsReporter|MetricsEncoder)" OR symbols MATCHES "kyte::AdmissionController")
+  message(FATAL_ERROR "Client library contains server/storage implementation or cannot be inspected")
+endif()
+execute_process(COMMAND "${NM}" -C --defined-only "${SERVER}"
+  RESULT_VARIABLE code OUTPUT_VARIABLE symbols)
+if(NOT code EQUAL 0 OR symbols MATCHES "kytestore::client::ClientCore" OR symbols MATCHES "kytestore_client_open" OR (NOT IO_ENGINES AND symbols MATCHES "PhotonFileChunkFS"))
+  message(FATAL_ERROR "Standalone ChunkServer contains the SDK, ClientCore or test file storage, or cannot be inspected")
+endif()
+if(IO_ENGINES AND NOT symbols MATCHES "PhotonFileChunkFS")
+  message(FATAL_ERROR "Experimental ChunkServer is missing its requested directory layout")
+endif()
+message(STATUS "PASS Blob SDK ABI, ${exports} internal Chunk Client exports and client/server boundaries")
+
+# A process-wide new override charges every heap allocation against the CS budget.
+# The MS only configures its RPC and SQL concurrency and uses the selected native heap.
+if(DEFINED METASERVER)
+  foreach(binary IN ITEMS SERVER METASERVER)
+    execute_process(COMMAND "${NM}" -D -C --defined-only "${${binary}}"
+      RESULT_VARIABLE code OUTPUT_VARIABLE exports)
+    if(NOT code EQUAL 0)
+      message(FATAL_ERROR "Cannot inspect heap ownership of ${binary}")
+    endif()
+    if(exports MATCHES " T operator new[(]unsigned (long|int)[)]")
+      if(binary STREQUAL "METASERVER")
+        message(FATAL_ERROR "MetaServer linked the ChunkServer heap budget")
+      endif()
+    elseif(binary STREQUAL "SERVER")
+      message(FATAL_ERROR "ChunkServer lost its process heap budget")
+    endif()
+  endforeach()
+endif()
