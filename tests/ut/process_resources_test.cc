@@ -1,4 +1,4 @@
-#include "kyte/process_resources.h"
+#include "service/process_resources.h"
 
 #include <unistd.h>
 
@@ -8,7 +8,7 @@
 #include <iostream>
 #include <thread>
 
-#include "kytestore/thread_placement.h"
+#include "common/thread_placement.h"
 
 namespace kytestore::tests::process_resources {
 using namespace kyte::v2::local;

@@ -1,4 +1,4 @@
-#include "kyte/process_resources.h"
+#include "service/process_resources.h"
 
 #include <linux/mempolicy.h>
 #include <pthread.h>
@@ -12,9 +12,9 @@
 #include <fstream>
 #include <sstream>
 
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/system_util.h"
-#include "kytestore/thread_placement.h"
+#include "common/system_util.h"
+#include "common/thread_placement.h"
+#include "protocol/metadata_format.h"
 
 namespace kyte::v2::local {
 int ProcessResources::CpuNode(unsigned cpu) {

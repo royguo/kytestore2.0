@@ -1,9 +1,9 @@
 #include <iostream>
 #include <stdexcept>
 
-#include "kyte/chunkserver.h"
-#include "kyte/metaserver.h"
-#include "kyte/rootserver.h"
+#include "chunkserver/chunkserver.h"
+#include "metaserver/metaserver.h"
+#include "rootserver/rootserver.h"
 namespace kytestore::tests::lifecycle {
 using namespace kyte::v2;
 void Require(bool value) {

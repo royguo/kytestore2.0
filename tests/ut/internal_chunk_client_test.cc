@@ -1,4 +1,4 @@
-#include "kyte/internal_chunk_client.h"
+#include "client/internal_chunk_client.h"
 
 #include <photon/photon.h>
 #include <photon/thread/thread.h>
@@ -11,11 +11,11 @@
 #include <vector>
 
 #include "chunk_instance.h"
-#include "kyte/chunk_journal.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk.h"
-#include "kyte/protocol/chunk_format.h"
-#include "kytestore/protocol/chunk_rpc.h"
+#include "chunkserver/chunk_journal.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "protocol/chunk_format.h"
+#include "protocol/chunk_rpc.h"
+#include "transport/photon_chunk.h"
 namespace kytestore::tests::internal_chunk_client {
 
 using namespace kyte::v2::local;

@@ -8,8 +8,8 @@
 #include "../../client/cooperative_condition.h"
 #endif
 
-#include "kyte/meta/service_options.h"
-#include "kytestore/log.h"
+#include "common/log.h"
+#include "metaserver/service_options.h"
 #include "physical_receipt_writer.h"
 #include "work_claim.h"
 

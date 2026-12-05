@@ -1,11 +1,11 @@
-#include "kyte/maintenance_scheduler.h"
+#include "service/maintenance_scheduler.h"
 
 #include <photon/photon.h>
 #include <photon/thread/thread.h>
 
 #include <cassert>
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 
 namespace kytestore::tests::maintenance_scheduler {
 using namespace kyte::v2::local;

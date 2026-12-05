@@ -6,15 +6,15 @@
 #include <thread>
 #include <utility>
 
-#include "kyte/meta/sql_store.h"
-#include "kyte/metaserver.h"
-#include "kyte/metastore/mysql.h"
-#include "kyte/protocol/control_socket.h"
-#include "kyte/protocol/meta_heartbeat.h"
-#include "kyte/protocol/native_control.h"
-#include "kyte/rootserver.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
+#include "metaserver/metaserver.h"
+#include "metaserver/sql_store.h"
 #include "metaserver_fixture.h"
+#include "metastore/mysql.h"
+#include "protocol/control_socket.h"
+#include "protocol/meta_heartbeat.h"
+#include "protocol/native_control.h"
+#include "rootserver/rootserver.h"
 #include "sql_transactions.h"
 
 struct st_mysql;

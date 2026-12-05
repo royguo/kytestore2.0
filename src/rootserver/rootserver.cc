@@ -1,12 +1,12 @@
-#include "kyte/rootserver.h"
+#include "rootserver/rootserver.h"
 
 #include <arpa/inet.h>
 #include <openssl/crypto.h>
 
-#include "kyte/io_deadline.h"
-#include "kyte/protocol/control_socket.h"
-#include "kyte/protocol/root_rpc.h"
-#include "kytestore/log.h"
+#include "common/io_deadline.h"
+#include "common/log.h"
+#include "protocol/control_socket.h"
+#include "protocol/root_rpc.h"
 
 namespace kyte::v2 {
 RootServer::~RootServer() { Close(); }

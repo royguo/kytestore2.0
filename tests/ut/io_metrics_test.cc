@@ -6,8 +6,8 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/spdk_chunk.h"
-#include "kytestore/fault_injection.h"
+#include "chunkserver/spdk_chunk.h"
+#include "common/fault_injection.h"
 
 namespace kytestore::tests::io_metrics {
 using namespace kyte::v2::local;

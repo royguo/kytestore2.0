@@ -1,4 +1,4 @@
-#include "kyte/metrics.h"
+#include "service/metrics.h"
 
 #include <photon/photon.h>
 #include <photon/thread/thread.h>
@@ -10,12 +10,12 @@
 #include <map>
 
 #include "chunk_instance.h"
-#include "kyte/chunkserver_admin.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/maintenance_scheduler.h"
-#include "kyte/photon_chunk.h"
-#include "kyte/protocol/openmetrics_counters.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "protocol/openmetrics_counters.h"
 #include "remote_write.pb.h"
+#include "service/chunkserver_admin.h"
+#include "service/maintenance_scheduler.h"
+#include "transport/photon_chunk.h"
 
 namespace kytestore::tests::metrics {
 using namespace kyte::v2::local;

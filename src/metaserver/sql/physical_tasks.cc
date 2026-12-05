@@ -2,11 +2,11 @@
 
 #include <algorithm>
 
-#include "kyte/meta/group_claim_policy.h"
-#include "kyte/meta/metadata_gc.h"
-#include "kyte/meta/record_format.h"
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
+#include "common/system_util.h"
+#include "common/text.h"
+#include "metaserver/group_claim_policy.h"
+#include "metaserver/metadata_gc.h"
+#include "metaserver/record_format.h"
 #include "status.h"
 
 namespace kyte::meta::sql {

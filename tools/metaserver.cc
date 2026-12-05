@@ -1,12 +1,12 @@
-#include "kyte/metaserver.h"
+#include "metaserver/metaserver.h"
 
 #include <csignal>
 #include <iostream>
 
 #include "../src/metaserver/blob_rpc.h"
 #include "../src/metaserver/chunk_control.h"
-#include "kyte/meta/sql_store.h"
-#include "kytestore/log.h"
+#include "common/log.h"
+#include "metaserver/sql_store.h"
 
 int main(int argc, char** argv) {
   using namespace kyte;

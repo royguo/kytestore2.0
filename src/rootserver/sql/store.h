@@ -3,8 +3,8 @@
 #include <mutex>
 #include <unordered_map>
 
-#include "kyte/metastore/sql.h"
-#include "kyte/root/store.h"
+#include "metastore/sql.h"
+#include "rootserver/store.h"
 
 namespace kyte::root {
 class SqlRootStore final : public RootStore {

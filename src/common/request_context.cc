@@ -1,10 +1,10 @@
-#include "kytestore/request_context.h"
+#include "common/request_context.h"
 
 #include <cstdio>
 #include <utility>
 
-#include "kytestore/common/log.h"
-#include "kytestore/common/text.h"
+#include "common/log.h"
+#include "common/text.h"
 
 namespace kytestore::tracing {
 static thread_local Context::Lookup fiber_lookup = nullptr;

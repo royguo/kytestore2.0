@@ -1,8 +1,8 @@
 #include <iostream>
 
-#include "../../src/sdk/blob_directory.h"
 #include "blob_chaos.h"
 #include "kytestore/chunk_sdk.h"
+#include "sdk/core/blob_directory.h"
 
 namespace kytestore::chaos {
 class BindingProbe {

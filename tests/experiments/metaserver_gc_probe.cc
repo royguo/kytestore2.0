@@ -7,8 +7,8 @@
 #include <thread>
 
 #include "../ut/metaserver_fixture.h"
-#include "kyte/meta/sql_store.h"
-#include "kyte/metastore/mysql.h"
+#include "metaserver/sql_store.h"
+#include "metastore/mysql.h"
 
 namespace kytestore::experiments::metadata_gc {
 using namespace tests::meta_fixture;

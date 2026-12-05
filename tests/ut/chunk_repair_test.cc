@@ -7,14 +7,14 @@
 #include <iostream>
 
 #include "chunk_instance.h"
+#include "chunkserver/chunk_journal.h"
+#include "chunkserver/chunk_journal_reader.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/chunk_scrubber.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
 #include "ec_repair_oracle.h"
-#include "kyte/chunk_journal.h"
-#include "kyte/chunk_journal_reader.h"
-#include "kyte/chunk_recovery.h"
-#include "kyte/chunk_scrubber.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk.h"
-#include "kyte/photon_chunk_meta_checkpoint.h"
+#include "transport/photon_chunk.h"
 
 namespace kytestore::tests::chunk_repair {
 using namespace kyte::v2::local;

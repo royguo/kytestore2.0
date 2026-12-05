@@ -1,6 +1,6 @@
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/service.h"
-#include "kyte/protocol/read_sources.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/service.h"
+#include "protocol/read_sources.h"
 
 namespace kyte::meta {
 Status Service::PlaceWindow(const Mutation& m, BlobId id, const PlacementInputs& inputs,

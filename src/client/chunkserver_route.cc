@@ -5,8 +5,8 @@
 #include <algorithm>
 #include <cstring>
 
-#include "kytestore/common/log.h"
-#include "kytestore/common/text.h"
+#include "common/log.h"
+#include "common/text.h"
 
 namespace kytestore::client {
 bool ChunkServerRoute::ValidEndpoint(const ChunkServerEndpoint& endpoint) {

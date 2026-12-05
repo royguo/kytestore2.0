@@ -1,6 +1,6 @@
-#include "kyte/chunkserver_membership.h"
-#include "kyte/protocol/meta_heartbeat.h"
 #include "photon_control_stream.h"
+#include "protocol/meta_heartbeat.h"
+#include "service/chunkserver_membership.h"
 
 namespace kyte::v2::local {
 Result NetworkMetaServerClient::Heartbeat(std::string_view node, std::string_view disk, uint64_t session) {

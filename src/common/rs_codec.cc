@@ -1,4 +1,4 @@
-#include "kyte/protocol/rs_codec.h"
+#include "protocol/rs_codec.h"
 
 #include <algorithm>
 

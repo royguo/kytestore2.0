@@ -1,4 +1,4 @@
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 
 #include <photon/common/utility.h>
 #include <photon/io/fd-events.h>
@@ -15,18 +15,18 @@
 
 #include <exception>
 
-#include "kyte/chunk_recovery.h"
-#include "kyte/chunkserver_config.h"
-#include "kyte/photon_memory.h"
-#include "kyte/protocol/chunk_format.h"
-#include "kyte/protocol/spdk_mapping.h"
-#include "kyte/store_identity.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/log.h"
-#include "kytestore/memory/dma_pool.h"
-#include "kytestore/memory_budget.h"
-#include "kytestore/system_util.h"
-#include "kytestore/thread_placement.h"
+#include "chunkserver/chunk_recovery.h"
+#include "common/fault_injection.h"
+#include "common/log.h"
+#include "common/memory/dma_pool.h"
+#include "common/memory_budget.h"
+#include "common/photon_memory.h"
+#include "common/system_util.h"
+#include "common/thread_placement.h"
+#include "protocol/chunk_format.h"
+#include "protocol/spdk_mapping.h"
+#include "service/chunkserver_config.h"
+#include "service/store_identity.h"
 #include "spdk_benchmark_access.h"
 extern "C" {
 #include <module/bdev/aio/bdev_aio.h>

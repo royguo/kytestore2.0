@@ -1,12 +1,12 @@
-#include "kyte/meta/tail_verification.h"
+#include "metaserver/tail_verification.h"
 
 #include <openssl/sha.h>
 
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/frozen_quorum.h"
-#include "kyte/protocol/uaw_tail.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/frozen_quorum.h"
+#include "protocol/uaw_tail.h"
 
 namespace kyte::meta {
 Digest TailVerification::Hash(std::string_view bytes) {

@@ -1,8 +1,8 @@
 --- a/src/chunkserver/spdk_chunk.cc
 +++ b/src/chunkserver/spdk_chunk.cc
 @@ -12,6 +12,8 @@
- #include "kytestore/memory/dma_pool.h"
- #include "kytestore/log.h"
+ #include "common/memory/dma_pool.h"
+ #include "common/log.h"
  #include <exception>
 +#include <cstdlib>
 +#include <cstdio>

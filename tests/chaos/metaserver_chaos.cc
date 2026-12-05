@@ -7,9 +7,9 @@
 
 #include "../ut/metaserver_fixture.h"
 #include "frozen_placement_chaos.h"
-#include "kyte/meta/tail_verification.h"
-#include "kyte/protocol/read_sources.h"
-#include "kyte/protocol/rs_codec.h"
+#include "metaserver/tail_verification.h"
+#include "protocol/read_sources.h"
+#include "protocol/rs_codec.h"
 
 namespace kytestore::tests::meta_chaos {
 using namespace meta_fixture;

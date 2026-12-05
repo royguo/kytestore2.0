@@ -1,10 +1,10 @@
-#include "kyte/chunkserver_membership.h"
+#include "service/chunkserver_membership.h"
 
 #include <algorithm>
 
-#include "kyte/store_identity.h"
-#include "kytestore/common/log.h"
-#include "kytestore/common/text.h"
+#include "common/log.h"
+#include "common/text.h"
+#include "service/store_identity.h"
 
 namespace kyte::v2::local {
 kytestore_status_t ChunkServerMembership::ResolveTarget(void* context, const char* node, const char* disk,

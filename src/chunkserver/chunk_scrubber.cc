@@ -1,8 +1,8 @@
-#include "kyte/chunk_scrubber.h"
+#include "chunkserver/chunk_scrubber.h"
 
-#include "kyte/maintenance_types.h"
-#include "kyte/protocol/chunk_format.h"
-#include "kytestore/log.h"
+#include "common/log.h"
+#include "protocol/chunk_format.h"
+#include "service/maintenance_types.h"
 
 namespace kyte::v2::local {
 bool ChunkScrubber::Current(const KVRecord& r, ChunkState& live) const {

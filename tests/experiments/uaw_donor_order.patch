@@ -1,5 +1,5 @@
---- a/src/sdk/blob_reader.cc
-+++ b/src/sdk/blob_reader.cc
+--- a/src/sdk/core/blob_reader.cc
++++ b/src/sdk/core/blob_reader.cc
 @@ -177,8 +177,23 @@
      if (!(eligible & ReadSources::Bit(slot)) || !ReadSources::Formal(row, slice.slot, k + p, 0)) continue;
      donors |= ReadSources::Bit(slot);

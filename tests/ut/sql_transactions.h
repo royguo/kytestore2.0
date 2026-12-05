@@ -3,7 +3,7 @@
 #include <cassert>
 #include <iostream>
 
-#include "kyte/meta/sql_store.h"
+#include "metaserver/sql_store.h"
 
 namespace kytestore::tests {
 inline void Ok(const auto& status) {

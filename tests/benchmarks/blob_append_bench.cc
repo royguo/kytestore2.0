@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
 
 // Serial public SDK appends to a live 8+3 UAW group. Reopen and verify every byte.
 int main(int argc, char** argv) {

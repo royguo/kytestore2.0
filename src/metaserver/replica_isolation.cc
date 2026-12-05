@@ -1,8 +1,8 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/replica_health.h"
-#include "kyte/meta/service.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/replica_health.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 void Service::ScheduleCheck(Transaction& tx, GroupRecord& g, uint16_t slot, uint64_t first_failed_us) {

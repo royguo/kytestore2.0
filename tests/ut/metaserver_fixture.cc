@@ -6,8 +6,8 @@
 #include <stdexcept>
 #include <thread>
 
-#include "kyte/meta/tail_verification.h"
-#include "kyte/protocol/uaw_redo.h"
+#include "metaserver/tail_verification.h"
+#include "protocol/uaw_redo.h"
 
 namespace kytestore::tests::meta_fixture {
 void Faults::Once(std::string site, kytestore_status_t code) {

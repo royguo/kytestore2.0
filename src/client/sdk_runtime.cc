@@ -14,7 +14,7 @@
 #include <thread>
 #include <vector>
 
-#include "kyte/photon_log.h"
+#include "common/photon_log.h"
 #include "sdk_io_slots.h"
 
 namespace kytestore::client {

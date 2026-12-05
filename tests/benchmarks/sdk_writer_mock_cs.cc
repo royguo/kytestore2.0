@@ -3,7 +3,7 @@
 #include <array>
 #include <map>
 
-#include "kyte/chunkserver_runner.h"
+#include "service/chunkserver_runner.h"
 
 namespace kyte::benchmarks {
 using namespace v2::local;

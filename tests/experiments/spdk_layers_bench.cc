@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 #include "kytestore/chunk_sdk.h"
 #include "spdk_benchmark_access.h"
 namespace kytestore::experiments::spdk_layers {

@@ -1,8 +1,8 @@
-#include "kyte/chunkserver_runner.h"
-#include "kyte/spdk_chunk.h"
-#include "kyte/store_identity.h"
+#include "chunkserver/spdk_chunk.h"
+#include "service/chunkserver_runner.h"
+#include "service/store_identity.h"
 #ifdef KYTE_IO_ENGINE_EXPERIMENTS
-#include "kyte/file_chunk_fs.h"
+#include "chunkserver/file_chunk_fs.h"
 extern "C" {
 #include "module/bdev/uring/bdev_uring.h"
 }

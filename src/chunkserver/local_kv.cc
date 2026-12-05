@@ -2,8 +2,8 @@
 
 #include <algorithm>
 
-#include "kyte/local_chunk.h"
-#include "kytestore/fault_injection.h"
+#include "chunkserver/local_chunk.h"
+#include "common/fault_injection.h"
 
 namespace kyte::v2::local {
 MemoryLocalKV::MemoryLocalKV(std::size_t reserve_records, MetadataBudget* budget)

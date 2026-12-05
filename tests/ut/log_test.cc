@@ -1,4 +1,4 @@
-#include "kytestore/common/log.h"
+#include "common/log.h"
 
 #include <algorithm>
 #include <atomic>
@@ -8,7 +8,7 @@
 #include <thread>
 #include <vector>
 
-#include "kytestore/request_context.h"
+#include "common/request_context.h"
 #include "stderr_capture.h"
 namespace kytestore::tests::log {
 int Entry(int, char**) {

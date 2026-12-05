@@ -1,7 +1,7 @@
 #include "control_disks.h"
 
 #include "../client/native_control.h"
-#include "kyte/meta/service.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 Status ControlDisks::Dial(const Call& call, const ReplicaSlot& slot, const v2::local::IoDeadline& limit, Entry& entry) {

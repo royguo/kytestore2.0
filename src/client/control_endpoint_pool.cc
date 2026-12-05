@@ -1,9 +1,10 @@
+#include "client/control_endpoint_pool.h"
+
 #include <unistd.h>
 
 #include <algorithm>
 
-#include "kyte/control/endpoint_pool.h"
-#include "kytestore/log.h"
+#include "common/log.h"
 
 namespace kyte::control {
 AttemptResult AttemptResult::Transport(Result status, bool submitted) {

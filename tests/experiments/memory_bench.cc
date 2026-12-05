@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <iostream>
 
-#include "kytestore/memory.h"
+#include "common/memory.h"
 struct Object {
   std::uint64_t data[8];  // Payload used to exercise allocator reuse.
   explicit Object(std::uint64_t n) : data{n} {}

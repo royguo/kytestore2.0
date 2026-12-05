@@ -1,9 +1,9 @@
 #include "meta_repair_topology.h"
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/protocol/meta_io.h"
-#include "kyte/protocol/read_sources.h"
+#include "metaserver/blob_validation.h"
 #include "photon_control_stream.h"
+#include "protocol/meta_io.h"
+#include "protocol/read_sources.h"
 
 namespace kyte::v2::local {
 Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& view, RepairTopology& out) const {

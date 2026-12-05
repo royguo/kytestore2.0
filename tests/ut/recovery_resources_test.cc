@@ -8,9 +8,9 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/chunk_recovery.h"
-#include "kyte/file_chunk_fs.h"
-#include "kytestore/memory_budget.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "common/memory_budget.h"
 
 namespace kytestore::tests::recovery_resources {
 using namespace kyte::v2::local;

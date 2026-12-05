@@ -1,4 +1,4 @@
-#include "kyte/metastore/options.h"
+#include "metastore/options.h"
 
 #include <charconv>
 #include <cstdlib>

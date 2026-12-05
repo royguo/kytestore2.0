@@ -1,4 +1,4 @@
-#include "kyte/metastore/schema.h"
+#include "metastore/schema.h"
 
 #include <algorithm>
 #include <string>

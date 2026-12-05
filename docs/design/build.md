@@ -2,7 +2,7 @@
 
 For an Ubuntu 24.04 x86-64 installation from a release source archive or Git checkout, follow the production build and single-node deployment in the README. CI uses the same install mode. It builds all three servers, the C and C++ SDKs and the operator tools. The installed binaries can resolve shared libraries at their dependency build paths. Keep those directories available on the host. [Build from source](../../README.md#build-from-source) · [Deploy a single-node cluster](../../README.md#deploy-a-single-node-cluster)
 
-The project builds with CMake 3.20 or newer and a C++20 compiler. Applications using the installed C++ SDK need C++17. A Linux build with `KYTE_ENABLE_PHOTON=ON` produces the TCP Client. The standalone ChunkServer also requires `KYTE_ENABLE_SPDK=ON`. [CMake targets](../../CMakeLists.txt)
+The project builds with CMake 3.20 or newer and a C++20 compiler. The public Blob C++ SDK requires C++17. The internal Chunk Client C++ headers require C++20. A Linux build with `KYTE_ENABLE_PHOTON=ON` produces the TCP Client. The standalone ChunkServer also requires `KYTE_ENABLE_SPDK=ON`. [CMake targets](../../CMakeLists.txt)
 
 Fresh standalone builds default to Clang and libc++. The native toolchain selects `clang++-16` when available, otherwise `clang++`, and uses the matching C driver. Install the Clang, libc++ and libc++abi development packages. CMake honors an explicitly selected toolchain or compiler and keeps the toolchain of an existing build directory. Use a new directory for each compiler selection.
 
@@ -46,7 +46,7 @@ The last command prepares the CMake cache used by both `./build.sh` and `./build
 The SDK uses Intel ISA-L for EC encoding when its headers and library are available. The standard Linux build uses
 the ISA-L archive built with SPDK. An SDK-only build can use a system ISA-L development package. CMake prints the
 selected backend at configure time. Set `-DKYTE_ENABLE_ISAL=OFF` to build the portable scalar encoder. Both encoders
-produce the same data, parity and UAW redo bytes. [Stripe encoder](../../src/sdk/stripe_encoder.cc)
+produce the same data, parity and UAW redo bytes. [Stripe encoder](../../src/sdk/core/stripe_encoder.cc)
 
 On x86 with SSE4.2, builds with the ISA-L CRC header and library also use its runtime-dispatched CRC32C for buffers of 256 bytes or more. Small headers use the processor's CRC instruction. Builds without ISA-L use the existing SSE4.2 or portable CRC32C implementation. All paths produce the same on-disk and wire checksums. [Checksum implementation](../../src/common/crc32c.cc)
 
@@ -115,7 +115,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client --prefix "$PWD/sdk-install"
 ```
 
-The `KyteStoreClient` CMake package follows the product release version and exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.14`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
+The `KyteStoreClient` CMake package follows the product release version and exports `KyteStore::sdk` for C and C++ Blob applications. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## Build the ChunkServer
 

@@ -5,9 +5,9 @@
 #include <cassert>
 #include <set>
 
-#include "kyte/meta/frozen_quorum.h"
-#include "kyte/meta/placement.h"
-#include "kytestore/splitmix64.h"
+#include "common/splitmix64.h"
+#include "metaserver/frozen_quorum.h"
+#include "metaserver/placement.h"
 
 namespace kytestore::tests::meta_chaos {
 using namespace kyte::meta;

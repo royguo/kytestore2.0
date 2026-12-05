@@ -7,8 +7,8 @@
 #include <stdexcept>
 #include <string_view>
 
-#include "kyte/protocol/chunk_format.h"
-#include "kyte/protocol/spdk_mapping.h"
+#include "protocol/chunk_format.h"
+#include "protocol/spdk_mapping.h"
 #include "spdk_benchmark_access.h"
 
 namespace kytestore::experiments {

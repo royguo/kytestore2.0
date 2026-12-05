@@ -2,11 +2,11 @@
 
 #include <tuple>
 
-#include "kyte/meta/foreground_rpc_metrics.h"
-#include "kyte/protocol/native_control.h"
-#include "kyte/protocol/openmetrics_counters.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/system_util.h"
+#include "common/fault_injection.h"
+#include "common/system_util.h"
+#include "metaserver/foreground_rpc_metrics.h"
+#include "protocol/native_control.h"
+#include "protocol/openmetrics_counters.h"
 
 namespace kyte::meta {
 using Wire = protocol::MetaIoWire;

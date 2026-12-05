@@ -3,9 +3,9 @@
 #include <iostream>
 #include <thread>
 
-#include "kyte/metaserver.h"
-#include "kyte/protocol/uaw_redo.h"
+#include "metaserver/metaserver.h"
 #include "metaserver_fixture.h"
+#include "protocol/uaw_redo.h"
 
 namespace kytestore::tests::metaserver_service {
 using namespace meta_fixture;

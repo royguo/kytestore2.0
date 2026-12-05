@@ -1,7 +1,7 @@
 #pragma once
 
-#include "kyte/meta/store.h"
-#include "kyte/metastore/sql.h"
+#include "metaserver/store.h"
+#include "metastore/sql.h"
 
 namespace kyte::meta::sql {
 // PostgreSQL catalog and GC tasks use natural object keys. The scheduling time can change while an

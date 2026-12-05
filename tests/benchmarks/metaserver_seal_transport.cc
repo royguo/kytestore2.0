@@ -6,8 +6,8 @@
 #include <thread>
 
 #include "../../src/metaserver/chunk_control.h"
-#include "kyte/meta/service.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/service.h"
 
 namespace kytestore::benchmarks::seal {
 using namespace kyte::meta;

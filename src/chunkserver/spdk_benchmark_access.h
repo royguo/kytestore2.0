@@ -1,5 +1,5 @@
 #pragma once
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 struct spdk_blob;
 namespace kyte::v2::local::detail {
 // Internal benchmark access; not installed or exposed through RPC/Client.

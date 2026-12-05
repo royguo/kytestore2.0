@@ -7,11 +7,11 @@
 #include <filesystem>
 #include <iostream>
 
-#include "kyte/chunk_journal.h"
-#include "kyte/io_util.h"
-#include "kyte/photon_chunk_meta_checkpoint.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/memory_budget.h"
+#include "chunkserver/chunk_journal.h"
+#include "chunkserver/io_util.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
+#include "common/memory_budget.h"
+#include "protocol/metadata_format.h"
 
 namespace kytestore::benchmarks {
 class MetadataBenchmark {

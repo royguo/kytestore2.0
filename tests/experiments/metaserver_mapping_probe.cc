@@ -9,16 +9,16 @@
 #include <stdexcept>
 #include <thread>
 
-#include "blob_directory.h"
-#include "chunk_control.h"
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/record_format.h"
-#include "kyte/meta/replica_health.h"
-#include "kyte/meta/sql_store.h"
-#include "kyte/metaserver.h"
-#include "kyte/metastore/mysql.h"
-#include "kyte/rootserver.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/chunk_control.h"
+#include "metaserver/metaserver.h"
+#include "metaserver/record_format.h"
+#include "metaserver/replica_health.h"
+#include "metaserver/sql_store.h"
+#include "metastore/mysql.h"
+#include "rootserver/rootserver.h"
+#include "sdk/core/blob_directory.h"
 
 namespace kytestore::experiments::mapping {
 using namespace kyte::meta;

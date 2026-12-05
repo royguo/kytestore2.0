@@ -1,9 +1,9 @@
 #include <cassert>
 #include <cstring>
 
-#include "kyte/protocol/meta_catalog.h"
-#include "kyte/protocol/meta_heartbeat.h"
-#include "kyte/protocol/root_rpc.h"
+#include "protocol/meta_catalog.h"
+#include "protocol/meta_heartbeat.h"
+#include "protocol/root_rpc.h"
 
 namespace kytestore::tests::root_wire {
 using namespace kyte::root;

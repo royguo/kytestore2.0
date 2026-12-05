@@ -17,13 +17,13 @@
 #include <thread>
 
 #include "../../src/client/sdk_runtime.h"
-#include "kyte/crc32c.h"
-#include "kytestore/blob/replica_append.h"
+#include "client/client_core.h"
+#include "common/crc32c.h"
+#include "common/fault_injection.h"
+#include "common/request_context.h"
 #include "kytestore/c/client.h"
 #include "kytestore/chunk_sdk.h"
-#include "kytestore/client/client_core.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/request_context.h"
+#include "sdk/core/replica_append.h"
 #include "target_handshake.h"
 namespace kytestore::tests::client_parallel {
 using namespace kytestore::client;

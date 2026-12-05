@@ -6,7 +6,7 @@
 #include <iostream>
 #include <set>
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 #include "spdk/json.h"
 #include "tool.h"
 

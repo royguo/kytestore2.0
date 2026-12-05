@@ -1,11 +1,11 @@
-#include "../../src/sdk/stripe_encoder.h"
+#include "sdk/core/stripe_encoder.h"
 
 #include <cassert>
 
-#include "../../src/sdk/blob_write_planner.h"
-#include "kyte/protocol/rs_codec.h"
-#include "kyte/protocol/uaw_tail.h"
 #include "kytestore/c/blob.h"
+#include "protocol/rs_codec.h"
+#include "protocol/uaw_tail.h"
+#include "sdk/core/blob_write_planner.h"
 
 namespace kytestore::tests::stripe_encoder {
 using kyte::meta::Digest;

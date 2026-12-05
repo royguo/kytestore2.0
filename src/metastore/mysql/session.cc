@@ -7,9 +7,9 @@
 #include <cctype>
 #include <condition_variable>
 
-#include "kyte/metastore/mysql.h"
-#include "kytestore/common/log.h"
-#include "kytestore/common/system_util.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "metastore/mysql.h"
 #ifdef KYTE_BUNDLED_MYSQL_AUTH
 #include <dlfcn.h>
 

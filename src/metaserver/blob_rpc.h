@@ -1,7 +1,7 @@
 #pragma once
 
-#include "kyte/meta/service.h"
-#include "kyte/protocol/meta_io.h"
+#include "metaserver/service.h"
+#include "protocol/meta_io.h"
 
 namespace kyte::meta {
 class ForegroundRpcMetrics;

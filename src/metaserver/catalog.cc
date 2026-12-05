@@ -1,9 +1,9 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/replica_health.h"
-#include "kyte/meta/service.h"
-#include "kyte/protocol/uaw_redo.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/replica_health.h"
+#include "metaserver/service.h"
+#include "protocol/uaw_redo.h"
 
 namespace kyte::meta {
 // A committed receipt remains replayable even if this process has exhausted its cache.

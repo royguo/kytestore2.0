@@ -8,10 +8,10 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/photon_wire.h"
-#include "kyte/spdk_chunk.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/memory_budget.h"
+#include "chunkserver/spdk_chunk.h"
+#include "common/fault_injection.h"
+#include "common/memory_budget.h"
+#include "transport/photon_wire.h"
 
 namespace kytestore::tests::dma_request {
 using namespace kyte::v2::local;

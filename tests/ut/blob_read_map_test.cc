@@ -4,8 +4,8 @@
 #include <cassert>
 #include <thread>
 
-#include "kyte/protocol/meta_io.h"
 #include "metaserver_fixture.h"
+#include "protocol/meta_io.h"
 
 namespace kytestore::tests::blob_read_map {
 using namespace meta_fixture;

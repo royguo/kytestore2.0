@@ -1,10 +1,10 @@
-#include "kyte/protocol/uaw_tail.h"
+#include "protocol/uaw_tail.h"
 
 #include <openssl/sha.h>
 
 #include <cstring>
 
-#include "kyte/meta/blob_validation.h"
+#include "metaserver/blob_validation.h"
 
 namespace kyte::protocol {
 meta::Status UawTail::RestoreWithNewest(const meta::ReadTail& cut, kytestore::EcLayout ec,

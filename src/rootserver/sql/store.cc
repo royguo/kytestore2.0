@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 
 namespace kyte::root {
 using kytestore::SystemUtil;

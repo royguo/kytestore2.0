@@ -3,7 +3,7 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "kytestore/client/metrics.h"
+#include "client/metrics.h"
 
 namespace kytestore::client {
 std::string ClientMetrics::OpenMetrics(const ClientMetricsSnapshot& s) {

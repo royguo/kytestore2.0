@@ -13,16 +13,16 @@
 #include <set>
 #include <unordered_map>
 
-#include "kyte/chunk_repair.h"
-#include "kyte/chunkserver_membership.h"
-#include "kyte/maintenance_scheduler.h"
-#include "kyte/photon_chunk.h"
-#include "kyte/photon_memory.h"
-#include "kyte/photon_request_context.h"
-#include "kyte/photon_wire.h"
-#include "kyte/store_identity.h"
-#include "kytestore/log.h"
-#include "kytestore/system_util.h"
+#include "chunkserver/chunk_repair.h"
+#include "common/log.h"
+#include "common/photon_memory.h"
+#include "common/system_util.h"
+#include "service/chunkserver_membership.h"
+#include "service/maintenance_scheduler.h"
+#include "service/store_identity.h"
+#include "transport/photon_chunk.h"
+#include "transport/photon_request_context.h"
+#include "transport/photon_wire.h"
 namespace kyte::v2::local {
 using namespace kytestore::wire;
 class RpcTransport {

@@ -42,8 +42,12 @@ if(KYTE_ENABLE_COVERAGE)
   add_link_options(--coverage)
 endif()
 
+# Private build dependencies for servers, SDK implementation and in-tree tools.
+add_library(kyte_internal_headers INTERFACE)
+target_include_directories(kyte_internal_headers INTERFACE src src/client/include include)
+
 add_library(kyte_common STATIC src/common/common.cc src/common/control_listener.cc)
-target_include_directories(kyte_common PUBLIC include)
+target_link_libraries(kyte_common PUBLIC kyte_internal_headers)
 target_link_libraries(kyte_common PRIVATE kytestore_util Threads::Threads)
 target_compile_features(kyte_common PUBLIC cxx_std_20)
 foreach(module rootserver metaserver chunkserver)
@@ -51,13 +55,13 @@ foreach(module rootserver metaserver chunkserver)
   target_link_libraries(kyte_${module} PUBLIC kyte_common)
 endforeach()
 add_library(kyte_meta_api INTERFACE)
-target_include_directories(kyte_meta_api INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(kyte_meta_api INTERFACE kyte_internal_headers)
 target_compile_features(kyte_meta_api INTERFACE cxx_std_20)
 target_link_libraries(kyte_metaserver PUBLIC kyte_meta_api)
 find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 set(SPDK_ROOT "" CACHE PATH "SPDK v25.09 source/build directory")
 option(KYTE_ENABLE_ISAL "Use ISA-L for erasure coding and CRC32C when available" ON)
-add_library(kyte_stripe_encoder STATIC src/sdk/stripe_encoder.cc)
+add_library(kyte_stripe_encoder STATIC src/sdk/core/stripe_encoder.cc)
 target_link_libraries(kyte_stripe_encoder PUBLIC OpenSSL::Crypto kytestore_util)
 set_target_properties(kyte_stripe_encoder PROPERTIES POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
@@ -90,31 +94,30 @@ target_link_libraries(kyte_metaserver PRIVATE OpenSSL::Crypto)
 
 find_package(Threads REQUIRED)
 include(CMakePackageConfigHelpers)
-add_library(kyte_recovery_read_planner STATIC src/sdk/blob_recovery_read_planner.cc)
+add_library(kyte_recovery_read_planner STATIC src/sdk/core/blob_recovery_read_planner.cc)
 target_link_libraries(kyte_recovery_read_planner PRIVATE kyte_meta_api)
 set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
-add_library(kytestore_sdk_cpp SHARED
-  src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
-  src/sdk/blob_io.cc src/sdk/blob_close.cc src/sdk/blob_resize.cc src/sdk/blob_private_groups.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
-  src/sdk/blob_reader.cc src/sdk/blob_recovery_read.cc src/sdk/blob_read_batch.cc
-  src/sdk/blob_read_maps.cc)
-add_library(KyteStore::sdk ALIAS kytestore_sdk_cpp)
-add_library(KyteStore::sdk_cpp ALIAS kytestore_sdk_cpp)
-target_compile_features(kytestore_sdk_cpp PUBLIC cxx_std_17)
-target_include_directories(kytestore_sdk_cpp PUBLIC
+add_library(kytestore_sdk SHARED
+  src/sdk/c_api/blob_client.cc
+  src/sdk/core/blob_directory.cc src/sdk/core/blob_names.cc src/sdk/core/blob_connections.cc src/sdk/core/blob_sessions.cc
+  src/sdk/core/blob_io.cc src/sdk/core/blob_close.cc src/sdk/core/blob_resize.cc src/sdk/core/blob_private_groups.cc
+  src/sdk/core/blob_pread.cc src/sdk/core/blob_multipread.cc src/sdk/core/blob_read_columns.cc src/sdk/core/blob_reader.cc
+  src/sdk/core/blob_recovery_read.cc src/sdk/core/blob_read_batch.cc src/sdk/core/blob_read_maps.cc)
+add_library(KyteStore::sdk ALIAS kytestore_sdk)
+target_compile_features(kytestore_sdk PUBLIC cxx_std_17)
+target_include_directories(kytestore_sdk PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_root_client kyte_stripe_encoder kyte_recovery_read_planner)
-set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 14.0.0 SOVERSION 14
+target_link_libraries(kytestore_sdk PRIVATE kyte_internal_headers Threads::Threads
+  kyte_root_client kyte_stripe_encoder kyte_recovery_read_planner)
+set_target_properties(kytestore_sdk PROPERTIES EXPORT_NAME sdk VERSION 14.0.0 SOVERSION 14
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON INSTALL_RPATH "$ORIGIN")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
-  target_link_options(kytestore_sdk_cpp PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
-  set_property(TARGET kytestore_sdk_cpp APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
+  target_link_options(kytestore_sdk PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/c_api/blob.map")
+  set_property(TARGET kytestore_sdk APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/c_api/blob.map")
 endif()
-install(TARGETS kytestore_sdk_cpp EXPORT KyteStoreClientTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
-install(FILES include/kytestore/sdk.h include/kytestore/blob_sdk.h include/kytestore/blob_types.h include/kytestore/sdk_status.h include/kytestore/replica_type.h
-  DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kytestore)
-install(FILES include/kytestore/c/blob.h include/kytestore/c/status.h DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kytestore/c)
+install(TARGETS kytestore_sdk EXPORT KyteStoreClientTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(DIRECTORY include/kytestore DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} FILES_MATCHING PATTERN "*.h")
 configure_package_config_file(cmake/KyteStoreClientConfig.cmake.in "${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfig.cmake"
   INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/KyteStoreClientConfigVersion.cmake"
@@ -127,7 +130,7 @@ find_package(CURL 7.85 REQUIRED)
 option(KYTE_ENABLE_POSTGRES "Build the PostgreSQL metadata backend and distributed control plane" ON)
 option(KYTE_ENABLE_MYSQL "Build the MySQL metadata backend and distributed control plane" OFF)
 add_library(kyte_metastore STATIC src/metastore/options.cc src/metastore/schema.cc)
-target_include_directories(kyte_metastore PUBLIC include)
+target_link_libraries(kyte_metastore PUBLIC kyte_internal_headers)
 if(KYTE_ENABLE_POSTGRES OR KYTE_ENABLE_MYSQL)
   target_sources(kyte_metastore PRIVATE src/metastore/sql.cc src/metastore/sql_schema.cc src/metastore/postgres/schema.cc)
   target_link_libraries(kyte_metastore PRIVATE Threads::Threads kytestore_util)
@@ -162,7 +165,7 @@ endif()
 add_library(kyte_membership STATIC src/common/membership.cc src/common/control_frame.cc src/common/root_rpc.cc src/common/control_socket.cc src/common/meta_heartbeat.cc src/common/meta_catalog.cc src/common/meta_io.cc src/common/blob_read_map.cc)
 target_sources(kyte_membership PRIVATE src/common/meta_arguments.cc)
 target_link_libraries(kyte_membership PRIVATE OpenSSL::Crypto)
-target_include_directories(kyte_membership PUBLIC include)
+target_link_libraries(kyte_membership PUBLIC kyte_internal_headers)
 set_target_properties(kyte_membership PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(kyte_root_client STATIC src/client/root_client.cc src/client/control_endpoint_pool.cc src/client/native_root_transport.cc)
 set_target_properties(kyte_root_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -196,12 +199,11 @@ target_link_libraries(kytestore_process_allocator INTERFACE kytestore_util)
 if(KYTE_ENABLE_FAULT_INJECTION)
   target_compile_definitions(kytestore_util PUBLIC KYTE_ENABLE_FAULT_INJECTION=1)
 endif()
-target_include_directories(kytestore_util PUBLIC include)
+target_link_libraries(kytestore_util PUBLIC kyte_internal_headers)
 set_target_properties(kytestore_util PROPERTIES POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kyte_local_chunk STATIC src/client/repair_sources.cc src/chunkserver/chunk_header.cc src/chunkserver/chunk_scrubber.cc src/chunkserver/repair_bandwidth.cc src/chunkserver/chunk_repair.cc src/chunkserver/local_chunk.cc src/chunkserver/local_kv.cc)
 target_link_libraries(kyte_local_chunk PUBLIC Threads::Threads kytestore_util)
-target_include_directories(kyte_local_chunk PUBLIC include)
 option(KYTE_ENABLE_PHOTON "Build the Linux Photon TCP client and runtime" OFF)
 option(KYTE_ENABLE_SPDK "Build owner-thread Photon/SPDK Blobstore backends" OFF)
 option(KYTE_ENABLE_IO_ENGINE_EXPERIMENTS "Build opt-in ChunkServer io_uring engines on Linux" OFF)
@@ -244,22 +246,22 @@ find_package(CURL 7.85 REQUIRED)
   endif()
   # Shared CRC/log utilities contain no server, local store or journal code.
   add_library(kytestore_chunkserver_client STATIC src/client/chunkserver_client.cc src/client/chunkserver_route.cc src/common/photon_log.cc)
-  target_include_directories(kytestore_chunkserver_client PUBLIC include)
   target_link_libraries(kytestore_chunkserver_client PUBLIC kyte_photon_runtime kytestore_util)
   add_library(kytestore_client_core STATIC src/client/client_core.cc src/client/client_metrics.cc src/client/sdk_io_slots.cc)
-  target_include_directories(kytestore_client_core PUBLIC include)
   target_link_libraries(kytestore_client_core PUBLIC kytestore_chunkserver_client)
   set_target_properties(kytestore_chunkserver_client kytestore_client_core PROPERTIES
     POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 
-  target_compile_definitions(kytestore_sdk_cpp PRIVATE KYTE_BLOB_DATA_CLIENT=1)
-  target_link_libraries(kytestore_sdk_cpp PRIVATE kytestore_client)
+  target_compile_definitions(kytestore_sdk PRIVATE KYTE_BLOB_DATA_CLIENT=1)
+  target_link_libraries(kytestore_sdk PRIVATE kytestore_client)
   add_library(kytestore_client SHARED src/client/client_c.cc src/client/disk_resolver.cc src/client/sdk_runtime.cc src/client/shared_sdk_workers.cc)
+  target_compile_features(kytestore_client PUBLIC cxx_std_20)
   target_link_libraries(kytestore_client PRIVATE kytestore_client_core)
   target_link_libraries(kyte_metaserver PRIVATE kytestore_client)
   target_compile_definitions(kyte_metaserver PRIVATE KYTE_META_PHOTON=1)
   set(chunk_client_headers ${CMAKE_INSTALL_LIBDIR}/kytestore/internal/include)
   target_include_directories(kytestore_client PUBLIC
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/src/client/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${chunk_client_headers}> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
   set_target_properties(kytestore_client PROPERTIES VERSION 7.0.0 SOVERSION 7
@@ -277,10 +279,7 @@ find_package(CURL 7.85 REQUIRED)
     install(TARGETS kytestore_metaserver RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   endif()
   install(TARGETS kytestore_client EXPORT KyteStoreClientTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
-  install(FILES include/kytestore/c/client_metrics.h include/kytestore/c/client.h include/kytestore/c/io_limits.h
-    include/kytestore/c/disk_seal.h
-    DESTINATION ${chunk_client_headers}/kytestore/c)
-  install(FILES include/kytestore/chunk_sdk.h include/kytestore/chunk_options.h DESTINATION ${chunk_client_headers}/kytestore)
+  install(DIRECTORY src/client/include/kytestore DESTINATION ${chunk_client_headers} FILES_MATCHING PATTERN "*.h")
 
   add_library(kyte_root_client_photon STATIC src/client/photon_root_transport.cc)
   set_target_properties(kyte_root_client_photon PROPERTIES POSITION_INDEPENDENT_CODE ON)
@@ -366,7 +365,7 @@ if(KYTE_ENABLE_SPDK)
   set_target_properties(kytestore_client PROPERTIES INSTALL_RPATH "$ORIGIN")
   install(TARGETS kytestore_chunkserver chunk_tools kyte_chunk_demo kyte_spdk_demo
           RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
-  add_custom_target(kytestore_bundle_targets DEPENDS kytestore_chunkserver chunk_tools kytestore_client kytestore_sdk_cpp kyte_chunk_demo kyte_spdk_demo)
+  add_custom_target(kytestore_bundle_targets DEPENDS kytestore_chunkserver chunk_tools kytestore_client kytestore_sdk kyte_chunk_demo kyte_spdk_demo)
   if(TARGET kytestore_rootserver)
     add_dependencies(kytestore_bundle_targets kytestore_rootserver kytestore_metaserver)
   endif()
@@ -390,7 +389,7 @@ if(KYTE_ENABLE_PHOTON)
   # reporter lives with the server, avoiding a reverse static-library dependency.
   add_library(kyte_metrics STATIC src/service/metrics_encoder.cc)
   target_include_directories(kyte_metrics PRIVATE ${SNAPPY_INCLUDE_DIR})
-  target_include_directories(kyte_metrics PUBLIC include)
+  target_link_libraries(kyte_metrics PUBLIC kyte_internal_headers)
   target_link_libraries(kyte_metrics PRIVATE kyte_metrics_proto ${SNAPPY_LIBRARY} kytestore_util)
   target_sources(kytestore_chunkserver_runtime PRIVATE src/service/chunkserver_admin.cc src/service/metrics_reporter.cc)
   set_source_files_properties(src/service/metrics_reporter.cc PROPERTIES COMPILE_DEFINITIONS KYTE_VERSION="${PROJECT_VERSION}")
@@ -399,10 +398,9 @@ endif()
 
 # Standalone owner-local admission control has no Photon or storage dependency.
 add_library(kyte_admission STATIC src/service/admission.cc)
-target_include_directories(kyte_admission PUBLIC include)
+target_link_libraries(kyte_admission PUBLIC kyte_internal_headers)
 add_library(kyte_server_config STATIC src/service/chunkserver_config.cc src/service/metrics_config.cc)
 target_link_libraries(kyte_server_config PUBLIC kyte_membership)
-target_include_directories(kyte_server_config PUBLIC include)
 if(KYTE_ENABLE_IO_ENGINE_EXPERIMENTS)
   target_compile_definitions(kyte_server_config PRIVATE KYTE_IO_ENGINE_EXPERIMENTS)
 endif()

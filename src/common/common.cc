@@ -1,8 +1,8 @@
 #include <filesystem>
 #include <utility>
 
-#include "kyte/config.h"
-#include "kyte/lifecycle.h"
+#include "common/config.h"
+#include "common/lifecycle.h"
 namespace kyte::v2 {
 Status Status::InvalidConfig(std::string message) { return {ErrorCode::kInvalidConfig, std::move(message)}; }
 Status Status::InvalidState(std::string message) { return {ErrorCode::kInvalidState, std::move(message)}; }

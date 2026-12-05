@@ -24,12 +24,12 @@
 #include "../../src/client/sdk_runtime.h"
 #endif
 #include "../../src/metaserver/blob_rpc.h"
-#include "../../src/sdk/blob_directory.h"
-#include "kyte/io_deadline.h"
-#include "kyte/meta/group_grant_policy.h"
-#include "kyte/meta/sql_store.h"
-#include "kyte/metaserver.h"
-#include "kytestore/system_util.h"
+#include "common/io_deadline.h"
+#include "common/system_util.h"
+#include "metaserver/group_grant_policy.h"
+#include "metaserver/metaserver.h"
+#include "metaserver/sql_store.h"
+#include "sdk/core/blob_directory.h"
 
 namespace kytestore::benchmarks::ms_node {
 using namespace kyte::meta;

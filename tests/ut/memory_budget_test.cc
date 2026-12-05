@@ -1,4 +1,4 @@
-#include "kytestore/memory_budget.h"
+#include "common/memory_budget.h"
 
 #include <array>
 #include <atomic>
@@ -8,7 +8,7 @@
 #include <thread>
 
 #include "chunk_instance.h"
-#include "kyte/local_chunk.h"
+#include "chunkserver/local_chunk.h"
 
 namespace kytestore::tests::memory_budget {
 using namespace kytestore::memory;

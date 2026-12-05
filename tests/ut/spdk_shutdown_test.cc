@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "kyte/handle_cache.h"
+#include "chunkserver/handle_cache.h"
 namespace kytestore::tests::spdk_shutdown {
 using namespace kyte::v2::local;
 class HandleCacheTest {

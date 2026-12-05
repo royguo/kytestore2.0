@@ -18,7 +18,7 @@ Cover every reproduced development defect with a regression that runs in the sta
 
 - Use Google C++ style and the repository's `.clang-format` with clang-format 16. The line limit is 120 columns. Keep long protocol strings and other indivisible literals byte-exact. Build and test with Clang and libc++. Keep implementation code compatible with libstdc++.
 - Give each operation one owning module. Put implementation helpers on the class that owns the invariant. Share reusable helpers in a named module or namespace. Avoid anonymous namespaces. Give translation-unit-only helpers internal linkage.
-- Use the shared logging, text and clock utilities in `include/kytestore/common/` across modules. Keep protocol padding, field validation and scheduler-specific waits in their owning modules.
+- Use the shared logging, text and clock utilities in `src/common/` across modules. Keep protocol padding, field validation and scheduler-specific waits in their owning modules.
 - Send operational audit events to the standard MetaServer log after the metadata commit is confirmed. Persist the facts that drive replay, recovery and work scheduling in their owning catalog records.
 - Prefer stateless policies with explicit inputs and results for placement, quorum decisions, validation and range arithmetic. Keep I/O, time, scheduling and persistence at their boundaries so policies can be tested independently.
 - Define shared structures, protocol encodings and configuration defaults once in their owning headers. Use a versioned envelope or an explicit version for durable and wire formats. Keep in-memory implementation details out of those formats. An incompatible change must update the owning version, validation, encoders, decoders and their tests together.

@@ -1,10 +1,10 @@
-#include "kyte/protocol/control_frame.h"
+#include "protocol/control_frame.h"
 
 #include <algorithm>
 #include <charconv>
 
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
+#include "common/system_util.h"
+#include "common/text.h"
 
 namespace kyte::protocol {
 unsigned ControlFrame::EncodeHint(const kytestore::client::Result& result) {

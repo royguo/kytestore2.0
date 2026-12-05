@@ -3,7 +3,7 @@
 
 #include <cassert>
 
-#include "kytestore/protocol/chunk_rpc.h"
+#include "protocol/chunk_rpc.h"
 
 namespace kytestore::tests {
 class TargetHandshake {

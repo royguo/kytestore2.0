@@ -3,9 +3,9 @@
 #include <cassert>
 
 #include "chunk_instance.h"
-#include "kyte/chunk_recovery.h"
-#include "kyte/chunk_scrubber.h"
-#include "kyte/file_chunk_fs.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/chunk_scrubber.h"
+#include "chunkserver/file_chunk_fs.h"
 
 namespace kytestore::tests::chunk_scrub {
 using namespace kyte::v2::local;

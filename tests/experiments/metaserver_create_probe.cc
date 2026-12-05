@@ -6,8 +6,8 @@
 #include <iostream>
 #include <stdexcept>
 
-#include "kyte/metastore/mysql.h"
 #include "kytestore/c/status.h"
+#include "metastore/mysql.h"
 
 namespace kytestore::experiments::blob_create {
 using namespace kyte::metastore;

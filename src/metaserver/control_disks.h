@@ -7,11 +7,11 @@
 
 #include "../client/cooperative_condition.h"
 #include "../client/pooled_chunk_client.h"
-#include "kyte/io_deadline.h"
-#include "kyte/meta/maintenance.h"
-#include "kyte/meta/service_options.h"
-#include "kyte/protocol/openmetrics_counters.h"
-#include "kyte/root/membership.h"
+#include "common/io_deadline.h"
+#include "metaserver/maintenance.h"
+#include "metaserver/service_options.h"
+#include "protocol/openmetrics_counters.h"
+#include "rootserver/membership.h"
 
 namespace kyte::meta {
 // Each live entry owns the bound CS client for one disk. Cold discovery and dialing run outside the cache mutex.

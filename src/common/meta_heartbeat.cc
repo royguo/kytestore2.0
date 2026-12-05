@@ -1,6 +1,6 @@
-#include "kyte/protocol/meta_heartbeat.h"
+#include "protocol/meta_heartbeat.h"
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 
 namespace kyte::protocol {
 using kytestore::SystemUtil;

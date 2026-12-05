@@ -5,10 +5,10 @@
 #include <photon/thread/thread.h>
 
 #include "../client/native_control.h"
-#include "kyte/internal_chunk_client.h"
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/tail_verification.h"
-#include "kyte/protocol/uaw_tail.h"
+#include "client/internal_chunk_client.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/tail_verification.h"
+#include "protocol/uaw_tail.h"
 
 namespace kyte::meta {
 class DiskControlRuntime {

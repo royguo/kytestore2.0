@@ -5,8 +5,8 @@
 #include <mutex>
 #include <set>
 
-#include "kyte/meta/service.h"
-#include "kytestore/fault_injection.h"
+#include "common/fault_injection.h"
+#include "metaserver/service.h"
 
 namespace kytestore::tests::meta_fixture {
 using namespace kyte::meta;

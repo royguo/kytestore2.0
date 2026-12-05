@@ -1,4 +1,4 @@
-#include "kytestore/common/log.h"
+#include "common/log.h"
 
 #include <algorithm>
 #include <cerrno>
@@ -7,9 +7,9 @@
 #include <cstring>
 #include <mutex>
 
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
-#include "kytestore/request_context.h"
+#include "common/request_context.h"
+#include "common/system_util.h"
+#include "common/text.h"
 
 namespace kytestore::logging {
 static std::mutex identity_mutex;

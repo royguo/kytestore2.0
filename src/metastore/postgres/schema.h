@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kyte/metastore/sql.h"
+#include "metastore/sql.h"
 
 namespace kyte::metastore {
 // Derive PostgreSQL DDL and catalog verification from the same ordered column and index contract as MySQL.

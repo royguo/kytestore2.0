@@ -2,10 +2,10 @@
 
 #include <iostream>
 
-#include "kyte/chunk_repair.h"
-#include "kyte/chunkserver_runner.h"
-#include "kyte/internal_chunk_client.h"
-#include "kytestore/fault_injection.h"
+#include "chunkserver/chunk_repair.h"
+#include "client/internal_chunk_client.h"
+#include "common/fault_injection.h"
+#include "service/chunkserver_runner.h"
 
 namespace kytestore::tests::replica_target {
 using namespace kyte::v2::local;

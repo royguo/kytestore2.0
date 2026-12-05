@@ -1,4 +1,4 @@
-#include "kytestore/client/chunkserver_client.h"
+#include "client/chunkserver_client.h"
 
 #include <photon/thread/thread.h>
 #include <poll.h>
@@ -8,10 +8,10 @@
 #include <cstring>
 #include <optional>
 
-#include "kyte/photon_wire.h"
-#include "kytestore/client/metrics.h"
-#include "kytestore/log.h"
-#include "kytestore/system_util.h"
+#include "client/metrics.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "transport/photon_wire.h"
 namespace kytestore::client {
 using namespace kytestore::wire;
 class ClientTransport {

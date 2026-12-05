@@ -1,4 +1,4 @@
-#include "kyte/root/store.h"
+#include "rootserver/store.h"
 #ifdef KYTE_ROOT_SQL
 #include "sql/store.h"
 #endif

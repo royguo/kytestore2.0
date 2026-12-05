@@ -1,10 +1,10 @@
 #include <array>
 
 #include "catalog_tasks.h"
-#include "kyte/meta/metadata_gc.h"
-#include "kyte/meta/record_format.h"
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
+#include "common/system_util.h"
+#include "common/text.h"
+#include "metaserver/metadata_gc.h"
+#include "metaserver/record_format.h"
 #include "row_codec.h"
 #include "status.h"
 

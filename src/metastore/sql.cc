@@ -1,7 +1,7 @@
-#include "kyte/metastore/sql.h"
+#include "metastore/sql.h"
 
 #ifdef KYTE_WITH_MYSQL
-#include "kyte/metastore/mysql.h"
+#include "metastore/mysql.h"
 #endif
 #ifdef KYTE_WITH_POSTGRES
 #include "postgres/session.h"

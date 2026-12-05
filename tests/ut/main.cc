@@ -12,7 +12,7 @@
 #include <thread>
 #include <vector>
 #ifdef KYTE_HAS_PHOTON
-#include "kyte/photon_memory.h"
+#include "common/photon_memory.h"
 #endif
 
 namespace fs = std::filesystem;

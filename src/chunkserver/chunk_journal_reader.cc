@@ -1,11 +1,11 @@
-#include "kyte/chunk_journal_reader.h"
+#include "chunkserver/chunk_journal_reader.h"
 
 #include <fcntl.h>
 #include <sys/stat.h>
 
-#include "kyte/chunkserver_options.h"
-#include "kyte/local_chunk.h"
-#include "kyte/protocol/metadata_format.h"
+#include "chunkserver/local_chunk.h"
+#include "protocol/metadata_format.h"
+#include "service/chunkserver_options.h"
 
 namespace kyte::v2::local {
 std::string ChunkJournalReader::ArchiveName(uint64_t end) { return "chunk_op_journal." + std::to_string(end); }

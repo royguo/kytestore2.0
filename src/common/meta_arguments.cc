@@ -1,8 +1,8 @@
 #include <openssl/sha.h>
 
-#include "kyte/meta/arguments.h"
-#include "kyte/meta/blob_validation.h"
-#include "kytestore/common/text.h"
+#include "common/text.h"
+#include "metaserver/arguments.h"
+#include "metaserver/blob_validation.h"
 
 namespace kyte::meta {
 Arguments Arguments::Rename(BlobId id, std::string_view from, std::string_view to, RenameMode mode) {

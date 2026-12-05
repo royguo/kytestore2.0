@@ -8,7 +8,7 @@
 #include <utility>
 
 #include "../blob_test_client.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
 
 namespace kytestore::chaos {
 inline void Require(bool condition, std::string_view message) {

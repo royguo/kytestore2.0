@@ -3,15 +3,15 @@
 #include <set>
 
 #include "catalog_tasks.h"
-#include "kyte/io_deadline.h"
-#include "kyte/meta/record_format.h"
-#include "kyte/meta/sql_store.h"
-#include "kyte/protocol/openmetrics_counters.h"
-#include "kytestore/common/log.h"
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
+#include "common/io_deadline.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "common/text.h"
+#include "metaserver/record_format.h"
+#include "metaserver/sql_store.h"
 #include "physical_tasks.h"
 #include "postgres_create.h"
+#include "protocol/openmetrics_counters.h"
 #include "row_codec.h"
 #include "status.h"
 

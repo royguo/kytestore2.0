@@ -1,4 +1,4 @@
-#include "kytestore/fault_injection.h"
+#include "common/fault_injection.h"
 
 #include <cassert>
 #include <stdexcept>

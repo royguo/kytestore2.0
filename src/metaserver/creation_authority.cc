@@ -1,4 +1,4 @@
-#include "kyte/meta/creation_authority.h"
+#include "metaserver/creation_authority.h"
 
 #include <openssl/hmac.h>
 #include <unistd.h>

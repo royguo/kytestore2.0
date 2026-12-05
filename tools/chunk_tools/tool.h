@@ -3,8 +3,8 @@
 #include <variant>
 #include <vector>
 
-#include "kyte/chunk_result.h"
-#include "kyte/chunkserver_options.h"
+#include "chunkserver/chunk_result.h"
+#include "service/chunkserver_options.h"
 
 namespace kytestore::tools {
 using kyte::v2::local::Code;

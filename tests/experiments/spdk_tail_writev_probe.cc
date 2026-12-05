@@ -10,8 +10,8 @@
 #include <stdexcept>
 #include <string>
 
-#include "kyte/protocol/chunk_format.h"
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
+#include "protocol/chunk_format.h"
 
 namespace kytestore::experiments {
 using namespace kyte::v2::local;

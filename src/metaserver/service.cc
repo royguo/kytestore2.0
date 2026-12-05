@@ -1,9 +1,9 @@
-#include "kyte/meta/service.h"
+#include "metaserver/service.h"
 
 #include <algorithm>
 #include <stdexcept>
 
-#include "kyte/protocol/uaw_redo.h"
+#include "protocol/uaw_redo.h"
 
 namespace kyte::meta {
 unsigned ServiceOptions::PhysicalDepth() const noexcept {

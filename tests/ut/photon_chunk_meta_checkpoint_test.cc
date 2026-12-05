@@ -1,4 +1,4 @@
-#include "kyte/photon_chunk_meta_checkpoint.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
 
 #include <fcntl.h>
 #include <photon/photon.h>
@@ -10,8 +10,8 @@
 #include <iostream>
 #include <thread>
 
-#include "kyte/maintenance_scheduler.h"
-#include "kyte/protocol/metadata_format.h"
+#include "protocol/metadata_format.h"
+#include "service/maintenance_scheduler.h"
 namespace kytestore::tests::photon_chunk_meta_checkpoint {
 
 using namespace kyte::v2::local;

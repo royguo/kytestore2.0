@@ -7,7 +7,7 @@
 #include <queue>
 #include <vector>
 
-#include "kyte/admission.h"
+#include "service/admission.h"
 
 struct Pending {
   kyte::AdmissionTicket ticket;  // Admission reservation held by this simulated request.

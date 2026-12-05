@@ -6,12 +6,12 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/chunk_recovery.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk_meta_checkpoint.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/client/chunkserver_client.h"
-#include "kytestore/memory_budget.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
+#include "client/chunkserver_client.h"
+#include "common/memory_budget.h"
+#include "protocol/metadata_format.h"
 
 namespace kytestore::tests::metadata_recovery {
 using namespace kyte::v2::local;

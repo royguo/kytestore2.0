@@ -2,7 +2,7 @@
 #include <iostream>
 #include <thread>
 
-#include "kyte/local_chunk.h"
+#include "chunkserver/local_chunk.h"
 namespace kytestore::tests::localkv {
 using namespace kyte::v2::local;
 static void WrongOwner(MemoryLocalKV* kv) {

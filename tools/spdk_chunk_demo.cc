@@ -4,7 +4,7 @@
 #include <csignal>
 #include <iostream>
 
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 namespace kytestore::tools::spdk_demo {
 using namespace kyte::v2::local;
 static volatile std::sig_atomic_t stopped = 0;

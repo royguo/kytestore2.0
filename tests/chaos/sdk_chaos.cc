@@ -6,12 +6,12 @@
 #include <numeric>
 
 #include "blob_chaos.h"
-#include "kyte/meta/arguments.h"
-#include "kyte/protocol/control_listener.h"
-#include "kyte/protocol/meta_catalog.h"
-#include "kyte/protocol/meta_io.h"
-#include "kyte/protocol/root_rpc.h"
-#include "kytestore/protocol/chunk_rpc.h"
+#include "metaserver/arguments.h"
+#include "protocol/chunk_rpc.h"
+#include "protocol/control_listener.h"
+#include "protocol/meta_catalog.h"
+#include "protocol/meta_io.h"
+#include "protocol/root_rpc.h"
 
 namespace kytestore::chaos {
 using Catalog = kyte::protocol::MetaCatalogWire;

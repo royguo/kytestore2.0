@@ -9,12 +9,12 @@
 #include <optional>
 #include <thread>
 
-#include "kyte/maintenance_scheduler.h"
-#include "kyte/metrics.h"
-#include "kyte/photon_chunk.h"
-#include "kytestore/log.h"
-#include "kytestore/system_util.h"
-#include "kytestore/thread_placement.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "common/thread_placement.h"
+#include "service/maintenance_scheduler.h"
+#include "service/metrics.h"
+#include "transport/photon_chunk.h"
 
 namespace kyte::v2::local {
 // Used only on the helper. The multi API keeps log/cache publication running

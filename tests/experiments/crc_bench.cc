@@ -3,7 +3,7 @@
 #include <stdexcept>
 #include <string>
 
-#include "kyte/crc32c.h"
+#include "common/crc32c.h"
 using namespace kyte::v2::local;
 int main(int argc, char** argv) {
   if (argc != 4) {

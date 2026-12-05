@@ -1,5 +1,5 @@
---- a/src/sdk/blob_runtime.h
-+++ b/src/sdk/blob_runtime.h
+--- a/src/sdk/core/blob_runtime.h
++++ b/src/sdk/core/blob_runtime.h
 @@ -26,16 +26,17 @@
          sessions(directory, memory) {
      base.Grow(sizeof(BlobRuntime) + 1024 + 8 * options.rootserver_endpoints.size);
@@ -28,8 +28,8 @@
  };
  
  }  // namespace kytestore::blob
---- a/src/sdk/blob_handle.h
-+++ b/src/sdk/blob_handle.h
+--- a/src/sdk/core/blob_handle.h
++++ b/src/sdk/core/blob_handle.h
 @@ -31,7 +31,10 @@
      }
    };
@@ -42,8 +42,8 @@
    Status Open() {
      BlobDeadline scope(BlobDeadline::Deadline(runtime_->directory.TimeoutUs()));
      return io_.Open();
---- a/src/sdk/blob_io.cc
-+++ b/src/sdk/blob_io.cc
+--- a/src/sdk/core/blob_io.cc
++++ b/src/sdk/core/blob_io.cc
 @@ -486,6 +486,8 @@
        if (BlobValidation::IsEc(plan_.replica_type)) {
          stripes = BlobWritePlanner::Stripes(n, plan_.ec.stripe_size_bytes, plan_.packet_bytes, plan_.ec.parity_units,

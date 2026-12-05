@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "../chaos/blob_chaos.h"
-#include "kyte/protocol/chunk_format.h"
+#include "protocol/chunk_format.h"
 
 namespace kytestore::experiments {
 using chaos::Check;

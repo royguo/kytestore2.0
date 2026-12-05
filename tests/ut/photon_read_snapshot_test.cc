@@ -9,7 +9,7 @@
 #include <map>
 
 #include "chunk_instance.h"
-#include "kyte/photon_chunk.h"
+#include "transport/photon_chunk.h"
 namespace kytestore::tests::photon_read_snapshot {
 using namespace kyte::v2::local;
 class ReadSnapshotTest {

@@ -1,9 +1,9 @@
-#include "kyte/meta/replica_health.h"
+#include "metaserver/replica_health.h"
 
 #include <bit>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/protocol/read_sources.h"
+#include "metaserver/blob_validation.h"
+#include "protocol/read_sources.h"
 
 namespace kyte::meta {
 bool ReplicaHealthPolicy::CanReadSlot(const GroupRecord& group, size_t slot) {

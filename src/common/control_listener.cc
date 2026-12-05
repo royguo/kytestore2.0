@@ -1,4 +1,4 @@
-#include "kyte/protocol/control_listener.h"
+#include "protocol/control_listener.h"
 
 #include <arpa/inet.h>
 #include <unistd.h>
@@ -6,7 +6,7 @@
 #include <cerrno>
 #include <cstring>
 
-#include "kytestore/log.h"
+#include "common/log.h"
 
 namespace kyte::protocol {
 v2::Status ControlListener::Start(const std::string& address, uint16_t port, unsigned workers,

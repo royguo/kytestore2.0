@@ -1,4 +1,4 @@
-#include "kyte/chunk_journal.h"
+#include "chunkserver/chunk_journal.h"
 
 #include <fcntl.h>
 #include <photon/photon.h>
@@ -12,8 +12,8 @@
 #include <iostream>
 #include <thread>
 
-#include "kyte/chunk_journal_reader.h"
-#include "kyte/protocol/metadata_format.h"
+#include "chunkserver/chunk_journal_reader.h"
+#include "protocol/metadata_format.h"
 namespace kytestore::tests::chunk_journal {
 using namespace kyte::v2::local;
 const std::string disk(32, 'a');

@@ -34,9 +34,9 @@ if a.no_crc:
   s=s.replace('*crc=kyte::v2::local::ExtendCrc32c(*crc,{p,static_cast<size_t>(n)});','*crc=*crc;')
   s=s.replace('crc=kyte::v2::local::ExtendCrc32c(crc,part.substr(0,n));','crc=crc;')
   return s
- change('include/kyte/photon_wire.h',skip) # Header CRC, framing, length checks and page CRC unchanged.
+ change('src/transport/photon_wire.h',skip) # Header CRC, framing, length checks and page CRC unchanged.
 if a.quantum:
- change('include/kytestore/protocol/chunk_rpc.h',lambda s:s.replace('kWorkQuantum=1U<<20','kWorkQuantum='+str(a.quantum)+'ULL'))
+ change('src/protocol/chunk_rpc.h',lambda s:s.replace('kWorkQuantum=1U<<20','kWorkQuantum='+str(a.quantum)+'ULL'))
 if a.scan_small_spdk_blobs or a.scan_all_spdk_blobs:
  proof='false' if a.scan_all_spdk_blobs else 'options.preallocate && opts.num_clusters>1'
  change('src/chunkserver/spdk_chunk.cc',lambda s:s.replace(

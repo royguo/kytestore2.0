@@ -8,8 +8,8 @@
 #include <thread>
 
 #include "../ut/metaserver_fixture.h"
-#include "kyte/meta/sql_store.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/sql_store.h"
 
 namespace kytestore::benchmarks::groups {
 using namespace tests::meta_fixture;

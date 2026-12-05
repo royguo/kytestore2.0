@@ -4,12 +4,12 @@
 
 #include <filesystem>
 
+#include "chunkserver/chunk_journal_reader.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
 #include "image_identity.h"
-#include "kyte/chunk_journal_reader.h"
-#include "kyte/photon_chunk_meta_checkpoint.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kyte/protocol/spdk_mapping.h"
-#include "kyte/store_identity.h"
+#include "protocol/metadata_format.h"
+#include "protocol/spdk_mapping.h"
+#include "service/store_identity.h"
 #include "tool.h"
 
 namespace kytestore::tools {

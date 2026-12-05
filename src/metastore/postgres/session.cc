@@ -13,9 +13,9 @@
 #include <condition_variable>
 #include <mutex>
 
-#include "kytestore/common/log.h"
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "common/text.h"
 
 namespace kyte::metastore {
 using PgHandle = std::unique_ptr<PGconn, decltype(&PQfinish)>;

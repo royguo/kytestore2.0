@@ -8,14 +8,14 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/chunk_recovery.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/maintenance_scheduler.h"
-#include "kyte/photon_chunk_meta_checkpoint.h"
-#include "kyte/protocol/spdk_mapping.h"
-#include "kyte/spdk_chunk.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/system_util.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
+#include "chunkserver/spdk_chunk.h"
+#include "common/fault_injection.h"
+#include "common/system_util.h"
+#include "protocol/spdk_mapping.h"
+#include "service/maintenance_scheduler.h"
 #include "spdk_benchmark_access.h"
 namespace kytestore::tests::spdk_recovery {
 using namespace kyte::v2::local;

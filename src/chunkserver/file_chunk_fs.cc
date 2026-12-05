@@ -1,15 +1,15 @@
-#include "kyte/file_chunk_fs.h"
+#include "chunkserver/file_chunk_fs.h"
 
 #include <photon/io/aio-wrapper.h>
 #include <sys/statvfs.h>
 
-#include "kyte/chunk_recovery.h"
-#include "kyte/io_util.h"
-#include "kyte/protocol/chunk_header.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/log.h"
-#include "kytestore/thread_placement.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/io_util.h"
+#include "common/fault_injection.h"
+#include "common/log.h"
+#include "common/thread_placement.h"
+#include "protocol/chunk_header.h"
+#include "protocol/metadata_format.h"
 #ifdef KYTE_IO_ENGINE_EXPERIMENTS
 #include <photon/io/iouring-wrapper.h>
 #endif
@@ -32,8 +32,8 @@
 #include <mutex>
 #include <thread>
 
-#include "kyte/chunkserver_config.h"
-#include "kyte/store_identity.h"
+#include "service/chunkserver_config.h"
+#include "service/store_identity.h"
 
 namespace kyte::v2::local {
 class FileIo {

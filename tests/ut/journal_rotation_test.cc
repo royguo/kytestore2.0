@@ -7,11 +7,11 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/chunk_recovery.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk_meta_checkpoint.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/fault_injection.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
+#include "common/fault_injection.h"
+#include "protocol/metadata_format.h"
 
 namespace kytestore::tests::journal_rotation {
 using namespace kyte::v2::local;
