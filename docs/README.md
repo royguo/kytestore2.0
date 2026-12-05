@@ -6,7 +6,8 @@ The Server package keeps this directory tree intact. From the installation root,
 
 | Area | What to look for |
 |---|---|
-| [System design and guides](design/README.md) | The Blob SDK, control-plane services, Chunk storage and repair, and build instructions |
+| [User guides](guides/README.md) | [Open a server dashboard](guides/process-dashboard.md) to inspect an individual disk or service |
+| [System design](design/README.md) | The Blob SDK, control-plane services, Chunk storage and repair, and build instructions |
 | [Release notes](../releases/README.md) | Significant changes in each tagged version |
 | [Work checklist](../TODO.md) | Future work explicitly requested by the repository owner |
 | [Benchmark reports](benchmarks/) | Reports selected for inclusion at the repository owner's explicit request |
