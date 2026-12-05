@@ -15,6 +15,7 @@
 #include "transport/photon_chunk.h"
 #include "ut/common/chunk_instance.h"
 #include "ut/common/ec_repair_oracle.h"
+#include "ut/common/repair_peers.h"
 
 namespace kytestore::tests::chunk_repair {
 using namespace kyte::v2::local;
@@ -26,67 +27,9 @@ void Check(const Result& r) {
     std::abort();
   }
 }
-class Meta final : public RepairTopologyClient {
- public:
-  RepairTopology topology;
-  std::function<void()> during_resolve;
-  Code failure = Code::kOk;
-  Result Resolve(uint64_t, RepairTopology& out, IoDeadline) override {
-    if (during_resolve) during_resolve();
-    if (failure != Code::kOk) return {failure, "mock topology unavailable"};
-    out = topology;
-    return {};
-  }
-};
-class Peer final : public ReplicaClient {
- public:
-  std::array<std::string, 9> data;
-  ReplicaDescriptor descriptor;
-  size_t opened = 0, closed = 0;
-  bool fail = false;
-  std::function<Result(const ReplicaLocation&)> on_open;
-  std::function<Result(uint16_t, uint16_t, uint64_t)> on_read;
-  class View final : public ReplicaReader {
-   public:
-    View(Peer& peer, const ReplicaLocation& location)
-        : peer_(peer),
-          port_(location.port),
-          shard_(location.shard),
-          data_(peer.data.at(shard_ == KYTESTORE_NO_EC_SHARD ? 0 : shard_)) {
-      ++peer.opened;
-    }
-    ~View() { ++peer_.closed; }
-    Result Read(uint64_t offset, std::span<const iovec> buffers, IoDeadline) override {
-      if (peer_.fail) return {Code::kIoError, "source disk EIO"};
-      if (peer_.on_read) {
-        auto result = peer_.on_read(port_, shard_, offset);
-        if (!result.ok()) return result;
-      }
-      for (const auto& b : buffers) {
-        if (offset > data_.size() || b.iov_len > data_.size() - offset) return {Code::kReadPastEnd, {}};
-        std::memcpy(b.iov_base, data_.data() + offset, b.iov_len);
-        offset += b.iov_len;
-      }
-      return {};
-    }
+using repair_fixture::ReplicaPeer;
+using repair_fixture::TopologyPeer;
 
-   private:
-    Peer& peer_;
-    uint16_t port_, shard_;
-    const std::string& data_;
-  };
-  Result Open(const ReplicaLocation& source, std::unique_ptr<ReplicaReader>& out, IoDeadline) override {
-    if (on_open) {
-      auto result = on_open(source);
-      if (!result.ok()) return result;
-    }
-    out = std::make_unique<View>(*this, source);
-    out->descriptor = descriptor;
-    out->descriptor.unique_id += source.chunk_id;
-    out->descriptor.options.ec_shard_index = source.shard;
-    return {};
-  }
-};
 // Stop one already-admitted old reader between disk batches on the owner.
 class Gate final : public ChunkFS {
  public:
@@ -165,9 +108,9 @@ void SealedRepairLifecycle(const std::string& path) {
     reopen.replaces_unique_id = state.unique_id;
     reopen.unique_id = state.unique_id == 1 ? 2 : 1;
     assert(ChunkJournalReader::Apply(prior, reopen).code == Code::kCorruption);
-    Meta meta;
+    TopologyPeer meta;
     meta.topology = {bytes.size(), 0, ChunkStatus::Writable, options, {{"peer", 1, KYTESTORE_NO_EC_SHARD, id}}, 1};
-    Peer peer;
+    ReplicaPeer peer;
     peer.descriptor = {739, bytes.size(), 0, ChunkStatus::Writable, options, bytes.size(), 1};
     peer.data[0] = bytes;
     ChunkRepairer repair(store, meta, peer);
@@ -235,9 +178,9 @@ void Run(const std::string& path) {
     Check(store.Append(id, kytestore::tests::ObservedUid(store, id), 0, original));
     ChunkState old;
     Check(store.Stat(id, old));
-    Meta meta;
+    TopologyPeer meta;
     meta.topology = {bytes, 0, ChunkStatus::Writable, options, {{"peer", 1, KYTESTORE_NO_EC_SHARD, id}}, 1};
-    Peer peer;
+    ReplicaPeer peer;
     peer.descriptor = {123, bytes, 0, ChunkStatus::Writable, options, bytes, 1};
     peer.data[0] = correct;
     ChunkRepairer repair(store, meta, peer, {2});
@@ -362,8 +305,8 @@ void Run(const std::string& path) {
       ChunkState damaged;
       Check(store.ReplicaInfo(missing, damaged));
       assert(damaged.status == ChunkStatus::BrokenNotAvailable);
-      Meta simple;
-      Peer remote;
+      TopologyPeer simple;
+      ReplicaPeer remote;
       ChunkRepairResult receipt;
       simple.topology = {bytes, 10, ChunkStatus::Sealed, options, {{"peer", 1, KYTESTORE_NO_EC_SHARD, missing}}, 1};
       remote.descriptor = {35, bytes, 10, ChunkStatus::Sealed, options, bytes, 1};
@@ -396,12 +339,12 @@ void Run(const std::string& path) {
       Check(store.Append(ec_id, kytestore::tests::ObservedUid(store, ec_id), 0, original));
       Check(store.Seal(ec_id, kytestore::tests::ObservedUid(store, ec_id), 10));
       for (uint64_t page : {1, 2, 3, 5}) DamagePage(fs, store, ec_id, page);
-      Meta meta;
+      TopologyPeer meta;
       meta.topology = {bytes, 10, ChunkStatus::Sealed, ec, {}, 1};
       meta.topology.ec = {6, 3, 6 * 65536};
       for (uint16_t shard : {0, 1, 3, 5, 7, 8})
         meta.topology.sources.push_back({"peer", 1, shard, 100 + uint64_t(shard)});
-      Peer peer;
+      ReplicaPeer peer;
       peer.descriptor = {0, bytes, 10, ChunkStatus::Sealed, ec, bytes, 1};
       ec_repair::Encode(peer.data, bytes);
       ChunkRepairer repair(store, meta, peer, {2});
@@ -434,9 +377,9 @@ void InstallationAndQuarantine(const std::string& path) {
   std::filesystem::create_directory(path);
   constexpr uint64_t id = 91, revision = 17, length = 3 * kPayloadBytes + 11;
   ChunkCreateProfile options{length + 1024};
-  Meta meta;
+  TopologyPeer meta;
   meta.topology = {length, 0, ChunkStatus::Sealed, options, {{"source", 1, KYTESTORE_NO_EC_SHARD, id}}, revision};
-  Peer peer;
+  ReplicaPeer peer;
   peer.data[0] = std::string(length, 'd');
   peer.descriptor = {813, length, 0, ChunkStatus::Sealed, options, length, revision};
   uint64_t installed = 0;
@@ -562,9 +505,9 @@ void RestoreMissingObject(const std::string& path) {
   ChunkState old;
   Check(store.Stat(id, old));
   Check(fs.Delete(old.Object(id)));
-  Meta meta;
+  TopologyPeer meta;
   meta.topology = {data.size(), 0, ChunkStatus::Sealed, options, {{"peer", 1, KYTESTORE_NO_EC_SHARD, id}}, 1};
-  Peer peer;
+  ReplicaPeer peer;
   peer.descriptor = old.Descriptor();
   peer.descriptor.seal_revision = 1;
   peer.data[0] = data;
@@ -628,9 +571,9 @@ void InPlaceRepairEvidence(const std::string& path) {
   store.SetLifecycle(&journal);
   constexpr uint64_t id = 108, size = 4 * kPayloadBytes, prefix = kPayloadBytes + 19;
   const ChunkCreateProfile profile{size};
-  Meta meta;
+  TopologyPeer meta;
   meta.topology = {size, 55, ChunkStatus::Sealed, profile, {{"source", 1, KYTESTORE_NO_EC_SHARD, id}}, 1};
-  Peer peer;
+  ReplicaPeer peer;
   peer.descriptor = {927, size, 55, ChunkStatus::Sealed, profile, size, 1};
   peer.data[0].assign(size, 'a');
   ChunkRepairer repair(store, meta, peer);
@@ -722,9 +665,9 @@ void AuthoritativeTrim(const std::string& path) {
     original += page;
   }
   Check(store.Seal(id, uid, 11));
-  Meta meta;
+  TopologyPeer meta;
   meta.topology = {length, 11, ChunkStatus::Sealed, profile, {{"source", 1, KYTESTORE_NO_EC_SHARD, id}}, 1, {{1, 1}}};
-  Peer peer;
+  ReplicaPeer peer;
   peer.descriptor = {22, length, 11, ChunkStatus::Sealed, profile, length, 1};
   peer.data[0] = original;  // Both replicas missed the physical Trim.
   ChunkRepairer repair(store, meta, peer, {1});
@@ -806,8 +749,8 @@ void SourceReselection(const std::string& path) {
   constexpr size_t size = 6 * kPayloadBytes + 13;
   constexpr auto attempts = ChunkRepairOptions{}.attempts_per_source_set;
   const ChunkCreateProfile mirror{size, false, kytestore::ReplicaType::Replica};
-  Meta meta;
-  Peer peer;
+  TopologyPeer meta;
+  ReplicaPeer peer;
   ec_repair::Encode(peer.data, size);
   ChunkRepairer repair(store, meta, peer, {2});
   ChunkRepairResult receipt;

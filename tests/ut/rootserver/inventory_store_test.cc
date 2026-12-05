@@ -31,13 +31,22 @@ static void PublishInventoryPages() {
                           {rs, {}, Code::kUnavailable, false},
                           {rs, {}, Code::kOk},
                           {cs, {}, Code::kUnavailable, true, true}};
-  for (const auto& [column, value] : std::vector<std::pair<size_t, std::optional<std::string>>>{
-           {3, "65536"}, {4, {}}, {5, "-1"}, {6, "oops"}, {7, "86401"}, {8, "3"}, {10, {}}, {11, "read_only"}}) {
+  for (const auto& [column, value] : std::vector<std::pair<size_t, std::optional<std::string>>>{{3, "65536"},
+                                                                                                {4, {}},
+                                                                                                {5, "-1"},
+                                                                                                {6, "oops"},
+                                                                                                {7, "86401"},
+                                                                                                {8, "3"},
+                                                                                                {9, {}},
+                                                                                                {9, "2"},
+                                                                                                {10, {}},
+                                                                                                {11, "read_only"}}) {
     auto bad = live;
     bad[column] = value;
     pages.push_back({cs, {live, std::move(bad)}, column == 11 ? Code::kUnavailable : Code::kCorruption});
   }
   pages.push_back({cs, {Parameters{"short"}}, Code::kCorruption});
+  pages.push_back({cs, {live, retired}, Code::kOk});
   size_t next = 0;
   postgres_peer::Peer peer([&](std::string_view sql, const Parameters& args) -> Reply {
     if (sql == "DISCARD ALL") return {"DISCARD ALL"};

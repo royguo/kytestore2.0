@@ -3,13 +3,13 @@
 #include <cstdlib>
 #include <iostream>
 #include <limits>
-#include <map>
 #include <random>
 #include <vector>
 
 #include "protocol/chunk_format.h"
 #include "protocol/metadata_format.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/memory_chunk_fs.h"
 #include "ut/common/random.h"
 
 namespace kytestore::tests::local_chunk {
@@ -21,52 +21,8 @@ void Check(bool condition, const char* label) {
     std::exit(1);
   }
 }
-class MemoryFS : public ChunkFS {
- public:
-  std::map<std::uint64_t, std::map<std::uint64_t, Page>> chunks;
-  int fail_after_writes = -1;
-  bool fail_reads = false;
-  bool read_busy = false, write_busy = false;
-  uint64_t busy_page = UINT64_MAX;
-  size_t BatchPages() const override { return 2; }
-  DiskAllocationSpace space;
-  std::function<void()> on_create;
-  Result GetDiskAllocation(DiskAllocationSpace& out) const override {
-    out = space;
-    return {};
-  }
-  int read_count = 0;
-  Result Create(ChunkObjectKey object, ChunkCreateProfile, uint64_t) override {
-    if (auto callback = std::move(on_create)) callback();
-    const auto id = object.id;
-    if (!chunks.emplace(id, std::map<std::uint64_t, Page>{}).second) {
-      return {Code::kAlreadyExists, "physical file exists"};
-    }
-    return {};
-  }
-  Result ReadPage(ChunkObjectKey object, std::uint64_t index, Page& page, IoTrace* = nullptr) override {
-    const auto id = object.id;
-    ++read_count;
-    if (read_busy) return {Code::kBusy, {}};
-    if (fail_reads) return {Code::kIoError, "injected read failure"};
-    const auto chunk = chunks.find(id);
-    if (chunk == chunks.end()) return {Code::kNotFound, "missing file"};
-    const auto entry = chunk->second.find(index);
-    if (entry == chunk->second.end()) return {Code::kIoError, "short read"};
-    page = entry->second;
-    return {};
-  }
-  Result WritePage(ChunkObjectKey object, std::uint64_t index, const Page& page, IoTrace* = nullptr) override {
-    const auto id = object.id;
-    if (write_busy || index == busy_page) return {Code::kBusy, {}};
-    if (fail_after_writes == 0) return {Code::kIoError, "injected write failure"};
-    if (fail_after_writes > 0) --fail_after_writes;
-    const auto chunk = chunks.find(id);
-    if (chunk == chunks.end()) return {Code::kNotFound, "missing file"};
-    chunk->second[index] = page;
-    return {};
-  }
-};
+using storage_fixture::MemoryFS;
+
 // The page image and metadata survive rebuilding LocalChunkStore. A fault can refuse the
 // submission or change a controlled number of pages before returning its completion status.
 class CompletionFS final : public MemoryFS {

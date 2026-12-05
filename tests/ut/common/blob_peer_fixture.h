@@ -44,7 +44,16 @@ class BlobPeers {
     std::vector<std::string> units;  // Physical bytes per slot, supplied by the test oracle.
     uint64_t bad_crc = 0;            // Bit per slot whose read reply has an invalid payload checksum.
   };
-  BlobPeers(Fault, std::string data, Acknowledge acknowledge = {}, std::optional<CodedImage> image = {});
+  using Header = kyte::protocol::MetaIoWire::Header;
+  struct PrivateGroups {
+    size_t group_bytes;  // Each group ID starting at one selects a successive slice of the supplied Blob image.
+    std::function<bool(const BlobPeers&, const Header&, kyte::meta::RowReader&, kyte::meta::RowWriter&)>
+        reply;  // Returns true after writing the scripted response to a writer operation.
+  };
+  kyte::meta::ChunkPlan WritePlan(BlobId, kyte::meta::ChunkKey, bool committed, bool offline = false) const;
+  unsigned CreateCalls() const { return creates_.load(); }
+  BlobPeers(Fault, std::string data, Acknowledge acknowledge = {}, std::optional<CodedImage> image = {},
+            std::optional<PrivateGroups> groups = {});
   uint64_t ReadSlots() const { return read_slots_.load(); }
   std::string RootAddress() const { return "127.0.0.1:" + std::to_string(root_.port()); }
   bool OperationChanged() const { return operation_changed_.load(); }
@@ -61,16 +70,16 @@ class BlobPeers {
   ChunkServerTarget Target(size_t) const;
 
  private:
-  using Header = kyte::protocol::MetaIoWire::Header;
   using Deadline = kyte::v2::local::IoDeadline;
   void Discover(int);
   void Meta(int);
   void NamespaceReply(int, const Header&, std::string_view, const Deadline&);
-  kyte::meta::ChunkPlan WritePlan(BlobId, kyte::meta::ChunkKey, bool committed, bool offline = false) const;
   void WriterReply(int, const Header&, std::string_view, const Deadline&);
   void Disk(int, size_t);
   const Acknowledge acknowledge_;
   const std::optional<CodedImage> image_;
+  const std::optional<PrivateGroups> groups_;
+  std::atomic<unsigned> creates_{0};
   std::atomic<uint64_t> read_slots_{0};
 
  protected:

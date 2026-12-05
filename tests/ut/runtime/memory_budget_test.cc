@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "chunkserver/local_chunk.h"
+#include "common/memory/instance_budget.h"
 #include "ut/common/chunk_instance.h"
 
 namespace kytestore::tests::memory_budget {
@@ -29,7 +30,27 @@ class ThrowFS final : public ChunkFS {
     return {};
   }
 };
+static void TransferLeaseAtLimit() {
+  InstanceBudget first(UINT64_MAX), second(7);
+  InstanceBudget::Lease large(first), small(second);
+  large.Grow(UINT64_MAX - 1);
+  auto remainder = large.Sibling();
+  assert(remainder.TryGrow(1) && first.Used() == UINT64_MAX);
+  assert(!large.TryGrow(1) && first.Rejections() == 1 && large.Size() == UINT64_MAX - 1);
+  small.Grow(7);
+  small = std::move(remainder);
+  assert(second.Used() == 0 && small.Size() == 1 && remainder.Size() == 0);
+  assert(!small.TryGrow(UINT64_MAX) && first.Used() == UINT64_MAX);
+  large.Reset();
+  assert(small.TryGrow(UINT64_MAX - 1) && first.Used() == UINT64_MAX);
+  small.Reset();
+  small.Reset();
+  assert(first.Used() == 0 && first.Rejections() == 2);
+  InstanceBudget::Lease recovered(second);
+  assert(recovered.TryGrow(7) && !recovered.TryGrow(1) && second.Used() == 7);
+}
 int Entry(int, char**) {
+  TransferLeaseAtLimit();
   assert(SetBudgetLimit(0));
   const auto initial = GetBudgetSnapshot();
   void* block = ::operator new(32768, std::align_val_t(4096));

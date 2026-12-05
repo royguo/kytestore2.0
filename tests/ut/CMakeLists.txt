@@ -11,6 +11,7 @@ add_executable(kytestore_ut
   client/chunk_rpc_queue_test.cc
   client/control_endpoint_pool_test.cc
   common/creation_probe_handoff.cc
+  common/ec_repair_oracle.cc
   common/metaserver_fixture.cc
   metaserver/id_allocator_test.cc
   metaserver/meta_rpc_receipt_test.cc
@@ -25,6 +26,7 @@ add_executable(kytestore_ut
   metaserver/metaserver_service_test.cc
   metastore/metastore_test.cc
   protocol/ec_repair_test.cc
+  protocol/inventory_page_fault_test.cc
   protocol/root_wire_test.cc
   rootserver/directory_host_test.cc
   runner/main.cc
@@ -44,7 +46,8 @@ add_executable(kytestore_ut
   service/admission_test.cc
   service/server_config_test.cc
   service/startup_settings_test.cc
-  transport/control_listener_test.cc)
+  transport/control_listener_test.cc
+  transport/control_transfer_fault_test.cc)
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_include_directories(kytestore_ut PRIVATE "${PROJECT_SOURCE_DIR}/tests" "${KYTE_SYSTEMD_INCLUDE_DIR}")
 target_link_libraries(kytestore_ut PRIVATE kyte_stripe_encoder kyte_recovery_read_planner)
@@ -70,17 +73,22 @@ if(KYTE_ENABLE_PHOTON)
     chunkserver/storage/lifecycle_recovery_test.cc
     chunkserver/storage/photon_lifecycle_fs_test.cc
     chunkserver/storage/photon_read_snapshot_test.cc
+    chunkserver/storage/replica_install_fault_test.cc
     client/client_c_test.c
     client/client_parallel_test.cc
     client/client_runtime_test.cc
     client/internal_chunk_client_test.cc
+    client/repair_tail_fault_test.cc
     client/sdk_test.cc
     client/sdk_worker_shutdown_test.cc
     common/blob_peer_fixture.cc
     sdk/blob_io_fault_test.cc
+    sdk/private_group_fault_test.cc
     service/chunkserver_admin_test.cc
     service/maintenance_scheduler_test.cc
     service/membership_test.cc
+    service/metrics_encoding_test.cc
+    service/metrics_reporter_fault_test.cc
     service/metrics_test.cc
     service/process_resources_test.cc
     transport/aio_owner_audit.cc
@@ -166,6 +174,7 @@ if(KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION)
 endif()
 if(KYTE_ENABLE_POSTGRES)
   target_sources(kytestore_ut PRIVATE
+    metaserver/sql_transaction_fault_test.cc
     metastore/postgres_commit_fault_test.cc
     rootserver/inventory_store_test.cc
     rootserver/root_membership_fault_test.cc)

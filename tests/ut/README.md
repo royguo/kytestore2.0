@@ -9,7 +9,7 @@ Find a test by the production module that owns the behavior. Use `kytestore_ut -
 | `rootserver`, `metaserver`, `metastore` | Membership and discovery, Blob metadata decisions, and transactional database adapters. |
 | `protocol`, `transport` | Wire formats and coding rules, and the listeners and I/O paths that carry them. |
 | `runtime`, `service` | Shared production utilities, and service configuration, admission, scheduling and metrics. |
-| `common` | Reusable test components such as scripted Blob and PostgreSQL peers, the in-memory metadata fixture, deterministic test data and loopback sockets. |
+| `common` | Reusable test components such as scripted Blob and PostgreSQL peers, the in-memory ChunkFS and metadata fixtures, repair donors, an independent EC parity encoder, deterministic test data and loopback sockets. |
 | `integration` | Drivers that start processes, manage disposable disks and databases, or exercise multiple modules and installed packages together. |
 | `runner` | Unified executable, case registry and process dispatch. |
 

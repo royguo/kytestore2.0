@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "chunkserver/handle_cache.h"
+#include "protocol/spdk_mapping.h"
 namespace kytestore::tests::spdk_shutdown {
 using namespace kyte::v2::local;
 class HandleCacheTest {
@@ -61,7 +62,52 @@ class HandleCacheTest {
     assert(cache.metrics().pinned == 0 && cache.metrics().peak == 2);
   }
 };
+static void RestartAfterPartialClose() {
+  using Cache = HandleCache<int, -1, ChunkObjectKey>;
+  Cache cache(3);
+  const ChunkObjectKey original{31, 0}, replacement{31, 191}, unrelated{42, 0};
+  int fd = 0;
+  for (const auto key : {original, replacement, unrelated}) {
+    Cache::Pin lease;
+    cache.Prepare(key, lease);
+    lease.Set(++fd);
+  }
+  std::vector<int> closed;
+  auto confirmed = [&](ChunkObjectKey, int handle) -> Result {
+    closed.push_back(handle);
+    return {};
+  };
+  auto refused = [&](ChunkObjectKey key, int handle) -> Result {
+    if (key != replacement) return confirmed(key, handle);
+    Cache::Pin other;
+    assert(!cache.TryPin(key, other) && cache.Erase(key, confirmed).code == Code::kBusy);
+    return {Code::kIoTimeout, "close not acknowledged"};
+  };
+  assert(cache.CloseAll(refused).code == Code::kIoTimeout && closed == std::vector<int>{1});
+  Cache::Pin recovered;
+  assert(!cache.TryPin(original, recovered) && cache.TryPin(replacement, recovered) && recovered.get() == 2);
+  auto owner = std::move(recovered);
+  assert(recovered.get() == -1 && cache.CloseAll(confirmed).code == Code::kBusy);
+  owner.Reset();
+  assert(cache.CloseAll(confirmed).ok() && (closed == std::vector<int>{1, 2, 3}));
+  assert(cache.empty() && cache.metrics().close_errors == 1 && cache.metrics().pinned == 0);
+}
+
+static void MappingIdentityChecksums() {
+  uint64_t id = 0, uid = 0;
+  const auto good = SpdkMappingFormat::Encode(UINT64_MAX, 17);
+  for (size_t i = 0; i < good.size(); ++i) {
+    auto damaged = good;
+    damaged[i] ^= 1;
+    assert(!SpdkMappingFormat::Decode(damaged.data(), id, uid));
+  }
+  const auto unbound = SpdkMappingFormat::Encode(31, 0);
+  assert(!SpdkMappingFormat::Decode(unbound.data(), id, uid));
+  assert(SpdkMappingFormat::Decode(good.data(), id, uid) && id == UINT64_MAX && uid == 17);
+}
 int Entry(int, char**) {
+  RestartAfterPartialClose();
+  MappingIdentityChecksums();
   HandleCacheTest::Run();
   std::cout << "PASS bounded pinned LRU, cold-open rollback, close failure/exception retry\n";
   return 0;

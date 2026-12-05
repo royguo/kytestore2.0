@@ -81,7 +81,8 @@ class SqlTransaction final : public Transaction {
       static const metastore::SqlStatement clock([](const metastore::SqlDialect& d) { return "SELECT " + d.Clock(); });
       Require(db_.Query(clock.For(db_), {}, rows));
       uint64_t now = 0;
-      if (rows.size() != 1 || !rows[0][0] || !kytestore::SystemUtil::ParseUnsigned(*rows[0][0], now) || !now)
+      if (rows.size() != 1 || rows[0].size() != 1 || !rows[0][0] ||
+          !kytestore::SystemUtil::ParseUnsigned(*rows[0][0], now) || !now)
         throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid SQL lease clock"}};
       clock_ = now;
     }

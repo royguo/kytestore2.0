@@ -204,7 +204,7 @@ The [repository rules](../AGENTS.md) cover shared types and protocols.
 每个用例 fork/exec **同一个 UT 二进制**，避免 Photon owner、SPDK 全局初始化、断言终止
 相互污染；目录 fixture 与输出日志分开。每例 180 秒超时，失败清理整个子进程组。
 `BUILD/ut-results-PID/` 保留逐例日志和 CSV。`blob_sdk` 覆盖同步和异步的最终状态、拒绝受理及延后完成。
-`ut/installed_consumer/` 通过独立的 `find_package(KyteStoreClient)` 验证纯 C 和 C++17 用户只链接 Blob SDK。
+`ut/sdk/installed_consumer/` 通过独立的 `find_package(KyteStoreClient)` 验证纯 C 和 C++17 用户只链接 Blob SDK。
 启用 Photon 时另用显式链接的内部 Chunk Client 验证单盘进程读写。
 
 ## Full local coverage gate

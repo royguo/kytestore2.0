@@ -46,7 +46,8 @@ Result SqlRootStore::Inventory(const InventoryPage& page, std::vector<InventoryE
     };
     if (row.size() != 12 || (row[3] && !number(3, port)) || port > UINT16_MAX || !row[4] || !number(5, expiry) ||
         !number(6, last_expiry) || !number(7, period) || period > LeasePolicy::kMaxIntervalSeconds ||
-        !number(10, now) || (row[8] && (!number(8, mode) || mode > unsigned(DiskAccess::Offline))))
+        (row[9] != "0" && row[9] != "1") || !number(10, now) ||
+        (row[8] && (!number(8, mode) || mode > unsigned(DiskAccess::Offline))))
       return {Code::kCorruption, "malformed inventory row"};
     if (row[11] != "primary") return {Code::kUnavailable, "inventory requires an authoritative metastore"};
     e.node = row[0].value_or("");

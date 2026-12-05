@@ -102,7 +102,48 @@ static void ReplayStopsAtRejectedRecord() {
   assert(reader.Visit(disk, 16, 18, resume).ok() && applied.size() == 18);
   for (size_t i = 0; i < applied.size(); ++i) assert(applied[i] == i + 1);
 }
+static void ReplacementReplay() {
+  const ChunkCreateProfile profile{4 * kPayloadBytes};
+  JournalRecord install{8, 17, kPayloadBytes, 23, ChunkStatus::Sealed, profile};
+  install.install = true;
+  install.unique_id = 120;
+  install.control.target = {7, install.length, install.seal_time};
+  std::optional<ChunkState> state;
+  for (unsigned variant = 0; variant < 4; ++variant) {
+    auto bad = install;
+    if (variant == 0) bad.replaces_unique_id = 3;
+    if (variant == 1) bad.control.target.size++;
+    if (variant == 2) bad.unique_id = 0;
+    if (variant == 3) bad.options.capacity = 0;
+    assert(ChunkJournalReader::Apply(state, bad).code == Code::kCorruption && !state);
+  }
+  assert(ChunkJournalReader::Apply(state, install).ok() && state->replacement && state->Object(17).generation == 120);
+  assert(ChunkJournalReader::Apply(state, install).code == Code::kCorruption && state->chunk_journal_sn == 8);
+  auto damage = install;
+  damage.install = false;
+  damage.chunk_journal_sn++;
+  damage.status.health = ReplicaHealth::BrokenReadOnly;
+  damage.read_limit = 0;
+  assert(ChunkJournalReader::Apply(state, damage).ok() && state->ReadableEnd() == 0);
+  auto replacement = install;
+  replacement.chunk_journal_sn += 2;
+  replacement.replaces_unique_id = install.unique_id;
+  replacement.unique_id++;
+  replacement.install = false;
+  for (unsigned variant = 0; variant < 4; ++variant) {
+    auto bad = replacement;
+    if (variant == 0) ++bad.control.target.revision;
+    if (variant == 1) ++bad.replaces_unique_id;
+    if (variant == 2) bad.unique_id = bad.replaces_unique_id;
+    if (variant == 3) ++bad.options.capacity;
+    assert(ChunkJournalReader::Apply(state, bad).code == Code::kCorruption);
+    assert(state->unique_id == 120 && state->chunk_journal_sn == 9 && state->ReadableEnd() == 0);
+  }
+  assert(ChunkJournalReader::Apply(state, replacement).ok() && state->unique_id == 121 && state->WasSealed());
+  assert(state->chunk_journal_sn == 10 && state->ReadableEnd() == kPayloadBytes && state->Object(17).generation == 121);
+}
 int Entry(int, char**) {
+  ReplacementReplay();
   ReplayDamagedSuffix();
   ReplayStopsAtRejectedRecord();
   return 0;

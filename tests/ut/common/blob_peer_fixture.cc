@@ -1,5 +1,6 @@
 #include "blob_peer_fixture.h"
 
+#include <cassert>
 #include <stdexcept>
 #include <thread>
 
@@ -15,13 +16,16 @@ using MapWire = kyte::protocol::MetaIoWire;
 using Root = kyte::root::RootWire;
 using Socket = kyte::protocol::ControlSocket;
 
-BlobPeers::BlobPeers(Fault fault, std::string data, Acknowledge acknowledge, std::optional<CodedImage> image)
+BlobPeers::BlobPeers(Fault fault, std::string data, Acknowledge acknowledge, std::optional<CodedImage> image,
+                     std::optional<PrivateGroups> groups)
     : acknowledge_(std::move(acknowledge)),
       image_(std::move(image)),
+      groups_(std::move(groups)),
       fault_(fault),
       data_(std::move(data)),
       append_calls_(image_ ? image_->units.size() : 2),
       disks_(append_calls_.size()) {
+  if (groups_ && (!groups_->group_bytes || data_.empty())) throw std::invalid_argument("invalid private group image");
   for (size_t i = 0; i < disks_.size(); ++i) {
     if (!disks_[i].Start("127.0.0.1", 0, image_ ? 2 : 4, [this, i](int fd, unsigned) { Disk(fd, i); }).ok())
       throw std::runtime_error("start mock disk");
@@ -224,6 +228,7 @@ kyte::meta::ChunkPlan BlobPeers::WritePlan(BlobId blob, kyte::meta::ChunkKey key
   plan.key = key;
   plan.writer_epoch = 1;
   plan.capacity_bytes = plan.unit_capacity_bytes = small ? data_.size() : 65536;
+  if (groups_) plan.capacity_bytes = plan.unit_capacity_bytes = groups_->group_bytes;
   plan.replica_count = small ? 1 : 2;
   if (image_) {
     plan.replica_type = ReplicaType::EcAw;
@@ -251,7 +256,10 @@ void BlobPeers::WriterReply(int fd, const MapWire::Header& h, std::string_view i
   using Op = MapWire::Op;
   RowWriter body;
   body(kyte::meta::Status{}, uint32_t{0});
-  if (h.op == Op::Stat && reject_stat_) {
+  RowReader script_input(input);
+  if (groups_ && groups_->reply(*this, h, script_input, body)) {
+    assert(script_input.bytes.empty());
+  } else if (h.op == Op::Stat && reject_stat_) {
     ++map_reads_;
     body.data.clear();
     body(kyte::meta::Status{KYTESTORE_BUSY, "inspection temporarily busy"}, uint32_t{0});
@@ -396,6 +404,13 @@ void BlobPeers::Disk(int fd, size_t i) {
     std::string body;
     bool corrupt = false;
     auto reply = Codec::ResponseHeader(h);
+    auto unit_bytes = [&]() -> std::string_view {
+      if (image_) return image_->units.at(i);
+      if (!groups_) return data_;
+      const auto id = Codec::Decode(h, Slot::ChunkId);
+      if (!id || id - 1 > (data_.size() - 1) / groups_->group_bytes) return {};
+      return std::string_view(data_).substr((id - 1) * groups_->group_bytes, groups_->group_bytes);
+    };
     if (op == wire::Operation::BindTarget) {
       if (len > Codec::kMaxTargetBytes) return;
       body.resize(len);
@@ -414,6 +429,7 @@ void BlobPeers::Disk(int fd, size_t i) {
       if (i) return;  // Drop this connection before performing any physical work.
       continue;       // The other target processes the notification without sending a reply.
     } else if (op == wire::Operation::Create) {
+      ++creates_;
       Codec::Encode(reply, Slot::CreatedUid, i + 1);
     } else if (op == wire::Operation::Info && fault_ == Fault::DiskRetryStorm) {
       ++disk_probes_;
@@ -426,9 +442,9 @@ void BlobPeers::Disk(int fd, size_t i) {
     } else if (op == wire::Operation::Append) {
       ++append_calls_[i];
       const auto at = Codec::Decode(h, Slot::Offset);
-      const std::string_view expected = image_ ? image_->units.at(i) : data_;
+      const auto expected = unit_bytes();
       if (Codec::Decode(h, Slot::UniqueId) != i + 1 || at > expected.size() || len > expected.size() - at ||
-          (!image_ && (at || len != expected.size())))
+          (!image_ && !groups_ && (at || len != expected.size())))
         return;
       body.resize(len);
       if (!Socket::Transfer(fd, body, false, deadline) || body != expected.substr(at, len)) return;
@@ -456,8 +472,8 @@ void BlobPeers::Disk(int fd, size_t i) {
       const auto at = Codec::Decode(h, Slot::Offset);
       const auto uid = Codec::Decode(h, Slot::UniqueId);
       const bool replaced = fault_ == Fault::MultiReadNewMap && map_reads_ > 1 && uid == i + 11;
-      const auto& source = image_ ? image_->units.at(i) : data_;
-      if (Codec::Decode(h, Slot::ChunkId) != 1 || (uid != i + 1 && !replaced) || at > source.size() ||
+      const auto source = unit_bytes();
+      if ((!groups_ && Codec::Decode(h, Slot::ChunkId) != 1) || (uid != i + 1 && !replaced) || at > source.size() ||
           len > source.size() - at)
         return;
       if (fault_ == Fault::SlowDisk) {

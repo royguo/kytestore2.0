@@ -9,37 +9,12 @@
 namespace kytestore::tests::ec_repair {
 using kyte::protocol::RsDecoder;
 
-// Independent bitwise polynomial oracle for the six systematic and three parity shards.
-static uint8_t Product(unsigned a, unsigned b) {
-  unsigned polynomial = 0;
-  for (unsigned i = 0; i < 8; ++i)
-    if ((b >> i) & 1) polynomial ^= a << i;
-  for (int i = 14; i >= 8; --i)
-    if ((polynomial >> i) & 1) polynomial ^= 0x11dU << (i - 8);
-  return uint8_t(polynomial);
-}
-void Encode(std::array<std::string, 9>& shards, size_t bytes) {
-  for (size_t i = 0; i < 9; ++i) shards[i].resize(bytes);
-  for (size_t i = 0; i < 6; ++i)
-    for (size_t j = 0; j < bytes; ++j) shards[i][j] = char((j * 37) ^ (i * 17 + j / 13));
-  for (size_t i = 6; i < 9; ++i)
-    for (size_t j = 0; j < 6; ++j) {
-      unsigned inverse = 1;
-      while (Product(inverse, i ^ j) != 1) ++inverse;
-      for (size_t k = 0; k < bytes; ++k) shards[i][k] ^= char(Product(inverse, uint8_t(shards[j][k])));
-    }
-}
 void DynamicGeometry(size_t data, size_t parity) {
   constexpr size_t length = 19;
   std::vector<std::string> shards(data + parity, std::string(length, 0));
   for (size_t i = 0; i < data; ++i)
     for (size_t j = 0; j < length; ++j) shards[i][j] = char(i * 31 + j * 17);
-  for (size_t row = data; row < shards.size(); ++row)
-    for (size_t column = 0; column < data; ++column) {
-      unsigned factor = 1;
-      while (Product(factor, row ^ column) != 1) ++factor;
-      for (size_t j = 0; j < length; ++j) shards[row][j] ^= char(Product(factor, uint8_t(shards[column][j])));
-    }
+  for (size_t row = data; row < shards.size(); ++row) shards[row] = Parity(std::span(shards).first(data), row - data);
   std::vector<uint16_t> rows;
   for (size_t i = parity; i < shards.size(); ++i) rows.push_back(i);
   for (size_t target = 0; target < parity; ++target) {
@@ -69,12 +44,7 @@ void TailIntegrity() {
   // Two incorrect but locally coherent data rows require replacing both.
   const kytestore::EcLayout two_parities{2, 2, 8};
   std::vector<std::string> four{"abcd", std::string("efg\0", 4), std::string(4, 0), std::string(4, 0)};
-  for (size_t row = 2; row < 4; ++row)
-    for (size_t col = 0; col < 2; ++col) {
-      unsigned factor = 1;
-      while (Product(factor, row ^ col) != 1) ++factor;
-      for (size_t j = 0; j < 4; ++j) four[row][j] ^= char(Product(factor, uint8_t(four[col][j])));
-    }
+  for (size_t row = 2; row < 4; ++row) four[row] = Parity(std::span(four).first(2), row - 2);
   four[0][1] ^= 7;
   four[1][2] ^= 1;
   const std::array<uint16_t, 4> rows{0, 1, 2, 3};

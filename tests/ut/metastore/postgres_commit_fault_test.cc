@@ -39,7 +39,39 @@ static void CommitDecision(std::string state, Code expected, Code cause) {
     assert(writes == 1 && commits == 1 && peer.connections == 2);
   }
 }
+static void RetireDirtyLease(bool fail_rollback) {
+  std::atomic<unsigned> rollbacks{0}, resets{0}, reads{0};
+  postgres_peer::Peer peer([&](std::string_view sql, const postgres_peer::Parameters&) -> postgres_peer::Reply {
+    if (sql.starts_with("BEGIN ")) return {"BEGIN"};
+    if (sql == "ROLLBACK") {
+      const bool lose_reply = ++rollbacks == 1 && fail_rollback;
+      return {"ROLLBACK", {}, {}, lose_reply};
+    }
+    if (sql == "DISCARD ALL") {
+      const bool lose_reply = ++resets == 1 && !fail_rollback;
+      return {"DISCARD ALL", {}, {}, lose_reply};
+    }
+    assert(sql == "SELECT 17");
+    ++reads;
+    return {"SELECT 1", {{"17"}}};
+  });
+  auto options = peer.Options();
+  options.pool_wait = std::chrono::milliseconds(10);
+  SqlPool pool(options, SqlPool::Isolation::Serializable);
+  std::unique_ptr<SqlSession> held, next;
+  assert(pool.Acquire(held).ok() && held->Begin().ok());
+  assert(pool.Acquire(next).code == Code::kBusy && !next && pool.Stats().timeouts == 1);
+  assert(pool.Saturated() && pool.Stats().active == 1);
+  held.reset();  // The lease destructor must retire the socket if either cleanup step loses its reply.
+  assert(!pool.Saturated() && pool.Stats().active == 0 && rollbacks == 1 && resets == unsigned(!fail_rollback));
+  assert(pool.Acquire(next).ok());
+  SqlRows rows;
+  assert(next->Query("SELECT 17", {}, rows).ok() && rows.size() == 1 && rows[0][0] == "17");
+  assert(reads == 1 && peer.connections == 2);
+}
 int Entry(int, char**) {
+  RetireDirtyLease(false);
+  RetireDirtyLease(true);
   CommitDecision("40001", Code::kBusy, Code::kConflict);
   CommitDecision("40P01", Code::kBusy, Code::kConflict);
   CommitDecision("55P03", Code::kBusy, Code::kOk);
