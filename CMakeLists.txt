@@ -56,13 +56,17 @@ include(CTest)
 include(GNUInstallDirs)
 set(KYTE_INSTALL_TOOLSDIR "${CMAKE_INSTALL_BINDIR}" CACHE STRING "Operator tool installation directory")
 option(KYTE_ENABLE_FAULT_INJECTION "Compile deterministic fault hooks (test/chaos builds only)" OFF)
-option(KYTE_ENABLE_COVERAGE "Instrument our production code for GCC coverage" OFF)
+option(KYTE_ENABLE_COVERAGE "Instrument C and C++ targets for line coverage" OFF)
 if(KYTE_ENABLE_COVERAGE)
-  if(NOT CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
-    message(FATAL_ERROR "Coverage currently requires GCC/gcov")
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    add_compile_options(--coverage -O0 -g -fprofile-update=atomic)
+    add_link_options(--coverage)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    add_compile_options(--coverage -O0 -gline-tables-only -fprofile-update=atomic)
+    add_link_options(--coverage)
+  else()
+    message(FATAL_ERROR "Coverage requires GCC/gcov or Clang/LLVM")
   endif()
-  add_compile_options(--coverage -O0 -g -fprofile-update=atomic)
-  add_link_options(--coverage)
 endif()
 
 # Private build dependencies for servers, SDK implementation and in-tree tools.
@@ -167,7 +171,7 @@ install(FILES README.md CONTRIBUTING.md LICENSE THIRD_PARTY.md TODO.md DESTINATI
 install(DIRECTORY docs releases assets DESTINATION . COMPONENT ServerDocs
         PATTERN ".gitkeep" EXCLUDE PATTERN "docs/discussion" EXCLUDE PATTERN "docs/discussions" EXCLUDE)
 install(FILES tools/aiops/skills.md DESTINATION aiops COMPONENT ServerDocs)
-foreach(guide_dir IN ITEMS tools benchmarks tests)
+foreach(guide_dir IN ITEMS tools tools/bench_tool tests)
   install(FILES "${guide_dir}/README.md" DESTINATION "${guide_dir}" COMPONENT ServerDocs)
 endforeach()
 set(kyte_client_config_dir "${CMAKE_INSTALL_LIBDIR}/cmake/KyteStoreClient")
@@ -411,10 +415,10 @@ if(KYTE_ENABLE_SPDK)
   add_executable(kyte_spdk_demo tools/spdk_chunk_demo.cc)
   target_link_libraries(kyte_spdk_demo PRIVATE kyte_spdk)
   # Photon's exported sys/socket.h is C++-only. Keep its include path out of the C decoder.
-  add_library(kyte_image_identity OBJECT tools/chunk_tools/image_identity.c)
+  add_library(kyte_image_identity OBJECT tools/chunk_tool/image_identity.c)
   target_include_directories(kyte_image_identity SYSTEM PRIVATE "${SPDK_ROOT}" "${SPDK_ROOT}/include")
-  add_executable(chunk_tools tools/chunk_tools/main.cc tools/chunk_tools/offline.cc
-    tools/chunk_tools/online.cc tools/chunk_tools/status.cc $<TARGET_OBJECTS:kyte_image_identity>)
+  add_executable(chunk_tools tools/chunk_tool/main.cc tools/chunk_tool/offline.cc
+    tools/chunk_tool/online.cc tools/chunk_tool/status.cc $<TARGET_OBJECTS:kyte_image_identity>)
   target_include_directories(chunk_tools SYSTEM PRIVATE "${SPDK_ROOT}" "${SPDK_ROOT}/include")
   target_link_libraries(chunk_tools PRIVATE kyte_spdk CURL::libcurl)
   set_target_properties(kytestore_chunkserver chunk_tools kyte_chunk_demo kyte_spdk_demo
@@ -467,9 +471,8 @@ endif()
 
 
 add_subdirectory(plugins)
-add_subdirectory(tools)
 option(KYTE_BUILD_BENCHMARKS "Build specialist research benchmark drivers" ON)
-add_subdirectory(benchmarks)
+add_subdirectory(tools)
 add_subdirectory(tests)
 
 get_property(kytestore_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)

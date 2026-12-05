@@ -14,17 +14,17 @@ Run from an unpacked KyteStore package, or build the four named CMake targets an
 ```sh
 p=output/release/server
 mkdir -p /data00/kyte-calibration-empty
-"$p/benchmarks/chunk_bench" local --directory /data00/kyte-calibration-empty --threads 4 --io-depth 32 --iterations 64 --bytes 65536
+"$p/tools/bench_tool/chunk_bench" local --directory /data00/kyte-calibration-empty --threads 4 --io-depth 32 --iterations 64 --bytes 65536
 export KYTE_ROOTSERVER_ENDPOINTS=10.0.0.1:17000
-"$p/benchmarks/rs_bench" discover --workers 16 --operations 1000
-"$p/benchmarks/ms_bench" create --workers 16 --operations 100
-"$p/benchmarks/ms_bench" groups uaw4_2 8 32 --drain-seals
-"$p/benchmarks/chunk_bench" append --endpoint 10.0.0.2:19000 --first-id 9000000000 --bytes 4096 --workers 4 --operations 128
-"$p/benchmarks/blob_bench" pread --layout ec-uaw --data 4 --parity 2 --stripe 262144 --bytes 65536 --working-set 64 --workers 8 --operations 200 --verify after
+"$p/tools/bench_tool/rs_bench" discover --workers 16 --operations 1000
+"$p/tools/bench_tool/ms_bench" create --workers 16 --operations 100
+"$p/tools/bench_tool/ms_bench" groups uaw4_2 8 32 --drain-seals
+"$p/tools/bench_tool/chunk_bench" append --endpoint 10.0.0.2:19000 --first-id 9000000000 --bytes 4096 --workers 4 --operations 128
+"$p/tools/bench_tool/blob_bench" pread --layout ec-uaw --data 4 --parity 2 --stripe 262144 --bytes 65536 --working-set 64 --workers 8 --operations 200 --verify after
 ```
 
 Remote workloads are closed-loop. Each worker has one logical call outstanding. `--operations` is per worker. Run successive tests at the same block size with increasing worker counts. Compare successful logical throughput and P99 latency with disk, network and MS counters. Choose the lowest concurrency that meets throughput within the deployment latency budget. `blob_bench` also accepts `--io-threads`, `--max-inflight` and `--timeout-ms` to vary SDK resources independently of application callers.
 
-Remote drivers accept `--seed`, `--fault-ppm`, `--delay-ppm` and `--delay-us`. Probabilities range from 0 to 1,000,000. A selected fault drops the operation at the generator before dispatch. A selected delay contributes to measured latency. Actual server faults use the [chaos suites](../tests/README.md). JSON output reports successful calls, logical bytes, injected skips, observed errors and P50/P99 in microseconds. Any unexpected RPC result or byte mismatch exits nonzero. PRead verifies every measured read by default. Use `--verify after` to compare the entire prepared working set outside the timed interval. Every successful Append is read back after measurement. Specialized local and Group workloads accept their own options and report phase-specific results.
+Remote drivers accept `--seed`, `--fault-ppm`, `--delay-ppm` and `--delay-us`. Probabilities range from 0 to 1,000,000. A selected fault drops the operation at the generator before dispatch. A selected delay contributes to measured latency. Actual server faults use the [chaos suites](../../tests/README.md). JSON output reports successful calls, logical bytes, injected skips, observed errors and P50/P99 in microseconds. Any unexpected RPC result or byte mismatch exits nonzero. PRead verifies every measured read by default. Use `--verify after` to compare the entire prepared working set outside the timed interval. Every successful Append is read back after measurement. Specialized local and Group workloads accept their own options and report phase-specific results.
 
 The complete package also installs the specialized native benchmarks built for its enabled engines, and the metastore comparison driver. Source-tree Python campaigns for comparing revisions or launching CI fixtures are kept alongside the drivers in this directory. Optional comparison backends for metastore_bench require their respective database clients.

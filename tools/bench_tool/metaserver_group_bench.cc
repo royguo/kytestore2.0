@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <thread>
 
-#include "../tests/ut/metaserver_fixture.h"
+#include "../../tests/ut/metaserver_fixture.h"
 #include "common/system_util.h"
 #include "metaserver/sql_store.h"
 

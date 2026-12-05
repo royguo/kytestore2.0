@@ -950,7 +950,11 @@ static void ClosePublishedTail(const MetaStoreOptions& config, TailInspection in
   begin_count = &begins;
   lose_commit_reply = !damaged;
   if (background.valid()) start.arrive_and_wait();
-  const auto status = RetrySerialization([&] { return f.a->CloseHandle(operation, progress, closed); });
+  const auto status = RetrySerialization([&] {
+    // Count the successful serialization attempt independently of transactions PostgreSQL aborted.
+    begins = 0;
+    return f.a->CloseHandle(operation, progress, closed);
+  });
   begin_count = nullptr;
   if (background.valid()) background.get();
   if (damaged) {

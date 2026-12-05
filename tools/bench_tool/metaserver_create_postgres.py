@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/chaos"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/chaos"))
 from cluster_chaos import Cluster, postgres_fixture
 
 

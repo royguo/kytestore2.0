@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Use the same compiler and dependency prefixes for the test and release builds.
 set -euo pipefail
-mode=${1:?Usage: build-linux.sh tests|install|bundle DEPENDENCY_DIR BUILD_DIR [OUTPUT_DIR]}
+mode=${1:?Usage: build-linux.sh tests|coverage|install|bundle DEPENDENCY_DIR BUILD_DIR [OUTPUT_DIR]}
 deps=${2:?Specify the compiled dependency directory}
 build=${3:?Specify the build directory}
 recorded=$(cat -- "$deps/cxx-stdlib")
@@ -32,8 +32,15 @@ case "$mode" in
         # The full UT runs the Blob workload driver against local services to verify both read sizes.
         # Building the UT target pulls in this driver through its target dependency.
         cmake -S . -B "$build" -DBUILD_TESTING=ON -DKYTE_BUILD_BENCHMARKS=ON \
-            -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_TEST_POSTGRES_INTEGRATION=ON
+            -DKYTE_TEST_BASIC_ONLY=OFF -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_TEST_POSTGRES_INTEGRATION=ON
         cmake --build "$build" --parallel "$jobs" --target kytestore_ut
+        python3 tests/ut/with_postgres.py ctest --test-dir "$build" --output-on-failure --no-tests=error --output-junit ut.xml
+        ;;
+    coverage)
+        cmake -S . -B "$build" "${options[@]}" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
+            -DKYTE_ENABLE_COVERAGE=ON -DKYTE_TEST_BASIC_ONLY=ON -DKYTE_ENABLE_FAULT_INJECTION=ON \
+            -DKYTE_TEST_POSTGRES_INTEGRATION=OFF -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_BUILD_BENCHMARKS=OFF
+        cmake --build "$build" --parallel "$jobs" --target kytestore_ut kytestore_bundle_targets
         ;;
     install|bundle)
         output=${4:?Specify the output directory}

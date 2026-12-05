@@ -21,9 +21,9 @@
 #include <thread>
 
 #ifdef KYTE_HAS_PHOTON
-#include "../src/client/sdk_runtime.h"
+#include "../../src/client/sdk_runtime.h"
 #endif
-#include "../src/metaserver/blob_rpc.h"
+#include "../../src/metaserver/blob_rpc.h"
 #include "common/io_deadline.h"
 #include "common/system_util.h"
 #include "metaserver/group_grant_policy.h"

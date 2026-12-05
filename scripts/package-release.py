@@ -83,7 +83,7 @@ def dependencies(binary, env, stdlib):
 
 
 def binaries(stage):
-    for directory in ("bin", "tools", "benchmarks", "libs"):
+    for directory in ("bin", "tools", "tools/bench_tool", "libs"):
         subdir = stage / directory
         if subdir.is_dir():
             yield from filter(is_elf, sorted(subdir.iterdir()))
@@ -113,7 +113,7 @@ def bundle_libraries(build, stage, profile, stdlib):
                     target.symlink_to(real.name)
                 copied[name] = source
     for binary in binaries(stage):
-        relative = "$ORIGIN" if binary.parent == lib else "$ORIGIN/../libs"
+        relative = "$ORIGIN" if binary.parent == lib else "$ORIGIN/" + os.path.relpath(lib, binary.parent)
         if output("patchelf", "--print-rpath", binary) != relative:
             subprocess.run(["patchelf", "--set-rpath", relative, binary], check=True)
     return copied
@@ -158,7 +158,7 @@ def verify(stage, role, version, stdlib):
         subprocess.run([stage / "tools" / name, "--parse-only", "--name=engine-load", "--filename=check",
                         "--size=4k", "--rw=read"], env=CLEAN_ENV, check=True)
     for name in ("chunk_bench", "ms_bench", "rs_bench", "blob_bench"):
-        subprocess.run([stage / "benchmarks" / name, "--help"], env=CLEAN_ENV, check=True)
+        subprocess.run([stage / "tools/bench_tool" / name, "--help"], env=CLEAN_ENV, check=True)
     subprocess.run([stage / "aiops/aiops", "capabilities"], env=CLEAN_ENV, check=True)
     if (stage / "bin/kytestore_rootserver").is_file():
         subprocess.run([stage / "bin/kytestore_rootserver", "--help"], env=CLEAN_ENV, check=True)
@@ -222,8 +222,12 @@ def notices(stage, cache, libs, role):
         llvm = re.search(r"(.*/usr)/lib/llvm-(\d+)/", str(source))
         if llvm and soname in ("libc++.so.1", "libc++abi.so.1", "libunwind.so.1"):
             prefix = {"libc++.so.1": "libc++1", "libc++abi.so.1": "libc++abi1", "libunwind.so.1": "libunwind"}[soname]
-            package = f"{prefix}-{llvm[2]}"
-            notice(package, Path(llvm[1]) / "share/doc" / package / "copyright")
+            base = f"{prefix}-{llvm[2]}"
+            docs = Path(llvm[1]) / "share/doc"
+            # Ubuntu 24.04 renamed the runtime packages during the time64 transition.
+            package = next((name for name in (base, base + "t64") if (docs / name / "copyright").is_file()
+                            or (provided and (provided / name).is_dir())), base)
+            notice(package, docs / package / "copyright")
         else:
             package = ""
             if shutil.which("dpkg-query"):
@@ -331,8 +335,8 @@ def stage_package(build, cache, stage, role, version, profile, arch, stdlib, sou
         "symlinks": {str(p.relative_to(stage)): os.readlink(p) for p in sorted(stage.rglob("*")) if p.is_symlink()},
     }
     if role == "server":
-        manifest.update(backend="spdk-aio", tools=sorted(p.name for p in (stage / "tools").iterdir() if os.access(p, os.X_OK)),
-                        benchmarks=sorted(p.name for p in (stage / "benchmarks").iterdir() if os.access(p, os.X_OK)),
+        manifest.update(backend="spdk-aio", tools=sorted(p.name for p in (stage / "tools").iterdir() if p.is_file() and os.access(p, os.X_OK)),
+                        benchmarks=sorted(p.name for p in (stage / "tools/bench_tool").iterdir() if p.is_file() and os.access(p, os.X_OK)),
                         aiops="aiops/aiops", agent_guide=AGENT_GUIDE, documentation=DOCS_INDEX,
                         servers=list(SERVERS), demos=["kyte_chunk_demo", "kyte_spdk_demo"],
                         runtime_data={"openssl_config_for_minimal_hosts": "share/kytestore/openssl.cnf",

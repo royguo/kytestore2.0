@@ -648,8 +648,9 @@ class Cluster {
     OpenWriterWithRetry(stalled, extent);
     Write(extent, payload.substr(0, 256U << 10), 0);
     Ok(extent.Close());
-    VerifySharedCooldown(stalled, payload.substr(0, 4096));
+    // Measure the healthy four-column plan before the cooldown case suspends a source disk.
     VerifyPlannedRead(stalled, payload.substr(17, (256U << 10) - 36));
+    VerifySharedCooldown(stalled, payload.substr(0, 4096));
     degraded(stalled, 0, {0, 1}, 0, payload.substr(0, 256U << 10));
     BlobId snapshot;
     Ok(sdk_.CreateBlob({2 * stripe, ReplicaType::EcUaw, "snapshot-tail", {5, 2, 5 * 32768}}, snapshot));

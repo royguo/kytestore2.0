@@ -7,7 +7,7 @@
 #include <thread>
 #include <vector>
 
-#include "../src/client/chunk_rpc_queue.h"
+#include "../../src/client/chunk_rpc_queue.h"
 
 namespace kytestore::bench {
 struct Request {

@@ -19,7 +19,7 @@ Build Photon, protobuf and Snappy with the same C++ standard library as every Ky
 Run the following commands from the repository root on Ubuntu 24.04 x86-64. Install the host packages and build the pinned dependencies once. The dependency builder expects an empty destination.
 
 ```sh
-sudo bash scripts/ci/install-ubuntu-deps.sh
+sudo bash scripts/ci/install-ubuntu-deps.sh --with-tests
 deps="$HOME/.local/kytestore-deps"
 CMAKE_BUILD_PARALLEL_LEVEL=8 bash scripts/ci/build-ut-deps.sh "$deps"
 ```
@@ -32,11 +32,11 @@ export LIBAIO_LIBRARY="/usr/lib/$(gcc -print-multiarch)/libaio.so"
 export PKG_CONFIG_PATH="$SPDK_ROOT/dpdk/build/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 export KYTE_LICENSE_DIR="$deps/licenses"
 export KYTE_BUILD_DIR="$PWD/build-release"
-cmake -S . -B "$KYTE_BUILD_DIR" -G Ninja -DBUILD_TESTING=OFF \
-  -DCMAKE_PREFIX_PATH="$deps/prefix" -DKYTE_URING_LIBRARY="$deps/prefix/lib/liburing.so"
+export CMAKE_GENERATOR=Ninja
+export CMAKE_PREFIX_PATH="$deps/prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ```
 
-The last command prepares the CMake cache used by both `./build.sh` and `./build.sh --install-only`. Keep the dependency paths available when running a host-linked installation. Use a separate build directory for a different compiler or standard library. [Build and install](../../README.md#build-from-source)
+These paths apply to both the unit-test and production build trees. Run `./build.sh` as a regular user to start a private PostgreSQL instance and run the full local UT before packaging. Pass additional native dependency paths after `--` to apply them to both trees. Keep the dependency paths available when running a host-linked installation. Use a separate build directory for a different compiler or standard library. [Build and install](../../README.md#build-from-source)
 
 ## Prerequisites
 
@@ -52,7 +52,7 @@ On x86 with SSE4.2, builds with the ISA-L CRC header and library also use its ru
 
 ## RootServer
 
-Install `libpq-dev` for RS and MS and `libsystemd-dev` for native process journal access. Direct CMake builds, `build.sh` and CI enable PostgreSQL. The test dependency installer also provides the PostgreSQL server and client programs for disposable integration tests. An optional MySQL connector build requires `-DKYTE_ENABLE_MYSQL=ON` and its development libraries. [RootServer deployment](rootserver.md) · [Test guide](../../tests/README.md)
+Install `libpq-dev` for RS and MS and `libsystemd-dev` for native process journal access. Direct CMake builds and `build.sh` enable PostgreSQL. The hosted coverage build compiles the PostgreSQL backend. The test dependency installer also provides the PostgreSQL server and client programs for disposable integration tests. An optional MySQL connector build requires `-DKYTE_ENABLE_MYSQL=ON` and its development libraries. [RootServer deployment](rootserver.md) · [Test guide](../../tests/README.md)
 
 ## Relocatable Linux bundle
 
@@ -74,7 +74,7 @@ bash scripts/ci/build-linux.sh bundle "$deps" "$PWD/build-release-$runtime" "$PW
 
 | Distribution | Release archive for v2.0.1 on x86-64 | Installed contents |
 | --- | --- | --- |
-| Server | `output/release/server/kytestore-server-rel-v2.0.1-x86_64-libcxx.tar.gz` | `bin/` with CS, MS and RS, `libs/` with their runtime dependencies, `tools/`, `benchmarks/`, the agent guide in `aiops/skills.md`, the architecture overview in `README.md` and the `docs/` and `releases/` directories |
+| Server | `output/release/server/kytestore-server-rel-v2.0.1-x86_64-libcxx.tar.gz` | `bin/` with CS, MS and RS, `libs/` with their runtime dependencies, `tools/` with native workloads in `tools/bench_tool/`, the agent guide in `aiops/skills.md`, the architecture overview in `README.md` and the `docs/` and `releases/` directories |
 | SDK | `output/release/sdk/kytestore-sdk-rel-v2.0.1-x86_64-libcxx.tar.gz` | Public C and C++ Blob headers under `include/`, SDK and transport runtime under `libs/`, the CMake package under `share/KyteStoreClient/cmake/`, examples and notices |
 
 For `libstdcxx`, both filenames end in `-libstdcxx.tar.gz`. The output profile points to the latest successful pair. Choose a second `--output` directory to keep both variants directly accessible. Debug uses `output/debug/{server,sdk}/`, the `dbg` filename marker and retains debug symbols. Each build stages and checks both packages before switching the profile to the new pair. Each role directory also contains its unpacked files. The adjacent `.tar.gz.sha256` verifies the transfer. Inside each archive, `SHA256SUMS` covers its files and `manifest.json` records the release, role, C++ runtime and source revision. Service binaries accept `--version`. The SDK exposes `KYTESTORE_VERSION_STRING` in `<kytestore/version.h>`. Library SONAMEs and protocol versions follow their own ABI rules.
