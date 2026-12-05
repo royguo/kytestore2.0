@@ -1,5 +1,9 @@
 # KyteStore documentation
 
+RootServer keeps the service and disk directory. MetaServer manages Blob names, writer leases and Chunk Group mappings. An SDK with a cached mapping reads or appends directly to ChunkServers. [Architecture diagram](../README.md#architecture)
+
+The Server package keeps this directory tree intact. From the installation root, give an operator agent `aiops/skills.md` for terminal workflows. The source checkout keeps the same guide at `tools/aiops/skills.md`.
+
 | Area | What to look for |
 |---|---|
 | [System design and guides](design/README.md) | The Blob SDK, control-plane services, Chunk storage and repair, and build instructions |

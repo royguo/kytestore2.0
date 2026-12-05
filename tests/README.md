@@ -8,9 +8,8 @@ Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AI
 |---|---|---|
 | `ut/` | Deterministic unit and integration tests | `kytestore_ut` |
 | `chaos/` | Injected faults, process crashes and recovery | The five independent targets below |
-| `benchmarks/` | Repeatable performance measurements | `tests/benchmarks/run.py` |
-| `tools/` | Operator commands and fio SDK engine on a real loopback cluster | `kytestore_ut --case operator_tools` through the PostgreSQL fixture |
-| `experiments/` | Short-lived hardware, allocator and I/O studies | Build with `KYTE_BUILD_EXPERIMENTS=ON` |
+| [../benchmarks/](../benchmarks/README.md) | Independent performance drivers | `chunk_bench`, `ms_bench`, `rs_bench`, `blob_bench` |
+| `tools/` | Operator commands, AIOps plans, both fio engines and all four benchmark entry points on a real loopback cluster | `kytestore_ut --case operator_tools` through the PostgreSQL fixture |
 
 Pushes to `main` and pull requests run the full unit suite, each module's chaos checks, the installed SDK examples and three real-cluster scenarios covering cold restart, an acknowledged writer crash and a returning disk. The daily run at 03:23 UTC, manual runs and release tags exercise all 20 cluster fault patterns on each of the three layouts, the default Chunk boundary and the scale-directory check. [CI workflow](../.github/workflows/ci.yml)
 
@@ -118,7 +117,7 @@ Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-
 
 ## Other test suites
 
-Build `metastore_bench` or run `python3 tests/benchmarks/metastore_bench.py --help` to compare durable catalog
+Build `metastore_bench` or run `python3 benchmarks/metastore_bench.py --help` to compare durable catalog
 transactions. PostgreSQL is the default. Explicit engine selection remains available for comparative experiments. Every measured trial verifies its catalog, replay receipts, transactional rollback and read snapshots. [Setup, commands and results](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metastore.md)
 
 Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to exercise schema verification, serialization and connection reuse. The PostgreSQL integration also exercises ambiguous commits and the network Blob path. [Schema tests](ut/metastore_test.cc) · [PostgreSQL tests](ut/postgres_metastore_test.cc)
@@ -126,7 +125,7 @@ Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to
 开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/storage-engines.md#chunk-io-engines)
 
 ```sh
-python3 tests/benchmarks/run.py chunkserver --mode io-engines --trials 6 \
+python3 benchmarks/run.py chunkserver --mode io-engines --trials 6 \
   --build-dir build-engines --data-dir "$KYTE_TEST_DATA" --output /tmp/kyte-io-engines
 ```
 
@@ -135,7 +134,7 @@ The MS performance suite uses a dedicated PostgreSQL primary. The cluster perfor
 修复的独立覆盖包括纯 EC 编解码 `ec_repair`、mock Client 与持久化目录 `chunk_repair`、两个 SPDK AIO 进程的 `replica_repair_process`。运行性能对照可使用统一入口，结果写入 `repair.json`。
 
 ```bash
-python3 tests/benchmarks/run.py chunkserver --mode repair --backend spdk-aio \
+python3 benchmarks/run.py chunkserver --mode repair --backend spdk-aio \
   --build-dir build-release --data-dir "$KYTE_TEST_DATA" --output /tmp/repair-results \
   --trials 3 --repair-mib 128 --ec-shard-mib 8 --repair-io-mib-per-second 64
 ```
@@ -143,7 +142,7 @@ python3 tests/benchmarks/run.py chunkserver --mode repair --backend spdk-aio \
 巡检性能对照使用 `--mode scrub`。同一进程交替启停巡检，同时运行 4 KiB SDK Read 与 Append，每轮校验写入数据和实际扫描页数。
 
 ```bash
-python3 tests/benchmarks/run.py chunkserver --mode scrub --backend spdk-aio \
+python3 benchmarks/run.py chunkserver --mode scrub --backend spdk-aio \
   --build-dir build-release --data-dir "$KYTE_TEST_DATA" --output /tmp/scrub-results --trials 3
 ```
 
@@ -159,11 +158,12 @@ python3 tests/chaos/run.py chunkserver --scrub-only --build-dir build-release \
 
 ## 构建与执行
 
-启用 SPDK 的统一 UT 会运行 `chunk_tools_process`，使用两块独立的 AIO 测试盘验证在线检查、修复和离线检查。发布包另有两项独立验收，用调用方提供的临时目录创建测试数据。第一项依赖 Linux bubblewrap、C 编译器和 sha256sum。第二项使用非特权用户启动，通过 sudo 在私有挂载命名空间挂载新建的 32 MiB ext4 镜像，验证真实满盘和重启。
+The SPDK unit suite runs `chunk_tools_process` against two independent AIO disks. Package acceptance also compiles C and C++ consumers against the extracted SDK and exercises the matching server. The isolated server test uses bubblewrap, a C compiler and sha256sum. The filesystem-full test uses sudo to mount a private 32 MiB ext4 image and verifies recovery after restart.
 
 ```sh
-python3 tests/ut/run_release_bundle.py "$UNPACKED_RELEASE" "$SCRATCH_DIR"
-tests/chaos/run-meta-enospc.sh "$UNPACKED_RELEASE/bin" "$SCRATCH_DIR"
+python3 tests/ut/with_postgres.py python3 tests/ut/run_release_examples.py --packages output/release
+python3 tests/ut/run_release_bundle.py "$UNPACKED_SERVER" "$SCRATCH_DIR"
+tests/chaos/run-meta-enospc.sh "$UNPACKED_SERVER/bin" "$SCRATCH_DIR"
 ```
 
 基础 UT 不需要 Photon/SPDK：
@@ -225,7 +225,7 @@ malloc 后端需显式选择，主要用于快速 UT、隔离 CPU/内存与调�
 
 ```bash
 # Release build with coverage and fault injection disabled. Benchmarks are built by default.
-python3 tests/benchmarks/run.py chunkserver --build-dir build-release \
+python3 benchmarks/run.py chunkserver --build-dir build-release \
   --backend spdk-aio --data-dir "$KYTE_TEST_DATA" \
   --mode chunks --channels 8 --threads 8 --bytes 65536 --iterations 128 \
   --warmup 1 --trials 5 --output /tmp/kytestore-aio-bench
@@ -248,18 +248,9 @@ AIO 基准只接受新的空目录，使用 `O_EXCL` 创建 `device.img`，预�
 统一驱动每轮清理自己创建的临时目录，原始日志、指标和结果保留在 output。AIO 仍经过文件系统/内核，
 不等同于 SPDK NVMe 直通；O_DIRECT 也不能排除宿主机或设备缓存。
 
-### 本地盘 fio 与快照对照
+### Local disk baseline
 
-fio 使用指定挂载点上的独占普通文件，预分配并实际写满后串行执行，记录每种 IO 大小的总延迟分位数、IOPS 和带宽。快照对照复用同一 Release 服务与 C Client，验证读回内容，可分别观察有生命周期变更、纯数据读写以及将元数据移到另一个文件系统时的表现。两个程序应分时运行。[盘基线](benchmarks/fio_baseline.py) · [快照对照](experiments/chunk_meta_checkpoint.py)
-
-```bash
-taskset -c 20 python3 tests/benchmarks/fio_baseline.py \
-  --data-dir "$KYTE_TEST_DATA" --output /tmp/kyte-fio-results
-taskset -c 16-19 python3 tests/experiments/chunk_meta_checkpoint.py \
-  --server build-release/kytestore_chunkserver --client-lib build-release/libkytestore_client.so \
-  --data-dir "$KYTE_TEST_DATA" --separate-meta-dir /tmp \
-  --client-cpus 20 21 22 23 --rounds 4 --seconds 10 --fio-control --output /tmp/kyte-snapshot-results
-```
+Run `python3 benchmarks/fio_baseline.py --help` for the direct-I/O workload and result options.
 
 ## 故障注入与混沌
 
@@ -343,22 +334,7 @@ Read 和重启后的可读前缀；健康的 Sealed 见证 Chunk 必须保持可
 并随机损坏 Writable 尾页或 Sealed footer；验证 CRC、回滚标记、Broken 及恢复后继续追加。
 它记录 ACK 数据未恢复的字节数，遵守当前 best-effort 恢复契约，不把 ACK 当成掉电持久化保证。
 
-## 实验与历史结果
-
-```bash
-# -DKYTE_BUILD_EXPERIMENTS=ON
-build-release/crc_bench hardware 1048576 512
-build-release/crc_bench portable 1048576 512
-```
-
-原位覆盖实验在新建的 SPDK AIO 镜像中定点修改同一 spdk blob，重启 ChunkServer 后通过 RPC 验证全部字节。默认用例包括两次页提交之间强杀。`--mode aligned` 从用户逻辑 4 KiB 对齐地址开始写。`--mode byte-offset` 覆盖任意字节起点、边界旧页 CRC 错误、跨 EOF 扩展和校验零数据填充间隙。[强杀及读回记录](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-18-blob-overwrite.json) [对齐对照](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-18-aligned-pwrite.json) [字节寻址实验](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/experiments/results/2026-11-18-byte-pwrite.json)
-
-Write raw run output to the build directory or a caller-selected output directory. Add a report to `docs/benchmarks/` only when the repository owner explicitly requests it.
-`experiments/archive/` 是历史 A/B 脚本，需要对应时期冻结的二进制；新实验使用上面的当前入口。
-临时实验成熟后再提升为 benchmark 或确定性 UT，性能阈值不混入正确性 UT。
-
-本轮完整验证与行/分支覆盖率数字见 [2026-11-17 验证记录](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/ut/results/2026-11-17/README.md)。
-
+## Client and server observability
 
 Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排队、聚合、采样、预算拒绝、
 分配失败、阶段延迟和 C/SDK 导出；`--filter io_metrics` 验证真实 SPDK DMA 池耗尽、回调和恢复
@@ -392,10 +368,23 @@ With Photon, SPDK and PostgreSQL integration enabled, run `python3 tests/ut/with
 To measure ordinary physical Seal receipts on PostgreSQL, run the benchmark below with the benchmark targets enabled. It times batches of up to 32 receipts separately for a first donor confirmation, an already confirmed donor with a pending ticket, and a replay after completion. Setup and simulated CS work run outside the timed interval. Each trial verifies that every slot is durable and the Ready queue is empty.
 
 ```sh
-python3 tests/ut/with_postgres.py python3 tests/benchmarks/run.py metaserver \
+python3 tests/ut/with_postgres.py python3 benchmarks/run.py metaserver \
   --build-dir build --output "$RESULT_DIR" --workload seal_receipts --threads 1 --iterations 192 --trials 5
 ```
 
 The native PostgreSQL test also forces a serialization failure during predecessor Seal. It verifies complete rollback, same-ID publication on the peer and exactly one set of work indexes. The group benchmark reproduces the contention under load. [Group benchmark](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#postgres-group-operations)
 
 The PostgreSQL metastore case checks concurrent catalog operations across two MS instances, the exact command count of a fresh CreateBlob, one-connection pool reuse and the caller-visible outcome when the acknowledgement is lost. The separate RS chaos suite covers actual database process recovery. [Metastore cases](ut/postgres_metastore_test.cc) · [RootServer chaos](#rootserver-chaos)
+
+
+### Fault and recovery coverage by module
+
+| Suite | Additional recovery oracle |
+| --- | --- |
+| SDK | After four malformed alias pages, retry the same exclusive cursor and recover both live names in order. |
+| RS | Lose the reply to a full-disk heartbeat. Replay on another RS, verify reads still resolve, confirm every RS excludes the disk from placement, then re-enable it. |
+| MS | Two MS instances hand off a disk scan after claim expiry. Exercise a delayed physical Create, lost deletion acknowledgement and fenced old sessions. Check an independently recreated unit survives. |
+| CS | Crash the process between inventory pages. Reject the stale cursor, enumerate each recovered UID once and compare all acknowledged data byte for byte. Runs in both smoke and full SPDK AIO campaigns. |
+| Cluster | During ongoing Blob traffic, lose one disk and restart one of two MS nodes before returning the disk. The soak also exercises long-tail writes, name mutation, resize and multi-range reads. After a full cold start compare external models and wait for physical space and catalog work to converge. |
+
+Use `cluster_chaos --soak-seconds 240 --soak-clients 3 --soak-overlap --data-dir SCRATCH --output NEW_DIR` for the mixed seedable campaign. Each actor keeps independent evidence for a distinct layout. Module manifests identify the seeded faults and the dependencies exercised.

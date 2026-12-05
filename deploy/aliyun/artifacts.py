@@ -117,7 +117,7 @@ def prepare(plan, out, bundle=None):
             raise ValueError("unknown release C++ runtime")
         compiler = os.environ.get("CXX") or shutil.which("clang++-16") or "clang++"
         build_command([compiler, "-std=c++20", "-stdlib=" + ("libc++" if runtime == "libcxx" else "libstdc++"),
-                       "-pthread", "-O2", "-I", src / "include", ROOT / "tests/benchmarks/mini_cluster_bench.cc",
+                       "-pthread", "-O2", "-I", src / "include", ROOT / "benchmarks/mini_cluster_bench.cc",
                        "-L", work, "-Wl,--allow-shlib-undefined", "-lkytestore_sdk", "-o", out / "mini_cluster_bench"])
     shutil.copyfile(HERE / "observe.py", out / "observe.py")
     return {name: sha256(out / name) for name in ("server.tar.gz", "mini_cluster_bench", "observe.py")}

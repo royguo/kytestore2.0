@@ -4,15 +4,20 @@
 |---|---|---|
 | `blob_tool` | Manage names and inspect published Blob data | Installed public C++ Blob SDK |
 | `chunk_tools` | Inspect a disk, verify a physical Chunk, request repair, inspect an offline journal | CS RPC, admin endpoint and disk metadata |
-| `admin_tool` | Discover the running cluster, inspect disk placement and MS metrics, tail a local service log | RootServer directory and MS metrics RPC |
-| `fio_tool` | Run fio sequential Append, sequential PRead and random PRead workloads | External fio engine using the installed public C Blob API |
+| `admin_tool` | Check cluster health, inspect disks and Chunks, verify data, request repair and tail a local service log | RS directory, MS metrics and identity-bound CS RPC |
+| `chunk_fio` | Single-disk sequential Append and random/sequential read | Direct C Chunk client |
+| `blob_fio` | Cluster sequential Append and random/sequential PRead | Asynchronous public C Blob SDK |
+| `aiops/skills.md` | Give an operator's own agent the commands and evidence needed to investigate a cluster | Native tools and the documentation shipped with the Server |
+| `aiops/aiops` | Run a versioned, single-action diagnostic plan | Optional Python helper with a model-adapter interface |
+
+Point your agent at `$KYTESTORE_PREFIX/aiops/skills.md` in the Server installation and give it the RS seeds for your cluster. In a source checkout, use `tools/aiops/skills.md`. For example, ask it to list the first 20 Blob names under a prefix or verify a byte range of a particular Chunk on one disk. [Architecture and documentation](../docs/README.md)
 
 ## Build
 
-Run `./build.sh` to build and package the SDK, tools, services and their runtime dependencies. The default package has a `bin/` directory and a `lib/` directory. For an existing configured build, use the targets below. The fio target on Linux builds the pinned fio 3.33 runner and the matching engine. The archive hash is verified at build time. For offline builds, pass `-DKYTE_FIO_SOURCE_DIR=/path/to/configured/fio-3.33` with its compiled `fio` and `config-host.h`. `-DKYTE_BUILD_FIO_TOOL=OFF` omits the fio pair. [Build prerequisites](../docs/design/build.md) · [fio external engine interface](https://github.com/axboe/fio/blob/fio-3.33/engines/skeleton_external.c)
+Run `./build.sh` to build and package the SDK, tools, services and their runtime dependencies. The operator tools ship in `output/release/server/`. Its `tools/` directory can be added to PATH and `benchmarks/` contains the native calibration drivers. Use `./build.sh --debug` for debug symbols. For an existing configured build, use the targets below. The fio target on Linux builds the pinned fio 3.33 runner and the matching engine. The archive hash is verified at build time. For offline builds, pass `-DKYTE_FIO_SOURCE_DIR=/path/to/configured/fio-3.33` with its compiled `fio` and `config-host.h`. The complete package always includes both fio engines. [Build prerequisites](../docs/design/build.md) · [fio external engine interface](https://github.com/axboe/fio/blob/fio-3.33/engines/skeleton_external.c)
 
 ```sh
-cmake --build "$BUILD" --target blob_tool admin_tool chunk_tools fio_tool_runner
+cmake --build "$BUILD" --target blob_tool admin_tool chunk_tools chunk_fio blob_fio
 export PATH="$BUILD:$PATH"
 export KYTE_ROOTSERVER_ENDPOINTS=127.0.0.1:17000
 ```
@@ -39,7 +44,12 @@ blob_tool unlink --id "$id" --name bench/archive
 ## Cluster administration
 
 ```sh
+admin_tool health --min-writable 3
 admin_tool topology
+admin_tool disk --node-id "$NODE" --disk-id "$DISK"
+admin_tool inventory --node-id "$NODE" --disk-id "$DISK" --limit 32
+admin_tool chunk-info --node-id "$NODE" --disk-id "$DISK" --chunk 42
+admin_tool chunk-verify --node-id "$NODE" --disk-id "$DISK" --chunk 42 --offset 0 --length 4096
 admin_tool disks --limit 64
 admin_tool metrics --endpoint 127.0.0.1:18000
 admin_tool logs --file /var/log/kytestore/metaserver.log --bytes 65536
@@ -49,14 +59,26 @@ chunk_tools status --admin 127.0.0.1:19000
 
 Topology streams all live disk pages. It distinguishes configured RS seeds from discovered MS and CS addresses. Each disk carries its node, lease, session and placement eligibility. A full disk page supplies an exclusive continuation cursor. Metrics targets must be registered MS endpoints. Logs read up to 1 MiB from an explicitly named local file. Cluster-wide log aggregation, rack inventory and operator-driven drain or removal require additional service APIs. [Chunk tool commands and exit codes](../docs/design/chunk-tools.md)
 
-## fio workloads
+For a diagnosed replica with an authoritative source, use `admin_tool chunk-repair --node-id "$NODE" --disk-id "$DISK" --chunk 42 --kind pages --first-page 12 --page-count 2`. Inventory reads at most 128 physical directory slots per request. Continue with the returned incarnation, position and ceiling, including after an empty page, until done. After a CS restart a stale cursor returns conflict. Restart from the first page. Both route resolution and the CS handshake bind the physical operation to the node and disk. Inspect the report and verify the affected bytes afterwards. Health reports MS reachability and RS lease eligibility. A recent lease alone cannot confirm a CS read succeeds.
+
+## Single-disk fio
+
+Set the direct target and choose an unused numeric Chunk ID. Each writer job creates one Chunk and leaves it in place for follow-up reads. Use separate IDs and jobs for concurrency. The synchronous Chunk API uses depth one per job. The read job verifies data using fio's own headers.
+
+```sh
+export KYTE_CS_ENDPOINT=127.0.0.1:19000
+chunk_fio --name=fill --filename=910000001 --rw=write --size=64m --bs=64k --iodepth=1 --verify=crc32c --do_verify=0 --verify_state_save=0
+chunk_fio --name=check --filename=910000001 --rw=randread --size=64m --bs=64k --iodepth=1 --verify=crc32c --verify_state_load=0
+```
+
+## Cluster fio
 
 Pre-create a dedicated Blob with the required layout and capacity. fio uses the selected job's `filename` as a Blob name. Supply a byte size and one Blob per job. The SDK opens one handle per job and holds fio buffers through async completion. Set `iodepth` for concurrent requests. Use distinct Blobs for concurrent writers. Writes must begin at the published EOF and proceed sequentially. A write to an occupied range, a random write, a mixed read/write job or fio unlink fails. Use a separate read or verification job after the writer closes. A failed or ambiguous Append fails the fio request and is never replayed by the engine.
 
 ```sh
-fio_tool --name=fill --filename=bench/run --rw=write --size=64m --bs=64k --iodepth=8 \
+blob_fio --name=fill --filename=bench/run --rw=write --size=64m --bs=64k --iodepth=8 \
   --verify=crc32c --do_verify=0 --verify_state_save=0
-fio_tool --name=check --filename=bench/run --rw=randread --size=64m --bs=64k --iodepth=16 \
+blob_fio --name=check --filename=bench/run --rw=randread --size=64m --bs=64k --iodepth=16 \
   --verify=crc32c --verify_state_load=0 --output-format=json
 ```
 

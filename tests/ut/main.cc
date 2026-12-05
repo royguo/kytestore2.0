@@ -94,6 +94,7 @@ int Entry(int, char**) {
                                 KYTE_TEST_ADMIN_TOOL};
 #ifdef KYTE_TEST_FIO_TOOL
   args.emplace_back(KYTE_TEST_FIO_TOOL);
+  args.emplace_back(KYTE_TEST_CHUNK_FIO);
 #endif
   return Command(std::move(args));
 }
@@ -188,17 +189,22 @@ int Entry(int, char**) {
   return Command(std::move(args));
 }
 }  // namespace module_boundaries
+namespace package_contract {
+int Entry(int, char**) {
+  return Command(
+      {KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/tools/package_contract.py", KYTE_TEST_BUILD_DIR});
+}
+}  // namespace package_contract
 namespace replica_repair_process {
 int Entry(int argc, char** argv) {
   if (argc != 2) return 2;
-  std::vector<std::string> args{
-      KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/benchmarks/replica_repair.py",
-      "--build-dir",    KYTE_TEST_BUILD_DIR,
-      "--data-dir",     argv[1],
-      "--output",       std::string(argv[1]) + "/repair.json",
-      "--mib",          "1",
-      "--rounds",       "1",
-      "--ec-mib",       "1"};
+  std::vector<std::string> args{KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/benchmarks/replica_repair.py",
+                                "--build-dir",    KYTE_TEST_BUILD_DIR,
+                                "--data-dir",     argv[1],
+                                "--output",       std::string(argv[1]) + "/repair.json",
+                                "--mib",          "1",
+                                "--rounds",       "1",
+                                "--ec-mib",       "1"};
 #ifdef KYTE_ENABLE_FAULT_INJECTION
   args.emplace_back("--crash-points");
 #endif

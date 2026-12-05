@@ -1,6 +1,6 @@
 # Build and install KyteStore
 
-For an Ubuntu 24.04 x86-64 installation from a release source archive or Git checkout, follow the production build and single-node deployment in the README. CI uses the same install mode. It builds all three servers, the C and C++ SDKs and the operator tools. The installed binaries can resolve shared libraries at their dependency build paths. Keep those directories available on the host. [Build from source](../../README.md#build-from-source) · [Deploy a single-node cluster](../../README.md#deploy-a-single-node-cluster)
+Use `./build.sh --release` to produce separate relocatable server and SDK packages for compatible Linux hosts. The Ubuntu 24.04 x86-64 source build in the README also supports a host-linked installation for local deployment. That installation places the services, SDK and tools under one prefix and needs the dependency build paths on the host. [Build from source](../../README.md#build-from-source) · [Deploy a single-node cluster](../../README.md#deploy-a-single-node-cluster)
 
 The project builds with CMake 3.20 or newer and a C++20 compiler. Applications using the installed C++ SDK need C++17. A Linux build with `KYTE_ENABLE_PHOTON=ON` produces the TCP Client. The standalone ChunkServer also requires `KYTE_ENABLE_SPDK=ON`. [CMake targets](../../CMakeLists.txt)
 
@@ -9,10 +9,10 @@ Fresh standalone builds default to Clang and libc++. The native toolchain select
 ```sh
 cmake -S . -B build-clang
 CC=gcc CXX=g++ cmake -S . -B build-gcc
-CC=clang-16 CXX=clang++-16 CXXFLAGS=-stdlib=libstdc++ cmake -S . -B build-clang-gnu
+CC=clang-16 CXX=clang++-16 cmake -S . -B build-clang-gnu -DKYTE_CXX_STDLIB=libstdcxx
 ```
 
-Build Photon, protobuf and Snappy with the server's C++ standard library. Applications can select their own standard library through the installed Client's C ABI. GCC 12 with libstdc++, Clang 16 with libstdc++, and Clang 16 with libc++ passed the 50-case SPDK suite. The libc++ fault-injection build passed 53 cases. [Build and ABI verification](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-22-append-latency/toolchains.json)
+Build Photon, protobuf and Snappy with the same C++ standard library as every KyteStore component. Applications can select their own standard library through the installed Client's C ABI. GCC 12 with libstdc++, Clang 16 with libstdc++, and Clang 16 with libc++ passed the 50-case SPDK suite. The libc++ fault-injection build passed 53 cases. [Build and ABI verification](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-22-append-latency/toolchains.json)
 
 ## Prepare a Linux build
 
@@ -56,16 +56,58 @@ Install `libpq-dev` for RS and MS. Direct CMake builds, `build.sh` and CI enable
 
 ## Relocatable Linux bundle
 
-To deploy the same build to several compatible hosts, create a relocatable bundle locally from a Git checkout. With the pinned dependencies from the README, run `bash scripts/ci/build-linux.sh bundle "$deps" "$PWD/build-release" "$PWD/output"`. For custom dependency prefixes, run the root build script as shown below. It uses a separate Release build directory, Clang/libc++ by default, the SPDK AIO backend and the production targets. Packaging requires Python 3.9+, Git, patchelf, GNU binutils, flock, ldd and sha256sum. The build host provides the development headers and static archives.
+The top-level CMake project supplies the version. One build compiles the servers, SDK, operator tools and benchmarks with the selected standard library and packages the two roles from that build tree. The default is `libcxx`. For a custom dependency prefix, select the library with the root script.
 
 ```sh
-./build.sh
-./build.sh --output "$ARTIFACTS" --jobs 8 -- -DCMAKE_PREFIX_PATH="$DEPS_PREFIX"
+./build.sh --release --stdlib libcxx
+./build.sh --release --stdlib libstdcxx
 ```
 
-The default output is an unpacked directory and a matching tar.gz in `output/`. The directory name includes the Git revision and a digest of the contents. A dirty build records its working-tree fingerprint. Deploy the entire directory. `bin/` contains RootServer, MetaServer, ChunkServer, the operator toolkit, a graceful shutdown script and two Chunk examples. `lib/` contains the SDK, Client, CMake package and runtime libraries. `include/` contains the SDK headers. Documentation, component licenses, `manifest.json` and `SHA256SUMS` travel with the bundle.
+With pinned dependencies, choose the runtime once when preparing the dependency prefix. The build helper reads that choice from the prefix. Keep separate prefixes and build directories for different runtimes. The dependency build includes Photon, protobuf, Snappy and the C-only jemalloc allocator. Packaging checks every shipped ELF's resolved dependencies and rejects a second C++ runtime before publishing either archive.
 
-The manifest records the architecture and minimum glibc symbol version. Use a compatible Linux host with the required CPU instructions, a filesystem supporting direct IO and host CA certificates when using HTTPS metrics. The shutdown script requires Python 3. Bundling follows the ELF dependency closure and checks resolution after installing relative library search paths. Install the distribution's copyright files on Debian-based builders. For privately built runtime libraries, supply their notices under `KYTE_LICENSE_DIR/<SONAME>/`. Static component notices can be supplied under the corresponding component name. Use `sha256sum -c SHA256SUMS` from the unpacked directory. [Operator commands](chunk-tools.md)
+```sh
+runtime=libstdcxx
+deps="$HOME/.local/kytestore-deps-$runtime"
+bash scripts/ci/build-ut-deps.sh "$deps" "$runtime"
+bash scripts/ci/build-linux.sh bundle "$deps" "$PWD/build-release-$runtime" "$PWD/output"
+```
+
+| Distribution | Release archive for v2.0.1 on x86-64 | Installed contents |
+| --- | --- | --- |
+| Server | `output/release/server/kytestore-server-rel-v2.0.1-x86_64-libcxx.tar.gz` | `bin/` with CS, MS and RS, `libs/` with their runtime dependencies, `tools/`, `benchmarks/`, the agent guide in `aiops/skills.md`, the architecture overview in `README.md` and the `docs/` and `releases/` directories |
+| SDK | `output/release/sdk/kytestore-sdk-rel-v2.0.1-x86_64-libcxx.tar.gz` | Public C and C++ Blob headers under `include/`, SDK and transport runtime under `libs/`, the CMake package under `share/KyteStoreClient/cmake/`, examples and notices |
+
+For `libstdcxx`, both filenames end in `-libstdcxx.tar.gz`. The output profile points to the latest successful pair. Choose a second `--output` directory to keep both variants directly accessible. Debug uses `output/debug/{server,sdk}/`, the `dbg` filename marker and retains debug symbols. Each build stages and checks both packages before switching the profile to the new pair. Each role directory also contains its unpacked files. The adjacent `.tar.gz.sha256` verifies the transfer. Inside each archive, `SHA256SUMS` covers its files and `manifest.json` records the release, role, C++ runtime and source revision. Service binaries accept `--version`. The SDK exposes `KYTESTORE_VERSION_STRING` in `<kytestore/version.h>`. Library SONAMEs and protocol versions follow their own ABI rules.
+
+### Install a downloaded archive
+
+Download the archive and its adjacent checksum to the same directory. To install the libc++ SDK into a user-owned prefix, run
+
+```sh
+name=kytestore-sdk-rel-v2.0.1-x86_64-libcxx
+sha256sum -c "$name.tar.gz.sha256"
+tar -xzf "$name.tar.gz"
+"$name/install.sh" --check
+"$name/install.sh" --prefix "$HOME/opt/kytestore-sdk"
+cmake -S /path/to/application -B app-build -DCMAKE_PREFIX_PATH="$HOME/opt/kytestore-sdk"
+```
+
+Use the server archive's `install.sh` with its own prefix on service hosts. Both installers work offline with a POSIX shell and standard GNU/Linux utilities, as an unprivileged user. The default destination is `$HOME/.local/kytestore/<archive-name-without-.tar.gz>`. The installer checks the architecture, minimum glibc, checksums, library links and dynamic loader. It verifies the staged files before publishing the directory. A repeated installation of the same package verifies the existing copy. Use a fresh prefix when changing roles or releases.
+
+| Use | Included in the archive | Provide on the host |
+| --- | --- | --- |
+| Run an application linked to the SDK | Public Blob library, internal transport, selected C++ runtime and transitive shared libraries | Compatible Linux, glibc and loader, plus a reachable RootServer to use the cluster |
+| Build a C or C++ SDK application | Public headers, CMake targets and example sources in `share/doc/kytestore/sdk-examples.md` | A C11 or C++17 toolchain and CMake 3.20+ for the packaged examples |
+| Run RS, MS and CS | Service executables, libpq, the SPDK AIO implementation and native runtime dependencies | An accessible PostgreSQL database and account for RS and MS. CS needs writable data and metadata paths and a filesystem supporting direct I/O for its AIO device |
+| Use optional server tools | Native tools, benchmarks, fio engines, Python scripts and AIOps command | Python 3 for the scripts and system CA certificates for HTTPS metrics. The optional metastore comparison benchmark also needs the drivers for the backends being measured |
+
+To inspect optional system packages on Debian or Ubuntu, run `./install.sh --print-deps` from the extracted role. Install a set explicitly as root using a configured APT repository. The SDK offers `development`. The server offers `tools`, `benchmarks` and `postgres`. For example, `sudo ./install.sh --install-deps postgres` installs the database software on a chosen database host. Provision its database and credentials separately. For an SDK built with libc++, select Clang and `-stdlib=libc++` when compiling the C++ examples. [SDK examples](sdk-examples.md) · [PostgreSQL settings](metastore.md)
+
+Source builds use the LibYAML development package (`libyaml-dev` on Debian and Ubuntu). Binary distributions include its runtime for loading the role configuration. [Service discovery and startup configuration](service-discovery.md)
+
+Each manifest gives the glibc requirement of that specific build. The server also records SPDK's configured CPU target under `static_components.SPDK.target_arch`. The pinned CI dependency build targets x86-64-v2. A custom `native` build needs a CPU compatible with the builder. For a host-linked development installation with the internal Chunk Client headers and target, use `./build.sh --install-only --output PREFIX`.
+
+Packaging follows the ELF dependency closure and checks resolution after installing relative library search paths. Install the distribution's copyright files on Debian-based builders. For privately built runtime libraries, supply their notices under `KYTE_LICENSE_DIR/<SONAME>/`. Static component notices can be supplied under the corresponding component name. [Operator commands](chunk-tools.md)
 
 SPDK loads the deployment's OpenSSL configuration during startup. A minimal container using the built-in default provider can select the bundled configuration with `export OPENSSL_CONF="$PWD/share/kytestore/openssl.cnf"` from the release directory. Sites using a custom provider supply its policy and provider module.
 
@@ -77,7 +119,7 @@ To build dependencies in their own fresh build directories, select the matching 
 export CC=clang-16 CXX=clang++-16 CXXFLAGS=-stdlib=libc++
 ```
 
-On Debian the LLVM 16 headers and linker files come from `libc++-16-dev` and `libc++abi-16-dev`. For a private LLVM installation, add `-isystem $LLVM_ROOT/include/c++/v1` to `CXXFLAGS` and `-L$LLVM_ROOT/lib -Wl,-rpath,$LLVM_ROOT/lib` to `LDFLAGS` for fresh configurations. The default server links to libc++ directly. The Debian jemalloc shared library also loads libstdc++ as a runtime dependency.
+On Debian the LLVM 16 headers and linker files come from `libc++-16-dev` and `libc++abi-16-dev`. For a private LLVM installation, add `-isystem $LLVM_ROOT/include/c++/v1` to `CXXFLAGS` and `-L$LLVM_ROOT/lib -Wl,-rpath,$LLVM_ROOT/lib` to `LDFLAGS` for fresh configurations. For custom builds, supply a jemalloc library built with `--disable-cxx` using `-DKYTE_JEMALLOC_LIBRARY=/path/to/libjemalloc.so`. Some distribution builds of jemalloc pull in libstdc++ through their C++ allocation wrappers.
 
 For the pinned Photon revision, apply the optional file-cache patch once in a private Photon checkout. KyteStore uses Photon's socket, threading and AIO modules. The separate Photon filesystem cache passes a C++ string through varargs and fails to compile with Clang. The patch adds a switch for this module. GNU `ar` flattens the nested archives used by this Photon release.
 
@@ -115,7 +157,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client --prefix "$PWD/sdk-install"
 ```
 
-The `KyteStoreClient` CMake package follows the product release version and exports `KyteStore::sdk` for C and C++ Blob applications. The earlier target name `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.14`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target and use its separate include directory. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
+The `KyteStoreClient` CMake package follows the product version. Use `find_package(KyteStoreClient 2 CONFIG REQUIRED)` and link `KyteStore::sdk` for C and C++ Blob applications. The target `KyteStore::sdk_cpp` resolves to the same `libkytestore_sdk.so.14`. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target in a host-linked installation. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## Build the ChunkServer
 
@@ -171,4 +213,4 @@ For the experimental Photon file engine, supply an empty data directory on first
 
 The SDK benchmark runs an independent ChunkServer for each engine, compares payloads and reopens each store. Use `--owner-cpu`, `--helper-cpus` and `--sdk-cpus` to match the CPU placement of the test machine. [Measurement and reproduction](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/storage-engines.md#chunk-io-engines)
 
-The release also installs `blob_tool`, `admin_tool`, and, on Linux, the matching `fio_tool` runner and Blob SDK engine. Use `-DKYTE_FIO_SOURCE_DIR` for an offline fio build or `-DKYTE_BUILD_FIO_TOOL=OFF` for an installation without fio. [Operator tool guide](../../tools/README.md)
+The release also installs `blob_tool`, `admin_tool`, and, on Linux, the matched `chunk_fio` and `blob_fio` engines and runner. Set `-DKYTE_FIO_SOURCE_DIR` to a configured fio 3.33 tree for an offline build. [Operator tool guide](../../tools/README.md)

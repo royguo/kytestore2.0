@@ -1,0 +1,135 @@
+#!/bin/sh
+# Install an extracted KyteStore distribution on a glibc Linux host.
+set -eu
+export LC_ALL=C
+
+package=@PACKAGE@
+role=@ROLE@
+runtime=@STDLIB@
+architecture=@ARCH@
+minimum_glibc=@GLIBC@
+loader=@LOADER@
+source_dir=$(CDPATH='' cd -P -- "$(dirname -- "$0")" && pwd)
+
+usage() {
+    printf '%s\n' "$package" \
+        '  ./install.sh [--prefix DIR]       Install offline into a dedicated directory.' \
+        '  ./install.sh --check              Verify host compatibility and the extracted payload.' \
+        '  ./install.sh --print-deps [SET]   List optional Debian/Ubuntu packages.' \
+        '  ./install.sh --install-deps [SET] Install that set using APT (root, configured repository).'
+    if [ "$role" = sdk ]; then
+        echo '  Dependency set: development (default), for compiling C and C++ applications.'
+    else
+        echo '  Dependency sets: tools (default), benchmarks, postgres (optional database host).'
+    fi
+    echo '  Default prefix: $HOME/.local/kytestore/'"$package"
+}
+
+fail() { echo "install.sh: $*" >&2; exit 1; }
+
+check_host() {
+    [ "$(uname -s)" = Linux ] && [ "$(uname -m)" = "$architecture" ] || fail "requires Linux $architecture"
+    libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || fail "requires glibc $minimum_glibc or newer"
+    case "$libc" in 'glibc '*) ;; *) fail "requires glibc $minimum_glibc or newer, found $libc" ;; esac
+    printf '%s\n%s\n' "$minimum_glibc" "${libc#glibc }" | sort -V -C ||
+        fail "requires glibc $minimum_glibc or newer, found $libc"
+    [ -x "$loader" ] || fail "missing platform loader $loader"
+}
+
+# This map comes from the same relative links recorded in manifest.json. SHA256SUMS covers regular files.
+package_links() {
+    cat <<'KYTE_PACKAGE_LINKS'
+@LINKS@
+KYTE_PACKAGE_LINKS
+}
+
+verify_tree() (
+    cd -- "$1"
+    sha256sum --quiet -c SHA256SUMS || fail "file verification failed in $1"
+    package_links | while IFS='	' read -r name target; do
+        [ -n "$name" ] || continue
+        [ -L "$name" ] && [ "$(readlink -- "$name")" = "$target" ] || fail "incorrect link in $1: $name"
+    done
+    # Ask the actual host loader to resolve the public entry points without inheriting build-machine paths.
+    unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT
+    if [ "$role" = sdk ]; then
+        set -- ./libs/libkytestore_sdk.so
+    else
+        set -- ./bin/kytestore_chunkserver ./bin/kytestore_metaserver ./bin/kytestore_rootserver
+    fi
+    for elf do "$loader" --list "$elf" >/dev/null || fail "cannot load $elf"; done
+)
+
+optional_deps() {
+    action=$1
+    selection=${2:-}
+    case "$role:${selection:-default}" in
+        sdk:default|sdk:development)
+            if [ "$runtime" = libcxx ]; then
+                set -- cmake make clang-16 libc6-dev libc++-16-dev libc++abi-16-dev
+            else
+                set -- cmake build-essential
+            fi ;;
+        server:default|server:tools) set -- python3 ca-certificates ;;
+        server:benchmarks) set -- python3 python3-psycopg2 python3-mysqldb librocksdb-dev ;;
+        server:postgres) set -- postgresql postgresql-client ;;
+        *) fail "unknown dependency set '$selection' for $role (see --help)" ;;
+    esac
+    if [ "$action" = --print-deps ]; then printf '%s\n' "$@"; return; fi
+    check_host
+    verify_tree "$source_dir"
+    command -v apt-get >/dev/null || fail "automatic installation needs APT; --print-deps lists the packages"
+    [ "$(id -u)" = 0 ] || fail "run --install-deps as root on the target machine"
+    apt-get update
+    apt-get install -y --no-remove --no-install-recommends "$@"
+}
+
+case "${1:-}" in
+    --help|-h) usage; exit 0 ;;
+    --check)
+        [ "$#" = 1 ] || fail 'usage: ./install.sh --check'
+        check_host
+        verify_tree "$source_dir"
+        echo "Verified $package (Linux $architecture, glibc >= $minimum_glibc)"
+        exit 0 ;;
+    --print-deps|--install-deps)
+        [ "$#" -le 2 ] || fail 'expected at most one dependency set'
+        optional_deps "$@"; exit 0 ;;
+    --prefix) [ "$#" = 2 ] && [ -n "$2" ] || fail 'expected --prefix DIR'; prefix=$2 ;;
+    '') [ "$#" = 0 ] || fail 'empty argument'; prefix="${HOME:?set HOME or use --prefix}/.local/kytestore/$package" ;;
+    *) usage >&2; exit 2 ;;
+esac
+
+check_host
+verify_tree "$source_dir"
+prefix=$(realpath -m -- "$prefix")
+if [ -e "$prefix" ]; then
+    if cmp -s -- "$source_dir/SHA256SUMS" "$prefix/SHA256SUMS"; then
+        verify_tree "$prefix"
+        echo "Already installed: $prefix"
+        exit 0
+    fi
+    [ -d "$prefix" ] && [ -z "$(ls -A -- "$prefix")" ] || fail "use an empty or new installation prefix: $prefix"
+fi
+
+# Copy only package members. The build output can also contain the transport archive beside the payload.
+# Stage on the destination filesystem so an interrupted install cannot expose a partially copied library set.
+parent=$(dirname -- "$prefix")
+mkdir -p -- "$parent"
+stage=$(mktemp -d -- "$parent/.kytestore-install.XXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+(
+    cd -- "$source_dir"
+    { echo SHA256SUMS; cut -c67- SHA256SUMS; package_links | cut -s -f1; } |
+        xargs -r -d '\n' cp -a --parents -t "$stage" --
+)
+verify_tree "$stage"
+chmod 755 "$stage"
+mv -T -- "$stage" "$prefix" || fail "could not publish installation at $prefix"
+echo "Installed $package in $prefix"
+if [ "$role" = sdk ]; then
+    echo "Use this prefix as CMAKE_PREFIX_PATH for find_package(KyteStoreClient)."
+else
+    echo "Add $prefix/bin and $prefix/tools to PATH. Configure RS and MS with your PostgreSQL endpoint."
+fi

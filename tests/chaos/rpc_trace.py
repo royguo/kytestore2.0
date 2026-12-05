@@ -32,7 +32,7 @@ def check_backend_timing(row, owner):
 
 
 def run(suite):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
     from replica_repair import client, verify
 
     node = suite.node("slow-trace")

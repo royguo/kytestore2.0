@@ -2,21 +2,26 @@
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-build=${KYTE_BUILD_DIR:-"$root/build-release"}
+build=${KYTE_BUILD_DIR:-}
+profile=release
+stdlib=${KYTE_CXX_STDLIB:-libcxx}
 output="$root/output"
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-8}
 install_only=false
 usage() {
-    echo 'Usage: ./build.sh [--install-only] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
+    echo 'Usage: ./build.sh [--debug|--release] [--stdlib libcxx|libstdcxx] [--install-only] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
     echo 'Use --install-only to install directly into DIR and use the build host runtime libraries.'
-    echo 'Dependencies: PHOTON_ROOT, SPDK_ROOT, LIBAIO_LIBRARY and the prefixes in the build guide.'
+    echo 'The server, SDK and tools use the same standard library. The default is libcxx.'
 }
 while (($#)); do
     case "$1" in
-        --output|--build-dir|--jobs)
+        --output|--build-dir|--jobs|--stdlib)
             [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 2; }
-            case "$1" in --output) output=$2 ;; --build-dir) build=$2 ;; --jobs) jobs=$2 ;; esac
+            case "$1" in --output) output=$2 ;; --build-dir) build=$2 ;; --jobs) jobs=$2 ;; --stdlib) stdlib=$2 ;; esac
             shift 2 ;;
+        --stdlib=*) stdlib=${1#*=}; shift ;;
+        --debug) profile=debug; shift ;;
+        --release) profile=release; shift ;;
         --install-only) install_only=true; shift ;;
         --help|-h) usage; exit 0 ;;
         --) shift; break ;;
@@ -24,8 +29,13 @@ while (($#)); do
     esac
 done
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || { usage >&2; exit 2; }
-programs=(cmake flock)
-if ! "$install_only"; then programs+=(patchelf ldd readelf objcopy git python3); fi
+case "$stdlib" in libcxx|libstdcxx) ;; *) usage >&2; exit 2 ;; esac
+build=${build:-"$root/build-$profile-$stdlib"}
+libdir=libs
+toolsdir=tools
+if "$install_only"; then libdir=lib; toolsdir=bin; fi
+programs=(cmake flock ldd readelf python3)
+if ! "$install_only"; then programs+=(patchelf objcopy git); fi
 for program in "${programs[@]}"; do
     command -v "$program" >/dev/null || { echo "Missing build prerequisite: $program" >&2; exit 1; }
 done
@@ -38,13 +48,14 @@ for var in PHOTON_ROOT SPDK_ROOT LIBAIO_LIBRARY; do
     if [[ -n ${!var:-} ]]; then deps+=("-D$var=${!var}"); fi
 done
 cmake -S "$root" -B "$build" -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=OFF "${deps[@]}" "$@" \
-    -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_BINDIR=bin -DCMAKE_INSTALL_LIBDIR=lib \
-    -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=OFF \
+    -DCMAKE_BUILD_TYPE="${profile^}" -DCMAKE_INSTALL_BINDIR=bin -DCMAKE_INSTALL_LIBDIR="$libdir" -DKYTE_INSTALL_TOOLSDIR="$toolsdir" \
+    -DKYTE_CXX_STDLIB="$stdlib" -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=OFF \
     -DKYTE_ENABLE_FAULT_INJECTION=OFF -DKYTE_ENABLE_COVERAGE=OFF -DBUILD_TESTING=OFF \
-    -DKYTE_BUILD_BENCHMARKS=OFF -DKYTE_BUILD_EXPERIMENTS=OFF -DKYTE_RELEASE_BUNDLE=ON
+    -DKYTE_BUILD_FIO_TOOL=ON -DKYTE_BUILD_BENCHMARKS=ON -DKYTE_RELEASE_BUNDLE=ON
 cmake --build "$build" --parallel "$jobs" --target kytestore_bundle_targets
 if "$install_only"; then
     cmake --install "$build" --prefix "$(realpath -m -- "$output")"
+    python3 "$root/scripts/package-release.py" --check-install "$build"
 else
     python3 "$root/scripts/package-release.py" "$root" "$build" "$output"
 fi

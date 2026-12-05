@@ -2,7 +2,7 @@
 
 Start with the [build guide](docs/design/build.md) and the [test guide](tests/README.md). Run the cases that exercise your change. For a storage or protocol change, describe the caller-visible behavior and how you verified it. A small reproduction, the backend and build options help reviewers distinguish a software regression from a device-specific result.
 
-Use Clang with libc++ for all routine builds and tests. Keep C++ source compatible with libstdc++.
+Use Clang with libc++ for routine builds and tests. Each distribution builds all services, SDK libraries, tools, benchmarks and C++ dependencies with one standard library. Select libstdc++ with `--stdlib libstdcxx` and a matching dependency prefix. Exercise the SDK against services from the same build.
 
 Include a regression in the unified suite for each defect found during development, including ones first seen in CI, chaos or a benchmark. Keep module cases in `tests/ut/` and operator-tool cases in `tests/tools/`. Reproduce the original condition and check the caller-visible outcome through the normal entry point. Confirm the case fails with the defect present and passes with the fix. Use bounded, deterministic fault or time controls where needed. Keep throughput measurements in the benchmark suite and test the underlying correctness or operation-count invariant in UT.
 
@@ -31,6 +31,8 @@ Write each commit subject and pull/merge request title as `[type] Imperative sum
 Keep each commit focused enough to review and revert independently. Preserve contributor attribution, upstream notices and patch provenance. Choose a Git author address you intend to publish. Review the staged diff, commit message and trailers before sharing them.
 
 ## Preparing a public release
+
+Keep `tools/aiops/skills.md` in step with changes to operator commands, output fields, pagination, repair preconditions and package paths. At release time, review the installed guide against the tools' help and operator tests. The Server manifest points agents to the matching guide and documentation index.
 
 Set the product version in the top-level `project()` declaration. Write the release notes in `releases/vX.Y.Z.md` and add the version to the [release index](releases/README.md). Lead with significant changes since the previous version, their impact on users and any required upgrade action. Once CI passes on that commit on `main`, push an annotated `vX.Y.Z` tag pointing to it. Tag CI verifies the CMake version, installed executable, release notes and ancestry on `main` before publishing the notes. GitHub supplies the tagged source as ZIP and tar.gz archives. Users build the SDK, tools and servers from that source. SDK ABI and wire protocol versions have their own compatibility rules. [Build and deployment](README.md#build-from-source)
 
