@@ -270,7 +270,16 @@ class MiniClusterTest(unittest.TestCase):
                 lifecycle.measure(c, p, Path(tmp), hosts, 2**40, out)
             self.assertEqual(set(out["phases"]), {phase.name for phase in profile.phases})
             self.assertEqual("network" in out, profile.network)
-            self.assertEqual(len([x for x in c.guest.call_args_list if x.args[1]=="observe"]), len(hosts))
+            observers = {call.args[0]["ip"]: call.args[4:] for call in c.guest.call_args_list if call.args[1] == "observe"}
+            self.assertEqual(set(observers), set(hosts))
+            storage = t.labels(profile.storage)
+            for name, endpoint in observers.items():
+                self.assertEqual(endpoint, ("127.0.0.1",) if name in (storage[0], storage[-1]) else ())
+
+    def test_report_marks_unavailable_stage_measurements(self):
+        result = self.sample_result(t.SINGLE)
+        result["telemetry"]["single1"]["append"].pop("stages")
+        self.assertIn("No CS stage samples were available", "\n".join(report.stage_table(result["telemetry"], t.SINGLE)))
 
     def test_discounted_quote_includes_boot_and_bid_cap(self):
         c = cloud.Cloud(plan())

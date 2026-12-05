@@ -49,6 +49,8 @@ def rate_pair(rows, keys, scale):
 def stage_table(telemetry, profile):
     storage = labels(profile.storage)
     hosts = tuple(dict.fromkeys((storage[0], storage[-1])))
+    if not any(telemetry[h][phase.name].get("stages") for h in hosts for phase in profile.phases):
+        return ["## ChunkServer stages", "", "No CS stage samples were available from the selected storage hosts."]
     columns = [f"{scenario(phase)} {phase.io_bytes >> 10} KiB" for phase in profile.phases]
     lines = ["## ChunkServer stages", "",
              "| Sample-weighted mean (µs) | " + " | ".join(columns) + " |",
