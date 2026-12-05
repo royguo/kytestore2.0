@@ -39,15 +39,14 @@ void StripeEncoder::PrepareTables(EcLayout layout) {
 #endif
 
 void StripeEncoder::EncodeParity(EcLayout layout, std::string_view cached, std::string_view input,
-                                 std::span<std::string> parity) {
+                                 std::span<uint8_t*> parity) {
   const size_t k = layout.data_units, packet = layout.stripe_size_bytes / k;
 #ifdef KYTE_HAVE_ISAL
   PrepareTables(layout);
   constexpr auto slots = kyte::meta::ReadMapInfo::kMaxSlots;
   std::array<unsigned char*, slots> outputs;
   auto destinations = [&](size_t offset) {
-    for (size_t row = 0; row < parity.size(); ++row)
-      outputs[row] = reinterpret_cast<unsigned char*>(parity[row].data() + offset);
+    for (size_t row = 0; row < parity.size(); ++row) outputs[row] = parity[row] + offset;
     return outputs.data();
   };
   // The ISA-L C API accepts mutable source pointers but only reads their contents.
@@ -118,28 +117,44 @@ StripeStep StripeEncoder::Encode(const kyte::meta::ChunkPlan& p, const kyte::met
     offset += length;
   }
   const auto redo_end = proof ? proof->units[k + m].valid_end : 0;
+  std::array<uint8_t*, kyte::meta::ReadMapInfo::kMaxSlots> storage;
+  auto parity = std::span(storage).first(m);
+  if (step.full) {
+    step.window_start = redo_end;
+    // ISA-L overwrites every parity byte. The scalar fallback accumulates with XOR and starts from zero.
+#ifdef KYTE_HAVE_ISAL
+    step.parity_ = std::make_unique_for_overwrite<char[]>(m * packet);
+#else
+    step.parity_ = std::make_unique<char[]>(m * packet);
+#endif
+    for (size_t row = 0; row < m; ++row) {
+      auto* dest = step.parity_.get() + row * packet;
+      parity[row] = reinterpret_cast<uint8_t*>(dest);
+      step.payloads[k + row] = {dest, packet};
+    }
+    EncodeParity(p.ec, cached, bytes, parity);
+    return step;
+  }
   // A single-fragment delta always fits an empty window. Subtract its bounded size before comparing stream offsets.
   const bool duplicate =
-      !step.full && cached.size() / packet == (end - 1) / packet &&
+      cached.size() / packet == (end - 1) / packet &&
       (cached.empty() || redo_end - previous_window <= Redo::WindowLimit(p.ec) - bytes.size() - Redo::kBytes);
   step.window_start = duplicate && !cached.empty() ? previous_window : redo_end;
-  if (!step.full) step.digest = ExtendDigest(bytes, cached.empty());
-  step.protection.resize(m);
+  step.digest = ExtendDigest(bytes, cached.empty());
+  step.redo_.resize(m);
   const size_t body = duplicate ? bytes.size() : std::min(packet, end);
-  for (auto& out : step.protection) {
-    if (!step.full) out.reserve(body + Redo::kBytes);
+  for (size_t row = 0; row < m; ++row) {
+    auto& out = step.redo_[row];
+    out.reserve(body + Redo::kBytes);
     if (duplicate)
       out.assign(bytes);
     else
       out.resize(body);
+    parity[row] = reinterpret_cast<uint8_t*>(out.data());
   }
-  if (!duplicate) EncodeParity(p.ec, cached, bytes, step.protection);
+  if (!duplicate) EncodeParity(p.ec, cached, bytes, parity);
   for (size_t row = 0; row < m; ++row) {
-    auto& out = step.protection[row];
-    if (step.full) {
-      step.payloads[k + row] = out;
-      continue;
-    }
+    auto& out = step.redo_[row];
     Redo record{duplicate ? Redo::Kind::Delta : Redo::Kind::Snapshot,
                 p.ec,
                 uint16_t(row),

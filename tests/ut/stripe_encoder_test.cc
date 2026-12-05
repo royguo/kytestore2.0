@@ -25,6 +25,27 @@ static std::vector<std::string> Parity(EcLayout ec, std::string_view logical) {
   return result;
 }
 
+// A multi-stripe send retains several steps. Reusing the encoder and moving a step must preserve each RPC's views.
+static void CheckOutstandingStripes() {
+  kyte::meta::ChunkPlan plan;
+  plan.ec = {4, 2, 512U << 10};
+  plan.packet_bytes = plan.ec.stripe_size_bytes / plan.ec.data_units;
+  plan.replicas.resize(8);
+  std::string a(plan.ec.stripe_size_bytes, 'a'), b(a.size(), 'b');
+  blob::StripeEncoder encoder;
+  auto first = encoder.Encode(plan, nullptr, {}, a, 0);
+  auto second = encoder.Encode(plan, nullptr, {}, b, 0);
+  blob::StripeStep retained(std::move(first));
+  first = std::move(second);
+  for (const auto* step : {&retained, &first}) {
+    const auto& input = step == &retained ? a : b;
+    const auto expected = Parity(plan.ec, input);
+    assert(step->full && step->payloads[0].data() == input.data());
+    for (size_t row = 0; row < expected.size(); ++row) assert(step->payloads[4 + row] == expected[row]);
+    assert(step->payloads[6].empty() && step->payloads[7].empty());
+  }
+}
+
 static void CheckGeometry(blob::StripeEncoder& encoder, EcLayout ec) {
   kyte::meta::ChunkPlan plan;
   plan.ec = ec;
@@ -44,7 +65,7 @@ static void CheckGeometry(blob::StripeEncoder& encoder, EcLayout ec) {
     const auto tail = data.substr(0, split);
     const auto input = data.substr(split);
     auto step = encoder.Encode(plan, nullptr, tail, input, 0);
-    assert(step.full && step.protection == expected);
+    assert(step.full);
     for (size_t i = 0; i < m; ++i) assert(step.payloads[k + i] == expected[i]);
   }
   if (k == 8 && m == 3 && packet == 65536) {
@@ -69,7 +90,7 @@ static void CheckGeometry(blob::StripeEncoder& encoder, EcLayout ec) {
   auto first = encoder.Encode(plan, &proof, {}, tail, 0);
   encoder.Acknowledge(first);
   ++proof.version;
-  for (size_t i = 0; i < m; ++i) proof.units[k + m + i].valid_end = first.protection[i].size();
+  for (size_t i = 0; i < m; ++i) proof.units[k + m + i].valid_end = first.payloads[k + m + i].size();
   // Cross a packet boundary with distinct input storage. A snapshot carries the same padded parity as recovery.
   const size_t end = data.size() - 1;
   const auto input = data.substr(tail.size(), end - tail.size());
@@ -95,7 +116,7 @@ static void CheckGeometry(blob::StripeEncoder& encoder, EcLayout ec) {
             previous,
             digest}
         .AppendTo(records[row]);
-    assert(snapshot.protection[row] == records[row] && snapshot.payloads[k + m + row] == records[row]);
+    assert(snapshot.payloads[k + m + row] == records[row]);
   }
 }
 
@@ -126,9 +147,9 @@ static void CheckSerialWindow(EcLayout ec, size_t expected_snapshots) {
       continue;
     }
     UawRedo record;
-    assert(UawRedo::Decode(step.protection[0], record));
+    assert(UawRedo::Decode(step.payloads[formal], record));
     snapshots += record.kind == UawRedo::Kind::Snapshot;
-    stream += step.protection[0];
+    stream += step.payloads[formal];
     proof.redo_window_start = step.window_start;
     for (size_t i = formal; i < proof.units.size(); ++i) proof.units[i].valid_end = stream.size();
     assert(UawRedo::ValidWindow(ec, step.window_start, stream.size()));
@@ -150,6 +171,7 @@ static void CheckSerialWindow(EcLayout ec, size_t expected_snapshots) {
 }
 
 int Entry(int, char**) {
+  CheckOutstandingStripes();
   // Inputs are bytes ready inside the current group, including any final partial stripe.
   using Planner = blob::BlobWritePlanner;
   constexpr uint32_t kib = 1024;
@@ -201,7 +223,7 @@ int Entry(int, char**) {
     assert(EVP_Digest(content.data(), content.size(), expected.data(), nullptr, EVP_sha256(), nullptr));
     assert(!step.full && step.digest == expected);
     UawRedo record;
-    assert(step.payloads[2].empty() && step.payloads[3] == step.protection[0]);
+    assert(step.payloads[2].empty() && !step.payloads[3].empty());
     assert(UawRedo::Decode(step.payloads[3], record) && record.digest == expected && record.kind == kind);
     assert(record.version == proof.version + 1 && record.previous_end == proof.units[3].valid_end);
     if (acknowledge) {
@@ -222,7 +244,7 @@ int Entry(int, char**) {
   const std::string last(8192 - tail.size(), 'z');
   auto full = encoder.Encode(plan, &proof, tail, last, window);
   assert(full.full && full.digest == Digest{} && full.payloads[0].empty() && full.payloads[1] == last);
-  assert(full.payloads[2] == full.protection[0] && full.payloads[3].empty());
+  assert(full.payloads[2] == Parity(plan.ec, tail + last)[0] && full.payloads[3].empty());
   encoder.Acknowledge(full);
   tail.clear();
   partial("next stripe", true, UawRedo::Kind::Delta);
