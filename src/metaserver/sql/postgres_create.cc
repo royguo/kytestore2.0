@@ -56,7 +56,7 @@ Result PostgresCreate::Verify(SqlSession& db) {
       "AND p.proallargtypes[11]='boolean'::regtype "
       "FROM pg_proc p JOIN pg_language l ON l.oid=p.prolang WHERE p.oid=to_regprocedure(?)",
       {Body(), signature}, rows);
-  if (status.ok() && (rows.size() != 1 || rows.front()[0] != "1"))
+  if (status.ok() && (rows.size() != 1 || rows.front().size() != 1 || rows.front()[0] != "1"))
     return {Code::kConflict, "incompatible PostgreSQL CreateBlob procedure"};
   return status;
 }

@@ -12,11 +12,11 @@ import tempfile
 import time
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/ut/integration"))
 from aio_image import create_image
 from postgres_fixture import private_database, sql
 from run_rootserver import TEST_SCOPE, running, wait_placement_disks
-from with_postgres import TemporaryPostgres
+from temporary_postgres import TemporaryPostgres
 
 
 def trial(build, args, writers, size, env, tmp):

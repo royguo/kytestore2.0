@@ -18,7 +18,7 @@ import time
 import traceback
 from typing import NamedTuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut/integration"))
 from aio_image import create_image, disk_args
 import mysql_fixture
 import postgres_fixture

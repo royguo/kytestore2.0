@@ -136,6 +136,8 @@ Status BlobIo::InstallOrReplace(PreparedChunkGroup candidate, bool opening_write
 Status BlobIo::Install(PreparedChunkGroup candidate, bool reserve_retry) {
   failed_create_slots_ = 0;
   auto& p = candidate.plan;
+  if (p.writer_epoch != progress_.position.owner.epoch)
+    return {KYTESTORE_PROTOCOL_ERROR, "placement belongs to another writer epoch"};
   auto s = BlobValidation::ValidatePlan(p, view_.state);
   if (!s.ok()) return s;
   if (!writer_charge_.Size()) {

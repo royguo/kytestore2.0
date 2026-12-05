@@ -8,7 +8,7 @@ import platform
 import subprocess
 import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/ut/integration"))
 from postgres_fixture import private_database, sql
 
 

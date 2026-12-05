@@ -21,9 +21,9 @@ import threading
 import time
 import traceback
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut/integration"))
 from postgres_fixture import private_database, psql_command, psql_environment, sql
-from with_postgres import TemporaryPostgres
+from temporary_postgres import TemporaryPostgres
 from run_rootserver import TEST_SCOPE, Report, call, expect, wait_ready
 
 

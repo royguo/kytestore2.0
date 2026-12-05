@@ -493,7 +493,10 @@ class PgSession final : public SqlSession {
           status != PGRES_TUPLES_OK || PQntuples(result.get()) != 1 || PQnfields(result.get()) != 1 ||
           PQftype(result.get(), 0) != 16 || PQgetisnull(result.get(), 0, 0))
         return Failure(Code::kProtocolError, "incomplete PostgreSQL autocommit result", "protocol", true);
-      atomic->inserted = *PQgetvalue(result.get(), 0, 0) == 't';
+      const auto* value = PQgetvalue(result.get(), 0, 0);
+      if (PQgetlength(result.get(), 0, 0) != 1 || (*value != 't' && *value != 'f'))
+        return Failure(Code::kProtocolError, "invalid PostgreSQL autocommit acknowledgement", "protocol", true);
+      atomic->inserted = *value == 't';
       return {};
     }
     if (affected) {

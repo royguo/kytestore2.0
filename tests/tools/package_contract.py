@@ -64,8 +64,8 @@ def check(build, scratch):
         raise AssertionError("accepted the other standard library through a C dependency")
 
     # Independently valid downloads with the same product version can still come from different runtime builds.
-    sys.path.insert(0, str(root / "tests/ut"))
-    unpack_pair = runpy.run_path(str(root / "tests/ut/run_release_examples.py"))["unpack_pair"]
+    sys.path.insert(0, str(root / "tests/ut/integration"))
+    unpack_pair = runpy.run_path(str(root / "tests/ut/integration/run_release_examples.py"))["unpack_pair"]
     profile = scratch / "release"
     extracted = scratch / "extracted"
     extracted.mkdir()

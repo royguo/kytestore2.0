@@ -5,7 +5,7 @@
 #include <stdexcept>
 #include <thread>
 
-#include "../ut/metaserver_fixture.h"
+#include "../ut/common/metaserver_fixture.h"
 #include "frozen_placement_chaos.h"
 #include "metaserver/tail_verification.h"
 #include "protocol/read_sources.h"

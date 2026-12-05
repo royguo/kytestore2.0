@@ -19,9 +19,11 @@ Result NativeControl::Send(const root::ChunkServerEndpoint& target, const Contro
     return {Code::kUnsupported, "native control client requires libcurl with asynchronous DNS"};
   std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> conn(curl_easy_init(), curl_easy_cleanup);
   const auto url = kytestore::text::Concat({"http://", target.ip, ":", std::to_string(target.port)});
-  const long timeout = static_cast<long>((deadline.Remaining() + 999) / 1000);
+  const auto remaining = deadline.Remaining();
   if (!conn) return {Code::kOutOfMemory, "cannot allocate control connection"};
-  if (!timeout) return {Code::kDeadlineExceeded, "control connection deadline expired"};
+  if (!remaining) return {Code::kDeadlineExceeded, "control connection deadline expired"};
+  // libcurl uses zero for no transfer timeout. Round finite microsecond budgets up without overflowing.
+  const long timeout = remaining == UINT64_MAX ? 0L : static_cast<long>(remaining / 1000 + (remaining % 1000 != 0));
   auto* c = conn.get();
   if (curl_easy_setopt(c, CURLOPT_URL, url.c_str()) != CURLE_OK || curl_easy_setopt(c, CURLOPT_PROXY, "") != CURLE_OK ||
       curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 1L) != CURLE_OK ||

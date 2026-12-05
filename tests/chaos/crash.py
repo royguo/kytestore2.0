@@ -13,7 +13,7 @@ import subprocess
 import sys
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut/integration"))
 from aio_image import FRESH_DISK_START_SECONDS
 
 MAGIC = 0x4B59544500000018

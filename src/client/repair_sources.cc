@@ -182,10 +182,17 @@ Result RepairSources::OpenTail(ReplicaClient& client, const RepairTopology& plan
     return {Code::kConflict, "inconsistent target data or redo bounds"};
   std::vector<std::string> pieces(k + p);
   std::vector<uint8_t> available(k + p);
+  std::vector<uint16_t> rows;
   for (size_t i = 0; i < k; ++i) {
     pieces[i].resize(packet);
-    available[i] = i * packet >= used;
+    if (i * packet >= used) {
+      available[i] = 1;
+      rows.push_back(static_cast<uint16_t>(i));
+    }
   }
+  const size_t zero_rows = rows.size();
+  std::string verified;
+  meta::Status status{KYTESTORE_UNAVAILABLE, "insufficient valid UAW sources"};
   for (const auto& location : plan.sources) {
     const size_t slot = location.shard;
     if (slot >= k + 2 * p || (slot >= k && slot < k + p) || slot == target) continue;
@@ -193,7 +200,10 @@ Result RepairSources::OpenTail(ReplicaClient& client, const RepairTopology& plan
     const size_t row = redo ? slot - p : slot;
     if (available[row]) continue;
     auto s = OpenOne(client, plan, location, 0, deadline);
-    if (!s.ok()) continue;
+    if (!s.ok()) {
+      if (deadline.Expired()) return IoDeadline::Rejected();
+      continue;
+    }
     const auto at = redo ? cut.redo_start : plan.formal_prefix;
     const size_t n = redo ? cut.redo_end - at : std::min<uint64_t>(packet, used - slot * packet);
     std::string window;
@@ -207,13 +217,20 @@ Result RepairSources::OpenTail(ReplicaClient& client, const RepairTopology& plan
       pos += take;
     }
     readers_[0].reset();
-    if (s.ok() &&
-        (!redo || protocol::UawTail::Parity(window, cut, plan.group_id, plan.ec, uint16_t(row - k), pieces[row])))
-      available[row] = 1;
     if (deadline.Expired()) return IoDeadline::Rejected();
+    if (!s.ok() ||
+        (redo && !protocol::UawTail::Parity(window, cut, plan.group_id, plan.ec, uint16_t(row - k), pieces[row])))
+      continue;
+    available[row] = 1;
+    rows.push_back(static_cast<uint16_t>(row));
+    if (rows.size() < k) continue;
+    // A transport-valid data row can still disagree with the sealed digest. Try the independent sets
+    // introduced by this donor before fetching another, keeping the implicit zero rows in every set.
+    // A background repair has no overall deadline. Bound each decoding search by the donor view lifetime.
+    const auto verify_by = deadline.Capped(ChunkRepairOptions::kViewLifetimeUs);
+    status = protocol::UawTail::RestoreWithNewest(cut, plan.ec, pieces, rows, zero_rows, verify_by, verified);
+    if (status.code != KYTESTORE_CRC_FAILED) break;
   }
-  std::string verified;
-  auto status = protocol::UawTail::Restore(cut, plan.ec, pieces, available, verified);
   if (!status.ok()) return {static_cast<Code>(status.code), std::move(status.message)};
   tail_bytes_ = verified.substr(target * packet, plan.length - plan.formal_prefix);
   tail_at_ = plan.formal_prefix;

@@ -27,7 +27,8 @@ Result SqlSchemaBackend::VerifyTable(const SqlTable& table) {
     return Result{Code::kConflict,
                   "incompatible MySQL table " + std::string(table.name) + " (" + std::string(part) + ")"};
   };
-  if (rows.size() != 1 || rows.front()[0] != "InnoDB") return mismatch("engine or missing table");
+  if (rows.size() != 1 || rows.front().size() != 1 || rows.front()[0] != "InnoDB")
+    return mismatch("engine or missing table");
   result = session_.Query(
       "SELECT column_name,column_type,is_nullable,extra FROM information_schema.columns "
       "WHERE table_schema=DATABASE() AND table_name=? ORDER BY ordinal_position",
@@ -36,8 +37,8 @@ Result SqlSchemaBackend::VerifyTable(const SqlTable& table) {
   if (rows.size() != table.columns.size()) return mismatch("column count");
   for (size_t i = 0; i < rows.size(); ++i) {
     auto& c = table.columns[i];
-    if (rows[i][0] != c.name || rows[i][1] != c.type || rows[i][2] != (c.nullable ? "YES" : "NO") ||
-        rows[i][3] != c.extra)
+    if (rows[i].size() != 4 || rows[i][0] != c.name || rows[i][1] != c.type ||
+        rows[i][2] != (c.nullable ? "YES" : "NO") || rows[i][3] != c.extra)
       return mismatch(c.name);
   }
   result = session_.Query(
@@ -50,7 +51,8 @@ Result SqlSchemaBackend::VerifyTable(const SqlTable& table) {
   if (rows.size() != table.indexes.size()) return mismatch("index count");
   for (const auto& idx : table.indexes) {
     if (std::none_of(rows.begin(), rows.end(), [&](const auto& r) {
-          return r[0] == idx.name && r[1] == (idx.unique ? "0" : "1") && r[2] == idx.columns && r[3] == "0";
+          return r.size() == 4 && r[0] == idx.name && r[1] == (idx.unique ? "0" : "1") && r[2] == idx.columns &&
+                 r[3] == "0";
         }))
       return mismatch(idx.name);
   }
@@ -65,28 +67,30 @@ Result SqlSchemaBackend::Lock(std::string_view component) {
   if (session_.InTransaction()) return {Code::kConflict, "schema migration requires a separate SQL lease"};
   if (!lock_.empty()) return {Code::kConflict, "schema connection already owns a lock"};
   SqlRows rows;
+  std::string name(component);
+  Result result;
   if (session_.Postgres()) {
-    // RS and MS can be deployed concurrently and both publish into the same schema-version table.
-    auto result =
-        session_.Query("SELECT pg_try_advisory_lock(hashtextextended('kytestore:public:schema',0))", {}, rows);
-    if (!result.ok()) {
-      session_.Discard();
-      return result;
-    }
-    if (rows.at(0).at(0) != "1") return {Code::kBusy, "schema migration already in progress"};
-    lock_ = component;
-    return {};
+    // RS and MS share this lock while publishing into the same version table.
+    result = session_.Query("SELECT pg_try_advisory_lock(hashtextextended('kytestore:public:schema',0))", {}, rows);
+  } else {
+    result = session_.Query("SELECT SHA2(CONCAT(DATABASE(),CHAR(0),?),256)", {component}, rows);
+    if (!result.ok()) return result;
+    if (rows.size() != 1 || rows[0].size() != 1 || !rows[0][0] || rows[0][0]->empty())
+      return {Code::kProtocolError, "invalid schema lock name"};
+    name = *rows[0][0];
+    result = session_.Query("SELECT GET_LOCK(?,0)", {std::string_view(name)}, rows);
   }
-  auto result = session_.Query("SELECT SHA2(CONCAT(DATABASE(),CHAR(0),?),256)", {component}, rows);
-  if (!result.ok()) return result;
-  const auto name = rows.at(0).at(0).value();
-  result = session_.Query("SELECT GET_LOCK(?,0)", {std::string_view(name)}, rows);
+  if (result.ok()) {
+    if (rows.size() != 1 || rows[0].size() != 1 || (rows[0][0] != "1" && rows[0][0] != "0"))
+      result = {Code::kProtocolError, "invalid schema lock acknowledgement"};
+    else if (rows[0][0] == "0")
+      return {Code::kBusy, "schema migration already in progress"};
+  }
   if (!result.ok()) {
     session_.Discard();
     return result;
   }
-  if (rows.at(0).at(0) != "1") return {Code::kBusy, "schema migration already in progress"};
-  lock_ = name;
+  lock_ = std::move(name);
   return {};
 }
 Result SqlSchemaBackend::Unlock() {
@@ -97,7 +101,8 @@ Result SqlSchemaBackend::Unlock() {
           ? session_.Query("SELECT pg_advisory_unlock(hashtextextended('kytestore:public:schema',0))", {}, rows)
           : session_.Query("SELECT RELEASE_LOCK(?)", {std::string_view(lock_)}, rows);
   lock_.clear();
-  if (result.ok() && rows.at(0).at(0) != "1") result = {Code::kConflict, "schema migration lock lost"};
+  if (result.ok() && (rows.size() != 1 || rows[0].size() != 1 || rows[0][0] != "1"))
+    result = {Code::kConflict, "schema migration lock lost"};
   if (!result.ok()) session_.Discard();
   return result;
 }
@@ -113,7 +118,8 @@ Result SqlSchemaBackend::Version(std::string_view component, uint32_t& version) 
   if (!result.ok()) return result;
   version = 0;
   if (rows.empty()) return {};
-  const auto& text = rows.at(0).at(0);
+  if (rows.size() != 1 || rows[0].size() != 1) return {Code::kCorruption, "invalid stored schema version"};
+  const auto& text = rows[0][0];
   if (text) {
     auto [end, ec] = std::from_chars(text->data(), text->data() + text->size(), version);
     if (ec == std::errc{} && end == text->data() + text->size() && version) return {};

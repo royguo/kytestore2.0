@@ -81,7 +81,8 @@ class SqlTransaction final : public Transaction {
       static const metastore::SqlStatement clock([](const metastore::SqlDialect& d) { return "SELECT " + d.Clock(); });
       Require(db_.Query(clock.For(db_), {}, rows));
       uint64_t now = 0;
-      if (rows.size() != 1 || !rows[0][0] || !kytestore::SystemUtil::ParseUnsigned(*rows[0][0], now) || !now)
+      if (rows.size() != 1 || rows[0].size() != 1 || !rows[0][0] ||
+          !kytestore::SystemUtil::ParseUnsigned(*rows[0][0], now) || !now)
         throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid SQL lease clock"}};
       clock_ = now;
     }
@@ -115,7 +116,8 @@ class SqlTransaction final : public Transaction {
     Require(db_.QueryBytes(sql, {ns_, SqlBytes{encoded}}, rows));
     auto& value = cache_[key];
     if (rows.empty()) return nullptr;
-    if (rows.size() != 1 || !rows[0][0]) throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS record body"}};
+    if (rows.size() != 1 || rows[0].size() != 1 || !rows[0][0])
+      throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS record body"}};
     value = Decode(key, encoded, *rows[0][0]);
     return &*value;
   }
@@ -160,7 +162,8 @@ class SqlTransaction final : public Transaction {
     StorePage page;
     page.reserve(rows.size());
     for (const auto& row : rows) {
-      if (!row[0] || (!keys_only && !row[1])) throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS range record"}};
+      if (row.size() != (keys_only ? 1u : 2u) || !row[0] || (!keys_only && !row[1]))
+        throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS range record"}};
       auto key = RowCodec::ReadKey(*row[0]);
       auto value = keys_only ? StoreRow{uint64_t{0}} : Decode(key, *row[0], *row[1]);
       page.emplace_back(std::move(key), std::move(value));
@@ -266,11 +269,12 @@ class SqlTransaction final : public Transaction {
     if (rows.size() != ids.size()) throw StoreFailure{{KYTESTORE_CORRUPTION, "referenced group is missing"}};
     std::vector<GroupRecord> groups(ids.size());
     for (const auto& row : rows) {
-      if (!row[0] || !row[1]) throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid group row"}};
+      if (row.size() != 2 || !row[0] || !row[1]) throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid group row"}};
       auto it = positions.find(*row[0]);
       if (it == positions.end()) throw StoreFailure{{KYTESTORE_CORRUPTION, "unexpected group key"}};
       auto decoded = Decode({Table::Group, ids[it->second]}, *row[0], *row[1]);
       groups[it->second] = std::get<GroupRecord>(std::move(decoded));
+      positions.erase(it);
     }
     return groups;
   }
@@ -458,7 +462,8 @@ class SqlTransaction final : public Transaction {
     Require(db_.Query("SELECT reserved_through FROM ms_id_allocator WHERE namespace_id=? AND id_kind=? FOR UPDATE",
                       {ns_, key}, rows));
     uint64_t high = 0;
-    if (rows.size() != 1 || !rows.front()[0] || !kytestore::SystemUtil::ParseUnsigned(*rows[0][0], high))
+    if (rows.size() != 1 || rows[0].size() != 1 || !rows[0][0] ||
+        !kytestore::SystemUtil::ParseUnsigned(*rows[0][0], high))
       return {KYTESTORE_CORRUPTION, "invalid ID high-water mark"};
     const auto reserved = IdRange::After(high, count);
     if (!reserved.remaining) return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "ID sequence exhausted"};

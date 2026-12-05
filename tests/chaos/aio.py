@@ -22,7 +22,7 @@ import urllib.parse
 import urllib.request
 import urllib.error
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut/integration"))
 from aio_image import FRESH_DISK_START_SECONDS
 
 # Reuse the current wire codec. Its CRC implementation is independent of C++.

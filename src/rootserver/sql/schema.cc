@@ -126,8 +126,11 @@ Result SqlRootStore::Schema(SchemaAction action) {
   result = session->Query("SELECT namespace_id FROM rs_clusters WHERE cluster_id=?", {cluster_id_}, rows);
   if (!result.ok()) return result;
   if (rows.empty()) return {Code::kNotFound, "cluster has not been provisioned with schema apply"};
-  if (!rows.front()[0] || !kytestore::SystemUtil::ParseUnsigned(*rows.front()[0], namespace_id_) || !namespace_id_)
+  uint64_t provisioned;
+  if (rows.size() != 1 || rows.front().size() != 1 || !rows.front()[0] ||
+      !kytestore::SystemUtil::ParseUnsigned(*rows.front()[0], provisioned) || !provisioned)
     return {Code::kCorruption, "invalid provisioned namespace"};
+  namespace_id_ = provisioned;
   return {};
 }
 }  // namespace kyte::root

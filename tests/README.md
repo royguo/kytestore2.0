@@ -1,12 +1,12 @@
 # Tests
 
-GitHub runs basic and mock module UTs on branch pushes and pull requests. Both jobs exercise the public C and C++ SDKs, placement and recovery rules, and in-memory metadata transactions. The unit workflow also runs the offline Alibaba Cloud harness and packaging checks. [Unit workflow](../.github/workflows/ci.yml) · [Case registry](ut/cases.inc)
+GitHub runs basic and mock module UTs on branch pushes and pull requests. Both jobs exercise the public C and C++ SDKs, placement and recovery rules, and in-memory metadata transactions. The unit workflow also runs the offline Alibaba Cloud harness and packaging checks. [Unit workflow](../.github/workflows/ci.yml) · [Case registry](ut/runner/cases.inc)
 
 Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support. The cross-engine integration case also requires a kernel and container policy that permit `io_uring_setup`.
 
 | Directory | Purpose | Entry point |
 |---|---|---|
-| `ut/` | Deterministic unit and integration tests | `kytestore_ut` |
+| [ut/](ut/README.md) | Deterministic unit and integration tests | `kytestore_ut` |
 | `chaos/` | Injected faults, process crashes and recovery | The five independent targets below |
 | [../tools/bench_tool/](../tools/bench_tool/README.md) | Independent performance drivers | `chunk_bench`, `ms_bench`, `rs_bench`, `blob_bench` |
 | `tools/` | Operator commands, AIOps plans, both fio engines and all four benchmark entry points on a real loopback cluster | `kytestore_ut --case operator_tools` through the PostgreSQL fixture |
@@ -132,7 +132,7 @@ Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-
 Build `metastore_bench` or run `python3 tools/bench_tool/metastore_bench.py --help` to compare durable catalog
 transactions. PostgreSQL is the default. Explicit engine selection remains available for comparative experiments. Every measured trial verifies its catalog, replay receipts, transactional rollback and read snapshots. [Setup, commands and results](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metastore.md)
 
-Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to exercise schema verification, serialization and connection reuse. The PostgreSQL integration also exercises ambiguous commits and the network Blob path. [Schema tests](ut/metastore_test.cc) · [PostgreSQL tests](ut/postgres_metastore_test.cc)
+Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to exercise schema verification, serialization and connection reuse. The PostgreSQL integration also exercises ambiguous commits and the network Blob path. [Schema tests](ut/metastore/metastore_test.cc) · [PostgreSQL tests](ut/metastore/postgres_metastore_test.cc)
 
 开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/storage-engines.md#chunk-io-engines)
 
@@ -173,8 +173,8 @@ python3 tests/chaos/run.py chunkserver --scrub-only --build-dir build-release \
 The SPDK unit suite runs `chunk_tools_process` against two independent AIO disks. Package acceptance also compiles C and C++ consumers against the extracted SDK and exercises the matching server. The isolated server test uses bubblewrap, a C compiler and sha256sum. The filesystem-full test uses sudo to mount a private 32 MiB ext4 image and verifies recovery after restart.
 
 ```sh
-python3 tests/ut/with_postgres.py python3 tests/ut/run_release_examples.py --packages output/release
-python3 tests/ut/run_release_bundle.py "$UNPACKED_SERVER" "$SCRATCH_DIR"
+python3 tests/ut/with_postgres.py python3 tests/ut/integration/run_release_examples.py --packages output/release
+python3 tests/ut/integration/run_release_bundle.py "$UNPACKED_SERVER" "$SCRATCH_DIR"
 tests/chaos/run-meta-enospc.sh "$UNPACKED_SERVER/bin" "$SCRATCH_DIR"
 ```
 
@@ -204,7 +204,7 @@ The [repository rules](../AGENTS.md) cover shared types and protocols.
 每个用例 fork/exec **同一个 UT 二进制**，避免 Photon owner、SPDK 全局初始化、断言终止
 相互污染；目录 fixture 与输出日志分开。每例 180 秒超时，失败清理整个子进程组。
 `BUILD/ut-results-PID/` 保留逐例日志和 CSV。`blob_sdk` 覆盖同步和异步的最终状态、拒绝受理及延后完成。
-`ut/installed_consumer/` 通过独立的 `find_package(KyteStoreClient)` 验证纯 C 和 C++17 用户只链接 Blob SDK。
+`ut/sdk/installed_consumer/` 通过独立的 `find_package(KyteStoreClient)` 验证纯 C 和 C++17 用户只链接 Blob SDK。
 启用 Photon 时另用显式链接的内部 Chunk Client 验证单盘进程读写。
 
 ## Full local coverage gate
@@ -354,7 +354,7 @@ Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排�
 
 ### MetaServer placement
 
-Run `kytestore_ut --filter metaserver_placement` to test selection independently of SQL storage and service processes. The case checks deterministic slot order, distribution across unequal disk counts, node isolation, capacity eligibility, pagination, single-flight refresh and lease expiry. Run `kytestore_ut --filter metaserver_service` to check candidate persistence and replay with injected clients. [Policy tests](ut/metaserver_placement_test.cc)
+Run `kytestore_ut --filter metaserver_placement` to test selection independently of SQL storage and service processes. The case checks deterministic slot order, distribution across unequal disk counts, node isolation, capacity eligibility, pagination, single-flight refresh and lease expiry. Run `kytestore_ut --filter metaserver_service` to check candidate persistence and replay with injected clients. [Policy tests](ut/metaserver/metaserver_placement_test.cc)
 
 ### Local MetaServer performance
 
@@ -370,7 +370,7 @@ build/metaserver_bench --build-dir build --workload mixed --threads 32 \
 
 The unified runner creates per-case directories under `<build>/ut-results-<pid>`. Some process fixtures use `TMPDIR` or `KYTE_TEST_DATA`. Keep these directories on a filesystem with enough space below the CS stop-writing watermark.
 
-With Photon, SPDK and PostgreSQL integration enabled, run `python3 tests/ut/with_postgres.py build/kytestore_ut --case postgres_blob_cluster`. The fixture starts RS, MS and 16 CS processes on 15 distinct node identities. It exercises 64-bit allocation, replica and EC layouts, read recovery, interrupted group creation, writer takeover and replacement of a quarantined unit. [Cluster fixture](ut/run_blob_cluster.py) · [SDK workload](ut/blob_cluster_test.cc)
+With Photon, SPDK and PostgreSQL integration enabled, run `python3 tests/ut/with_postgres.py build/kytestore_ut --case postgres_blob_cluster`. The fixture starts RS, MS and 16 CS processes on 15 distinct node identities. It exercises 64-bit allocation, replica and EC layouts, read recovery, interrupted group creation, writer takeover and replacement of a quarantined unit. [Cluster fixture](ut/integration/run_blob_cluster.py) · [SDK workload](ut/integration/blob_cluster_test.cc)
 
 To measure ordinary physical Seal receipts on PostgreSQL, run the benchmark below with the benchmark targets enabled. It times batches of up to 32 receipts separately for a first donor confirmation, an already confirmed donor with a pending ticket, and a replay after completion. Setup and simulated CS work run outside the timed interval. Each trial verifies that every slot is durable and the Ready queue is empty.
 
@@ -381,7 +381,7 @@ python3 tests/ut/with_postgres.py python3 tools/bench_tool/run.py metaserver \
 
 The native PostgreSQL test also forces a serialization failure during predecessor Seal. It verifies complete rollback, same-ID publication on the peer and exactly one set of work indexes. The group benchmark reproduces the contention under load. [Group benchmark](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#postgres-group-operations)
 
-The PostgreSQL metastore case checks concurrent catalog operations across two MS instances, the exact command count of a fresh CreateBlob, one-connection pool reuse and the caller-visible outcome when the acknowledgement is lost. The separate RS chaos suite covers actual database process recovery. [Metastore cases](ut/postgres_metastore_test.cc) · [RootServer chaos](#rootserver-chaos)
+The PostgreSQL metastore case checks concurrent catalog operations across two MS instances, the exact command count of a fresh CreateBlob, one-connection pool reuse and the caller-visible outcome when the acknowledgement is lost. The separate RS chaos suite covers actual database process recovery. [Metastore cases](ut/metastore/postgres_metastore_test.cc) · [RootServer chaos](#rootserver-chaos)
 
 
 ### Fault and recovery coverage by module

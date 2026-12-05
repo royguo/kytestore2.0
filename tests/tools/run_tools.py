@@ -12,7 +12,7 @@ import sys
 import time
 import tempfile
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut/integration"))
 from run_rootserver import TEST_SCOPE, call, membership_cs, running, wait_placement_disks
 
 

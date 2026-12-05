@@ -47,6 +47,6 @@ install(FILES "${PROJECT_SOURCE_DIR}/docs/guides/java-sdk.md" DESTINATION bindin
 install(FILES examples/BlobExample.java DESTINATION bindings/java/examples COMPONENT SDK)
 if(BUILD_TESTING)
   add_test(NAME blob_java_consumer COMMAND "${Java_JAVA_EXECUTABLE}" -Xcheck:jni
-    "-Djava.library.path=$<TARGET_FILE_DIR:kytestore_java>" -cp "${jar_file}" "${PROJECT_SOURCE_DIR}/tests/ut/JavaBlobContract.java")
+    "-Djava.library.path=$<TARGET_FILE_DIR:kytestore_java>" -cp "${jar_file}" "${PROJECT_SOURCE_DIR}/tests/ut/sdk/JavaBlobContract.java")
   set_tests_properties(blob_java_consumer PROPERTIES TIMEOUT 30 LABELS acceptance)
 endif()
