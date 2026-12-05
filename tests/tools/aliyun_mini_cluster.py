@@ -75,15 +75,28 @@ class MiniClusterTest(unittest.TestCase):
                                             for i, ip in enumerate(targets))]
             (folder / "registered").write_text("\n".join(good)+"\n")
             tools = {"sleep":"n=$(cat ticks); echo $((n+1)) >ticks",
-                     "admin_tool":'if [ "$(cat ticks)" -ge 120 ]; then cat registered; fi'}
+                     "admin_tool":'if [ "$(cat ticks)" -ge 305 ]; then cat registered; fi'}
             (folder / "ticks").write_text("0")
             for name, command in tools.items():
                 mock = folder / name
                 mock.write_text("#!/bin/sh\n"+command+"\n")
                 mock.chmod(0o755)
             env = dict(os.environ, PATH=tmp+":"+os.environ["PATH"], TEST_RUN_DIR=tmp)
-            subprocess.run(["bash",readiness,"ready","a"*32,"172.27.1.3:9700",*targets],check=True,env=env,timeout=15)
-            self.assertEqual((folder / "ticks").read_text().strip(), "120")
+            subprocess.run(["bash",readiness,"ready","a"*32,"172.27.1.3:9700","900",*targets],check=True,env=env,timeout=15)
+            self.assertEqual((folder / "ticks").read_text().strip(), "305")
+
+    def test_slow_format_cannot_consume_the_paid_measurement_window(self):
+        p = plan(t.SINGLE)
+        c = Mock()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(lifecycle.time, "time", return_value=1000):
+            with self.assertRaisesRegex(cloud.CloudError, "insufficient resource lifetime"):
+                lifecycle.measure(c, p, Path(tmp), {"single1": {"ip": "127.0.0.1"}}, 1570, {"phases": {}})
+            c.guest.assert_not_called()
+            c.guest.side_effect = RuntimeError("stop after checking the deadline")
+            with self.assertRaisesRegex(RuntimeError, "checking the deadline"):
+                lifecycle.measure(c, p, Path(tmp), {"single1": {"ip": "127.0.0.1"}}, 3000, {"phases": {}})
+            self.assertEqual(c.guest.call_args.kwargs["seconds"], 1400)
+            self.assertEqual(c.guest.call_args.args[3], 1395)
 
     def test_rtc_thread_rename_preserves_service_rss(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -125,7 +138,9 @@ class MiniClusterTest(unittest.TestCase):
             if service == "sts":
                 return {"AccountId": "test"}
             if operation == "DescribeAvailableResource":
-                items = [{"Value": params["InstanceType"], "Status": "Available"}] if stock else []
+                if not stock:
+                    return {"AvailableZones": {}}
+                items = [{"Value": params["InstanceType"], "Status": "Available"}]
                 return {"AvailableZones": {"AvailableZone": [{"ZoneId": t.ZONE, "AvailableResources": {
                     "AvailableResource": [{"SupportedResources": {"SupportedResource": items}}]}}]}}
             self.assertEqual((service, operation, params["ImageId"]), ("ecs", "DescribeImages", t.IMAGE_ID))

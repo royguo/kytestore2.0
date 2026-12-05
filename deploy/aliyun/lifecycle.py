@@ -94,12 +94,18 @@ def measure(c, p, directory, hosts, expiry, out):
     control_host = labels(profile.control)[0]
     control = hosts[control_host]["ip"]
     cs, clients = labels(profile.storage), labels(profile.load)
-    c.guest(hosts[control_host], "ready", control + ":9700", *[hosts[n]["ip"] for n in cs], seconds=620)
+    windows = {phase.name: [phase.start, phase.start + phase.seconds] for phase in profile.phases}
+    end_of_run = windows[profile.phases[-1].name][1]
+    # First format clears the image. Leave enough of this already-paid lease for the complete
+    # workload and collection, including the shared-clock start margin, before admitting it.
+    ready_seconds = min(1800, int(expiry - time.time()) - end_of_run - 150)
+    if ready_seconds < 15:
+        raise CloudError("insufficient resource lifetime for disk registration and measurement")
+    c.guest(hosts[control_host], "ready", control + ":9700", ready_seconds-5, *[hosts[n]["ip"] for n in cs],
+            seconds=ready_seconds)
     if profile.network:
         parallel(cs, lambda n: c.guest(hosts[n], "net-server", hosts[n]["ip"]))
     epoch = int(time.time()) + 45
-    windows = {phase.name: [phase.start, phase.start + phase.seconds] for phase in profile.phases}
-    end_of_run = windows[profile.phases[-1].name][1]
     if epoch + end_of_run + 60 >= expiry:
         raise CloudError("insufficient resource lifetime left for the complete observation window")
     if profile.network:

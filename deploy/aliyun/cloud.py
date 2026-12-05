@@ -84,9 +84,9 @@ class Cloud:
             opts = {"SpotStrategy": "SpotAsPriceGo"} if role.spot_bid else {}
             inventory = self.api("ecs", "DescribeAvailableResource", DestinationResource="InstanceType",
                                  InstanceChargeType="PostPaid", InstanceType=role.sku, ZoneId=self.s["zone"], **opts)
-            available = (entry for zone in inventory["AvailableZones"]["AvailableZone"] if zone["ZoneId"] == self.s["zone"]
-                         for group in zone["AvailableResources"]["AvailableResource"]
-                         for entry in group["SupportedResources"]["SupportedResource"])
+            available = (entry for zone in inventory.get("AvailableZones", {}).get("AvailableZone", []) if zone["ZoneId"] == self.s["zone"]
+                         for group in zone.get("AvailableResources", {}).get("AvailableResource", [])
+                         for entry in group.get("SupportedResources", {}).get("SupportedResource", []))
             if not any(e["Value"] == role.sku and e["Status"] == "Available" for e in available):
                 raise CloudError(f"{role.sku} is unavailable in {self.s['zone']}; select another --zone and preview again")
 
