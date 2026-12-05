@@ -273,6 +273,24 @@ class MiniClusterTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 t.money(value)
 
+    def test_cloud_command_retries_do_not_replay_another_read_window(self):
+        c = cloud.Cloud(plan(t.SINGLE))
+        calls = {}
+        def api(_, op, **params):
+            if op == "RunCommand":
+                token, body = params["ClientToken"], params["CommandContent"]
+                if token in calls and calls[token] != body:
+                    raise cloud.CloudError("IdempotentParameterMismatch")
+                calls[token] = body
+                return {"InvokeId": token}
+            return {"Invocation": {"InvocationResults": {"InvocationResult": [
+                {"InvocationStatus": "Success", "ExitCode": 0, "Output": ""}]}}}
+        c.api = api
+        for phase in (t.SINGLE.phases[1], t.SINGLE.phases[1], t.SINGLE.phases[2]):
+            c.guest({"id": "test"}, "pread", "rs", "prefix", phase.start, phase.seconds, 16, 1,
+                    phase.io_bytes, "replica1")
+        self.assertEqual(len(calls), 2)
+
     def test_quantity_dryrun_and_real_all_or_nothing(self):
         c = cloud.Cloud(plan())
         network = dict(Subnet="v", Group="g")
