@@ -16,6 +16,7 @@ import uuid
 
 from aio_image import FRESH_DISK_START_SECONDS, SDK_CONTRACT_RATES, create_image, disk_args
 from postgres_fixture import sql
+from rs_directory_fixture import disk_directory_sql
 from consul_registration import exercise as exercise_consul
 
 
@@ -392,6 +393,15 @@ def directory_leases(rs, scope):
         page = expect(port, discover, scope=scope)[7]
         more = expect(port, ["DISCOVER", *page[-1], 64], scope=scope)[7]
         assert len(page) == 64 and page + more == [("127.0.0.1", 23000 + n) for n in range(66)]
+
+        # Exercise the scale fixture against the current schema and read across the 16-disk node boundary.
+        sql(os.environ, disk_directory_sql("postgres", scope, 17))
+        disks = expect(port, ["LIST", "", 16], scope=scope)[7]
+        assert len(disks) == 16
+        disks += expect(port, ["LIST", disks[-1][1], 16], scope=scope)[7]
+        assert [(node, disk) for node, disk, *_ in disks] == [
+            (f"{1 + i // 16:032x}", f"{1 + i:032x}") for i in range(17)]
+        assert all(eligible and lease > 0 for *_, eligible, lease in disks)
 
 
 def disk_policy_contract(a, b, token):
