@@ -3,7 +3,9 @@
 set -euo pipefail
 
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-deps=${1:?Usage: build-ut-deps.sh EMPTY_DEPENDENCY_DIRECTORY}
+deps=${1:?Usage: build-ut-deps.sh EMPTY_DEPENDENCY_DIRECTORY [libcxx|libstdcxx]}
+stdlib=${2:-${KYTE_CXX_STDLIB:-libcxx}}
+case "$stdlib" in libcxx) cxxlib=libc++ ;; libstdcxx) cxxlib=libstdc++ ;; *) echo "Invalid standard library: $stdlib" >&2; exit 2 ;; esac
 mkdir -p -- "$deps"
 deps=$(realpath "$deps")
 if [[ -n $(ls -A -- "$deps") ]]; then
@@ -34,7 +36,7 @@ cp "$work/uring"/{LICENSE,COPYING,COPYING.GPL,README} "$deps/licenses/liburing.s
 )
 
 cpp=(-G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-16 -DCMAKE_CXX_COMPILER=clang++-16
-     -DCMAKE_CXX_FLAGS=-stdlib=libc++ -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
+     "-DCMAKE_CXX_FLAGS=-stdlib=$cxxlib" -DCMAKE_POSITION_INDEPENDENT_CODE=ON)
 install=(-DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib)
 
 fetch_source protocolbuffers/protobuf f0dc78d7e6e331b8c6bb2d5283e06aa26883ca7c "$work/protobuf"
@@ -63,6 +65,19 @@ cp -RL "$work/photon-build/include" "$deps/photon/include"
 cp "$work/photon-build/output/libphoton.a" "$deps/photon/output/"
 cp "$work/photon/LICENSE" "$deps/photon/"
 
+# KyteStore owns its C++ allocation entry points. A C-only jemalloc avoids loading a second C++ runtime.
+jemalloc_rev=54eaed1d8b56b1aa528be3bdd1877e59c56fa90c
+fetch_source jemalloc/jemalloc "$jemalloc_rev" "$work/jemalloc"
+mkdir -p "$deps/licenses/libjemalloc.so.2"
+cp "$work/jemalloc/COPYING" "$deps/licenses/libjemalloc.so.2/"
+(
+    cd "$work/jemalloc"
+    CC=clang-16 ./autogen.sh --disable-cxx --disable-static --with-version="5.3.0-0-g$jemalloc_rev" \
+        --prefix="$prefix" --libdir="$prefix/lib"
+    make -j"$jobs" build_lib
+    make install_lib_shared
+)
+
 # SPDK's generated pkg-config files and DPDK linker paths refer to this checkout.
 spdk="$deps/spdk"
 git init -q "$spdk"
@@ -79,3 +94,4 @@ git -C "$spdk" submodule update --init --depth=1 --jobs 3 -- dpdk isa-l isa-l-cr
         --without-rdma --without-uring
     make -j"$jobs"
 )
+printf '%s\n' "$stdlib" > "$deps/cxx-stdlib"

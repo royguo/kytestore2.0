@@ -2,9 +2,13 @@
 
 ## Blob interface
 
-Initialize the SDK with RootServer seeds in code or from a YAML file. [Service discovery and startup configuration](service-discovery.md)
+Initialize the SDK with the RootServer seed addresses in code or call `Sdk::InitializeFromFile("sdk.yml")`. C applications can call `kytestore_blob_client_init_from_file`. [Startup options and service discovery](service-discovery.md)
 
-The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. SDK library 14 carries an optional size estimate in the by-value Create options. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
+The SDK archive includes the public headers, shared runtime libraries, CMake targets and examples. From the extracted directory, run `./install.sh --prefix "$HOME/opt/kytestore-sdk"` and use that path as `CMAKE_PREFIX_PATH`. The installer works offline with the host's Linux loader and glibc. For the development toolchain on Debian or Ubuntu, run `./install.sh --print-deps development`. [Compilable examples](sdk-examples.md)
+
+For a deployed application the loader must find `libkytestore_sdk.so.14`. Set the application's install RUNPATH to the SDK's `libs/` directory, or add that directory to the application's `LD_LIBRARY_PATH`. The bundled libraries resolve their own dependencies relative to that directory.
+
+The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. The CMake package version and the macros in `<kytestore/version.h>` follow the server product version. SDK SONAME 14 carries an optional size estimate in the by-value Create options. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -473,7 +477,7 @@ cmake --build build-client --target kytestore_client kytestore_sdk_cpp
 cmake --install build-client --prefix "$KYTESTORE_PREFIX"
 ```
 
-In your application's `CMakeLists.txt`, link the installed target. C applications can link `KyteStore::client` and include `<kytestore/c/client.h>`.
+The host-linked development installation includes the internal target and its headers. C applications using that installation can link `KyteStore::client` and include `<kytestore/c/client.h>`.
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)

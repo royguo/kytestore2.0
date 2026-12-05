@@ -4,11 +4,18 @@ set -euo pipefail
 mode=${1:?Usage: build-linux.sh tests|install|bundle DEPENDENCY_DIR BUILD_DIR [OUTPUT_DIR]}
 deps=${2:?Specify the compiled dependency directory}
 build=${3:?Specify the build directory}
+recorded=$(cat -- "$deps/cxx-stdlib")
+stdlib=${KYTE_CXX_STDLIB:-$recorded}
+if [[ $stdlib != "$recorded" || ! $stdlib =~ ^(libcxx|libstdcxx)$ ]]; then
+    echo "Requested $stdlib but the dependency prefix was built for $recorded: $deps" >&2
+    exit 2
+fi
 prefix="$deps/prefix"
 multiarch=$(gcc -print-multiarch)
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
 export PKG_CONFIG_PATH="$deps/spdk/dpdk/build/lib/pkgconfig"
 options=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/ClangLibcxx.cmake" -DKYTE_CLANGXX=/usr/bin/clang++-16
+    "-DKYTE_CXX_STDLIB=$stdlib" "-DKYTE_JEMALLOC_LIBRARY=$prefix/lib/libjemalloc.so"
     -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=OFF -DKYTE_ENABLE_PHOTON=ON "-DPHOTON_ROOT=$deps/photon"
     -DKYTE_ENABLE_SPDK=ON "-DSPDK_ROOT=$deps/spdk"
     "-DKYTE_URING_INCLUDE=$prefix/include" "-DKYTE_URING_LIBRARY=$prefix/lib/liburing.so"
@@ -30,7 +37,7 @@ case "$mode" in
         ;;
     install|bundle)
         output=${4:?Specify the output directory}
-        args=(--build-dir "$build" --output "$output" --jobs "$jobs")
+        args=(--stdlib "$stdlib" --build-dir "$build" --output "$output" --jobs "$jobs")
         if [[ $mode == install ]]; then
             args+=(--install-only)
         else

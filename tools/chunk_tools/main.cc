@@ -6,6 +6,7 @@
 #include <iostream>
 #include <set>
 
+#include "../version.h"
 #include "kytestore/system_util.h"
 #include "spdk/json.h"
 #include "tool.h"
@@ -13,6 +14,8 @@
 namespace kytestore::tools {
 static constexpr std::string_view usage = R"(Usage: chunk_tools COMMAND [options] [--json]
   status          --admin HOST:PORT
+  disk inventory  --rpc IPV4:PORT --node-id NODE --disk-id DISK [--limit 1..128]
+                  [--incarnation N --position N --ceiling N]
   chunk info      --rpc IPV4:PORT --chunk ID [--node-id NODE --disk-id DISK]
   chunk verify    --rpc IPV4:PORT --chunk ID [--offset BYTES] [--length BYTES]
   chunk repair    --rpc IPV4:PORT --chunk ID --node-id NODE --disk-id DISK
@@ -36,6 +39,9 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
   if (name == "status") {
     o.command = Command::Status;
     allowed = {"--admin"};
+  } else if (name == "disk inventory") {
+    o.command = Command::Inventory;
+    allowed = {"--rpc", "--node-id", "--disk-id", "--limit", "--incarnation", "--position", "--ceiling"};
   } else if (name == "chunk info" || name == "chunk verify" || name == "chunk repair") {
     o.command = name == "chunk info" ? Command::Info : name == "chunk verify" ? Command::Verify : Command::Repair;
     allowed = {"--rpc", "--chunk", "--node-id", "--disk-id", "--trace-id"};
@@ -98,11 +104,23 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
   in_addr address{};
   if (inet_pton(AF_INET, o.host.c_str(), &address) != 1)
     return {Code::kInvalidArgument, "RPC host must be an IPv4 address"};
+  o.expected = {std::string(values["--node-id"]), std::string(values["--disk-id"])};
+  if ((o.command == Command::Repair || o.command == Command::Inventory || !o.expected.Empty()) && !o.expected.Valid())
+    return {Code::kInvalidArgument, "supply both --node-id and --disk-id"};
+  if (o.command == Command::Inventory) {
+    if (values.contains("--limit") && (!SystemUtil::ParseUnsigned(values["--limit"], o.limit) || !o.limit ||
+                                       o.limit > protocol::ChunkInventoryPage::kMaxSlots))
+      return {Code::kInvalidArgument, "inventory limit must be 1..128 slots"};
+    if (values.contains("--incarnation") || values.contains("--position") || values.contains("--ceiling")) {
+      if (!SystemUtil::ParseUnsigned(values["--incarnation"], o.cursor.incarnation) || !o.cursor.incarnation ||
+          !SystemUtil::ParseUnsigned(values["--position"], o.cursor.position) ||
+          !SystemUtil::ParseUnsigned(values["--ceiling"], o.cursor.ceiling) || !o.cursor.Valid())
+        return {Code::kInvalidArgument, "pass all three words of the returned inventory cursor"};
+    }
+    return {};
+  }
   if (!SystemUtil::ParseUnsigned(values["--chunk"], o.chunk))
     return {Code::kInvalidArgument, "a numeric --chunk is required"};
-  o.expected = {std::string(values["--node-id"]), std::string(values["--disk-id"])};
-  if ((o.command == Command::Repair || !o.expected.Empty()) && !o.expected.Valid())
-    return {Code::kInvalidArgument, "supply both --node-id and --disk-id"};
   if (values.contains("--trace-id") && (!SystemUtil::ParseUnsigned(values["--trace-id"], o.trace_id) || !o.trace_id))
     return {Code::kInvalidArgument, "--trace-id must be positive"};
   for (auto [key, field] : {std::pair{"--offset", &o.offset}, std::pair{"--length", &o.length}}) {
@@ -216,10 +234,7 @@ int Report::Print(const Result& result, bool json) const {
 
 int main(int argc, char** argv) try {
   using namespace kytestore::tools;
-  if (argc == 2 && std::string_view(argv[1]) == "--version") {
-    std::cout << "chunk_tools " KYTE_TOOLS_VERSION "\n";
-    return 0;
-  }
+  if (PrintVersion(argc, argv, "chunk_tools")) return 0;
   if (argc == 2 && std::string_view(argv[1]) == "--help") {
     std::cout << usage;
     return 0;

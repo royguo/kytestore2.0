@@ -47,7 +47,7 @@ One `ecs.i4r.4xlarge` (16 vCPUs, 128 GiB, one 894 GiB local NVMe) hosted one SDK
 | Clients | 4 × `ecs.c9ae.24xlarge` (96 vCPU, 192 GiB each) | 4 clients × 4 SDKs, 50 Gbit/s per host |
 | Control | 1 × `ecs.g8i.4xlarge` (16 vCPU, 64 GiB) | RootServer, MetaServer and PostgreSQL on tmpfs |
 
-With EC_UAW 4+2 and 512 KiB I/O, the four clients sustained **8.631 GiB/s sequential append** and **15.919 GiB/s random read** over separate five-minute windows. A fresh-SDK read replay reached **15.779 GiB/s**. [Full report (2026-12-05)](docs/benchmarks/mini-cluster/2026-12-05-013753-CST.md) · [Reproduce the benchmark](docs/design/aliyun-lab.md) · [Local workloads](tests/README.md#benchmarks)
+With EC_UAW 4+2 and 512 KiB I/O, the four clients sustained **8.631 GiB/s sequential append** and **15.919 GiB/s random read** over separate five-minute windows. A fresh-SDK read replay reached **15.779 GiB/s**. [Full report (2026-12-05)](docs/benchmarks/mini-cluster/2026-12-05-013753-CST.md) · [Reproduce the benchmark](docs/design/aliyun-lab.md) · [Local workloads](tests/README.md#benchmarks) · [Packaged workload examples](benchmarks/README.md)
 
 ## Build from source
 
@@ -70,6 +70,14 @@ Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.m
 ## Deploy a single-node cluster
 
 Use an existing PostgreSQL database and a filesystem that supports direct I/O. The quickstart creates the service schemas, starts all three servers and reads back a single-replica Blob. [Single-node quickstart](docs/design/quickstart.md)
+
+For an Alibaba Cloud benchmark, run `python3 deploy/aliyun/lab.py init` once, then `python3 deploy/aliyun/lab.py bench`. Review the mini-cluster price and time limit, and retrieve the Blob I/O results from OSS. [Cloud test lab](docs/design/aliyun-lab.md)
+
+Give the SDK, MS and CS the RootServer seeds for one cluster. The SDK accepts C or C++ options or a YAML file. All three servers accept startup flags and per-role YAML files. RS can optionally register itself with a Consul agent after its metastore is ready. The packages include configuration examples under `share/kytestore/examples/`. [Service discovery and startup configuration](docs/design/service-discovery.md)
+
+```sh
+export PATH="$KYTESTORE_PREFIX/bin:$KYTESTORE_PREFIX/tools:$PATH"
+```
 
 ### Asynchronous random read
 

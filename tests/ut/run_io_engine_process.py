@@ -7,7 +7,7 @@ import tempfile
 
 from aio_image import SDK_CONTRACT_RATES
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
 from chunk_io_engines import ENGINES, make_target, service
 
 

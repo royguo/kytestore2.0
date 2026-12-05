@@ -5,12 +5,13 @@
 
 #include "kyte/chunk_result.h"
 #include "kyte/chunkserver_options.h"
+#include "kytestore/protocol/chunk_inventory.h"
 
 namespace kytestore::tools {
 using kyte::v2::local::Code;
 using kyte::v2::local::Result;
 
-enum class Command { Status, Info, Verify, Repair, MetaCheck, JournalInspect };
+enum class Command { Status, Inventory, Info, Verify, Repair, MetaCheck, JournalInspect };
 
 struct Options {
   Command command{};                                    // Requested operator subcommand.
@@ -28,7 +29,8 @@ struct Options {
   std::optional<uint64_t> offset;                       // Optional logical byte offset.
   std::optional<uint64_t> length;                       // Optional byte length.
   uint64_t trace_id = 0;                                // Optional request correlation ID.
-  uint64_t limit = 32;                                  // Maximum records to display.
+  protocol::InventoryCursor cursor;  // Directory incarnation and range returned by the previous inventory page.
+  uint64_t limit = 32;               // Maximum records to display.
   uint64_t metadata_memory_mib =
       kyte::v2::local::MetadataOptions{}.max_bytes >> 20;  // Budget in MiB for local metadata inspection.
 };

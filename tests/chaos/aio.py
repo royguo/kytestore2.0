@@ -2387,7 +2387,7 @@ class ReliabilitySuite:
 
     def sdk_delete_reconcile(self):
         import ctypes as c
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
         from replica_repair import client, verify
 
         node=self.node("sdk-delete-reconcile")

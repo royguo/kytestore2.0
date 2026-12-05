@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the CMake installation and verify its ELF runtime closure before publishing."""
+"""Build, verify and publish one matching Linux server and SDK package pair."""
 import fcntl
 import hashlib
 import json
@@ -19,6 +19,12 @@ HOST_LIBS = {"libc.so.6", "libm.so.6", "libdl.so.2", "libpthread.so.0", "librt.s
              "libresolv.so.2", "libutil.so.1", "libanl.so.1", "libmvec.so.1"}
 CLEAN_ENV = {k: v for k, v in os.environ.items() if k not in ("LD_LIBRARY_PATH", "LD_PRELOAD", "LD_AUDIT")}
 CLEAN_ENV["LC_ALL"] = "C"
+SERVERS = ("kytestore_chunkserver", "kytestore_metaserver", "kytestore_rootserver")
+ROLES = ("server", "sdk")
+AGENT_GUIDE = "aiops/skills.md"
+DOCS_INDEX = "docs/README.md"
+STDLIB = {"libcxx": "libc++.so.1", "libstdcxx": "libstdc++.so.6"}
+PROFILE = {"debug": "dbg", "release": "rel"}
 
 
 def output(*args, **kwargs):
@@ -45,15 +51,22 @@ def cache_values(build):
     return dict(pairs)
 
 
-def elf_files(subdir):
-    for path in sorted(subdir.iterdir()):
-        if path.is_file() and not path.is_symlink():
-            with path.open("rb") as stream:
-                if stream.read(4) == b"\x7fELF":
-                    yield path
+def archive_name(role, profile, version, arch, stdlib):
+    if role not in ROLES or stdlib not in STDLIB:
+        raise ValueError(f"Invalid distribution: {role} {stdlib}")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError(f"Invalid product version: {version}")
+    return f"kytestore-{role}-{PROFILE[profile]}-v{version}-{arch}-{stdlib}"
 
 
-def dependencies(binary, env):
+def is_elf(path):
+    if not path.is_file() or path.is_symlink():
+        return False
+    with path.open("rb") as stream:
+        return stream.read(4) == b"\x7fELF"
+
+
+def dependencies(binary, env, stdlib):
     data = output("ldd", binary, env=env)
     for line in data.splitlines():
         if "not found" in line:
@@ -61,21 +74,31 @@ def dependencies(binary, env):
         match = re.fullmatch(r"\s*(\S+) => (.+) \(0x[0-9a-f]+\)\s*", line)
         if match:
             name, library = match.groups()
+            if name in STDLIB.values() and name != STDLIB[stdlib]:
+                raise RuntimeError(f"{binary.name} loads {name} in a {stdlib} build")
             if name not in HOST_LIBS:
                 yield name, Path(library).resolve()
         elif "=>" in line:
             raise RuntimeError(f"Unrecognized loader output: {line}")
 
 
-def bundle_libraries(build, stage):
-    lib = stage / "lib"
-    roots = list(elf_files(stage / "bin")) + list(elf_files(lib))
+def binaries(stage):
+    for directory in ("bin", "tools", "benchmarks", "libs"):
+        subdir = stage / directory
+        if subdir.is_dir():
+            yield from filter(is_elf, sorted(subdir.iterdir()))
+
+
+def bundle_libraries(build, stage, profile, stdlib):
+    lib = stage / "libs"
+    roots = list(binaries(stage))
     own = {p.resolve() for p in lib.iterdir() if p.is_file()}
     copied = {}
     for root in roots:
-        subprocess.run(["objcopy", "--strip-debug", root], check=True)
+        if profile == "release":
+            subprocess.run(["objcopy", "--strip-debug", root], check=True)
         # The build tree still has the search paths for private dependency prefixes.
-        for name, source in dependencies(build / root.name, dict(os.environ, LC_ALL="C")):
+        for name, source in dependencies(build / root.name, dict(os.environ, LC_ALL="C"), stdlib):
             target = lib / name
             if target.resolve() in own:
                 continue
@@ -89,31 +112,57 @@ def bundle_libraries(build, stage):
                 if target != real:
                     target.symlink_to(real.name)
                 copied[name] = source
-    for binary in list(elf_files(lib)) + list(elf_files(stage / "bin")):
-        relative = "$ORIGIN" if binary.parent == lib else "$ORIGIN/../lib"
+    for binary in binaries(stage):
+        relative = "$ORIGIN" if binary.parent == lib else "$ORIGIN/../libs"
         if output("patchelf", "--print-rpath", binary) != relative:
             subprocess.run(["patchelf", "--set-rpath", relative, binary], check=True)
     return copied
 
 
-def verify(stage):
-    lib = (stage / "lib").resolve()
+def verify_stdlib(binary, stdlib):
+    needed = set(re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", output("readelf", "-d", binary, env=CLEAN_ENV)))
+    runtimes = needed.intersection(STDLIB.values())
+    if runtimes != {STDLIB[stdlib]}:
+        raise RuntimeError(f"{binary.name}: expected C++ runtime {STDLIB[stdlib]}, found {sorted(runtimes)}")
+
+
+def verify(stage, role, version, stdlib):
+    lib = (stage / "libs").resolve()
     versions = set()
-    for binary in list(elf_files(lib)) + list(elf_files(stage / "bin")):
-        for name, path in dependencies(binary, CLEAN_ENV):
+    for binary in binaries(stage):
+        for name, path in dependencies(binary, CLEAN_ENV, stdlib):
             if path.parent != lib:
                 raise RuntimeError(f"{binary.name} resolves {name} outside the bundle: {path}")
         versions.update(tuple(map(int, s.split("."))) for s in
                         re.findall(r"\bGLIBC_(\d+(?:\.\d+)+)\b", output("readelf", "-V", binary)))
-    subprocess.run([stage / "bin/chunk_tools", "--version"], env=CLEAN_ENV, check=True)
+    for root in ("libkytestore_sdk.so", "libkytestore_client.so"):
+        verify_stdlib(lib / root, stdlib)
+    minimum = ".".join(map(str, max(versions)))
+    if role == "sdk":
+        if any((stage / d).exists() for d in ("bin", "tools", "benchmarks", "aiops", "docs")):
+            raise RuntimeError("Server dependencies in the public SDK package")
+        header = (stage / "include/kytestore/version.h").read_text()
+        if f'#define KYTESTORE_VERSION_STRING "{version}"' not in header:
+            raise RuntimeError("Installed SDK header has a different product version")
+        return minimum
+    for guide in ("README.md", DOCS_INDEX, AGENT_GUIDE):
+        if not (stage / guide).is_file():
+            raise RuntimeError(f"Missing server documentation: {guide}")
+    for program in [stage / "tools/chunk_tools", *(stage / "bin" / name for name in SERVERS)]:
+        verify_stdlib(program, stdlib)
+        if output(program, "--version", env=CLEAN_ENV) != f"{program.name} {version}":
+            raise RuntimeError(f"{program.name}: installed product version mismatch")
     for tool in ("blob_tool", "admin_tool"):
-        subprocess.run([stage / "bin" / tool, "--help"], env=CLEAN_ENV, check=True)
-    if (stage / "bin/fio_tool").is_file():
-        subprocess.run([stage / "bin/fio_tool", "--parse-only", "--name=engine-load", "--filename=check",
+        subprocess.run([stage / "tools" / tool, "--help"], env=CLEAN_ENV, check=True)
+    for name in ("chunk_fio", "blob_fio"):
+        subprocess.run([stage / "tools" / name, "--parse-only", "--name=engine-load", "--filename=check",
                         "--size=4k", "--rw=read"], env=CLEAN_ENV, check=True)
+    for name in ("chunk_bench", "ms_bench", "rs_bench", "blob_bench"):
+        subprocess.run([stage / "benchmarks" / name, "--help"], env=CLEAN_ENV, check=True)
+    subprocess.run([stage / "aiops/aiops", "capabilities"], env=CLEAN_ENV, check=True)
     if (stage / "bin/kytestore_rootserver").is_file():
         subprocess.run([stage / "bin/kytestore_rootserver", "--help"], env=CLEAN_ENV, check=True)
-    return ".".join(map(str, max(versions)))
+    return minimum
 
 
 def sdk_isal_archive(cache):
@@ -125,15 +174,15 @@ def sdk_isal_archive(cache):
     return None
 
 
-def notices(stage, cache, libs):
+def notices(stage, cache, libs, role):
     dest = stage / "share/licenses"
     provided = Path(os.environ["KYTE_LICENSE_DIR"]) if os.environ.get("KYTE_LICENSE_DIR") else None
-    if provided:
-        shutil.copytree(provided, dest, dirs_exist_ok=True)
-
     def notice(name, *candidates):
         folder = dest / name
         if folder.is_dir() and any(p.is_file() for p in folder.rglob("*")):
+            return
+        if provided and (provided / name).is_dir():
+            shutil.copytree(provided / name, folder, dirs_exist_ok=True)
             return
         for p in candidates:
             if p.is_file():
@@ -142,22 +191,25 @@ def notices(stage, cache, libs):
                 return
         raise RuntimeError(f"Supply upstream notices in KYTE_LICENSE_DIR/{name}/")
 
-    spdk = Path(cache["SPDK_ROOT"])
     photon = Path(cache["PHOTON_ROOT"])
     photon_src = Path(cache_values(photon)["CMAKE_HOME_DIRECTORY"]) if (photon / "CMakeCache.txt").exists() else photon
     notice("PhotonLibOS", photon_src / "LICENSE", photon / "LICENSE")
-    notice("SPDK", spdk / "LICENSE")
-    shutil.copytree(spdk / "dpdk/license", dest / "DPDK", dirs_exist_ok=True)
-    for name in ("isa-l", "isa-l-crypto"):
-        if (spdk / name / "LICENSE").exists():
-            notice(name, spdk / name / "LICENSE")
     doc = Path("/usr/share/doc")
+    if cache["KYTE_YAML_LIBRARY"].endswith(".a"):
+        notice("LibYAML", doc / "libyaml-0-2/copyright")
+    if role == "server":
+        spdk = Path(cache["SPDK_ROOT"])
+        notice("SPDK", spdk / "LICENSE")
+        shutil.copytree(spdk / "dpdk/license", dest / "DPDK", dirs_exist_ok=True)
+        for name in ("isa-l", "isa-l-crypto"):
+            if (spdk / name / "LICENSE").exists():
+                notice(name, spdk / name / "LICENSE")
+        notice("protobuf", Path(cache["Protobuf_INCLUDE_DIR"]).parent / "LICENSE", doc / "libprotobuf32/copyright")
+        notice("snappy", Path(cache["SNAPPY_INCLUDE_DIR"]).parent / "share/doc/snappy/COPYING",
+               doc / "libsnappy1v5/copyright")
     archive = sdk_isal_archive(cache)
-    if archive and archive.resolve() != (spdk / "isa-l/.libs/libisal.a").resolve():
+    if archive and (role == "sdk" or archive.resolve() != (spdk / "isa-l/.libs/libisal.a").resolve()):
         notice("SDK-ISA-L", archive.parent.parent / "LICENSE", doc / "libisal-dev/copyright")
-    notice("protobuf", Path(cache["Protobuf_INCLUDE_DIR"]).parent / "LICENSE", doc / "libprotobuf32/copyright")
-    notice("snappy", Path(cache["SNAPPY_INCLUDE_DIR"]).parent / "share/doc/snappy/COPYING",
-           doc / "libsnappy1v5/copyright")
     if cache["LIBAIO_LIBRARY"].endswith(".a"):
         notice("libaio", Path(cache["LIBAIO_LIBRARY"]).parent.parent / "share/doc/libaio/COPYING",
                doc / "libaio1/copyright")
@@ -192,6 +244,8 @@ def notices(stage, cache, libs):
 def revision(root, build, out):
     def git(*args):
         return subprocess.check_output(["git", "-C", root, *args])
+    if not (root / ".git").exists():
+        return None, None  # Source releases still carry the product version from project().
     commit = git("rev-parse", "HEAD").decode().strip()
     changes = git("diff", "--binary", "HEAD")
     extra = git("ls-files", "--others", "--exclude-standard", "-z").split(b"\0")
@@ -213,82 +267,153 @@ def revision(root, build, out):
     return commit, h.hexdigest() if dirty else None
 
 
-def static_inputs(cache):
-    spdk = Path(cache["SPDK_ROOT"])
-    files = {"SPDK": spdk / "build/lib/libspdk_blob.a",
-             "PhotonLibOS": Path(cache["PHOTON_ROOT"]) / "output/libphoton.a"}
-    flags = (spdk / "build/include/spdk/config.h").read_text()
-    for option, name, archive in (("ISAL", "isa-l", "libisal.a"), ("ISAL_CRYPTO", "isa-l-crypto", "libisal_crypto.a")):
-        if re.search(rf"^#define SPDK_CONFIG_{option} 1$", flags, re.M):
-            path = spdk / name / ".libs" / archive
-            if path.is_file():
-                files[name] = path
+def static_inputs(cache, role):
+    files = {"PhotonLibOS": Path(cache["PHOTON_ROOT"]) / "output/libphoton.a"}
     sdk_archive = sdk_isal_archive(cache)
-    if sdk_archive and ("isa-l" not in files or sdk_archive.resolve() != files["isa-l"].resolve()):
+    if sdk_archive:
         files["SDK-ISA-L"] = sdk_archive
-    for key, name in (("Protobuf_LIBRARY", "protobuf"), ("SNAPPY_LIBRARY", "snappy"), ("LIBAIO_LIBRARY", "libaio")):
-        if cache.get(key, "").endswith(".a"):
-            files[name] = Path(cache[key])
+    if cache["KYTE_YAML_LIBRARY"].endswith(".a"):
+        files["LibYAML"] = Path(cache["KYTE_YAML_LIBRARY"])
+    if cache["LIBAIO_LIBRARY"].endswith(".a"):
+        files["libaio"] = Path(cache["LIBAIO_LIBRARY"])
+    if role == "server":
+        spdk = Path(cache["SPDK_ROOT"])
+        files["SPDK"] = spdk / "build/lib/libspdk_blob.a"
+        flags = (spdk / "build/include/spdk/config.h").read_text()
+        for option, name, archive in (("ISAL", "isa-l", "libisal.a"), ("ISAL_CRYPTO", "isa-l-crypto", "libisal_crypto.a")):
+            if re.search(rf"^#define SPDK_CONFIG_{option} 1$", flags, re.M):
+                files[name] = spdk / name / ".libs" / archive
+        if sdk_archive and files.get("isa-l") == sdk_archive:
+            del files["SDK-ISA-L"]
+        for key, name in (("Protobuf_LIBRARY", "protobuf"), ("SNAPPY_LIBRARY", "snappy")):
+            if cache[key].endswith(".a"):
+                files[name] = Path(cache[key])
     result = {name: {"archive": path.name, "sha256": digest(path)} for name, path in files.items()}
-    result["DPDK"] = {"version": (spdk / "dpdk/VERSION").read_text().strip()}
-    for name, path in (("SPDK", spdk), ("DPDK", spdk / "dpdk")):
-        if (path / ".git").exists():
-            result[name]["git_commit"] = output("git", "-C", path, "rev-parse", "HEAD")
+    if role == "server":
+        if match := re.search(r"^#define SPDK_CONFIG_ARCH (\S+)$", flags, re.M):
+            result["SPDK"]["target_arch"] = match[1]
+        result["DPDK"] = {"version": (spdk / "dpdk/VERSION").read_text().strip()}
+        for name, path in (("SPDK", spdk), ("DPDK", spdk / "dpdk")):
+            if (path / ".git").exists():
+                result[name]["git_commit"] = output("git", "-C", path, "rev-parse", "HEAD")
     return result
+
+
+def write_installer(template, stage, manifest):
+    role, stdlib, arch = (manifest[k] for k in ("package", "cxx_runtime", "architecture"))
+    links = manifest["symlinks"]
+    fields = {"@PACKAGE@": archive_name(role, manifest["profile"], manifest["version"], arch, stdlib),
+              "@ROLE@": role, "@STDLIB@": stdlib, "@ARCH@": arch, "@GLIBC@": manifest["required_glibc"],
+              "@LOADER@": manifest["elf_interpreter"],
+              "@LINKS@": "\n".join(f"{path}\t{target}" for path, target in sorted(links.items()))}
+    script = template.read_text()
+    for key, value in fields.items():
+        script = script.replace(key, value)
+    installer = stage / "install.sh"
+    installer.write_text(script)
+    installer.chmod(0o755)
+
+
+def stage_package(build, cache, stage, role, version, profile, arch, stdlib, source):
+    # The fleet tools need both runtime DSOs. Development headers and CMake exports belong to the SDK.
+    components = ("Runtime", "SDK") if role == "sdk" else ("Runtime", "Unspecified", "ServerDocs")
+    for component in components:
+        subprocess.run(["cmake", "--install", build, "--prefix", stage, "--component", component], check=True)
+    libs = bundle_libraries(build, stage, profile, stdlib)
+    minimum = verify(stage, role, version, stdlib)
+    manifest = {
+        "package": role, "version": version, "profile": profile, "cxx_runtime": stdlib,
+        "git_commit": source[0], "working_tree_changes_sha256": source[1], "platform": platform.system(),
+        "architecture": arch, "required_glibc": minimum, "installer": "install.sh",
+        "elf_interpreter": output("patchelf", "--print-interpreter", build / "kytestore_chunkserver"),
+        "compiler": output(cache.get("CMAKE_CXX_COMPILER") or cache["KYTE_CLANGXX"], "--version").splitlines()[0],
+        "static_components": static_inputs(cache, role), "runtime_libraries": notices(stage, cache, libs, role),
+        "symlinks": {str(p.relative_to(stage)): os.readlink(p) for p in sorted(stage.rglob("*")) if p.is_symlink()},
+    }
+    if role == "server":
+        manifest.update(backend="spdk-aio", tools=sorted(p.name for p in (stage / "tools").iterdir() if os.access(p, os.X_OK)),
+                        benchmarks=sorted(p.name for p in (stage / "benchmarks").iterdir() if os.access(p, os.X_OK)),
+                        aiops="aiops/aiops", agent_guide=AGENT_GUIDE, documentation=DOCS_INDEX,
+                        servers=list(SERVERS), demos=["kyte_chunk_demo", "kyte_spdk_demo"],
+                        runtime_data={"openssl_config_for_minimal_hosts": "share/kytestore/openssl.cnf",
+                                      "https_trust_store": "deployment"})
+    (stage / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    write_installer(Path(cache["CMAKE_HOME_DIRECTORY"]) / "cmake/release/install.sh.in", stage, manifest)
+    listing = stage / "SHA256SUMS"
+    listing.write_text("".join(f"{digest(p)}  {p.relative_to(stage)}\n" for p in sorted(stage.rglob("*"))
+                               if p.is_file() and not p.is_symlink()))
+    subprocess.run([stage / "install.sh", "--check"], env=CLEAN_ENV, check=True)
+    name = archive_name(role, profile, version, arch, stdlib)
+    # Create the tar outside the installed tree so it cannot contain itself or its transport checksum.
+    archive = stage.parent / (name + ".tar.gz")
+    with tarfile.open(archive, "w:gz", compresslevel=5) as tar:
+        tar.add(stage, arcname=name, filter=archive_member)
+    archive = archive.rename(stage / archive.name)
+    (stage / (archive.name + ".sha256")).write_text(f"{digest(archive)}  {archive.name}\n")
+    return digest(listing)
+
+
+def publish_pair(out, pair, version, profile, arch, stdlib, identity):
+    # Both archives, manifests and checksums exist before the profile pointer is switched.
+    with (out / ".package.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        current = out / profile
+        if current.exists() and not current.is_symlink():
+            raise RuntimeError(f"Cannot replace a user-managed directory: {current}")
+        target = out / ".bundles" / f"{profile}-v{version}-{arch}-{stdlib}-{identity}"
+        target.parent.mkdir(exist_ok=True)
+        if target.exists():
+            for role in ROLES:
+                dest = target / role
+                if (dest / "SHA256SUMS").read_bytes() != (pair / role / "SHA256SUMS").read_bytes():
+                    raise RuntimeError(f"Existing {role} payload differs: {dest}")
+                name = archive_name(role, profile, version, arch, stdlib)
+                for check in ("SHA256SUMS", name + ".tar.gz.sha256"):
+                    subprocess.run(["sha256sum", "--quiet", "-c", check], cwd=dest, check=True)
+                manifest = json.loads((dest / "manifest.json").read_text())
+                links = {str(p.relative_to(dest)): os.readlink(p) for p in dest.rglob("*") if p.is_symlink()}
+                if links != manifest["symlinks"]:
+                    raise RuntimeError(f"Existing {role} payload has different library links: {dest}")
+        else:
+            pair.rename(target)
+        link = pair.parent / "current"
+        link.symlink_to(target.relative_to(out), target_is_directory=True)
+        link.replace(current)
 
 
 def package(root, build, out):
     cache = cache_values(build)
-    commit, changes = revision(root, build, out)
+    version, profile, arch = cache["CMAKE_PROJECT_VERSION"], cache["CMAKE_BUILD_TYPE"].lower(), platform.machine()
+    stdlib = cache["KYTE_CXX_STDLIB"]
+    if stdlib not in STDLIB:
+        raise ValueError(f"Unsupported C++ standard library: {stdlib}")
+    source = revision(root, build, out)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".stage-", dir=out) as tmp:
-        stage = Path(tmp) / "install"
-        subprocess.run(["cmake", "--install", build, "--prefix", stage], check=True)
-        libs = bundle_libraries(build, stage)
-        minimum = verify(stage)
-        origins = notices(stage, cache, libs)
-        manifest = {
-            "git_commit": commit, "working_tree_changes_sha256": changes,
-            "version": cache["CMAKE_PROJECT_VERSION"], "platform": platform.system(),
-            "architecture": platform.machine(), "required_glibc": minimum,
-            "compiler": output(cache.get("CMAKE_CXX_COMPILER") or cache["KYTE_CLANGXX"], "--version").splitlines()[0],
-            "backend": "spdk-aio", "tools": ["chunk_tools", "stop-chunkserver.py"],
-            "servers": [name for name in ("kytestore_chunkserver", "kytestore_metaserver", "kytestore_rootserver")
-                        if (stage / "bin" / name).is_file()],
-            "demos": ["kyte_chunk_demo", "kyte_spdk_demo"],
-            "static_components": static_inputs(cache),
-            "runtime_data": {"openssl_config_for_minimal_hosts": "share/kytestore/openssl.cnf",
-                             "https_trust_store": "deployment"},
-            "runtime_libraries": origins,
-            "symlinks": {str(p.relative_to(stage)): os.readlink(p) for p in sorted(stage.rglob("*")) if p.is_symlink()},
-        }
-        (stage / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-        listing = stage / "SHA256SUMS"
-        listing.write_text("".join(f"{digest(p)}  {p.relative_to(stage)}\n" for p in sorted(stage.rglob("*"))
-                                   if p.is_file() and not p.is_symlink()))
-        name = f"kytestore-{commit[:12]}{'-dirty' if changes else ''}-linux-{platform.machine()}-{digest(listing)[:12]}"
-        archive = Path(tmp) / "release.tar.gz"
-        with tarfile.open(archive, "w:gz", compresslevel=5) as tar:
-            tar.add(stage, arcname=name, filter=archive_member)
-        with (out / ".package.lock").open("a") as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            target = out / name
-            if target.exists():
-                if not (target / "SHA256SUMS").is_file() or (target / "SHA256SUMS").read_bytes() != listing.read_bytes():
-                    raise RuntimeError(f"Existing output differs: {target}")
-                subprocess.run(["sha256sum", "--quiet", "-c", "SHA256SUMS"], cwd=target, check=True)
-                if {str(p.relative_to(target)): os.readlink(p) for p in target.rglob("*")
-                    if p.is_symlink()} != manifest["symlinks"]:
-                    raise RuntimeError(f"Existing output has different library links: {target}")
-                verify(target)
-            else:
-                stage.rename(target)
-            archive.replace(out / (name + ".tar.gz"))
-        print(f"Bundle: {target}\nArchive: {out / (name + '.tar.gz')}")
+        pair = Path(tmp) / "pair"
+        keys = [stage_package(build, cache, pair / role, role, version, profile, arch, stdlib, source) for role in ROLES]
+        identity = hashlib.sha256("".join(keys).encode()).hexdigest()[:16]
+        publish_pair(out, pair, version, profile, arch, stdlib, identity)
+    for role in ROLES:
+        print(f"Archive: {out / profile / role / (archive_name(role, profile, version, arch, stdlib) + '.tar.gz')}")
+
+
+def verify_host_install(build):
+    stdlib = cache_values(build)["KYTE_CXX_STDLIB"]
+    env = dict(os.environ, LC_ALL="C")
+    for entry in (build / "install_manifest.txt").read_text().splitlines():
+        path = Path(entry)
+        if is_elf(path):
+            if path.name in SERVERS or path.name.startswith(("libkytestore_client.so.", "libkytestore_sdk.so.")):
+                verify_stdlib(path, stdlib)
+            list(dependencies(path, env, stdlib))
 
 
 if __name__ == "__main__":
     try:
-        package(*(Path(arg).resolve() for arg in sys.argv[1:]))
-    except (OSError, KeyError, RuntimeError, subprocess.CalledProcessError) as error:
+        if len(sys.argv) == 3 and sys.argv[1] == "--check-install":
+            verify_host_install(Path(sys.argv[2]))
+        else:
+            package(*(Path(arg).resolve() for arg in sys.argv[1:]))
+    except (OSError, KeyError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
         sys.exit(f"Packaging failed: {error}")

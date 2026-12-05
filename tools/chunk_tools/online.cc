@@ -101,13 +101,26 @@ Result ChunkTools::Online(const Options& o, Report& out) {
   if (o.trace_id) out.fields.emplace_back("trace_id", o.trace_id);
   InternalChunkClient rpc;
   ChunkServerTarget actual;
-  out.fields.emplace_back("chunk_id", o.chunk);
+  if (o.command != Command::Inventory) out.fields.emplace_back("chunk_id", o.chunk);
   auto result = rpc.Connect(o.host, o.port, client::ClientOptions::kDefaultTimeoutUs, o.expected, &actual);
   if (!actual.Empty()) {
     out.fields.emplace_back("node_id", actual.node_id);
     out.fields.emplace_back("disk_id", actual.disk_id);
   }
   if (!result.ok()) return result;
+  if (o.command == Command::Inventory) {
+    protocol::ChunkInventoryPage page;
+    result = rpc.Inventory(o.cursor, static_cast<uint32_t>(o.limit), page);
+    if (!result.ok()) return result;
+    out.fields.insert(out.fields.end(), {{"incarnation", page.cursor.incarnation},
+                                         {"position", page.cursor.position},
+                                         {"ceiling", page.cursor.ceiling},
+                                         {"done", uint64_t(page.Done())}});
+    auto& units = out.tables["units"];
+    for (const auto& unit : page.units)
+      units.push_back({{"chunk_id", unit.id}, {"unique_id", unit.uid}, {"profile", uint64_t(unit.profile)}});
+    return {};
+  }
   if (o.command == Command::Repair) {
     client::ChunkRepairResult receipt;
     result = rpc.Repair({o.chunk, o.kind, o.first_page, o.page_count}, receipt);

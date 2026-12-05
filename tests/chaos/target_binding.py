@@ -1,15 +1,13 @@
 """Check target binding and address refresh through the installed C API on two real CS processes."""
 import ctypes as c
 import socket
-import sys
 from pathlib import Path
 
 from aio import frame, require, response
 
 
 def run(suite):
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "experiments"))
-    from maintenance_scheduler import ClientOptions
+    from chunk_client import ClientOptions
 
     class Options(c.Structure):
         _fields_ = [("base", ClientOptions), ("connections", c.c_uint32), ("batch", c.c_uint32),

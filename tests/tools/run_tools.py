@@ -10,6 +10,7 @@ from unittest.mock import patch
 import subprocess
 import sys
 import time
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ut"))
 from run_rootserver import TEST_SCOPE, call, membership_cs, running, wait_placement_disks
@@ -44,6 +45,27 @@ def main(rs, ms, cs, blob, admin, *fio):
         _, wait = disk_process.enter_context(membership_cs(cs, seeds))
         node, disk = wait(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})")
         wait_placement_disks(port, {(node, disk)}, lambda: None)
+        cs_port, = wait(r"listening 127\.0\.0\.1:(\d+)")
+        endpoint = os.environ["KYTE_CS_ENDPOINT"] = f"127.0.0.1:{cs_port}"
+        target = ("--node-id", node, "--disk-id", disk)
+        assert endpoint in run(admin, "disk", *target)
+        run(admin, "disk", "--node-id", node, "--disk-id", "f"*32, ok=False)
+        assert "health=ok" in run(admin, "health", "--min-writable", "1")
+        assert "health=degraded" in run(admin, "health", "--min-writable", "2", ok=False)
+        tools = Path(admin).parent
+        field = tools.parent / "benchmarks" if tools.name in ("bin", "tools") else tools
+        aiops = tools.parent / "aiops/aiops" if tools.name in ("bin", "tools") else Path(__file__).resolve().parents[2] / "tools/aiops/aiops.py"
+        health = json.dumps(dict(version=1, action="health", args={}))
+        assert "health" in json.loads(run(aiops, "capabilities"))["actions"]
+        assert run(aiops, "plan", health).strip() == json.dumps(json.loads(health), sort_keys=True)
+        assert "health=ok" in run(aiops, "run", health, "--tools-dir", tools, "--rs", seeds)
+        run(aiops, "plan", '{"version":1,"action":"chunk-repair","args":{}}', ok=False)
+        run(aiops, "plan", '{"version":1,"action":"health","args":{"--rs":"injected"}}', ok=False)
+        with tempfile.TemporaryDirectory() as tmp:
+            adapter = Path(tmp) / "adapter"
+            adapter.write_text("#!/usr/bin/env python3\nimport json,sys\nassert 'health' in json.load(sys.stdin)['capabilities']['actions']\nprint(" + repr(health) + ")\n")
+            adapter.chmod(0o700)
+            assert json.loads(run(aiops, "ask", "--adapter", adapter, "check cluster")) == json.loads(health)
         assert f"disk={disk} node={node}" in run(admin, "topology")
         policy = [admin, "disk-policy", "--disk", disk, "--ip", "127.0.0.1"]
         assert "mode=active revision=0" in run(*policy)
@@ -113,6 +135,43 @@ def main(rs, ms, cs, blob, admin, *fio):
             run(*base, "--rw=randwrite", ok=False)
             run(*base, "--rw=write", ok=False)
             assert "eof=65536" in run(blob,"stat","--id",second)
+        if len(fio) == 2:
+            chunk = "8800000011"
+            flags = ["--name=chunk", "--filename=" + chunk, "--size=64k", "--bs=4k", "--iodepth=1",
+                     "--thread=1", "--output-format=json", "--verify=crc32c", "--verify_state_save=0",
+                     "--verify_state_load=0"]
+            for rw in ("write", "randread"):
+                report = json.loads(run(fio[1], *flags, "--rw=" + rw, *(["--do_verify=0"] if rw == "write" else [])))
+                job, = report["jobs"]
+                assert not job["error"] and job["write" if rw == "write" else "read"]["io_bytes"] == 65536
+            info = json.loads(run(admin, "chunk-info", *target, "--chunk", chunk))
+            assert info["observed_eof"] == 65536
+            run(fio[1], *flags, "--rw=write", ok=False)
+            run(fio[1], *flags, "--rw=randwrite", ok=False)
+            run(admin, "chunk-repair", *target, "--chunk", chunk, "--kind", "pages", "--page-count", "0", ok=False)
+            run(admin, "chunk-repair", *target, "--chunk", chunk, "--kind", "pages", "--first-page", "0", "--page-count", "1", ok=False)
+            verified = json.loads(run(admin, "chunk-verify", *target, "--chunk", chunk, "--length", "65536"))
+            assert verified["verified_bytes"] == 65536
+            page = json.loads(run(admin,"inventory",*target,"--limit","1"))
+            seen = []
+            while True:
+                seen.extend(unit["chunk_id"] for unit in page["units"])
+                if page["done"]:
+                    break
+                cursor = [item for key in ("incarnation","position","ceiling") for item in ("--"+key,str(page[key]))]
+                page = json.loads(run(admin,"inventory",*target,"--limit","1",*cursor))
+            assert seen.count(int(chunk)) == 1 and len(set(seen)) == len(seen)
+            run(admin,"inventory",*target,"--position","1",ok=False)
+            run(admin,"inventory",*target,"--limit","129",ok=False)
+        opts = ["--workers","2","--operations","3","--delay-us","25"]
+        for name, mode, flags in (
+                ("rs", "discover", []), ("rs", "heartbeat", ["--test-endpoint", "127.0.0.1:61000"]), ("ms", "create", []),
+                ("chunk", "append", ["--endpoint", endpoint, "--first-id", "8800000200", "--bytes", "4096"]),
+                ("blob", "pread", ["--working-set", "3", "--copies", "1", "--bytes", "4096", "--verify", "after", "--io-threads", "2"])):
+            row = json.loads(run(field / (name + "_bench"), mode, *flags, *opts))
+            assert row["successful"] == row["delayed"] == 6 and row["errors"] == 0, row
+        row = json.loads(run(field / "rs_bench", "disks", "--fault-ppm", "1000000", *opts))
+        assert row["successful"] == 0 and row["injected"] == 6
         run(blob,"unlink","--id",first,"--name","new-name")
         run(blob,"delete","--id",first)
         run(blob,"lookup","--name","tool/",ok=False)

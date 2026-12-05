@@ -130,7 +130,7 @@ def main():
                                          for name in (replica_probe(build).name, "kytestore_chunkserver", "libkytestore_client.so")}
             fixtures = ("chaos/run.py", "chaos/aio.py", "chaos/append_decision.py", "chaos/crash.py",
                         "chaos/rpc_trace.py", "chaos/recovery_receipts.py", "chaos/replica_faults.py", "chaos/replica_lifecycle.py", "chaos/target_binding.py",
-                        "benchmarks/replica_repair.py", "experiments/maintenance_scheduler.py")
+                        "../benchmarks/replica_repair.py", "chaos/chunk_client.py")
             tests = Path(__file__).resolve().parents[1]
             manifest["fixture_sha256"] = {name: hashlib.sha256((tests/name).read_bytes()).hexdigest() for name in fixtures}
         a.output.mkdir(parents=True, exist_ok=False)

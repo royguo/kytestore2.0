@@ -28,6 +28,8 @@ def exercise(root, binaries):
     payload = bytes(range(251)) * 49
     cs = binaries / "kytestore_chunkserver"
     tools = binaries / "chunk_tools"
+    if not tools.is_file():
+        tools = binaries.parent / "tools/chunk_tools"
     # Keep an anchored checkpoint and exercise failure on a later journal record.
     server = Server(cs, image, root / "initial.log", meta_dir=meta, fresh=True)
     try:

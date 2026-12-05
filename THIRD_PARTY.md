@@ -10,10 +10,11 @@ The build links external libraries according to the enabled targets. The version
 | OpenSSL | system package (test: 3.5.7) | Copyright OpenSSL authors; Apache-2.0 for this version. |
 | Intel ISA-L | SDK erasure coding, from the SPDK checkout or a system development package | BSD-3-Clause. [Upstream license](https://github.com/intel/isa-l/blob/6f420b14a1e3e091bc9d15f508a54f82c007483c/LICENSE) |
 | zlib | system package (test: 1.3.1) | Copyright Jean-loup Gailly and Mark Adler; zlib license. |
-| jemalloc | Default process allocator for executables, optional with the system allocator | BSD-2-Clause, subject to upstream per-file notices. [Upstream license](https://github.com/jemalloc/jemalloc/blob/5.3.0/COPYING) |
+| jemalloc | 5.3.0, built with its C allocation interface for the pinned distribution | BSD-2-Clause, subject to upstream per-file notices. [Upstream license](https://github.com/jemalloc/jemalloc/blob/5.3.0/COPYING) |
 | Protocol Buffers | Metrics serialization, tested with 3.21.12 | BSD-3-Clause for protobuf, with separate notices for bundled components. [Upstream license](https://github.com/protocolbuffers/protobuf/blob/v3.21.12/LICENSE) |
 | Snappy | Metrics compression, tested with 1.1.9 | BSD-3-Clause for Snappy, with separate notices for bundled components. [Upstream license](https://github.com/google/snappy/blob/1.1.9/COPYING) |
-| libcurl | Metrics transport, version 7.85 or newer | curl license. [Upstream license](https://curl.se/docs/copyright.html) |
+| LibYAML | Startup configuration in the SDK, RS, MS and CS | MIT. [Upstream license](https://github.com/yaml/libyaml/blob/master/License) |
+| libcurl | Control transport, optional Consul publication and metrics transport, version 7.85 or newer | curl license. [Upstream license](https://curl.se/docs/copyright.html) |
 | PostgreSQL libpq | Default control-plane PostgreSQL driver, dynamically linked | PostgreSQL License. [Upstream license](https://www.postgresql.org/about/licence/) |
 | MariaDB Connector/C | Optional control-plane MySQL driver, dynamically linked | LGPL-2.1-or-later. [Upstream license](https://github.com/mariadb-corporation/mariadb-connector-c/blob/3.4/COPYING.LIB) |
 | liburing | Optional experimental I/O engines | Upstream describes the LGPL and MIT licensing options and the separate kernel header notice. [Upstream license notes](https://github.com/axboe/liburing/blob/master/README#license) |
