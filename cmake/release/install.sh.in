@@ -54,6 +54,7 @@ verify_tree() (
     unset LD_LIBRARY_PATH LD_PRELOAD LD_AUDIT
     if [ "$role" = sdk ]; then
         set -- ./libs/libkytestore_sdk.so
+        if [ -f ./libs/libkytestore_java.so ]; then set -- "$@" ./libs/libkytestore_java.so; fi
     else
         set -- ./bin/kytestore_chunkserver ./bin/kytestore_metaserver ./bin/kytestore_rootserver
     fi

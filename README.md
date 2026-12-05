@@ -16,16 +16,16 @@ KyteStore is a plugin-first, general-purpose distributed BLOB storage system tha
 ## Features
 
 - **Plugin First.** Plugins build on the public Blob C API, directly or through its C++ wrapper. This lets adapters expose database or object-storage APIs while sharing the same Blob I/O path. [SDK plugin design](docs/design/sdk.md#sdk-plugins)
-- **Append-only Blobs.** Append bytes, read one or more ranges by absolute offset, and publish the latest length with `Sync` or `Close`. The C11 and C++17 SDKs support synchronous and asynchronous data I/O.
+- **Append-only Blobs.** Append bytes, read one or more ranges by absolute offset, and publish the latest length with `Sync` or `Close`. The C11, C++17 and Java 17 SDKs support synchronous and asynchronous data I/O.
 - **Replication and erasure coding.** Choose the replica count or Reed–Solomon geometry per Blob. `EC_UAW` protects partial stripes with replicated redo and accepts byte-granular appends. `EC_AW` accepts full stripes. [Protection modes](docs/design/sdk.md#redundancy-at-blob-creation)
 - **Zero-copy I/O.** ChunkFS shares DMA-backed pages with the RPC path for eligible transfers. CRC32C protects RPC payloads and stored pages. [Chunk layout](docs/design/chunk-layout.md)
 - **Run-to-completion with SPDK.** One ChunkServer serves each disk. Photon coroutines submit I/O and handle SPDK completions on the disk's owner thread. The standard Linux configuration uses SPDK blobstore over direct AIO. [Storage configuration](docs/design/build.md#chunkserver-storage-target)
 
 ## Architecture
 
-![Applications access the Blob SDK through C11, C++17 or application-provided JNI. The SDK plugin extension points are RocksDB, Object and FS. RootServer and MetaServer use PostgreSQL. The SDK sends data directly to one ChunkServer process per disk.](assets/kytestore-architecture.png)
+![Applications access the Blob SDK through C11, C++17 or JNI. The SDK plugin extension points are RocksDB, Object and FS. RootServer and MetaServer use PostgreSQL. The SDK sends data directly to one ChunkServer process per disk.](assets/kytestore-architecture.png)
 
-C applications call the public ABI in `libkytestore_sdk`. The C++17 wrapper uses the same ABI, and Java applications can reach it through an application-provided JNI adapter. [SDK interface](docs/design/sdk.md#blob-interface)
+C applications call the public ABI in `libkytestore_sdk`. The C++17 wrapper and Java 17 JNI binding use the same ABI. [SDK interface](docs/design/sdk.md#blob-interface) · [Java SDK guide](docs/guides/java-sdk.md)
 
 RocksDB and Object are reserved SDK extension points for database files and object keys. FS shows where a distributed filesystem adapter would use the same Blob API. [SDK plugins](docs/design/sdk.md#sdk-plugins)
 
@@ -58,6 +58,8 @@ From the repository root on Linux, use `build.sh` to create a release package in
 ```sh
 ./build.sh --jobs 8
 ```
+
+To include the Java JAR, Maven POM and JNI library in the SDK package, use `./build.sh --bindings=java` with a Linux JDK 17 or newer.
 
 For a local installation, choose a prefix and use it for the single-node quickstart.
 

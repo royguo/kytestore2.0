@@ -1,0 +1,9 @@
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>io.kytestore</groupId>
+  <artifactId>kytestore-blob</artifactId>
+  <version>@PROJECT_VERSION@</version>
+  <name>KyteStore Blob SDK</name>
+  <description>Java 17 binding for the KyteStore Blob C ABI</description>
+  <licenses><license><name>AGPL-3.0-only</name></license></licenses>
+</project>

@@ -1,0 +1,135 @@
+import io.kytestore.BlobClient;
+import io.kytestore.BlobException;
+import io.kytestore.BlobHandle;
+import io.kytestore.BlobId;
+import io.kytestore.BlobName;
+import io.kytestore.BlobStatus;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.TimeUnit;
+
+public class JavaBlobContract {
+    static void check(boolean condition) {
+        if (!condition) throw new AssertionError();
+    }
+
+    static void fails(int code, Runnable operation) {
+        try {
+            operation.run();
+        } catch (BlobException error) {
+            check(error.status().code() == code && error.status().causeCode() == BlobStatus.OK);
+            return;
+        } catch (CompletionException completion) {
+            if (completion.getCause() instanceof BlobException error && error.status().code() == code) return;
+            throw completion;
+        }
+        throw new AssertionError("Expected SDK status " + code);
+    }
+
+    static void local() throws Exception {
+        var hex = "8000000000000000ffffffffffffffff";
+        check(BlobId.parse(hex).equals(new BlobId(Long.MIN_VALUE, -1)) && BlobId.parse(hex).toString().equals(hex));
+        byte[] raw = {(byte)0xff};
+        var name = BlobName.ofBytes(raw);
+        raw[0] = 1;
+        check(name.bytes()[0] == (byte)0xff);
+        check(new BlobStatus(BlobStatus.OUTCOME_UNKNOWN, BlobStatus.IO_TIMEOUT).toString().equals("outcome_unknown (io_timeout)"));
+        fails(BlobStatus.INVALID_ARGUMENT, () -> BlobClient.connect("invalid"));
+        var options = new BlobClient.Options(0, 0, 0, 0, 65, 0, 0, 0, 0, 0);
+        fails(BlobStatus.INVALID_ARGUMENT, () -> BlobClient.connect("127.0.0.1:1", options));
+        Path config = Files.createTempFile("kytestore-java", ".yml");
+        try {
+            Files.writeString(config, "rootserver-endpoints:\n  - \"127.0.0.1:1\"\n");
+            var client = BlobClient.fromFile(config);
+            check(client.metrics().contains("# TYPE"));
+            client.close();
+            client.close();
+            fails(BlobStatus.CLOSED, client::metrics);
+        } finally { Files.delete(config); }
+        fails(BlobStatus.NOT_FOUND, () -> BlobClient.fromFile(config));
+    }
+
+    static void live(String endpoints) throws Exception {
+        var source = BlobName.of("release/java-🪁");
+        var binary = BlobName.ofBytes(new byte[]{'j','/',(byte)0xff});
+        var renamed = BlobName.of("release/java-renamed");
+        var options = BlobClient.CreateOptions.replicated(1 << 20, 1);
+        try (var client = BlobClient.connect(endpoints)) {
+            var id = client.create(source, options);
+            check(client.lookup(source).equals(id));
+            fails(BlobStatus.ALREADY_EXISTS, () -> client.create(source, options));
+            client.hardLink(id, binary);
+            var page = client.listNames(id, BlobName.EMPTY, 1);
+            check(page.hasMore() && page.entries().equals(List.of(binary)));
+            check(client.listNames(id, binary, 1).entries().equals(List.of(source)));
+            check(client.list(BlobName.of("j/"), BlobName.EMPTY, 1).entries().equals(List.of(new BlobClient.Binding(binary, id))));
+            client.rename(id, source, renamed, BlobClient.RenameMode.NO_REPLACE);
+            check(client.stat(id).linkCount() == 2);
+            client.unlink(id, binary);
+
+            byte[] first = {0, (byte)255, 2, 3};
+            try (var writer = client.open(id, BlobClient.Mode.APPEND)) {
+                fails(BlobStatus.BUSY, client::close);
+                check(writer.append(first, 5000).equals(new BlobHandle.AppendResult(0, 4)));
+                byte[] next = {4, 5};
+                var second = writer.appendAsync(next, 5000);
+                next[0] = 88;
+                var third = writer.appendAsync(new byte[]{6}, 5000);
+                check(writer.sync() == 7 && second.join().offset() == 4 && third.join().offset() == 6);
+            }
+            check(client.stat(id).publishedEnd() == 7 && client.ftruncate(id, 0) == 0);
+            byte[] expected = {0, (byte)255, 2, 3, 4, 5, 6};
+            var reader = client.open(id, BlobClient.Mode.READ_ONLY);
+            try (reader) {
+                check(Arrays.equals(reader.pread(0, 100, 5000), expected));
+                check(reader.preadAsync(7, 5).join().length == 0);
+                fails(BlobStatus.OUT_OF_RANGE, () -> reader.preadAsync(8, 0).join());
+                check(reader.multiPread(List.of()).ranges().isEmpty());
+                var ranges = List.of(new BlobHandle.ReadRange(4, 20), new BlobHandle.ReadRange(8, 1),
+                                     new BlobHandle.ReadRange(0, 2));
+                var batch = reader.multiPreadAsync(ranges, 5000).join();
+                check(batch.status().code() == BlobStatus.OUT_OF_RANGE);
+                check(Arrays.equals(batch.ranges().get(0).bytes(), new byte[]{4,5,6}));
+                check(batch.ranges().get(1).status().code() == BlobStatus.OUT_OF_RANGE && batch.ranges().get(1).bytes().length == 0);
+                check(Arrays.equals(batch.ranges().get(2).bytes(), new byte[]{0,(byte)255}));
+                fails(BlobStatus.REQUEST_TOO_LARGE, () -> reader.pread(0, (64 << 20) + 1));
+
+                // Cancellation affects the Java observer. Other operations and close still drain in native order.
+                reader.preadAsync(0, 4).cancel(false);
+                var pending = reader.preadAsync(0, 7, 5000);
+                var closed = pending.thenRun(reader::close);
+                check(Arrays.equals(pending.get(10, TimeUnit.SECONDS), expected));
+                closed.get(10, TimeUnit.SECONDS);
+            }
+            fails(BlobStatus.CLOSED, () -> reader.pread(0, 1));
+            var detached = client.open(id, BlobClient.Mode.READ_ONLY);
+            var reads = new ArrayList<CompletableFuture<byte[]>>();
+            for (int i = 0; i < 16; i++) reads.add(detached.preadAsync(0, expected.length, 5000));
+            detached.release();
+            detached.release();
+            for (var read : reads) check(Arrays.equals(read.get(10, TimeUnit.SECONDS), expected));
+            client.truncate(id, 4);
+            check(client.stat(id).publishedEnd() == 4);
+            client.delete(id);
+            fails(BlobStatus.NOT_FOUND, () -> client.lookup(renamed));
+
+            // The installed C++ sample produced this Blob through the same C ABI.
+            var cpp = client.lookup(BlobName.of("release/blob_cpp-async"));
+            try (var handle = client.open(cpp, BlobClient.Mode.READ_ONLY)) {
+                check(Arrays.equals(handle.pread(0, 128), "hello from C++".getBytes(StandardCharsets.UTF_8)));
+            }
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
+        local();
+        if (args.length != 0) live(args[0]);
+        System.out.println("PASS Java Blob contract");
+    }
+}

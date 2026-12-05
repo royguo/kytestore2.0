@@ -13,6 +13,7 @@ fi
 prefix="$deps/prefix"
 multiarch=$(gcc -print-multiarch)
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-$(nproc)}
+bindings=${KYTE_CI_BINDINGS:-}
 export PKG_CONFIG_PATH="$deps/spdk/dpdk/build/lib/pkgconfig"
 options=(-G Ninja "-DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/ClangLibcxx.cmake" -DKYTE_CLANGXX=/usr/bin/clang++-16
     "-DKYTE_CXX_STDLIB=$stdlib" "-DKYTE_JEMALLOC_LIBRARY=$prefix/lib/libjemalloc.so"
@@ -31,20 +32,21 @@ case "$mode" in
         cmake --build "$build" --parallel "$jobs" --target sdk_chaos metaserver_chaos rootserver_chaos chunkserver_chaos cluster_chaos
         # The full UT runs the Blob workload driver against local services to verify both read sizes.
         # Building the UT target pulls in this driver through its target dependency.
-        cmake -S . -B "$build" -DBUILD_TESTING=ON -DKYTE_BUILD_BENCHMARKS=ON \
+        cmake -S . -B "$build" -DBUILD_TESTING=ON -DKYTE_BUILD_BENCHMARKS=ON "-DKYTE_BINDINGS=${bindings//,/;}" \
             -DKYTE_TEST_BASIC_ONLY=OFF -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_TEST_POSTGRES_INTEGRATION=ON
         cmake --build "$build" --parallel "$jobs" --target kytestore_ut
         python3 tests/ut/with_postgres.py ctest --test-dir "$build" --output-on-failure --no-tests=error --output-junit ut.xml
         ;;
     coverage)
         cmake -S . -B "$build" "${options[@]}" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
-            -DKYTE_ENABLE_COVERAGE=ON -DKYTE_TEST_BASIC_ONLY=ON -DKYTE_ENABLE_FAULT_INJECTION=ON \
+            -DKYTE_ENABLE_COVERAGE=ON -DKYTE_TEST_BASIC_ONLY=ON -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_BINDINGS= \
             -DKYTE_TEST_POSTGRES_INTEGRATION=OFF -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_BUILD_BENCHMARKS=OFF
         cmake --build "$build" --parallel "$jobs" --target kytestore_ut kytestore_bundle_targets
         ;;
     install|bundle)
         output=${4:?Specify the output directory}
         args=(--stdlib "$stdlib" --build-dir "$build" --output "$output" --jobs "$jobs")
+        if [[ -n $bindings ]]; then args+=(--bindings "$bindings"); fi
         if [[ $mode == install ]]; then
             args+=(--install-only)
         else

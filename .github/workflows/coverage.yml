@@ -97,10 +97,15 @@ jobs:
           retention-days: 7
       - name: Verify the tagged release package and version
         if: github.ref_type == 'tag'
+        env:
+          KYTE_CI_BINDINGS: java
         run: |
+          sudo apt-get install -y --no-install-recommends openjdk-17-jdk-headless
           KYTE_SKIP_TESTS=1 bash scripts/ci/build-linux.sh bundle "$HOME/.cache/kytestore-full-ut" "$RUNNER_TEMP/release-build" "$RUNNER_TEMP/packages"
           prefix="$RUNNER_TEMP/packages/release/server"
+          sdk="$RUNNER_TEMP/packages/release/sdk"
           version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$RUNNER_TEMP/release-build/CMakeCache.txt")
+          java -Xcheck:jni "-Djava.library.path=$sdk/libs" -cp "$sdk/bindings/java/kytestore-blob-$version.jar" tests/ut/JavaBlobContract.java
           [[ "$GITHUB_REF_NAME" == "v$version" ]]
           [[ "$("$prefix/bin/kytestore_metaserver" --version)" == "kytestore_metaserver $version" ]]
           test -s "releases/$GITHUB_REF_NAME.md"

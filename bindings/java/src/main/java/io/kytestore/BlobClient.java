@@ -1,0 +1,190 @@
+package io.kytestore;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.LongFunction;
+
+/** A client for one Blob namespace. Close all its handles before closing the client. */
+public final class BlobClient implements AutoCloseable {
+    /** Timeouts and cooldown are milliseconds. Zero selects each native default. */
+    public record Options(int requestTimeoutMs, int readSourceTimeoutMs, int readSourceCooldownMs, long maxMemoryBytes,
+                          int ioThreads, int maxInflightRpcs, int readTimeoutMs, int writeTimeoutMs,
+                          int connectionsPerDisk, int maxEcAppendBatchBytes) {
+        public static final Options DEFAULT = new Options(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+        public Options {
+            if (requestTimeoutMs < 0 || readSourceTimeoutMs < 0 || readSourceCooldownMs < 0 || maxMemoryBytes < 0 ||
+                ioThreads < 0 || maxInflightRpcs < 0 || readTimeoutMs < 0 || writeTimeoutMs < 0 ||
+                connectionsPerDisk < 0 || maxEcAppendBatchBytes < 0) throw new IllegalArgumentException("Negative SDK option");
+        }
+    }
+
+    public enum Protection {
+        REPLICA(1), EC_AW(3), EC_UAW(4);
+        final int code;
+        Protection(int code) { this.code = code; }
+        static Protection fromCode(long code) {
+            for (Protection type : values()) if (type.code == code) return type;
+            throw new IllegalStateException("Unknown protection type " + code);
+        }
+    }
+
+    /** Capacity, stripe and estimated retained size are in bytes. Zero counts select the native defaults. */
+    public record CreateOptions(long capacity, Protection protection, int replicas, int dataUnits,
+                                int parityUnits, int stripeSize, long expectedSize) {
+        public CreateOptions {
+            Objects.requireNonNull(protection);
+            if (capacity <= 0 || expectedSize < 0 || stripeSize < 0 ||
+                replicas < 0 || replicas > 65535 || dataUnits < 0 || dataUnits > 65535 ||
+                parityUnits < 0 || parityUnits > 65535) throw new IllegalArgumentException("Invalid Blob geometry");
+        }
+
+        public static CreateOptions replicated(long capacity, int copies) {
+            return new CreateOptions(capacity, Protection.REPLICA, copies, 0, 0, 0, 0);
+        }
+    }
+
+    /** Published EOF and first retained offset are absolute byte offsets. */
+    public record Stat(long capacity, long publishedEnd, long firstValidOffset, long linkCount, Protection protection,
+                       int replicas, int dataUnits, int parityUnits, int stripeSize) {}
+    public record Binding(BlobName name, BlobId id) {}
+    public record Page<T>(List<T> entries, boolean hasMore) {
+        public Page { entries = List.copyOf(entries); }
+    }
+    public enum Mode { READ_ONLY, APPEND }
+    public enum RenameMode { NO_REPLACE, REPLACE_EXISTING }
+
+    private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock();
+    private final AtomicInteger handles = new AtomicInteger();
+    private long peer;
+
+    private BlobClient() {}
+    public static BlobClient connect(String rootServerEndpoints) {
+        return connect(rootServerEndpoints, Options.DEFAULT);
+    }
+    public static BlobClient connect(String rootServerEndpoints, Options options) {
+        var client = new BlobClient();
+        client.peer = Native.connect(rootServerEndpoints.getBytes(StandardCharsets.UTF_8), options.requestTimeoutMs,
+                options.readSourceTimeoutMs, options.readSourceCooldownMs, options.maxMemoryBytes, options.ioThreads,
+                options.maxInflightRpcs, options.readTimeoutMs, options.writeTimeoutMs, options.connectionsPerDisk,
+                options.maxEcAppendBatchBytes);
+        return client;
+    }
+    public static BlobClient fromFile(Path yaml) {
+        var client = new BlobClient();
+        client.peer = Native.fromFile(yaml.toString().getBytes(StandardCharsets.UTF_8));
+        return client;
+    }
+
+    private <T> T use(LongFunction<T> action) {
+        var lock = lifecycle.readLock();
+        lock.lock();
+        try {
+            if (peer == 0) throw new BlobException(BlobStatus.CLOSED, 0);
+            return action.apply(peer);
+        } finally { lock.unlock(); }
+    }
+
+    public BlobId create(BlobName name, CreateOptions options) {
+        long[] id = new long[2];
+        return use(p -> {
+            Native.create(p, name.nativeBytes(), options.capacity, options.protection.code, options.replicas,
+                          options.dataUnits, options.parityUnits, options.stripeSize, options.expectedSize, id);
+            return new BlobId(id[0], id[1]);
+        });
+    }
+
+    public BlobId lookup(BlobName name) {
+        long[] id = new long[2];
+        return use(p -> {
+            Native.lookup(p, name.nativeBytes(), id);
+            return new BlobId(id[0], id[1]);
+        });
+    }
+
+    public void hardLink(BlobId id, BlobName name) {
+        use(p -> { Native.link(p, id.high(), id.low(), name.nativeBytes()); return null; });
+    }
+    public void rename(BlobId id, BlobName oldName, BlobName newName, RenameMode mode) {
+        Objects.requireNonNull(mode);
+        use(p -> {
+            Native.rename(p, id.high(), id.low(), oldName.nativeBytes(), newName.nativeBytes(),
+                          mode == RenameMode.REPLACE_EXISTING);
+            return null;
+        });
+    }
+    public void unlink(BlobId id, BlobName name) {
+        use(p -> { Native.unlink(p, id.high(), id.low(), name.nativeBytes()); return null; });
+    }
+    public void delete(BlobId id) {
+        use(p -> { Native.delete(p, id.high(), id.low()); return null; });
+    }
+
+    public Page<Binding> list(BlobName prefix, BlobName after, int limit) {
+        return page(null, prefix, after, limit);
+    }
+    public Page<BlobName> listNames(BlobId id, BlobName after, int limit) {
+        var page = page(Objects.requireNonNull(id), BlobName.EMPTY, after, limit);
+        return new Page<>(page.entries.stream().map(Binding::name).toList(), page.hasMore);
+    }
+
+    private Page<Binding> page(BlobId id, BlobName prefix, BlobName after, int limit) {
+        if (limit < 1 || limit > 256) throw new IllegalArgumentException("Page size must be 1 through 256");
+        byte[][] names = new byte[limit][];
+        long[] ids = new long[2 * limit];
+        boolean more = use(p -> Native.list(p, id == null ? 0 : id.high(), id == null ? 0 : id.low(),
+                                           prefix.nativeBytes(), after.nativeBytes(), names, ids));
+        var bindings = new ArrayList<Binding>();
+        for (int i = 0; i < limit && names[i] != null; i++) {
+            var key = id == null ? new BlobId(ids[2 * i], ids[2 * i + 1]) : id;
+            bindings.add(new Binding(BlobName.ofBytes(names[i]), key));
+        }
+        return new Page<>(bindings, more);
+    }
+
+    public Stat stat(BlobId id) {
+        long[] v = new long[9];
+        use(p -> { Native.stat(p, id.high(), id.low(), v); return null; });
+        return new Stat(v[0], v[1], v[2], v[3], Protection.fromCode(v[4]), (int)v[5],
+                        (int)v[6], (int)v[7], (int)v[8]);
+    }
+    public void truncate(BlobId id, long length) {
+        nonnegative(length);
+        use(p -> { Native.truncate(p, id.high(), id.low(), length); return null; });
+    }
+    public long ftruncate(BlobId id, long beforeOffset) {
+        nonnegative(beforeOffset);
+        return use(p -> Native.ftruncate(p, id.high(), id.low(), beforeOffset));
+    }
+    public String metrics() { return use(Native::metrics); }
+
+    public BlobHandle open(BlobId id, Mode mode) {
+        Objects.requireNonNull(mode);
+        return use(p -> {
+            var handle = new BlobHandle(this, p, id, mode);
+            handles.incrementAndGet();
+            return handle;
+        });
+    }
+
+    static void nonnegative(long value) {
+        if (value < 0) throw new IllegalArgumentException("Expected a nonnegative byte offset or length");
+    }
+    void handleReleased() { handles.decrementAndGet(); }
+
+    @Override public void close() {
+        var lock = lifecycle.writeLock();
+        lock.lock();
+        try {
+            if (handles.get() != 0) throw new BlobException(BlobStatus.BUSY, 0);
+            if (peer != 0) {
+                Native.releaseClient(peer);
+                peer = 0;
+            }
+        } finally { lock.unlock(); }
+    }
+}

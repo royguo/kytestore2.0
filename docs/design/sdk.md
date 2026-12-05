@@ -1,7 +1,7 @@
 # SDK interfaces
 
 The [C entry points](../../src/sdk/c_api/) delegate to the [native Blob implementation](../../src/sdk/core/).
-The [Java](../../bindings/java/README.md) and [Python](../../bindings/python/README.md) bindings are not yet implemented.
+The optional Java 17 binding uses JNI to call that ABI. It exposes Blob metadata, names and synchronous and asynchronous I/O. [Java SDK guide](../guides/java-sdk.md)
 
 ## Blob interface
 
