@@ -31,6 +31,7 @@ var version string
 func (c *Console) handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/cluster", c.summary)
+	mux.HandleFunc("GET /metrics", c.inventoryMetrics)
 	mux.HandleFunc("GET /api/v1/prometheus/targets", c.targets)
 	mux.HandleFunc("GET /api/v1/process/{role}/{key}/{kind}", c.process)
 	if c.config.Monitoring {
@@ -53,7 +54,7 @@ func (c *Console) handler() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || r.URL.Path == "/metrics" {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		mux.ServeHTTP(w, r)

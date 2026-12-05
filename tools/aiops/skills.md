@@ -11,6 +11,8 @@ For one process, open its configured management port at `/dashboard`. The queues
 
 For a cluster-wide view, use the operator's AdminServer URL. Request `GET /api/v1/cluster?role=cs&offset=0` for the first page of disks. Advance by the returned `page_size` until reaching `matches`. Check `live` and the disk's lease before using a sample. The capacity total covers `sampled_disks` of `cs` registered disks. To inspect one disk, use `GET /api/v1/process/cs/DISK_ID/logs`. For an earlier page, send the returned `before` cursor and the `X-Kyte-Dashboard-Instance` response value as URL-encoded `before` and `instance` parameters. Refresh the tail on HTTP 409. The optional historical dashboard is at `/grafana/`. Deployment and dashboard interpretation are in `docs/guides/cluster-admin.md`.
 
+Use `GET /metrics` on AdminServer to check `kytestore_admin_inventory_live` before interpreting disk leases. Use `kytestore_admin_registered_targets` as the fleet baseline. Grafana dashboard UIDs are `kytestore-cluster`, `kytestore-disks`, `kytestore-health` and `kytestore-control`. The disk and health dashboards link ranked disk IDs to the process log tail. Report lease incidents, I/O status codes and hardware diagnostics separately, and include capacity sample coverage with any physical-usage total.
+
 ## Start a session
 
 Use the deployment's existing settings. For a new shell, replace these example values with the actual installation and cluster.

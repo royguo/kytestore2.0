@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import urlopen
 
+from admin_dashboards import expand, verify_queries
 from postgres_fixture import sql
 
 
@@ -53,7 +54,7 @@ def running(binary, config, path):
                 raise AssertionError((path / "console.log").read_text()[-1500:])
 
 
-def verify_console(path, binary, root, rpc_port, disks, ids, until):
+def verify_console(path, binary, root, rpc_port, disks, ids, until, chunk_demo):
     port = free_port()
     uri = ("postgres://" + quote(os.environ["KYTE_PG_USER"], safe="") + ":" +
            quote(os.environ["KYTE_PG_PASSWORD"], safe="") + "@" + os.environ["KYTE_PG_HOST"] +
@@ -66,6 +67,10 @@ def verify_console(path, binary, root, rpc_port, disks, ids, until):
         binary = Path(bundle) / "bin/kytestore-admin"
         prom, graf = free_port(), free_port()
         args.extend(["--monitoring", "--prometheus-port", str(prom), "--grafana-port", str(graf)])
+    if bundle or os.environ.get("KYTESTORE_TEST_PROMETHEUS"):
+        tool = (Path(bundle) / "monitoring/prometheus/promtool" if bundle else
+                Path(os.environ["KYTESTORE_TEST_PROMETHEUS"]).with_name("promtool"))
+        verify_queries(tool, path)
     subprocess.run([binary, "configure", *args], env=env, check=True)
     assert config.stat().st_mode & 0o777 == 0o600
     origin = f"http://127.0.0.1:{port}"
@@ -84,6 +89,9 @@ def verify_console(path, binary, root, rpc_port, disks, ids, until):
         rows = view["catalog"]["targets"]
         assert {r["disk"] for r in rows if r["role"] == "cs"} == ids
         assert sorted(r["role"] for r in rows) == ["cs", "cs", "ms", "rs"]
+        admin_metrics = response(origin + "/metrics")[1]
+        assert 'kytestore_admin_registered_targets{kyte_cluster="7411",kyte_role="cs"} 2' in admin_metrics
+        assert admin_metrics.count("kytestore_admin_disk_used_bytes{") == 2
         assert "Cluster overview" in response(origin + "/")[1]
         page = json.loads(response(origin + "/api/v1/cluster?role=cs&offset=1")[1])
         assert page["matches"] == 2 and len(page["catalog"]["targets"]) == 1 and page["counts"]["cs"] == 2
@@ -104,20 +112,58 @@ def verify_console(path, binary, root, rpc_port, disks, ids, until):
             assert response(target + "instance=old")[0] == 409
         if bundle:
             until(lambda: response(origin + "/grafana/api/health")[0] == 200, 120)
-            panel = until(lambda: (lambda r: json.loads(r[1]) if r[0] == 200 else None)(
-                response(origin + "/grafana/api/dashboards/uid/kytestore-cluster")), 60)
-            assert panel["dashboard"]["panels"]
+            def dashboard(slug):
+                status, body, _ = response(origin + "/grafana/api/dashboards/uid/kytestore-" + slug)
+                return json.loads(body)["dashboard"] if status == 200 else None
+
+            boards = {s: until(lambda: dashboard(s), 60) for s in ("cluster", "disks", "health", "control")}
             assert sql(os.environ, "SELECT count(*) FROM data_source WHERE uid='kytestore-prometheus'") == "1"
-            def prom_query(expr):
+            def prom_query(expr, starting=False):
                 query = f"http://127.0.0.1:{prom}/api/v1/query?" + urlencode({"query": expr})
                 status, body, _ = response(query)
-                return json.loads(body)["data"]["result"] if status == 200 else []
+                if starting and status in (0, 503):
+                    return []
+                assert status == 200, (expr, status, body)
+                payload = json.loads(body)
+                assert payload["status"] == "success", (expr, payload)
+                return payload["data"]["result"]
 
             def four_scrapes():
-                series = prom_query('sum(up{job="kytestore"})')
+                series = prom_query('sum(up{job="kytestore"})', starting=True)
                 return series and series[0]["value"][1] == "4"
 
             until(four_scrapes, 90)
+            def scalar(expr):
+                series = prom_query(expr)
+                return float(series[0]["value"][1]) if len(series) == 1 else None
+
+            def expression(slug, title, idx=0, **filters):
+                panel = next(p for p in boards[slug]["panels"] if p["title"] == title)
+                return expand(panel["targets"][idx]["expr"], **filters)
+
+            until(lambda: scalar(expression("cluster", "Capacity sample coverage")) == 100, 90)
+            assert scalar(expression("disks", "Usable capacity distribution")) == 2
+            assert scalar(expression("disks", "Usable capacity distribution", disk=next(iter(ids)))) == 1
+            assert {r["metric"]["kyte_disk"] for r in prom_query(expression("disks", "Most utilized disks"))} == ids
+            assert {r["metric"]["kyte_disk"] for r in prom_query(expression("disks", "Headroom to the configured write stop"))} == ids
+            # Take a counter baseline before the demo issues successful and rejected RPCs to one real CS.
+            target = next(row for row in rows if row["role"] == "cs")
+            read_count = 'kytestore_chunkserver_completed_total{job="kytestore",operation="read",kyte_disk="' + target["disk"] + '"}'
+            until(lambda: scalar(read_count) == 0, 60)
+            subprocess.run([chunk_demo, "smoke", target["rpc"].rsplit(":", 1)[1]], check=True, timeout=45)
+
+            def observed_errors():
+                errors = prom_query(expression("cluster", "Read and append error rate", disk=target["disk"]))
+                return {s["metric"]["operation"] for s in errors if 0 < float(s["value"][1]) < 100} == {"read", "append"}
+
+            until(observed_errors, 90)
+            assert scalar(expression("disks", "Logical Chunk allocation", 1, disk=target["disk"])) > 0
+            for slug, board in boards.items():
+                variables = {"service", "endpoint"} if slug == "control" else {"node", "disk"}
+                assert {v["name"] for v in board["templating"]["list"]} == variables
+                for panel in board["panels"]:
+                    for target in panel["targets"]:
+                        prom_query(expand(target["expr"]))
             capacity = prom_query('kytestore_chunkserver_disk_usable_bytes{kyte_role="cs",kyte_cluster="7411"}')
             assert {row["metric"]["kyte_disk"] for row in capacity if float(row["value"][1]) > 0} == ids
             assert len({row["metric"]["kyte_node"] for row in capacity}) == 1
@@ -130,7 +176,19 @@ def verify_console(path, binary, root, rpc_port, disks, ids, until):
         def expired(v):
             return any(r.get("disk") == victim and datetime.fromisoformat(r["expires"]) <= datetime.fromisoformat(v["now"]) for r in v["catalog"]["targets"])
         until(lambda: overview(expired))
+        def observed_loss():
+            metrics = response(origin + "/metrics")[1].splitlines()
+            return any(line.startswith("kytestore_admin_disk_lease_losses_total{") and
+                       f'kyte_disk="{victim}"' in line and line.endswith(" 1") for line in metrics)
+
+        until(observed_loss)
         assert response(origin + "/api/v1/process/cs/" + victim + "/logs")[0] == 503
+        if bundle:
+            until(lambda: scalar(expression("cluster", "Expired disk leases")) == 50, 90)
+            assert scalar(expression("cluster", "Capacity sample coverage")) == 50
+            assert scalar(expression("disks", "Usable capacity distribution", disk=victim)) is None
+            print("PASS four provisioned dashboards, successful and rejected read/append traffic, "
+                  "two registered disks and 50% capacity coverage after one lease expired")
         assert sql(os.environ, "SELECT count(*) FROM kyte_admin.catalog_v1") == "1"
 
     # Restart on a saved catalog with its only live discovery seed offline.
@@ -138,5 +196,9 @@ def verify_console(path, binary, root, rpc_port, disks, ids, until):
     with running(binary, config, path):
         view = until(lambda: overview(lambda v: v["catalog"]["cluster"] == "7411" and not v["live"]))
         assert len(view["catalog"]["targets"]) == 4
+        admin_metrics = response(origin + "/metrics")[1]
+        assert 'kytestore_admin_inventory_live{kyte_cluster="7411"} 0' in admin_metrics
+        assert 'kytestore_admin_registered_targets{kyte_cluster="7411",kyte_role="cs"} 2' in admin_metrics
+        assert "kytestore_admin_disk_lease_live{" not in admin_metrics
         assert json.loads(response(origin + "/api/v1/prometheus/targets")[1]) == []
         assert response(origin + "/api/v1/process/cs/" + victim + "/logs")[0] == 503

@@ -147,7 +147,7 @@ def main(rs, ms, cs, console):
             assert rows["dashboard-bound-port"][1] == str(disk.http) and rows["admin-bound-port"][1] == str(admin)
         assert len(ids) == 2 and len(node_ids) == 1 and all(ids) and all(node_ids)
         from cluster_admin import verify_console
-        verify_console(path, console, root, port, disks, ids, until)
+        verify_console(path, console, root, port, disks, ids, until, Path(cs).with_name("kyte_chunk_demo"))
 
 
 if __name__ == "__main__":

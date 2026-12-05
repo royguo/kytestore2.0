@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -75,7 +76,7 @@ func TestChangedProcessCannotServeLogs(t *testing.T) {
 	cfg := defaults()
 	c := newConsole(cfg, Store{})
 	target := Target{Role: "cs", Disk: disk, Route: strings.TrimPrefix(srv.URL, "http://") + "/" + old, Expires: time.Now().Add(time.Hour)}
-	c.install(Catalog{Cluster: "7", Targets: []Target{target}}, true)
+	c.install(Catalog{Cluster: "7", At: time.Now(), Targets: []Target{target}}, true)
 	handler := c.handler()
 	for _, tc := range []struct {
 		path string
@@ -107,6 +108,7 @@ func TestOccupiedMonitoringPort(t *testing.T) {
 		}
 	}
 	c := defaults()
+	c.PublicURL = "https://console.example"
 	c.PromPort = l.Addr().(*net.TCPAddr).Port
 	if _, err = monitorPlan(c, home, state); err == nil || !strings.Contains(err.Error(), "port") {
 		t.Fatalf("occupied port accepted: %v", err)
@@ -120,6 +122,15 @@ func TestOccupiedMonitoringPort(t *testing.T) {
 	l.Close()
 	if _, err = monitorPlan(c, home, state); err != nil {
 		t.Fatal(err)
+	}
+	for _, name := range []string{"cluster", "disks", "health", "control"} {
+		raw, err := os.ReadFile(filepath.Join(state, "dashboard-files", name+".json"))
+		if err != nil || !bytes.Contains(raw, []byte(`"url": "https://console.example/"`)) {
+			t.Fatal("dashboard omitted the configured public console origin", name, err)
+		}
+		if (name == "disks" || name == "health") && !bytes.Contains(raw, []byte(`https://console.example/?disk=${__field.labels.kyte_disk}&tab=logs`)) {
+			t.Fatal("disk log link resolves under the Grafana subpath", name)
+		}
 	}
 	for _, category := range []string{"plugins", "alerting", "dashboards", "datasources"} {
 		if info, err := os.Stat(filepath.Join(state, "provisioning", category)); err != nil || !info.IsDir() {
@@ -217,10 +228,12 @@ func TestInventoryPagesBindScope(t *testing.T) {
 
 func TestSamplingUsesTheOwnerClockAndCoverage(t *testing.T) {
 	const boot = "0123456789abcdef0123456789abcdef"
+	var ownerTime atomic.Int64
+	ownerTime.Store(1)
 	sample := func(current bool) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("X-Kyte-Dashboard-Instance", boot)
-			fmt.Fprintf(w, `{"role":"ChunkServer","node_id":"%s","disk_id":"%s","sample_ms":1,"sample_current":%t,"usable_bytes":4096,"used_bytes":0}`, boot, boot, current)
+			fmt.Fprintf(w, `{"role":"ChunkServer","node_id":"%s","disk_id":"%s","sample_ms":%d,"sample_current":%t,"usable_bytes":4096,"used_bytes":0}`, boot, boot, ownerTime.Load(), current)
 		}))
 	}
 	c := newConsole(defaults(), Store{})
@@ -228,9 +241,23 @@ func TestSamplingUsesTheOwnerClockAndCoverage(t *testing.T) {
 		server := sample(fresh)
 		target := Target{Role: "cs", Node: boot, Disk: boot, Route: strings.TrimPrefix(server.URL, "http://") + "/" + boot, Expires: time.Now().Add(time.Minute)}
 		rows := c.collect(context.Background(), Catalog{Targets: []Target{target}})
-		server.Close()
 		if _, ok := rows[target.key()]; ok != fresh {
 			t.Fatalf("owner freshness=%t, sampled=%t", fresh, ok)
 		}
+		if fresh {
+			last := rows[target.key()]
+			last.received = time.Now().Add(-time.Hour)
+			c.samples = map[string]Sample{target.key(): last}
+			repeated := c.collect(context.Background(), Catalog{Targets: []Target{target}})[target.key()]
+			if repeated.At != last.At || repeated.freshCapacity(time.Now(), c.freshnessWindow()) {
+				t.Fatal("re-reading the same stalled owner sample renewed its capacity coverage")
+			}
+			ownerTime.Store(2)
+			next := c.collect(context.Background(), Catalog{Targets: []Target{target}})[target.key()]
+			if !next.freshCapacity(time.Now(), c.freshnessWindow()) {
+				t.Fatal("an advanced owner timestamp did not restore capacity coverage")
+			}
+		}
+		server.Close()
 	}
 }

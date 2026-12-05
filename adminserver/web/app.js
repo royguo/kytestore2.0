@@ -5,6 +5,14 @@ let offset = 0,
 const $ = (id) => document.getElementById(id);
 const roles = { rs: "RootServer", ms: "MetaServer", cs: "ChunkServer" };
 let serverClockOffset = 0;
+const params = new URLSearchParams(location.search);
+let linkedDisk = params.get("disk");
+if (linkedDisk && /^[a-f0-9]{32}$/.test(linkedDisk)) {
+  $("role").value = "cs";
+  $("search").value = linkedDisk;
+} else {
+  linkedDisk = null;
+}
 let view,
   selected,
   tab = "status",
@@ -107,14 +115,20 @@ async function refresh() {
     }
     serverClockOffset = Date.parse(view.now) - Date.now();
     inventory();
+    if (linkedDisk) {
+      const target = view.catalog.targets.find((t) => t.role === "cs" && t.disk === linkedDisk);
+      if (target) open(target, params.get("tab") === "logs" ? "logs" : "status");
+    }
   } catch (e) {
     $("notice").hidden = false;
     $("notice").textContent = e.message;
   }
 }
-function open(t) {
+function open(t, kind = "status") {
+  linkedDisk = null;
   selected = t;
-  tab = "status";
+  tab = kind;
+  cursor = "";
   $("detail").hidden = false;
   $("detail-role").textContent = roles[t.role];
   $("detail-title").textContent = t.disk || t.rpc;
@@ -184,10 +198,12 @@ async function details(before = "") {
 }
 $("refresh").onclick = refresh;
 $("role").onchange = () => {
+  linkedDisk = null;
   offset = 0;
   refresh();
 };
 $("search").oninput = () => {
+  linkedDisk = null;
   offset = 0;
   clearTimeout(filterTimer);
   filterTimer = setTimeout(refresh, 180);

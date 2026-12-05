@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -18,7 +19,7 @@ import (
 	"time"
 )
 
-//go:embed monitoring/cluster.json
+//go:embed monitoring/*.json
 var dashboards embed.FS
 
 func loopback(port int) string { return net.JoinHostPort("127.0.0.1", strconv.Itoa(port)) }
@@ -76,15 +77,37 @@ func monitorPlan(c Config, root, state string) ([]child, error) {
 			return nil, e
 		}
 	}
-	panel, e := dashboards.ReadFile("monitoring/cluster.json")
+	files, e := dashboards.ReadDir("monitoring")
 	if e != nil {
 		return nil, e
 	}
-	if e = atomicFile(filepath.Join(state, "dashboard-files", "cluster.json"), panel); e != nil {
-		return nil, e
+	// Grafana resolves root-relative links under /grafana/. Disk log and topology links must go
+	// to the console's browser-facing origin, including when it is served behind a reverse proxy.
+	quotedOrigin, _ := json.Marshal(origin(c))
+	for _, file := range files {
+		panel, e := dashboards.ReadFile("monitoring/" + file.Name())
+		if e != nil {
+			return nil, e
+		}
+		panel = bytes.ReplaceAll(panel, []byte("${KYTE_ADMIN_ORIGIN}"), quotedOrigin[1:len(quotedOrigin)-1])
+		if e = atomicFile(filepath.Join(state, "dashboard-files", file.Name()), panel); e != nil {
+			return nil, e
+		}
 	}
 	promCfg := filepath.Join(state, "prometheus.yml")
-	content := fmt.Sprintf("global:\n  scrape_interval: 15s\n  scrape_timeout: 3s\nscrape_configs:\n  - job_name: kytestore\n    http_sd_configs:\n      - url: %q\n        refresh_interval: 15s\n", localConsole(c.Listen)+"/api/v1/prometheus/targets")
+	adminOrigin := localConsole(c.Listen)
+	content := fmt.Sprintf(`global:
+  scrape_interval: 15s
+  scrape_timeout: 3s
+scrape_configs:
+  - job_name: kytestore
+    http_sd_configs:
+      - url: %q
+        refresh_interval: 15s
+  - job_name: kytestore-admin
+    static_configs:
+      - targets: [%q]
+`, adminOrigin+"/api/v1/prometheus/targets", strings.TrimPrefix(adminOrigin, "http://"))
 	if e = atomicFile(promCfg, []byte(content)); e != nil {
 		return nil, e
 	}
