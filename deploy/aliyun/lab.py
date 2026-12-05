@@ -70,7 +70,7 @@ def display(profile, tuning, zone):
 
 def fingerprint():
     paths = [*sorted(artifacts.HERE.glob("*.py")), artifacts.HERE / "guest.sh",
-             artifacts.ROOT / "benchmarks/mini_cluster_bench.cc"]
+             artifacts.ROOT / "tools/bench_tool/mini_cluster_bench.cc"]
     return hashlib.sha256("".join(artifacts.sha256(p) for p in paths).encode()).hexdigest()
 
 

@@ -1,6 +1,8 @@
 # KyteStore
 
-[![Full unit tests on main](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Basic and mock unit tests on main](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Changed-line coverage gate on main](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
+[![Measured overall production line coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Froyguo%2Fkytestore2.0%2Fcommits%2Fmain%2Fcheck-runs%3Fcheck_name%3DMeasured%2520production%2520line%2520coverage&query=%24.check_runs%5B0%5D.output.title&label=overall%20line%20coverage&color=blue)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
 
 KyteStore is a plugin-first, general-purpose distributed BLOB storage system that can power your database, object store, and more.
 
@@ -47,7 +49,7 @@ One `ecs.i4r.4xlarge` (16 vCPUs, 128 GiB, one 894 GiB local NVMe) hosted one SDK
 | Clients | 4 × `ecs.c9ae.24xlarge` (96 vCPU, 192 GiB each) | 4 clients × 4 SDKs, 50 Gbit/s per host |
 | Control | 1 × `ecs.g8i.4xlarge` (16 vCPU, 64 GiB) | RootServer, MetaServer and PostgreSQL on tmpfs |
 
-With EC_UAW 4+2 and 512 KiB I/O, the four clients sustained **8.631 GiB/s sequential append** and **15.919 GiB/s random read** over separate five-minute windows. A fresh-SDK read replay reached **15.779 GiB/s**. [Full report (2026-12-05)](docs/benchmarks/mini-cluster/2026-12-05-013753-CST.md) · [Reproduce the benchmark](docs/design/aliyun-lab.md) · [Local workloads](tests/README.md#benchmarks) · [Packaged workload examples](benchmarks/README.md)
+With EC_UAW 4+2 and 512 KiB I/O, the four clients sustained **8.631 GiB/s sequential append** and **15.919 GiB/s random read** over separate five-minute windows. A fresh-SDK read replay reached **15.779 GiB/s**. [Full report (2026-12-05)](docs/benchmarks/mini-cluster/2026-12-05-013753-CST.md) · [Reproduce the benchmark](docs/design/aliyun-lab.md) · [Local workloads](tests/README.md#benchmarks) · [Packaged workload examples](tools/bench_tool/README.md)
 
 ## Build from source
 
@@ -64,6 +66,8 @@ export KYTESTORE_PREFIX="$HOME/.local/kytestore"
 ./build.sh --install-only --output "$KYTESTORE_PREFIX"
 "$KYTESTORE_PREFIX/bin/chunk_tools" --version
 ```
+
+Daily builds run the full local unit suite with PostgreSQL, Photon and SPDK before packaging. GitHub runs basic and mock module tests. Its separate coverage check requires 90% of changed executable production C/C++ lines and reports overall coverage in the run summary. [Test and coverage guide](tests/README.md#hosted-coverage)
 
 Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.md#relocatable-linux-bundle)
 

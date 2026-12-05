@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmarks"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/bench_tool"))
 from replica_repair import aio, append, client, control, verify, INTERNAL, PAGE
 
 class ChunkInfo(c.Structure):

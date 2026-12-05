@@ -93,7 +93,7 @@ def check(build, scratch):
     server = scratch / "installed server documentation"
     subprocess.run(["cmake", "--install", build, "--prefix", server, "--component", "ServerDocs"], check=True)
     for path in ("README.md", "CONTRIBUTING.md", "LICENSE", "THIRD_PARTY.md",
-                 "tools/README.md", "benchmarks/README.md", "tests/README.md", "TODO.md", "assets/kytestore-architecture.png",
+                 "tools/README.md", "tools/bench_tool/README.md", "tests/README.md", "TODO.md", "assets/kytestore-architecture.png",
                  "releases/README.md",
                  f"releases/v{version}.md"):
         assert (server / path).read_bytes() == (root / path).read_bytes(), path

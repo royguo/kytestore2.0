@@ -28,8 +28,8 @@ def revision(ref):
                                     ref + "^{commit}"], text=True).strip()
 
 
-def local_release(commit):
-    output = ROOT / "output"
+def local_release(commit, output=None):
+    output = output or ROOT / "output"
     folder = output / "release/server"
     manifest = folder / "manifest.json"
     if manifest.is_file():
@@ -81,9 +81,9 @@ def inspect_bundle(path, sha, lib):
         return manifest.get("cxx_runtime", "libcxx")
 
 
-def build_command(args, cwd=None):
+def build_command(args, cwd=None, env=None):
     # A deadline or interruption must also stop the compiler processes spawned by the build script.
-    process = subprocess.Popen(args, cwd=cwd, start_new_session=True)
+    process = subprocess.Popen(args, cwd=cwd, env=env, start_new_session=True)
     try:
         if process.wait():
             raise subprocess.CalledProcessError(process.returncode, args)
@@ -104,11 +104,11 @@ def prepare(plan, out, bundle=None):
         if bundle is None:
             bundle = local_release(plan["commit"])
         if bundle is None:
-            build_command([src / "build.sh", "--output", work / "output", "--build-dir", work / "build"], cwd=src)
-            packages = list((work / "output").rglob("*linux*x86_64*.tar.gz"))
-            if len(packages) != 1:
-                raise ValueError("expected exactly one server release archive")
-            bundle = packages[0]
+            build_command([src / "build.sh", "--output", work / "output", "--build-dir", work / "build"],
+                          cwd=src, env=dict(os.environ, KYTE_SKIP_TESTS="1"))
+            bundle = local_release(plan["commit"], work / "output")
+            if bundle is None:
+                raise ValueError("expected exactly one clean server release archive for the planned commit")
         server = out / "server.tar.gz"
         if bundle.resolve() != server.resolve():
             shutil.copyfile(bundle, server)
@@ -117,7 +117,7 @@ def prepare(plan, out, bundle=None):
             raise ValueError("unknown release C++ runtime")
         compiler = os.environ.get("CXX") or shutil.which("clang++-16") or "clang++"
         build_command([compiler, "-std=c++20", "-stdlib=" + ("libc++" if runtime == "libcxx" else "libstdc++"),
-                       "-pthread", "-O2", "-I", src / "include", ROOT / "benchmarks/mini_cluster_bench.cc",
+                       "-pthread", "-O2", "-I", src / "include", ROOT / "tools/bench_tool/mini_cluster_bench.cc",
                        "-L", work, "-Wl,--allow-shlib-undefined", "-lkytestore_sdk", "-o", out / "mini_cluster_bench"])
     shutil.copyfile(HERE / "observe.py", out / "observe.py")
     return {name: sha256(out / name) for name in ("server.tar.gz", "mini_cluster_bench", "observe.py")}

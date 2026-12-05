@@ -182,6 +182,25 @@ class MiniClusterTest(unittest.TestCase):
         self.assertEqual(observe.stage_means(start, start), {})
         self.assertEqual(observe.stage_means({}, end), {})
 
+    def test_clean_server_bundle_is_selected_after_build(self):
+        import artifacts
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp)
+            commit = "a" * 40
+            server = output / "release/server"
+            sdk = output / "release/sdk"
+            server.mkdir(parents=True)
+            sdk.mkdir()
+            archive = server / "kytestore-server-rel-v2.0.2-x86_64-libcxx.tar.gz"
+            archive.touch()
+            (sdk / archive.name.replace("server", "sdk")).touch()
+            manifest = server / "manifest.json"
+            manifest.write_text(json.dumps(dict(git_commit=commit, working_tree_changes_sha256=None)))
+            self.assertEqual(artifacts.local_release(commit, output), archive)
+            self.assertIsNone(artifacts.local_release("b" * 40, output))
+            manifest.write_text(json.dumps(dict(git_commit=commit, working_tree_changes_sha256="dirty")))
+            self.assertIsNone(artifacts.local_release(commit, output))
+
     def test_only_complete_benchmarks_get_a_public_report(self):
         with tempfile.TemporaryDirectory() as tmp:
             destination = Path(tmp) / "reports"

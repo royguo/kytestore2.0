@@ -8,8 +8,11 @@ stdlib=${KYTE_CXX_STDLIB:-libcxx}
 output="$root/output"
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-8}
 install_only=false
+test_first=true
+if [[ ${KYTE_SKIP_TESTS:-0} == 1 ]]; then test_first=false; fi
 usage() {
-    echo 'Usage: ./build.sh [--debug|--release] [--stdlib libcxx|libstdcxx] [--install-only] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
+    echo 'Usage: ./build.sh [--debug|--release] [--stdlib libcxx|libstdcxx] [--install-only] [--skip-tests] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
+    echo 'Daily builds run the full local unit suite first. Use --skip-tests for packaging an already tested revision.'
     echo 'Use --install-only to install directly into DIR and use the build host runtime libraries.'
     echo 'The server, SDK and tools use the same standard library. The default is libcxx.'
 }
@@ -23,6 +26,7 @@ while (($#)); do
         --debug) profile=debug; shift ;;
         --release) profile=release; shift ;;
         --install-only) install_only=true; shift ;;
+        --skip-tests) test_first=false; shift ;;
         --help|-h) usage; exit 0 ;;
         --) shift; break ;;
         *) usage >&2; exit 2 ;;
@@ -47,6 +51,16 @@ deps=("-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=$install_only")
 for var in PHOTON_ROOT SPDK_ROOT LIBAIO_LIBRARY; do
     if [[ -n ${!var:-} ]]; then deps+=("-D$var=${!var}"); fi
 done
+if "$test_first"; then
+    test_build="${build}-ut"
+    cmake -S "$root" -B "$test_build" "${deps[@]}" "$@" -DCMAKE_BUILD_TYPE=Release \
+        -DKYTE_CXX_STDLIB="$stdlib" -DBUILD_TESTING=ON -DKYTE_TEST_BASIC_ONLY=OFF \
+        -DKYTE_TEST_POSTGRES_INTEGRATION=ON -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=OFF \
+        -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON \
+        -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_BUILD_FIO_TOOL=ON -DKYTE_BUILD_BENCHMARKS=ON
+    cmake --build "$test_build" --parallel "$jobs" --target kytestore_ut
+    python3 "$root/tests/ut/with_postgres.py" ctest --test-dir "$test_build" --output-on-failure --no-tests=error
+fi
 cmake -S "$root" -B "$build" -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=OFF "${deps[@]}" "$@" \
     -DCMAKE_BUILD_TYPE="${profile^}" -DCMAKE_INSTALL_BINDIR=bin -DCMAKE_INSTALL_LIBDIR="$libdir" -DKYTE_INSTALL_TOOLSDIR="$toolsdir" \
     -DKYTE_CXX_STDLIB="$stdlib" -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=OFF \

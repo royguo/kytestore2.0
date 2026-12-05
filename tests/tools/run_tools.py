@@ -53,7 +53,7 @@ def main(rs, ms, cs, blob, admin, *fio):
         assert "health=ok" in run(admin, "health", "--min-writable", "1")
         assert "health=degraded" in run(admin, "health", "--min-writable", "2", ok=False)
         tools = Path(admin).parent
-        field = tools.parent / "benchmarks" if tools.name in ("bin", "tools") else tools
+        field = tools / "bench_tool" if tools.name in ("bin", "tools") else tools
         aiops = tools.parent / "aiops/aiops" if tools.name in ("bin", "tools") else Path(__file__).resolve().parents[2] / "tools/aiops/aiops.py"
         health = json.dumps(dict(version=1, action="health", args={}))
         assert "health" in json.loads(run(aiops, "capabilities"))["actions"]

@@ -8,7 +8,7 @@ Include a regression in the unified suite for each defect found during developme
 
 Format changed C and C++ files with `clang-format-16 -i path/to/file`. Run `python3 scripts/ci/check-format.py` from the repository root to run the same check as CI, including the 120-column limit. Field documentation and entry-point conventions are in the [repository rules](AGENTS.md).
 
-GitHub Actions runs the full `kytestore_ut` suite on pull requests, pushes to `main`, and manual runs of the CI workflow. It builds with Clang and libc++, enables Photon, SPDK, io_uring engine tests and fault injection, and runs the Prometheus integration inside the metrics test. The metastore and control-plane suites start a private native PostgreSQL server with its data directory on tmpfs. The same fixture runs locally without a service container. CI also runs seeded SDK, ChunkServer, RootServer, MetaServer and multi-process cluster chaos tests and preserves their evidence. The job runs on a Linux VM with temporary AIO images. Its `full-ut-results` artifact contains per-case results, JUnit output and diagnostic logs. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
+GitHub Actions runs basic unit tests and mock module tests on branches and pull requests. A separate check requires at least 90% line coverage of changed executable production C/C++ code. Its summary also reports overall coverage. The daily local build runs the full unit suite with PostgreSQL, Photon and SPDK. [Unit workflow](.github/workflows/ci.yml) · [Coverage workflow](.github/workflows/coverage.yml) · [Test guide](tests/README.md)
 
 ## Policy code
 
@@ -24,7 +24,7 @@ Review the repository README when a public Blob API, service dependency or suppo
 
 ## Commits and pull requests
 
-`main` is the development branch. Use local CI checks for routine changes. Run the workflow's formatting check, complete unit suite and five chaos suites, then build and install the production targets and run the public C and C++ Blob examples against the installed services. Use the seeds and flags in the workflow. Wait for the hosted GitHub Actions result when a maintainer explicitly requests it. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
+`main` is the development branch. Use local CI checks for routine changes. Run the workflow's formatting check, complete unit suite and five chaos suites, then build and install the production targets and run the public C and C++ Blob examples against the installed services. Use the seeds and flags in the test guide. Wait for the hosted GitHub Actions result when a maintainer explicitly requests it. [CI workflow](.github/workflows/ci.yml) · [Test guide](tests/README.md)
 
 Write each commit subject and pull/merge request title as `[type] Imperative summary`. Common types include `feat` (feature), `fix` (bug fix), `docs` (documentation), `refact` (refactoring), `perf` (performance) and `misc` (maintenance). Use a short English summary, for example `[fix] Reject stale replica IDs before appending`. Use the same format for the subject of a squash or merge commit. For changes to persistence, public interfaces or performance, use the body to explain the previous behavior, the reason for the change and the relevant test results. A public issue or discussion link can supply additional context.
 

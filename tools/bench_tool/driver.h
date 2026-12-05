@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-#include "../tools/arguments.h"
+#include "../arguments.h"
 
 namespace kytestore::bench {
 using tools::Arguments;

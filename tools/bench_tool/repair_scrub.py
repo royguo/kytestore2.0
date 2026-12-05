@@ -16,7 +16,7 @@ from replica_repair import aio, append, client, foreground, MIB
 
 def run(build, data_dir, output, trials, warmup, scrub_pages=None, aio_interrupts=False):
     aio.IMAGE_ROOT = data_dir
-    source = Path(__file__).resolve().parents[1]
+    source = Path(__file__).resolve().parents[2]
     binary, library = build/"kytestore_chunkserver", build/"libkytestore_client.so"
     node = aio.AioServer(output/"server", binary, 4119, 256*MIB)
     rows = []

@@ -1,17 +1,25 @@
 # Tests
 
-GitHub Actions runs storage tests directly on the hosted runner filesystem. The job frees space occupied by unused preinstalled toolchains and checks that at least 6 GiB remains below the production 90% write watermark before starting the tests. This leaves room for formatted SPDK AIO images and exercises device flushes on the native filesystem. Each process test keeps its image through its final readback and releases it before independent scenarios start. [CI workflow](../.github/workflows/ci.yml)
+GitHub runs basic and mock module UTs on branch pushes and pull requests. The hosted suite exercises the public SDK, placement and recovery rules, in-memory metadata transactions, and the offline Alibaba Cloud harness. `UT_BASIC_CASE` in the case registry selects the same tests for both the fast build and the instrumented build. The C and C++ consumer tests run in both jobs. [Unit workflow](../.github/workflows/ci.yml) · [Case registry](ut/cases.inc)
 
-Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support.
+Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support. The cross-engine integration case also requires a kernel and container policy that permit `io_uring_setup`.
 
 | Directory | Purpose | Entry point |
 |---|---|---|
 | `ut/` | Deterministic unit and integration tests | `kytestore_ut` |
 | `chaos/` | Injected faults, process crashes and recovery | The five independent targets below |
-| [../benchmarks/](../benchmarks/README.md) | Independent performance drivers | `chunk_bench`, `ms_bench`, `rs_bench`, `blob_bench` |
+| [../tools/bench_tool/](../tools/bench_tool/README.md) | Independent performance drivers | `chunk_bench`, `ms_bench`, `rs_bench`, `blob_bench` |
 | `tools/` | Operator commands, AIOps plans, both fio engines and all four benchmark entry points on a real loopback cluster | `kytestore_ut --case operator_tools` through the PostgreSQL fixture |
 
-Pushes to `main` and pull requests run the full unit suite, each module's chaos checks, the installed SDK examples and three real-cluster scenarios covering cold restart, an acknowledged writer crash and a returning disk. The daily run at 03:23 UTC, manual runs and release tags exercise all 20 cluster fault patterns on each of the three layouts, the default Chunk boundary and the scale-directory check. [CI workflow](../.github/workflows/ci.yml)
+Run `./build.sh` for a daily build. It compiles the full local unit suite in a sibling `<build-dir>-ut` tree, runs it with native PostgreSQL, and packages the production build after all tests pass. Install the test dependencies and run as a regular user. The local suite includes real RS/MS/CS, the mini-cluster workload, the installed tools, Photon, SPDK and the I/O engines. Use `--skip-tests` when packaging an already tested revision. [Build prerequisites](../docs/design/build.md#prepare-a-linux-build)
+
+## Hosted coverage
+
+The coverage job instruments the PostgreSQL, Photon and SPDK production targets with Clang, runs basic and mock UTs, and exports LLVM line counts. It includes compiled C/C++ code in `src/`, `include/` and `tools/`. Benchmark drivers in `tools/bench_tool/`, tests and third-party sources are outside the production metric. The job summary gives the exact covered and executable counts for the diff and the build overall. The artifact includes the line-by-line LCOV trace.
+
+The gate requires at least 90% of added or modified executable production lines. Feature branches and PRs are compared with their merge base, and pushes to the default branch use the previous pushed revision. Pure renames add zero lines. Changes without executable production lines show N/A and still report overall coverage. A failed test, a changed implementation missing coverage data, or a changed header absent from the build fails the job. The README shows both the gate status and the measured overall percentage for `main`. The numeric badge reads a named GitHub check recorded on the tested commit. [Coverage workflow](../.github/workflows/coverage.yml)
+
+## Full local unit tests
 
 Configure `KYTE_TEST_POSTGRES_INTEGRATION=ON` for the full local suite. On Linux with the PostgreSQL server and client packages installed, run as a regular user:
 
@@ -117,7 +125,7 @@ Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-
 
 ## Other test suites
 
-Build `metastore_bench` or run `python3 benchmarks/metastore_bench.py --help` to compare durable catalog
+Build `metastore_bench` or run `python3 tools/bench_tool/metastore_bench.py --help` to compare durable catalog
 transactions. PostgreSQL is the default. Explicit engine selection remains available for comparative experiments. Every measured trial verifies its catalog, replay receipts, transactional rollback and read snapshots. [Setup, commands and results](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metastore.md)
 
 Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to exercise schema verification, serialization and connection reuse. The PostgreSQL integration also exercises ambiguous commits and the network Blob path. [Schema tests](ut/metastore_test.cc) · [PostgreSQL tests](ut/postgres_metastore_test.cc)
@@ -125,7 +133,7 @@ Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to
 开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/storage-engines.md#chunk-io-engines)
 
 ```sh
-python3 benchmarks/run.py chunkserver --mode io-engines --trials 6 \
+python3 tools/bench_tool/run.py chunkserver --mode io-engines --trials 6 \
   --build-dir build-engines --data-dir "$KYTE_TEST_DATA" --output /tmp/kyte-io-engines
 ```
 
@@ -134,7 +142,7 @@ The MS performance suite uses a dedicated PostgreSQL primary. The cluster perfor
 修复的独立覆盖包括纯 EC 编解码 `ec_repair`、mock Client 与持久化目录 `chunk_repair`、两个 SPDK AIO 进程的 `replica_repair_process`。运行性能对照可使用统一入口，结果写入 `repair.json`。
 
 ```bash
-python3 benchmarks/run.py chunkserver --mode repair --backend spdk-aio \
+python3 tools/bench_tool/run.py chunkserver --mode repair --backend spdk-aio \
   --build-dir build-release --data-dir "$KYTE_TEST_DATA" --output /tmp/repair-results \
   --trials 3 --repair-mib 128 --ec-shard-mib 8 --repair-io-mib-per-second 64
 ```
@@ -142,7 +150,7 @@ python3 benchmarks/run.py chunkserver --mode repair --backend spdk-aio \
 巡检性能对照使用 `--mode scrub`。同一进程交替启停巡检，同时运行 4 KiB SDK Read 与 Append，每轮校验写入数据和实际扫描页数。
 
 ```bash
-python3 benchmarks/run.py chunkserver --mode scrub --backend spdk-aio \
+python3 tools/bench_tool/run.py chunkserver --mode scrub --backend spdk-aio \
   --build-dir build-release --data-dir "$KYTE_TEST_DATA" --output /tmp/scrub-results --trials 3
 ```
 
@@ -195,7 +203,7 @@ The [repository rules](../AGENTS.md) cover shared types and protocols.
 `ut/installed_consumer/` 通过独立的 `find_package(KyteStoreClient)` 验证纯 C 和 C++17 用户只链接 Blob SDK。
 启用 Photon 时另用显式链接的内部 Chunk Client 验证单盘进程读写。
 
-## 覆盖率门槛
+## Full local coverage gate
 
 目标是自有生产代码的 **行覆盖率 >=90%**，另外报告函数和分支覆盖率。
 范围是完整 Photon+SPDK Debug 构建中 `src/`、`include/`、`tools/`；包括错误路径和命令行，
@@ -225,7 +233,7 @@ malloc 后端需显式选择，主要用于快速 UT、隔离 CPU/内存与调�
 
 ```bash
 # Release build with coverage and fault injection disabled. Benchmarks are built by default.
-python3 benchmarks/run.py chunkserver --build-dir build-release \
+python3 tools/bench_tool/run.py chunkserver --build-dir build-release \
   --backend spdk-aio --data-dir "$KYTE_TEST_DATA" \
   --mode chunks --channels 8 --threads 8 --bytes 65536 --iterations 128 \
   --warmup 1 --trials 5 --output /tmp/kytestore-aio-bench
@@ -250,7 +258,7 @@ AIO 基准只接受新的空目录，使用 `O_EXCL` 创建 `device.img`，预�
 
 ### Local disk baseline
 
-Run `python3 benchmarks/fio_baseline.py --help` for the direct-I/O workload and result options.
+Run `python3 tools/bench_tool/fio_baseline.py --help` for the direct-I/O workload and result options.
 
 ## 故障注入与混沌
 
@@ -368,7 +376,7 @@ With Photon, SPDK and PostgreSQL integration enabled, run `python3 tests/ut/with
 To measure ordinary physical Seal receipts on PostgreSQL, run the benchmark below with the benchmark targets enabled. It times batches of up to 32 receipts separately for a first donor confirmation, an already confirmed donor with a pending ticket, and a replay after completion. Setup and simulated CS work run outside the timed interval. Each trial verifies that every slot is durable and the Ready queue is empty.
 
 ```sh
-python3 tests/ut/with_postgres.py python3 benchmarks/run.py metaserver \
+python3 tests/ut/with_postgres.py python3 tools/bench_tool/run.py metaserver \
   --build-dir build --output "$RESULT_DIR" --workload seal_receipts --threads 1 --iterations 192 --trials 5
 ```
 

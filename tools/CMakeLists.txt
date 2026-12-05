@@ -78,3 +78,5 @@ if(KYTE_BUILD_FIO_TOOL)
 endif()
 
 install(PROGRAMS aiops/aiops.py DESTINATION aiops RENAME aiops)
+
+add_subdirectory(bench_tool)

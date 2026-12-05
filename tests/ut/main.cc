@@ -22,16 +22,21 @@ enum class Kind { Basic, Directory, Helper };
   namespace name {          \
   int Entry(int, char**);   \
   }
+#define UT_BASIC_CASE UT_CASE
 #include "cases.inc"
+#undef UT_BASIC_CASE
 #undef UT_CASE
 struct Case {
   const char* name;           // Test case name used for selection and reporting.
   int (*entry)(int, char**);  // Entry function invoked by the unified test runner.
   Kind kind;                  // Execution category used by the runner.
+  bool basic;                 // Runs without a database, storage device or live cluster.
 };
 const Case cases[] = {
-#define UT_CASE(name, kind) {#name, name::Entry, Kind::kind},
+#define UT_CASE(name, kind) {#name, name::Entry, Kind::kind, false},
+#define UT_BASIC_CASE(name, kind) {#name, name::Entry, Kind::kind, true},
 #include "cases.inc"
+#undef UT_BASIC_CASE
 #undef UT_CASE
 };
 std::string self;
@@ -205,13 +210,14 @@ int Entry(int, char**) {
 namespace replica_repair_process {
 int Entry(int argc, char** argv) {
   if (argc != 2) return 2;
-  std::vector<std::string> args{KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/benchmarks/replica_repair.py",
-                                "--build-dir",    KYTE_TEST_BUILD_DIR,
-                                "--data-dir",     argv[1],
-                                "--output",       std::string(argv[1]) + "/repair.json",
-                                "--mib",          "1",
-                                "--rounds",       "1",
-                                "--ec-mib",       "1"};
+  std::vector<std::string> args{
+      KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tools/bench_tool/replica_repair.py",
+      "--build-dir",    KYTE_TEST_BUILD_DIR,
+      "--data-dir",     argv[1],
+      "--output",       std::string(argv[1]) + "/repair.json",
+      "--mib",          "1",
+      "--rounds",       "1",
+      "--ec-mib",       "1"};
 #ifdef KYTE_ENABLE_FAULT_INJECTION
   args.emplace_back("--crash-points");
 #endif
@@ -282,11 +288,12 @@ int main(int argc, char** argv) {
       std::cout << test.name << (test.kind == Kind::Helper ? " (process role)" : "") << '\n';
     return 0;
   }
+  const bool basic_only = argc == 2 && std::string(argv[1]) == "--basic";
   std::string filter;
   if (argc == 3 && std::string(argv[1]) == "--filter")
     filter = argv[2];
-  else if (argc != 1) {
-    std::cerr << "Usage: kytestore_ut [--list | --filter substring | --case name args...]\n";
+  else if (argc != 1 && !basic_only) {
+    std::cerr << "Usage: kytestore_ut [--list | --basic | --filter substring | --case name args...]\n";
     return 2;
   }
   const auto root = fs::path(KYTE_TEST_BUILD_DIR) / ("ut-results-" + std::to_string(getpid()));
@@ -295,7 +302,9 @@ int main(int argc, char** argv) {
   std::ofstream report(root / "results.csv");
   report << "case,status,seconds\n";
   for (const auto& test : cases) {
-    if (test.kind == Kind::Helper || std::string(test.name).find(filter) == std::string::npos) continue;
+    if (test.kind == Kind::Helper || (basic_only && !test.basic) ||
+        std::string(test.name).find(filter) == std::string::npos)
+      continue;
     const auto start = std::chrono::steady_clock::now();
     const auto code = Run(test, root / test.name);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();

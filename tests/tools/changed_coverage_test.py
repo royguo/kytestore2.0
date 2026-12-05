@@ -1,0 +1,69 @@
+"""Verify the changed-line coverage gate against real Git renames, additions and edits."""
+from io import StringIO
+from pathlib import Path
+import runpy
+import subprocess
+import tempfile
+import unittest
+
+coverage = runpy.run_path(str(Path(__file__).resolve().parents[2] / "scripts/ci/changed_coverage.py"))
+
+
+class ChangedCoverage(unittest.TestCase):
+    def test_threshold_empty_and_missing_inputs(self):
+        src = Path("src/f.cc")
+        numbers = set(range(1, 11))
+        lines = {src: {n: int(n != 10) for n in numbers}}
+        check = lambda changes: coverage["report"](lines, changes, "base", "head", {Path("include/api.h")})
+        measurement, summary = check([(src, numbers)])
+        self.assertTrue(measurement["passed"])
+        self.assertIn("9/10 (90.00%)", summary)
+        self.assertEqual(measurement["overall"]["percentage"], "90.00%")
+        lines[src][9] = 0
+        self.assertFalse(check([(src, numbers)])[0]["passed"])
+        self.assertFalse(check([(Path("src/missing.cc"), {1})])[0]["passed"])
+        self.assertFalse(check([(Path("include/unused.h"), {1})])[0]["passed"])
+        measurement, summary = check([(Path("include/api.h"), {1})])
+        self.assertTrue(measurement["passed"])
+        self.assertIn("N/A (0 executable lines)", summary)
+        self.assertIn("8/10 (80.00%)", summary)
+        with self.assertRaises(ValueError):
+            coverage["read_coverage"](Path.cwd(), StringIO(""))
+
+    def test_changed_lines_and_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            def git(*args):
+                return subprocess.check_output(["git", "-C", root, *args], text=True).strip()
+            def commit():
+                git("add", "-A")
+                git("-c", "user.name=Coverage", "-c", "user.email=coverage@example.org", "commit", "-qm", "fixture")
+                return git("rev-parse", "HEAD")
+            git("init", "-q")
+            (root / "src").mkdir()
+            src = root / "src/original file.cc"
+            keep = root / "src/pure.cc"
+            keep.write_text("int keep();\n")
+            src.write_text("".join(f"int f{i}();\n" for i in range(15)))
+            base = commit()
+            dest = root / "src/moved file.cc"
+            src.rename(dest)
+            dest.write_text(dest.read_text().replace("f8()", "changed()"))
+            keep.rename(root / "src/pure rename.cc")
+            (root / "src/new.c").write_text("int added() {\n    return 1;\n}\n")
+            (root / "tools/bench_tool").mkdir(parents=True)
+            (root / "tools/bench_tool/bench.cc").write_text("int workload();\n")
+            head = commit()
+            changes = dict(coverage["changed_lines"](root, base, head))
+            self.assertEqual(changes, {Path("src/moved file.cc"): {9}, Path("src/new.c"): {1, 2, 3}})
+            trace = StringIO(f"SF:{dest}\nDA:9,0\nend_of_record\nSF:src/new.c\nDA:2,3\nend_of_record\n"
+                             "SF:tools/bench_tool/bench.cc\nDA:1,99\nend_of_record\n")
+            lines = coverage["read_coverage"](root, trace)
+            measurement, summary = coverage["report"](lines, changes.items(), base, head, set())
+            self.assertFalse(measurement["passed"])
+            self.assertIn("1/2 (50.00%)", summary)
+            self.assertIn("moved file.cc` lines 9", summary)
+
+
+if __name__ == "__main__":
+    unittest.main()

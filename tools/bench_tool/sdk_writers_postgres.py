@@ -12,7 +12,7 @@ import tempfile
 import time
 from unittest.mock import patch
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests/ut"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/ut"))
 from aio_image import create_image
 from postgres_fixture import private_database, sql
 from run_rootserver import TEST_SCOPE, running, wait_placement_disks

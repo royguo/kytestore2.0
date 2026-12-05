@@ -21,7 +21,7 @@ import tempfile
 import threading
 import time
 
-TESTS = Path(__file__).resolve().parents[1] / "tests"
+TESTS = Path(__file__).resolve().parents[2] / "tests"
 sys.path.insert(0, str(TESTS / "chaos"))
 import aio
 from chunk_client import open_client

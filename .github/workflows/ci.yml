@@ -1,8 +1,8 @@
-name: CI
+name: Unit tests
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
     tags: ['v*']
   pull_request:
   workflow_dispatch:
@@ -13,155 +13,55 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  group: ut-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
-  full-ut:
-    name: Full UT (Clang, libc++, SPDK)
+  unit:
+    name: Basic and mock module UT
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    env:
-      KYTE_TEST_PG_DATA_ROOT: /dev/shm
-      EXTENDED_CHAOS: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
-      KYTE_CXX_STDLIB: libcxx
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
-
-      - name: Prepare native disk space on the hosted runner
+      - name: Install the unit-test toolchain
         run: |
-          df -h "$GITHUB_WORKSPACE"
-          # The Android and .NET SDKs are preinstalled on this disposable Ubuntu image.
-          sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet
-          mkdir "$RUNNER_TEMP/kytestore-scratch"
-          echo "TMPDIR=$RUNNER_TEMP/kytestore-scratch" >> "$GITHUB_ENV"
-          df -h "$GITHUB_WORKSPACE"
-
-      - name: Install system dependencies
-        run: sudo bash scripts/ci/install-ubuntu-deps.sh --with-tests
-
-      - name: Check C, C++ and protocol formatting
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clang-16 clang-format-16 libc++-16-dev libc++abi-16-dev \
+            ninja-build libcurl4-openssl-dev libssl-dev libsystemd-dev libyaml-dev systemd-journal-remote
+      - name: Check formatting
         run: python3 scripts/ci/check-format.py
-
-      - name: Restore compiled dependencies
-        id: deps
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.cache/kytestore-full-ut
-          key: full-ut-ubuntu24-x64-clang16-${{ env.KYTE_CXX_STDLIB }}-${{ hashFiles('scripts/ci/install-ubuntu-deps.sh', 'scripts/ci/build-ut-deps.sh', 'cmake/photon-optional-file-cache.patch') }}
-
-      - name: Build pinned dependencies
-        if: steps.deps.outputs.cache-hit != 'true'
-        run: bash scripts/ci/build-ut-deps.sh "$HOME/.cache/kytestore-full-ut"
-
-      - name: Save compiled dependencies for later runs
-        if: steps.deps.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ~/.cache/kytestore-full-ut
-          key: ${{ steps.deps.outputs.cache-primary-key }}
-
-      - name: Build unit tests and independent chaos runners
-        run: bash scripts/ci/build-linux.sh tests "$HOME/.cache/kytestore-full-ut" build-ci
-
-      - name: Check free space below the production write watermark
-        id: storage_ready
+      - name: Build and run the hosted unit suite
         run: |
-          python3 - <<'PYTHON'
-          import os
-          for path in ("build-ci", os.environ["TMPDIR"]):
-              fs = os.statvfs(path)
-              used = (fs.f_blocks - fs.f_bfree) * fs.f_frsize
-              usable = used + fs.f_bavail * fs.f_frsize
-              headroom = usable * 90 // 100 - used
-              print(f"{path}: {headroom / 2**30:.1f} GiB available before the 90% watermark")
-              if headroom < 6 * 2**30:
-                  raise SystemExit("Storage fixtures require 6 GiB below the write watermark")
-          PYTHON
-
-      - name: Run the complete unit-test suite with PostgreSQL on tmpfs
-        env:
-          KYTESTORE_TEST_PROMETHEUS: /usr/bin/prometheus
-        run: python3 tests/ut/with_postgres.py ctest --test-dir build-ci --verbose --no-tests=error --output-junit ut.xml
-
-      # Each suite owns its fixtures. Keep collecting evidence if a sibling suite fails.
-      - name: Exercise concurrent RootServer membership and dependency outages
-        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        run: build-ci/rootserver_chaos --output build-ci/root-chaos-results --seed 17001 --rounds 3
-
-      - name: Exercise MetaServer transactions, replica recovery and UAW decisions
-        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        run: build-ci/metaserver_chaos --output build-ci/meta-chaos-results --seed 17001 --rounds 3 --trials 30 --require-fault-coverage
-
-      - name: Exercise SDK retries, response integrity and memory admission
-        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        run: build-ci/sdk_chaos --output build-ci/sdk-chaos-results --seed 17001 --rounds 2 --trials 21 --require-fault-coverage
-
-      - name: Exercise single-disk faults, restarts and page repair
-        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        run: |
-          build-ci/chunkserver_chaos --data-dir "$TMPDIR" \
-            --output build-ci/cs-chaos-results --rounds 1 --trials 3 --smoke-only
-
-      - name: Exercise real service outages and writer takeover
-        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        run: |
-          if [[ "$EXTENDED_CHAOS" == true ]]; then
-            cases=(--rounds 3 --trials 20 --require-fault-coverage --scale-directory --default-chunk-boundary)
-          else
-            cases=(--rounds 1 --trials 3 --fault cold_restart --fault kill_acknowledged_writer --fault transient_disk)
-          fi
-          python3 tests/ut/with_postgres.py build-ci/cluster_chaos --data-dir "$TMPDIR" --output build-ci/cluster-chaos-results \
-            --seed 17001 "${cases[@]}"
-
-      - name: Upload unit-test and chaos evidence
-        if: ${{ !cancelled() }}
+          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DKYTE_TEST_BASIC_ONLY=ON \
+            -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_ENABLE_PHOTON=OFF -DKYTE_ENABLE_SPDK=OFF \
+            -DKYTE_ENABLE_POSTGRES=OFF -DKYTE_ENABLE_MYSQL=OFF -DKYTE_BUILD_BENCHMARKS=OFF -DKYTE_PROCESS_ALLOCATOR=system
+          cmake --build build-ci --parallel 4 --target kytestore_ut
+          ctest --test-dir build-ci --output-on-failure --no-tests=error --output-junit ut.xml
+      - name: Upload unit-test results
+        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: full-ut-results
+          name: unit-test-results
           path: |
-            build-ci/*-chaos-results/
             build-ci/ut.xml
             build-ci/Testing/Temporary/LastTest.log
             build-ci/ut-results-*/results.csv
-            build-ci/ut-results-*/**/*.log
+            build-ci/ut-results-*/**/output.log
           retention-days: 7
-          if-no-files-found: ignore
 
-      - name: Build the server and SDK distributions from source
-        id: install
-        if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
-        run: bash scripts/ci/build-linux.sh bundle "$HOME/.cache/kytestore-full-ut" "$RUNNER_TEMP/release-build" "$RUNNER_TEMP/kytestore"
-
-      - name: Check the version and exercise the installed C and C++ Blob SDKs
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
-        env:
-          CC: clang-16
-          CXX: clang++-16
-        run: |
-          export CXXFLAGS="-stdlib=${KYTE_CXX_STDLIB/xx/++}"
-          prefix="$RUNNER_TEMP/kytestore/release"
-          version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$RUNNER_TEMP/release-build/CMakeCache.txt")
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          [[ "$("$prefix/server/bin/kytestore_metaserver" --version)" == "kytestore_metaserver $version" ]]
-          cmp assets/kytestore-architecture.png "$prefix/server/assets/kytestore-architecture.png"
-          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
-            [[ "$GITHUB_REF_NAME" == "v$version" ]]
-            test -s "releases/$GITHUB_REF_NAME.md"
-            cmp "releases/$GITHUB_REF_NAME.md" "$prefix/server/releases/$GITHUB_REF_NAME.md"
-          fi
-          python3 tests/ut/with_postgres.py python3 tests/ut/run_release_examples.py --packages "$prefix"
-
-      - name: Report hosted runner disk usage
-        if: always()
-        run: df -h "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+  tag-coverage:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/coverage.yml
 
   publish-release:
     name: Publish the source release
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: full-ut
+    needs: [unit, tag-coverage]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

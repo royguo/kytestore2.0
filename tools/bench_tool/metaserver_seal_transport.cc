@@ -5,7 +5,7 @@
 #include <iostream>
 #include <thread>
 
-#include "../src/metaserver/chunk_control.h"
+#include "../../src/metaserver/chunk_control.h"
 #include "common/system_util.h"
 #include "metaserver/service.h"
 

@@ -94,6 +94,8 @@ int Entry(int, char**) {
     assert(first.Count() == 1);
   }
   constexpr size_t kib = 1024;
+  // The cluster contract reads sixteen stripes through a single network slot.
+  assert(Check(ReplicaType::EcAw, {4, 2, 16384}, 17, 256 * kib - 36, UINT64_MAX, {256 * kib, 1}) == 4);
   constexpr EcLayout ec{8, 3, 512 * kib};
   for (auto type : {ReplicaType::EcAw, ReplicaType::EcUaw}) {
     assert(Check(type, ec, 0, 4 * kib, UINT64_MAX, {}) == 1);

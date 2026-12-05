@@ -1,0 +1,129 @@
+name: Changed-line coverage ≥ 90%
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coverage-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  coverage:
+    name: Production line coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      overall: ${{ steps.summary.outputs.overall }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the comparison base
+        id: diff
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ -n "$PR_BASE" ]]; then
+            base=$(git merge-base "$PR_BASE" HEAD)
+          elif [[ "$GITHUB_REF_TYPE" == branch && "$GITHUB_REF_NAME" != "$DEFAULT_BRANCH" ]]; then
+            base=$(git merge-base "origin/$DEFAULT_BRANCH" HEAD)
+          elif [[ "$GITHUB_REF_TYPE" == branch && -n "$PUSH_BEFORE" && ! "$PUSH_BEFORE" =~ ^0+$ ]]; then
+            base="$PUSH_BEFORE"
+          elif git rev-parse --verify -q HEAD^ >/dev/null; then
+            base=$(git rev-parse HEAD^)
+          else
+            base=$(git hash-object -w -t tree /dev/null)
+          fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Install the coverage toolchain
+        run: |
+          sudo bash scripts/ci/install-ubuntu-deps.sh
+          sudo apt-get install -y --no-install-recommends llvm-16 libclang-rt-16-dev systemd-journal-remote python3-venv
+          python3 -m venv "$RUNNER_TEMP/coverage-venv"
+          "$RUNNER_TEMP/coverage-venv/bin/pip" install -r tests/requirements.txt
+          echo "GCOVR=$RUNNER_TEMP/coverage-venv/bin/gcovr" >> "$GITHUB_ENV"
+      - name: Cache the pinned native dependencies
+        id: deps
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/kytestore-full-ut
+          key: full-ut-ubuntu24-x64-clang16-libcxx-${{ hashFiles('scripts/ci/install-ubuntu-deps.sh', 'scripts/ci/build-ut-deps.sh', 'cmake/photon-optional-file-cache.patch') }}
+      - name: Build the native dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        run: bash scripts/ci/build-ut-deps.sh "$HOME/.cache/kytestore-full-ut"
+      - name: Save the native dependencies
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ~/.cache/kytestore-full-ut
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+      - name: Build the instrumented production targets
+        run: bash scripts/ci/build-linux.sh coverage "$HOME/.cache/kytestore-full-ut" build-coverage
+      - name: Run basic and mock UT and enforce changed-line coverage
+        env:
+          BASE: ${{ steps.diff.outputs.base }}
+        run: bash scripts/ci/measure-coverage.sh build-coverage coverage-report "$BASE"
+      - name: Show coverage measurements
+        id: summary
+        if: always() && hashFiles('coverage-report/summary.md') != ''
+        run: |
+          cat coverage-report/summary.md >> "$GITHUB_STEP_SUMMARY"
+          jq -r '"overall=" + .overall.percentage' coverage-report/summary.json >> "$GITHUB_OUTPUT"
+      - name: Upload the full trace and test results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: production-line-coverage
+          path: |
+            coverage-report/coverage.info
+            coverage-report/summary.md
+            coverage-report/summary.json
+            coverage-report/ut.xml
+            build-coverage/Testing/Temporary/LastTest.log
+            build-coverage/ut-results-*/results.csv
+          retention-days: 7
+      - name: Verify the tagged release package and version
+        if: github.ref_type == 'tag'
+        run: |
+          KYTE_SKIP_TESTS=1 bash scripts/ci/build-linux.sh bundle "$HOME/.cache/kytestore-full-ut" "$RUNNER_TEMP/release-build" "$RUNNER_TEMP/packages"
+          prefix="$RUNNER_TEMP/packages/release/server"
+          version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$RUNNER_TEMP/release-build/CMakeCache.txt")
+          [[ "$GITHUB_REF_NAME" == "v$version" ]]
+          [[ "$("$prefix/bin/kytestore_metaserver" --version)" == "kytestore_metaserver $version" ]]
+          test -s "releases/$GITHUB_REF_NAME.md"
+          cmp "releases/$GITHUB_REF_NAME.md" "$prefix/releases/$GITHUB_REF_NAME.md"
+          cmp assets/kytestore-architecture.png "$prefix/assets/kytestore-architecture.png"
+
+
+  badge:
+    name: Publish measured coverage for the README
+    needs: coverage
+    if: always() && !cancelled() && github.event_name == 'push' && github.ref_type == 'branch' && needs.coverage.outputs.overall != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      checks: write
+    steps:
+      - name: Record the measured percentage on the tested commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OVERALL: ${{ needs.coverage.outputs.overall }}
+          GATE: ${{ needs.coverage.result }}
+        run: |
+          jq -n --arg sha "$GITHUB_SHA" --arg gate "$GATE" --arg pct "$OVERALL" \
+            --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
+            '{name: "Measured production line coverage", head_sha: $sha, status: "completed", conclusion: $gate,
+              details_url: $url, output: {title: $pct, summary: ("Basic and mock UT covered " + $pct + " of executable production C/C++ lines.")}}' \
+            | gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input - --silent
