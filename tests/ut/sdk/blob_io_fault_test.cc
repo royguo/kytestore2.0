@@ -32,6 +32,8 @@ static BlobHandle Open(Sdk& sdk, BlobPeers& peers, BlobOpenMode mode) {
   const auto address = peers.RootAddress();
   SdkOptions options{address};
   options.request_timeout_ms = 2000;
+  // Map refresh and quorum recovery must finish on instrumented builds before checking their exact outcome.
+  options.read_timeout_ms = 3000;
   options.write_timeout_ms = 3000;
   assert(sdk.Initialize(options).ok());
   BlobHandle handle;
