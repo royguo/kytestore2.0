@@ -17,8 +17,11 @@ UT_BASIC_CASE(metastore, Basic)
 #ifdef KYTE_TEST_POSTGRES_DRIVER
 UT_BASIC_CASE(postgres_commit_fault, Basic)
 UT_BASIC_CASE(root_membership_fault, Basic)
+UT_BASIC_CASE(inventory_store, Basic)
 #endif
 UT_BASIC_CASE(root_wire, Basic)
+UT_BASIC_CASE(directory_host, Basic)
+UT_BASIC_CASE(dashboard_instance, Basic)
 UT_BASIC_CASE(control_endpoint_pool, Basic)
 UT_BASIC_CASE(control_listener, Basic)
 #ifdef KYTE_TEST_MYSQL_INTEGRATION
@@ -80,6 +83,7 @@ UT_BASIC_CASE(chunkserver_admin, Basic)
 UT_CASE(metrics, Directory)
 UT_BASIC_CASE(maintenance_scheduler, Basic)
 UT_CASE(membership, Directory)
+UT_BASIC_CASE(membership_policy, Basic)
 UT_BASIC_CASE(photon_admission, Basic)
 UT_CASE(large_io, Directory)
 #ifdef KYTE_META_SQL

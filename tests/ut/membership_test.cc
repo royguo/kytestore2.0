@@ -15,6 +15,25 @@ class MembershipTest {
   static inline uint64_t now = 0;
   static uint64_t Clock() { return now; }
   static ChunkServerReport Report() { return {std::string(32, 'a'), {"127.0.0.1", 19001}, {std::string(32, 'b')}, 60}; }
+  static void DashboardReceipt() {
+    now = 100;
+    MockRootServerClient root(Clock);
+    auto r = Report();
+    r.attempt_id = std::string(32, 'c');
+    r.dashboard = "127.0.0.1:80/" + std::string(32, 'd');
+    const auto first = root.Report(r, 0);
+    assert(first.status.ok() && first.session);
+    now += first.remaining_lease_us - 1;
+    const auto replay = root.Report(r, 0);
+    assert(replay.status.ok() && replay.session == first.session && replay.remaining_lease_us == 1);
+    r.dashboard.clear();
+    assert(root.Report(r, first.session).status.code == Code::kConflict);
+    ++r.heartbeat_sn;
+    const auto renewed = root.Report(r, first.session);
+    assert(renewed.status.ok() && renewed.remaining_lease_us == first.remaining_lease_us);
+    r.dashboard = "invalid";
+    assert(root.Report(r, first.session).status.code == Code::kInvalidArgument);
+  }
   static void Arbitration() {
     MockRootServerClient root(Clock);
     auto first = Report(), second = first;
@@ -209,12 +228,20 @@ class MembershipTest {
 };
 int Entry(int argc, char** argv) {
   assert(argc == 2);
-  MembershipTest::Arbitration();
-  MembershipTest::TwoReporters();
-  MembershipTest::ReusePort();
   assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
   MembershipTest::RpcGate(argv[1]);
   photon::fini();
   return 0;
 }
 }  // namespace kytestore::tests::membership
+
+namespace kytestore::tests::membership_policy {
+int Entry(int, char**) {
+  using membership::MembershipTest;
+  MembershipTest::Arbitration();
+  MembershipTest::TwoReporters();
+  MembershipTest::ReusePort();
+  MembershipTest::DashboardReceipt();
+  return 0;
+}
+}  // namespace kytestore::tests::membership_policy

@@ -10,6 +10,7 @@ target_include_directories(kytestore_ut PRIVATE "${KYTE_SYSTEMD_INCLUDE_DIR}")
 target_sources(kytestore_ut PRIVATE control_listener_test.cc dashboard_log_test.cc startup_settings_test.cc metaserver_fixture.cc meta_rpc_receipt_test.cc metaserver_service_test.cc metaserver_private_group_test.cc metaserver_group_decision_test.cc metaserver_seal_worker_test.cc metaserver_group_claim_test.cc id_allocator_test.cc creation_probe_handoff.cc metadata_gc_test.cc metaserver_placement_test.cc
   metaserver_replica_health_test.cc stripe_encoder_test.cc blob_recovery_read_planner_test.cc)
 target_link_libraries(kytestore_ut PRIVATE kyte_stripe_encoder kyte_recovery_read_planner)
+target_sources(kytestore_ut PRIVATE directory_host_test.cc dashboard_instance_test.cc)
 target_compile_options(kytestore_ut PRIVATE -UNDEBUG)
 target_compile_definitions(kytestore_ut PRIVATE
   KYTE_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}" KYTE_TEST_BUILD_DIR="${PROJECT_BINARY_DIR}"
@@ -93,7 +94,7 @@ if(KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_ROOTSERVER="$<TARGET_FILE:kytestore_rootserver>")
 endif()
 if(KYTE_ENABLE_POSTGRES)
-  target_sources(kytestore_ut PRIVATE postgres_commit_fault_test.cc root_membership_fault_test.cc)
+  target_sources(kytestore_ut PRIVATE postgres_commit_fault_test.cc root_membership_fault_test.cc inventory_store_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_POSTGRES_DRIVER=1)
 endif()
 if(KYTE_TEST_POSTGRES_INTEGRATION)
