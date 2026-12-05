@@ -1,0 +1,1 @@
+^(src|include)/.*[.](c|cc|cpp|cxx|h|hh|hpp|hxx|inc|inl)$

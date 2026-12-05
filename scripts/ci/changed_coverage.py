@@ -1,4 +1,4 @@
-"""Report overall production line coverage and gate executable lines changed since BASE."""
+"""Report core C/C++ line coverage and gate executable lines changed since BASE."""
 import argparse
 import json
 import os
@@ -6,10 +6,11 @@ from pathlib import Path
 import re
 import subprocess
 
+CORE_FILE = re.compile(Path(__file__).with_name("core-coverage.regex").read_text().strip())
+
 
 def production(path):
-    return (path.parts[:1] in (("src",), ("include",), ("tools",)) and path.parts[:2] != ("tools", "bench_tool")
-            and path.suffix in {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inc", ".inl"})
+    return CORE_FILE.fullmatch(path.as_posix()) is not None
 
 
 def read_coverage(root, trace):
@@ -27,7 +28,7 @@ def read_coverage(root, trace):
         elif record.startswith("end_of_record"):
             lines = None
     if not any(files.values()):
-        raise ValueError("No executable production lines in the coverage trace")
+        raise ValueError("No executable core C/C++ lines in the coverage trace")
     return files
 
 
@@ -36,7 +37,7 @@ def git(root, *args):
 
 
 def changed_lines(root, base, head):
-    # Keep both sides of renames. Moving an unchanged file contributes no new lines.
+    # All lines enter the metric when a file moves into core from outside its scope.
     fields = iter(git(root, "diff", "--find-renames", "--name-status", "-z", "--diff-filter=AMRT", base, head).split(b"\0"))
     for status in fields:
         if not status:
@@ -44,11 +45,13 @@ def changed_lines(root, base, head):
         old = os.fsdecode(next(fields))
         new = os.fsdecode(next(fields)) if status.startswith(b"R") else old
         path = Path(new)
-        if not production(path) or status == b"R100":
+        if not production(path):
             continue
-        if status == b"A":
+        if status == b"A" or not production(Path(old)):
             data = git(root, "show", f"{head}:{new}")
             yield path, set(range(1, len(data.splitlines()) + 1))
+            continue
+        if status == b"R100":
             continue
         diff = git(root, "diff", "--no-ext-diff", "--no-textconv", "-U0", f"{base}:{old}", f"{head}:{new}")
         numbers = set()
@@ -95,12 +98,12 @@ def report(files, changes, base, head, headers):
         if missed:
             uncovered.append(f"- `{path}` lines " + ", ".join(map(str, missed)))
     passed = not missing and changed_hits * 100 >= changed_total * 90
-    result = ["## Production C/C++ line coverage", "", "| Measure | Covered / executable |",
+    result = ["## Core C/C++ line coverage", "", "| Measure | Covered / executable |",
               "|---|---:|", f"| Changed lines (minimum 90%) | {ratio(changed_hits, changed_total)} |",
               f"| Overall (basic and mock UT) | {ratio(hits, total)} |", "",
               f"Comparison `{base[:12]}..{head[:12]}`", ""]
     if missing:
-        result += ["Missing build or coverage mapping for changed production files", "", *(f"- `{p}`" for p in missing), ""]
+        result += ["Missing build or coverage mapping for changed core files", "", *(f"- `{p}`" for p in missing), ""]
     if uncovered:
         result += ["Uncovered changed lines", "", *uncovered, ""]
     measurement = {"base": base, "head": head, "passed": passed,
