@@ -40,8 +40,11 @@ def main(build, packaged_driver=None):
             acknowledged = 0
             for phase in profile.phases:
                 epoch = int(time.time()) + 2
+                limits = ["16" if phase.operation == "append" else "0"]
+                if profile is SINGLE:
+                    limits.append("2")
                 proc = subprocess.run([driver, phase.operation, addr, profile.mode, str(epoch), "2", "1", "1",
-                                       str(phase.io_bytes), profile.protection, *(["16"] if phase.operation == "append" else [])],
+                                       str(phase.io_bytes), profile.protection, *limits],
                                       env=env, capture_output=True, text=True, timeout=45)
                 assert proc.returncode == 0, (proc.stdout, proc.stderr)
                 receipt = json.loads(proc.stdout)

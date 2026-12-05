@@ -1447,6 +1447,7 @@ class Cluster {
     SdkOptions narrow_options{address_, 3000, 125};
     narrow_options.read_timeout_ms = 3000;
     narrow_options.max_inflight_rpcs = 1;
+    narrow_options.connections_per_disk = KYTESTORE_BLOB_MAX_CONNECTIONS_PER_DISK;
     Ok(narrow.Initialize(narrow_options));
     BlobHandle planned;
     Ok(narrow.OpenBlob(stalled, BlobOpenMode::ReadOnly, planned));

@@ -338,6 +338,15 @@ int Entry(int, char**) {
   assert(sdk.TruncateBlob(id, 0).code == KYTESTORE_CLOSED);
   assert(sdk.Initialize({}).code == KYTESTORE_INVALID_ARGUMENT);
   SdkOptions bad_limit{"127.0.0.1:1"};
+  bad_limit.connections_per_disk = KYTESTORE_BLOB_MAX_CONNECTIONS_PER_DISK + 1;
+  assert(sdk.Initialize(bad_limit).code == KYTESTORE_INVALID_ARGUMENT);
+  for (uint32_t streams = 1; streams <= KYTESTORE_BLOB_MAX_CONNECTIONS_PER_DISK; ++streams) {
+    Sdk bounded;
+    bad_limit.connections_per_disk = streams;
+    bad_limit.max_inflight_rpcs = 1;
+    assert(bounded.Initialize(bad_limit).ok());
+  }
+  bad_limit = SdkOptions{"127.0.0.1:1"};
   bad_limit.io_threads = KYTESTORE_BLOB_MAX_IO_THREADS + 1;
   assert(sdk.Initialize(bad_limit).code == KYTESTORE_INVALID_ARGUMENT);
   bad_limit.io_threads = 0;

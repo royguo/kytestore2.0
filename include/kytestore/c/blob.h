@@ -42,6 +42,8 @@ enum {
   KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS = 5000,
   KYTESTORE_BLOB_DEFAULT_IO_THREADS = 2,
   KYTESTORE_BLOB_MAX_IO_THREADS = 64,
+  KYTESTORE_BLOB_DEFAULT_CONNECTIONS_PER_DISK = 1,
+  KYTESTORE_BLOB_MAX_CONNECTIONS_PER_DISK = 4,
   KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS = 64,
   KYTESTORE_BLOB_MAX_INFLIGHT_RPCS = 65536,
   KYTESTORE_BLOB_MAX_READ_RANGES = 128,  // Maximum number of descriptors in one MultiPRead.
@@ -68,7 +70,7 @@ typedef struct {
 typedef struct {
   uint32_t read_timeout_ms;       // End-to-end PRead and MultiPRead budget. Zero selects 300 milliseconds.
   uint32_t write_timeout_ms;      // Append admission and transmission budget. Zero selects 300 milliseconds.
-  uint32_t connections_per_disk;  // Maximum concurrent streams to a disk, 1 (default) or 2.
+  uint32_t connections_per_disk;  // Per-disk stream cap, 1 through 4. Zero selects the default of one.
   // Logical Blob bytes to combine across full EC stripes in one group. Zero selects 1 MiB.
   // A limit smaller than two stripes sends each stripe separately. A single stripe is never split by this limit.
   uint32_t max_ec_append_batch_bytes;

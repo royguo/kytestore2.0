@@ -90,7 +90,7 @@ kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t 
 kytestore_blob_status_t kytestore_blob_client_init_with_io_options(kytestore_blob_sdk_options_t options,
                                                                    kytestore_blob_io_options_t io,
                                                                    kytestore_blob_client_t** client) {
-  if (io.connections_per_disk > 2) return BlobClient::Invalid;
+  if (io.connections_per_disk > KYTESTORE_BLOB_MAX_CONNECTIONS_PER_DISK) return BlobClient::Invalid;
   if (options.io_threads > KYTESTORE_BLOB_MAX_IO_THREADS ||
       options.max_inflight_rpcs > KYTESTORE_BLOB_MAX_INFLIGHT_RPCS)
     return BlobClient::Invalid;
