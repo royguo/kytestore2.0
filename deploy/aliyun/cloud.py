@@ -279,7 +279,9 @@ class Cloud:
         body = base64.b64encode("\n".join(lines).encode()).decode()
         if len(body) > 24 * 1024:
             raise CloudError("guest command exceeds Cloud Assistant size limit")
-        nonce = hashlib.sha256((self.p["run"] + host["id"] + stage).encode()).hexdigest()
+        # Retries of the same request must share a token. Two PRead windows have different commands.
+        identity = json.dumps([self.p["run"], host["id"], seconds, body], separators=(",", ":")).encode()
+        nonce = hashlib.sha256(identity).hexdigest()
         result = self.api("ecs", "RunCommand", **{"InstanceId.1": host["id"]}, Type="RunShellScript", Timeout=seconds,
                           Name="kyte-" + stage, ClientToken=nonce, KeepCommand="false", ContentEncoding="Base64", CommandContent=body)
         def poll():
