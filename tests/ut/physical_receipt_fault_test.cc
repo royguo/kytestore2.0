@@ -1,5 +1,6 @@
 #include <atomic>
 #include <cassert>
+#include <mutex>
 
 #include "client/root_call.h"
 #include "metaserver/chunk_control.h"
@@ -34,6 +35,12 @@ class Disk {
   }
   ChunkServerEndpoint Address() const { return {"127.0.0.1", listener_.port()}; }
   std::atomic<unsigned> lookups{0}, deletes{0};
+  void SetInfo(client::ChunkInfo info) {
+    std::lock_guard lock(mutex_);
+    info_ = info;
+  }
+  std::atomic<bool> change_after_read{false};
+  std::atomic<unsigned> reads{0}, freezes{0}, trims{0};
 
  private:
   void Serve(int fd) {
@@ -58,20 +65,54 @@ class Disk {
           C::Encode(reply, S::OperationOrStatus, KYTESTORE_NOT_FOUND);
         } else {
           client::ChunkInfo info;
-          info.unique_id = 31;
-          info.capacity = 4096;
-          info.readable_end = info.length = 50;
-          if (id == 2) info.recovery_flags = KYTESTORE_WRITE_RECOVERY_REQUIRED;
+          if (id == 3) {
+            std::lock_guard lock(mutex_);
+            info = info_;
+          } else {
+            info.unique_id = 31;
+            info.capacity = 4096;
+            info.readable_end = info.length = 50;
+            if (id == 2) info.recovery_flags = KYTESTORE_WRITE_RECOVERY_REQUIRED;
+          }
           auto fields = C::EncodeInfo(info);
           body.assign(reinterpret_cast<const char*>(fields.data()), fields.size());
         }
+      } else if (op == wire::Operation::Seal) {
+        assert(id == 3 && C::Decode(h, S::SealMode) == unsigned(wire::SealMode::FreezeAtLocalEnd));
+        wire::SealFields token{};
+        assert(ControlSocket::Transfer(fd, {reinterpret_cast<char*>(token.data()), token.size()}, false, deadline));
+        std::lock_guard lock(mutex_);
+        assert(C::Decode(token, wire::SealSlot::UniqueId) == info_.unique_id);
+        assert(C::Decode(token, wire::SealSlot::WriterEpoch) == info_.freeze.writer_epoch);
+        assert(C::Decode(token, wire::SealSlot::FreezeOperationId) == info_.freeze.freeze_operation_id);
+        auto fields = C::EncodeInfo(info_);
+        body.assign(reinterpret_cast<const char*>(fields.data()), fields.size());
+        C::Encode(reply, S::Offset, info_.length);
+        ++freezes;
+      } else if (op == wire::Operation::Read) {
+        assert(id == 3 && C::Decode(h, S::UniqueId) == 31 && C::Decode(h, S::Offset) == 3 &&
+               C::Decode(h, S::Length) == 3);
+        body = "abc";
+        ++reads;
+        std::lock_guard lock(mutex_);
+        if (change_after_read.exchange(false)) ++info_.chunk_journal_sn;
       } else {
-        assert(op == wire::Operation::Delete && id == 1);
         wire::InstanceFields instance{};
         assert(
             ControlSocket::Transfer(fd, {reinterpret_cast<char*>(instance.data()), instance.size()}, false, deadline));
-        assert(C::Decode(instance, wire::InstanceSlot::UniqueId) == 31);
-        ++deletes;
+        if (op == wire::Operation::Trim) {
+          assert(C::Decode(instance, wire::InstanceSlot::UniqueId) == 32);
+          const auto n = ++trims;
+          const uint64_t page = protocol::kPayloadBytes;
+          const bool second = n % 2 == 0;
+          assert(id == 3 && C::Decode(h, S::Offset) == (second ? 7 : 1) * page &&
+                 C::Decode(h, S::Length) == (second ? 2 : 1) * page);
+          if (n == 2) C::Encode(reply, S::OperationOrStatus, KYTESTORE_NO_SPACE);
+        } else {
+          assert(op == wire::Operation::Delete && id == 1);
+          assert(C::Decode(instance, wire::InstanceSlot::UniqueId) == 31);
+          ++deletes;
+        }
       }
       C::Encode(reply, S::Length, body.size());
       C::Encode(reply, S::Crc, kyte::v2::local::ExtendCrc32c(C::HeaderCrc(reply), body));
@@ -80,8 +121,83 @@ class Disk {
         return;
     }
   }
+  std::mutex mutex_;        // Serializes changes to the simulated disk image with peer observations.
+  client::ChunkInfo info_;  // Current on-disk state for physical Chunk 3.
   kyte::protocol::ControlListener listener_;
 };
+
+static void RepairAndTrim(Disk& disk, ChunkControl& control, const Call& call, ReplicaWork work) {
+  work.target.replica.unit_chunk_id = 3;
+  work.action = RepairWork{{}, 17, true};
+  WorkEvidence evidence;
+  client::ChunkInfo info;
+  info.unique_id = 31;
+  info.disposition = ChunkStatus::Sealed;
+  info.readable_end = info.length = info.final_size = 73;
+  info.capacity = 4096;
+  info.seal_revision = 9;
+  info.seal_time = info.target_seal_time = 66;
+  disk.SetInfo(info);
+  assert(control.ApplyWork(call, work, evidence).code == KYTESTORE_BUSY);
+  info.unique_id = 32;
+  disk.SetInfo(info);
+  assert(control.ApplyWork(call, work, evidence).code == KYTESTORE_BUSY);
+  info.recovery_flags = KYTESTORE_REPAIR_INSTALLED;
+  info.disposition.health = ReplicaHealth::BrokenReadOnly;
+  --info.readable_end;
+  disk.SetInfo(info);
+  assert(control.ApplyWork(call, work, evidence).code == KYTESTORE_BUSY &&
+         std::holds_alternative<std::monostate>(evidence));
+  info.disposition.health = ReplicaHealth::Healthy;
+  ++info.readable_end;
+  disk.SetInfo(info);
+  assert(control.ApplyWork(call, work, evidence).ok());
+  const auto& installed = std::get<ReplicaObservation>(evidence);
+  assert(installed.creation_epoch == 17 && installed.placement_revision == 9 && installed.info.unique_id == 32 &&
+         installed.info.readable_end == 73 && installed.info.seal_revision == 9 && installed.info.seal_time == 66);
+
+  // A partial trim cannot acknowledge the decision. Replay reissues the exact same UID and physical ranges.
+  evidence = {};
+  work.action = TrimDecision{8, {{1, 1}, {7, 2}}};
+  assert(control.ApplyWork(call, work, evidence).code == KYTESTORE_CONFLICT && !disk.trims);
+  work.action = TrimDecision{9, {{UINT64_MAX, 1}}};
+  assert(control.ApplyWork(call, work, evidence).code == KYTESTORE_OUT_OF_RANGE && !disk.trims);
+  work.action = TrimDecision{9, {{1, 1}, {7, 2}}};
+  assert(control.ApplyWork(call, work, evidence).code == KYTESTORE_CONFLICT && !disk.trims);
+  work.target.replica.unique_id = 32;
+  info.capacity = info.length = info.final_size = info.readable_end = 10 * protocol::kPayloadBytes;
+  disk.SetInfo(info);
+  assert(control.ApplyWork(call, work, evidence).code == KYTESTORE_NO_SPACE && disk.trims == 2);
+  assert(std::holds_alternative<std::monostate>(evidence));
+  assert(control.ApplyWork(call, work, evidence).ok() && disk.trims == 4);
+  const auto& receipt = std::get<UnitWorkReceipt>(evidence);
+  assert(receipt.durable && receipt.decision_revision == 9 && receipt.target.replica.unique_id == 32);
+}
+
+static void FreezeAcrossRead(Disk& disk, ChunkControl& control, const Call& call, ReplicaWorkTarget unit) {
+  unit.replica.unit_chunk_id = 3;
+  FenceRequest request{unit, {4, 17}};
+  request.writer.digest_from = 3;
+  client::ChunkInfo info;
+  info.unique_id = 31;
+  info.length = info.readable_end = 6;
+  info.capacity = 4096;
+  info.disposition = ChunkStatus::Frozen;
+  info.chunk_journal_sn = 18;
+  info.freeze = {4, 17};
+  disk.SetInfo(info);
+  disk.change_after_read = true;
+  FenceReceipt receipt;
+  receipt.fence_revision = 99;
+  assert(control.FenceTail(call, request, receipt).code == KYTESTORE_CONFLICT);
+  assert(receipt.fence_revision == 99 && disk.reads == 1 && disk.freezes == 2);
+  assert(control.FenceTail(call, request, receipt).ok() && disk.reads == 2 && disk.freezes == 4);
+  // SHA-256 of the three suffix bytes "abc", independent of the digest implementation under test.
+  const Digest expected{0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+                        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+  assert(receipt.fence_revision == 19 && receipt.stable.unique_id == 31 && receipt.stable.readable_end == 6 &&
+         receipt.content_digest == expected);
+}
 
 int Entry(int, char**) {
   Disk peer;
@@ -135,6 +251,8 @@ int Entry(int, char**) {
   assert(control.InspectTail(call, plan, bound).code == KYTESTORE_BUSY && !bound);
   plan.replicas.clear();
   assert(control.InspectTail(call, plan, bound).code == KYTESTORE_CORRUPTION && !bound);
+  RepairAndTrim(peer, control, call, work);
+  FreezeAcrossRead(peer, control, call, work.target);
   return 0;
 }
 }  // namespace kytestore::tests::physical_receipt_fault
