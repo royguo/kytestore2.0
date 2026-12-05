@@ -26,6 +26,10 @@ This document is attribution, not a replacement for upstream license text.
 
 The optional [Photon build patch](cmake/photon-optional-file-cache.patch) adds a CMake switch for its filesystem cache in the pinned revision. The Linux libc++ build disables that module. The patch follows Photon's Apache-2.0 license. [Build instructions](docs/design/build.md#clang-with-libc-on-linux)
 
+## AdminServer distribution
+
+The standalone Go executable includes the Go runtime license and the MIT license for `github.com/lib/pq`. The monitoring distribution also includes unmodified upstream Prometheus and Grafana OSS releases with their notices. Exact archive versions, source URLs and SHA-256 checksums are pinned in the [bundle manifest](adminserver/monitoring.lock). [PostgreSQL driver license](adminserver/licenses/lib-pq.txt) · [Prometheus source](https://github.com/prometheus/prometheus/tree/v3.5.3) · [Grafana OSS source](https://github.com/grafana/grafana/tree/v13.3.2)
+
 ## ChunkServer SPDK dependency
 
 SPDK v25.09 (`a2f2a0b2794366fe1e42b97061782aae25119457`, BSD-3-Clause)

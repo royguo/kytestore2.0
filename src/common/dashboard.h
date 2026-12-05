@@ -58,6 +58,8 @@ class ProcessDashboard {
   // A control module can supply a process-local collector. The storage owner uses Offer and PublishMetrics.
   v2::Status Start(const Options&, std::string role, std::vector<Setting> settings, Collect collect = {});
   void Stop() noexcept;
+  // Returns the reachable listener address and its boot identity for cluster discovery.
+  std::string Advertisement(std::string_view advertised_ip) const;
   void SetIdentity(std::string node, std::string disk);
   void SetPhase(std::string phase);
   void SetSettings(std::vector<Setting>);

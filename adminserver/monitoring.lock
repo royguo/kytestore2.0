@@ -1,0 +1,3 @@
+# Component archive SHA-256 upstream-release
+prometheus prometheus-3.5.3.linux-amd64.tar.gz 8c30b9d99664e39b0363c0ba54fab30a7958e9d3de27246bf26ed85e6cfb8946 https://github.com/prometheus/prometheus/releases/download/v3.5.3/prometheus-3.5.3.linux-amd64.tar.gz
+grafana grafana_13.3.2_44555861735_linux_amd64.tar.gz e6f06cf4ad96a4809294c2e78d3ebe6bc42a79bff36ffe35eefbe502fc19aa87 https://dl.grafana.com/grafana/release/13.3.2/grafana_13.3.2_44555861735_linux_amd64.tar.gz

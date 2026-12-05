@@ -50,13 +50,15 @@ uint64_t SqlRootStore::Observe(const std::string& disk, uint64_t session, uint64
 RootHeartbeatReply SqlRootStore::Renew(SqlSession& db, const ChunkServerReport& r, uint64_t session) {
   static const SqlStatement membership([](const SqlDialect& d) {
     return "SELECT " + d.Hex("node_id") +
-           ",ip,port,session,heartbeat_sn,period_s,expires_us,accepts_new_groups,access_mode,access_revision FROM "
+           ",ip,port,session,heartbeat_sn,period_s,expires_us,accepts_new_groups,access_mode,access_revision,dashboard "
+           "FROM "
            "rs_disks WHERE cluster_id=? AND "
            "disk_id=" +
            d.Id() + " FOR UPDATE";
   });
   static const SqlStatement renew([](const SqlDialect& d) {
-    return "UPDATE rs_disks SET renewals=renewals+1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,expires_us=" +
+    return "UPDATE rs_disks SET "
+           "renewals=renewals+1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,dashboard=?,expires_us=" +
            d.Clock() + "+? WHERE cluster_id=? AND disk_id=" + d.Id() + " AND expires_us>=" + d.Clock();
   });
   const auto& disk = r.disk_ids.front();
@@ -78,7 +80,7 @@ RootHeartbeatReply SqlRootStore::Renew(SqlSession& db, const ChunkServerReport& 
                                           row[1] == r.endpoint.ip && row[2] == std::to_string(r.endpoint.port));
   if (!status.ok()) return {status};
   if (row[7] != "0" && row[7] != "1") return {{Code::kCorruption, "invalid placement eligibility"}};
-  status = MembershipPolicy::CheckHeartbeat(r, previous_sn, previous_period, row[7] == "1");
+  status = MembershipPolicy::CheckHeartbeat(r, previous_sn, previous_period, row[7] == "1", row[10].value_or(""));
   if (!status.ok()) return {status};
   if (r.heartbeat_sn == previous_sn) {
     uint64_t now, expiry;
@@ -90,7 +92,7 @@ RootHeartbeatReply SqlRootStore::Renew(SqlSession& db, const ChunkServerReport& 
   }
   uint64_t changed = 0;
   status = db.Write(renew.For(db),
-                    {r.heartbeat_sn, r.interval_seconds, uint64_t(r.accepts_new_groups),
+                    {r.heartbeat_sn, r.interval_seconds, uint64_t(r.accepts_new_groups), r.dashboard,
                      LeasePolicy::LeaseMicros(r.interval_seconds), cluster_id_, disk},
                     &changed);
   if (!status.ok()) return {StorageStatus(std::move(status))};
@@ -129,13 +131,14 @@ RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerRepor
   });
   static const SqlStatement update_route([](const SqlDialect& d) {
     return "UPDATE rs_disks SET "
-           "ip=?,port=?,session=?,renewals=1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,expires_us=" +
+           "ip=?,port=?,session=?,renewals=1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,dashboard=?,expires_us=" +
            d.Clock() + "+? WHERE cluster_id=? AND disk_id=" + d.Id();
   });
   static const SqlStatement create_route([](const SqlDialect& d) {
     return "INSERT INTO "
-           "rs_disks(ip,port,session,renewals,heartbeat_sn,period_s,accepts_new_groups,expires_us,cluster_id,disk_id,"
-           "node_id,access_mode,access_revision,access_fence_us) VALUES(?,?,?,1,?,?,?," +
+           "rs_disks(ip,port,session,renewals,heartbeat_sn,period_s,accepts_new_groups,dashboard,expires_us,cluster_id,"
+           "disk_id,"
+           "node_id,access_mode,access_revision,access_fence_us) VALUES(?,?,?,1,?,?,?,?," +
            d.Clock() + "+?,?," + d.Id() + "," + d.Id() + ",0,0,0)";
   });
   const auto& disk = r.disk_ids.front();
@@ -198,11 +201,11 @@ RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerRepor
   if (known)
     status = db.Write(update_route.For(db),
                       {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
-                       uint64_t(r.accepts_new_groups), duration, cluster_id_, disk});
+                       uint64_t(r.accepts_new_groups), r.dashboard, duration, cluster_id_, disk});
   else
     status = db.Write(create_route.For(db),
                       {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
-                       uint64_t(r.accepts_new_groups), duration, cluster_id_, disk, r.node_id});
+                       uint64_t(r.accepts_new_groups), r.dashboard, duration, cluster_id_, disk, r.node_id});
   if (!status.ok()) return {StorageStatus(std::move(status))};
   return {{}, token, 0, duration, {}, policy};
 }

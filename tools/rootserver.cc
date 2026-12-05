@@ -122,6 +122,8 @@ int main(int argc, char** argv) {
       std::cerr << started.message << '\n';
       return 1;
     }
+    server.SetDashboardRoute(monitor.Advertisement(discovery.advertise_address.empty() ? options.listen_address
+                                                                                       : discovery.advertise_address));
   }
   std::cout << "listening " << options.listen_address << ' ' << server.port() << std::endl;
   int received = 0;

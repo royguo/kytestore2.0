@@ -142,6 +142,10 @@ Status MetaServer::Start() {
 void MetaServer::RunMembershipLoop() {
   unsigned delay_ms = 100;
   for (;;) {
+    {
+      std::lock_guard lock(stop_mutex_);
+      report_.dashboard = dashboard_route_;
+    }
     root::Result status;
     try {
       if (!api_) status = Bind();
@@ -185,7 +189,9 @@ void MetaServer::RunMembershipLoop() {
       const auto wake = std::min(
           next_heartbeat, std::chrono::steady_clock::now() + std::chrono::microseconds(settings_.placement_refresh_us));
       std::unique_lock lock(stop_mutex_);
-      if (stop_cv_.wait_until(lock, wake, [this] { return stopping_.load(); })) return;
+      stop_cv_.wait_until(lock, wake, [this] { return stopping_.load() || dashboard_route_ != report_.dashboard; });
+      if (stopping_.load()) return;
+      if (dashboard_route_ != report_.dashboard) break;
     } while (std::chrono::steady_clock::now() < next_heartbeat);
   }
 }
@@ -356,6 +362,13 @@ void MetaServer::RunGcLoop() {
     std::unique_lock lock(stop_mutex_);
     if (stop_cv_.wait_for(lock, wait, [this] { return stopping_.load(); })) return;
   }
+}
+void MetaServer::SetDashboardRoute(std::string route) {
+  {
+    std::lock_guard lock(stop_mutex_);
+    dashboard_route_ = std::move(route);
+  }
+  stop_cv_.notify_all();
 }
 void MetaServer::Observe(dashboard::Sample& s, std::string& phase, std::string& metrics) const {
   auto* service = ready_.load(std::memory_order_acquire);

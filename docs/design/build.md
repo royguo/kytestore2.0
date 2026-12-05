@@ -2,6 +2,8 @@
 
 Use `./build.sh --release` to produce separate relocatable server and SDK packages for compatible Linux hosts. The Ubuntu 24.04 x86-64 source build in the README also supports a host-linked installation for local deployment. That installation places the services, SDK and tools under one prefix and needs the dependency build paths on the host. [Build from source](../../README.md#build-from-source) · [Deploy a single-node cluster](../../README.md#deploy-a-single-node-cluster)
 
+Build the cluster administration console independently with `./build_admin_server.sh` and Go 1.22 or later. Add `--with-monitoring` for a Linux x86-64 package containing Prometheus and Grafana OSS. Both variants ship a deployment script and write the archive and checksum under `output/release/adminserver/`. [Run the cluster console](../guides/cluster-admin.md)
+
 The project builds with CMake 3.20 or newer and a C++20 compiler. The public Blob C++ SDK requires C++17. The internal Chunk Client C++ headers require C++20. A Linux build with `KYTE_ENABLE_PHOTON=ON` produces the TCP Client. The standalone ChunkServer also requires `KYTE_ENABLE_SPDK=ON`. [CMake targets](../../CMakeLists.txt)
 
 Fresh standalone builds default to Clang and libc++. The native toolchain selects `clang++-16` when available, otherwise `clang++`, and uses the matching C driver. Install the Clang, libc++ and libc++abi development packages. CMake honors an explicitly selected toolchain or compiler and keeps the toolchain of an existing build directory. Use a new directory for each compiler selection.

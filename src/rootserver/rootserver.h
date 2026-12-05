@@ -36,6 +36,7 @@ class RootServer {
   RootServer& operator=(const RootServer&) = delete;
   Status Initialize(const RootServerOptions&);
   Status Start();
+  void SetDashboardRoute(std::string route);
   void Observe(dashboard::Sample&, std::string& phase, std::string& metrics) const;
   void Stop() noexcept;
   void Close() noexcept;
@@ -53,12 +54,13 @@ class RootServer {
   std::unique_ptr<root::RootStore> store_;
   std::thread readiness_;
   std::atomic<bool> ready_{false};
+  std::string dashboard_route_;  // Current listener advertisement, guarded by stop_mutex_.
   std::mutex stop_mutex_;
   std::condition_variable stop_cv_;
   bool stopping_ = false;
   struct alignas(64) WorkerCounters {
-    std::array<std::atomic<uint64_t>, 6> calls{};   // Decisions issued by this worker, indexed by RootWire operation.
-    std::array<std::atomic<uint64_t>, 6> errors{};  // Failed decisions by the same operation.
+    std::array<std::atomic<uint64_t>, 7> calls{};   // Decisions issued by this worker, indexed by RootWire operation.
+    std::array<std::atomic<uint64_t>, 7> errors{};  // Failed decisions by the same operation.
   };
   std::unique_ptr<WorkerCounters[]> counters_;
   protocol::ControlListener listener_;

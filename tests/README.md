@@ -33,6 +33,8 @@ The fixture runs native `initdb` and `pg_ctl` on a private loopback port and rem
 
 The `rootserver_process` integration case formats a 128 MiB SPDK AIO image under `KYTE_TEST_DATA` or the system temporary directory. First boot gets the shared 60-second disk startup budget. Registration and heartbeat checks start after the CS listener opens and have their own deadlines.
 
+The `process_dashboard` case builds and tests the independent Go AdminServer. It verifies discovery through one RootServer, two CS disk identities, lease expiry, capacity coverage, bounded log access and PostgreSQL snapshot reuse across restart. With `KYTESTORE_TEST_PROMETHEUS` set as in CI, the adjacent `promtool` validates the shipped Grafana expressions and evaluates capacity boundaries, weighted error rates and observed lease incidence on deterministic samples. Set `KYTE_TEST_ADMIN_BUNDLE` to an extracted monitoring distribution to query all four provisioned dashboards against actual process scrapes and check the health panels after stopping a disk. The `operator_tools` case also builds the lightweight release in a directory containing only the standalone source and build script, then exercises both deployment modes.
+
 ## Independent chaos suites
 
 The acceptance records identify the seeds, binaries and byte-level checks for each campaign. [Writer takeover at target directory scale](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-26-writer-takeover/acceptance.json) · [November 25 campaign](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-25-sdk-and-cluster/acceptance.json)

@@ -131,6 +131,7 @@ struct ProcessDashboard::Impl {
   std::condition_variable stopped;                 // Wakes the sampler during shutdown.
   std::mutex stop_mutex;                           // Protects stopping and its condition variable.
   bool stopping = false;                           // Set after admission ends and before joining the sampler.
+  std::string boot_id;                             // Generated once before the HTTP workers start.
   uint64_t started_ms = SystemUtil::UnixMillis();  // Time the process dashboard started.
   uint64_t last_cpu_us = 0;                        // Process CPU time consumed at the previous collection.
   uint64_t last_wall_us = 0;                       // Monotonic time of the previous CPU sample.
@@ -185,13 +186,16 @@ struct ProcessDashboard::Impl {
       for (size_t i = 0; i < s.queues.size(); ++i)
         p.depths[i] = s.queues[i].name ? std::optional<uint64_t>{s.queues[i].depth} : std::nullopt;
     }
-    std::string json = "{\"role\":" + Quote(role) + ",\"phase\":" + Quote(current_phase) + ",\"node_id\":" + Quote(n) +
-                       ",\"disk_id\":" + Quote(d) + ",\"pid\":" + std::to_string(getpid()) +
-                       ",\"started_ms\":" + std::to_string(started_ms) +
-                       ",\"sample_ms\":" + std::to_string(s.timestamp_ms) +
-                       ",\"usable_bytes\":" + Number(s.usable_bytes) + ",\"free_bytes\":" + Number(s.free_bytes) +
-                       ",\"logical_bytes\":" + Number(s.logical_bytes) + ",\"used_bytes\":" + Number(s.used_bytes) +
-                       UsageJson() + ",\"queues\":[";
+    const auto now = SystemUtil::UnixMillis();
+    const bool sample_current =
+        s.timestamp_ms && s.timestamp_ms <= now && now - s.timestamp_ms <= 3 * kIntervalSeconds * 1000ULL;
+    std::string json =
+        "{\"role\":" + Quote(role) + ",\"phase\":" + Quote(current_phase) + ",\"node_id\":" + Quote(n) +
+        ",\"disk_id\":" + Quote(d) + ",\"pid\":" + std::to_string(getpid()) +
+        ",\"started_ms\":" + std::to_string(started_ms) + ",\"sample_ms\":" + std::to_string(s.timestamp_ms) +
+        ",\"sample_current\":" + (sample_current ? "true" : "false") + ",\"usable_bytes\":" + Number(s.usable_bytes) +
+        ",\"free_bytes\":" + Number(s.free_bytes) + ",\"logical_bytes\":" + Number(s.logical_bytes) +
+        ",\"used_bytes\":" + Number(s.used_bytes) + UsageJson() + ",\"queues\":[";
     size_t count = 0;
     for (const auto& q : s.queues) {
       if (!q.name) continue;
@@ -201,7 +205,6 @@ struct ProcessDashboard::Impl {
     }
     json += "],\"history\":[";
     const auto length = std::min<uint64_t>(points, kHistorySamples);
-    const auto now = SystemUtil::UnixMillis();
     bool first = true;
     for (uint64_t i = 0; i < length; ++i) {
       const auto& p = history[(points - length + i) % kHistorySamples];
@@ -278,8 +281,11 @@ struct ProcessDashboard::Impl {
         cached = std::atomic_load(&overview);
       else if (target == "/api/config")
         cached = std::atomic_load(&config);
-      else if (target == "/metrics") {
-        cached = std::atomic_load(&metrics);
+      else if (target == "/metrics" || target.starts_with("/metrics?instance=")) {
+        if (target != "/metrics" && target.substr(sizeof("/metrics?instance=") - 1) != boot_id)
+          code = 409;
+        else
+          cached = std::atomic_load(&metrics);
         type = "application/openmetrics-text; version=1.0.0; charset=utf-8";
       } else if (target == "/api/logs" || target.starts_with("/api/logs?before=")) {
         auto cursor = target == "/api/logs" ? std::string_view{} : target.substr(sizeof("/api/logs?before=") - 1);
@@ -308,7 +314,7 @@ struct ProcessDashboard::Impl {
                               : code == 404 ? "Not Found"
                                             : "Bad Request";
     std::string response = "HTTP/1.1 " + std::to_string(code) + " " + std::string(reason) +
-                           "\r\nContent-Type: " + std::string(type) +
+                           "\r\nContent-Type: " + std::string(type) + "\r\nX-Kyte-Dashboard-Instance: " + boot_id +
                            "\r\nContent-Length: " + std::to_string(content.size()) +
                            "\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n"
                            "Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src "
@@ -324,6 +330,10 @@ v2::Status ProcessDashboard::Start(const Options& o, std::string role, std::vect
   if (impl_) return v2::Status::InvalidState("dashboard already started");
   impl_ = std::make_unique<Impl>();
   auto& d = *impl_;
+  if (!SystemUtil::RandomStorageId(d.boot_id)) {
+    impl_.reset();
+    return {v2::ErrorCode::kStartupFailed, "cannot generate dashboard boot identity"};
+  }
   d.options = o;
   d.role = std::move(role);
   d.collect = std::move(collect);
@@ -344,6 +354,12 @@ v2::Status ProcessDashboard::Start(const Options& o, std::string role, std::vect
   }
   LOG(INFO, "dashboard_ready role=%s address=%s port=%u", d.role.c_str(), o.address.c_str(), unsigned(d.http.port()));
   return {};
+}
+std::string ProcessDashboard::Advertisement(std::string_view advertised_ip) const {
+  if (!impl_) return {};
+  const auto ip = impl_->options.address == "0.0.0.0" ? advertised_ip : std::string_view(impl_->options.address);
+  if (ip.empty() || ip == "0.0.0.0") return {};
+  return std::string(ip) + ":" + std::to_string(impl_->http.port()) + "/" + impl_->boot_id;
 }
 void ProcessDashboard::Stop() noexcept {
   if (!impl_) return;

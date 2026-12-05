@@ -13,7 +13,9 @@ class RootStore : public Membership {
   virtual RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) = 0;
   virtual Result Schema(SchemaAction) = 0;
   virtual metastore::SqlPoolStats PoolStats() const { return {}; }
-  virtual Result PublishMeta(const MetaServerReport&) = 0;
+  Result PublishMeta(const ControlServiceReport& report) { return PublishService("ms", report); }
+  virtual Result PublishService(std::string_view role, const ControlServiceReport&) = 0;
+  virtual Result Inventory(const InventoryPage&, std::vector<InventoryEntry>&) const = 0;
   virtual Result ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
                           std::vector<ChunkServerEndpoint>&) const = 0;
   uint64_t namespace_id() const noexcept { return namespace_id_; }

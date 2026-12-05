@@ -18,7 +18,7 @@ class RootServerClient final : public RootService {
                             control::RetryOptions options = {});
   Result Discover(ServiceDirectory&, uint64_t timeout_us = UINT64_MAX) const override;
   Result Discover(ServiceDirectory&, control::RetryBudget&) const override;
-  Result PublishMeta(const MetaServerReport&) override;
+  Result PublishMeta(const ControlServiceReport&) override;
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t session) override;
   Result Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint&, uint64_t timeout_us = UINT64_MAX,
                  uint64_t* session = nullptr) const override;
