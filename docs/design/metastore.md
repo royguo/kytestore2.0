@@ -2,6 +2,8 @@
 
 RS and MS use PostgreSQL through libpq. Both services select the same authoritative catalog for a cluster. Local builds, routine tests and CI use PostgreSQL. The MySQL 8.4/InnoDB driver remains an optional build.
 
+Both services accept database settings as `metastore-*` keys in their startup YAML or as command-line flags. The environment variables below allow the deployment to supply credentials and connection settings separately. [Startup configuration](service-discovery.md)
+
 | Setting | PostgreSQL (default) | MySQL |
 |---|---|---|
 | Backend selector | Unset or `KYTE_METASTORE_BACKEND=postgres` | `KYTE_METASTORE_BACKEND=mysql` |

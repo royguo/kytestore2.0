@@ -1,0 +1,7 @@
+#pragma once
+
+// Product release shared by the servers and the public SDK. Wire and C ABI versions are independent.
+#define KYTESTORE_VERSION_STRING "@PROJECT_VERSION@"
+#define KYTESTORE_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define KYTESTORE_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define KYTESTORE_VERSION_PATCH @PROJECT_VERSION_PATCH@

@@ -7,54 +7,71 @@
 #include <iostream>
 
 #include "kytestore/system_util.h"
+#include "server_arguments.h"
+#include "version.h"
 
 int main(int argc, char** argv) {
+  if (kytestore::tools::PrintVersion(argc, argv, "kytestore_rootserver")) return 0;
   using namespace kyte;
-  const std::string_view command = argc > 1 ? argv[1] : "";
-  if (command == "--help" || command.empty()) {
-    std::cout << "Usage: kytestore_rootserver schema {apply|check} | serve [--listen=IPv4] [--port=N] "
-                 "[--workers=N] [--disk-admin-token-file=PATH]\nBoth commands require --cluster-id=N or "
-                 "KYTE_RS_CLUSTER_ID.\n";
-    return command.empty() ? 2 : 0;
+  if (argc == 2 && std::string_view(argv[1]) == "--help") {
+    std::cout << "Usage: kytestore_rootserver [serve | schema {apply|check}] [--config FILE.yml] "
+                 "[--cluster-id=N] [--listen=IPv4] [--port=N] [--workers=N] [--disk-admin-token-file=PATH] "
+                 "[--metastore-OP=value]\n"
+                 "Optional Consul publication: --discovery-consul-url=HTTP_ORIGIN --discovery-service-name=NAME "
+                 "[--advertise-address=IPv4] [--discovery-refresh-seconds=N] [--discovery-token-file=PATH] "
+                 "[--discovery-ca-file=PATH]\n";
+    return 0;
   }
-  v2::RootServerOptions options;
-  if (const auto* path = std::getenv("KYTE_RS_DISK_ADMIN_TOKEN_FILE")) options.disk_admin_token_file = path;
-  auto status = metastore::MetaStoreOptions::FromEnvironment(options.metastore);
+  kytestore::tools::ServerArguments args;
+  auto status = args.Parse("rootserver", argc, argv);
   if (!status.ok()) {
     std::cerr << status.message << '\n';
     return 2;
   }
-  if (command != "serve" && (command != "schema" || argc < 3)) return 2;
-  if (const auto* id = std::getenv("KYTE_RS_CLUSTER_ID");
-      id && !kytestore::SystemUtil::ParseUnsigned(id, options.cluster_id)) {
-    std::cerr << "invalid KYTE_RS_CLUSTER_ID\n";
+  const auto command = args.command;
+  if (command != "serve" && command != "schema") return 2;
+  v2::RootServerOptions options;
+  if (const auto path = args.settings.Find("disk-admin-token-file", "KYTE_RS_DISK_ADMIN_TOKEN_FILE"))
+    options.disk_admin_token_file = *path;
+  const auto id = args.settings.Find("cluster-id", "KYTE_RS_CLUSTER_ID");
+  if (!id || !kytestore::SystemUtil::ParseUnsigned(*id, options.cluster_id) || !options.cluster_id) {
+    std::cerr << "RootServer requires a nonzero cluster-id\n";
     return 2;
   }
-  for (int i = (command == "schema" ? 3 : 2); i < argc; ++i) {
-    std::string_view arg = argv[i];
-    uint64_t n = 0;
-    if (arg.starts_with("--cluster-id=") && kytestore::SystemUtil::ParseUnsigned(arg.substr(13), n) && n)
-      options.cluster_id = n;
-    else if (command == "schema") {
-      std::cerr << "invalid schema option\n";
-      return 2;
-    } else if (arg.starts_with("--listen="))
-      options.listen_address = arg.substr(9);
-    else if (arg.starts_with("--disk-admin-token-file="))
-      options.disk_admin_token_file = arg.substr(std::string_view("--disk-admin-token-file=").size());
-    else if (arg.starts_with("--port=") && kytestore::SystemUtil::ParseUnsigned(arg.substr(7), n) && n <= UINT16_MAX)
+  auto& discovery = options.discovery;
+  for (const auto& [key, value] : args.Options()) {
+    uint64_t n;
+    if (key == "cluster-id" || key == "disk-admin-token-file" || key.starts_with("metastore-")) continue;
+    if (key == "listen")
+      options.listen_address = value;
+    else if (key == "advertise-address")
+      discovery.advertise_address = value;
+    else if (key == "discovery-consul-url")
+      discovery.url = value;
+    else if (key == "discovery-service-name")
+      discovery.service_name = value;
+    else if (key == "discovery-token-file")
+      discovery.token_file = value;
+    else if (key == "discovery-ca-file")
+      discovery.ca_file = value;
+    else if (key == "port" && kytestore::SystemUtil::ParseUnsigned(value, n) && n <= UINT16_MAX)
       options.port = n;
-    else if (arg.starts_with("--workers=") && kytestore::SystemUtil::ParseUnsigned(arg.substr(10), n) &&
-             n <= options.kMaxWorkers)
+    else if (key == "workers" && kytestore::SystemUtil::ParseUnsigned(value, n) && n && n <= options.kMaxWorkers)
       options.workers = n;
+    else if (key == "discovery-refresh-seconds" && kytestore::SystemUtil::ParseUnsigned(value, n) && n && n <= 86400)
+      discovery.refresh_seconds = n;
     else {
-      std::cerr << "invalid RootServer option\n";
+      std::cerr << "invalid RootServer option: " << key << '\n';
       return 2;
     }
   }
+  status = metastore::MetaStoreOptions::FromSettings(args.settings, options.metastore);
+  if (!status.ok()) {
+    std::cerr << status.message << '\n';
+    return 2;
+  }
   if (command == "schema") {
-    std::string_view action = argv[2];
-    if (action != "apply" && action != "check") return 2;
+    const auto action = args.action;
     std::unique_ptr<root::RootStore> store;
     status = root::RootStore::Open(options.metastore, options.cluster_id, store);
     if (status.ok())

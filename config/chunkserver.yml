@@ -1,0 +1,7 @@
+rootserver-endpoints:
+  - "127.0.0.1:9700"
+port: 19000
+listen-address: "127.0.0.1"
+node-config-dir: /var/lib/kytestore/node
+disk-data-dir: /var/lib/kytestore/disk0/data
+disk-meta-dir: /var/lib/kytestore/disk0/meta

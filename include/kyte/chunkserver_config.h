@@ -12,7 +12,7 @@
 #include "kyte/metrics_types.h"
 
 namespace kyte::v2::local {
-enum class ConfigOrigin { Default, Environment, CommandLine, Derived };
+enum class ConfigOrigin { Default, File, Environment, CommandLine, Derived };
 struct ServerMemoryPlan {
   uint64_t external_bytes = 0;             // Bytes reserved for external runtime work.
   uint64_t control_stack_bytes = 0;        // Bytes charged for control coroutine stacks.

@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "kyte/chunk_types.h"
+#include "kyte/config/settings.h"
 #include "kyte/protocol/metadata_encoding.h"
 #include "kytestore/system_util.h"
 
@@ -417,42 +418,63 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::strin
 Result ChunkServerConfigLoader::Parse(std::span<const std::string_view> args, ChunkServerConfig& output,
                                       const Environment& environment) try {
   ChunkServerConfig c;
-  bool have_port = false;
-  std::map<std::string, std::string, std::less<>> cli;
-  for (auto arg : args) {
-    if (!arg.starts_with("--")) {
-      if (arg.starts_with("nvme://")) return {Code::kUnsupported, "raw NVMe targets are disabled"};
-      uint64_t port = 0;
-      if (have_port || !kytestore::SystemUtil::ParseUnsigned(arg, port) || port > 65535)
-        return {Code::kInvalidArgument, "expected one numeric service port and --name=value options"};
-      c.port = static_cast<uint16_t>(port);
-      have_port = true;
-      continue;
+  config::Settings settings;
+  std::vector<std::string_view> remaining;
+  auto loaded = config::Settings::ReadServerFile("chunkserver", args, settings.file, remaining);
+  if (!loaded.ok()) return loaded;
+  const auto options = Options();
+  auto definition = [&](std::string_view name) {
+    return std::find_if(options.begin(), options.end(), [&](const auto& option) { return name == option.name; });
+  };
+  for (const auto& [key, value] : settings.file)
+    if (key != "port" && definition(key) == options.end()) return {Code::kInvalidArgument, "unknown option: " + key};
+  for (auto arg : remaining) {
+    std::string_view name = "port", value = arg;
+    if (arg.starts_with("nvme://")) return {Code::kUnsupported, "raw NVMe targets are disabled"};
+    if (arg.starts_with("--")) {
+      arg.remove_prefix(2);
+      const auto separator = arg.find('=');
+      name = arg.substr(0, separator);
+      const auto option = definition(name);
+      if (option == options.end() && name != "port")
+        return {Code::kInvalidArgument, "unknown option: " + std::string(name)};
+      if (separator == arg.npos && (name == "port" || !option->flag))
+        return {Code::kInvalidArgument, "missing value: " + std::string(name)};
+      value = separator == arg.npos ? std::string_view("true") : arg.substr(separator + 1);
     }
-    arg.remove_prefix(2);
-    const auto separator = arg.find('=');
-    const auto name = arg.substr(0, separator);
-    const auto options = Options();
-    const auto option = std::find_if(options.begin(), options.end(), [&](const auto& v) { return name == v.name; });
-    if (option == options.end()) return {Code::kInvalidArgument, "unknown option: " + std::string(name)};
-    if (separator == arg.npos && !option->flag) return {Code::kInvalidArgument, "missing value: " + std::string(name)};
-    const auto value = separator == arg.npos ? std::string_view("true") : arg.substr(separator + 1);
-    if (!cli.emplace(name, value).second) return {Code::kInvalidArgument, "duplicate option: " + std::string(name)};
+    if (!settings.flags.emplace(name, value).second) {
+      if (name == "port") return {Code::kInvalidArgument, "expected one numeric service port"};
+      return {Code::kInvalidArgument, "duplicate option: " + std::string(name)};
+    }
   }
-  if (!have_port) return {Code::kInvalidArgument, "missing service port"};
-  for (const auto& option : Options()) {
-    std::optional<std::string> value;
-    ConfigOrigin origin = ConfigOrigin::Default;
-    if (auto found = cli.find(option.name); found != cli.end()) {
-      value = found->second;
+  auto select = [&](std::string_view key, ConfigOrigin& origin) -> std::optional<std::string> {
+    if (auto it = settings.flags.find(key); it != settings.flags.end()) {
       origin = ConfigOrigin::CommandLine;
-    } else {
-      std::string name = "KYTE_";
-      for (char ch : std::string_view(option.name))
-        name += ch == '-' ? '_' : char(ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch);
-      value = environment(name);
-      if (value) origin = ConfigOrigin::Environment;
+      return it->second;
     }
+    std::string name = "KYTE_";
+    for (char ch : key) name += ch == '-' ? '_' : char(ch >= 'a' && ch <= 'z' ? ch - 'a' + 'A' : ch);
+    if (auto value = environment(name)) {
+      origin = ConfigOrigin::Environment;
+      return value;
+    }
+    if (auto it = settings.file.find(key); it != settings.file.end()) {
+      origin = ConfigOrigin::File;
+      return it->second;
+    }
+    return {};
+  };
+  ConfigOrigin port_origin{};
+  const auto port = select("port", port_origin);
+  uint64_t parsed = 0;
+  if (!port) return {Code::kInvalidArgument, "missing service port"};
+  if (!kytestore::SystemUtil::ParseUnsigned(*port, parsed) || parsed > UINT16_MAX)
+    return {Code::kInvalidArgument, "expected one numeric service port"};
+  c.port = parsed;
+  c.origins["port"] = port_origin;
+  for (const auto& option : Options()) {
+    ConfigOrigin origin = ConfigOrigin::Default;
+    auto value = select(option.name, origin);
     if (value) {
       auto result = Assign(c, option.key, *value);
       if (!result.ok()) {
@@ -857,9 +879,24 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c, Key k) {
   }
   return {};
 }
+static const char* OriginName(ConfigOrigin origin) {
+  switch (origin) {
+    case ConfigOrigin::File:
+      return "file";
+    case ConfigOrigin::Environment:
+      return "environment";
+    case ConfigOrigin::CommandLine:
+      return "command-line";
+    case ConfigOrigin::Derived:
+      return "derived";
+    default:
+      return "default";
+  }
+}
 std::string ChunkServerConfigLoader::Describe(const ChunkServerConfig& c) {
   std::ostringstream out;
-  out << "config port=" << c.port << " source=command-line\n";
+  out << "config port=" << c.port
+      << " source=" << OriginName(c.origins.contains("port") ? c.origins.at("port") : ConfigOrigin::Default) << '\n';
   out << "config backend=" << BackendName(c) << " source=derived mode=static\n";
   if (c.origins.contains("device-mib"))
     out << "config device-mib=" << (c.spdk.device_bytes >> 20) << " source=derived mode=static\n";
@@ -867,20 +904,7 @@ std::string ChunkServerConfigLoader::Describe(const ChunkServerConfig& c) {
     const auto found = c.origins.find(option.name);
     const auto origin = found == c.origins.end() ? ConfigOrigin::Default : found->second;
     out << "config " << option.name << '=' << Value(c, option.key) << " source=";
-    switch (origin) {
-      case ConfigOrigin::Default:
-        out << "default";
-        break;
-      case ConfigOrigin::Environment:
-        out << "environment";
-        break;
-      case ConfigOrigin::CommandLine:
-        out << "command-line";
-        break;
-      case ConfigOrigin::Derived:
-        out << "derived";
-        break;
-    }
+    out << OriginName(origin);
     out << " mode=" << (IsOnline(option.key, true, true) ? "dynamic" : "static") << '\n';
   }
   out << "memory_plan external=" << c.memory_plan.external_bytes
@@ -891,8 +915,9 @@ std::string ChunkServerConfigLoader::Describe(const ChunkServerConfig& c) {
 }
 std::string ChunkServerConfigLoader::Usage() {
   std::string result =
-      "usage: kytestore_chunkserver PORT --disk-data-dir=DIR --disk-meta-dir=DIR [options]\n"
-      "SPDK AIO opens device.img in the data directory. CLI overrides KYTE_UPPER_CASE environment.\n";
+      "usage: kytestore_chunkserver [PORT] [--config FILE.yml] [--disk-data-dir=DIR --disk-meta-dir=DIR] [options]\n"
+      "SPDK AIO opens device.img in the data directory. Precedence: CLI, KYTE_UPPER_CASE environment, YAML, "
+      "defaults.\n";
   for (const auto& option : Options())
     result += "  --" + std::string(option.name) + (option.flag ? "[=true|false]" : "=VALUE") + '\n';
   return result;

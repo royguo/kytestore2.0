@@ -1,0 +1,3 @@
+# Add the reachable RootServer seeds for one cluster. Other settings use the SDK defaults.
+rootserver-endpoints:
+  - "127.0.0.1:9700"

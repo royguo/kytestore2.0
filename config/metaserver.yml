@@ -1,0 +1,6 @@
+rootserver-endpoints:
+  - "127.0.0.1:9700"
+listen: "127.0.0.1"
+port: 9800
+metastore-database: kytestore
+metastore-user: kyte

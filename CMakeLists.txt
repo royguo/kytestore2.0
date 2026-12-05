@@ -6,6 +6,8 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR
   set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_SOURCE_DIR}/cmake/ClangLibcxx.cmake" CACHE FILEPATH "KyteStore native toolchain")
 endif()
 project(KyteStore2 VERSION 2.0.2 LANGUAGES C CXX)
+set(kyte_version_include "${PROJECT_BINARY_DIR}/generated/include")
+configure_file(cmake/version.h.in "${kyte_version_include}/kytestore/version.h" @ONLY)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -41,6 +43,14 @@ if(KYTE_ENABLE_COVERAGE)
   add_compile_options(--coverage -O0 -g -fprofile-update=atomic)
   add_link_options(--coverage)
 endif()
+
+find_path(KYTE_YAML_INCLUDE_DIR yaml.h REQUIRED)
+find_library(KYTE_YAML_LIBRARY NAMES yaml libyaml-0.so.2 REQUIRED)
+add_library(kyte_settings STATIC src/common/settings.cc)
+target_include_directories(kyte_settings PUBLIC include PRIVATE "${KYTE_YAML_INCLUDE_DIR}")
+target_compile_features(kyte_settings PUBLIC cxx_std_20)
+target_link_libraries(kyte_settings PRIVATE "${KYTE_YAML_LIBRARY}")
+set_target_properties(kyte_settings PROPERTIES POSITION_INDEPENDENT_CODE ON CXX_VISIBILITY_PRESET hidden)
 
 add_library(kyte_common STATIC src/common/common.cc src/common/control_listener.cc)
 target_include_directories(kyte_common PUBLIC include)
@@ -95,7 +105,7 @@ target_link_libraries(kyte_recovery_read_planner PRIVATE kyte_meta_api)
 set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kytestore_sdk_cpp SHARED
-  src/sdk/blob_client.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
+  src/sdk/blob_client.cc src/sdk/blob_config.cc src/sdk/blob_directory.cc src/sdk/blob_names.cc src/sdk/blob_connections.cc src/sdk/blob_sessions.cc
   src/sdk/blob_io.cc src/sdk/blob_close.cc src/sdk/blob_resize.cc src/sdk/blob_private_groups.cc src/sdk/blob_pread.cc src/sdk/blob_multipread.cc src/sdk/blob_read_columns.cc
   src/sdk/blob_reader.cc src/sdk/blob_recovery_read.cc src/sdk/blob_read_batch.cc
   src/sdk/blob_read_maps.cc)
@@ -104,13 +114,14 @@ add_library(KyteStore::sdk_cpp ALIAS kytestore_sdk_cpp)
 target_compile_features(kytestore_sdk_cpp PUBLIC cxx_std_17)
 target_include_directories(kytestore_sdk_cpp PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include> $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_root_client kyte_stripe_encoder kyte_recovery_read_planner)
+target_link_libraries(kytestore_sdk_cpp PRIVATE Threads::Threads kyte_settings kyte_root_client kyte_stripe_encoder kyte_recovery_read_planner)
 set_target_properties(kytestore_sdk_cpp PROPERTIES OUTPUT_NAME kytestore_sdk EXPORT_NAME sdk VERSION 14.0.0 SOVERSION 14
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON INSTALL_RPATH "$ORIGIN")
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   target_link_options(kytestore_sdk_cpp PRIVATE -Wl,--no-undefined "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
   set_property(TARGET kytestore_sdk_cpp APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/sdk/blob.map")
 endif()
+install(FILES config/sdk.yml config/rootserver.yml config/metaserver.yml config/chunkserver.yml DESTINATION ${CMAKE_INSTALL_DATADIR}/kytestore/examples)
 install(TARGETS kytestore_sdk_cpp EXPORT KyteStoreClientTargets LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(FILES include/kytestore/sdk.h include/kytestore/blob_sdk.h include/kytestore/blob_types.h include/kytestore/sdk_status.h include/kytestore/replica_type.h
   DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kytestore)
@@ -128,6 +139,7 @@ option(KYTE_ENABLE_POSTGRES "Build the PostgreSQL metadata backend and distribut
 option(KYTE_ENABLE_MYSQL "Build the MySQL metadata backend and distributed control plane" OFF)
 add_library(kyte_metastore STATIC src/metastore/options.cc src/metastore/schema.cc)
 target_include_directories(kyte_metastore PUBLIC include)
+target_link_libraries(kyte_metastore PUBLIC kyte_settings)
 if(KYTE_ENABLE_POSTGRES OR KYTE_ENABLE_MYSQL)
   target_sources(kyte_metastore PRIVATE src/metastore/sql.cc src/metastore/sql_schema.cc src/metastore/postgres/schema.cc)
   target_link_libraries(kyte_metastore PRIVATE Threads::Threads kytestore_util)
@@ -167,8 +179,8 @@ set_target_properties(kyte_membership PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(kyte_root_client STATIC src/client/root_client.cc src/client/control_endpoint_pool.cc src/client/native_root_transport.cc)
 set_target_properties(kyte_root_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(kyte_root_client PUBLIC kyte_membership PRIVATE CURL::libcurl kytestore_util)
-target_sources(kyte_rootserver PRIVATE src/rootserver/store.cc)
-target_link_libraries(kyte_rootserver PUBLIC kyte_metastore kyte_membership PRIVATE kytestore_util Threads::Threads)
+target_sources(kyte_rootserver PRIVATE src/rootserver/store.cc src/rootserver/consul.cc)
+target_link_libraries(kyte_rootserver PUBLIC kyte_metastore kyte_membership PRIVATE kytestore_util Threads::Threads CURL::libcurl)
 target_link_libraries(kyte_metaserver PUBLIC kyte_metastore kyte_root_client)
 if(KYTE_ENABLE_POSTGRES OR KYTE_ENABLE_MYSQL)
   target_sources(kyte_metaserver PRIVATE src/metaserver/sql/store.cc src/metaserver/sql/row_codec.cc
@@ -401,7 +413,7 @@ endif()
 add_library(kyte_admission STATIC src/service/admission.cc)
 target_include_directories(kyte_admission PUBLIC include)
 add_library(kyte_server_config STATIC src/service/chunkserver_config.cc src/service/metrics_config.cc)
-target_link_libraries(kyte_server_config PUBLIC kyte_membership)
+target_link_libraries(kyte_server_config PUBLIC kyte_settings kyte_membership)
 target_include_directories(kyte_server_config PUBLIC include)
 if(KYTE_ENABLE_IO_ENGINE_EXPERIMENTS)
   target_compile_definitions(kyte_server_config PRIVATE KYTE_IO_ENGINE_EXPERIMENTS)
@@ -412,6 +424,14 @@ if(KYTE_ENABLE_PHOTON)
   target_link_libraries(kytestore_chunkserver_runtime PUBLIC kyte_admission kyte_server_config)
 endif()
 
+
+
+
+foreach(program kytestore_rootserver kytestore_metaserver kytestore_chunkserver chunk_tools)
+  if(TARGET ${program})
+    target_include_directories(${program} PRIVATE "${kyte_version_include}")
+  endif()
+endforeach()
 
 add_subdirectory(plugins)
 add_subdirectory(tools)

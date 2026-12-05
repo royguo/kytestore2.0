@@ -1,7 +1,9 @@
 #include "kyte/metastore/options.h"
 
 #include <charconv>
-#include <cstdlib>
+
+#include "kyte/config/settings.h"
+#include "kytestore/system_util.h"
 
 namespace kyte::metastore {
 Result MetaStoreOptions::Validate() const {
@@ -13,33 +15,45 @@ Result MetaStoreOptions::Validate() const {
     return {Code::kInvalidArgument, "metastore requires an endpoint, database, user, positive pool size and timeouts"};
   return {};
 }
-Result MetaStoreOptions::FromEnvironment(MetaStoreOptions& out) {
+Result MetaStoreOptions::FromEnvironment(MetaStoreOptions& out) { return FromSettings({}, out); }
+Result MetaStoreOptions::FromSettings(const config::Settings& settings, MetaStoreOptions& out) {
   MetaStoreOptions value;
-  const auto string_option = [](const char* name, std::string& option) {
-    if (auto* text = std::getenv(name)) option = text;
+  if (auto backend = settings.Find("metastore-backend", "KYTE_METASTORE_BACKEND")) value.backend = *backend;
+  const std::string env = value.backend == "postgres" ? "KYTE_PG_" : "KYTE_MYSQL_";
+  config::Settings::Values remaining;
+  for (const auto* source : {&settings.file, &settings.flags})
+    for (const auto& [key, _] : *source)
+      if (key.starts_with("metastore-") && key != "metastore-backend") remaining.try_emplace(key);
+  auto find = [&](const char* key, const char* suffix) {
+    remaining.erase(key);
+    return settings.Find(key, (env + suffix).c_str());
   };
-  string_option("KYTE_METASTORE_BACKEND", value.backend);
-  const bool postgres = value.backend == "postgres";
-  string_option(postgres ? "KYTE_PG_HOST" : "KYTE_MYSQL_HOST", value.host);
-  string_option(postgres ? "KYTE_PG_DATABASE" : "KYTE_MYSQL_DATABASE", value.database);
-  string_option(postgres ? "KYTE_PG_USER" : "KYTE_MYSQL_USER", value.user);
-  string_option(postgres ? "KYTE_PG_PASSWORD" : "KYTE_MYSQL_PASSWORD", value.password);
-  string_option(postgres ? "KYTE_PG_TLS_CA" : "KYTE_MYSQL_TLS_CA", value.tls_ca);
-  const auto number = [](const char* name, auto& option) {
-    const char* text = std::getenv(name);
+  auto string_option = [&](const char* key, const char* suffix, std::string& member) {
+    if (auto text = find(key, suffix)) member = *text;
+  };
+  string_option("metastore-host", "HOST", value.host);
+  string_option("metastore-database", "DATABASE", value.database);
+  string_option("metastore-user", "USER", value.user);
+  string_option("metastore-password", "PASSWORD", value.password);
+  string_option("metastore-tls-ca", "TLS_CA", value.tls_ca);
+  auto number = [&](const char* key, const char* suffix, auto& member) {
+    const auto text = find(key, suffix);
     if (!text) return true;
-    const auto end = text + std::char_traits<char>::length(text);
-    auto result = std::from_chars(text, end, option);
-    return result.ec == std::errc{} && result.ptr == end;
+    auto parsed = std::from_chars(text->data(), text->data() + text->size(), member);
+    return parsed.ec == std::errc{} && parsed.ptr == text->data() + text->size();
   };
-  uint32_t wait = static_cast<uint32_t>(value.pool_wait.count());
-  const char* port_key = postgres ? "KYTE_PG_PORT" : "KYTE_MYSQL_PORT";
-  if (std::getenv(port_key) && !number(port_key, value.port.emplace()))
-    return {Code::kInvalidArgument, "invalid metastore port"};
-  if (!number(postgres ? "KYTE_PG_POOL_SIZE" : "KYTE_MYSQL_POOL_SIZE", value.pool_size) ||
-      !number(postgres ? "KYTE_PG_POOL_WAIT_MS" : "KYTE_MYSQL_POOL_WAIT_MS", wait) ||
-      !number(postgres ? "KYTE_PG_IO_TIMEOUT_SECONDS" : "KYTE_MYSQL_IO_TIMEOUT_SECONDS", value.io_timeout_seconds))
+  if (auto port = find("metastore-port", "PORT")) {
+    uint64_t n = 0;
+    if (!kytestore::SystemUtil::ParseUnsigned(*port, n) || !n || n > UINT16_MAX)
+      return {Code::kInvalidArgument, "invalid metastore port"};
+    value.port = n;
+  }
+  uint32_t wait = value.pool_wait.count();
+  if (!number("metastore-pool-size", "POOL_SIZE", value.pool_size) ||
+      !number("metastore-pool-wait-ms", "POOL_WAIT_MS", wait) ||
+      !number("metastore-io-timeout-seconds", "IO_TIMEOUT_SECONDS", value.io_timeout_seconds))
     return {Code::kInvalidArgument, "invalid numeric metastore connection option"};
+  if (!remaining.empty()) return {Code::kInvalidArgument, "unknown option: " + remaining.begin()->first};
   value.pool_wait = std::chrono::milliseconds(wait);
   auto result = value.Validate();
   if (result.ok()) out = std::move(value);

@@ -2,6 +2,8 @@
 
 ## Blob interface
 
+Initialize the SDK with RootServer seeds in code or from a YAML file. [Service discovery and startup configuration](service-discovery.md)
+
 The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/sdk.h>` against the same library. A C application can build with only a C compiler. SDK library 14 carries an optional size estimate in the by-value Create options. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/blob_sdk.h)
 
 ```cmake

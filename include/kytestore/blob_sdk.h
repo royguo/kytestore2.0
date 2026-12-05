@@ -167,6 +167,10 @@ class Sdk {
          options.max_ec_append_batch_bytes},
         &client_));
   }
+  // Load the same SDK options from a per-instance YAML file. Opens no network connection.
+  Status InitializeFromFile(std::string_view path) {
+    return detail::BlobStatus(kytestore_blob_client_init_from_file(detail::BlobView(path), &client_));
+  }
   Status GetMetricsText(std::string& text) const {
     char buffer[KYTESTORE_BLOB_METRICS_TEXT_CAPACITY];
     size_t size = 0;

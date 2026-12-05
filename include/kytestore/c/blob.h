@@ -131,6 +131,10 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blo
 // and must outlive its handles. Initialize each output handle slot to NULL.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init(kytestore_blob_sdk_options_t options,
                                                                       kytestore_blob_client_t** client);
+// Read one YAML file. Only rootserver-endpoints is required. The path is borrowed for this call.
+// A missing file returns NOT_FOUND and invalid configuration returns INVALID_ARGUMENT. Initialization is local.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init_from_file(kytestore_blob_string_view_t path,
+                                                                                kytestore_blob_client_t** client);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init_with_io_options(kytestore_blob_sdk_options_t,
                                                                                       kytestore_blob_io_options_t,
                                                                                       kytestore_blob_client_t**);

@@ -9,6 +9,7 @@
 #include "kyte/config.h"
 #include "kyte/lifecycle.h"
 #include "kyte/protocol/control_listener.h"
+#include "kyte/root/consul.h"
 #include "kyte/root/store.h"
 
 namespace kyte::v2 {
@@ -18,6 +19,7 @@ struct RootServerOptions {
   std::string listen_address = "127.0.0.1";  // Address to bind for RS RPCs.
   uint16_t port = 9700;                      // RS listening port.
   unsigned workers = 4;                      // Control worker count.
+  root::ConsulRegistration discovery;        // Optional operator-facing service registry for this RS instance.
   std::string disk_admin_token_file;         // File with the operator credential; empty disables disk policy RPCs.
   static constexpr unsigned kMaxWorkers = 128;
   static constexpr unsigned kDependencyRetryMaxMs = 3000;
@@ -39,6 +41,7 @@ class RootServer {
 
  private:
   void AwaitStore();
+  void PublishRegistration();
   void Handle(int fd);
   void StopListener() noexcept;
   Lifecycle lifecycle_;
