@@ -4,6 +4,7 @@
 #include <thread>
 
 #include "metaserver/arguments.h"
+#include "metaserver/blob_validation.h"
 #include "protocol/chunk_rpc.h"
 #include "protocol/meta_catalog.h"
 #include "protocol/root_rpc.h"
@@ -14,10 +15,15 @@ using MapWire = kyte::protocol::MetaIoWire;
 using Root = kyte::root::RootWire;
 using Socket = kyte::protocol::ControlSocket;
 
-BlobPeers::BlobPeers(Fault fault, std::string data, Acknowledge acknowledge)
-    : acknowledge_(std::move(acknowledge)), fault_(fault), data_(std::move(data)) {
+BlobPeers::BlobPeers(Fault fault, std::string data, Acknowledge acknowledge, std::optional<CodedImage> image)
+    : acknowledge_(std::move(acknowledge)),
+      image_(std::move(image)),
+      fault_(fault),
+      data_(std::move(data)),
+      append_calls_(image_ ? image_->units.size() : 2),
+      disks_(append_calls_.size()) {
   for (size_t i = 0; i < disks_.size(); ++i) {
-    if (!disks_[i].Start("127.0.0.1", 0, 4, [this, i](int fd, unsigned) { Disk(fd, i); }).ok())
+    if (!disks_[i].Start("127.0.0.1", 0, image_ ? 2 : 4, [this, i](int fd, unsigned) { Disk(fd, i); }).ok())
       throw std::runtime_error("start mock disk");
   }
   if (!meta_.Start("127.0.0.1", 0, 1, [this](int fd, unsigned) { Meta(fd); }).ok() ||
@@ -25,7 +31,10 @@ BlobPeers::BlobPeers(Fault fault, std::string data, Acknowledge acknowledge)
     throw std::runtime_error("start mock metadata peer");
 }
 ChunkServerTarget BlobPeers::Target(size_t i) const {
-  return {std::string(32, static_cast<char>('a' + i)), std::string(32, static_cast<char>('0' + i))};
+  if (i < 2) return {std::string(32, static_cast<char>('a' + i)), std::string(32, static_cast<char>('0' + i))};
+  // Use the decimal slot as a suffix so all node and disk IDs remain valid hex even past slot five.
+  const auto suffix = std::to_string(i);
+  return {std::string(32 - suffix.size(), 'a') + suffix, std::string(32 - suffix.size(), 'd') + suffix};
 }
 
 void BlobPeers::Discover(int fd) {
@@ -113,6 +122,11 @@ void BlobPeers::Meta(int fd) {
   map.info = {kId, 65536, first, first + eof, 1, ReplicaType::Replica, {}, 2};
   const bool replaced = fault_ == Fault::MultiReadNewMap && map_reads_ > 1;
   if (replaced) ++map.info.map_version;
+  if (image_) {
+    map.info.replica_type = ReplicaType::EcAw;
+    map.info.ec = image_->geometry;
+    map.info.replica_count = 0;
+  }
   auto& block = map.blocks.emplace_back();
   block.groups.push_back({first, 1});
   if (fault_ == Fault::MultiReadCrc) block.groups.back().eligible_slots = 1;
@@ -210,17 +224,24 @@ kyte::meta::ChunkPlan BlobPeers::WritePlan(BlobId blob, kyte::meta::ChunkKey key
   plan.key = key;
   plan.writer_epoch = 1;
   plan.capacity_bytes = plan.unit_capacity_bytes = small ? data_.size() : 65536;
-  plan.blob_start = key.index * plan.capacity_bytes;
   plan.replica_count = small ? 1 : 2;
-  for (uint16_t i = 0; i < plan.replica_count; ++i) {
+  if (image_) {
+    plan.replica_type = ReplicaType::EcAw;
+    plan.ec = image_->geometry;
+    plan.replica_count = 0;
+    plan.layout_version = BlobValidation::EcLayoutVersion(plan.replica_type);
+    plan.packet_bytes = plan.ec.stripe_size_bytes / plan.ec.data_units;
+    plan.capacity_bytes = data_.size();
+    plan.unit_capacity_bytes = plan.capacity_bytes / plan.ec.data_units;
+  }
+  plan.blob_start = key.index * plan.capacity_bytes;
+  const size_t slots = image_ ? image_->units.size() : plan.replica_count;
+  for (uint16_t i = 0; i < slots; ++i) {
     const unsigned disk = offline ? 1 : i;
-    plan.replicas.push_back({i,
-                             Target(disk),
-                             committed ? disk + 1U : 0U,
-                             UnitRole::Replica,
-                             i,
-                             key.chunk_id,
-                             {"127.0.0.1", disks_[disk].port()}});
+    const auto role = !image_ ? UnitRole::Replica : i < plan.ec.data_units ? UnitRole::Data : UnitRole::Parity;
+    const uint16_t ordinal = role == UnitRole::Parity ? i - plan.ec.data_units : i;
+    plan.replicas.push_back(
+        {i, Target(disk), committed ? disk + 1U : 0U, role, ordinal, key.chunk_id, {"127.0.0.1", disks_[disk].port()}});
   }
   return plan;
 }
@@ -254,6 +275,8 @@ void BlobPeers::WriterReply(int fd, const MapWire::Header& h, std::string_view i
       BlobState state;
       state.blob = blob;
       state.capacity_bytes = 65536;
+      state.replica_type = plan.replica_type;
+      state.ec = plan.ec;
       state.replica_count = plan.replica_count;
       state.map_version = 2;
       state.open_tail = OpenTail{std::move(plan)};
@@ -265,6 +288,8 @@ void BlobPeers::WriterReply(int fd, const MapWire::Header& h, std::string_view i
       state.blob = blob;
       state.capacity_bytes = 65536;
       state.map_version = 1;
+      state.replica_type = plan.replica_type;
+      state.ec = plan.ec;
       state.replica_count = plan.replica_count;
       view.candidate = PreparedChunkGroup{std::move(plan), {}, 5};
       body(Decision<WriteView>{std::move(view)});
@@ -400,10 +425,13 @@ void BlobPeers::Disk(int fd, size_t i) {
       body.assign(reinterpret_cast<const char*>(fields.data()), fields.size());
     } else if (op == wire::Operation::Append) {
       ++append_calls_[i];
-      if (len != data_.size() || Codec::Decode(h, Slot::Offset) != 0 || Codec::Decode(h, Slot::UniqueId) != i + 1)
+      const auto at = Codec::Decode(h, Slot::Offset);
+      const std::string_view expected = image_ ? image_->units.at(i) : data_;
+      if (Codec::Decode(h, Slot::UniqueId) != i + 1 || at > expected.size() || len > expected.size() - at ||
+          (!image_ && (at || len != expected.size())))
         return;
       body.resize(len);
-      if (!Socket::Transfer(fd, body, false, deadline) || body != data_) return;
+      if (!Socket::Transfer(fd, body, false, deadline) || body != expected.substr(at, len)) return;
       ++hits_;
       if (acknowledge_ && !acknowledge_(i)) return;
       if (fault_ == Fault::AppendReply || (fault_ == Fault::DiskRetryStorm && i && enabled_)) return;
@@ -416,20 +444,21 @@ void BlobPeers::Disk(int fd, size_t i) {
       const auto target = Target(i);
       Codec::Encode(fields, wire::AppendSlot::Chunk, id);
       Codec::Encode(fields, wire::AppendSlot::UniqueId, i + 1);
-      Codec::Encode(fields, wire::AppendSlot::ObservedEof, reject ? 0 : len);
+      Codec::Encode(fields, wire::AppendSlot::ObservedEof, reject ? at : at + len);
       Codec::Encode(fields, wire::AppendSlot::NodeBytes, target.node_id.size());
       body.assign(reinterpret_cast<const char*>(fields.data()), fields.size());
       body += target.node_id;
       body += target.disk_id;
       Codec::Encode(reply, Slot::ChunkId, body.size());
-      Codec::Encode(reply, Slot::Offset, reject ? UINT64_MAX : 0);
+      Codec::Encode(reply, Slot::Offset, reject ? UINT64_MAX : at);
       Codec::Encode(reply, Slot::OperationOrStatus, reject ? KYTESTORE_BUSY : KYTESTORE_OK);
     } else if (op == wire::Operation::Read) {
       const auto at = Codec::Decode(h, Slot::Offset);
       const auto uid = Codec::Decode(h, Slot::UniqueId);
       const bool replaced = fault_ == Fault::MultiReadNewMap && map_reads_ > 1 && uid == i + 11;
-      if (Codec::Decode(h, Slot::ChunkId) != 1 || (uid != i + 1 && !replaced) || at > data_.size() ||
-          len > data_.size() - at)
+      const auto& source = image_ ? image_->units.at(i) : data_;
+      if (Codec::Decode(h, Slot::ChunkId) != 1 || (uid != i + 1 && !replaced) || at > source.size() ||
+          len > source.size() - at)
         return;
       if (fault_ == Fault::SlowDisk) {
         std::unique_lock lock(gate_mutex_);
@@ -439,7 +468,12 @@ void BlobPeers::Disk(int fd, size_t i) {
           if (!i && !gate_.wait_for(lock, std::chrono::seconds(2), [&] { return !hold_disk_; })) return;
         }
       }
-      body = data_.substr(at, len);
+      body = source.substr(at, len);
+      if (image_) {
+        read_slots_.fetch_or(uint64_t{1} << i);
+        corrupt = (image_->bad_crc & (uint64_t{1} << i)) != 0;
+        if (corrupt) ++hits_;
+      }
       // Corrupt the first selected replica regardless of the SDK's affinity seed.
       int unset = -1;
       if (fault_ == Fault::ReadCrc) bad_disk_.compare_exchange_strong(unset, static_cast<int>(i));

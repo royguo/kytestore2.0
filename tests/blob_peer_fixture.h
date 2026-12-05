@@ -34,13 +34,20 @@ enum class Fault {
   ResizeReplyLost,
   Healthy
 };
-// Two independently scripted disk endpoints and one serialized metadata peer.
+// Independently scripted disk endpoints and one serialized metadata peer.
 // The optional hook runs after the peer has received and validated the entire append payload.
 class BlobPeers {
  public:
   using Acknowledge = std::function<bool(size_t)>;
-  BlobPeers(Fault, std::string data, Acknowledge acknowledge = {});
+  struct CodedImage {
+    EcLayout geometry;               // Coded stripe geometry advertised in the map.
+    std::vector<std::string> units;  // Physical bytes per slot, supplied by the test oracle.
+    uint64_t bad_crc = 0;            // Bit per slot whose read reply has an invalid payload checksum.
+  };
+  BlobPeers(Fault, std::string data, Acknowledge acknowledge = {}, std::optional<CodedImage> image = {});
+  uint64_t ReadSlots() const { return read_slots_.load(); }
   std::string RootAddress() const { return "127.0.0.1:" + std::to_string(root_.port()); }
+  bool OperationChanged() const { return operation_changed_.load(); }
   unsigned Hits() const { return hits_.load(); }
   unsigned AppendCalls(size_t disk) const { return append_calls_.at(disk).load(); }
   unsigned ReadMapRequests() const { return map_reads_.load(); }
@@ -63,6 +70,8 @@ class BlobPeers {
   void WriterReply(int, const Header&, std::string_view, const Deadline&);
   void Disk(int, size_t);
   const Acknowledge acknowledge_;
+  const std::optional<CodedImage> image_;
+  std::atomic<uint64_t> read_slots_{0};
 
  protected:
   std::mutex gate_mutex_;
@@ -82,14 +91,14 @@ class BlobPeers {
   std::atomic<uint64_t> short_end_{0};
   std::atomic<bool> short_all_{false};
   std::atomic<unsigned> short_reports_{0};
-  std::array<std::atomic<unsigned>, 2> append_calls_{};
+  std::vector<std::atomic<unsigned>> append_calls_;
   // Catalog requests are serialized by the single mock MS listener worker.
   bool created_ = false;
   kyte::protocol::MetaIoWire::Op removal_op_ = kyte::protocol::MetaIoWire::Op::DeleteBlob;
   kyte::meta::OperationId removal_id_{}, sync_operation_{}, resize_operation_{};
   std::atomic<unsigned> removals_{0};
   std::pair<uint64_t, uint64_t> operation_{};
-  std::array<kyte::protocol::ControlListener, 2> disks_;
+  std::vector<kyte::protocol::ControlListener> disks_;
   kyte::protocol::ControlListener meta_, root_;
 };
 }  // namespace kytestore::tests::blob_peer

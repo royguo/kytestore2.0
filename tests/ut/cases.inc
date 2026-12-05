@@ -84,6 +84,7 @@ UT_BASIC_CASE(photon_admission, Basic)
 UT_CASE(large_io, Directory)
 #ifdef KYTE_META_SQL
 UT_BASIC_CASE(meta_control_disks, Basic)
+UT_BASIC_CASE(physical_receipt_fault, Basic)
 #endif
 UT_BASIC_CASE(blob_io_fault, Basic)
 UT_BASIC_CASE(client_runtime, Basic)

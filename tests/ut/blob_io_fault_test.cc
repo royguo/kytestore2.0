@@ -3,6 +3,7 @@
 #include <future>
 
 #include "../blob_peer_fixture.h"
+#include "ec_repair_oracle.h"
 
 namespace kytestore::tests::blob_io_fault {
 using blob_peer::BlobPeers;
@@ -143,10 +144,160 @@ static void ScatterReadAcrossMapRefresh() {
     assert(reader.Close().ok() && done.calls == 1 && rejected.calls == 0);
   }
 }
+static constexpr size_t kPacket = 512;
+static constexpr EcLayout kGeometry{6, 3, 6 * kPacket};
+struct StripeFixture {
+  std::string logical;                         // Three full stripes in application byte order.
+  BlobPeers::CodedImage image{kGeometry, {}};  // Expected bytes on each of the nine disk endpoints.
+  StripeFixture() {
+    std::array<std::string, 9> units;
+    ec_repair::Encode(units, 3 * kPacket);
+    for (size_t stripe = 0; stripe != 3; ++stripe)
+      for (size_t row = 0; row < kGeometry.data_units; ++row) logical.append(units[row], stripe * kPacket, kPacket);
+    image.units.assign(units.begin(), units.end());
+  }
+};
+
+static void ErasureReadAtAndBelowQuorum() {
+  StripeFixture stripes;
+  // Row zero is the requested data source. Remove its two parity siblings as well to leave
+  // exactly six independently verified rows, then corrupt the last parity row to lose quorum.
+  for (uint64_t lost : {0xc1U, 0x1c1U}) {
+    stripes.image.bad_crc = lost;
+    BlobPeers peers(Fault::Healthy, stripes.logical, {}, stripes.image);
+    Callback done;
+    Sdk sdk;
+    auto handle = Open(sdk, peers, BlobOpenMode::ReadOnly);
+    std::array<char, 36> buf;
+    buf.fill('#');
+    size_t actual = 99;
+    assert(handle.PReadAsync(kPacket - 17, buf.data() + 1, 34, actual, done).ok());
+    auto status = done.Wait();
+    assert(done.calls == 1 && buf.front() == '#' && buf.back() == '#');
+    assert(peers.Hits() > 0 && (peers.ReadSlots() & 1));
+    if (lost == 0xc1) {
+      assert(status.ok() && actual == 34 &&
+             std::string_view(buf.data() + 1, actual) == stripes.logical.substr(kPacket - 17, 34));
+      assert((peers.ReadSlots() & 0x100) && peers.ReadMapRequests() == 1);
+    } else {
+      assert(status.code == KYTESTORE_CRC_FAILED && actual == 0 && peers.ReadMapRequests() == 2);
+      // An unrelated data column remains readable on the same handle after the failed decode.
+      assert(handle.PRead(2 * kPacket + 7, buf.data() + 1, 34, actual).ok());
+      assert(actual == 34 && std::string_view(buf.data() + 1, actual) == stripes.logical.substr(2 * kPacket + 7, 34));
+    }
+    assert(handle.Close().ok());
+  }
+}
+
+static void AlignedErasureAppendReceipts() {
+  StripeFixture stripes;
+  const std::string_view data = stripes.logical;
+  const auto stripe = kGeometry.stripe_size_bytes;
+  for (const bool lose_parity : {false, true}) {
+    std::atomic<bool> drop{false};
+    BlobPeers peers(
+        Fault::Healthy, stripes.logical, [&](size_t row) { return row != 8 || !drop; }, stripes.image);
+    Sdk sdk;
+    auto handle = Open(sdk, peers, BlobOpenMode::Append);
+    BlobAppendResult result{11, 12};
+    assert(handle.Append(data.substr(0, stripe - 1), result).code == KYTESTORE_INVALID_ARGUMENT);
+    assert(result.offset == UINT64_MAX && !result.length);
+    for (size_t row = 0; row < stripes.image.units.size(); ++row) assert(!peers.AppendCalls(row));
+    assert(handle.Append(data.substr(0, stripe), result).ok() && !result.offset && result.length == stripe);
+
+    // Both subsequent stripes share a single write per column at a nonzero disk offset.
+    // Every peer checks the encoded bytes against the independent parity oracle before acknowledging.
+    drop = lose_parity;
+    const auto status = handle.Append(data.substr(stripe), result);
+    if (lose_parity) {
+      assert(status.code == KYTESTORE_OUTCOME_UNKNOWN && result.offset == UINT64_MAX && !result.length);
+      const auto retry = handle.Append(data.substr(stripe), result);
+      assert(retry.code == status.code && retry.cause_code == status.cause_code && result.offset == UINT64_MAX &&
+             !result.length);
+    } else {
+      assert(status.ok() && result.offset == stripe && result.length == 2 * stripe);
+    }
+    assert(peers.Hits() == 2 * stripes.image.units.size());
+    for (size_t row = 0; row < stripes.image.units.size(); ++row) assert(peers.AppendCalls(row) == 2);
+  }
+}
+
+static void RetryMetadataReceipt() {
+  const std::string payload(8192, 'm');
+  for (const auto fault : {Fault::SyncReply, Fault::ResizeReplyLost}) {
+    BlobPeers peers(fault, payload);
+    Sdk sdk;
+    auto writer = Open(sdk, peers, BlobOpenMode::Append);
+    if (fault == Fault::SyncReply) {
+      uint64_t end = UINT64_MAX;
+      assert(writer.Sync(end).code == KYTESTORE_OUTCOME_UNKNOWN && !end && peers.Hits());
+      assert(!peers.AppendCalls(0) && !peers.AppendCalls(1));
+      peers.Recover();
+      end = UINT64_MAX;
+      assert(writer.Sync(end).ok() && !end);
+      BlobAppendResult range{};
+      assert(writer.Append(payload, range).ok() && !range.offset && range.length == payload.size());
+      assert(writer.Close().ok());
+    } else {
+      BlobAppendResult range{};
+      assert(writer.Append(payload, range).ok() && range.length == payload.size());
+      assert(sdk.TruncateBlob(BlobPeers::kId, 5).code == KYTESTORE_OUTCOME_UNKNOWN);
+      const auto transmissions = peers.Hits();
+      assert(sdk.TruncateBlob(BlobPeers::kId, 4).code == KYTESTORE_BUSY && peers.Hits() == transmissions);
+      assert(!writer.Append("stale", range).ok() && range.offset == UINT64_MAX && !range.length);
+      assert(writer.Close().code == KYTESTORE_OUTCOME_UNKNOWN);
+      peers.Recover();
+      assert(writer.Close().ok());
+    }
+    assert(peers.AppendCalls(0) == 1 && peers.AppendCalls(1) == 1 && !peers.OperationChanged());
+  }
+}
+
+static void InstanceBudgetIsolation() {
+  const std::string payload(8192, 'i');
+  BlobPeers peers(Fault::Healthy, payload);
+  Sdk small, other;
+  const auto address = peers.RootAddress();
+  SdkOptions options{address};
+  options.max_memory_bytes = 256U << 10;
+  assert(small.Initialize(options).ok());
+  BlobHandle reader;
+  assert(small.OpenBlob(BlobPeers::kId, BlobOpenMode::ReadOnly, reader).ok());
+  const auto maps = peers.ReadMapRequests();
+  char buffer = '#';
+  size_t count = 123;
+  assert(reader.PRead(1, &buffer, 1, count).code == KYTESTORE_OUT_OF_MEMORY && !count && buffer == '#');
+  BlobReadRange ranges[] = {{4, &buffer, 1}, {4096, nullptr, 0}};
+  assert(reader.MultiPRead(ranges, 2).code == KYTESTORE_OUT_OF_MEMORY);
+  assert(ranges[0].status.code == KYTESTORE_OUT_OF_MEMORY && !ranges[0].bytes_read && peers.ReadMapRequests() == maps);
+
+  std::vector<BlobHandle> held;
+  for (unsigned i = 0; i < 256; ++i) {
+    BlobHandle next;
+    const auto opened = small.OpenBlob(BlobPeers::kId, BlobOpenMode::ReadOnly, next);
+    if (!opened.ok()) {
+      assert(opened.code == KYTESTORE_OUT_OF_MEMORY);
+      break;
+    }
+    held.push_back(std::move(next));
+  }
+  assert(!held.empty() && held.size() < 256);
+  auto independent = Open(other, peers, BlobOpenMode::ReadOnly);
+  assert(independent.PRead(1, &buffer, 1, count).ok() && count == 1 && buffer == payload[1]);
+  held.clear();
+  BlobHandle recovered;
+  assert(small.OpenBlob(BlobPeers::kId, BlobOpenMode::ReadOnly, recovered).ok());
+  assert(recovered.Close().ok() && independent.Close().ok() && reader.Close().ok());
+}
+
 int Entry(int, char**) {
   LostReceiptCancelsQueuedAppends();
   ExplicitRejectionAndPartialSuccess();
   ScatterReadAcrossMapRefresh();
+  ErasureReadAtAndBelowQuorum();
+  AlignedErasureAppendReceipts();
+  RetryMetadataReceipt();
+  InstanceBudgetIsolation();
   return 0;
 }
 }  // namespace kytestore::tests::blob_io_fault

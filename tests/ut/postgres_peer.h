@@ -1,10 +1,10 @@
 #pragma once
 
-#include <arpa/inet.h>
-
+#include <array>
 #include <atomic>
 #include <cassert>
-#include <cstring>
+#include <cstdint>
+#include <functional>
 
 #include "metastore/sql.h"
 #include "protocol/control_listener.h"
