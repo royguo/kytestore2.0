@@ -38,16 +38,15 @@ with (output / "ut.log").open("w") as log:
     if "KYTE_TEST_POSTGRES_INTEGRATION:BOOL=ON" in cache:
         test = [sys.executable, str(root / "tests/ut/with_postgres.py"), *test]
     result = subprocess.run(test, stdout=log, stderr=subprocess.STDOUT)
-core_filter = (root / "scripts/ci/core-coverage.regex").read_text().strip()
-command = [a.gcovr, "--root", str(root), "--filter", core_filter,
+command = [sys.executable, str(root / "scripts/ci/collect_core_coverage.py"), a.gcovr, str(build),
            "--html-details", str(output / "index.html"), "--json", str(output / "coverage.json"),
            "--json-summary", str(output / "summary.json"), "--txt", str(output / "coverage.txt"),
-           "--fail-under-line", "90", str(build)]
+           "--fail-under-line", "90"]
 compiler_info = next((build / "CMakeFiles").glob("*/CMakeCXXCompiler.cmake"))
 compiler_path = re.search(r'^set\(CMAKE_CXX_COMPILER "([^"]+)"\)', compiler_info.read_text(), re.M)[1]
 compiler = subprocess.check_output([compiler_path, "--version"], text=True).splitlines()[0]
 if match := re.search(r"clang version (\d+)", compiler):
-    command[1:1] = ["--gcov-executable", f"llvm-cov-{match[1]} gcov"]
+    command.extend(["--gcov-executable", f"llvm-cov-{match[1]} gcov"])
 coverage = subprocess.run(command, cwd=root)
 manifest = {"scope": "core C/C++ under src/ and include/", "ctest_label": "core",
             "line_gate": 90, "ut_exit": result.returncode, "coverage_exit": coverage.returncode,

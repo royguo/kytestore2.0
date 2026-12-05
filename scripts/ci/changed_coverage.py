@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-CORE_FILE = re.compile(Path(__file__).with_name("core-coverage.regex").read_text().strip())
+from collect_core_coverage import CORE_FILE
 
 
 def production(path):

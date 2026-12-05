@@ -14,7 +14,6 @@ mkdir -- "$out"
 # The build directory belongs to this job. Collect zero-hit .gcno files as well as executed .gcda files.
 find "$build" -name '*.gcda' -delete
 ctest --test-dir "$build" -L '^core$' --output-on-failure --no-tests=error --output-junit "$out/ut.xml"
-"${GCOVR:-gcovr}" --root "$PWD" --gcov-executable "llvm-cov-16 gcov" -j 4 \
-    --filter "$(<scripts/ci/core-coverage.regex)" \
-    --lcov "$out/coverage.info" "$build"
+python3 scripts/ci/collect_core_coverage.py "${GCOVR:-gcovr}" "$build" --gcov-executable "llvm-cov-16 gcov" \
+    -j 4 --lcov "$out/coverage.info"
 python3 scripts/ci/changed_coverage.py "$base" "$out/coverage.info" "$out/summary.md" --build-dir "$build"
