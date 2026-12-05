@@ -15,7 +15,7 @@ using postgres_peer::Parameters;
 using postgres_peer::Reply;
 using sql::RowCodec;
 using Rows = kyte::metastore::SqlRows;
-enum class Fault { None, DuplicateGroup, ShortRow, BadBody, ZeroColumns, HighWater, EmptyWater };
+enum class Fault { None, DuplicateGroup, ExtraColumn, BadBody, ZeroColumns, HighWater, EmptyWater };
 
 // Implement the record table and transaction/savepoint visibility that the scenarios observe. The mock
 // sends real bytea wire results, including malformed rows a healthy PostgreSQL server would never return.
@@ -144,7 +144,7 @@ class Records {
       if (range && rows.size() > std::stoul(*p[3])) rows.resize(std::stoul(*p[3]));
       if (q.find("SKIP LOCKED") != q.npos && rows.size() > 1) rows.resize(1);
       if (fault == Fault::DuplicateGroup && rows.size() == 2) rows[1] = rows[0];
-      if (fault == Fault::ShortRow)
+      if (fault == Fault::ExtraColumn)
         for (auto& r : rows) r.emplace_back("extra");
       if (fault == Fault::ZeroColumns && !rows.empty())
         for (auto& r : rows) r.clear();
@@ -260,7 +260,28 @@ int Entry(int, char**) {
   db.fault = Fault::None;
   assert(store.ReadMapSnapshot(call, read).ok());
   assert(store.Background(call, false, read).ok());
-  for (auto fault : {Fault::DuplicateGroup, Fault::ShortRow, Fault::ZeroColumns, Fault::BadBody}) {
+  // Neither a point read nor a projected scan may expose a partial row from the failed snapshot.
+  for (auto malformed : {Fault::ExtraColumn, Fault::ZeroColumns}) {
+    db.fault = malformed;
+    const auto point = store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+      tx.Find(a);
+      return {};
+    });
+    assert(point.code == KYTESTORE_CORRUPTION);
+    for (bool keys_only : {false, true}) {
+      const auto scan = store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
+        if (keys_only)
+          tx.Keys(a, b, 2, false);
+        else
+          tx.Range(a, b, 2, false);
+        return {};
+      });
+      assert(scan.code == KYTESTORE_CORRUPTION);
+    }
+    db.fault = Fault::None;
+    assert(store.ReadMapSnapshot(call, read).ok());
+  }
+  for (auto fault : {Fault::DuplicateGroup, Fault::ExtraColumn, Fault::ZeroColumns, Fault::BadBody}) {
     db.fault = fault;
     const auto status = store.ReadMapSnapshot(call, [&](Transaction& tx) -> Status {
       tx.ReadGroups(group_ids);
