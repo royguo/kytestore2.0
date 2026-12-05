@@ -36,6 +36,8 @@ class RootServer {
   RootServer& operator=(const RootServer&) = delete;
   Status Initialize(const RootServerOptions&);
   Status Start();
+  // The host takes ownership of an embedded membership store and applies the same readiness checks.
+  Status Start(std::unique_ptr<root::RootStore> store);
   void SetDashboardRoute(std::string route);
   void Observe(dashboard::Sample&, std::string& phase, std::string& metrics) const;
   void Stop() noexcept;

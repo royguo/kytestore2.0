@@ -38,10 +38,14 @@ Status RootServer::Initialize(const RootServerOptions& options) {
   lifecycle_.MarkInitialized();
   return {};
 }
-Status RootServer::Start() {
+Status RootServer::Start() { return Start(nullptr); }
+Status RootServer::Start(std::unique_ptr<root::RootStore> store) {
   if (state() != ModuleState::kInitialized) return Status::InvalidState("start requires successful initialization");
-  auto opened = root::RootStore::Open(options_.metastore, options_.cluster_id, store_);
-  if (!opened.ok()) return {ErrorCode::kStartupFailed, opened.message};
+  if (!store) {
+    auto opened = root::RootStore::Open(options_.metastore, options_.cluster_id, store);
+    if (!opened.ok()) return {ErrorCode::kStartupFailed, opened.message};
+  }
+  store_ = std::move(store);
   ready_.store(false, std::memory_order_relaxed);
   stopping_ = false;
   if (options_.dashboard.port) counters_ = std::make_unique<WorkerCounters[]>(options_.workers);

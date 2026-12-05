@@ -7,9 +7,10 @@ add_executable(kytestore_ut main.cc blob_sdk_test.cc blob_read_map_test.cc metas
   common_util_test.cc chunk_rpc_queue_test.cc blob_read_planner_test.cc ec_repair_test.cc localkv_test.cc local_chunk_test.cc metadata_test.cc spdk_shutdown_test.cc admission_test.cc)
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_include_directories(kytestore_ut PRIVATE "${KYTE_SYSTEMD_INCLUDE_DIR}")
-target_sources(kytestore_ut PRIVATE control_listener_test.cc dashboard_log_test.cc startup_settings_test.cc metaserver_fixture.cc metaserver_service_test.cc metaserver_private_group_test.cc metaserver_group_decision_test.cc metaserver_seal_worker_test.cc metaserver_group_claim_test.cc id_allocator_test.cc creation_probe_handoff.cc metadata_gc_test.cc metaserver_placement_test.cc
+target_sources(kytestore_ut PRIVATE control_listener_test.cc dashboard_log_test.cc startup_settings_test.cc metaserver_fixture.cc meta_rpc_receipt_test.cc metaserver_service_test.cc metaserver_private_group_test.cc metaserver_group_decision_test.cc metaserver_seal_worker_test.cc metaserver_group_claim_test.cc id_allocator_test.cc creation_probe_handoff.cc metadata_gc_test.cc metaserver_placement_test.cc
   metaserver_replica_health_test.cc stripe_encoder_test.cc blob_recovery_read_planner_test.cc)
 target_link_libraries(kytestore_ut PRIVATE kyte_stripe_encoder kyte_recovery_read_planner)
+target_sources(kytestore_ut PRIVATE directory_host_test.cc dashboard_instance_test.cc)
 target_compile_options(kytestore_ut PRIVATE -UNDEBUG)
 target_compile_definitions(kytestore_ut PRIVATE
   KYTE_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}" KYTE_TEST_BUILD_DIR="${PROJECT_BINARY_DIR}"
@@ -22,9 +23,9 @@ if(KYTE_ENABLE_PHOTON)
   target_sources(kytestore_ut PRIVATE lifecycle_recovery_test.cc photon_lifecycle_fs_test.cc
     metrics_test.cc maintenance_scheduler_test.cc membership_test.cc
     recovery_resources_test.cc metadata_recovery_test.cc process_resources_test.cc journal_rotation_test.cc memory_rpc_test.cc
-    chunk_journal_test.cc photon_read_snapshot_test.cc photon_chunk_meta_checkpoint_test.cc photon_recovery_test.cc
+    chunk_journal_test.cc journal_replay_fault_test.cc photon_read_snapshot_test.cc photon_chunk_meta_checkpoint_test.cc photon_recovery_test.cc
     chunk_repair_test.cc chunk_scrub_test.cc photon_chain_test.cc aio_owner_audit.cc chunkserver_admin_test.cc photon_admission_test.cc large_io_test.cc
-    client_runtime_test.cc sdk_worker_shutdown_test.cc client_parallel_test.cc internal_chunk_client_test.cc client_c_test.c sdk_test.cc)
+    ../blob_peer_fixture.cc blob_io_fault_test.cc client_runtime_test.cc sdk_worker_shutdown_test.cc client_parallel_test.cc internal_chunk_client_test.cc client_c_test.c sdk_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_PHOTON=1
     KYTE_TEST_CLIENT="$<TARGET_FILE:kytestore_client>")
   set_source_files_properties(photon_chain_test.cc PROPERTIES COMPILE_DEFINITIONS KYTE_AIO_OWNER_AUDIT=1)
@@ -36,6 +37,10 @@ if(KYTE_ENABLE_PHOTON)
   target_link_libraries(kytestore_ut PRIVATE kyte_file_chunk kytestore_client_core kytestore_client)
   target_link_libraries(kytestore_ut PRIVATE kyte_metrics_proto ${SNAPPY_LIBRARY})
   target_include_directories(kytestore_ut PRIVATE ${SNAPPY_INCLUDE_DIR})
+endif()
+if(TARGET kyte_meta_chunk_control)
+  target_sources(kytestore_ut PRIVATE metaserver_control_disks_test.cc physical_receipt_fault_test.cc)
+  target_link_libraries(kytestore_ut PRIVATE kyte_meta_chunk_control)
 endif()
 if(KYTE_ENABLE_SPDK)
   target_sources(kytestore_ut PRIVATE replica_fixture.cc io_metrics_test.cc dma_request_test.cc spdk_chain_test.cc spdk_recovery_test.cc spdk_scale_test.cc large_io_spdk.cc)
@@ -81,13 +86,16 @@ option(KYTE_TEST_POSTGRES_INTEGRATION "Run integration cases against a disposabl
 if(KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION)
   target_sources(kytestore_ut PRIVATE sql_transactions.cc)
   if(KYTE_ENABLE_SPDK)
-    target_sources(kytestore_ut PRIVATE blob_cluster_test.cc metaserver_control_disks_test.cc)
-    target_link_libraries(kytestore_ut PRIVATE kyte_meta_chunk_control)
+    target_sources(kytestore_ut PRIVATE blob_cluster_test.cc)
     add_dependencies(kytestore_ut kytestore_metaserver)
     target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_METASERVER="$<TARGET_FILE:kytestore_metaserver>")
   endif()
   add_dependencies(kytestore_ut kytestore_rootserver)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_ROOTSERVER="$<TARGET_FILE:kytestore_rootserver>")
+endif()
+if(KYTE_ENABLE_POSTGRES)
+  target_sources(kytestore_ut PRIVATE postgres_commit_fault_test.cc root_membership_fault_test.cc inventory_store_test.cc)
+  target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_POSTGRES_DRIVER=1)
 endif()
 if(KYTE_TEST_POSTGRES_INTEGRATION)
   if(NOT KYTE_ENABLE_POSTGRES)

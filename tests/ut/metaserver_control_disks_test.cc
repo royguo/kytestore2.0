@@ -1,9 +1,9 @@
 #include <cassert>
 #include <condition_variable>
 
-#include "../../src/metaserver/control_disks.h"
+#include "metaserver/control_disks.h"
 
-namespace kytestore::tests::metaserver_service {
+namespace kytestore::tests::meta_control_disks {
 using namespace kyte;
 using namespace kyte::meta;
 
@@ -90,8 +90,9 @@ static void CheckColdDisks(bool one_cached_disk) {
     assert(hint.scope == control::FailureScope::Request);
   }
 }
-void ColdDiskContract() {
+int Entry(int, char**) {
   CheckColdDisks(false);
   CheckColdDisks(true);
+  return 0;
 }
-}  // namespace kytestore::tests::metaserver_service
+}  // namespace kytestore::tests::meta_control_disks
