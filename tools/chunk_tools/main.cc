@@ -7,7 +7,7 @@
 #include <set>
 
 #include "../version.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 #include "spdk/json.h"
 #include "tool.h"
 

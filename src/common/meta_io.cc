@@ -1,4 +1,4 @@
-#include "kyte/protocol/meta_io.h"
+#include "protocol/meta_io.h"
 
 #include <cstring>
 

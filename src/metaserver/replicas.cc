@@ -1,8 +1,8 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/replica_health.h"
-#include "kyte/meta/service.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/replica_health.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 Status Service::ValidateDiskSession(const Call& c, const DiskSession& disk, root::ChunkServerEndpoint* route) {

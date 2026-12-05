@@ -2,7 +2,7 @@
 #include <vector>
 
 #include "../arguments.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
 
 namespace kytestore::tools {
 static constexpr std::string_view kUsage = R"(blob_tool COMMAND [--rs HOST:PORT,...] [options]

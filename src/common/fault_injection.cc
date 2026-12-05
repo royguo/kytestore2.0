@@ -1,12 +1,12 @@
-#include "kytestore/fault_injection.h"
+#include "common/fault_injection.h"
 #ifdef KYTE_ENABLE_FAULT_INJECTION
 #include <atomic>
 #include <map>
 #include <mutex>
 #include <stdexcept>
 
-#include "kytestore/log.h"
-#include "kytestore/splitmix64.h"
+#include "common/log.h"
+#include "common/splitmix64.h"
 namespace kytestore::fault {
 class FaultRegistry {
  public:

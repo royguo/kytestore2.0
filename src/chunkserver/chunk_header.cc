@@ -1,11 +1,11 @@
-#include "kyte/protocol/chunk_header.h"
+#include "protocol/chunk_header.h"
 
 #include <sys/random.h>
 
 #include <cerrno>
 
-#include "kyte/io_util.h"
-#include "kytestore/system_util.h"
+#include "chunkserver/io_util.h"
+#include "common/system_util.h"
 
 namespace kyte::v2::local {
 

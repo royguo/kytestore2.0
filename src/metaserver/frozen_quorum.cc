@@ -1,11 +1,11 @@
-#include "kyte/meta/frozen_quorum.h"
+#include "metaserver/frozen_quorum.h"
 
 #include <algorithm>
 #include <bit>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/protocol/read_sources.h"
-#include "kyte/protocol/uaw_redo.h"
+#include "metaserver/blob_validation.h"
+#include "protocol/read_sources.h"
+#include "protocol/uaw_redo.h"
 
 namespace kyte::meta {
 bool FrozenQuorum::Healthy(const GroupRecord& g, size_t i) {

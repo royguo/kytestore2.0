@@ -1,6 +1,6 @@
 #include "data_workload.h"
-#include "kyte/root/membership.h"
 #include "kytestore/c/client.h"
+#include "rootserver/membership.h"
 
 namespace kytestore::bench {
 class ChunkTarget {

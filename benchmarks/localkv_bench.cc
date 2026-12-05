@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <type_traits>
 
-#include "kyte/local_chunk.h"
+#include "chunkserver/local_chunk.h"
 using namespace kyte::v2::local;
 namespace kytestore::benchmarks::localkv {
 class MapBaseline {

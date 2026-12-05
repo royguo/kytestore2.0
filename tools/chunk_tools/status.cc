@@ -5,7 +5,7 @@
 #include <memory>
 #include <sstream>
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 #include "tool.h"
 
 namespace kytestore::tools {

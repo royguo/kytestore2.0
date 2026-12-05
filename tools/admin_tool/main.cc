@@ -8,7 +8,7 @@
 
 #include "../../src/metaserver/blob_rpc.h"
 #include "../arguments.h"
-#include "kyte/root/client.h"
+#include "client/root_client.h"
 
 namespace kytestore::tools {
 static constexpr std::string_view kUsage = R"(admin_tool COMMAND [--rs HOST:PORT,...] [options]

@@ -1,10 +1,10 @@
-#include "kyte/meta/placement_directory.h"
+#include "metaserver/placement_directory.h"
 
 #include <algorithm>
 #include <chrono>
 #include <new>
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 
 namespace kyte::meta {
 using kytestore::SystemUtil;

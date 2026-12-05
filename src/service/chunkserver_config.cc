@@ -1,4 +1,4 @@
-#include "kyte/chunkserver_config.h"
+#include "service/chunkserver_config.h"
 
 #include <arpa/inet.h>
 
@@ -9,10 +9,10 @@
 #include <limits>
 #include <sstream>
 
-#include "kyte/chunk_types.h"
-#include "kyte/config/settings.h"
-#include "kyte/protocol/metadata_encoding.h"
-#include "kytestore/system_util.h"
+#include "chunkserver/chunk_types.h"
+#include "common/settings.h"
+#include "common/system_util.h"
+#include "protocol/metadata_encoding.h"
 
 namespace kyte::v2::local {
 enum class ChunkServerConfigLoader::Key {

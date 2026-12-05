@@ -4,7 +4,7 @@
 #include <cassert>
 #include <iostream>
 
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 namespace kytestore::tests::spdk_scale {
 using namespace kyte::v2::local;
 class WaitingRead {

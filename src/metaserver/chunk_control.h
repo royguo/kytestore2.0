@@ -1,9 +1,9 @@
 #pragma once
+#include "client/root_client.h"
+#include "common/io_deadline.h"
 #include "control_disks.h"
-#include "kyte/io_deadline.h"
-#include "kyte/meta/store.h"
-#include "kyte/root/client.h"
 #include "kytestore/chunk_sdk.h"
+#include "metaserver/store.h"
 
 namespace kyte::meta {
 // The physical maintenance adapter only acknowledges effects that a CS proves

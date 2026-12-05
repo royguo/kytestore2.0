@@ -1,9 +1,9 @@
-#include "kyte/photon_log.h"
+#include "common/photon_log.h"
 
 #include <photon/common/alog.h>
 #include <unistd.h>
 
-#include "kytestore/log.h"
+#include "common/log.h"
 
 namespace kytestore::logging {
 class PhotonLogOutput final : public ILogOutput {

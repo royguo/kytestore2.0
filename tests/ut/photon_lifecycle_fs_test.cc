@@ -7,9 +7,9 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk.h"
-#include "kyte/protocol/chunk_format.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "protocol/chunk_format.h"
+#include "transport/photon_chunk.h"
 namespace kytestore::tests::photon_lifecycle_fs {
 using namespace kyte::v2::local;
 void Check(const Result& result) {

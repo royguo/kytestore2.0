@@ -1,6 +1,6 @@
-#include "kyte/meta/service.h"
-#include "kytestore/log.h"
-#include "kytestore/system_util.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 // The Group catalog owns the binding. The ticket index and writer ownership only identify candidates.

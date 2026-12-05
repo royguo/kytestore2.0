@@ -2,7 +2,7 @@
 #include <iostream>
 #include <map>
 
-#include "kyte/chunkserver_config.h"
+#include "service/chunkserver_config.h"
 
 namespace kytestore::tests::server_config {
 using namespace kyte::v2::local;

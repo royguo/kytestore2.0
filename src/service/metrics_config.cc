@@ -2,8 +2,8 @@
 
 #include <algorithm>
 
-#include "kyte/metrics_types.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "service/metrics_types.h"
 
 namespace kyte::v2::local {
 Result MetricsConfig::Validate(const MetricsOptions& o) {

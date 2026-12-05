@@ -11,7 +11,7 @@
 #include <limits>
 
 #include "chunk_instance.h"
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 namespace kytestore::tests::spdk_chain {
 
 using namespace kyte::v2::local;

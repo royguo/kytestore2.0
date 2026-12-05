@@ -1,8 +1,8 @@
 #include <cinttypes>
 
-#include "kyte/meta/store.h"
-#include "kytestore/log.h"
-#include "kytestore/system_util.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "metaserver/store.h"
 
 namespace kyte::meta {
 std::vector<StoreKey> Transaction::Keys(const StoreKey& first, const StoreKey& last, size_t limit, bool reverse) const {

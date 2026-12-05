@@ -2,9 +2,9 @@
 #include <filesystem>
 #include <fstream>
 
-#include "kyte/chunkserver_config.h"
-#include "kyte/root/consul.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
+#include "rootserver/consul.h"
+#include "service/chunkserver_config.h"
 
 namespace kytestore::tests::startup_settings {
 int Entry(int argc, char** argv) {

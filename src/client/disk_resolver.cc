@@ -1,6 +1,6 @@
-#include "kyte/root/client.h"
+#include "client/root_client.h"
+#include "common/text.h"
 #include "kytestore/c/client.h"
-#include "kytestore/common/text.h"
 
 kytestore_status_t kytestore_client_resolve_disk(void* context, const char* node, const char* disk, uint64_t timeout,
                                                  kytestore_target_endpoint_t* out, kytestore_error_t* error) {

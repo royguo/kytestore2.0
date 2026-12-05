@@ -1,7 +1,7 @@
 #include <cassert>
 
-#include "kyte/meta/frozen_quorum.h"
-#include "kyte/meta/group_grant_policy.h"
+#include "metaserver/frozen_quorum.h"
+#include "metaserver/group_grant_policy.h"
 #include "metaserver_fixture.h"
 
 namespace kytestore::tests::metaserver_service {

@@ -3,9 +3,9 @@
 #include <variant>
 #include <vector>
 
-#include "kyte/chunk_result.h"
-#include "kyte/chunkserver_options.h"
-#include "kytestore/protocol/chunk_inventory.h"
+#include "chunkserver/chunk_result.h"
+#include "protocol/chunk_inventory.h"
+#include "service/chunkserver_options.h"
 
 namespace kytestore::tools {
 using kyte::v2::local::Code;

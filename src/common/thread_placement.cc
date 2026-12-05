@@ -1,4 +1,4 @@
-#include "kytestore/thread_placement.h"
+#include "common/thread_placement.h"
 
 #include <pthread.h>
 

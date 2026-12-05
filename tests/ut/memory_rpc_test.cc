@@ -5,11 +5,11 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/chunkserver_admin.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/maintenance_scheduler.h"
-#include "kyte/photon_chunk.h"
-#include "kytestore/memory_budget.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "common/memory_budget.h"
+#include "service/chunkserver_admin.h"
+#include "service/maintenance_scheduler.h"
+#include "transport/photon_chunk.h"
 
 namespace kytestore::tests::memory_rpc {
 using namespace kyte::v2::local;

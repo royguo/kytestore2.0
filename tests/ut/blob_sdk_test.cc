@@ -3,11 +3,11 @@
 #include <thread>
 #include <type_traits>
 
-#include "../../src/sdk/blob_completion.h"
-#include "../../src/sdk/blob_disk_health.h"
-#include "../../src/sdk/blob_read_health.h"
 #include "../blob_test_client.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
+#include "sdk/core/blob_completion.h"
+#include "sdk/core/blob_disk_health.h"
+#include "sdk/core/blob_read_health.h"
 
 namespace kytestore::tests::blob_sdk {
 class Recorder final : public BlobCompletion {

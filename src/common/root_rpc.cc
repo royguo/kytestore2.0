@@ -1,6 +1,6 @@
-#include "kyte/protocol/root_rpc.h"
+#include "protocol/root_rpc.h"
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 
 namespace kyte::root {
 Result RootWire::Encode(const Request& req, Frame& frame) {

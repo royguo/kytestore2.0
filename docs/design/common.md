@@ -4,9 +4,9 @@ Service and SDK implementations share these internal headers. Applications use t
 
 | Header | Use |
 | --- | --- |
-| [common/log.h](../../include/kytestore/common/log.h) | `LOG` and `LOG_EVERY_N_SECONDS` apply the level filter before evaluating formatting arguments. Logs include node, disk and local Chunk identity, plus the trace ID when supplied. |
-| [common/text.h](../../include/kytestore/common/text.h) | `CStringView` borrows a fixed-width C field. `Writer` appends text, characters and decimal integers into caller-owned storage. `CopyCString` reserves a terminator. `Concat` joins borrowed pieces into an owned string. `AppendDecimal` appends to an existing string. |
-| [common/system_util.h](../../include/kytestore/common/system_util.h) | `SystemUtil::MonotonicNanos/Micros/Millis` measure elapsed time in this process. `UnixNanos/Micros/Millis` produce epoch timestamps. `DeadlineAfter` adds a duration in the caller's units and saturates on overflow. |
+| [common/log.h](../../src/common/log.h) | `LOG` and `LOG_EVERY_N_SECONDS` apply the level filter before evaluating formatting arguments. Logs include node, disk and local Chunk identity, plus the trace ID when supplied. |
+| [common/text.h](../../src/common/text.h) | `CStringView` borrows a fixed-width C field. `Writer` appends text, characters and decimal integers into caller-owned storage. `CopyCString` reserves a terminator. `Concat` joins borrowed pieces into an owned string. `AppendDecimal` appends to an existing string. |
+| [common/system_util.h](../../src/common/system_util.h) | `SystemUtil::MonotonicNanos/Micros/Millis` measure elapsed time in this process. `UnixNanos/Micros/Millis` produce epoch timestamps. `DeadlineAfter` adds a duration in the caller's units and saturates on overflow. |
 
 `Writer::Size()` counts bytes actually stored. A short destination keeps the leading bytes, including a partial decimal field. Protocol encoders choose their own terminator, padding and overflow policy. `CopyCString` writes at most one less than the destination size and accepts empty storage. A borrowed view requires its source to stay alive through the call.
 
@@ -17,7 +17,7 @@ For example, a caller can format a metric value directly into a scratch buffer. 
 #include <cstdint>
 #include <string_view>
 
-#include "kytestore/common/text.h"
+#include "common/text.h"
 
 void EmitReadBytes(uint64_t bytes, void (*emit)(std::string_view)) {
   std::array<char, 64> storage;

@@ -1,7 +1,4 @@
 @PACKAGE_INIT@
 include("${CMAKE_CURRENT_LIST_DIR}/KyteStoreClientTargets.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/KyteStoreInternalClientTargets.cmake" OPTIONAL)
-if(NOT TARGET KyteStore::sdk_cpp)
-  add_library(KyteStore::sdk_cpp ALIAS KyteStore::sdk)
-endif()
 check_required_components(KyteStoreClient)

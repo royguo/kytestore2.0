@@ -1,6 +1,6 @@
 #include <cassert>
 
-#include "kyte/meta/replica_health.h"
+#include "metaserver/replica_health.h"
 
 namespace kytestore::tests::metaserver_replica_health {
 using namespace kyte::meta;

@@ -1,8 +1,8 @@
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk.h"
+#include "chunkserver/file_chunk_fs.h"
 #include "kytestore/chunk_sdk.h"
+#include "transport/photon_chunk.h"
 #ifdef KYTE_TEST_SPDK
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 #endif
 #include <fcntl.h>
 #include <photon/photon.h>

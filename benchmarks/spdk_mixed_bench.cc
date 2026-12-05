@@ -13,7 +13,7 @@
 #include <thread>
 #include <vector>
 
-#include "kyte/spdk_chunk.h"
+#include "chunkserver/spdk_chunk.h"
 #include "kytestore/chunk_sdk.h"
 using namespace kyte::v2::local;
 using Clock = std::chrono::steady_clock;

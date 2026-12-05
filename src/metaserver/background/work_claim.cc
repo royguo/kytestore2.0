@@ -2,10 +2,10 @@
 
 #include <algorithm>
 
-#include "kyte/meta/service.h"
-#include "kytestore/log.h"
-#include "kytestore/protocol/disk_seal.h"
-#include "kytestore/system_util.h"
+#include "common/log.h"
+#include "common/system_util.h"
+#include "metaserver/service.h"
+#include "protocol/disk_seal.h"
 
 namespace kyte::meta {
 std::optional<size_t> WorkClaimWindow::SelectPacket(std::span<const Target> busy, std::span<const Packet> packets,

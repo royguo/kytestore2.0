@@ -1,9 +1,9 @@
-#include "../../src/sdk/blob_read_planner.h"
+#include "sdk/core/blob_read_planner.h"
 
 #include <cassert>
 #include <vector>
 
-#include "../../src/sdk/blob_read_activity.h"
+#include "sdk/core/blob_read_activity.h"
 
 namespace kytestore::tests::blob_read_planner {
 using blob::BlobReadPlanner;

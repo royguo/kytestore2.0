@@ -9,9 +9,9 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "kyte/metrics.h"
-#include "kytestore/log.h"
+#include "common/log.h"
 #include "remote_write.pb.h"
+#include "service/metrics.h"
 
 namespace kyte::v2::local {
 void MetricsEncoder::Visit(const MetricsSnapshot& s, const Visitor& emit) {

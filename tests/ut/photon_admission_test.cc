@@ -9,9 +9,9 @@
 #include <map>
 
 #include "chunk_instance.h"
-#include "kyte/photon_chunk.h"
-#include "kyte/photon_wire.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "transport/photon_chunk.h"
+#include "transport/photon_wire.h"
 namespace kytestore::tests::photon_admission {
 using namespace kyte::v2::local;
 class AdmissionTest {

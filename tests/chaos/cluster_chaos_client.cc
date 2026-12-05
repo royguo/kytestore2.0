@@ -5,7 +5,7 @@
 
 #include "../blob_test_client.h"
 #include "blob_chaos.h"
-#include "kytestore/client/chunk_profile.h"
+#include "client/chunk_profile.h"
 
 namespace kytestore::chaos {
 class ClusterClient {

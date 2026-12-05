@@ -1,6 +1,6 @@
 #include <cassert>
 
-#include "kyte/metastore/options.h"
+#include "metastore/options.h"
 
 namespace kytestore::tests::metastore {
 using namespace kyte::metastore;

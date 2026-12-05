@@ -3,7 +3,7 @@
 #include <iostream>
 #include <stdexcept>
 
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
 
 namespace kytestore::bench {
 static void Check(Status s) {

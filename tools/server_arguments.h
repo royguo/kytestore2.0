@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kyte/config/settings.h"
+#include "common/settings.h"
 
 namespace kytestore::tools {
 // Shared startup boundary for the two control-plane executables. Each service validates its own option names.

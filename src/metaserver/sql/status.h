@@ -1,7 +1,7 @@
 #pragma once
 
-#include "kyte/meta/store.h"
-#include "kyte/metastore/sql.h"
+#include "metaserver/store.h"
+#include "metastore/sql.h"
 
 namespace kyte::meta::sql {
 inline Status StorageStatus(metastore::Result result) {

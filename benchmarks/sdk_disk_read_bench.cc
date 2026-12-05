@@ -12,8 +12,8 @@
 #include <thread>
 #include <vector>
 
-#include "kytestore/protocol/chunk_pages.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
+#include "protocol/chunk_pages.h"
 
 namespace kytestore::bench {
 using Clock = std::chrono::steady_clock;

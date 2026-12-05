@@ -1,8 +1,8 @@
 #pragma once
 
-#include "kyte/io_deadline.h"
-#include "kyte/meta/store.h"
-#include "kyte/metastore/sql.h"
+#include "common/io_deadline.h"
+#include "metaserver/store.h"
+#include "metastore/sql.h"
 
 namespace kyte::meta::sql {
 // The procedure owns the SQL transaction boundary. MS continues to own record encoding and conflict decisions.

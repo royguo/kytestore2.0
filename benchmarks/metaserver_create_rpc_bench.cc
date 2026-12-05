@@ -7,7 +7,7 @@
 #include <thread>
 #include <vector>
 
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
 
 namespace kytestore::bench {
 using Clock = std::chrono::steady_clock;

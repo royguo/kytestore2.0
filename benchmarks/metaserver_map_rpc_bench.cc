@@ -11,8 +11,8 @@
 #include <stdexcept>
 #include <thread>
 
-#include "kyte/protocol/meta_io.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "protocol/meta_io.h"
 
 namespace kyte::benchmarks::published_maps {
 using Wire = protocol::MetaIoWire;

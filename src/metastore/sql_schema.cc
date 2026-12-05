@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <charconv>
 
-#include "kyte/metastore/sql.h"
+#include "metastore/sql.h"
 #include "postgres/schema.h"
 
 namespace kyte::metastore {

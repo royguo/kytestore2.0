@@ -1,5 +1,5 @@
 #include "driver.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
 
 int main(int argc, char** argv) try {
   using namespace kytestore;

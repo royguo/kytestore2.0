@@ -25,13 +25,13 @@
 #include <thread>
 #include <vector>
 
-#include "kyte/maintenance_scheduler.h"
-#include "kyte/metrics.h"
-#include "kyte/spdk_chunk.h"
-#include "kyte/store_identity.h"
+#include "chunkserver/spdk_chunk.h"
+#include "client/metrics.h"
+#include "common/thread_placement.h"
 #include "kytestore/chunk_sdk.h"
-#include "kytestore/client/metrics.h"
-#include "kytestore/thread_placement.h"
+#include "service/maintenance_scheduler.h"
+#include "service/metrics.h"
+#include "service/store_identity.h"
 using namespace kyte::v2::local;
 namespace kytestore::benchmarks {
 class ChunkServerBenchmark {

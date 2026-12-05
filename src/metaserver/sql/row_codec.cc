@@ -1,6 +1,6 @@
 #include "row_codec.h"
 
-#include "kyte/meta/record_format.h"
+#include "metaserver/record_format.h"
 
 namespace kyte::meta::sql {
 std::string RowCodec::Key(const StoreKey& key) {

@@ -1,9 +1,9 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/service.h"
-#include "kyte/protocol/uaw_redo.h"
-#include "kytestore/common/text.h"
+#include "common/text.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/service.h"
+#include "protocol/uaw_redo.h"
 
 namespace kyte::meta {
 Status Service::ReadPlacement(Transaction& tx, const BlobRecord& b, PlacementInputs& inputs,

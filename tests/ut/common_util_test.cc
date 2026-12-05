@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <limits>
 
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
+#include "common/system_util.h"
+#include "common/text.h"
 
 namespace kytestore::tests::common_util {
 

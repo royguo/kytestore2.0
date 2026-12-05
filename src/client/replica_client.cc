@@ -1,7 +1,7 @@
 #include "chunkserver_route.h"
-#include "kyte/chunkserver_membership.h"
-#include "kyte/internal_chunk_client.h"
-#include "kyte/repair_client.h"
+#include "client/internal_chunk_client.h"
+#include "client/repair_client.h"
+#include "service/chunkserver_membership.h"
 
 namespace kyte::v2::local {
 class TcpReplicaReader final : public ReplicaReader {

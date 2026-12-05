@@ -1,6 +1,6 @@
 #pragma once
 
-#include "kyte/meta/store.h"
+#include "metaserver/store.h"
 
 namespace kyte::meta::sql {
 class RowCodec {

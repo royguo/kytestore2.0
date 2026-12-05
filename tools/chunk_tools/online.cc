@@ -1,10 +1,10 @@
 #include <photon/photon.h>
 
-#include "kyte/chunk_types.h"
-#include "kyte/internal_chunk_client.h"
-#include "kyte/photon_log.h"
-#include "kytestore/log.h"
-#include "kytestore/request_context.h"
+#include "chunkserver/chunk_types.h"
+#include "client/internal_chunk_client.h"
+#include "common/log.h"
+#include "common/photon_log.h"
+#include "common/request_context.h"
 #include "tool.h"
 
 namespace kytestore::tools {

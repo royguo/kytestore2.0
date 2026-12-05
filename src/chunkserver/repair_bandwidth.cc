@@ -1,8 +1,8 @@
-#include "kyte/repair_bandwidth.h"
+#include "chunkserver/repair_bandwidth.h"
 
 #include <cmath>
 
-#include "kytestore/request_context.h"
+#include "common/request_context.h"
 
 namespace kyte::v2::local {
 RepairBandwidth::Waiter::Waiter(RepairBandwidth& owner) : budget(owner), prev(owner.tail_) {

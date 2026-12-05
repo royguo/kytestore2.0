@@ -2,8 +2,8 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/local_chunk.h"
-#include "kytestore/memory_budget.h"
+#include "chunkserver/local_chunk.h"
+#include "common/memory_budget.h"
 
 namespace kytestore::tests::metadata {
 using namespace kyte::v2::local;

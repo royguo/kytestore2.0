@@ -1,9 +1,9 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/frozen_quorum.h"
-#include "kyte/meta/service.h"
-#include "kyte/protocol/read_sources.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/frozen_quorum.h"
+#include "metaserver/service.h"
+#include "protocol/read_sources.h"
 
 namespace kyte::meta {
 void Service::Retire(Transaction& tx, GroupRecord& g, bool batch_deletes) {

@@ -1,10 +1,10 @@
-#include "kyte/photon_memory.h"
+#include "common/photon_memory.h"
 
 #include <photon/thread/stack-allocator.h>
 
 #include <cerrno>
 
-#include "kytestore/memory_budget.h"
+#include "common/memory_budget.h"
 namespace kyte::v2::local {
 uint64_t PhotonMemory::stack_bytes_ = RuntimeDefaults::kFiberStackBytes;
 static_assert(photon::DEFAULT_STACK_SIZE == RuntimeDefaults::kFiberStackBytes);

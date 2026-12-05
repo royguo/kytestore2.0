@@ -1,4 +1,4 @@
-#include "kyte/rootserver.h"
+#include "rootserver/rootserver.h"
 
 #include <pthread.h>
 
@@ -6,7 +6,7 @@
 #include <cstdlib>
 #include <iostream>
 
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
 #include "server_arguments.h"
 #include "version.h"
 

@@ -10,9 +10,9 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk.h"
-#include "kyte/photon_wire.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "transport/photon_chunk.h"
+#include "transport/photon_wire.h"
 namespace kytestore::tests::photon_chain {
 using namespace kyte::v2::local;
 #ifdef KYTE_AIO_OWNER_AUDIT

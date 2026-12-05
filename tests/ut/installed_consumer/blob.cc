@@ -1,9 +1,12 @@
-#include <kytestore/sdk.h>
+#include <kytestore/cpp/sdk.h>
 
 #include <cassert>
 
 #if __has_include(<kytestore/chunk_sdk.h>) || __has_include(<kytestore/c/client.h>)
 #error "The Blob SDK target exposes internal Chunk Client headers"
+#endif
+#if __has_include(<sdk/core/blob_handle.h>) || __has_include(<metaserver/service.h>)
+#error "The Blob SDK target exposes private implementation headers"
 #endif
 
 struct Completion final : kytestore::BlobCompletion {

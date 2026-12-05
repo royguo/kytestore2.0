@@ -6,9 +6,9 @@
 #include <mutex>
 #include <thread>
 
-#include "kyte/meta/placement_directory.h"
-#include "kyte/metaserver.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/metaserver.h"
+#include "metaserver/placement_directory.h"
 
 namespace kytestore::tests {
 using namespace kyte::root;

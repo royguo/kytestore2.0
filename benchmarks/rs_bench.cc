@@ -1,6 +1,6 @@
+#include "client/root_client.h"
+#include "common/system_util.h"
 #include "driver.h"
-#include "kyte/root/client.h"
-#include "kytestore/system_util.h"
 
 int main(int argc, char** argv) try {
   using namespace kytestore::bench;

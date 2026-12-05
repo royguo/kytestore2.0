@@ -11,9 +11,9 @@
 #include <vector>
 
 #include "../tests/ut/metaserver_fixture.h"
-#include "kyte/meta/sql_store.h"
-#include "kyte/metastore/sql.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/sql_store.h"
+#include "metastore/sql.h"
 
 namespace kytestore::benchmarks::metaserver {
 using namespace tests::meta_fixture;

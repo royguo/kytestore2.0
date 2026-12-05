@@ -6,9 +6,9 @@
 #include <fstream>
 #include <sstream>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/protocol/chunk_format.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/blob_validation.h"
+#include "protocol/chunk_format.h"
 
 namespace kyte::v2::local {
 bool MockRepairTopologyClient::Add(const Row& f, Entries& entries) {

@@ -125,7 +125,7 @@ Save the three C++ blocks below, in order, as `blob.cc`. The C++ wrapper uses th
 **Synchronous Append, Sync and PRead**
 
 ```cpp
-#include <kytestore/sdk.h>
+#include <kytestore/cpp/sdk.h>
 
 #include <string>
 #include <string_view>

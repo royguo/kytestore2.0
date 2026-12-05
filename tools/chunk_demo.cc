@@ -8,7 +8,7 @@
 #include <iostream>
 #include <random>
 
-#include "kyte/photon_chunk.h"
+#include "transport/photon_chunk.h"
 using namespace kyte::v2::local;
 class ChunkDemo {
  public:

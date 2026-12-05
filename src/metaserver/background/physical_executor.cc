@@ -1,5 +1,5 @@
-#include "kyte/meta/physical_work.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/physical_work.h"
 
 namespace kyte::meta {
 void PhysicalExecutor::ExecuteBatch(const Call& call, std::span<WorkResult> items) {

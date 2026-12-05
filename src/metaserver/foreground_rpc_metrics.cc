@@ -1,6 +1,6 @@
-#include "kyte/meta/foreground_rpc_metrics.h"
+#include "metaserver/foreground_rpc_metrics.h"
 
-#include "kyte/protocol/openmetrics_counters.h"
+#include "protocol/openmetrics_counters.h"
 
 namespace kyte::meta {
 ForegroundRpcMetrics::Outcome ForegroundRpcMetrics::Classify(kytestore_status_t code,

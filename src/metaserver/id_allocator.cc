@@ -1,9 +1,9 @@
-#include "kyte/meta/id_allocator.h"
+#include "metaserver/id_allocator.h"
 
 #include <algorithm>
 #include <utility>
 
-#include "kytestore/log.h"
+#include "common/log.h"
 
 namespace kyte::meta {
 IdAllocator::IdAllocator(MetadataStore& store, uint64_t ns, uint64_t batch, uint64_t watermark)

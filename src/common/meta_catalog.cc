@@ -1,12 +1,12 @@
-#include "kyte/protocol/meta_catalog.h"
+#include "protocol/meta_catalog.h"
 
 #include <endian.h>
 
 #include <algorithm>
 #include <cstring>
 
-#include "kyte/meta/blob_validation.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/blob_validation.h"
 
 namespace kyte::protocol {
 using root::Code;

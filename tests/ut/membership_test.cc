@@ -4,9 +4,9 @@
 #include <cassert>
 
 #include "chunk_instance.h"
-#include "kyte/chunkserver_membership.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "service/chunkserver_membership.h"
+#include "transport/photon_chunk.h"
 
 namespace kytestore::tests::membership {
 using namespace kyte::v2::local;

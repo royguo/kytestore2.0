@@ -117,7 +117,7 @@ def check(build, scratch):
     (consumer / "CMakeLists.txt").write_text(f"""cmake_minimum_required(VERSION 3.20)
 project(consumer LANGUAGES C)
 find_package(KyteStoreClient {version} EXACT CONFIG REQUIRED)
-if(TARGET KyteStore::client OR NOT TARGET KyteStore::sdk OR NOT TARGET KyteStore::sdk_cpp)
+if(TARGET KyteStore::client OR NOT TARGET KyteStore::sdk)
   message(FATAL_ERROR "Incorrect public SDK targets")
 endif()
 add_executable(example example.c)

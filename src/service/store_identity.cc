@@ -1,4 +1,4 @@
-#include "kyte/store_identity.h"
+#include "service/store_identity.h"
 
 #include <fcntl.h>
 #include <sys/file.h>
@@ -7,9 +7,9 @@
 #include <algorithm>
 #include <filesystem>
 
-#include "kyte/io_util.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/system_util.h"
+#include "chunkserver/io_util.h"
+#include "common/system_util.h"
+#include "protocol/metadata_format.h"
 
 namespace kyte::v2::local {
 Result StoreIdentity::RandomId(std::string& out) {

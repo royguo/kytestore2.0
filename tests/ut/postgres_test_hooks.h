@@ -2,7 +2,7 @@
 
 #include <chrono>
 
-#include "kyte/meta/sql_store.h"
+#include "metaserver/sql_store.h"
 
 namespace kytestore::tests::postgres_metastore_driver {
 // These thread-local probes observe only libpq calls on the test's controlling thread.

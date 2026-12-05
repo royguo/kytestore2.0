@@ -2,9 +2,9 @@
 #include <chrono>
 #include <cstdio>
 
-#include "kyte/crc32c.h"
-#include "kyte/meta/blob_validation.h"
-#include "stripe_encoder.h"
+#include "common/crc32c.h"
+#include "metaserver/blob_validation.h"
+#include "sdk/core/stripe_encoder.h"
 
 int main(int argc, char** argv) {
   constexpr size_t stripe = 512U << 10;

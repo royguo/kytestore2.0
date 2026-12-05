@@ -12,7 +12,7 @@ GitHub Actions runs the full `kytestore_ut` suite on pull requests, pushes to `m
 
 ## Policy code
 
-Keep decisions that can be verified from inputs and outputs independent of the service that applies them. Pass an immutable view of the relevant state and any seed or time the rule needs. Keep discovery, I/O, retries and persistence in the caller. Test invariants, boundary conditions and reproducibility directly. Use integration tests for how the service obtains inputs and commits the decision. The [MS placement policy](include/kyte/meta/placement.h) is one example.
+Keep decisions that can be verified from inputs and outputs independent of the service that applies them. Pass an immutable view of the relevant state and any seed or time the rule needs. Keep discovery, I/O, retries and persistence in the caller. Test invariants, boundary conditions and reproducibility directly. Use integration tests for how the service obtains inputs and commits the decision. The [MS placement policy](src/metaserver/placement.h) is one example.
 
 ## Documentation and comments
 

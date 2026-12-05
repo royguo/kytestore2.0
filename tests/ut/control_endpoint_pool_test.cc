@@ -1,9 +1,9 @@
+#include "client/control_endpoint_pool.h"
+
 #include <atomic>
 #include <cassert>
 #include <latch>
 #include <thread>
-
-#include "kyte/control/endpoint_pool.h"
 
 namespace kytestore::tests::control_endpoint_pool {
 using namespace kyte::control;

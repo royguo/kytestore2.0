@@ -1,5 +1,5 @@
-#include "kyte/meta/service.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 bool Service::SameClaim(const TaskRecord& task, const WorkTicket& ticket, const ReplicaWorkTarget& target) {

@@ -13,7 +13,7 @@
 #include <iostream>
 #include <thread>
 
-#include "kyte/crc32c.h"
+#include "common/crc32c.h"
 #include "kytestore/c/client.h"
 #include "kytestore/chunk_sdk.h"
 #include "target_handshake.h"

@@ -1,7 +1,7 @@
 #include <cassert>
 #include <iostream>
 
-#include "kyte/metastore/mysql.h"
+#include "metastore/mysql.h"
 
 namespace kytestore::tests::mysql_metastore_driver {
 using namespace kyte::metastore;

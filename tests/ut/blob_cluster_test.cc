@@ -13,16 +13,16 @@
 
 #include "../../src/metaserver/chunk_control.h"
 #include "../blob_test_client.h"
-#include "kyte/internal_chunk_client.h"
-#include "kyte/meta/service.h"
-#include "kyte/meta/sql_store.h"
-#include "kyte/protocol/uaw_redo.h"
-#include "kyte/root/client.h"
+#include "client/internal_chunk_client.h"
+#include "client/root_client.h"
+#include "common/system_util.h"
 #include "kytestore/c/io_limits.h"
 #include "kytestore/chunk_sdk.h"
-#include "kytestore/sdk.h"
-#include "kytestore/system_util.h"
+#include "kytestore/cpp/sdk.h"
+#include "metaserver/service.h"
+#include "metaserver/sql_store.h"
 #include "metaserver_fixture.h"
+#include "protocol/uaw_redo.h"
 
 namespace kytestore::tests::blob_cluster_driver {
 using namespace kyte::meta;

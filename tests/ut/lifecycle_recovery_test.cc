@@ -15,10 +15,10 @@
 #include <vector>
 
 #include "chunk_instance.h"
-#include "kyte/chunk_recovery.h"
-#include "kyte/file_chunk_fs.h"
-#include "kyte/photon_chunk_meta_checkpoint.h"
-#include "kytestore/fault_injection.h"
+#include "chunkserver/chunk_recovery.h"
+#include "chunkserver/file_chunk_fs.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
+#include "common/fault_injection.h"
 namespace kytestore::tests::lifecycle_recovery {
 using namespace kyte::v2::local;
 void Check(const Result& r) {

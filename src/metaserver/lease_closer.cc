@@ -1,8 +1,8 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/frozen_quorum.h"
-#include "kyte/meta/service.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/frozen_quorum.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 // Use database time and a bounded expiry index scan. Mark the session closed before walking its owned Blobs.

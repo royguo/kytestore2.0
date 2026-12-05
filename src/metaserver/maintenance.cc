@@ -1,7 +1,7 @@
 #include <algorithm>
 
-#include "kyte/meta/service.h"
-#include "kytestore/log.h"
+#include "common/log.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 uint64_t Service::Enqueue(Transaction& tx, const GroupRecord& g, const ReplicaSlot& slot,

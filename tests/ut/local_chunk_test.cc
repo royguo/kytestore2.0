@@ -1,4 +1,4 @@
-#include "kyte/local_chunk.h"
+#include "chunkserver/local_chunk.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -8,8 +8,8 @@
 #include <vector>
 
 #include "chunk_instance.h"
-#include "kyte/protocol/chunk_format.h"
-#include "kyte/protocol/metadata_format.h"
+#include "protocol/chunk_format.h"
+#include "protocol/metadata_format.h"
 namespace kytestore::tests::local_chunk {
 
 using namespace kyte::v2::local;

@@ -1,4 +1,4 @@
-#include "kytestore/client/client_core.h"
+#include "client/client_core.h"
 
 #include <arpa/inet.h>
 #include <photon/io/fd-events.h>
@@ -21,13 +21,13 @@
 
 #include "chunk_rpc_queue.h"
 #include "chunkserver_route.h"
+#include "client/chunkserver_client.h"
+#include "common/fault_injection.h"
+#include "common/photon_log.h"
 #include "cooperative_condition.h"
-#include "kyte/photon_log.h"
-#include "kyte/photon_request_context.h"
 #include "kytestore/c/client.h"
-#include "kytestore/client/chunkserver_client.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/protocol/chunk_pages.h"
+#include "protocol/chunk_pages.h"
+#include "transport/photon_request_context.h"
 
 namespace kytestore::client {
 using Clock = std::chrono::steady_clock;

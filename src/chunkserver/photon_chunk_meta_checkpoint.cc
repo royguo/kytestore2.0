@@ -1,4 +1,4 @@
-#include "kyte/photon_chunk_meta_checkpoint.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
 
 #include <dirent.h>
 #include <fcntl.h>
@@ -17,13 +17,13 @@
 #include <limits>
 #include <thread>
 
-#include "kyte/chunk_journal.h"
-#include "kyte/chunk_journal_reader.h"
-#include "kyte/io_util.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/log.h"
-#include "kytestore/thread_placement.h"
+#include "chunkserver/chunk_journal.h"
+#include "chunkserver/chunk_journal_reader.h"
+#include "chunkserver/io_util.h"
+#include "common/fault_injection.h"
+#include "common/log.h"
+#include "common/thread_placement.h"
+#include "protocol/metadata_format.h"
 
 namespace kyte::v2::local {
 struct PhotonChunkMetaCheckpoint::Impl {

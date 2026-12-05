@@ -1,10 +1,10 @@
-#include "kyte/root/consul.h"
+#include "rootserver/consul.h"
 
 #include <curl/curl.h>
 
 #include <memory>
 
-#include "kyte/protocol/http_token.h"
+#include "protocol/http_token.h"
 
 namespace kyte::root {
 Result ConsulRegistration::Validate(const std::string& listen_address) const {

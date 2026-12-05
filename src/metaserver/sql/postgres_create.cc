@@ -1,6 +1,6 @@
 #include "postgres_create.h"
 
-#include "kyte/meta/sql_store.h"
+#include "metaserver/sql_store.h"
 #include "row_codec.h"
 
 namespace kyte::meta::sql {

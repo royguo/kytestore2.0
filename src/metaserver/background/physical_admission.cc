@@ -1,6 +1,6 @@
 #include "physical_admission.h"
 
-#include "kyte/meta/service_options.h"
+#include "metaserver/service_options.h"
 
 namespace kyte::meta {
 PhysicalAdmission::Permit PhysicalAdmission::TryReserve(const Target& target) {

@@ -1,8 +1,8 @@
 #pragma once
 
-#include "kyte/io_deadline.h"
-#include "kyte/protocol/root_rpc.h"
-#include "kyte/root/client.h"
+#include "client/root_client.h"
+#include "common/io_deadline.h"
+#include "protocol/root_rpc.h"
 
 namespace kyte::root {
 struct RootCall {

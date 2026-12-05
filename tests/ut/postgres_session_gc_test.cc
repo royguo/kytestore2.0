@@ -3,7 +3,7 @@
 
 #include "../../src/metaserver/sql/catalog_tasks.h"
 #include "../../src/metaserver/sql/row_codec.h"
-#include "kyte/meta/metadata_gc.h"
+#include "metaserver/metadata_gc.h"
 #include "metaserver_fixture.h"
 #include "postgres_test_hooks.h"
 #include "sql_transactions.h"

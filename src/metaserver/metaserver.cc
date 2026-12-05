@@ -1,12 +1,12 @@
-#include "kyte/metaserver.h"
+#include "metaserver/metaserver.h"
 
 #include <cinttypes>
 
 #include "background/physical_worker.h"
-#include "kytestore/log.h"
-#include "kytestore/system_util.h"
+#include "common/log.h"
+#include "common/system_util.h"
 #ifdef KYTE_META_SQL
-#include "kyte/meta/sql_store.h"
+#include "metaserver/sql_store.h"
 #endif
 
 namespace kyte::v2 {

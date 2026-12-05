@@ -2,9 +2,9 @@
 
 #include <memory>
 
-#include "kyte/protocol/control_socket.h"
-#include "kyte/protocol/native_control.h"
-#include "kytestore/common/text.h"
+#include "common/text.h"
+#include "protocol/control_socket.h"
+#include "protocol/native_control.h"
 #include "root_call.h"
 
 namespace kyte::protocol {

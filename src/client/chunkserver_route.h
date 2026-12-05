@@ -1,8 +1,8 @@
 #pragma once
 #include <photon/thread/thread.h>
 
-#include "kyte/io_deadline.h"
-#include "kytestore/client/chunkserver_client.h"
+#include "client/chunkserver_client.h"
+#include "common/io_deadline.h"
 
 namespace kytestore::client {
 // One route per logical target, shared by its Photon connection lanes on one owner.

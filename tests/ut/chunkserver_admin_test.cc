@@ -1,4 +1,4 @@
-#include "kyte/chunkserver_admin.h"
+#include "service/chunkserver_admin.h"
 
 #include <photon/net/socket.h>
 #include <photon/photon.h>

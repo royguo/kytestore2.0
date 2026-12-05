@@ -1,10 +1,10 @@
 #include "blob_rpc.h"
-#include "kyte/metaserver.h"
-#include "kyte/protocol/control_socket.h"
-#include "kyte/protocol/meta_catalog.h"
-#include "kyte/protocol/meta_heartbeat.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/system_util.h"
+#include "common/fault_injection.h"
+#include "common/system_util.h"
+#include "metaserver/metaserver.h"
+#include "protocol/control_socket.h"
+#include "protocol/meta_catalog.h"
+#include "protocol/meta_heartbeat.h"
 
 namespace kyte::v2 {
 void MetaServer::Handle(int fd) {

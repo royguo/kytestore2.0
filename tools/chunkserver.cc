@@ -1,4 +1,4 @@
-#include "kyte/chunkserver_runner.h"
+#include "service/chunkserver_runner.h"
 #include "version.h"
 int main(int argc, char** argv) {
   if (kytestore::tools::PrintVersion(argc, argv, "kytestore_chunkserver")) return 0;

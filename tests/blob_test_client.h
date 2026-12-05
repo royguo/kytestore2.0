@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <string_view>
 
-#include "kytestore/sdk_status.h"
+#include "kytestore/cpp/status.h"
 
 namespace kytestore::tests {
 

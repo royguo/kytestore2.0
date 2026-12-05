@@ -1,13 +1,13 @@
-#include "kyte/local_chunk.h"
+#include "chunkserver/local_chunk.h"
 
 #include <algorithm>
 #include <cstring>
 #include <exception>
 #include <limits>
 
-#include "kyte/protocol/chunk_header.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/log.h"
+#include "common/fault_injection.h"
+#include "common/log.h"
+#include "protocol/chunk_header.h"
 
 namespace kyte::v2::local {
 // An exception after a possible durable mutation cannot be treated as a clean

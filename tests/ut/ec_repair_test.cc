@@ -4,7 +4,7 @@
 #include <cassert>
 
 #include "ec_repair_oracle.h"
-#include "kyte/protocol/uaw_tail.h"
+#include "protocol/uaw_tail.h"
 
 namespace kytestore::tests::ec_repair {
 using kyte::protocol::RsDecoder;

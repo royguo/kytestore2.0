@@ -1,9 +1,9 @@
-#include "kyte/metastore/options.h"
+#include "metastore/options.h"
 
 #include <charconv>
 
-#include "kyte/config/settings.h"
-#include "kytestore/system_util.h"
+#include "common/settings.h"
+#include "common/system_util.h"
 
 namespace kyte::metastore {
 Result MetaStoreOptions::Validate() const {

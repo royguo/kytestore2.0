@@ -1,11 +1,11 @@
-#include "kyte/meta/metadata_gc.h"
+#include "metaserver/metadata_gc.h"
 
 #include <algorithm>
 #include <chrono>
 
-#include "kyte/meta/creation_authority.h"
-#include "kyte/meta/record_format.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/creation_authority.h"
+#include "metaserver/record_format.h"
 
 namespace kyte::meta {
 static const StoreKey kLeaseKey{Table::GcState};

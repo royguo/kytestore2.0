@@ -2,8 +2,8 @@
 
 #include <map>
 
-#include "kyte/meta/store.h"
-#include "kyte/metastore/sql.h"
+#include "metaserver/store.h"
+#include "metastore/sql.h"
 
 namespace kyte::meta::sql {
 // The PostgreSQL ticket owns its due time and Group membership. Project those indexes through

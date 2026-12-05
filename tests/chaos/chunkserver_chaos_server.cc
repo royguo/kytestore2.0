@@ -12,11 +12,11 @@
 #include <optional>
 #include <thread>
 
-#include "kyte/chunkserver_runner.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/log.h"
-#include "kytestore/memory_budget.h"
-#include "kytestore/system_util.h"
+#include "common/fault_injection.h"
+#include "common/log.h"
+#include "common/memory_budget.h"
+#include "common/system_util.h"
+#include "service/chunkserver_runner.h"
 #ifdef KYTE_HAS_SPDK
 #include <spdk/bdev_module.h>
 #include <spdk/thread.h>

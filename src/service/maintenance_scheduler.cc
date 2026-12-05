@@ -1,4 +1,4 @@
-#include "kyte/maintenance_scheduler.h"
+#include "service/maintenance_scheduler.h"
 
 #include <photon/io/fd-events.h>
 #include <poll.h>
@@ -8,12 +8,12 @@
 
 #include <algorithm>
 
-#include "kyte/chunkserver_options.h"
-#include "kyte/io_util.h"
-#include "kyte/photon_memory.h"
-#include "kytestore/log.h"
-#include "kytestore/memory_budget.h"
-#include "kytestore/thread_placement.h"
+#include "chunkserver/io_util.h"
+#include "common/log.h"
+#include "common/memory_budget.h"
+#include "common/photon_memory.h"
+#include "common/thread_placement.h"
+#include "service/chunkserver_options.h"
 
 namespace kyte::v2::local {
 struct MaintenanceScheduler::Impl {

@@ -1,11 +1,11 @@
-#include "kyte/chunk_repair.h"
+#include "chunkserver/chunk_repair.h"
 
 #include <cstring>
 
-#include "kyte/protocol/chunk_header.h"
-#include "kyte/repair_sources.h"
-#include "kytestore/fault_injection.h"
-#include "kytestore/log.h"
+#include "client/repair_sources.h"
+#include "common/fault_injection.h"
+#include "common/log.h"
+#include "protocol/chunk_header.h"
 
 namespace kyte::v2::local {
 

@@ -3,11 +3,11 @@
 #include <cstring>
 #include <new>
 
+#include "client/client_core.h"
+#include "common/request_context.h"
+#include "common/text.h"
 #include "kytestore/c/client.h"
-#include "kytestore/client/client_core.h"
-#include "kytestore/common/text.h"
-#include "kytestore/protocol/chunk_rpc.h"
-#include "kytestore/request_context.h"
+#include "protocol/chunk_rpc.h"
 #include "sdk_runtime.h"
 
 using kytestore::client::ClientCore;

@@ -1,7 +1,7 @@
 #include "catalog_tasks.h"
 
-#include "kyte/meta/record_format.h"
-#include "kytestore/system_util.h"
+#include "common/system_util.h"
+#include "metaserver/record_format.h"
 
 namespace kyte::meta::sql {
 using metastore::Result;

@@ -4,7 +4,7 @@
 #include <cstdlib>
 #include <new>
 
-#include "kytestore/memory_budget.h"
+#include "common/memory_budget.h"
 
 namespace kytestore::memory {
 class ProcessAllocator {

@@ -1,11 +1,11 @@
-#include "kyte/root/membership.h"
+#include "rootserver/membership.h"
 
 #include <arpa/inet.h>
 
 #include <fstream>
 
-#include "kyte/control/endpoint_pool.h"
-#include "kytestore/system_util.h"
+#include "client/control_endpoint_pool.h"
+#include "common/system_util.h"
 
 namespace kyte::root {
 Result RootService::Discover(ServiceDirectory& view, control::RetryBudget& budget) const {

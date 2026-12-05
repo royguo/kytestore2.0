@@ -5,9 +5,9 @@
 
 #include <memory>
 
-#include "kyte/io_deadline.h"
-#include "kyte/protocol/control_frame.h"
+#include "common/io_deadline.h"
 #include "kytestore/chunk_options.h"
+#include "protocol/control_frame.h"
 
 namespace kyte::protocol {
 class PhotonControlStream {

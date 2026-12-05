@@ -1,7 +1,7 @@
 #include <algorithm>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/protocol/uaw_redo.h"
+#include "metaserver/blob_validation.h"
+#include "protocol/uaw_redo.h"
 
 namespace kyte::meta {
 Status BlobValidation::ValidatePlan(const ChunkPlan& p) {

@@ -8,10 +8,10 @@ target_link_libraries(kytestore_ut PRIVATE kyte_stripe_encoder kyte_recovery_rea
 target_compile_options(kytestore_ut PRIVATE -UNDEBUG)
 target_compile_definitions(kytestore_ut PRIVATE
   KYTE_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}" KYTE_TEST_BUILD_DIR="${PROJECT_BINARY_DIR}"
-  KYTE_TEST_BLOB_SDK="$<TARGET_FILE:kytestore_sdk_cpp>"
+  KYTE_TEST_BLOB_SDK="$<TARGET_FILE:kytestore_sdk>"
   KYTE_TEST_IO_ENGINES="$<BOOL:${KYTE_ENABLE_IO_ENGINE_EXPERIMENTS}>"
   KYTE_TEST_PYTHON="${Python3_EXECUTABLE}" KYTE_TEST_NM="${CMAKE_NM}")
-target_link_libraries(kytestore_ut PRIVATE kytestore_sdk_cpp kyte_metastore kyte_rootserver kyte_metaserver kyte_chunkserver
+target_link_libraries(kytestore_ut PRIVATE kytestore_sdk kyte_metastore kyte_rootserver kyte_metaserver kyte_chunkserver
   kyte_local_chunk kyte_admission kyte_server_config kytestore_process_allocator ${CMAKE_DL_LIBS})
 if(KYTE_ENABLE_PHOTON)
   target_sources(kytestore_ut PRIVATE lifecycle_recovery_test.cc photon_lifecycle_fs_test.cc
@@ -38,6 +38,11 @@ if(KYTE_ENABLE_SPDK)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_SPDK=1 KYTE_TEST_SERVER="$<TARGET_FILE:kytestore_chunkserver>" KYTE_TEST_DEMO="$<TARGET_FILE:kyte_chunk_demo>")
   add_dependencies(kytestore_ut kytestore_chunkserver kyte_chunk_demo chunk_tools)
   target_link_libraries(kytestore_ut PRIVATE kyte_spdk)
+endif()
+add_subdirectory(installed_consumer)
+add_dependencies(kytestore_ut blob_c_consumer blob_cpp_consumer)
+if(TARGET installed_consumer)
+  add_dependencies(kytestore_ut installed_consumer)
 endif()
 add_test(NAME kytestore_ut COMMAND kytestore_ut)
 set_tests_properties(kytestore_ut PROPERTIES TIMEOUT 600 LABELS ut)

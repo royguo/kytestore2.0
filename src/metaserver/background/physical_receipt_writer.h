@@ -5,8 +5,8 @@
 #include <semaphore>
 #include <thread>
 
-#include "kyte/meta/physical_work.h"
-#include "kyte/meta/service_options.h"
+#include "metaserver/physical_work.h"
+#include "metaserver/service_options.h"
 
 namespace kyte::meta {
 // Transfer ownership of at most one page to a blocking SQL session. The coordinator can claim another page for its

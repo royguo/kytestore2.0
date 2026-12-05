@@ -2,12 +2,12 @@
 #include <cassert>
 #include <type_traits>
 
-#include "kyte/meta/blob_validation.h"
-#include "kyte/meta/client.h"
-#include "kyte/meta/foreground_rpc_metrics.h"
-#include "kyte/meta/maintenance.h"
-#include "kyte/protocol/meta_io.h"
-#include "kyte/protocol/openmetrics_counters.h"
+#include "metaserver/blob_validation.h"
+#include "metaserver/client.h"
+#include "metaserver/foreground_rpc_metrics.h"
+#include "metaserver/maintenance.h"
+#include "protocol/meta_io.h"
+#include "protocol/openmetrics_counters.h"
 
 namespace kytestore::tests::metaserver_api {
 using namespace kyte::meta;

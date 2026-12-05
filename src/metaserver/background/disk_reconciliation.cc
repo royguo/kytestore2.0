@@ -1,5 +1,5 @@
-#include "kyte/meta/service.h"
-#include "kytestore/log.h"
+#include "common/log.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 Status Service::ReconcileDisk(const Call& call, const DiskSession& disk, bool& more, uint64_t* retry_after_us) try {

@@ -1,9 +1,9 @@
-#include "../../src/sdk/blob_recovery_read_planner.h"
+#include "sdk/core/blob_recovery_read_planner.h"
 
 #include <cassert>
 
-#include "kyte/protocol/read_sources.h"
-#include "kyte/protocol/uaw_redo.h"
+#include "protocol/read_sources.h"
+#include "protocol/uaw_redo.h"
 
 namespace kytestore::tests::blob_recovery_read_planner {
 using kyte::meta::ReadSlice;

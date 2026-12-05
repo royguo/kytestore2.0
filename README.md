@@ -87,7 +87,7 @@ This example reads two random bytes from an existing Blob with one `MultiPReadAs
 <summary>Complete C++17 example</summary>
 
 ```cpp
-#include <kytestore/sdk.h>
+#include <kytestore/cpp/sdk.h>
 
 #include <future>
 #include <iostream>

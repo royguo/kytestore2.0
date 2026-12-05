@@ -1,13 +1,13 @@
-#include "kyte/chunk_recovery.h"
+#include "chunkserver/chunk_recovery.h"
 
 #include <photon/thread/thread.h>
 
-#include "kyte/photon_chunk_meta_checkpoint.h"
-#include "kyte/photon_memory.h"
-#include "kyte/protocol/chunk_format.h"
-#include "kyte/protocol/metadata_format.h"
-#include "kytestore/log.h"
-#include "kytestore/system_util.h"
+#include "chunkserver/photon_chunk_meta_checkpoint.h"
+#include "common/log.h"
+#include "common/photon_memory.h"
+#include "common/system_util.h"
+#include "protocol/chunk_format.h"
+#include "protocol/metadata_format.h"
 
 namespace kyte::v2::local {
 Result RecoveryInspections::Run(ChunkFS& fs, uint64_t id, ChunkState& state, RecoveryStats& stats, bool& retryable,

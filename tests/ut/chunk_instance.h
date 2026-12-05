@@ -2,7 +2,7 @@
 
 #include <cassert>
 
-#include "kytestore/client/types.h"
+#include "client/types.h"
 
 namespace kytestore::tests {
 template <class Store>

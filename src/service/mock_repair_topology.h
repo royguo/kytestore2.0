@@ -1,7 +1,7 @@
 #pragma once
 #include <map>
 
-#include "kyte/repair_client.h"
+#include "client/repair_client.h"
 
 namespace kyte::v2::local {
 // Optional single-node fixture. Load completes before the server starts;

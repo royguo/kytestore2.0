@@ -6,8 +6,8 @@
 #include <span>
 #include <vector>
 
-#include "kyte/meta/group_claim_policy.h"
-#include "kyte/meta/store.h"
+#include "metaserver/group_claim_policy.h"
+#include "metaserver/store.h"
 #include "physical_admission.h"
 
 namespace kyte::meta {

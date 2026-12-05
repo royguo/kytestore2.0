@@ -1,10 +1,10 @@
-#include "kyte/meta/placement.h"
+#include "metaserver/placement.h"
 
 #include <algorithm>
 #include <tuple>
 
-#include "kyte/meta/arguments.h"
-#include "kytestore/splitmix64.h"
+#include "common/splitmix64.h"
+#include "metaserver/arguments.h"
 
 namespace kyte::meta {
 PlacementPolicy::PlacementPolicy(std::vector<root::LiveDisk> disks) : disks_(std::move(disks)) {

@@ -1,4 +1,4 @@
-#include "kyte/chunkserver_admin.h"
+#include "service/chunkserver_admin.h"
 
 #include <photon/net/socket.h>
 #include <photon/thread/thread.h>
@@ -14,12 +14,12 @@
 #include <set>
 #include <sstream>
 
-#include "kyte/metrics.h"
-#include "kyte/photon_memory.h"
-#include "kyte/protocol/admin_http.h"
-#include "kytestore/common/system_util.h"
-#include "kytestore/common/text.h"
-#include "kytestore/memory_budget.h"
+#include "common/memory_budget.h"
+#include "common/photon_memory.h"
+#include "common/system_util.h"
+#include "common/text.h"
+#include "protocol/admin_http.h"
+#include "service/metrics.h"
 namespace kyte::v2::local {
 class AdminTransport {
  public:

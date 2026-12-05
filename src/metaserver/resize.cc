@@ -1,6 +1,6 @@
 #include <algorithm>
 
-#include "kyte/meta/service.h"
+#include "metaserver/service.h"
 
 namespace kyte::meta {
 std::vector<GroupRecord> Service::ReadReferencedGroups(Transaction& tx, const StorePage& page) {

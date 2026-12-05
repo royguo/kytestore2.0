@@ -5,8 +5,8 @@
 #include <iostream>
 
 #include "chunk_instance.h"
-#include "kyte/spdk_chunk.h"
-#include "kytestore/fault_injection.h"
+#include "chunkserver/spdk_chunk.h"
+#include "common/fault_injection.h"
 namespace kytestore::tests::spdk_fault {
 using namespace kyte::v2::local;
 void Check(const Result& r) {

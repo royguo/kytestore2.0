@@ -1,6 +1,6 @@
-#include "kyte/meta/service.h"
-#include "kyte/protocol/openmetrics_counters.h"
-#include "kytestore/log.h"
+#include "common/log.h"
+#include "metaserver/service.h"
+#include "protocol/openmetrics_counters.h"
 
 namespace kyte::meta {
 void Service::CountWork(const Call& c, const WorkResult& item, const Status& reported, WorkOutcome outcome) {

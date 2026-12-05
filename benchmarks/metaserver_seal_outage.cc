@@ -3,8 +3,8 @@
 #include <iostream>
 #include <thread>
 
-#include "kyte/meta/sql_store.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
+#include "metaserver/sql_store.h"
 
 namespace kytestore::benchmarks::seal {
 static void Check(const auto& status) {

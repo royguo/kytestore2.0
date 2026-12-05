@@ -1,5 +1,5 @@
 #include "data_workload.h"
-#include "kytestore/sdk.h"
+#include "kytestore/cpp/sdk.h"
 
 namespace kytestore::bench {
 class BlobTarget {
