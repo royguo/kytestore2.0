@@ -36,6 +36,7 @@ python3 deploy/aliyun/lab.py bench --approve RUN_ID
 - The shared wall clock sets throughput. Histograms combine all participating SDKs. Each report includes logical GiB/s and calls/s, P50/P99, disk and NIC rates, disk queue depth, CPU-seconds per GiB, sampled memory and physical CS stage latency.
 - Select application concurrency with `--lanes-per-client N` (mini-cluster 4–128, single 1–128). Each lane has one outstanding synchronous operation.
 - Reports from complete runs go under `docs/benchmarks/<mode>/YYYY-MM-DD-HHMMSS-CST.md`. Override the destination with `--report-dir`. Private raw receipts stay in the controller state directory and in `oss://BUCKET/kytestore-lab/RUN_ID/result.json`. Compare matching receipts with `python3 deploy/aliyun/report.py BASELINE.json CURRENT.json`.
+- The [single-host NVMe results](../benchmarks/single/2026-12-05-114605-CST.md) cover the 512 KiB Append and both small-read windows.
 - The [December 5 historical report](../benchmarks/mini-cluster/2026-12-05-013753-CST.md) measured 512 KiB reads. To repeat that workload, use the controller at Git revision `14f2a6b` with `bench --ref d870f85`. The current controller always uses the sizes in the table above.
 
 ## Approval and cleanup
