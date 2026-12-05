@@ -163,7 +163,11 @@ def sample(epoch, windows, cs_ip=None):
             until(min(time.time() + 5, epoch + end))
             samples.append(counters())
             if len(snapshots) < len(stage_times) and time.time() >= stage_times[len(snapshots)]:
-                snapshots.append(scrape_stages(cs_ip, "append" if name == "append" else "read"))
+                # Zero-count histograms are omitted until the next metrics export. Keep seeking
+                # a usable baseline, or retry a missing end sample, within this same workload.
+                stages = scrape_stages(cs_ip, "append" if name == "append" else "read")
+                if stages:
+                    snapshots.append(stages)
         elapsed = time.monotonic() - begin
         last = samples[-1]
         delta = {k: last[k] - first[k] for k in first if k not in ("rss", "available", "cores", "owner")}
