@@ -3,7 +3,7 @@
 #include <iostream>
 #include <thread>
 
-#include "../blob_test_client.h"
+#include "../ut/common/blob_test_client.h"
 #include "blob_chaos.h"
 #include "client/chunk_profile.h"
 

@@ -7,7 +7,7 @@
 #include <stdexcept>
 #include <utility>
 
-#include "../blob_test_client.h"
+#include "../ut/common/blob_test_client.h"
 #include "kytestore/cpp/sdk.h"
 
 namespace kytestore::chaos {

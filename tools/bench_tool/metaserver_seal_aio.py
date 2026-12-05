@@ -13,7 +13,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tests/chaos"))
 from cluster_chaos import Cluster
 from postgres_fixture import private_database
-from with_postgres import TemporaryPostgres
+from temporary_postgres import TemporaryPostgres
 
 
 def outage(cluster, output):

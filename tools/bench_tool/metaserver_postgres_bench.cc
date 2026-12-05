@@ -10,7 +10,7 @@
 #include <thread>
 #include <vector>
 
-#include "../../tests/ut/metaserver_fixture.h"
+#include "../../tests/ut/common/metaserver_fixture.h"
 #include "common/system_util.h"
 #include "metaserver/sql_store.h"
 #include "metastore/sql.h"

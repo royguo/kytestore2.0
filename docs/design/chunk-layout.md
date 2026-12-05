@@ -98,14 +98,14 @@ sequenceDiagram
     end
 ```
 
-The ordinary close path can seal a Writable instance directly. Freezing a settled local tail adds one lifecycle journal record. It leaves the data pages and footer untouched. A repeat with the same identity observes the existing freeze. A different freeze operation ID or writer epoch conflicts. An executing device request retains its IO resources until completion. A freeze that expires waiting for that request supplies no evidence. If the final decision was persisted before the process stopped, the maintainer resumes that exact decision. [Local transitions](../../src/chunkserver/local_chunk.cc) · [Crash and restart tests](../../tests/ut/spdk_recovery_test.cc)
+The ordinary close path can seal a Writable instance directly. Freezing a settled local tail adds one lifecycle journal record. It leaves the data pages and footer untouched. A repeat with the same identity observes the existing freeze. A different freeze operation ID or writer epoch conflicts. An executing device request retains its IO resources until completion. A freeze that expires waiting for that request supplies no evidence. If the final decision was persisted before the process stopped, the maintainer resumes that exact decision. [Local transitions](../../src/chunkserver/local_chunk.cc) · [Crash and restart tests](../../tests/ut/chunkserver/spdk/spdk_recovery_test.cc)
 
 ## Deletion and disk space
 
 A Frozen Chunk rejects Delete while writer recovery owns its final size. If the matching Seal
 decision is durable and the Chunk needs repair, MS can retire that UID even when its footer could
 not be written. Online deletion and journal replay enforce the same rule. The usual two-stage
-deletion then reclaims its SPDK blob. [Lifecycle implementation](../../src/chunkserver/local_chunk.cc) · [Journal replay regression](../../tests/ut/chunk_journal_test.cc)
+deletion then reclaims its SPDK blob. [Lifecycle implementation](../../src/chunkserver/local_chunk.cc) · [Journal replay regression](../../tests/ut/chunkserver/journal/chunk_journal_test.cc)
 
 Foreground Create and nonempty Append stop at `--stop-writing-capacity-rate=90` by default. The option takes an integer percentage from 1 through 100. Use `KYTE_STOP_WRITING_CAPACITY_RATE` at startup or set `stop_writing_capacity_rate` through the loopback admin `/config` endpoint at runtime. A runtime change applies to new admissions and lasts until restart.
 

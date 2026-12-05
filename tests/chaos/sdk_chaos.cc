@@ -5,7 +5,7 @@
 #include <mutex>
 #include <numeric>
 
-#include "../blob_peer_fixture.h"
+#include "../ut/common/blob_peer_fixture.h"
 #include "blob_chaos.h"
 
 namespace kytestore::chaos {

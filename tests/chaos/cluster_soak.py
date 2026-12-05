@@ -18,7 +18,7 @@ import traceback
 from cluster_chaos import Cluster, LAYOUTS
 from postgres_fixture import private_database, sql
 from run_rootserver import wait_placement_disks
-from with_postgres import TemporaryPostgres
+from temporary_postgres import TemporaryPostgres
 
 
 FAULTS = ("restart_rs", "restart_ms", "restart_disk", "slow_disk", "return_disk", "restart_postgres", "disk_and_ms_failover")

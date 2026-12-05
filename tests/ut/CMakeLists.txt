@@ -3,14 +3,51 @@ option(KYTE_TEST_BASIC_ONLY "Run basic and mock module tests without external se
 if(KYTE_TEST_BASIC_ONLY AND (KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION))
   message(FATAL_ERROR "Basic unit tests and database integration tests require separate build directories")
 endif()
-add_executable(kytestore_ut main.cc blob_sdk_test.cc blob_read_map_test.cc metaserver_api_test.cc metastore_test.cc control_endpoint_pool_test.cc root_wire_test.cc lifecycle_test.cc memory_test.cc memory_budget_test.cc log_test.cc crc32c_test.cc server_config_test.cc
-  common_util_test.cc chunk_rpc_queue_test.cc blob_read_planner_test.cc ec_repair_test.cc localkv_test.cc local_chunk_test.cc metadata_test.cc spdk_shutdown_test.cc admission_test.cc)
+add_executable(kytestore_ut
+  chunkserver/spdk/spdk_shutdown_test.cc
+  chunkserver/storage/local_chunk_test.cc
+  chunkserver/storage/localkv_test.cc
+  chunkserver/storage/metadata_test.cc
+  client/chunk_rpc_queue_test.cc
+  client/control_endpoint_pool_test.cc
+  common/creation_probe_handoff.cc
+  common/metaserver_fixture.cc
+  metaserver/id_allocator_test.cc
+  metaserver/meta_rpc_receipt_test.cc
+  metaserver/metadata_gc_test.cc
+  metaserver/metaserver_api_test.cc
+  metaserver/metaserver_group_claim_test.cc
+  metaserver/metaserver_group_decision_test.cc
+  metaserver/metaserver_placement_test.cc
+  metaserver/metaserver_private_group_test.cc
+  metaserver/metaserver_replica_health_test.cc
+  metaserver/metaserver_seal_worker_test.cc
+  metaserver/metaserver_service_test.cc
+  metastore/metastore_test.cc
+  protocol/ec_repair_test.cc
+  protocol/root_wire_test.cc
+  rootserver/directory_host_test.cc
+  runner/main.cc
+  runtime/common_util_test.cc
+  runtime/crc32c_test.cc
+  runtime/dashboard_instance_test.cc
+  runtime/dashboard_log_test.cc
+  runtime/lifecycle_test.cc
+  runtime/log_test.cc
+  runtime/memory_budget_test.cc
+  runtime/memory_test.cc
+  sdk/blob_read_map_test.cc
+  sdk/blob_read_planner_test.cc
+  sdk/blob_recovery_read_planner_test.cc
+  sdk/blob_sdk_test.cc
+  sdk/stripe_encoder_test.cc
+  service/admission_test.cc
+  service/server_config_test.cc
+  service/startup_settings_test.cc
+  transport/control_listener_test.cc)
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
-target_include_directories(kytestore_ut PRIVATE "${KYTE_SYSTEMD_INCLUDE_DIR}")
-target_sources(kytestore_ut PRIVATE control_listener_test.cc dashboard_log_test.cc startup_settings_test.cc metaserver_fixture.cc meta_rpc_receipt_test.cc metaserver_service_test.cc metaserver_private_group_test.cc metaserver_group_decision_test.cc metaserver_seal_worker_test.cc metaserver_group_claim_test.cc id_allocator_test.cc creation_probe_handoff.cc metadata_gc_test.cc metaserver_placement_test.cc
-  metaserver_replica_health_test.cc stripe_encoder_test.cc blob_recovery_read_planner_test.cc)
+target_include_directories(kytestore_ut PRIVATE "${PROJECT_SOURCE_DIR}/tests" "${KYTE_SYSTEMD_INCLUDE_DIR}")
 target_link_libraries(kytestore_ut PRIVATE kyte_stripe_encoder kyte_recovery_read_planner)
-target_sources(kytestore_ut PRIVATE directory_host_test.cc dashboard_instance_test.cc)
 target_compile_options(kytestore_ut PRIVATE -UNDEBUG)
 target_compile_definitions(kytestore_ut PRIVATE
   KYTE_TEST_SOURCE_DIR="${PROJECT_SOURCE_DIR}" KYTE_TEST_BUILD_DIR="${PROJECT_BINARY_DIR}"
@@ -20,15 +57,40 @@ target_compile_definitions(kytestore_ut PRIVATE
 target_link_libraries(kytestore_ut PRIVATE kytestore_sdk kyte_metastore kyte_rootserver kyte_metaserver kyte_chunkserver
   kyte_local_chunk kyte_admission kyte_server_config kytestore_process_allocator ${CMAKE_DL_LIBS})
 if(KYTE_ENABLE_PHOTON)
-  target_sources(kytestore_ut PRIVATE lifecycle_recovery_test.cc photon_lifecycle_fs_test.cc
-    metrics_test.cc maintenance_scheduler_test.cc membership_test.cc
-    recovery_resources_test.cc metadata_recovery_test.cc process_resources_test.cc journal_rotation_test.cc memory_rpc_test.cc
-    chunk_journal_test.cc journal_replay_fault_test.cc photon_read_snapshot_test.cc photon_chunk_meta_checkpoint_test.cc photon_recovery_test.cc
-    chunk_repair_test.cc chunk_scrub_test.cc photon_chain_test.cc aio_owner_audit.cc chunkserver_admin_test.cc photon_admission_test.cc large_io_test.cc
-    ../blob_peer_fixture.cc blob_io_fault_test.cc client_runtime_test.cc sdk_worker_shutdown_test.cc client_parallel_test.cc internal_chunk_client_test.cc client_c_test.c sdk_test.cc)
+  target_sources(kytestore_ut PRIVATE
+    chunkserver/journal/chunk_journal_test.cc
+    chunkserver/journal/journal_replay_fault_test.cc
+    chunkserver/journal/journal_rotation_test.cc
+    chunkserver/journal/metadata_recovery_test.cc
+    chunkserver/journal/photon_chunk_meta_checkpoint_test.cc
+    chunkserver/journal/photon_recovery_test.cc
+    chunkserver/journal/recovery_resources_test.cc
+    chunkserver/storage/chunk_repair_test.cc
+    chunkserver/storage/chunk_scrub_test.cc
+    chunkserver/storage/lifecycle_recovery_test.cc
+    chunkserver/storage/photon_lifecycle_fs_test.cc
+    chunkserver/storage/photon_read_snapshot_test.cc
+    client/client_c_test.c
+    client/client_parallel_test.cc
+    client/client_runtime_test.cc
+    client/internal_chunk_client_test.cc
+    client/sdk_test.cc
+    client/sdk_worker_shutdown_test.cc
+    common/blob_peer_fixture.cc
+    sdk/blob_io_fault_test.cc
+    service/chunkserver_admin_test.cc
+    service/maintenance_scheduler_test.cc
+    service/membership_test.cc
+    service/metrics_test.cc
+    service/process_resources_test.cc
+    transport/aio_owner_audit.cc
+    transport/large_io_test.cc
+    transport/memory_rpc_test.cc
+    transport/photon_admission_test.cc
+    transport/photon_chain_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_PHOTON=1
     KYTE_TEST_CLIENT="$<TARGET_FILE:kytestore_client>")
-  set_source_files_properties(photon_chain_test.cc PROPERTIES COMPILE_DEFINITIONS KYTE_AIO_OWNER_AUDIT=1)
+  set_source_files_properties(transport/photon_chain_test.cc PROPERTIES COMPILE_DEFINITIONS KYTE_AIO_OWNER_AUDIT=1)
   get_filename_component(LIBAIO_LIBRARY_DIR "${LIBAIO_LIBRARY}" DIRECTORY)
   find_path(LIBAIO_INCLUDE_DIR libaio.h HINTS "${LIBAIO_LIBRARY_DIR}/../include" REQUIRED)
   target_include_directories(kytestore_ut PRIVATE "${LIBAIO_INCLUDE_DIR}")
@@ -39,17 +101,26 @@ if(KYTE_ENABLE_PHOTON)
   target_include_directories(kytestore_ut PRIVATE ${SNAPPY_INCLUDE_DIR})
 endif()
 if(TARGET kyte_meta_chunk_control)
-  target_sources(kytestore_ut PRIVATE metaserver_control_disks_test.cc physical_receipt_fault_test.cc)
+  target_sources(kytestore_ut PRIVATE
+    metaserver/metaserver_control_disks_test.cc
+    metaserver/physical_receipt_fault_test.cc)
   target_link_libraries(kytestore_ut PRIVATE kyte_meta_chunk_control)
 endif()
 if(KYTE_ENABLE_SPDK)
-  target_sources(kytestore_ut PRIVATE replica_fixture.cc io_metrics_test.cc dma_request_test.cc spdk_chain_test.cc spdk_recovery_test.cc spdk_scale_test.cc large_io_spdk.cc)
-  set_property(SOURCE spdk_recovery_test.cc APPEND PROPERTY INCLUDE_DIRECTORIES "${SPDK_ROOT}/include" "${PROJECT_SOURCE_DIR}/src/chunkserver")
+  target_sources(kytestore_ut PRIVATE
+    chunkserver/spdk/dma_request_test.cc
+    chunkserver/spdk/io_metrics_test.cc
+    chunkserver/spdk/large_io_spdk.cc
+    chunkserver/spdk/spdk_chain_test.cc
+    chunkserver/spdk/spdk_recovery_test.cc
+    chunkserver/spdk/spdk_scale_test.cc
+    common/replica_fixture.cc)
+  set_property(SOURCE chunkserver/spdk/spdk_recovery_test.cc APPEND PROPERTY INCLUDE_DIRECTORIES "${SPDK_ROOT}/include" "${PROJECT_SOURCE_DIR}/src/chunkserver")
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_SPDK=1 KYTE_TEST_SERVER="$<TARGET_FILE:kytestore_chunkserver>" KYTE_TEST_DEMO="$<TARGET_FILE:kyte_chunk_demo>")
   add_dependencies(kytestore_ut kytestore_chunkserver kyte_chunk_demo chunk_tools)
   target_link_libraries(kytestore_ut PRIVATE kyte_spdk)
 endif()
-add_subdirectory(installed_consumer)
+add_subdirectory(sdk/installed_consumer)
 add_dependencies(kytestore_ut blob_c_consumer blob_cpp_consumer)
 if(TARGET kytestore_java)
   add_dependencies(kytestore_ut kytestore_java)
@@ -68,13 +139,13 @@ add_test(NAME changed_coverage COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE
 add_test(NAME runtime_notices COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/tools/runtime_notices.py")
 set_tests_properties(changed_coverage runtime_notices PROPERTIES LABELS acceptance)
 if(KYTE_ENABLE_FAULT_INJECTION)
-  target_sources(kytestore_ut PRIVATE fault_injection_test.cc)
+  target_sources(kytestore_ut PRIVATE runtime/fault_injection_test.cc)
 endif()
 if(KYTE_ENABLE_FAULT_INJECTION AND KYTE_ENABLE_PHOTON)
-  target_sources(kytestore_ut PRIVATE storage_fault_test.cc)
+  target_sources(kytestore_ut PRIVATE chunkserver/storage/storage_fault_test.cc)
 endif()
 if(KYTE_ENABLE_FAULT_INJECTION AND KYTE_ENABLE_SPDK)
-  target_sources(kytestore_ut PRIVATE spdk_fault_test.cc)
+  target_sources(kytestore_ut PRIVATE chunkserver/spdk/spdk_fault_test.cc)
 endif()
 
 if(KYTE_ENABLE_IO_ENGINE_EXPERIMENTS)
@@ -84,9 +155,9 @@ endif()
 option(KYTE_TEST_MYSQL_INTEGRATION "Run integration cases against an external test MySQL server" OFF)
 option(KYTE_TEST_POSTGRES_INTEGRATION "Run integration cases against a disposable PostgreSQL database" OFF)
 if(KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION)
-  target_sources(kytestore_ut PRIVATE sql_transactions.cc)
+  target_sources(kytestore_ut PRIVATE common/sql_transactions.cc)
   if(KYTE_ENABLE_SPDK)
-    target_sources(kytestore_ut PRIVATE blob_cluster_test.cc)
+    target_sources(kytestore_ut PRIVATE integration/blob_cluster_test.cc)
     add_dependencies(kytestore_ut kytestore_metaserver)
     target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_METASERVER="$<TARGET_FILE:kytestore_metaserver>")
   endif()
@@ -94,7 +165,10 @@ if(KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_ROOTSERVER="$<TARGET_FILE:kytestore_rootserver>")
 endif()
 if(KYTE_ENABLE_POSTGRES)
-  target_sources(kytestore_ut PRIVATE postgres_commit_fault_test.cc root_membership_fault_test.cc inventory_store_test.cc)
+  target_sources(kytestore_ut PRIVATE
+    metastore/postgres_commit_fault_test.cc
+    rootserver/inventory_store_test.cc
+    rootserver/root_membership_fault_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_POSTGRES_DRIVER=1)
 endif()
 if(KYTE_TEST_POSTGRES_INTEGRATION)
@@ -125,7 +199,9 @@ if(KYTE_TEST_POSTGRES_INTEGRATION)
       target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_FIO_TOOL="${PROJECT_BINARY_DIR}/blob_fio" KYTE_TEST_CHUNK_FIO="${PROJECT_BINARY_DIR}/chunk_fio")
     endif()
   endif()
-  target_sources(kytestore_ut PRIVATE postgres_metastore_test.cc postgres_session_gc_test.cc)
+  target_sources(kytestore_ut PRIVATE
+    metastore/postgres_metastore_test.cc
+    metastore/postgres_session_gc_test.cc)
   target_link_libraries(kytestore_ut PRIVATE PostgreSQL::PostgreSQL)
   target_link_options(kytestore_ut PRIVATE -Wl,--wrap=PQgetResult -Wl,--wrap=PQsendQueryParams
     -Wl,--wrap=PQsendPrepare -Wl,--wrap=PQsendQueryPrepared)
@@ -136,6 +212,8 @@ if(KYTE_TEST_MYSQL_INTEGRATION)
     message(FATAL_ERROR "MySQL integration requires KYTE_ENABLE_MYSQL=ON")
   endif()
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_MYSQL_INTEGRATION=1)
-  target_sources(kytestore_ut PRIVATE mysql_metastore_test.cc mysql_ms_test.cc)
+  target_sources(kytestore_ut PRIVATE
+    metastore/mysql_metastore_test.cc
+    metastore/mysql_ms_test.cc)
   target_link_options(kytestore_ut PRIVATE -Wl,--wrap=mysql_query)
 endif()

@@ -9,7 +9,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "tests/ut"))
+sys.path.insert(0, str(ROOT / "tests/ut/integration"))
 sys.path.insert(0, str(ROOT / "deploy/aliyun"))
 from topology import MINI, SINGLE
 from run_rootserver import TEST_SCOPE, membership_cs, running, wait_placement_disks
