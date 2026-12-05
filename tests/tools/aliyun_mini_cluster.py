@@ -1,0 +1,343 @@
+"""Offline regressions for the cloud billing, provisioning and measurement boundaries."""
+
+from contextlib import redirect_stdout
+from decimal import Decimal
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "deploy/aliyun"))
+import cloud
+import report
+import observe
+import lifecycle
+import lab
+import topology as t
+
+
+def plan():
+    run = "a" * 32
+    return dict(profile="test", run=run, stack="kyte-lab-" + run, commit="d" * 40, settings=dict(
+        region=t.REGION, zone=t.ZONE, resource_group="rg-test", image_id="image", bucket="existing-bucket"),
+        budget="52", campaign_budget="100", digests={"server.tar.gz": "a", "mini_cluster_bench": "b", "observe.py": "c"},
+        layout=t.layout(), quote={"hourly_ceiling": "65.8336", "round_ceiling": "51.38"}, lanes=16, sdks=4)
+
+
+class MiniClusterTest(unittest.TestCase):
+    def test_only_default(self):
+        cmd = [sys.executable, str(ROOT / "deploy/aliyun/lab.py"), "bench", "--describe"]
+        out = subprocess.check_output(cmd, text=True)
+        self.assertIn("EC_UAW 4+2", out)
+        for removed in ("single", "large-cluster"):
+            self.assertNotIn(removed, out)
+            self.assertNotEqual(subprocess.run([*cmd, "--mode", removed], capture_output=True).returncode, 0)
+        self.assertEqual(sum(r.count for r in t.ROLES), 13)
+
+    def test_tcp_starts_after_waiting_for_the_shared_clock(self):
+        # A peer has an idle receive timeout. The original sender connected before a 45 s barrier, then
+        # wrote to an already-closed socket. A fake clock advances only at the barrier and on an actual send.
+        import threading
+        now = threading.local()
+        def wait(epoch):
+            now.t = epoch
+        class Socket:
+            def __enter__(self): return self
+            def __exit__(self, *_): pass
+            def sendall(self, _): now.t += 1
+        def connect(*_):
+            self.assertEqual(getattr(now, "t", 0), 100)
+            return Socket()
+        with patch.object(observe, "until", wait), patch.object(observe.socket, "create_connection", connect), \
+                patch.object(observe.time, "time", lambda: now.t):
+            self.assertEqual(observe.send(100, 2, ["loopback"]), 4 * 2 * len(observe.BLOCK))
+
+    def test_large_image_format_can_register_after_small_disk_deadline(self):
+        # Run the actual guest ready command. Advance its 2 s polling clock without making the suite wait.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            readiness = folder / "guest.sh"
+            source = (ROOT / "deploy/aliyun/guest.sh").read_text().replace('work="/var/lib/kyte-lab-$run"',
+                                                                         'work="$TEST_RUN_DIR"')
+            readiness.write_text(source)
+            targets = [f"172.27.1.{i}" for i in range(10,18)]
+            good = ["ms=172.27.1.3:9800", *(f"disk=d{i} node=n{i} cs={ip}:19000 placement=1"
+                                            for i, ip in enumerate(targets))]
+            (folder / "registered").write_text("\n".join(good)+"\n")
+            tools = {"sleep":"n=$(cat ticks); echo $((n+1)) >ticks",
+                     "admin_tool":'if [ "$(cat ticks)" -ge 120 ]; then cat registered; fi'}
+            (folder / "ticks").write_text("0")
+            for name, command in tools.items():
+                mock = folder / name
+                mock.write_text("#!/bin/sh\n"+command+"\n")
+                mock.chmod(0o755)
+            env = dict(os.environ, PATH=tmp+":"+os.environ["PATH"], TEST_RUN_DIR=tmp)
+            subprocess.run(["bash",readiness,"ready","a"*32,"172.27.1.3:9700",*targets],check=True,env=env,timeout=15)
+            self.assertEqual((folder / "ticks").read_text().strip(), "120")
+
+    def test_rtc_thread_rename_preserves_service_rss(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = Path(tmp)
+            program = proc / "kytestore_chunkserver"
+            program.touch()
+            pid = proc / "123"
+            pid.mkdir()
+            (pid / "exe").symlink_to(program)
+            (pid / "comm").write_text("owner-thread")
+            (pid / "statm").write_text("90 13 0 0")
+            self.assertEqual(observe.processes(proc)[0], {program.name: 13 * os.sysconf("SC_PAGE_SIZE")})
+            fields = ["0"] * 37
+            fields[11], fields[12], fields[19], fields[36] = "32", "44", "9999", "3"
+            (pid / "task/123").mkdir(parents=True)
+            (pid / "task/123/stat").write_text("123 (kyte-owner) " + " ".join(fields))
+            self.assertEqual(observe.processes(proc)[1], ("123", 9999, 3, 76))
+            program.unlink()
+            self.assertEqual(observe.processes(proc)[0], {})
+
+    def test_concurrency_sweep_preserves_the_fixed_topology(self):
+        cmd = [sys.executable, ROOT / "deploy/aliyun/lab.py", "bench", "--describe", "--lanes-per-client"]
+        output = subprocess.check_output([*cmd, "24"], text=True)
+        self.assertIn("24 concurrent application lanes across 4 SDK", output)
+        self.assertIn(t.CS.sku, output)
+        self.assertNotEqual(subprocess.run([*cmd, "3"], capture_output=True).returncode, 0)
+
+    def test_owner_load_distinguishes_irq_work_and_a_service_restart(self):
+        first = dict(owner=("41", 500, 0, 300), cores=[(1010, 200, 20)])
+        last = dict(owner=("41", 500, 0, 360), cores=[(1110, 295, 50)])
+        self.assertEqual(observe.owner_load(first, last, 1, 100),
+                         dict(core=0, thread_pct=60.0, core_busy_pct=95.0, softirq_pct=30.0))
+        for identity in (("41", 501, 0, 10), ("41", 500, 1, 361), None):
+            self.assertIsNone(observe.owner_load(first, dict(last, owner=identity), 1, 100))
+
+    def test_baseline_image_is_pinned_before_any_allocation(self):
+        c = cloud.Cloud(plan())
+        def lookup(service, operation, **params):
+            if service == "sts":
+                return {"AccountId": "test"}
+            self.assertEqual((service, operation, params["ImageId"]), ("ecs", "DescribeImages", t.IMAGE_ID))
+            return {"Images": {"Image": [{"ImageId": image} for image in available]}}
+        c.api = Mock(side_effect=lookup)
+        available = ["newer-image"]
+        with self.assertRaisesRegex(cloud.CloudError, "benchmark image"):
+            c.discover()
+        available.append(t.IMAGE_ID)
+        c.discover()
+        self.assertEqual(c.s["image_id"], t.IMAGE_ID)
+        with patch("sys.argv", ["lab", "bench"]), patch.object(lab, "bench") as bench:
+            lab.main()
+            self.assertEqual((bench.call_args.args[0].lanes_per_client, t.SDK_INSTANCES), (16, 4))
+
+    def test_stage_means_use_counter_deltas_with_the_physical_operation_labels(self):
+        def exposition(read_samples, read_seconds):
+            prefix = "kytestore_chunkserver_stage_duration_seconds_"
+            return "\n".join([
+                f'{prefix}sum{{operation="read",stage="backend_io"}} {read_seconds}',
+                f'{prefix}count{{stage="backend_io",operation="read"}} {read_samples}',
+                f'{prefix}count{{stage="receive",operation="append"}} 1000',
+                f'{prefix}sum{{stage="receive",operation="append"}} 30',
+                f'{prefix}bucket{{stage="backend_io",operation="read",le="1"}} 20'])
+        start = observe.stage_counters(exposition(10, 0.01), "read")
+        end = observe.stage_counters(exposition(15, 0.012), "read")
+        self.assertEqual(observe.stage_means(start, end), {"backend_io": {"samples": 5, "mean_us": 400.0}})
+        self.assertEqual(observe.stage_means(end, start), {})
+        self.assertEqual(observe.stage_means(start, start), {})
+        self.assertEqual(observe.stage_means({}, end), {})
+
+    def test_only_complete_benchmarks_get_a_public_report(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / "reports"
+            for partial in ({"status": "failed"}, {"status": "complete", "network_error": "unavailable"}):
+                self.assertIsNone(report.write(destination, plan(), partial))
+            self.assertFalse(destination.exists())
+
+    def test_verified_report_distinguishes_cluster_rates_from_physical_chunk_latency(self):
+        p = plan()
+        row = dict(epoch=1, seconds=2, ops=2, bins_us=[2]+[0]*31, interval_ops=[2]+[0]*29, errors=0, late=0)
+        phases = {k: {h: dict(row, phase=k) for h in t.labels(t.CLIENT)} for k in report.SCENARIOS}
+        counts = dict(rx=0, tx=1e9, read_bytes=2**30, write_bytes=0, reads=1000, writes=0,
+                      io_busy_pct=10, avg_queue=1, cpu_busy_pct=25)
+        telemetry = {h: {phase: dict(counts) for phase in phases} for role in t.ROLES for h in t.labels(role)}
+        telemetry["cs1"]["append"]["stages"] = {"backend_io": {"mean_us": 42.5, "samples": 10}}
+        receipt = dict(status="complete", started="2026-12-04T17:37:53Z", phases=phases, telemetry=telemetry,
+                       environment={"zone": t.ZONE, "image": t.IMAGE_ID},
+                       network={h: {"epoch": 1, "seconds": 1, "bytes": 1e9} for h in t.labels(t.CLIENT)})
+        with tempfile.TemporaryDirectory() as tmp:
+            path = report.write(tmp, p, receipt)
+            self.assertEqual(path.name, "2026-12-05-013753-CST.md")
+            body = path.read_text()
+            self.assertIn("16 SDK instances, 64 synchronous lanes", body)
+            self.assertEqual(body.count("4 clients × 4 SDKs"), 3)
+            self.assertIn("| 0.00 / 32.00 | 0.00 / 64.00 | 8.000 / 0.000 | 8.00 / 0.00 |", body)
+            self.assertIn("| 42.50 / — | — |", body)
+            phases["pread"]["client1"]["errors"] = 1
+            with self.assertRaisesRegex(ValueError, "failed or zero"):
+                report.write(tmp, p, receipt)
+
+    def test_discounted_quote_includes_boot_and_bid_cap(self):
+        c = cloud.Cloud(plan())
+        def price(service, operation, **params):
+            sku = params.get("InstanceType")
+            amount = {None: ".084", t.CS.sku: "4.3142", t.CONTROL.sku: ".9212", t.CLIENT.sku: "7.4442"}[sku]
+            return {"PriceInfo": {"Price": dict(Currency="CNY", TradePrice=amount, OriginalPrice="99")}}
+        c.api = Mock(side_effect=price)
+        quote = c.quote(52)
+        self.assertEqual(quote["hourly"], "65.2116")
+        self.assertEqual(quote["round_ceiling"], "51.38")
+        with self.assertRaises(ValueError):
+            c.quote(51)
+        for value in ("NaN", "Infinity", "-1"):
+            with self.assertRaises(ValueError):
+                t.money(value)
+
+    def test_quantity_dryrun_and_real_all_or_nothing(self):
+        c = cloud.Cloud(plan())
+        network = dict(Subnet="v", Group="g")
+        c.api = Mock(side_effect=cloud.CloudError("ErrorCode: DryRunOperation"))
+        c.launch(t.CS, network, 6000, True)
+        self.assertEqual(c.api.call_args.kwargs["Amount"], 1)
+        c.api = Mock(return_value={"InstanceIdSets": {"InstanceIdSet": list(map(str, range(8)))}})
+        c.launch(t.CS, network, 6000, False)
+        req = c.api.call_args.kwargs
+        self.assertEqual((req["Amount"], req["MinAmount"], req["AutoReleaseTime"]), (8, 8, t.stamp(6000)))
+        self.assertEqual(req["InternetMaxBandwidthOut"], 0)
+        self.assertFalse(any(key.startswith("DataDisk") for key in req))
+        c.api = Mock(side_effect=cloud.CloudError("InsufficientStock"))
+        with self.assertRaisesRegex(cloud.CloudError, "InsufficientStock"):
+            c.launch(t.CLIENT, network, 6000, True)
+
+    def test_release_guard_across_a_billing_hour(self):
+        for start in range(0,3600):
+            end = t.release_deadline(start)
+            hourly_minimum = max(0,120 - end%3600) if end//3600 != start//3600 and end%3600 else 0
+            self.assertLessEqual(end-start+hourly_minimum, t.WALL_MINUTES*60)
+            self.assertGreater(end-start, 40*60)
+
+    def test_nvme_is_required_before_the_guest_formats_anything(self):
+        boot = dict(Type="system", Category="cloud_essd", Size=40, PerformanceLevel="PL1",
+                    DeleteWithInstance=True, DiskId="boot")
+        nvme = dict(Type="data", Category="local_ssd_pro", Size=1788)
+        self.assertEqual(cloud.Cloud.check_disks(t.CS, [boot,nvme]), "boot")
+        with self.assertRaises(cloud.CloudError):
+            cloud.Cloud.check_disks(t.CS, [boot])
+        with self.assertRaises(cloud.CloudError):
+            cloud.Cloud.check_disks(t.CS, [boot,dict(nvme,Category="cloud_essd")])
+        with self.assertRaises(cloud.CloudError):
+            cloud.Cloud.check_disks(t.CLIENT, [boot,nvme])
+
+    def test_guest_finds_the_nvme_when_linux_swaps_device_order(self):
+        # Exercise only discovery. Never invoke a filesystem or partitioning command in this test.
+        source = (ROOT / "deploy/aliyun/guest.sh").read_text()
+        function = source[source.index("local_nvme_device()"):source.index("mount_test_disk()")]
+        gib = 2**30
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for name,body in {"findmnt":'echo 259:3',
+                              "lsblk":'case "$1" in -snrpo) echo "$ROOT_DEVICE";; -dnbrpo) cat "$DEVICE_LIST";; *) exit 2;; esac'}.items():
+                path = folder / name
+                path.write_text("#!/bin/sh\n"+body+"\n")
+                path.chmod(0o755)
+            for boot,data in (("/dev/nvme0n1","/dev/nvme1n1"),("/dev/nvme1n1","/dev/nvme0n1")):
+                devices = folder / "disks"
+                env = dict(os.environ,PATH=tmp+":"+os.environ["PATH"],ROOT_DEVICE=boot,DEVICE_LIST=str(devices))
+                devices.write_text(f"{boot} disk {40*gib}\n{data} disk {1788*gib}\n")
+                cmd = ["bash","-c",function + "\nlocal_nvme_device 1788"]
+                self.assertEqual(subprocess.check_output(cmd,env=env,text=True).strip(),data)
+                with devices.open("a") as out:
+                    out.write(f"/dev/nvme2n1 disk {1788*gib}\n")
+                self.assertNotEqual(subprocess.run(cmd,env=env,capture_output=True).returncode,0)
+
+    def test_deleted_ros_tombstone_and_foreign_stack(self):
+        p = plan()
+        p["stack_id"] = "same"
+        c = cloud.Cloud(p)
+        row = dict(StackId="same", StackName=p["stack"], Status="DELETE_COMPLETE")
+        c.api = Mock(return_value=row)
+        self.assertIsNone(c.net())
+        row["StackName"] = "somebody-else"
+        with self.assertRaises(cloud.CloudError):
+            c.net()
+
+    def test_private_bucket_creation(self):
+        c = cloud.Cloud(plan())
+        xml = ("<BucketInfo><Bucket><Name>existing-bucket</Name><Location>oss-cn-hangzhou</Location>"
+               "<AccessControlList><Grant>private</Grant></AccessControlList></Bucket></BucketInfo>")
+        c.command = Mock(side_effect=[cloud.CloudError("NoSuchBucket"), "", xml])
+        c.bucket()
+        create = c.command.call_args_list[1].args[0]
+        self.assertIn("--create-bucket-configuration", create)
+        self.assertNotIn("--storage-class", create)
+        c.command = Mock(return_value=xml.replace("private", "public-read"))
+        with self.assertRaises(cloud.CloudError):
+            c.bucket()
+
+    def test_failed_second_role_releases_first_and_archives(self):
+        p = plan()
+        c = Mock()
+        c.quote.return_value = p["quote"]
+        c.launch.side_effect = [[], [], [], ["first"], cloud.CloudError("quota")]
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()):
+            folder = Path(tmp)
+            with self.assertRaisesRegex(cloud.CloudError, "quota"):
+                lifecycle.execute(p, folder, folder / "budget.json", c)
+            c.release.assert_called_once()
+            result = lifecycle.load(folder / "result.json")
+            self.assertEqual(result["status"], "failed")
+            self.assertTrue(result["release_verified"])
+            self.assertEqual(c.upload.call_args.args[1], "result.json")
+            self.assertLessEqual(t.money(lifecycle.load(folder / "budget.json")[p["run"]]), t.money("51.38"))
+
+    def test_budget_blocks_retry_until_verified_settlement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "budget.json"
+            lifecycle.reserve(path, "first", "51.38", "100")
+            with self.assertRaisesRegex(ValueError, "exhausted"):
+                lifecycle.reserve(path, "second", "51.38", "100")
+            lifecycle.reserve(path, "first", "7.38", "100", settle=True)
+            lifecycle.reserve(path, "second", "51.38", "100")
+            self.assertEqual(sum(map(Decimal, lifecycle.load(path).values())), Decimal("58.76"))
+
+    def test_cross_client_eofs_include_late_acks_and_detect_a_missing_blob(self):
+        writers = {"a": {"ops": 43, "late": 1, "errors": 0}, "b": {"ops": 40, "late": 2, "errors": 0}}
+        reads = {"a": {"published_blocks": 42, "errors": 0}, "b": {"published_blocks": 44, "errors": 0}}
+        lifecycle.check_published(writers, reads, ["a", "b"])
+        reads["b"]["published_blocks"] -= 1
+        with self.assertRaisesRegex(cloud.CloudError, "acknowledged appends"):
+            lifecycle.check_published(writers, reads, ["a", "b"])
+
+    def test_invalid_receipt_cannot_pass(self):
+        r = dict(ops=4, bins_us=[4] + [0]*31, interval_ops=[4] + [0]*29)
+        self.assertEqual(lifecycle.receipt(json.dumps(r)), r)
+        r["ops"] = 5
+        with self.assertRaises(ValueError):
+            lifecycle.receipt(json.dumps(r))
+
+    def test_report_uses_one_wall_clock_and_a_combined_histogram(self):
+        row = dict(epoch=10, seconds=5, phase="append", ops=10, late=2, errors=0,
+                   bins_us=[0,10]+[0]*30, interval_ops=[0]*5+[10]+[0]*24)
+        rows = {f"client{i+1}": dict(row) for i in range(4)}
+        stats = report.summary(rows)
+        self.assertEqual((stats["ops"], stats["p99"], stats["late"]), (40, 2, 8))
+        self.assertEqual(stats["gib_s"], 40 * t.STRIPE / (5 * 2**30))
+        rows["client1"]["epoch"] = 11
+        with self.assertRaises(ValueError):
+            report.summary(rows)
+
+    def test_regressions_compare_like_environments(self):
+        row = dict(epoch=1, seconds=2, phase="append", ops=2, bins_us=[2]+[0]*31,
+                   interval_ops=[2]+[0]*29, errors=0, late=0)
+        phases = {k: {f"client{i+1}": dict(row,phase=k) for i in range(4)} for k in ("append","pread","repeat")}
+        baseline = dict(workload=t.layout(), environment={"zone":t.ZONE}, status="complete", phases=phases)
+        self.assertIn("+0.00%", report.compare(baseline,baseline))
+        for invalid in (dict(baseline,status="failed"), dict(baseline,environment={"zone":"elsewhere"})):
+            with self.assertRaises(ValueError):
+                report.compare(baseline,invalid)
+
+
+if __name__ == "__main__":
+    unittest.main()

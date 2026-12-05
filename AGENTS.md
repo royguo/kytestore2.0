@@ -8,7 +8,7 @@ Use PostgreSQL for local development and routine CI. Add compatibility with earl
 
 Start each commit subject and pull/merge request title with a bracketed change type and an English imperative summary, such as `[perf] Batch Chunk Group catalog writes`. See the contribution guide for common types.
 
-Push to Git remotes only after 21:00 Asia/Shanghai. Local commits and merges can proceed throughout the day.
+Use Asia/Shanghai time for remote pushes. On weekdays, push after 21:00. On Saturdays and Sundays, push at any time. Local commits and merges can proceed throughout the week.
 
 Cover every reproduced development defect with a regression that runs in the standard unit suite. Place module cases in `tests/ut/` and operator-tool cases in `tests/tools/`. Assert the observable failure and recovery. Prefer deterministic inputs, a controlled clock or fault injection for timing and I/O failures.
 

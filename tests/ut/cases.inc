@@ -1,3 +1,7 @@
+UT_CASE(aliyun_mini_cluster, Basic)
+#ifdef KYTE_TEST_MINI_CLUSTER_DRIVER
+UT_CASE(mini_cluster_io, Basic)
+#endif
 UT_CASE(blob_sdk, Basic)
 UT_CASE(blob_read_map, Basic)
 UT_CASE(blob_read_planner, Basic)

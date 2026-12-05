@@ -28,6 +28,16 @@ RocksDB and Object are reserved SDK extension points for database files and obje
 
 The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. [System design and guides](docs/design/README.md)
 
+## Benchmarks
+
+| Role | Alibaba Cloud instances | Deployment |
+|---|---|---|
+| Storage | 8 × `ecs.i5.2xlarge` (8 vCPU, 64 GiB each) | One ChunkServer per local NVMe SSD, 20 Gbit/s per host |
+| Clients | 4 × `ecs.c9ae.24xlarge` (96 vCPU, 192 GiB each) | 4 clients × 4 SDKs, 50 Gbit/s per host |
+| Control | 1 × `ecs.g8i.4xlarge` (16 vCPU, 64 GiB) | RootServer, MetaServer and PostgreSQL on tmpfs |
+
+With EC_UAW 4+2 and 512 KiB I/O, the four clients sustained **8.631 GiB/s sequential append** and **15.919 GiB/s random read** over separate five-minute windows. A fresh-SDK read replay reached **15.779 GiB/s**. [Full report (2026-12-05)](docs/benchmarks/mini-cluster/2026-12-05-013753-CST.md) · [Reproduce the benchmark](docs/design/aliyun-lab.md) · [Local workloads](tests/README.md#benchmarks)
+
 ## Build from source
 
 From the repository root on Linux, use `build.sh` to create a release package in `output/`. The default toolchain is Clang with libc++. [One-time dependency setup](docs/design/build.md#prepare-a-linux-build)
@@ -108,10 +118,6 @@ int main(int argc, char** argv) {
 ## Limitations
 
 A Blob has one active writer, a name of 1–1,024 bytes and up to 128 GiB of retained data. An Append or PRead accepts up to 64 MiB. MultiPRead accepts up to 128 ranges totaling 64 MiB. [SDK contracts](docs/design/sdk.md)
-
-## Benchmarks
-
-Run the workload drivers against your storage configuration. The test guide includes the commands and describes the workloads. [Benchmark instructions](tests/README.md#benchmarks)
 
 ## Contributing
 

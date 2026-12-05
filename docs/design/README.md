@@ -10,6 +10,7 @@
 | [Replica repair](replica-repair.md) | Selecting a repair operation, validating its source and publishing the result |
 | [Chunk operations toolkit](chunk-tools.md) | Online status, replica checks, manual repair and read-only offline metadata inspection |
 | [Observability](observability.md) | Metrics collection and delivery, periodic log summaries and per-request timing |
+| [Alibaba Cloud benchmark](aliyun-lab.md) | Quote, run, measure and release the private mini-cluster |
 | [Common utilities](common.md) | Shared logging, bounded text formatting and clock conventions for service and SDK code |
 | [Control-plane metastore](metastore.md) | Connection pool, transaction outcomes and schema deployment |
 | [RootServer](rootserver.md) | Cluster provisioning, SDK bootstrap, service discovery, disk leases and address resolution |

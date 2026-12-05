@@ -51,6 +51,20 @@ int Command(std::vector<std::string> args) {
     if (errno != EINTR) return 1;
   return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
+namespace aliyun_mini_cluster {
+int Entry(int, char**) {
+  return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/tools/aliyun_mini_cluster.py"});
+}
+}  // namespace aliyun_mini_cluster
+#ifdef KYTE_TEST_MINI_CLUSTER_DRIVER
+namespace mini_cluster_io {
+int Entry(int, char**) {
+  const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/";
+  return Command({KYTE_TEST_PYTHON, path + "ut/postgres_fixture.py", KYTE_TEST_PYTHON,
+                  path + "tools/mini_cluster_io.py", KYTE_TEST_BUILD_DIR, KYTE_TEST_MINI_CLUSTER_DRIVER});
+}
+}  // namespace mini_cluster_io
+#endif
 #ifdef KYTE_TEST_POSTGRES_INTEGRATION
 namespace rootserver_process {
 int Entry(int, char**) {
