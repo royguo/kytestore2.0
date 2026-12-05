@@ -554,7 +554,64 @@ void DamageEvidence() {
   for (uint64_t i = 11; i < 32; i += 2) state.RecordDamage(PageChecksum, i);
   Check((state.damage->reasons & UnknownRange) && !state.damage->count, "fragmentation falls back to whole repair");
 }
+static void VerifyIdentityBeforeRead() {
+  class Disk final : public MemoryFS {
+   public:
+    Result InspectChunk(uint64_t id, ChunkState& observed, RecoveryStats&, bool& retry, ChunkInspection) override {
+      ++inspections;
+      retry = false;
+      return inspect(id, observed);
+    }
+    unsigned inspections = 0;
+    std::function<Result(uint64_t, ChunkState&)> inspect;
+  };
+  enum class Change { Healthy, Retry, Replacement, Shorter, Broken };
+  for (const auto change : {Change::Healthy, Change::Retry, Change::Replacement, Change::Shorter, Change::Broken}) {
+    MemoryLocalKV kv;
+    Disk disk;
+    LocalChunkStore store(kv, disk);
+    assert(store.Create(81).ok());
+    ChunkState original;
+    assert(store.Stat(81, original).ok());
+    assert(store.Append(81, original.unique_id, 0, "snapshot").ok() && kv.Get(81, original).ok());
+    original.verify_read_identity = true;
+    assert(kv.Put(81, original).ok());
+    disk.inspect = [&](uint64_t id, ChunkState& inspected) -> Result {
+      assert(id == 81 && inspected.unique_id == original.unique_id);
+      if (change == Change::Retry && disk.inspections == 1) return {Code::kBusy, "disk inspecting"};
+      if (change == Change::Broken) inspected.SetStatus(ChunkStatus::BrokenNotAvailable);
+      if (change == Change::Replacement || change == Change::Shorter) {
+        auto replacement = original;
+        if (change == Change::Replacement)
+          ++replacement.unique_id;
+        else
+          replacement.length = 2;
+        assert(kv.Put(id, replacement).ok());
+      }
+      return {};
+    };
+    std::string bytes = "old";
+    auto read = store.Read(81, 0, 8, bytes);
+    if (change == Change::Retry) {
+      assert(read.code == Code::kBusy && bytes.empty());
+      assert(kv.Get(81, original).ok() && original.verify_read_identity);
+      read = store.Read(81, 0, 8, bytes);
+    }
+    if (change == Change::Healthy || change == Change::Retry) {
+      assert(read.ok() && bytes == "snapshot");
+      auto verified = disk.inspections;
+      assert(kv.Get(81, original).ok() && !original.verify_read_identity);
+      assert(store.Read(81, 2, 3, bytes).ok() && bytes == "aps" && disk.inspections == verified);
+    } else {
+      const auto wanted = change == Change::Broken        ? Code::kChunkBroken
+                          : change == Change::Replacement ? Code::kConflict
+                                                          : Code::kReadPastEnd;
+      assert(read.code == wanted && bytes.empty());
+    }
+  }
+}
 int Entry(int, char**) {
+  VerifyIdentityBeforeRead();
   WriteCompletionAndRestart();
   WriteWatermark();
   DamageEvidence();

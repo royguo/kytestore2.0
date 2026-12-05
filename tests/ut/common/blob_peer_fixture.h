@@ -58,6 +58,7 @@ class BlobPeers {
   std::string RootAddress() const { return "127.0.0.1:" + std::to_string(root_.port()); }
   bool OperationChanged() const { return operation_changed_.load(); }
   unsigned Hits() const { return hits_.load(); }
+  unsigned RemovalCalls() const { return removals_.load(); }
   unsigned AppendCalls(size_t disk) const { return append_calls_.at(disk).load(); }
   unsigned ReadMapRequests() const { return map_reads_.load(); }
   void Recover() { enabled_ = false; }

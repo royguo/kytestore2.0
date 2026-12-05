@@ -288,7 +288,8 @@ Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, c
         !(cleanup.creation_tag && r.code == Code::kConflict))
       return status(r);
     const auto uid = cleanup.creation_tag && r.ok() ? info.unique_id : slot.unique_id;
-    const bool absent = !r.ok() || !uid || info.unique_id != uid;
+    const bool absent =
+        !r.ok() || !uid || info.unique_id != uid || info.disposition == kytestore::ChunkStatus::LogicalDeleted;
     if (!absent) {
       if (info.disposition.phase == kytestore::ChunkPhase::Frozen) {
         if (!cleanup.final_seal || cleanup.final_seal->freeze != info.freeze)

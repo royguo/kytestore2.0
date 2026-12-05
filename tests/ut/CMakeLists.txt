@@ -74,10 +74,12 @@ if(KYTE_ENABLE_PHOTON)
     chunkserver/storage/photon_lifecycle_fs_test.cc
     chunkserver/storage/photon_read_snapshot_test.cc
     chunkserver/storage/replica_install_fault_test.cc
+    client/chunk_client_contract_test.cc
     client/client_c_test.c
     client/client_parallel_test.cc
     client/client_runtime_test.cc
     client/internal_chunk_client_test.cc
+    client/meta_repair_topology_test.cc
     client/repair_tail_fault_test.cc
     client/sdk_test.cc
     client/sdk_worker_shutdown_test.cc
@@ -85,6 +87,8 @@ if(KYTE_ENABLE_PHOTON)
     sdk/blob_io_fault_test.cc
     sdk/private_group_fault_test.cc
     service/chunkserver_admin_test.cc
+    service/chunkserver_host_fault_test.cc
+    service/repair_topology_file_test.cc
     service/maintenance_scheduler_test.cc
     service/membership_test.cc
     service/metrics_encoding_test.cc
@@ -102,7 +106,7 @@ if(KYTE_ENABLE_PHOTON)
   get_filename_component(LIBAIO_LIBRARY_DIR "${LIBAIO_LIBRARY}" DIRECTORY)
   find_path(LIBAIO_INCLUDE_DIR libaio.h HINTS "${LIBAIO_LIBRARY_DIR}/../include" REQUIRED)
   target_include_directories(kytestore_ut PRIVATE "${LIBAIO_INCLUDE_DIR}")
-  target_link_options(kytestore_ut PRIVATE -Wl,--wrap=io_submit -Wl,--wrap=io_getevents
+  target_link_options(kytestore_ut PRIVATE -Wl,--wrap=io_setup -Wl,--wrap=io_destroy -Wl,--wrap=io_submit -Wl,--wrap=io_getevents
     -Wl,--wrap=libaio_pread -Wl,--wrap=libaio_pwrite)
   target_link_libraries(kytestore_ut PRIVATE kyte_file_chunk kytestore_client_core kytestore_client)
   target_link_libraries(kytestore_ut PRIVATE kyte_metrics_proto ${SNAPPY_LIBRARY})
@@ -111,7 +115,10 @@ endif()
 if(TARGET kyte_meta_chunk_control)
   target_sources(kytestore_ut PRIVATE
     metaserver/metaserver_control_disks_test.cc
-    metaserver/physical_receipt_fault_test.cc)
+    metaserver/physical_disk_contract.cc
+    metaserver/physical_receipt_fault_test.cc
+    sdk/blob_queue_contract.cc
+    sdk/blob_publication_test.cc)
   target_link_libraries(kytestore_ut PRIVATE kyte_meta_chunk_control)
 endif()
 if(KYTE_ENABLE_SPDK)
@@ -153,7 +160,7 @@ if(KYTE_ENABLE_FAULT_INJECTION AND KYTE_ENABLE_PHOTON)
   target_sources(kytestore_ut PRIVATE chunkserver/storage/storage_fault_test.cc)
 endif()
 if(KYTE_ENABLE_FAULT_INJECTION AND KYTE_ENABLE_SPDK)
-  target_sources(kytestore_ut PRIVATE chunkserver/spdk/spdk_fault_test.cc)
+  target_sources(kytestore_ut PRIVATE chunkserver/spdk/spdk_fault_test.cc chunkserver/spdk/spdk_mapping_fault_test.cc)
 endif()
 
 if(KYTE_ENABLE_IO_ENGINE_EXPERIMENTS)
@@ -174,9 +181,14 @@ if(KYTE_TEST_POSTGRES_INTEGRATION OR KYTE_TEST_MYSQL_INTEGRATION)
 endif()
 if(KYTE_ENABLE_POSTGRES)
   target_sources(kytestore_ut PRIVATE
+    metaserver/sql_catalog_store_test.cc
+    metaserver/sql_task_response_test.cc
     metaserver/sql_transaction_fault_test.cc
     metastore/postgres_commit_fault_test.cc
+    metastore/postgres_catalog_contract.cc
+    metastore/schema_response_test.cc
     rootserver/inventory_store_test.cc
+    rootserver/sql_directory_contract.cc
     rootserver/root_membership_fault_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_POSTGRES_DRIVER=1)
 endif()

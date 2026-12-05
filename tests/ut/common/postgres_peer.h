@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstdint>
 #include <functional>
+#include <map>
 
 #include "metastore/sql.h"
 #include "protocol/control_listener.h"
@@ -18,12 +19,14 @@ struct Reply {
   kyte::metastore::SqlRows rows;  // Nullable text cells for SELECT.
   std::string sqlstate;           // Nonempty sends ErrorResponse instead of CommandComplete.
   bool disconnect = false;        // Close after receiving Execute, before returning its outcome.
+  uint32_t column_type = 25;      // PostgreSQL OID for every result column (text by default).
+  bool binary = false;            // Use wire bytes for a binary-format result.
 };
 class Peer {
  public:
   using Script = std::function<Reply(std::string_view, const Parameters&)>;
-  explicit Peer(Script script) : script_(std::move(script)) {
-    assert(listener_.Start("127.0.0.1", 0, 1, [this](int fd, unsigned) { Serve(fd); }).ok());
+  explicit Peer(Script script, unsigned workers = 1) : script_(std::move(script)) {
+    assert(listener_.Start("127.0.0.1", 0, workers, [this](int fd, unsigned) { Serve(fd); }).ok());
   }
   kyte::metastore::MetaStoreOptions Options() const {
     kyte::metastore::MetaStoreOptions options;
@@ -33,6 +36,7 @@ class Peer {
     return options;
   }
   std::atomic<unsigned> connections{0};
+  std::atomic<unsigned> prepared{0};  // Named Parse requests received across all sessions.
 
  private:
   using IoDeadline = kyte::v2::local::IoDeadline;
@@ -62,9 +66,14 @@ class Peer {
     body.resize(length - 4);
     return Socket::Transfer(fd, body, false, deadline);
   }
+  static std::string Name(std::string_view& body) {
+    const auto end = body.find('\0');
+    assert(end != body.npos);
+    std::string name(body.substr(0, end));
+    body.remove_prefix(end + 1);
+    return name;
+  }
   static Parameters Bind(std::string_view body) {
-    assert(body.starts_with(std::string_view("\0\0", 2)));
-    body.remove_prefix(2);  // Unnamed portal and statement.
     const auto formats = Take<uint16_t>(body);
     assert(body.size() >= 2U * formats);
     body.remove_prefix(2U * formats);
@@ -78,18 +87,19 @@ class Peer {
     }
     return args;
   }
-  static void Rows(std::string& response, const kyte::metastore::SqlRows& rows) {
+  static void Rows(std::string& response, const Reply& reply) {
+    const auto& rows = reply.rows;
     const auto fields = rows.front().size();
     std::string description;
     Word(description, fields, 2);
     for (size_t i = 0; i < fields; ++i) {
       description += std::string("value") + '\0';
-      Word(description, 0, 4);   // Table OID.
-      Word(description, 0, 2);   // Attribute index.
-      Word(description, 25, 4);  // TEXTOID.
+      Word(description, 0, 4);  // Table OID.
+      Word(description, 0, 2);  // Attribute index.
+      Word(description, reply.column_type, 4);
       Word(description, UINT16_MAX, 2);
       Word(description, UINT32_MAX, 4);
-      Word(description, 0, 2);  // Text format.
+      Word(description, reply.binary, 2);
     }
     Message(response, 'T', description);
     for (const auto& cells : rows) {
@@ -126,28 +136,47 @@ class Peer {
     if (!Socket::Transfer(fd, response, true, deadline)) return;
     char transaction = 'I';
     std::string sql;
+    std::map<std::string, std::string> statements;
+    bool parsed = false, executed = false;
     Parameters args;
     for (;;) {
       char type;
       if (!Socket::Transfer(fd, {&type, 1}, false, deadline) || !Body(fd, deadline, body) || type == 'X') return;
+      std::string_view input(body);
       if (type == 'P') {
-        assert(body.starts_with('\0') && body.find('\0', 1) != std::string::npos);
-        sql = body.c_str() + 1;
+        const auto name = Name(input);
+        sql = Name(input);
+        statements[name] = sql;
+        if (!name.empty()) ++prepared;
+        parsed = true;
       }
-      if (type == 'B') args = Bind(body);
+      if (type == 'B') {
+        assert(Name(input).empty());
+        sql = statements.at(Name(input));
+        args = Bind(input);
+      }
+      if (type == 'E') executed = true;
       if (type != 'S') continue;
+      response.clear();
+      if (parsed) Message(response, '1', {});
+      parsed = false;
+      if (!executed) {
+        Message(response, 'Z', {&transaction, 1});
+        if (!Socket::Transfer(fd, response, true, deadline)) return;
+        continue;
+      }
+      executed = false;
       if (sql.starts_with("BEGIN ")) transaction = 'T';
       if (sql == "COMMIT" || sql == "ROLLBACK") transaction = 'I';
       auto reply = script_(sql, args);
       if (reply.disconnect) return;
-      response.clear();
-      Message(response, '1', {});
       Message(response, '2', {});
+      if (sql == "DISCARD ALL" && reply.sqlstate.empty()) statements.clear();
       if (reply.sqlstate.empty()) {
         if (reply.rows.empty())
           Message(response, 'n', {});
         else
-          Rows(response, reply.rows);
+          Rows(response, reply);
         Message(response, 'C', reply.tag + '\0');
       } else {
         if (transaction == 'T') transaction = 'E';

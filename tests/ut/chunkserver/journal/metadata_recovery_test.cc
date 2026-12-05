@@ -12,6 +12,7 @@
 #include "common/memory_budget.h"
 #include "protocol/metadata_format.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 
 namespace kytestore::tests::metadata_recovery {
 using namespace kyte::v2::local;
@@ -191,7 +192,7 @@ class MetadataRecoveryTest {
   }
 };
 int Entry(int argc, char** argv) {
-  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   MetadataRecoveryTest::Run(argv[1]);
   photon::fini();
   std::cout << "PASS quota/OOM without fallback, no partial directory publication, CRC/duplicate checks, maintenance "

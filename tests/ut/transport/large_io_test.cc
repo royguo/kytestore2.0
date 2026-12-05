@@ -1,6 +1,7 @@
 #include "chunkserver/file_chunk_fs.h"
 #include "kytestore/chunk_sdk.h"
 #include "transport/photon_chunk.h"
+#include "ut/common/file_io_mock.h"
 #ifdef KYTE_TEST_SPDK
 #include "chunkserver/spdk_chunk.h"
 #endif
@@ -84,7 +85,7 @@ void Run(ChunkFS& fs, uint64_t capacity) {
                "budget released\n";
 }
 int Entry(int argc, char** argv) {
-  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   {
 #ifdef KYTE_TEST_SPDK
     SpdkChunkOptions options;

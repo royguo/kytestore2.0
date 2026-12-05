@@ -260,6 +260,7 @@ Result SqlRootStore::Resolve(std::string_view node, std::string_view disk, Chunk
   if (!result.ok()) return StorageStatus(std::move(result));
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   const auto& row = rows.front();
+  if (rows.size() != 1 || row.size() != 8) return {Code::kCorruption, "invalid disk route record"};
   if (row[1] != "1") return {Code::kNotFound, "unknown disk on node"};
   if (row[6] != "0" && row[6] != "1" && row[6] != "2") return {Code::kCorruption, "invalid disk access mode"};
   if (row[6] == "2") {
@@ -314,17 +315,23 @@ Result SqlRootStore::ListDisks(const DiskPage& page, std::vector<LiveDisk>& out,
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   std::vector<LiveDisk> disks;
   for (const auto& row : rows) {
-    if (!row[2]) break;
+    if (row.size() != 11) return {Code::kCorruption, "invalid disk directory record"};
+    if (!row[2]) {
+      if (rows.size() != 1 || row[1]) return {Code::kCorruption, "incomplete disk directory page"};
+      break;
+    }
+    if (!row[1] || !SystemUtil::ValidStorageId(*row[1]) || !SystemUtil::ValidStorageId(*row[2]))
+      return {Code::kCorruption, "invalid disk directory identity"};
     uint64_t port, session, now, expiry;
     DiskPolicy policy;
-    if (!row[1] || !row[7] || !row[8] || !row[9] || !SystemUtil::ParseUnsigned(*row[7], now) ||
+    if (!row[7] || !row[8] || !row[9] || !SystemUtil::ParseUnsigned(*row[7], now) ||
         !SystemUtil::ParseUnsigned(*row[8], expiry) || !DecodePolicy(row[9], row[10], policy))
       return {Code::kCorruption, "invalid disk directory policy or lease"};
     if (policy.access != DiskAccess::Active && (!row[3] || row[5] == "0" || expiry < now)) {
       disks.push_back({*row[1], *row[2], {}, 0, false, 0, policy.access, policy.revision});
       continue;
     }
-    if (!row[1] || !row[3] || !row[4] || !row[5] || !SystemUtil::ParseUnsigned(*row[4], port) || port > UINT16_MAX ||
+    if (!row[3] || !row[4] || !row[5] || !SystemUtil::ParseUnsigned(*row[4], port) || port > UINT16_MAX ||
         !SystemUtil::ParseUnsigned(*row[5], session) || !session || (row[6] != "0" && row[6] != "1"))
       return {Code::kCorruption, "invalid disk directory record"};
     LiveDisk disk{*row[1],

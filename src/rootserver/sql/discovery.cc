@@ -39,7 +39,7 @@ Result SqlRootStore::PublishService(std::string_view role, const ControlServiceR
   if (status.ok()) status = db->Query(incumbent.For(*db), {cluster_id_, std::string(role), m.endpoint.ip, port}, rows);
   if (!status.ok()) return StorageStatus(std::move(status));
   uint64_t sn, period, expiry, now;
-  if (rows.size() != 1 || !rows[0][0] || !rows[0][1] || !rows[0][2] || !rows[0][3] ||
+  if (rows.size() != 1 || rows[0].size() != 5 || !rows[0][0] || !rows[0][1] || !rows[0][2] || !rows[0][3] ||
       !kytestore::SystemUtil::ParseUnsigned(*rows[0][1], sn) ||
       !kytestore::SystemUtil::ParseUnsigned(*rows[0][2], period) ||
       !kytestore::SystemUtil::ParseUnsigned(*rows[0][3], expiry))
@@ -80,7 +80,11 @@ Result SqlRootStore::ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   std::vector<ChunkServerEndpoint> endpoints;
   for (const auto& row : rows) {
-    if (!row[1]) break;
+    if (row.size() != 3) return {Code::kCorruption, "invalid MetaServer directory record"};
+    if (!row[1]) {
+      if (rows.size() != 1 || row[2]) return {Code::kCorruption, "incomplete MetaServer directory page"};
+      break;
+    }
     uint64_t port;
     if (!row[2] || !kytestore::SystemUtil::ParseUnsigned(*row[2], port) || port > UINT16_MAX)
       return {Code::kCorruption, "invalid stored MetaServer port"};

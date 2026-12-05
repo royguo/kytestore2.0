@@ -1,10 +1,11 @@
 // Deterministic error-path regression matrix; random runs live in chaos/.
 #define KYTESTORE_CHAOS_NO_MAIN 1
 #include "../../../chaos/chunkserver_chaos.cc"
+#include "ut/common/file_io_mock.h"
 namespace kytestore::tests::storage_fault {
 using namespace kytestore::chaos::file;
 int Entry(int argc, char** argv) {
-  if (argc != 2 || photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO)) return 2;
+  if (argc != 2 || photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine())) return 2;
   int code = 0;
   try {
     std::ofstream trace(std::string(argv[1]) + "/fault-matrix.csv");

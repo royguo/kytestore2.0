@@ -11,6 +11,7 @@
 #include "protocol/chunk_header.h"
 #include "transport/photon_chunk.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 namespace kytestore::tests::photon_recovery {
 
 using namespace kyte::v2::local;
@@ -319,7 +320,7 @@ void Test(const std::string& directory) {
 }
 int Entry(int argc, char** argv) {
   assert(argc == 2);
-  assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   Test(argv[1]);
   photon::fini();
   std::cout << "PASS volatile state, tail eviction, CRC fail-stop, owner thread, disk ownership, fenced recovery "

@@ -7,6 +7,7 @@
 #include "service/chunkserver_membership.h"
 #include "transport/photon_chunk.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 
 namespace kytestore::tests::membership {
 using namespace kyte::v2::local;
@@ -228,7 +229,7 @@ class MembershipTest {
 };
 int Entry(int argc, char** argv) {
   assert(argc == 2);
-  assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   MembershipTest::RpcGate(argv[1]);
   photon::fini();
   return 0;

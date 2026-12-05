@@ -15,6 +15,7 @@
 #include "transport/photon_chunk.h"
 #include "ut/common/chunk_instance.h"
 #include "ut/common/ec_repair_oracle.h"
+#include "ut/common/file_io_mock.h"
 #include "ut/common/repair_peers.h"
 
 namespace kytestore::tests::chunk_repair {
@@ -853,7 +854,7 @@ void SourceReselection(const std::string& path) {
   assert(stats.source_reselections == 5);
 }
 int Entry(int argc, char** argv) {
-  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   Run(argv[1]);
   SealedRepairLifecycle(std::string(argv[1]) + "/sealed-repair");
   InstallationAndQuarantine(std::string(argv[1]) + "/installation");

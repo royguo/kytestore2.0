@@ -13,6 +13,8 @@ Find a test by the production module that owns the behavior. Use `kytestore_ut -
 | `integration` | Drivers that start processes, manage disposable disks and databases, or exercise multiple modules and installed packages together. |
 | `runner` | Unified executable, case registry and process dispatch. |
 
+Run `kytestore_ut --basic --filter NAME` to reproduce a hosted case. In this profile, `FileIo` cases read and write private scratch files through a Photon I/O mock. SPDK tests use its malloc block device or a mock of the Linux AIO queue backed by a private disk image. The restart case reopens that image in fresh processes and verifies the data and journal after each restart. The full profile exercises the same cases with native libaio and includes the I/O ownership audit and database integration tests.
+
 Register a deterministic module case that works with in-process or scripted dependencies using `UT_BASIC_CASE` in [the registry](runner/cases.inc). Use `UT_CASE` for module cases requiring native storage or a database and `UT_ACCEPTANCE_CASE` for process and package scenarios. Register the source under the matching dependency flags in [CMakeLists.txt](CMakeLists.txt). A test that injects a failure should check the caller-visible result, the state left behind and the result of retry or recovery.
 
 The PostgreSQL launcher and full coverage command remain at the root of this directory. See the [test guide](../README.md) for both CI profiles and the full native suite.

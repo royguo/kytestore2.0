@@ -19,6 +19,7 @@
 #include "chunkserver/photon_chunk_meta_checkpoint.h"
 #include "common/fault_injection.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 namespace kytestore::tests::lifecycle_recovery {
 using namespace kyte::v2::local;
 void Check(const Result& r) {
@@ -851,7 +852,7 @@ void Test(const std::string& path) {
 }
 int Entry(int argc, char** argv) {
   assert(argc == 2);
-  assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   TestSealAndDamagePublication(false);
   TestSealAndDamagePublication(true);
   TestFreezeEvidence();

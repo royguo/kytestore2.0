@@ -1,6 +1,9 @@
 #include "rootserver/sql/store.h"
 #include "ut/common/postgres_peer.h"
 
+namespace kytestore::tests::root_directory_contract {
+void Run();
+}
 namespace kytestore::tests::root_membership_fault {
 using namespace kyte::root;
 using postgres_peer::Parameters;
@@ -61,7 +64,8 @@ static void RouteFailureLeavesNoNewBinding() {
     Parameters row;  // Authority, membership, IP, port, liveness, session, access and fence.
     Code status;     // Status expected by the caller of Resolve.
   };
-  const std::array cases{Example{{"read_only", "1", "127.0.0.1", "9000", "1", "81", "0", "0"}, Code::kUnavailable},
+  const std::array cases{Example{{"primary", "1"}, Code::kCorruption},
+                         Example{{"read_only", "1", "127.0.0.1", "9000", "1", "81", "0", "0"}, Code::kUnavailable},
                          Example{{"primary", "0", {}, {}, "0", {}, "0", "0"}, Code::kNotFound},
                          Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "2", "1"}, Code::kBusy},
                          Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "2", "0"}, Code::kUnavailable},
@@ -90,6 +94,7 @@ static void RouteFailureLeavesNoNewBinding() {
 int Entry(int, char**) {
   DiskPolicyAfterLostCommit();
   RouteFailureLeavesNoNewBinding();
+  root_directory_contract::Run();
   return 0;
 }
 }  // namespace kytestore::tests::root_membership_fault

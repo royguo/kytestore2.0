@@ -6,11 +6,12 @@
 #include "chunkserver/chunk_scrubber.h"
 #include "chunkserver/file_chunk_fs.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 
 namespace kytestore::tests::chunk_scrub {
 using namespace kyte::v2::local;
 int Entry(int argc, char** argv) {
-  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(argc == 2 && photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   {
     RepairBandwidth budget;
     budget.Configure(1);

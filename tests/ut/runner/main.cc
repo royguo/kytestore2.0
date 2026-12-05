@@ -13,11 +13,12 @@
 #include <vector>
 #ifdef KYTE_HAS_PHOTON
 #include "common/photon_memory.h"
+#include "ut/common/file_io_mock.h"
 #endif
 
 namespace fs = std::filesystem;
 namespace kytestore::tests {
-enum class Kind { Basic, Directory, Helper };
+enum class Kind { Basic, Directory, FileIo, Helper, FileIoHelper };
 #define UT_CASE(name, kind) \
   namespace name {          \
   int Entry(int, char**);   \
@@ -230,14 +231,15 @@ int Entry(int argc, char** argv) {
 }
 }  // namespace replica_repair_process
 namespace spdk_recovery_process {
-int Entry(int, char**) {
+int Entry(int argc, char** argv) {
+  const auto root = argc == 2 ? argv[1] : KYTE_TEST_BUILD_DIR;
   return Command({KYTE_TEST_PYTHON, std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/integration/run_spdk_recovery.py",
-                  self, KYTE_TEST_BUILD_DIR});
+                  self, root, file_io_mock::enabled ? "--case-mock-io" : "--case"});
 }
 }  // namespace spdk_recovery_process
 #endif
 #endif
-int Run(const Case& test, const fs::path& directory) {
+int Run(const Case& test, const fs::path& directory, bool basic) {
   fs::create_directories(directory);
   fs::create_directory(directory / "data");
   std::string path = (directory / "data").string();
@@ -251,8 +253,9 @@ int Run(const Case& test, const fs::path& directory) {
     dup2(log, STDOUT_FILENO);
     dup2(log, STDERR_FILENO);
     close(log);
-    if (test.kind == Kind::Directory)
-      execl(self.c_str(), self.c_str(), "--case", test.name, path.c_str(), nullptr);
+    if (test.kind == Kind::Directory || test.kind == Kind::FileIo)
+      execl(self.c_str(), self.c_str(), basic && test.kind == Kind::FileIo ? "--case-mock-io" : "--case", test.name,
+            path.c_str(), nullptr);
     else
       execl(self.c_str(), self.c_str(), "--case", test.name, nullptr);
     _exit(127);
@@ -282,15 +285,23 @@ int main(int argc, char** argv) {
 #endif
   using namespace kytestore::tests;
   self = fs::canonical("/proc/self/exe").string();
-  if (argc >= 3 && std::string(argv[1]) == "--case") {
+  const bool mock_io = argc >= 3 && std::string_view(argv[1]) == "--case-mock-io";
+  if (argc >= 3 && (mock_io || std::string_view(argv[1]) == "--case")) {
     for (const auto& test : cases)
-      if (test.name == std::string(argv[2])) return test.entry(argc - 2, argv + 2);
+      if (test.name == std::string_view(argv[2])) {
+        if (mock_io && test.kind != Kind::FileIo && test.kind != Kind::FileIoHelper) return 2;
+#ifdef KYTE_HAS_PHOTON
+        file_io_mock::enabled = mock_io;
+#endif
+        return test.entry(argc - 2, argv + 2);
+      }
     std::cerr << "Unknown case: " << argv[2] << '\n';
     return 2;
   }
   if (argc == 2 && std::string(argv[1]) == "--list") {
     for (const auto& test : cases)
-      std::cout << test.name << (test.kind == Kind::Helper ? " (process role)" : "") << '\n';
+      std::cout << test.name << (test.kind == Kind::Helper || test.kind == Kind::FileIoHelper ? " (process role)" : "")
+                << '\n';
     return 0;
   }
   const std::string suite = argc > 1 ? argv[1] : "";
@@ -300,13 +311,17 @@ int main(int argc, char** argv) {
     --argc;
     ++argv;
   }
-  const bool basic_only = argc == 2 && std::string(argv[1]) == "--basic";
+  const bool basic_only = argc >= 2 && std::string_view(argv[1]) == "--basic";
+  if (basic_only) {
+    --argc;
+    ++argv;
+  }
   std::string filter;
   if (argc == 3 && std::string(argv[1]) == "--filter")
     filter = argv[2];
-  else if (argc != 1 && !basic_only) {
-    std::cerr << "Usage: kytestore_ut [--list | --case name args... | [--core | --acceptance] [--basic | "
-                 "--filter substring]]\n";
+  else if (argc != 1) {
+    std::cerr << "Usage: kytestore_ut [--list | --case name args... | [--core | --acceptance] [--basic] "
+                 "[--filter substring]]\n";
     return 2;
   }
   const auto root = fs::path(KYTE_TEST_BUILD_DIR) / ("ut-results-" + std::to_string(getpid()));
@@ -315,12 +330,12 @@ int main(int argc, char** argv) {
   std::ofstream report(root / "results.csv");
   report << "case,status,seconds\n";
   for (const auto& test : cases) {
-    if (test.kind == Kind::Helper || (basic_only && !test.basic) ||
+    if (test.kind == Kind::Helper || test.kind == Kind::FileIoHelper || (basic_only && !test.basic) ||
         (select_suite && test.acceptance != acceptance_only) ||
         std::string(test.name).find(filter) == std::string::npos)
       continue;
     const auto start = std::chrono::steady_clock::now();
-    const auto code = Run(test, root / test.name);
+    const auto code = Run(test, root / test.name, basic_only);
     const auto seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     report << test.name << ',' << code << ',' << seconds << '\n';
     report.flush();

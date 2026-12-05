@@ -9,6 +9,10 @@
 #include <cstdint>
 #include <iostream>
 #include <map>
+#include <memory>
+
+#include "ut/common/aio_queue_mock.h"
+#include "ut/common/file_io_mock.h"
 
 namespace kytestore::tests::aio_owner_audit {
 struct Submission {
@@ -31,7 +35,26 @@ extern "C" int __real_io_submit(io_context_t, long, iocb**);
 extern "C" int __real_io_getevents(io_context_t, long, long, io_event*, timespec*);
 extern "C" ssize_t __real_libaio_pread(int, void*, size_t, off_t);
 extern "C" ssize_t __real_libaio_pwrite(int, const void*, size_t, off_t);
+// SPDK creates and destroys the image queues on its RTC owner. Native runs bypass this registry.
+static thread_local std::map<io_context_t, std::unique_ptr<file_io_mock::Queue>> queues;
+extern "C" int __real_io_setup(int, io_context_t*);
+extern "C" int __real_io_destroy(io_context_t);
+extern "C" int __wrap_io_setup(int capacity, io_context_t* context) {
+  if (!file_io_mock::enabled) return __real_io_setup(capacity, context);
+  assert(capacity > 0 && context && !*context);
+  auto q = std::make_unique<file_io_mock::Queue>(capacity);
+  *context = q->context();
+  queues.emplace(*context, std::move(q));
+  return 0;
+}
+extern "C" int __wrap_io_destroy(io_context_t context) {
+  if (!file_io_mock::enabled) return __real_io_destroy(context);
+  assert(queues.at(context)->empty());
+  queues.erase(context);
+  return 0;
+}
 extern "C" int __wrap_io_submit(io_context_t context, long count, iocb** requests) {
+  if (file_io_mock::enabled) return queues.at(context)->Submit(count, requests);
   if (!owner) return __real_io_submit(context, count, requests);
   CheckOwner();
   const int result = __real_io_submit(context, count, requests);
@@ -45,6 +68,7 @@ extern "C" int __wrap_io_submit(io_context_t context, long count, iocb** request
 }
 extern "C" int __wrap_io_getevents(io_context_t context, long min_count, long count, io_event* events,
                                    timespec* timeout) {
+  if (file_io_mock::enabled) return queues.at(context)->Poll(min_count, count, events);
   if (!owner) return __real_io_getevents(context, min_count, count, events, timeout);
   CheckOwner();
   const int result = __real_io_getevents(context, min_count, count, events, timeout);
@@ -62,6 +86,10 @@ extern "C" int __wrap_io_getevents(io_context_t context, long min_count, long co
   return result;
 }
 extern "C" ssize_t __wrap_libaio_pread(int fd, void* buffer, size_t count, off_t offset) {
+  if (file_io_mock::enabled) {
+    photon::thread_yield();
+    return ::pread(fd, buffer, count, offset);
+  }
   if (!owner) return __real_libaio_pread(fd, buffer, count, offset);
   CheckOwner();
   auto* fiber = photon::CURRENT;
@@ -70,6 +98,10 @@ extern "C" ssize_t __wrap_libaio_pread(int fd, void* buffer, size_t count, off_t
   return result;
 }
 extern "C" ssize_t __wrap_libaio_pwrite(int fd, const void* buffer, size_t count, off_t offset) {
+  if (file_io_mock::enabled) {
+    photon::thread_yield();
+    return ::pwrite(fd, buffer, count, offset);
+  }
   if (!owner) return __real_libaio_pwrite(fd, buffer, count, offset);
   CheckOwner();
   auto* fiber = photon::CURRENT;

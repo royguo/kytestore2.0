@@ -55,6 +55,77 @@ static SessionLease Lease(const Reply& reply) {
   return lease;
 }
 
+// Even a fully parsed prefix must not enter a transaction when trailing bytes make the request ambiguous.
+static void RejectedRequests(Fixture& f, BlobId blob) {
+  ForegroundRpcMetrics metrics;
+  const auto mut = f.Mut();
+  const Call call = mut.call;
+  auto verify = [&](Wire::Op op, std::string body, Status expected) {
+    assert(!expected.ok());
+    assert(Dispatch(f.a.get(), metrics, op, mut.operation_id, body + "!").status.code == KYTESTORE_CORRUPTION);
+    assert(Dispatch(f.a.get(), metrics, op, mut.operation_id, std::move(body)).status.code == expected.code);
+  };
+  const BlobId missing{7, UINT64_MAX - 17};
+  const WriterPosition pos{{missing, 41, 99}, 7, 52};
+  const WriterProgress progress{pos};
+  const ChunkServerTarget target{std::string(32, 'f'), std::string(32, 'a')};
+  const ReplicaRevisions revisions{7, 17, 1, 1, 1, 1};
+  const uint64_t id = 901, uid = 12, end = 193;
+  RepairView repair;
+  verify(Wire::Op::RepairTopology, Body(id, target), f.a->GetDiskRepairTopology(call, id, target, repair));
+  verify(Wire::Op::AuthorizeInstall, Body(id, target, uid, revisions),
+         f.a->AuthorizeInstall(call, id, target, uid, revisions));
+  verify(Wire::Op::WatchInstallation, Body(id, target, uid, revisions),
+         f.a->WatchInstallation(call, id, target, uid, revisions));
+  ChunkCheckHint hint{missing, id, 0, target, id, uid};
+  verify(Wire::Op::RequestChunkCheck, Body(hint), f.a->RequestChunkCheck(call, hint));
+  std::optional<ChunkKey> group;
+  PublishedEnd published;
+  verify(Wire::Op::ConfirmSync, Body(pos, group, end), f.a->ConfirmSync(call, pos, group, end, published));
+  ChunkRange range{13, 8};
+  ReadView view;
+  verify(Wire::Op::GetChunks, Body(missing, range), f.a->GetChunks(call, missing, range, view));
+  TailProgress tail;
+  uint64_t size = 0;
+  verify(Wire::Op::Checkin, Body(pos, tail), f.a->CheckinChunk(call, pos, tail, size));
+  OperationQuery query{};
+  OperationState result;
+  verify(Wire::Op::QueryOperation, Body(query), f.a->QueryOperation(call, query, result));
+  TailCutGuard guard;
+  verify(Wire::Op::GetTailCutGuard, Body(missing), f.a->GetTailCutGuard(call, missing, guard));
+  // Distinct operation IDs ensure one failed mutation cannot mask an unrelated failure through deduplication.
+  auto mutation = [&](Wire::Op op, std::string args, const auto& invoke) {
+    const auto m = f.Mut();
+    assert(Dispatch(f.a.get(), metrics, op, m.operation_id, args + "!").status.code == KYTESTORE_CORRUPTION);
+    const auto expected = invoke(m);
+    assert(!expected.ok());
+    assert(Dispatch(f.a.get(), metrics, op, m.operation_id, std::move(args)).status.code == expected.code);
+  };
+  TailCutAuthority authority{guard};
+  mutation(Wire::Op::Truncate, Body(missing, end, authority), [&](auto m) {
+    ResizeReply<AdoptedEnd> out;
+    return f.a->Truncate(m, missing, end, authority, out);
+  });
+  mutation(Wire::Op::Close, Body(progress), [&](auto m) {
+    Decision<AdoptedEnd> out;
+    return f.a->CloseWriter(m, progress, out);
+  });
+  mutation(Wire::Op::CloseHandle, Body(progress), [&](auto m) {
+    WriterCloseReply out;
+    return f.a->CloseHandle(m, progress, out);
+  });
+  mutation(Wire::Op::RefillGroups, Body(progress, group), [&](auto m) {
+    GroupGrant out;
+    return f.a->RefillGroups(m, progress, group, out);
+  });
+  BlobState state;
+  assert(f.a->StatBlob(call, blob, state).ok() && !state.sealed_prefix_end &&
+         state.map_version == BlobState::kInitialMapVersion);
+  const auto invalid = Dispatch(f.a.get(), metrics, Wire::Op::RefreshReadMap, {}, Body(ReadMapStamp{blob, 2, 1, 5}));
+  assert(invalid.status.code == KYTESTORE_CORRUPTION);
+  const auto total = metrics.Totals();
+  assert(total.requests == 27 && total.failures == total.requests);
+}
 int Entry(int, char**) {
   Fixture f;
   ForegroundRpcMetrics metrics;
@@ -91,6 +162,7 @@ int Entry(int, char**) {
   assert(renewal(f.a.get(), 6).status.code == KYTESTORE_NOT_FOUND);
   const auto totals = metrics.Totals();
   assert(totals.requests == 13 && totals.failures == 8);
+  RejectedRequests(f, blob);
   return 0;
 }
 }  // namespace kytestore::tests::meta_rpc_receipt

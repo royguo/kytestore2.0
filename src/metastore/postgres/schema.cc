@@ -69,9 +69,9 @@ Result PgSchema::Verify(SqlSession& db, const SqlTable& table) {
   for (size_t i = 0; i < rows.size(); ++i) {
     const auto& c = table.columns[i];
     const auto field = Describe(c);
-    if (rows[i][0] != c.name || rows[i][1] != field.type || rows[i][2] != (c.nullable ? "0" : "1") ||
-        rows[i][3] != (c.extra.empty() ? "" : "a") || rows[i][4] != field.check || rows[i][5] != "1" ||
-        rows[i][6] != "")
+    if (rows[i].size() != 7 || rows[i][0] != c.name || rows[i][1] != field.type ||
+        rows[i][2] != (c.nullable ? "0" : "1") || rows[i][3] != (c.extra.empty() ? "" : "a") ||
+        rows[i][4] != field.check || rows[i][5] != "1" || rows[i][6] != "")
       return mismatch(c.name);
   }
   status = db.Query(
@@ -91,7 +91,7 @@ Result PgSchema::Verify(SqlSession& db, const SqlTable& table) {
   if (rows.size() != table.indexes.size()) return mismatch("index count");
   for (const auto& i : table.indexes) {
     if (std::none_of(rows.begin(), rows.end(), [&](const auto& r) {
-          return r[0] == IndexName(table, i) && r[1] == (i.unique ? "1" : "0") &&
+          return r.size() == 6 && r[0] == IndexName(table, i) && r[1] == (i.unique ? "1" : "0") &&
                  r[2] == (i.name == "PRIMARY" ? "1" : "0") && r[3] == i.columns && r[4] == "1" &&
                  r[5] == i.postgres_predicate;
         }))

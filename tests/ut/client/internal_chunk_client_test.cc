@@ -16,6 +16,7 @@
 #include "protocol/chunk_rpc.h"
 #include "transport/photon_chunk.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 namespace kytestore::tests::internal_chunk_client {
 
 using namespace kyte::v2::local;
@@ -388,7 +389,7 @@ void FileChain(const std::string& directory) {
 }
 int Entry(int argc, char** argv) {
   if (argc != 2) return 2;
-  assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   SharedGate();
   RepairReadBudget();
   FileChain(argv[1]);

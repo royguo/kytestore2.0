@@ -10,6 +10,10 @@
 #include "ut/common/loopback_socket.h"
 #include "ut/common/metaserver_fixture.h"
 
+#ifdef KYTE_HAS_PHOTON
+#include "kytestore/cpp/sdk.h"
+#endif
+
 namespace kytestore::tests::directory_host {
 using namespace kyte::root;
 using kyte::protocol::ControlSocket;
@@ -54,7 +58,13 @@ class Store final : public RootStore {
               {node, next_disk, {}, "", 0, 15, "offline", false}};
     return {};
   }
-  Result ListMeta(const ChunkServerEndpoint&, uint64_t, std::vector<ChunkServerEndpoint>&) const override { return {}; }
+  Result ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
+                  std::vector<ChunkServerEndpoint>& out) const override {
+    std::lock_guard lock(mutex_);
+    out.clear();
+    if (limit && after.ip.empty() && !metas_.empty()) out.push_back(metas_.back().endpoint);
+    return {};
+  }
   Result ListDisks(const DiskPage&, std::vector<LiveDisk>&, uint64_t) const override { return {}; }
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override { std::abort(); }
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t) override { std::abort(); }
@@ -65,7 +75,7 @@ class Store final : public RootStore {
   mutable std::atomic<unsigned> queries{0};
 
  private:
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::condition_variable changed_;
   std::vector<ControlServiceReport> roots_, metas_;
 };
@@ -138,6 +148,47 @@ class Registry {
   kyte::protocol::ControlListener http_;
 };
 
+#ifdef KYTE_HAS_PHOTON
+static void CatalogContract(uint16_t root_port) {
+  const auto address = "127.0.0.1:" + std::to_string(root_port);
+  Sdk sdk;
+  assert(sdk.Initialize({address}).ok());
+  BlobId id{}, other{}, found{};
+  const std::string name = "catalog/first", alias = "catalog/link", renamed = "catalog/moved";
+  assert(sdk.CreateBlob({4096, ReplicaType::Replica, name, {}, 1}, id).ok());
+  assert(sdk.CreateBlob({4096, ReplicaType::Replica, name, {}, 1}, other).code == KYTESTORE_ALREADY_EXISTS);
+  assert(sdk.LookupBlobId(name, found).ok() && found.high == id.high && found.low == id.low);
+  assert(sdk.HardLinkBlob(id, alias).ok());
+  BlobNamePage names;
+  assert(sdk.ListBlobNames(id, {}, 1, names).ok() && names.names == std::vector<std::string>{name} && names.has_more);
+  // The cursor borrows the previous result page.
+  assert(sdk.ListBlobNames(id, names.names.back(), 1, names).ok() && names.names == std::vector<std::string>{alias} &&
+         !names.has_more);
+  BlobListPage blobs;
+  assert(sdk.ListBlobs("catalog/", {}, 1, blobs).ok() && blobs.entries.size() == 1 && blobs.has_more);
+  assert(sdk.ListBlobs("catalog/", blobs.entries.back().name, 1, blobs).ok() && !blobs.has_more &&
+         blobs.entries.front().name == alias);
+  BlobStat stat;
+  assert(sdk.StatBlob(id, stat).ok() && stat.capacity_bytes == 4096);
+  BlobHandle reader;
+  assert(sdk.OpenBlob(id, BlobOpenMode::ReadOnly, reader).ok());
+  char data = '#';
+  size_t count = 99;
+  auto eof = reader.PRead(0, &data, 1, count);
+  assert(!count && data == '#' && (eof.ok() || eof.code == KYTESTORE_READ_PAST_END));
+  assert(reader.Close().ok());
+  assert(sdk.RenameBlob(id, alias, renamed, RenameMode::NoReplace).ok());
+  assert(sdk.LookupBlobId(alias, found).code == KYTESTORE_NOT_FOUND);
+  assert(sdk.CreateBlob({1024, ReplicaType::Replica, alias, {}, 1}, other).ok());
+  assert(sdk.RenameBlob(id, renamed, alias, RenameMode::NoReplace).code == KYTESTORE_ALREADY_EXISTS);
+  assert(sdk.RenameBlob(id, renamed, alias, RenameMode::ReplaceExisting).ok());
+  assert(sdk.LookupBlobId(alias, found).ok() && found.low == id.low);
+  assert(sdk.UnlinkBlob(id, alias).ok());
+  assert(sdk.LookupBlobId(name, found).ok());
+  assert(sdk.DeleteBlob(id).ok() && sdk.LookupBlobId(name, found).code == KYTESTORE_NOT_FOUND);
+  assert(sdk.ListBlobs("catalog/", {}, 2, blobs).ok() && blobs.entries.empty());
+}
+#endif
 int Entry(int, char**) {
   Registry registry;
   kyte::v2::RootServerOptions opts;
@@ -202,6 +253,11 @@ int Entry(int, char**) {
   meta.SetDashboardRoute("");
   const auto next = store.WaitReport(false, 2);
   assert(next.heartbeat_sn == 2 && next.instance_id == initial.instance_id && next.dashboard.empty());
+#ifdef KYTE_HAS_PHOTON
+  CatalogContract(root.port());
+#endif
+  meta.Observe(sample, phase, metrics);
+  assert(!metrics.empty());
   meta.Close();
   root.Close();
   registry.Wait(true);

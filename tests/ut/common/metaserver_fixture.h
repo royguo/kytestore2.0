@@ -55,8 +55,9 @@ class RootClient final : public kyte::root::RootService {
  public:
   explicit RootClient(Faults&);
   uint64_t namespace_id = 7;
+  std::vector<kyte::root::ChunkServerEndpoint> metaservers;  // Discovered metadata peers in this mock namespace.
   kyte::root::Result Discover(kyte::root::ServiceDirectory& out, uint64_t) const override {
-    out = {namespace_id, {}};
+    out = {namespace_id, metaservers};
     return {};
   }
   kyte::root::Result PublishMeta(const kyte::root::ControlServiceReport&) override { return {}; }

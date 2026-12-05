@@ -11,6 +11,7 @@
 #include "chunkserver/file_chunk_fs.h"
 #include "common/memory_budget.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 
 namespace kytestore::tests::recovery_resources {
 using namespace kyte::v2::local;
@@ -27,7 +28,7 @@ std::string ReadFile(const std::string& path) {
 }
 int Entry(int argc, char** argv) {
   assert(argc == 2);
-  assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   const std::string path = argv[1];
   {
     PhotonFileChunkFS fs(path, {4});

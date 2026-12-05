@@ -12,6 +12,7 @@
 #include "common/fault_injection.h"
 #include "protocol/metadata_format.h"
 #include "ut/common/chunk_instance.h"
+#include "ut/common/file_io_mock.h"
 
 namespace kytestore::tests::journal_rotation {
 using namespace kyte::v2::local;
@@ -542,7 +543,7 @@ void ReleasedIds(const std::string& path) {
 }
 int Entry(int argc, char** argv) {
   assert(argc == 2);
-  assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_LIBAIO) == 0);
+  assert(photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   const std::string root = argv[1];
   Rotate(root + "/rotation");
   Backlog(root + "/backlog");

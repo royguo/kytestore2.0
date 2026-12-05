@@ -2,7 +2,8 @@
 #include <cassert>
 #include <future>
 
-#include "ut/common/blob_peer_fixture.h"
+#include "ut/common/blob_disk_contract.h"
+#include "ut/common/blob_namespace_contract.h"
 #include "ut/common/ec_repair_oracle.h"
 
 namespace kytestore::tests::blob_io_fault {
@@ -292,6 +293,49 @@ static void InstanceBudgetIsolation() {
   assert(recovered.Close().ok() && independent.Close().ok() && reader.Close().ok());
 }
 
+static void ExhaustedReadRoutes() {
+  const std::string image = "0123456789abcdef";
+  for (auto fault : {Fault::AllReadCrc, Fault::CrcAndBusy}) {
+    BlobPeers peers(fault, image);
+    Sdk sdk;
+    auto reader = Open(sdk, peers, BlobOpenMode::ReadOnly);
+    std::array<char, 5> data{};
+    size_t count = 91;
+    Callback complete;
+    auto before = peers.ReadMapRequests();
+    assert(reader.PReadAsync(4, data.data(), data.size(), count, complete).ok());
+    auto result = complete.Wait();
+    assert(!count && complete.calls == 1 && peers.Hits() >= 2);
+    if (fault == Fault::AllReadCrc) {
+      assert(result.code == KYTESTORE_CRC_FAILED && peers.ReadMapRequests() == before + 1);
+    } else {
+      assert((result.code == KYTESTORE_CRC_FAILED || result.code == KYTESTORE_BUSY) &&
+             peers.ReadMapRequests() == before);
+    }
+    assert(reader.Close().ok());
+    peers.Recover();
+    Sdk next;
+    auto clean = Open(next, peers, BlobOpenMode::ReadOnly);
+    assert(clean.PRead(4, data.data(), data.size(), count).ok() && count == data.size());
+    assert(std::string_view(data.data(), count) == std::string_view(image).substr(4, count));
+    assert(clean.Close().ok());
+  }
+}
+
+static void DiskFaultIsolation() {
+  const std::string bytes(8192, 'd');
+  {
+    blob_peer::DiskContract peers(Fault::DiskRetryStorm, bytes);
+    const auto address = peers.RootAddress();
+    Sdk sdk;
+    SdkOptions options{address, 2000, 500, peers.CooldownMs()};
+    assert(sdk.Initialize(options).ok());
+    peers.DiskRetryStorm(sdk);
+  }
+  blob_peer::DiskContract slow(Fault::SlowDisk, bytes);
+  slow.SlowDiskTrial(slow.RootAddress(), 2);
+  slow.SlowDiskTrial(slow.RootAddress(), 1);
+}
 int Entry(int, char**) {
   LostReceiptCancelsQueuedAppends();
   ExplicitRejectionAndPartialSuccess();
@@ -300,6 +344,20 @@ int Entry(int, char**) {
   AlignedErasureAppendReceipts();
   RetryMetadataReceipt();
   InstanceBudgetIsolation();
+  ExhaustedReadRoutes();
+  DiskFaultIsolation();
+  for (auto fault : {Fault::PendingRemoval, Fault::NamePage}) {
+    BlobPeers peers(fault, "payload");
+    Sdk sdk;
+    const auto address = peers.RootAddress();
+    SdkOptions options{address, 300};
+    assert(sdk.Initialize(options).ok());
+    if (fault == Fault::PendingRemoval)
+      blob_peer::PendingNamespaceDecisions(sdk, peers, BlobPeers::kId);
+    else
+      blob_peer::ExclusiveNameCursor(sdk, BlobPeers::kId);
+    assert(peers.Hits() && !peers.OperationChanged());
+  }
   return 0;
 }
 }  // namespace kytestore::tests::blob_io_fault
