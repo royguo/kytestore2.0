@@ -180,15 +180,21 @@ EOF
         unit cs root "$mount_dir" "$work/cs-start"
         ;;
     ready)
-        rs=$1; shift
+        rs=$1 ready_seconds=$2
+        shift 2
+        [[ $ready_seconds =~ ^[1-9][0-9]*$ ]]
         ready() {
             admin_tool topology --rs "$rs" >topology.log || return 1
             grep -Fqx "ms=${rs%:*}:9800" topology.log || return 1
             [[ $(awk '$1 ~ /^disk=/ && / placement=1( |$)/ {print $2}' topology.log | sort -u | wc -l) -eq $# ]] || return 1
             for ip in "$@"; do grep -F "cs=$ip:19000 " topology.log | grep -q ' placement=1' || return 1; done
         }
-        # Fresh 1 TiB AIO files are zeroed by SPDK before the disks can register.
-        retry 300 ready "$@"
+        # A fresh image must be zeroed before its CS can register. The controller reserves time for all I/O windows.
+        end=$((SECONDS + ready_seconds))
+        until ready "$@"; do
+            (( SECONDS < end )) || { echo "Disk registration exceeded the remaining setup window" >&2; exit 1; }
+            sleep 2
+        done
         ;;
     observe)
         systemd-run --quiet --unit="kyte-observe-$run" --working-directory="$work" /usr/bin/python3 "$work/observe.py" sample "$@"
