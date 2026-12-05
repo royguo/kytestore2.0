@@ -6,6 +6,8 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * *'
 
 permissions:
   contents: read
@@ -51,6 +53,9 @@ jobs:
 
   tag-coverage:
     if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      statuses: write
     uses: ./.github/workflows/coverage.yml
 
   publish-release:

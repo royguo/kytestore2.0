@@ -1,5 +1,6 @@
 """Report overall production line coverage and gate executable lines changed since BASE."""
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -102,7 +103,10 @@ def report(files, changes, base, head, headers):
         result += ["Missing build or coverage mapping for changed production files", "", *(f"- `{p}`" for p in missing), ""]
     if uncovered:
         result += ["Uncovered changed lines", "", *uncovered, ""]
-    return passed, "\n".join(result) + "\n"
+    measurement = {"base": base, "head": head, "passed": passed,
+                   "changed": {"covered": changed_hits, "executable": changed_total, "threshold": 90},
+                   "overall": {"covered": hits, "executable": total, "percentage": f"{100 * hits / total:.2f}%"}}
+    return measurement, "\n".join(result) + "\n"
 
 
 def main():
@@ -119,10 +123,11 @@ def main():
         files = read_coverage(root, trace)
     changes = dict(changed_lines(root, base, head))
     headers = compiled_headers(root, args.build_dir.resolve()) if changes.keys() - files.keys() else set()
-    passed, summary = report(files, changes.items(), base, head, headers)
+    measurement, summary = report(files, changes.items(), base, head, headers)
     args.output.write_text(summary)
+    args.output.with_suffix(".json").write_text(json.dumps(measurement, indent=2) + "\n")
     print(summary)
-    return 0 if passed else 1
+    return 0 if measurement["passed"] else 1
 
 
 if __name__ == "__main__":

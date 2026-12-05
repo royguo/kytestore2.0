@@ -2,7 +2,7 @@
 
 GitHub runs basic and mock module UTs on branch pushes and pull requests. The hosted suite exercises the public SDK, placement and recovery rules, in-memory metadata transactions, and the offline Alibaba Cloud harness. `UT_BASIC_CASE` in the case registry selects the same tests for both the fast build and the instrumented build. The C and C++ consumer tests run in both jobs. [Unit workflow](../.github/workflows/ci.yml) · [Case registry](ut/cases.inc)
 
-Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support.
+Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support. The cross-engine integration case also requires a kernel and container policy that permit `io_uring_setup`.
 
 | Directory | Purpose | Entry point |
 |---|---|---|
@@ -17,7 +17,7 @@ Run `./build.sh` for a daily build. It compiles the full local unit suite in a s
 
 The coverage job instruments the PostgreSQL, Photon and SPDK production targets with Clang, runs basic and mock UTs, and exports LLVM line counts. It includes compiled C/C++ code in `src/`, `include/` and `tools/`. Benchmark drivers in `tools/bench_tool/`, tests and third-party sources are outside the production metric. The job summary gives the exact covered and executable counts for the diff and the build overall. The artifact includes the line-by-line LCOV trace.
 
-The gate requires at least 90% of added or modified executable production lines. Feature branches and PRs are compared with their merge base, and pushes to the default branch use the previous pushed revision. Pure renames add zero lines. Changes without executable production lines show N/A and still report overall coverage. A failed test, a changed implementation missing coverage data, or a changed header absent from the build fails the job. The badge on the project README follows this gate on `main`. [Coverage workflow](../.github/workflows/coverage.yml)
+The gate requires at least 90% of added or modified executable production lines. Feature branches and PRs are compared with their merge base, and pushes to the default branch use the previous pushed revision. Pure renames add zero lines. Changes without executable production lines show N/A and still report overall coverage. A failed test, a changed implementation missing coverage data, or a changed header absent from the build fails the job. The README shows both the gate status and the measured overall percentage for `main`. The numeric badge reads a GitHub commit status recorded after measurement. [Coverage workflow](../.github/workflows/coverage.yml)
 
 ## Full local unit tests
 
