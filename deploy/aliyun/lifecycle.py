@@ -115,9 +115,9 @@ def measure(c, p, directory, hosts, expiry, out):
     p["stage"] = "measurement"
     save(directory / "state.json", p)
     print(stamp(), p["stage"], flush=True)
-    # Two local scrapes per SDK phase on the first and last CS keep telemetry off the client path.
+    # Each observer runs on its target host. The CS admin listener binds exclusively to loopback.
     parallel(hosts, lambda n: c.guest(hosts[n], "observe", epoch, json.dumps(windows, separators=(",", ":")),
-                                      *([hosts[n]["ip"]] if n in (cs[0], cs[-1]) else [])))
+                                      *(["127.0.0.1"] if n in (cs[0], cs[-1]) else [])))
     if profile.network:
         try:
             out["network"] = parallel(clients, lambda n: json.loads(c.guest(hosts[n], "net", epoch + NET_START,
