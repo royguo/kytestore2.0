@@ -276,6 +276,35 @@ class MiniClusterTest(unittest.TestCase):
             for name, endpoint in observers.items():
                 self.assertEqual(endpoint, ("127.0.0.1",) if name in (storage[0], storage[-1]) else ())
 
+    def test_stage_observer_waits_for_the_first_published_histogram(self):
+        # The exporter refreshes its cache every 30 seconds. Zero-sample series are absent from a healthy scrape.
+        now = [100.]
+        def wait(epoch):
+            now[0] = max(now[0], epoch)
+        owner = ("123", 10, 0, 5)
+        def counters():
+            return dict(owner=owner, cores=[(int(now[0]), 1, 0)], cpu=1, busy=0, rx=0, tx=0,
+                        reads=0, writes=0, read_bytes=0, write_bytes=0, io_ms=0, weighted_ms=0,
+                        rss={}, available=4096)
+        def scrape(address, operation):
+            self.assertEqual((address, operation), ("127.0.0.1", "read"))
+            if now[0] < 130:
+                return {}
+            count = 35 if now[0] >= 195 else 10
+            return {"backend_io": {"count": count, "sum": count * .0004}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(observe, "until", wait), \
+                patch.object(observe.time, "time", lambda: now[0]), patch.object(observe.time, "monotonic", lambda: now[0]), \
+                patch.object(observe, "counters", counters), patch.object(observe, "scrape_stages", scrape):
+            previous = Path.cwd()
+            # sample() writes its receipt in the guest working directory.
+            os.chdir(tmp)
+            try:
+                observe.sample(100, {"pread_4k": (0, 120)}, "127.0.0.1")
+                measured = json.loads((Path(tmp) / "telemetry.json").read_text())
+            finally:
+                os.chdir(previous)
+        self.assertEqual(measured["pread_4k"]["stages"]["backend_io"], {"samples": 25, "mean_us": 400.})
+
     def test_report_marks_unavailable_stage_measurements(self):
         result = self.sample_result(t.SINGLE)
         result["telemetry"]["single1"]["append"].pop("stages")
