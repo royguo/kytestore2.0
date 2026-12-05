@@ -1,12 +1,12 @@
-"""Render public, timestamped reports from private benchmark receipts."""
+"""Render comparable, timestamped SDK reports from validated cloud benchmark receipts."""
 
+import argparse
 from datetime import datetime, timedelta, timezone
+import json
 from pathlib import Path
 from statistics import mean
-import argparse
-import json
 
-from topology import CLIENT, CONTROL, CS, STRIPE, labels
+from topology import NET_END, NET_START, PROFILES, labels
 
 
 def percentile(bins, pct):
@@ -19,156 +19,120 @@ def percentile(bins, pct):
     return None
 
 
-def summary(rows):
-    if set(rows) != {f"client{i+1}" for i in range(CLIENT.count)}:
-        raise ValueError("a cluster rate needs every client")
+def summary(rows, clients, phase):
+    if set(rows) != set(clients):
+        raise ValueError("a rate needs every participating client")
     values = list(rows.values())
-    seconds = values[0]["seconds"]
-    if seconds <= 0 or any((v["epoch"], v["seconds"], v["phase"]) !=
-                           (values[0]["epoch"], seconds, values[0]["phase"]) for v in values):
-        raise ValueError("cannot aggregate different client windows")
+    epoch = values[0]["epoch"]
+    if any((v["epoch"], v["seconds"], v["phase"], v["io_bytes"]) !=
+           (epoch, phase.seconds, phase.operation, phase.io_bytes) for v in values):
+        raise ValueError("cannot aggregate different workloads or client windows")
     ops = sum(x["ops"] for x in values)
-    bins = list(map(sum, zip(*(x["bins_us"] for x in values))))
-    intervals = list(map(sum, zip(*(x["interval_ops"] for x in values))))
-    if len(bins) != 32 or len(intervals) != 30 or sum(bins) != ops or sum(intervals) != ops:
+    if not ops or any(x["errors"] or not x["ops"] for x in values):
+        raise ValueError("cannot publish a phase with failed or zero SDK operations")
+    if any(len(x["bins_us"]) != 32 or len(x["interval_ops"]) != 30 or
+           sum(x["bins_us"]) != x["ops"] or sum(x["interval_ops"]) != x["ops"] for x in values):
         raise ValueError("inconsistent latency or time bins")
-    return dict(ops=ops, errors=sum(x["errors"] for x in values), late=sum(x["late"] for x in values),
-                gib_s=ops*STRIPE/2**30/seconds, steady_gib_s=sum(intervals[3:-3])*STRIPE/2**30/(seconds*.8),
-                p50=percentile(bins, 50), p99=percentile(bins, 99), seconds=seconds)
+    bins = list(map(sum, zip(*(x["bins_us"] for x in values))))
+    return dict(ops=ops, late=sum(x["late"] for x in values), gib_s=ops*phase.io_bytes/2**30/phase.seconds,
+                p50=percentile(bins, 50), p99=percentile(bins, 99))
 
 
-SCENARIOS = {
-    "append": "Sequential full-stripe append",
-    "pread": "Cross-client random read",
-    "repeat": "Random read replay, fresh SDK",
-}
-
-STAGES = {
-    "validate": "Validate RPC parameters",
-    "receive": "Receive the request body",
-    "request_crc": "Check request CRC",
-    "writer_wait": "Acquire the Chunk writer slot",
-    "chunk": "Execute the Chunk operation (inclusive)",
-    "tail_wait": "Wait for outstanding tail reads before overwrite",
-    "tail_read": "Look up or load a tail page",
-    "dma_acquire": "Acquire DMA buffers",
-    "page_work": "Assemble or verify data pages",
-    "backend_io": "Submit SPDK I/O through completion callback",
-    "io_resume": "Resume the RTC coroutine after callback",
-    "response_crc": "Compute response CRC",
-    "send": "Send the response on the local socket",
-}
+def scenario(phase):
+    return "Sequential append" if phase.operation == "append" else "Random PRead"
 
 
-def stage_table(telemetry):
-    hosts = ("cs1", f"cs{CS.count}")
-    if not any(telemetry[h][phase].get("stages") for h in hosts for phase in ("append", "pread")):
-        return ["## ChunkServer latency", "", "Stage samples were unavailable on both sampled ChunkServers."]
-    lines = ["## ChunkServer latency", "",
-             f"Mean microseconds per sampled physical Chunk request, shown as {hosts[0]} / {hosts[1]}. "
-             "Each mean divides the change in the stage's accumulated time by its sample count. "
-             "Chunk execution includes its storage stages. Adding these means would double-count work. "
-             "A dash denotes a stage with no samples.", "",
-             "| Stage | Append (µs) | Random read (µs) |",
-             "|---|---:|---:|"]
-    for stage, name in STAGES.items():
-        values = []
-        for phase in ("append", "pread"):
-            pairs = [telemetry[h][phase].get("stages", {}).get(stage) for h in hosts]
-            values.append(" / ".join(f"{v['mean_us']:.2f}" if v else "—" for v in pairs) if any(pairs) else "—")
-        lines.append(f"| {name} | {values[0]} | {values[1]} |")
+def rate_pair(rows, keys, scale):
+    return " / ".join(f"{sum(r[k] for r in rows)*scale:.2f}" for k in keys)
+
+
+def stage_table(telemetry, profile):
+    storage = labels(profile.storage)
+    hosts = tuple(dict.fromkeys((storage[0], storage[-1])))
+    columns = [f"{scenario(phase)} {phase.io_bytes >> 10} KiB" for phase in profile.phases]
+    lines = ["## ChunkServer stages", "",
+             "| Sample-weighted mean (µs) | " + " | ".join(columns) + " |",
+             "|---|---:|---:|---:|"]
+    for key, name in (("receive", "Receive payload"), ("request_crc", "Request CRC"), ("page_work", "Page processing"),
+                      ("backend_io", "SPDK submit to completion"), ("io_resume", "Resume RTC"),
+                      ("response_crc", "Response CRC"), ("send", "Send response")):
+        cells = []
+        for phase in profile.phases:
+            samples = [telemetry[h][phase.name].get("stages", {}).get(key, {}) for h in hosts]
+            count = sum(s.get("samples", 0) for s in samples)
+            cells.append(f"{sum(s['mean_us']*s['samples'] for s in samples if s)/count:.2f}" if count else "—")
+        if any(cell != "—" for cell in cells):
+            lines.append(f"| {name} | " + " | ".join(cells) + " |")
+    lines += ["", f"- Physical Chunk request samples from {', '.join(hosts)}. A dash indicates no samples."]
     return lines
 
 
 def render(p, result):
+    profile = PROFILES[p["layout"]["mode"]]
     started = datetime.fromisoformat(result["started"].replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=8)))
-    title = started.strftime("%Y-%m-%d %H:%M:%S UTC+8")
-    slug = started.strftime("%Y-%m-%d-%H%M%S-CST") + ".md"
-    env = result["environment"]
-    lines = [f"# EC_UAW mini-cluster benchmark · {title}", "", "## Environment and deployment", "",
-             f"Alibaba Cloud `{env['zone']}`, one private VPC. Server and SDK revision `{p['commit']}`, "
-             f"Clang/libc++, x86-64. Guest image `{env['image']}`.", "",
-             "| Role | Hosts × instance type | vCPU / RAM per host | Sustained NIC per host | Deployment |",
-             "|---|---|---|---:|---|"]
-    role_names = {"cs": "ChunkServer", "client": "SDK client", "control": "Control plane"}
-    for r, purpose in ((CS, "One CS per 1,788 GiB local NVMe, ext4 with a 1 TiB SPDK AIO file."),
-                       (CLIENT, f"{p['lanes']} synchronous application lanes across {p['sdks']} SDK instances per host."),
-                       (CONTROL, "One RS, one MS and PostgreSQL 16 with WAL on 16 GiB tmpfs and 4 GiB shared buffers.")):
-        lines.append(f"| {role_names[r.name]} | {r.count} × `{r.sku}` | {r.vcpu} / {r.memory_gib} GiB | "
-                     f"{r.network_gbps} Gbit/s | {purpose} |")
-    lines += ["", "EC_UAW 4+2, two redo Chunks, 512 KiB stripes (4 × 128 KiB of data), 64 MiB per data Chunk "
-              "and 4 GiB per Blob. Each SDK uses four I/O threads, two connections per disk and a 3 s call timeout. "
-              "Each CS uses one RTC owner, SPDK AIO depth 32, 128 in-flight RPCs, 128 connections, 1 MiB fiber stacks, "
-              "a 2 GiB memory budget and unlimited foreground bandwidth.", "",
-              "## SDK throughput and latency", "",
-              "| Scenario (512 KiB per call) | Client hosts × SDKs per host | Duration | Successful calls | Calls/s | Logical GiB/s | P50 / P99 (ms) |",
-              "|---|---|---:|---:|---:|---:|---:|"]
-    for key, name in SCENARIOS.items():
-        s = summary(result["phases"][key])
-        if s["errors"] or not s["ops"]:
-            raise ValueError("cannot publish a phase with failed or zero SDK operations")
-        lines.append(f"| {name} | {CLIENT.count} clients × {p['sdks']} SDKs | {s['seconds']} s | {s['ops']:,} | {s['ops']/s['seconds']:,.0f} | "
-                     f"{s['gib_s']:.3f} | {s['p50']/1000:.3f} / {s['p99']/1000:.3f} |")
-    lines += ["", f"All three phases ran separately on the same {CLIENT.count} client hosts "
-              f"({CLIENT.count*p['sdks']} SDK instances, {CLIENT.count*p['lanes']} synchronous lanes in total). "
-              "Each rate sums successful logical bytes across those hosts over one shared wall-clock window. "
-              "Writers rotate at 4 GiB. Each reader verifies every byte from a different client's Blobs. Replay starts "
-              "new SDK processes with the same deterministic sequence of random aligned offsets. "
-              "P50 and P99 are upper edges of the merged SDK call-duration histogram. "
-              "Validation and Blob rotation consume wall time outside the timed SDK calls.", ""]
-    net = result["network"]
-    windows = {(r["epoch"], r["seconds"]) for r in net.values()}
-    if set(net) != set(labels(CLIENT)) or len(windows) != 1:
-        raise ValueError("incomplete TCP calibration")
-    seconds = next(iter(windows))[1]
-    gbps = 8 * sum(r["bytes"] for r in net.values()) / (seconds * 1e9)
-    lines += [f"TCP calibration sent **{gbps:.2f} Gbit/s** client-to-CS over {seconds} s "
-              "(two targets per client, four streams per target). This short window can use NIC burst bandwidth.", "",
-              "## NIC and local NVMe load", "",
-              "| Scenario | Client RX / TX (Gbit/s) | CS RX / TX (Gbit/s) | NVMe read / write (GiB/s) | "
-              "NVMe read / write (kIOPS) | Mean disk busy | Mean disk queue |",
+    env, telemetry = result["environment"], result["telemetry"]
+    clients, storage = labels(profile.load), labels(profile.storage)
+    lines = [f"# {profile.mode} benchmark · {started:%Y-%m-%d %H:%M:%S UTC+8}", "",
+             f"- Revision `{p['commit']}` · {env['zone']} · `{env['image']}` · Clang/libc++.",
+             f"- {profile.protection}, 64 MiB Chunks, 4 GiB Blobs. "
+             f"{len(clients)} client host(s) × {p['sdks']} SDK(s), {p['lanes']} lanes per host.",
+             f"- ext4 + {profile.image_gib} GiB SPDK AIO image per disk. PostgreSQL and WAL on tmpfs.", "",
+             "| Deployment | Hosts × SKU | vCPU / GiB per host | NIC Gbit/s | Local NVMe per host |",
+             "|---|---|---:|---:|---|"]
+    for role in profile.roles:
+        purpose = {"cs": "CS", "client": "SDK", "control": "RS + MS + PG", "single": "RS + MS + PG + CS + SDK"}[role.name]
+        disk = f"1 × {role.local_nvme_gib} GiB" if role.local_nvme_gib else "—"
+        lines.append(f"| {purpose} | {role.count} × `{role.sku}` | {role.vcpu} / {role.memory_gib} | {role.network_gbps} | {disk} |")
+    lines += ["", "## SDK results", "",
+              "| Operation | I/O KiB | Seconds | Calls/s | Logical GiB/s | P50 / P99 (ms) | Late calls |",
               "|---|---:|---:|---:|---:|---:|---:|"]
-    telemetry = result["telemetry"]
-    for phase, name in SCENARIOS.items():
-        storage = [telemetry[h][phase] for h in labels(CS)]
-        clients = [telemetry[h][phase] for h in labels(CLIENT)]
-        def rates(rows, keys, scale, places):
-            return " / ".join(f"{sum(r[k] for r in rows)*scale:.{places}f}" for k in keys)
-        lines.append(f"| {name} | {rates(clients, ('rx', 'tx'), 8e-9, 2)} | {rates(storage, ('rx', 'tx'), 8e-9, 2)} | "
-                     f"{rates(storage, ('read_bytes', 'write_bytes'), 2**-30, 3)} | "
-                     f"{rates(storage, ('reads', 'writes'), .001, 2)} | "
-                     f"{mean(r['io_busy_pct'] for r in storage):.1f}% | {mean(r['avg_queue'] for r in storage):.2f} |")
-    lines += ["", "Linux interface and block-device counters cover the same phase windows. Rates are summed over "
-              "four client NICs, eight CS NICs and eight local SSDs. Busy time and weighted outstanding I/O "
-              "are means per disk. Clients use only a 40 GiB boot ESSD. Boot-volume traffic was outside the disk sample.", ""]
-    lines += stage_table(telemetry)
-    lines += ["", "## Resource limits", "",
-              "The eight storage NICs provide 160 Gbit/s sustained. Before protocol overhead, healthy reads have "
-              "an 18.63 GiB/s network ceiling. Full-stripe 4+2 appends send 1.5 physical bytes per logical byte, "
-              "giving a 12.42 GiB/s network ceiling.", "",
-              "| Scenario | Mean client / CS / control CPU busy | All-host CPU-seconds per logical GiB |",
-              "|---|---:|---:|"]
-    for phase, name in SCENARIOS.items():
-        busy = [mean(telemetry[h][phase]["cpu_busy_pct"] for h in labels(role)) for role in (CLIENT, CS, CONTROL)]
-        cores = sum(role.vcpu*role.count*pct/100 for role, pct in zip((CLIENT, CS, CONTROL), busy))
-        lines.append(f"| {name} | {' / '.join(f'{n:.2f}%' for n in busy)} | "
-                     f"{cores/summary(result['phases'][phase])['gib_s']:.2f} |")
-    write = summary(result["phases"]["append"])["gib_s"]
-    read = summary(result["phases"]["pread"])["gib_s"]
-    lines += ["", f"Append delivered {100*write/read:.1f}% of the read rate. One aligned 512 KiB write sends "
-              "six 128 KiB fragments (768 KiB) and waits for all six acknowledgements. A healthy read fetches "
-              "four fragments (512 KiB). Full stripes use the two parity Chunks directly and generate no tail redo. "
-              f"At the observed read payload rate, the 1.5× traffic factor alone predicts {read/1.5:.2f} GiB/s "
-              "for writes if both directions sustain equal wire throughput."]
-    return slug, "\n".join(lines) + "\n"
+    stats = {}
+    for phase in profile.phases:
+        s = stats[phase.name] = summary(result["phases"][phase.name], clients, phase)
+        lines.append(f"| {scenario(phase)} | {phase.io_bytes >> 10} | {phase.seconds} | {s['ops']/phase.seconds:,.0f} | "
+                     f"{s['gib_s']:.3f} | {s['p50']/1000:.3f} / {s['p99']/1000:.3f} | {s['late']} |")
+    lines += ["", "- Logical rate counts validated bytes completed inside the shared window. Late calls count towards published EOF only.",
+              "- PRead verifies every byte at a random, I/O-size-aligned offset in the closed Blobs. P50/P99 are histogram upper bounds."]
+    if profile.network:
+        net = result["network"]
+        if (set(net) != set(clients) or len({r["epoch"] for r in net.values()}) != 1 or
+                any(r["seconds"] != NET_END-NET_START or r["bytes"] <= 0 for r in net.values())):
+            raise ValueError("incomplete TCP calibration")
+        gbps = 8*sum(r["bytes"] for r in net.values()) / ((NET_END-NET_START)*1e9)
+        lines.append(f"- Client-to-CS TCP calibration: {gbps:.2f} Gbit/s. Reads use the next client host's writer lanes.")
+    else:
+        lines.append("- SDK and CS communicate over local TCP. NIC calibration and physical NIC load are inapplicable.")
+    lines += ["", "## Resource use", "",
+              "| Operation / KiB | Client RX/TX Gbit/s | CS RX/TX Gbit/s | Disk read/write GiB/s | Disk read/write kIOPS | "
+              "Disk busy / queue | RTC owner / softirq % | Host CPU-s/GiB | Peak SDK / CS RSS MiB |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|---:|"]
+    for phase in profile.phases:
+        disks = [telemetry[h][phase.name] for h in storage]
+        load = [telemetry[h][phase.name] for h in clients]
+        cores = sum(role.vcpu*telemetry[h][phase.name]["cpu_busy_pct"]/100 for role in profile.roles for h in labels(role))
+        owners = [r["rtc_owner"] for r in disks if r.get("rtc_owner")]
+        owner = " / ".join(f"{mean(r[k] for r in owners):.1f}" for k in ("thread_pct", "softirq_pct")) if owners else "—"
+        def peak(rows, name):
+            values = [r["rss_peak_mib"][name] for r in rows if name in r.get("rss_peak_mib", {})]
+            return str(max(values)) if values else "—"
+        lines.append(f"| {scenario(phase)} / {phase.io_bytes >> 10} | "
+                     f"{rate_pair(load, ('rx', 'tx'), 8e-9) if profile.network else '—'} | "
+                     f"{rate_pair(disks, ('rx', 'tx'), 8e-9) if profile.network else '—'} | "
+                     f"{rate_pair(disks, ('read_bytes', 'write_bytes'), 2**-30)} | {rate_pair(disks, ('reads', 'writes'), .001)} | "
+                     f"{mean(r['io_busy_pct'] for r in disks):.1f}% / {mean(r['avg_queue'] for r in disks):.2f} | "
+                     f"{owner} | {cores/stats[phase.name]['gib_s']:.2f} | {peak(load, 'mini_cluster_bench')} / {peak(disks, 'kytestore_chunkserver')} |")
+    lines += ["", "- Disk rates sum local data disks. Busy and queue are averages per disk. RTC columns average owner-thread CPU and softirq time on its pinned core. CPU counts each physical host once.",
+              "- Peak RSS is the highest sampled process RSS on any participating host in the window.", ""]
+    lines += stage_table(telemetry, profile)
+    return started.strftime("%Y-%m-%d-%H%M%S-CST.md"), "\n".join(lines) + "\n"
+
 
 def write(directory, p, result):
-    if result.get("status") != "complete" or not result.get("network"):
+    if result.get("status") != "complete" or (PROFILES[p["layout"]["mode"]].network and not result.get("network")):
         return None
     name, body = render(p, result)
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / name
+    path = Path(directory) / name
+    path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
     return path
 
@@ -179,19 +143,19 @@ def compare(baseline, current):
             raise ValueError("different or missing benchmark " + key)
     if any(r.get("status") != "complete" for r in (baseline, current)):
         raise ValueError("compare two successfully verified complete rounds")
-    lines = ["| Phase | Baseline GiB/s | Current GiB/s | Throughput change | P99 bound before / after |",
-             "|---|---:|---:|---:|---:|"]
-    for phase, name in SCENARIOS.items():
-        a, b = (summary(r["phases"][phase]) for r in (baseline, current))
-        if a["errors"] or b["errors"] or not a["ops"] or not b["ops"]:
-            raise ValueError("each phase needs verified successful IO without errors")
-        lines.append(f"| {name} | {a['gib_s']:.3f} | {b['gib_s']:.3f} | "
-                     f"{100*(b['gib_s']/a['gib_s']-1):+.2f}% | {a['p99']} / {b['p99']} µs |")
+    profile = PROFILES[current["workload"]["mode"]]
+    if baseline["workload"].get("phases") != [vars(p) for p in profile.phases]:
+        raise ValueError("receipt uses a different workload schedule")
+    lines = ["| Phase | Baseline GiB/s | Current GiB/s | Change | P99 before / after (µs) |", "|---|---:|---:|---:|---:|"]
+    for phase in profile.phases:
+        a, b = (summary(r["phases"][phase.name], labels(profile.load), phase) for r in (baseline, current))
+        lines.append(f"| {scenario(phase)} {phase.io_bytes >> 10} KiB | {a['gib_s']:.3f} | {b['gib_s']:.3f} | "
+                     f"{100*(b['gib_s']/a['gib_s']-1):+.2f}% | {a['p99']} / {b['p99']} |")
     return "\n".join(lines)
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Compare two complete, matching cluster receipts.")
+    parser = argparse.ArgumentParser(description="Compare two complete, matching benchmark receipts.")
     parser.add_argument("baseline", type=Path)
     parser.add_argument("current", type=Path)
     args = parser.parse_args()

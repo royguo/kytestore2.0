@@ -22,23 +22,27 @@ import lab
 import topology as t
 
 
-def plan():
+def plan(profile=t.MINI):
     run = "a" * 32
     return dict(profile="test", run=run, stack="kyte-lab-" + run, commit="d" * 40, settings=dict(
         region=t.REGION, zone=t.ZONE, resource_group="rg-test", image_id="image", bucket="existing-bucket"),
         budget="52", campaign_budget="100", digests={"server.tar.gz": "a", "mini_cluster_bench": "b", "observe.py": "c"},
-        layout=t.layout(), quote={"hourly_ceiling": "65.8336", "round_ceiling": "51.38"}, lanes=16, sdks=4)
+        layout=t.layout(profile), quote={"hourly_ceiling": "65.8336", "round_ceiling": "51.38"}, lanes=16, sdks=profile.sdks)
 
 
 class MiniClusterTest(unittest.TestCase):
-    def test_only_default(self):
+    def test_two_pinned_profiles_share_the_read_workload(self):
         cmd = [sys.executable, str(ROOT / "deploy/aliyun/lab.py"), "bench", "--describe"]
-        out = subprocess.check_output(cmd, text=True)
-        self.assertIn("EC_UAW 4+2", out)
-        for removed in ("single", "large-cluster"):
-            self.assertNotIn(removed, out)
-            self.assertNotEqual(subprocess.run([*cmd, "--mode", removed], capture_output=True).returncode, 0)
-        self.assertEqual(sum(r.count for r in t.ROLES), 13)
+        for profile, expected_hosts in ((t.MINI, 13), (t.SINGLE, 1)):
+            output = subprocess.check_output([*cmd, "--mode", profile.mode], text=True)
+            self.assertIn(profile.storage.sku, output)
+            self.assertEqual(sum(r.count for r in profile.roles), expected_hosts)
+            self.assertEqual([(p.io_bytes, p.seconds) for p in profile.phases[1:]], [(4096, 120), (32768, 120)])
+            self.assertEqual(profile.phases[0].io_bytes, 524288)
+            self.assertLess(profile.image_gib, profile.storage.local_nvme_gib)
+        self.assertIn("EC_UAW 4+2", subprocess.check_output(cmd, text=True))
+        self.assertNotEqual(subprocess.run([*cmd, "--mode", "large-cluster"], capture_output=True).returncode, 0)
+        self.assertEqual((t.SINGLE.sdks, t.SINGLE.replica_count, t.SINGLE.network), (1, 1, False))
 
     def test_tcp_starts_after_waiting_for_the_shared_clock(self):
         # A peer has an idle receive timeout. The original sender connected before a 45 s barrier, then
@@ -120,15 +124,27 @@ class MiniClusterTest(unittest.TestCase):
         def lookup(service, operation, **params):
             if service == "sts":
                 return {"AccountId": "test"}
+            if operation == "DescribeAvailableResource":
+                items = [{"Value": params["InstanceType"], "Status": "Available"}] if stock else []
+                return {"AvailableZones": {"AvailableZone": [{"ZoneId": t.ZONE, "AvailableResources": {
+                    "AvailableResource": [{"SupportedResources": {"SupportedResource": items}}]}}]}}
             self.assertEqual((service, operation, params["ImageId"]), ("ecs", "DescribeImages", t.IMAGE_ID))
             return {"Images": {"Image": [{"ImageId": image} for image in available]}}
         c.api = Mock(side_effect=lookup)
+        stock = True
         available = ["newer-image"]
         with self.assertRaisesRegex(cloud.CloudError, "benchmark image"):
             c.discover()
         available.append(t.IMAGE_ID)
         c.discover()
         self.assertEqual(c.s["image_id"], t.IMAGE_ID)
+        stock = False
+        with self.assertRaisesRegex(cloud.CloudError, "unavailable"):
+            c.discover()
+        self.assertEqual(t.selected_zone(t.SINGLE, c.s), "cn-hangzhou-j")
+        self.assertEqual(t.selected_zone(t.MINI, c.s), t.ZONE)
+        self.assertEqual(t.selected_zone(t.SINGLE, c.s, "cn-hangzhou-k"), "cn-hangzhou-k")
+        self.assertEqual(t.selected_zone(t.SINGLE, dict(region="cn-beijing", zone="cn-beijing-a")), "cn-beijing-a")
         with patch("sys.argv", ["lab", "bench"]), patch.object(lab, "bench") as bench:
             lab.main()
             self.assertEqual((bench.call_args.args[0].lanes_per_client, t.SDK_INSTANCES), (16, 4))
@@ -156,28 +172,90 @@ class MiniClusterTest(unittest.TestCase):
                 self.assertIsNone(report.write(destination, plan(), partial))
             self.assertFalse(destination.exists())
 
-    def test_verified_report_distinguishes_cluster_rates_from_physical_chunk_latency(self):
-        p = plan()
-        row = dict(epoch=1, seconds=2, ops=2, bins_us=[2]+[0]*31, interval_ops=[2]+[0]*29, errors=0, late=0)
-        phases = {k: {h: dict(row, phase=k) for h in t.labels(t.CLIENT)} for k in report.SCENARIOS}
+    @staticmethod
+    def sample_result(profile):
+        rows = {}
+        for phase in profile.phases:
+            row = dict(epoch=1000+phase.start, seconds=phase.seconds, phase=phase.operation, io_bytes=phase.io_bytes,
+                       ops=2, bins_us=[2]+[0]*31, interval_ops=[2]+[0]*29, errors=0, late=0)
+            rows[phase.name] = {h: dict(row) for h in t.labels(profile.load)}
         counts = dict(rx=0, tx=1e9, read_bytes=2**30, write_bytes=0, reads=1000, writes=0,
                       io_busy_pct=10, avg_queue=1, cpu_busy_pct=25)
-        telemetry = {h: {phase: dict(counts) for phase in phases} for role in t.ROLES for h in t.labels(role)}
-        telemetry["cs1"]["append"]["stages"] = {"backend_io": {"mean_us": 42.5, "samples": 10}}
-        receipt = dict(status="complete", started="2026-12-04T17:37:53Z", phases=phases, telemetry=telemetry,
-                       environment={"zone": t.ZONE, "image": t.IMAGE_ID},
-                       network={h: {"epoch": 1, "seconds": 1, "bytes": 1e9} for h in t.labels(t.CLIENT)})
-        with tempfile.TemporaryDirectory() as tmp:
-            path = report.write(tmp, p, receipt)
-            self.assertEqual(path.name, "2026-12-05-013753-CST.md")
-            body = path.read_text()
-            self.assertIn("16 SDK instances, 64 synchronous lanes", body)
-            self.assertEqual(body.count("4 clients × 4 SDKs"), 3)
-            self.assertIn("| 0.00 / 32.00 | 0.00 / 64.00 | 8.000 / 0.000 | 8.00 / 0.00 |", body)
-            self.assertIn("| 42.50 / — | — |", body)
-            phases["pread"]["client1"]["errors"] = 1
-            with self.assertRaisesRegex(ValueError, "failed or zero"):
-                report.write(tmp, p, receipt)
+        telemetry = {h: {phase: dict(counts) for phase in rows} for role in profile.roles for h in t.labels(role)}
+        telemetry[t.labels(profile.storage)[0]]["append"]["stages"] = {"backend_io": {"mean_us": 42.5, "samples": 10}}
+        receipt = dict(status="complete", started="2026-12-04T17:37:53Z", phases=rows, telemetry=telemetry,
+                       workload=t.layout(profile), environment={"zone": t.ZONE, "image": t.IMAGE_ID})
+        if profile.network:
+            receipt["network"] = {h: {"epoch": 1000+t.NET_START, "seconds": t.NET_END-t.NET_START, "bytes": 1e9}
+                                  for h in t.labels(profile.load)}
+        return receipt
+
+    def test_report_counts_actual_io_bytes_and_physical_hosts(self):
+        for profile in (t.MINI, t.SINGLE):
+            result = self.sample_result(profile)
+            with tempfile.TemporaryDirectory() as tmp:
+                path = report.write(tmp, plan(profile), result)
+                self.assertEqual(path.name, "2026-12-05-013753-CST.md")
+                body = path.read_text()
+                self.assertIn("| Random PRead | 4 | 120 |", body)
+                self.assertIn("| Random PRead | 32 | 120 |", body)
+                self.assertIn("| SPDK submit to completion | 42.50 | — | — |", body)
+                if profile.network:
+                    self.assertIn("4 client host(s) × 4 SDK(s)", body)
+                    self.assertIn("| 0.00 / 32.00 | 0.00 / 64.00 | 8.00 / 0.00 | 8.00 / 0.00 |", body)
+                else:
+                    self.assertIn("| RS + MS + PG + CS + SDK | 1 ×", body)
+                    self.assertIn("| — | — | 1.00 / 0.00 |", body)
+                    gib_s = 2 * 524288 / 2**30 / profile.phases[0].seconds
+                    self.assertIn(f"| {4/gib_s:.2f} |", body)  # 25% * 16 vCPU counted once.
+                clients = t.labels(profile.load)
+                rows = result["phases"]
+                for phase in profile.phases:
+                    self.assertEqual(report.summary(rows[phase.name], clients, phase)["gib_s"],
+                                     2*len(clients)*phase.io_bytes/2**30/phase.seconds)
+                rows["pread_4k"][clients[0]]["errors"] = 1
+                with self.assertRaisesRegex(ValueError, "failed or zero"):
+                    report.write(tmp, plan(profile), result)
+
+    def test_single_deploys_and_releases_one_host_with_all_roles(self):
+        p = plan(t.SINGLE)
+        c = Mock()
+        c.quote.return_value = p["quote"]
+        c.launch.side_effect = [[], ["i-single"]]
+        c.inventory.return_value = {"single1": {"ip": "172.27.1.5"}}
+        with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(lifecycle, "measure") as measure:
+            lifecycle.execute(p, Path(tmp), Path(tmp)/"ledger", c)
+        self.assertEqual([(r.args[0], r.args[-1]) for r in c.launch.call_args_list], [(t.SOLO, True), (t.SOLO, False)])
+        self.assertEqual([r.args[1] for r in c.guest.call_args_list], ["install", "control", "storage"])
+        self.assertEqual(c.guest.call_args.args[-2:], ("local-nvme-894", 768))
+        measure.assert_called_once()
+        c.release.assert_called_once()
+
+    def test_measure_runs_both_reads_on_the_selected_hosts_and_checks_receipts(self):
+        for profile in (t.SINGLE, t.MINI):
+            p = plan(profile)
+            c = Mock()
+            hosts = {h: {"ip": h} for role in profile.roles for h in t.labels(role)}
+            def guest(host, stage, *args, **kwargs):
+                if stage in ("net", "sample-result"):
+                    return "{}"
+                if stage not in ("append", "pread"):
+                    return ""
+                _, prefix, epoch, seconds, lanes, sdks, size, protection = args
+                self.assertEqual((lanes, sdks, protection), (16, profile.sdks, profile.protection))
+                clients = t.labels(profile.load)
+                owner = host["ip"] if stage == "append" else clients[(clients.index(host["ip"])+1)%len(clients)]
+                self.assertEqual(prefix, p["run"]+"-"+owner)
+                return json.dumps(dict(epoch=epoch, seconds=seconds, phase=stage, io_bytes=size, first_error=0,
+                                       ops=1, errors=0, late=1, published_blocks=2, bins_us=[1]+[0]*31,
+                                       interval_ops=[1]+[0]*29))
+            c.guest.side_effect = guest
+            out = {"phases": {}}
+            with tempfile.TemporaryDirectory() as tmp, redirect_stdout(io.StringIO()), patch.object(lifecycle.time, "sleep"):
+                lifecycle.measure(c, p, Path(tmp), hosts, 2**40, out)
+            self.assertEqual(set(out["phases"]), {phase.name for phase in profile.phases})
+            self.assertEqual("network" in out, profile.network)
+            self.assertEqual(len([x for x in c.guest.call_args_list if x.args[1]=="observe"]), len(hosts))
 
     def test_discounted_quote_includes_boot_and_bid_cap(self):
         c = cloud.Cloud(plan())
@@ -317,26 +395,25 @@ class MiniClusterTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             lifecycle.receipt(json.dumps(r))
 
-    def test_report_uses_one_wall_clock_and_a_combined_histogram(self):
-        row = dict(epoch=10, seconds=5, phase="append", ops=10, late=2, errors=0,
-                   bins_us=[0,10]+[0]*30, interval_ops=[0]*5+[10]+[0]*24)
-        rows = {f"client{i+1}": dict(row) for i in range(4)}
-        stats = report.summary(rows)
-        self.assertEqual((stats["ops"], stats["p99"], stats["late"]), (40, 2, 8))
-        self.assertEqual(stats["gib_s"], 40 * t.STRIPE / (5 * 2**30))
-        rows["client1"]["epoch"] = 11
+    def test_report_rejects_a_different_size_or_clock(self):
+        profile = t.MINI
+        phase = profile.phases[1]
+        rows = self.sample_result(profile)["phases"][phase.name]
+        clients = t.labels(profile.load)
+        rows["client1"]["io_bytes"] = 524288
         with self.assertRaises(ValueError):
-            report.summary(rows)
+            report.summary(rows, clients, phase)
+        rows["client1"].update(epoch=0, io_bytes=phase.io_bytes)
+        with self.assertRaises(ValueError):
+            report.summary(rows, clients, phase)
 
     def test_regressions_compare_like_environments(self):
-        row = dict(epoch=1, seconds=2, phase="append", ops=2, bins_us=[2]+[0]*31,
-                   interval_ops=[2]+[0]*29, errors=0, late=0)
-        phases = {k: {f"client{i+1}": dict(row,phase=k) for i in range(4)} for k in ("append","pread","repeat")}
-        baseline = dict(workload=t.layout(), environment={"zone":t.ZONE}, status="complete", phases=phases)
-        self.assertIn("+0.00%", report.compare(baseline,baseline))
-        for invalid in (dict(baseline,status="failed"), dict(baseline,environment={"zone":"elsewhere"})):
+        baseline = self.sample_result(t.MINI)
+        self.assertIn("+0.00%", report.compare(baseline, baseline))
+        for invalid in (dict(baseline, status="failed"), dict(baseline, environment={"zone": "elsewhere"}),
+                        self.sample_result(t.SINGLE)):
             with self.assertRaises(ValueError):
-                report.compare(baseline,invalid)
+                report.compare(baseline, invalid)
 
 
 if __name__ == "__main__":

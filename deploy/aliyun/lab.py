@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive and non-interactive entry points for the mini-cluster benchmark."""
+"""Interactive and non-interactive entry points for the Alibaba Cloud storage benchmarks."""
 
 import argparse
 from datetime import date
@@ -19,8 +19,8 @@ import report
 from cli_setup import DEFAULT_PROFILE, cli_profile_name, configure_profile
 from cloud import Cloud
 from lifecycle import execute, load, lock, save
-from topology import (CAMPAIGN_LIMIT, CLIENT, CS, DEFAULT_LANES, IMAGE_ID, MODE, REGION, REGIONS, ROLES, ROUND_BUDGET, SDK_INSTANCES, ZONE,
-                      layout, money, stamp, validate_settings)
+from topology import (CAMPAIGN_LIMIT, DEFAULT_LANES, IMAGE_ID, MODE, PROFILES, REGION, REGIONS, ROUND_BUDGET, ZONE,
+                      layout, money, selected_zone, stamp, validate_settings)
 
 
 def state_root():
@@ -50,16 +50,19 @@ def initialize(args):
     print("Agent mode: bench --preview, then bench --approve RUN_ID. Use --budget and --campaign-budget to lower costs.")
 
 
-def display(lanes=DEFAULT_LANES):
-    print("mini-cluster | 15-minute benchmark | 45-minute ECS auto-release | private VPC")
-    print(f"Baseline zone: {ZONE}; guest image: {IMAGE_ID}")
-    for r in ROLES:
-        disk = f"1 x {r.local_nvme_gib} GiB local NVMe (up to 1.4M 4 KiB random read IOPS)" if r == CS else "cloud boot only"
-        print(f"  {r.count} x {r.name:7s} {r.sku:18s} {r.vcpu:2d} vCPU  {r.memory_gib:3d} GiB"
-              f"  {r.network_gbps:2d} Gbit/s sustained per host  {disk}")
-    print("RS + MS + tmpfs PG on control; one SPDK-AIO CS per local SSD. All hosts use a 40 GiB PL1 boot disk.")
-    print(f"Load per client: {lanes} concurrent application lanes across {SDK_INSTANCES} SDK instances.")
-    print("EC_UAW 4+2, 2 redo, 512 KiB stripe and IO, 64 MiB Chunks, 4 GiB Blobs. Cross-client verified random reads.")
+def display(profile, lanes, zone):
+    print(f"{profile.mode} | up to 15 minutes of measurement | 45-minute ECS auto-release | private VPC")
+    print(f"Selected zone: {zone}; guest image: {IMAGE_ID}")
+    for role in profile.roles:
+        disk = f"1 × {role.local_nvme_gib} GiB local NVMe" if role.local_nvme_gib else "cloud boot only"
+        print(f"  {role.count} x {role.name:7s} {role.sku:18s} {role.vcpu:2d} vCPU  {role.memory_gib:3d} GiB"
+              f"  {role.network_gbps:2d} Gbit/s sustained per host  {disk}")
+    placement = "Dedicated control, storage and client hosts" if profile.network else "RS, MS, PG, CS and SDK on one host"
+    protection = "1 replica" if profile.replica_count else "EC_UAW 4+2, 2 redo"
+    print(f"{placement}. PostgreSQL on tmpfs. One {profile.image_gib} GiB SPDK AIO image per CS.")
+    print(f"{protection}; 64 MiB Chunks, 4 GiB Blobs. Load: {lanes} concurrent application lanes across {profile.sdks} SDK(s) per client.")
+    for phase in profile.phases:
+        print(f"  {phase.name:10s} {phase.io_bytes >> 10:3d} KiB per call, {phase.seconds} s")
 
 
 def fingerprint():
@@ -76,8 +79,14 @@ def run_dir(root, run):
 
 def bench(args):
     root = args.state_dir.expanduser().resolve()
+    profile = PROFILES[args.mode]
+    if not (args.release or args.status or args.approve) and args.lanes_per_client < profile.sdks:
+        raise ValueError(f"{profile.mode} needs at least {profile.sdks} lanes for its SDK instances")
     if args.describe:
-        display(args.lanes_per_client)
+        settings = load(args.settings) if args.settings.is_file() else dict(region=REGION, zone=ZONE)
+        settings["zone"] = selected_zone(profile, settings, args.zone)
+        validate_settings(settings)
+        display(profile, args.lanes_per_client, settings["zone"])
         return
     if args.release or args.status:
         folder = run_dir(root, args.release or args.status)
@@ -98,19 +107,20 @@ def bench(args):
         folder = run_dir(root, args.approve)
         p = load(folder / "state.json")
     else:
-        display(args.lanes_per_client)
         if not args.settings.is_file():
             raise ValueError("configure your CLI profile with python3 deploy/aliyun/lab.py init")
         settings = load(args.settings)
+        settings["zone"] = selected_zone(profile, settings, args.zone)
         validate_settings(settings)
+        display(profile, args.lanes_per_client, settings["zone"])
         if not re.fullmatch("[A-Za-z0-9_-]{1,64}", args.campaign):
             raise ValueError("invalid campaign identifier")
         if not 0 < money(args.budget) <= ROUND_BUDGET or not 0 < money(args.campaign_budget) <= CAMPAIGN_LIMIT:
             raise ValueError("choose a positive round budget up to CNY 52 and campaign budget up to CNY 100")
         run = uuid.uuid4().hex
         folder = run_dir(root, run)
-        p = dict(version=1, run=run, stack="kyte-lab-" + run, layout=layout(), settings=settings, stage="quoted",
-                 profile=cli_profile_name(settings["profile"]), commit=artifacts.revision(args.ref), lanes=args.lanes_per_client, sdks=SDK_INSTANCES,
+        p = dict(version=2, run=run, stack="kyte-lab-" + run, layout=layout(profile), settings=settings, stage="quoted",
+                 profile=cli_profile_name(settings["profile"]), commit=artifacts.revision(args.ref), lanes=args.lanes_per_client, sdks=profile.sdks,
                  budget=args.budget, campaign=args.campaign, campaign_budget=args.campaign_budget, controller=fingerprint(),
                  quoted_at=int(time.time()))
         c = Cloud(p)
@@ -139,7 +149,7 @@ def bench(args):
             receipt = folder / "result.json"
             if receipt.is_file():
                 result = load(receipt)
-                if path := report.write(args.report_dir, p, result):
+                if path := report.write(args.report_dir or artifacts.ROOT / "docs/benchmarks" / p["layout"]["mode"], p, result):
                     print(f"Report: {path}")
                 print(f"Raw receipt: {receipt}")
 
@@ -148,7 +158,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     init = commands.add_parser("init", help="configure your local profile and region")
-    run = commands.add_parser("bench", help="quote or run the mini-cluster benchmark")
+    run = commands.add_parser("bench", help="quote or run a storage benchmark")
     for sub in (init, run):
         sub.add_argument("--settings", type=Path, default=Path.home() / ".config/kytestore/aliyun-lab.json")
     for key in ("region", "zone", "bucket", "resource-group"):
@@ -163,11 +173,12 @@ def main():
         actions.add_argument("--" + key, action="store_true")
     for key in ("approve", "status", "release"):
         actions.add_argument("--" + key, metavar="RUN_ID")
-    run.add_argument("--mode", choices=[MODE], default=MODE)
+    run.add_argument("--mode", choices=PROFILES, default=MODE)
+    run.add_argument("--zone", help="override the preset zone for this quote")
     def lanes(value):
         count = int(value)
-        if not 4 <= count <= 128:
-            raise argparse.ArgumentTypeError("choose 4 to 128 concurrent lanes per client")
+        if not 1 <= count <= 128:
+            raise argparse.ArgumentTypeError("choose 1 to 128 concurrent lanes per client")
         return count
     run.add_argument("--lanes-per-client", type=lanes, default=DEFAULT_LANES,
                      help="concurrent workload lanes per client (default: %(default)s)")
@@ -176,7 +187,7 @@ def main():
     run.add_argument("--budget", default=str(ROUND_BUDGET))
     run.add_argument("--campaign-budget", default=str(CAMPAIGN_LIMIT))
     run.add_argument("--campaign", default=date.today().isoformat(), help="shared local accounting key for all retries")
-    run.add_argument("--report-dir", type=Path, default=artifacts.ROOT / "docs/benchmarks/mini-cluster")
+    run.add_argument("--report-dir", type=Path, help="default: docs/benchmarks/<approved mode>")
     run.add_argument("--state-dir", type=Path, default=state_root())
     args = parser.parse_args()
     if args.action == "init":

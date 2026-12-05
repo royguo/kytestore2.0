@@ -1,51 +1,46 @@
-# Alibaba Cloud mini-cluster benchmark
+# Alibaba Cloud storage benchmarks
 
-Use `init` to configure a native Alibaba Cloud CLI profile and `bench` to display the topology and current CNY price. The default and only preset is `mini-cluster`. The baseline runs in Hangzhou B on the pinned Ubuntu 24.04 x86-64 image `ubuntu_24_04_x64_20G_alibase_20261123.vhd`. Preview requires that exact image to be available in the selected region.
+Use `init` to configure the Alibaba Cloud CLI profile. Use `bench` to select a preset, see the live CNY quote and approve a run. The default preset is `mini-cluster`.
 
 ```sh
 python3 deploy/aliyun/lab.py init --region cn-hangzhou --zone cn-hangzhou-b
 python3 deploy/aliyun/lab.py bench --describe
-python3 deploy/aliyun/lab.py bench --ref d870f85a811a677c5f859b1b893af7e542bc4188
+python3 deploy/aliyun/lab.py bench --mode single --describe
+python3 deploy/aliyun/lab.py bench --mode single --preview --campaign single-regression --budget 12
+python3 deploy/aliyun/lab.py bench --approve RUN_ID
 ```
 
-The last command quotes the server and SDK revision used in the [December 5 baseline](../benchmarks/mini-cluster/2026-12-05-013753-CST.md). Use `bench` without `--ref` to measure the current commit with the same preset. Interactive mode displays the live price and asks for confirmation before allocation.
+## Deployment
 
-The machine running the controller needs Git, Python 3.10+, the Alibaba Cloud CLI with ossutil, and the build dependencies for the chosen KyteStore revision. A clean server package built with `./build.sh` can be passed with `--bundle PATH --ref REVISION`. The controller builds the benchmark with the packaged SDK and its public headers. Keep the controller running through teardown. Use the same CLI account, state directory and campaign key for all retries.
+| Preset | Hosts × SKU | vCPU / GiB per host | Sustained NIC | Services and data disk |
+|---|---|---:|---:|---|
+| mini-cluster | 8 × `ecs.i5.2xlarge` | 8 / 64 | 20 Gbit/s | One CS per host, 1,788 GiB local NVMe, 1 TiB image |
+| mini-cluster | 4 × `ecs.c9ae.24xlarge` | 96 / 192 | 50 Gbit/s | Four SDKs per host, 16 application lanes per host by default |
+| mini-cluster | 1 × `ecs.g8i.4xlarge` | 16 / 64 | 12 Gbit/s | RS, MS and PostgreSQL |
+| single | 1 × `ecs.i4r.4xlarge` | 16 / 128 | 8 Gbit/s | One RS, MS, PostgreSQL, CS and SDK on the same host, 894 GiB local NVMe, 768 GiB image |
 
-```sh
-python3 deploy/aliyun/lab.py bench --describe
-python3 deploy/aliyun/lab.py bench --preview --campaign storage-regression --budget 52 --campaign-budget 100
-python3 deploy/aliyun/lab.py bench --approve RUN_ID --bundle /path/to/server.tar.gz
-python3 deploy/aliyun/lab.py bench --status RUN_ID
-python3 deploy/aliyun/lab.py bench --release RUN_ID
-```
+- Both presets use one preallocated `device.img` on ext4 per CS, the default SPDK AIO engine and a 40 GiB PL1 boot disk per host. PostgreSQL and its WAL use a 16 GiB tmpfs.
+- Mini-cluster uses EC_UAW 4+2 with two redo Chunks and 512 KiB stripes. Single uses one replica and local TCP. Both use 64 MiB Chunks, 4 GiB Blobs, four I/O threads per SDK and two connections per disk.
+- In Hangzhou the presets use zone B for mini-cluster and J for single. Set `bench --zone ZONE` to override either, or use a different zone in `init`. Both use the x86-64 Ubuntu image `ubuntu_24_04_x64_20G_alibase_20261123.vhd`. Preview checks image and SKU availability before quoting. Availability and actual pricing depend on the account and zone. [Local NVMe instance specifications](https://www.alibabacloud.com/help/en/ecs/user-guide/instance-families-with-local-ssds)
 
-`--describe` works offline. Preview quotes an image and each role against the account. Approval expires after 15 minutes and applies to that account, revision, workload and price ceiling. A round reserves its worst-case cost in a locked local ledger. The default per-round ceiling is CNY 52 and the campaign maximum is CNY 100. A run with uncertain allocation or release keeps the full reservation. Provider billing can settle after teardown. Campaign tracking is shared by processes using the same state directory on one controller.
+## Measurement
 
-| Role | Instances | Per instance | Placement |
-|---|---:|---|---|
-| Storage | 8 | i5.2xlarge, 8 vCPU, 64 GiB, 20 Gbit/s sustained | One CS and one 1 TiB SPDK-AIO image on an included 1,788 GiB NVMe |
-| Load | 4 | c9ae.24xlarge, 96 vCPU, 192 GiB, 50 Gbit/s sustained | Four SDK instances and 16 independent writer or reader lanes per machine |
-| Control | 1 | g8i.4xlarge, 16 vCPU, 64 GiB, 12 Gbit/s sustained | RS, MS and a temporary PostgreSQL primary, including its WAL, on 16 GiB of tmpfs |
+| Phase | SDK I/O | mini-cluster | single |
+|---|---:|---:|---:|
+| Client-to-CS TCP calibration | Four streams per target | 65 s | Omitted on local TCP |
+| Sequential Append | 512 KiB | 300 s | 120 s |
+| Random PRead, first pass | 4 KiB | 120 s | 120 s |
+| Random PRead, second pass | 32 KiB | 120 s | 120 s |
 
-The controller checks price before requesting paid instances. ECS accepts a single instance per SKU for its dry run. The actual allocation requires the full requested count for each role. Each paid request includes a 45-minute cloud-side auto-release deadline. The controller releases the machines as soon as receipts are collected, verifies boot disks and the private ROS network have gone, then retains the run receipt in private, same-region OSS. There is no public IP or NAT gateway. The provider publishes separate specifications for the included local SSD and the cloud boot volume. [Local disk performance](https://www.alibabacloud.com/help/en/ecs/user-guide/block-storage-performance)
+- Publication completes before either read pass. Mini-cluster reads another client's closed Blobs. Single reads its own closed Blobs through a fresh SDK process. Each pass selects random offsets aligned to its own I/O size and validates every byte and the published EOF.
+- The shared wall clock sets throughput. Histograms combine all participating SDKs. Each report includes logical GiB/s and calls/s, P50/P99, disk and NIC rates, disk queue depth, CPU-seconds per GiB, sampled memory and physical CS stage latency.
+- Select application concurrency with `--lanes-per-client N` (mini-cluster 4–128, single 1–128). Each lane has one outstanding synchronous operation.
+- Reports from complete runs go under `docs/benchmarks/<mode>/YYYY-MM-DD-HHMMSS-CST.md`. Override the destination with `--report-dir`. Private raw receipts stay in the controller state directory and in `oss://BUCKET/kytestore-lab/RUN_ID/result.json`. Compare matching receipts with `python3 deploy/aliyun/report.py BASELINE.json CURRENT.json`.
+- The [December 5 historical report](../benchmarks/mini-cluster/2026-12-05-013753-CST.md) measured 512 KiB reads. To repeat that workload, use the controller at Git revision `14f2a6b` with `bench --ref d870f85`. The current controller always uses the sizes in the table above.
 
-The CLI profile needs STS caller identity, access to its resource group, ECS image and pricing queries, ECS instance creation/deletion, Cloud Assistant, a private VPC/security group/vSwitch through ROS, and read/write access to an unversioned regional OSS bucket. Supply an existing private bucket with `init --bucket NAME`, or let the controller create a dedicated private Standard bucket. The instances receive short-lived private download links. Keep access keys in the native CLI profile on the controller.
+## Approval and cleanup
 
-## Workload and evidence
-
-1. Format the fresh AIO devices. Confirm the registered MS and eight independently placeable CS nodes before starting the shared measurement clock.
-2. Measure client-to-CS TCP payload throughput with four streams per target. This is a directional network calibration.
-3. Append full 512 KiB stripes for five minutes through the public SDK with EC_UAW 4+2, 64 MiB Chunks and 4 GiB Blobs. Rotate full Blobs and close writers. Each success must return the expected offset and length.
-4. Read the published Blobs at random aligned 512 KiB offsets for five minutes from different client machines. Compare all published Blob lengths per writer with every acknowledged append, including late replies. Reconstruct the expected contents for the original Blob and page address and compare every byte. Repeat reads for 90 seconds on the same dataset.
-5. Aggregate completed logical bytes over common wall time, per-operation latency distributions and per-role host counters. Late validated completions are stored separately in the receipt. Failed validation disqualifies the affected phase from a throughput baseline.
-
-A completed round with TCP calibration and verified SDK phases produces a report at `docs/benchmarks/mini-cluster/YYYY-MM-DD-HHMMSS-CST.md`. Use `--report-dir` to change the destination. Raw JSON remains under `$XDG_STATE_HOME/kytestore/aliyun/runs/RUN_ID/` and `oss://BUCKET/kytestore-lab/RUN_ID/result.json`. Compare like revisions and workload settings. Host CPU, memory, NVMe queue depth, the CS owner thread and softirq on its pinned core, actual wire throughput and logical payload speed help distinguish software pressure from network saturation. The first and last CS also sample the local Prometheus stage counters twice in each SDK window. Reported means use differences in time and sample count. Failed runs keep their private receipts.
-
-For a concurrency sweep on the same hardware, pass `--lanes-per-client N` when quoting. The default is 16 and the supported range is 4 to 128. Each reader or writer lane allows one outstanding synchronous Blob call. Save the complete receipt for each setting.
-
-Compare two complete receipts from matching environments with the following command. It reports the change in logical throughput and P99 bound for each phase. An incomplete run or mismatched configuration is rejected.
-
-```sh
-python3 deploy/aliyun/report.py /path/to/baseline/result.json /path/to/current/result.json
-```
+- The controller needs Git, Python 3.10+, the Alibaba Cloud CLI with ossutil and the build dependencies for the selected KyteStore revision. Use `--bundle PATH --ref REVISION` for a clean prebuilt server package. Keep the controller running through teardown.
+- `--describe` works offline. Approval binds the account, preset, benchmark and price ceiling for 15 minutes. All phases fit in a 15-minute measurement budget. Each ECS instance also gets a 45-minute auto-release deadline. The controller releases instances after collecting the result and verifies the boot disks and private network have gone.
+- Manage a run with `bench --status RUN_ID` or `bench --release RUN_ID`. Use the same profile, state directory and campaign key on retries. The defaults cap a round at CNY 52 and a campaign at CNY 100. An uncertain release retains the full reservation in the locked ledger.
+- The CLI profile needs STS caller identity, resource-group access, ECS image/pricing/lifecycle calls, Cloud Assistant, ROS private networking and read/write access to an unversioned same-region OSS bucket. Set a private bucket with `init --bucket NAME` or let the controller create one. There is no public IP or NAT gateway.
