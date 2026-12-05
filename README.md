@@ -31,6 +31,16 @@ The SDK discovers services through RootServer and caches Chunk Group routes from
 
 ## Benchmarks
 
+### Single-host NVMe
+
+One `ecs.i4r.4xlarge` (16 vCPUs, 128 GiB, one 894 GiB local NVMe) hosted one SDK, ChunkServer, MetaServer, RootServer and PostgreSQL. With one replica and 16 application lanes, the SDK sustained the following logical throughput over two minutes per operation. [Single-host report](docs/benchmarks/single/2026-12-05-114605-CST.md)
+
+| 512 KiB sequential Append | 4 KiB random PRead | 32 KiB random PRead |
+|---:|---:|---:|
+| 960.1 MiB/s | 26.5 MiB/s | 178.3 MiB/s |
+
+### EC_UAW mini-cluster
+
 | Role | Alibaba Cloud instances | Deployment |
 |---|---|---|
 | Storage | 8 × `ecs.i5.2xlarge` (8 vCPU, 64 GiB each) | One ChunkServer per local NVMe SSD, 20 Gbit/s per host |
