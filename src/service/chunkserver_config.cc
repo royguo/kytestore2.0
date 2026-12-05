@@ -29,6 +29,9 @@ enum class ChunkServerConfigLoader::Key {
   RepairTopology,
   ListenAddress,
   AdminPort,
+  DashboardAddress,
+  DashboardPort,
+  DashboardLog,
   ChunkMetaCheckpointInterval,
   ChunkMetaCheckpointBatch,
   JournalRecords,
@@ -106,6 +109,9 @@ std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Option
                                        {Key::RepairTopology, "mock-repair-topology"},
                                        {Key::ListenAddress, "listen-address"},
                                        {Key::AdminPort, "admin-port"},
+                                       {Key::DashboardAddress, dashboard::Options::kAddress.data()},
+                                       {Key::DashboardPort, dashboard::Options::kPort.data()},
+                                       {Key::DashboardLog, dashboard::Options::kLog.data()},
                                        {Key::ChunkMetaCheckpointInterval, "chunk-meta-checkpoint-interval-us"},
                                        {Key::ChunkMetaCheckpointBatch, "chunk-meta-checkpoint-batch-records"},
                                        {Key::JournalRecords, "journal-segment-records"},
@@ -162,6 +168,12 @@ std::optional<std::string> ChunkServerConfigLoader::ReadEnvironment(std::string_
   return value ? std::optional<std::string>(value) : std::nullopt;
 }
 Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::string_view text) {
+  if (key == Key::DashboardAddress || key == Key::DashboardPort || key == Key::DashboardLog) {
+    const auto name = key == Key::DashboardAddress ? dashboard::Options::kAddress
+                      : key == Key::DashboardPort  ? dashboard::Options::kPort
+                                                   : dashboard::Options::kLog;
+    return c.dashboard.Assign(name, text) ? Result{} : Result{Code::kInvalidArgument, "invalid " + std::string(name)};
+  }
   if (key == Key::IoEngine) {
     for (const auto& [engine, name] : kIoEngines) {
       if (text == name) {
@@ -579,7 +591,11 @@ Result ChunkServerConfigLoader::AssignOnline(ChunkServerConfig& c, std::string_v
   if (name.find('-') != name.npos) return {Code::kInvalidArgument, "use underscore names for online parameters"};
   std::replace(name.begin(), name.end(), '_', '-');
   for (const auto& option : Options()) {
-    if (name == option.name && IsOnline(option.key, host, metrics)) return Assign(c, option.key, value);
+    if (name == option.name && IsOnline(option.key, host, metrics)) {
+      auto result = Assign(c, option.key, value);
+      if (result.ok()) c.origins[name] = ConfigOrigin::Runtime;
+      return result;
+    }
   }
   return {Code::kInvalidArgument, "unknown or startup-only parameter"};
 }
@@ -770,6 +786,12 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c, Key k) {
       return std::string(IoEngineName(c.io_engine));
     case Key::ListenAddress:
       return c.rpc.listen_address;
+    case Key::DashboardAddress:
+      return c.dashboard.address;
+    case Key::DashboardPort:
+      return c.dashboard.port ? number(*c.dashboard.port) : "disabled";
+    case Key::DashboardLog:
+      return c.dashboard.log_file.empty() ? "auto" : c.dashboard.log_file;
     case Key::AdminPort:
       return number(c.admin_port);
     case Key::ChunkMetaCheckpointInterval:
@@ -881,6 +903,8 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c, Key k) {
 }
 static const char* OriginName(ConfigOrigin origin) {
   switch (origin) {
+    case ConfigOrigin::Runtime:
+      return "runtime";
     case ConfigOrigin::File:
       return "file";
     case ConfigOrigin::Environment:
@@ -893,19 +917,25 @@ static const char* OriginName(ConfigOrigin origin) {
       return "default";
   }
 }
+std::vector<dashboard::Setting> ChunkServerConfigLoader::Settings(const ChunkServerConfig& c) {
+  auto source = [&](const char* name) {
+    auto it = c.origins.find(name);
+    return OriginName(it == c.origins.end() ? ConfigOrigin::Default : it->second);
+  };
+  std::vector<dashboard::Setting> rows{{"port", std::to_string(c.port), source("port")},
+                                       {"backend", std::string(BackendName(c)), "derived"}};
+  if (c.origins.contains("device-mib"))
+    rows.push_back({"device-mib", std::to_string(c.spdk.device_bytes >> 20), "derived"});
+  for (const auto& option : Options())
+    rows.push_back({option.name, Value(c, option.key), source(option.name), IsOnline(option.key, true, true)});
+  return rows;
+}
 std::string ChunkServerConfigLoader::Describe(const ChunkServerConfig& c) {
   std::ostringstream out;
-  out << "config port=" << c.port
-      << " source=" << OriginName(c.origins.contains("port") ? c.origins.at("port") : ConfigOrigin::Default) << '\n';
-  out << "config backend=" << BackendName(c) << " source=derived mode=static\n";
-  if (c.origins.contains("device-mib"))
-    out << "config device-mib=" << (c.spdk.device_bytes >> 20) << " source=derived mode=static\n";
-  for (const auto& option : Options()) {
-    const auto found = c.origins.find(option.name);
-    const auto origin = found == c.origins.end() ? ConfigOrigin::Default : found->second;
-    out << "config " << option.name << '=' << Value(c, option.key) << " source=";
-    out << OriginName(origin);
-    out << " mode=" << (IsOnline(option.key, true, true) ? "dynamic" : "static") << '\n';
+  for (const auto& row : Settings(c)) {
+    out << "config " << row.name << '=' << row.value << " source=" << row.source;
+    if (row.name != "port") out << " mode=" << (row.dynamic ? "dynamic" : "static");
+    out << '\n';
   }
   out << "memory_plan external=" << c.memory_plan.external_bytes
       << " control_stacks=" << c.memory_plan.control_stack_bytes

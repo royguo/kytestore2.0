@@ -102,6 +102,10 @@ def check(build, scratch):
     assert (server / pack["DOCS_INDEX"]).is_file()
     for reference in re.findall(r"`([\w./-]+\.md)`", guide.read_text()):
         assert (server / reference).is_file(), reference
+    # Relative screenshots must open when the operator reads a guide from the installed package.
+    for page in (server / "docs/guides").rglob("*.md"):
+        for image in re.findall(r"\]\((images/[^)]+)\)", page.read_text()):
+            assert (page.parent / image).is_file(), (page, image)
     private_notes = {Path("docs/discussion"), Path("docs/discussions")}
     for directory in private_notes:
         assert not (server / directory).exists(), directory

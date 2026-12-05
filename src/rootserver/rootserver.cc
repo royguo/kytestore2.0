@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <openssl/crypto.h>
 
+#include "common/control_dashboard.h"
 #include "common/io_deadline.h"
 #include "common/log.h"
 #include "protocol/control_socket.h"
@@ -39,8 +40,10 @@ Status RootServer::Start() {
   if (!opened.ok()) return {ErrorCode::kStartupFailed, opened.message};
   ready_.store(false, std::memory_order_relaxed);
   stopping_ = false;
-  auto bound =
-      listener_.Start(options_.listen_address, options_.port, options_.workers, [this](int fd) { Handle(fd); });
+  if (options_.dashboard.port) counters_ = std::make_unique<WorkerCounters[]>(options_.workers);
+  auto bound = listener_.Start(
+      options_.listen_address, options_.port, options_.workers, [this](int fd, unsigned worker) { Handle(fd, worker); },
+      options_.dashboard.port ? protocol::ControlListener::Mode::ObservedRpc : protocol::ControlListener::Mode::Rpc);
   if (!bound.ok()) return bound;
   try {
     readiness_ = std::thread(&RootServer::AwaitStore, this);
@@ -107,13 +110,45 @@ void RootServer::PublishRegistration() {
     }
   }
 }
-void RootServer::Handle(int fd) {
+void RootServer::Observe(dashboard::Sample& s, std::string& phase, std::string& metrics) const {
+  const bool ready = ready_.load(std::memory_order_acquire);
+  phase = ready ? "serving" : "waiting for metastore schema";
+  protocol::OpenMetricsCounters out;
+  const auto cluster = std::to_string(options_.cluster_id), port = std::to_string(listener_.port());
+  out.GaugeFamily("kytestore_rootserver_identity_info");
+  out.Sample(1, {{"cluster_id", cluster}, {"rpc_address", options_.listen_address}, {"rpc_port", port}});
+  out.Gauge("kytestore_rootserver_ready", ready);
+  dashboard::ControlQueues::Listener(listener_.Stats(), s, out, "kytestore_rootserver");
+  const auto pool = store_->PoolStats();
+  if (pool.capacity) {
+    dashboard::ControlQueues::Pool(s, 2, pool, "PG connections", "PG waiters", "RootServer metadata pool");
+    out.Gauge("kytestore_rootserver_postgres_pool_waiters", pool.waiting);
+    out.Gauge("kytestore_rootserver_postgres_pool_in_use", pool.active);
+    out.Gauge("kytestore_rootserver_postgres_pool_capacity", pool.capacity);
+    out.Family("kytestore_rootserver_postgres_pool_timeouts");
+    out.Sample(pool.timeouts);
+  }
+  constexpr std::array names{"report", "resolve", "list", "discover", "publish_meta", "disk_policy"};
+  std::array<uint64_t, names.size()> calls{}, errors{};
+  for (size_t w = 0; counters_ && w < options_.workers; ++w)
+    for (size_t i = 0; i < names.size(); ++i) {
+      calls[i] += counters_[w].calls[i].load(std::memory_order_relaxed);
+      errors[i] += counters_[w].errors[i].load(std::memory_order_relaxed);
+    }
+  out.Family("kytestore_rootserver_rpc_decisions");
+  for (size_t i = 0; i < names.size(); ++i) out.Sample(calls[i], {{"operation", names[i]}});
+  out.Family("kytestore_rootserver_rpc_errors");
+  for (size_t i = 0; i < names.size(); ++i) out.Sample(errors[i], {{"operation", names[i]}});
+  metrics = out.Finish();
+}
+void RootServer::Handle(int fd, unsigned worker) {
   root::RootWire::Frame frame{};
   local::IoDeadline deadline(RootServerOptions::kFrameTimeoutUs);
   if (!protocol::ControlSocket::Transfer(fd, frame, false, deadline)) return;
   root::RootWire::Request req{};
   root::RootWire::Reply reply{};
   reply.heartbeat.status = root::RootWire::Decode(frame, req);
+  const bool decoded = reply.heartbeat.status.ok();
   if (reply.heartbeat.status.ok() && !ready_.load(std::memory_order_acquire)) {
     reply.heartbeat.status = {root::Code::kUnavailable,
                               "waiting for writable metastore and verified RootServer schema"};
@@ -147,6 +182,10 @@ void RootServer::Handle(int fd) {
     } else
       reply.heartbeat.status = store_->Resolve(req.report.node_id, req.report.disk_ids[0], reply.endpoint,
                                                deadline.Remaining(), &reply.heartbeat.session);
+  }
+  if (options_.dashboard.port && decoded) {
+    counters_[worker].calls[req.op].fetch_add(1, std::memory_order_relaxed);
+    if (!reply.heartbeat.status.ok()) counters_[worker].errors[req.op].fetch_add(1, std::memory_order_relaxed);
   }
   root::RootWire::Encode(reply, frame);
   if (!protocol::ControlSocket::Transfer(fd, frame, true, deadline)) return;

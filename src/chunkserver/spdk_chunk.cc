@@ -1667,6 +1667,7 @@ std::optional<uint64_t> PhotonSpdkChunkFS::PhysicalUsedBytes() const {
 IoResourceMetrics PhotonSpdkChunkFS::GetIoResources() const {
   if (!impl_->Owner().ok()) std::terminate();
   auto result = impl_->resources;
+  result.queue_coverage = IoResourceMetrics::QueueCoverage::Spdk;
   result.handles = impl_->blobs.metrics();
   result.dma_capacity = impl_->options.max_inflight_io;
   result.io_pending = impl_->data_pending.Snapshot();

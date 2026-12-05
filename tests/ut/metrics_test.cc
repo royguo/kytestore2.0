@@ -31,10 +31,13 @@ class MetricsTest {
     MetricsOptions options;
     options.node = "node-1";
     MetricsSnapshot snapshot;
+    std::fill_n(snapshot.disk_id.begin(), 32, 'd');
+    std::fill_n(snapshot.node_id.begin(), 32, 'a');
     snapshot.timestamp_ms = 1700000000123;
     snapshot.start_time_ms = 1700000000000;
     snapshot.rpc.resources.request_dma_bytes = 1048576;
     snapshot.rpc.resources.request_dma_rejected = 7;
+    snapshot.rpc.resources.queue_coverage = IoResourceMetrics::QueueCoverage::Spdk;
     snapshot.rpc.resources.io_wait.depth = 2;
     auto& retention = snapshot.maintenance.tasks[size_t(MaintenanceTask::Retention)];
     retention.interval_us = 30000000;
@@ -68,6 +71,7 @@ class MetricsTest {
         previous = label.name();
         labels[label.name()] = label.value();
       }
+      assert(labels.at("disk_id") == std::string(32, 'd'));
       assert(labels.at("instance") == "node-1" && labels.at("job") == "kytestore_chunkserver");
       assert(series.samples_size() == 1 && series.samples(0).timestamp() == 1700000000123);
       if (labels.at("__name__") == "kytestore_chunkserver_request_dma_bytes")
@@ -91,7 +95,7 @@ class MetricsTest {
         if (labels.at("le") == "0.000100") assert(series.samples(0).value() == 2);
       }
     }
-    assert(found && running && pruned && wait_reported && request.timeseries_size() < 586 + 2);
+    assert(found && running && pruned && wait_reported && request.timeseries_size() < 586 + 3);
     const auto stale = MetricsEncoder::RemoteWrite(snapshot, options, true);
     assert(snappy::Uncompress(stale.data(), stale.size(), &decoded));
     assert(request.ParseFromString(decoded));
@@ -227,6 +231,9 @@ class MetricsTest {
     assert(stats.errors[static_cast<size_t>(Code::kReadPastEnd)] == 1);
     const auto text = reporter.OpenMetrics();
     assert(text && text->find("operation=\"append\"") != text->npos);
+    assert(text->find("queue=\"io_pending\"") != text->npos && text->find("queue=\"io_wait\"") == text->npos &&
+           text->find("queue=\"dma_wait\"") == text->npos && text->find("queue=\"io_resume\"") == text->npos);
+    assert(!server.GetMetricsSnapshot(false).resources.disk_allocation && stats.resources.disk_allocation);
     assert(reporter.Stats().published >= 2 && reporter.Stats().attempts == 0);
     // Real budget exhaustion during background encoding must preserve owner/RPC
     // liveness and recover on the next interval, not kill the metrics worker.

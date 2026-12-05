@@ -56,9 +56,9 @@ class Peers {
  public:
   Peers(Fault fault, uint64_t seed) : fault_(fault), data_(Payload(seed, 8192)) {
     for (size_t i = 0; i < disks_.size(); ++i)
-      Require(disks_[i].Start("127.0.0.1", 0, 4, [this, i](int fd) { Disk(fd, i); }).ok(), "start mock disk");
-    Require(meta_.Start("127.0.0.1", 0, 1, [this](int fd) { Meta(fd); }).ok(), "start mock MS");
-    Require(root_.Start("127.0.0.1", 0, 1, [this](int fd) { Discover(fd); }).ok(), "start mock RS");
+      Require(disks_[i].Start("127.0.0.1", 0, 4, [this, i](int fd, unsigned) { Disk(fd, i); }).ok(), "start mock disk");
+    Require(meta_.Start("127.0.0.1", 0, 1, [this](int fd, unsigned) { Meta(fd); }).ok(), "start mock MS");
+    Require(root_.Start("127.0.0.1", 0, 1, [this](int fd, unsigned) { Discover(fd); }).ok(), "start mock RS");
   }
 
   void Trial(uint64_t seed) {

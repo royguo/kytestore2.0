@@ -134,8 +134,8 @@ Result ProcessResources::Inspect(ChunkServerConfig& c, ProcessResourceReport& re
   }
   auto result = InspectStorage(c);
   if (!result.ok()) return result;
-  found.required_fds =
-      found.open_fds + c.Maintenance().Fds() + c.fd_reserve + c.rpc.max_connections + c.admin.max_connections;
+  found.required_fds = found.open_fds + c.Maintenance().Fds() + c.fd_reserve + c.rpc.max_connections +
+                       c.admin.max_connections + (c.dashboard.port ? dashboard::Options::kHttpWorkers + 2 : 0);
   if (found.required_fds > found.fd_limit)
     return {Code::kInvalidArgument, "NOFILE cannot cover storage, listeners, connections and FD reserve"};
   found.cgroup_memory_limit = CgroupMemoryLimit().value_or(0);

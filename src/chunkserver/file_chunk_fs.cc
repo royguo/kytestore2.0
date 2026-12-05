@@ -708,6 +708,7 @@ std::optional<uint64_t> PhotonFileChunkFS::PhysicalUsedBytes() const {
 IoResourceMetrics PhotonFileChunkFS::GetIoResources() const {
   if (kytestore::SystemUtil::ThreadId() != impl_->owner) std::terminate();
   IoResourceMetrics result;
+  result.queue_coverage = IoResourceMetrics::QueueCoverage::DataOnly;
   result.handles = impl_->files.metrics();
   result.io_pending = impl_->data_pending.Snapshot();
   return result;

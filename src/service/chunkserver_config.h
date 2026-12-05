@@ -8,11 +8,12 @@
 #include <vector>
 
 #include "chunkserver/chunk_result.h"
+#include "common/dashboard.h"
 #include "service/chunkserver_options.h"
 #include "service/metrics_types.h"
 
 namespace kyte::v2::local {
-enum class ConfigOrigin { Default, File, Environment, CommandLine, Derived };
+enum class ConfigOrigin { Default, File, Environment, CommandLine, Derived, Runtime };
 struct ServerMemoryPlan {
   uint64_t external_bytes = 0;             // Bytes reserved for external runtime work.
   uint64_t control_stack_bytes = 0;        // Bytes charged for control coroutine stacks.
@@ -28,6 +29,7 @@ struct ChunkServerConfig {
   std::string mock_repair_topology;                    // Optional fixture providing repair authority.
   uint16_t port = 0;                                   // Frontend RPC listening port.
   uint16_t admin_port = 0;                             // Administrative HTTP listening port.
+  dashboard::Options dashboard;                        // Optional independent read-only process listener.
   PhotonChunkServerOptions rpc;                        // RPC transport and admission limits.
   ChunkServerAdminOptions admin;                       // Administrative listener limits.
   MetricsOptions metrics;                              // Local sampling and remote reporting configuration.
@@ -75,6 +77,7 @@ class ChunkServerConfigLoader {
   static Result AssignOnline(ChunkServerConfig&, std::string_view key, std::string_view value, bool host, bool metrics);
   static std::string OnlineText(const ChunkServerConfig&, bool host, bool metrics);
   static Result ValidateOnline(const ChunkServerConfig&);
+  static std::vector<dashboard::Setting> Settings(const ChunkServerConfig&);
   static std::string Describe(const ChunkServerConfig& config);
   static std::string Usage();
   static std::string_view BackendName(const ChunkServerConfig& config);

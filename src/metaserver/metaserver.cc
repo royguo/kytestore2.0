@@ -3,6 +3,7 @@
 #include <cinttypes>
 
 #include "background/physical_worker.h"
+#include "common/control_dashboard.h"
 #include "common/log.h"
 #include "common/system_util.h"
 #ifdef KYTE_META_SQL
@@ -116,7 +117,9 @@ Status MetaServer::Start() {
   if (network_) {
     if (!kytestore::SystemUtil::RandomStorageId(report_.instance_id))
       return {ErrorCode::kStartupFailed, "cannot generate MetaServer instance ID"};
-    auto status = listener_.Start(network_->address, network_->port, network_->workers, [this](int fd) { Handle(fd); });
+    auto status = listener_.Start(
+        network_->address, network_->port, network_->workers, [this](int fd, unsigned) { Handle(fd); },
+        network_->dashboard.port ? protocol::ControlListener::Mode::ObservedRpc : protocol::ControlListener::Mode::Rpc);
     if (!status.ok()) return status;
     report_.endpoint = {network_->advertise_address.empty() ? network_->address : network_->advertise_address,
                         listener_.port()};
@@ -353,6 +356,33 @@ void MetaServer::RunGcLoop() {
     std::unique_lock lock(stop_mutex_);
     if (stop_cv_.wait_for(lock, wait, [this] { return stopping_.load(); })) return;
   }
+}
+void MetaServer::Observe(dashboard::Sample& s, std::string& phase, std::string& metrics) const {
+  auto* service = ready_.load(std::memory_order_acquire);
+  phase = service ? "serving" : "waiting for RootServer or metastore schema";
+  protocol::OpenMetricsCounters out;
+  const auto port = std::to_string(listener_.port());
+  out.GaugeFamily("kytestore_metaserver_identity_info");
+  out.Sample(1, {{"process_instance", report_.instance_id}, {"rpc_address", network_->address}, {"rpc_port", port}});
+  out.Gauge("kytestore_metaserver_ready", service != nullptr);
+  dashboard::ControlQueues::Listener(listener_.Stats(), s, out, "kytestore_metaserver");
+  rpc_metrics_.Metrics(out);
+  if (service) {
+    const auto physical = service->PhysicalSnapshot();
+    s.queues[2] = {"Physical RPC", "Background Chunk lifecycle executor", physical.inflight, settings_.PhysicalDepth()};
+#ifdef KYTE_META_SQL
+    if (auto* sql = dynamic_cast<meta::SqlMetadataStore*>(storage_)) {
+      const auto pools = sql->PoolStats();
+      constexpr std::array names{"Foreground connections", "Physical connections", "Catalog connections"};
+      constexpr std::array waits{"Foreground waiters", "Physical waiters", "Catalog waiters"};
+      for (size_t i = 0; i < names.size(); ++i)
+        if (pools[i].capacity)
+          dashboard::ControlQueues::Pool(s, 3 + 2 * i, pools[i], names[i], waits[i], "PostgreSQL connection pool");
+    }
+#endif
+    service->WorkMetrics(out);
+  }
+  metrics = out.Finish();
 }
 meta::Service* MetaServer::Api() noexcept { return ready_.load(); }
 root::Result MetaServer::ListLiveDisks(const root::DiskPage& page, std::vector<root::LiveDisk>& disks,

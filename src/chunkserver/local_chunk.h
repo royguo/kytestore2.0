@@ -262,7 +262,7 @@ class LocalChunkStore {
   RepairBandwidth& RepairBudget() { return bandwidth_; }
   void SetLifecycle(ChunkLifecycle* lifecycle) noexcept { lifecycle_ = lifecycle; }
   void SetStopWritingCapacityRate(unsigned percent) { stop_writing_capacity_rate_ = percent; }
-  IoResourceMetrics GetIoResources() const;
+  IoResourceMetrics GetIoResources(bool include_disk_allocation = true) const;
   Code CheckAppendTarget(uint64_t id, uint64_t unique_id, uint64_t expect_offset, AppendObservation& observation);
   Result Create(std::uint64_t id, ChunkCreateProfile options = {}, uint64_t* created_uid = nullptr);
   Result Seal(std::uint64_t id, std::uint64_t uid, std::uint64_t seal_time);

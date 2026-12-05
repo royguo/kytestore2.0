@@ -32,7 +32,8 @@ class PhotonChunkServer {
   Result UpdateAdmissionConfig(const kyte::AdmissionConfig& config);
   kyte::AdmissionSnapshot GetAdmissionSnapshot() const;
   RpcAdmissionStats GetRpcAdmissionStats() const;
-  RpcMetricsSnapshot GetMetricsSnapshot() const;
+  // Queue-only consumers can skip filesystem capacity sampling on the RTC owner.
+  RpcMetricsSnapshot GetMetricsSnapshot(bool include_disk_allocation = true) const;
   const std::vector<RtcEvent>& CaptureRtcEvents();
 
  private:

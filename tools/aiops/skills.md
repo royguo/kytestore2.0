@@ -7,6 +7,8 @@ description: Use the installed KyteStore Linux tools to inspect cluster health, 
 
 Read this file with your own agent on a Linux management host. Give the agent the Server installation prefix and the RootServer (RS) seeds for the target cluster. The native tools discover the registered MetaServers (MS) and ChunkServers (CS) through RS. The host needs network routes to those endpoints. An agent with local command execution can call the tools directly.
 
+For one process, open its configured management port at `/dashboard`. The queues, raw metrics and paginated logs are also available through read-only HTTP. Use `docs/guides/process-dashboard.md` for access examples, screenshots and sampling intervals.
+
 ## Start a session
 
 Use the deployment's existing settings. For a new shell, replace these example values with the actual installation and cluster.
@@ -77,4 +79,4 @@ The following paths are relative to the Server package root or the source checko
 | How do I benchmark on Alibaba Cloud? | Run `deploy/aliyun/lab.py init --non-interactive --credentials PROFILE --region REGION --resource-group GROUP --bucket BUCKET --cleanup-role ROLE` with Python 3. Use `bench --mode single\|mini-cluster\|large-cluster --preview --max-runtime 1h --max-cost N --out PLAN --json`. Show the live quote and currency to the operator. Submit their approved plan with `bench --plan PLAN --approve-quote CODE`, optionally with `--wait --json`. `bench --status PLAN --json` reports progress. Retrieve the returned OSS result URI or retry publication with `bench --upload-result PLAN`. The interactive wizard echoes typed credentials. See `docs/design/aliyun-lab.md`. |
 | Where can I find the system design, release changes and planned work? | `docs/design/README.md` for the architecture, `releases/README.md` for changes by version, `TODO.md` for planned work |
 
-Use `docs/design/` and the installed command's `--help` for behavior in this release. Documentation links into `src/`, `include/` or `tests/` refer to the source checkout identified by the package's `manifest.json`.
+Use `docs/guides/` for operator instructions, `docs/design/` for interface contracts and the installed command's `--help` for options in this release. Documentation links into `src/`, `include/` or `tests/` refer to the source checkout identified by the package's `manifest.json`.

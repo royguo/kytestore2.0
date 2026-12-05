@@ -7,6 +7,7 @@
 #include <iostream>
 
 #include "common/system_util.h"
+#include "dashboard_settings.h"
 #include "server_arguments.h"
 #include "version.h"
 
@@ -16,7 +17,7 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--help") {
     std::cout << "Usage: kytestore_rootserver [serve | schema {apply|check}] [--config FILE.yml] "
                  "[--cluster-id=N] [--listen=IPv4] [--port=N] [--workers=N] [--disk-admin-token-file=PATH] "
-                 "[--metastore-OP=value]\n"
+                 "[--metastore-OP=value] [--dashboard-port=N] [--dashboard-address=IPv4] [--dashboard-log-file=PATH]\n"
                  "Optional Consul publication: --discovery-consul-url=HTTP_ORIGIN --discovery-service-name=NAME "
                  "[--advertise-address=IPv4] [--discovery-refresh-seconds=N] [--discovery-token-file=PATH] "
                  "[--discovery-ca-file=PATH]\n";
@@ -40,6 +41,13 @@ int main(int argc, char** argv) {
   }
   auto& discovery = options.discovery;
   for (const auto& [key, value] : args.Options()) {
+    if (dashboard::Options::Owns(key)) {
+      if (!options.dashboard.Assign(key, value)) {
+        std::cerr << "invalid " << key << '\n';
+        return 2;
+      }
+      continue;
+    }
     uint64_t n;
     if (key == "cluster-id" || key == "disk-admin-token-file" || key.starts_with("metastore-")) continue;
     if (key == "listen")
@@ -92,9 +100,33 @@ int main(int argc, char** argv) {
     std::cerr << result.message << '\n';
     return 1;
   }
+  dashboard::ProcessDashboard monitor;
+  if (options.dashboard.port) {
+    kytestore::tools::DashboardSettings rows(args.settings, options.metastore, options.dashboard, server.port());
+    rows.Add("cluster-id", options.cluster_id, "KYTE_RS_CLUSTER_ID");
+    rows.Add("port", options.port);
+    rows.Add("workers", options.workers);
+    rows.Add("listen", options.listen_address);
+    rows.Add("disk-admin-token-file", rows.Secret(options.disk_admin_token_file), "KYTE_RS_DISK_ADMIN_TOKEN_FILE");
+    rows.Add("advertise-address",
+             discovery.advertise_address.empty() ? options.listen_address : discovery.advertise_address);
+    rows.Add("discovery-service-name", discovery.ServiceName(options.cluster_id));
+    rows.Add("discovery-refresh-seconds", discovery.refresh_seconds);
+    rows.Add("discovery-consul-url", discovery.url);
+    rows.Add("discovery-token-file", rows.Secret(discovery.token_file));
+    rows.Add("discovery-ca-file", rows.Secret(discovery.ca_file));
+    auto started =
+        monitor.Start(options.dashboard, "RootServer", rows.Take(),
+                      [&](auto& sample, auto& phase, auto& metrics) { server.Observe(sample, phase, metrics); });
+    if (!started.ok()) {
+      std::cerr << started.message << '\n';
+      return 1;
+    }
+  }
   std::cout << "listening " << options.listen_address << ' ' << server.port() << std::endl;
   int received = 0;
   const int wait_error = sigwait(&signals, &received);
+  monitor.Stop();
   server.Close();
   return wait_error ? 1 : 0;
 }

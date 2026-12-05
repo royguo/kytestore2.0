@@ -183,12 +183,12 @@ struct LocalChunkStore::WriteReservation {
   }
 };
 
-IoResourceMetrics LocalChunkStore::GetIoResources() const {
+IoResourceMetrics LocalChunkStore::GetIoResources(bool include_disk_allocation) const {
   auto r = fs_.GetIoResources();
   r.tail_wait = tail_waiters_.Snapshot();
   r.metadata = kv_->Metadata();
   DiskAllocationSpace space;
-  if (fs_.GetDiskAllocation(space).ok() && space.unit_bytes) r.disk_allocation = space;
+  if (include_disk_allocation && fs_.GetDiskAllocation(space).ok() && space.unit_bytes) r.disk_allocation = space;
   r.stop_writing_capacity_rate = stop_writing_capacity_rate_;
   r.watermark_rejections = watermark_rejections_;
   return r;

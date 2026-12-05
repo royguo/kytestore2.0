@@ -2,7 +2,7 @@
 
 #include <memory>
 
-#include "metastore/options.h"
+#include "metastore/sql.h"
 #include "rootserver/membership.h"
 
 namespace kyte::root {
@@ -12,6 +12,7 @@ class RootStore : public Membership {
   enum class SchemaAction { Check, Apply };
   virtual RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) = 0;
   virtual Result Schema(SchemaAction) = 0;
+  virtual metastore::SqlPoolStats PoolStats() const { return {}; }
   virtual Result PublishMeta(const MetaServerReport&) = 0;
   virtual Result ListMeta(const ChunkServerEndpoint& after, uint64_t limit,
                           std::vector<ChunkServerEndpoint>&) const = 0;

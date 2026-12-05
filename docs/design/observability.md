@@ -1,5 +1,7 @@
 # ChunkServer observability
 
+To see a single disk's capacity and queues, browse its logs, or check which settings took effect, follow the [server dashboard guide](../guides/process-dashboard.md).
+
 | Operator question | Interface | Collection |
 |---|---|---|
 | Is the disk keeping up with traffic? | `GET /stats` for current counters, `GET /metrics` for a cached OpenMetrics snapshot, optional Prometheus Remote Write | The disk owner keeps fixed-size counters for operations, errors, bytes and queues. It measures per-RPC latency and samples the Append and Read IO stages, by default with probability 1/64. |

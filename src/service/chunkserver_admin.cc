@@ -26,20 +26,21 @@ class AdminTransport {
   static Result Error() { return {kytestore::client::IoCode(errno), std::string("admin: ") + std::strerror(errno)}; }
 };
 struct ChunkServerAdminEndpoint::Impl {
-  PhotonChunkServer& service;                            // ChunkServer used by administrative operations.
-  ChunkServerAdminOptions options;                       // Administrative connection limits.
-  ChunkServerConfig config;                              // Effective configuration exposed by the endpoint.
-  HostUpdate update_host;                                // Callback that applies host configuration changes.
-  ChunkServerMetricsReporter* metrics = nullptr;         // Optional source of published metrics.
-  long owner = kytestore::SystemUtil::ThreadId();        // Owning RTC thread ID.
-  photon::mutex lifecycle;                               // Serializes listener lifecycle transitions.
-  std::unique_ptr<photon::net::ISocketServer> listener;  // Administrative HTTP listener.
-  std::set<photon::net::ISocketStream*> active;          // Connections currently served.
-  photon::thread* accept_thread = nullptr;               // Accept-loop coroutine.
-  photon::join_handle* accept_join = nullptr;            // Join handle for the accept loop.
-  bool stopping = false;                                 // Shutdown has been requested.
-  uint16_t bound_port = 0;                               // Actual bound TCP port.
-  uint64_t next_accept = 0;                              // Earliest permitted time to accept another connection.
+  PhotonChunkServer& service;                               // ChunkServer used by administrative operations.
+  ChunkServerAdminOptions options;                          // Administrative connection limits.
+  ChunkServerConfig config;                                 // Effective configuration exposed by the endpoint.
+  std::function<void(const ChunkServerConfig&)> committed;  // Publishes a fully applied configuration to observers.
+  HostUpdate update_host;                                   // Callback that applies host configuration changes.
+  ChunkServerMetricsReporter* metrics = nullptr;            // Optional source of published metrics.
+  long owner = kytestore::SystemUtil::ThreadId();           // Owning RTC thread ID.
+  photon::mutex lifecycle;                                  // Serializes listener lifecycle transitions.
+  std::unique_ptr<photon::net::ISocketServer> listener;     // Administrative HTTP listener.
+  std::set<photon::net::ISocketStream*> active;             // Connections currently served.
+  photon::thread* accept_thread = nullptr;                  // Accept-loop coroutine.
+  photon::join_handle* accept_join = nullptr;               // Join handle for the accept loop.
+  bool stopping = false;                                    // Shutdown has been requested.
+  uint16_t bound_port = 0;                                  // Actual bound TCP port.
+  uint64_t next_accept = 0;                                 // Earliest permitted time to accept another connection.
   explicit Impl(PhotonChunkServer& value, ChunkServerAdminOptions settings, ChunkServerMetricsReporter* reporter)
       : service(value), options(settings), metrics(reporter) {
     config.rpc = service.Options();
@@ -127,6 +128,7 @@ struct ChunkServerAdminEndpoint::Impl {
     service.UpdateRpcTuning(candidate.rpc);
     if (metrics) metrics->SetTimeoutMs(candidate.metrics.timeout_ms);
     config = std::move(candidate);
+    if (committed) committed(config);
     return ConfigText();
   }
   bool ReceiveByte(photon::net::ISocketStream* stream, uint64_t expires, char& byte) {
@@ -352,7 +354,9 @@ struct ChunkServerAdminEndpoint::Impl {
 ChunkServerAdminEndpoint::ChunkServerAdminEndpoint(PhotonChunkServer& service, ChunkServerAdminOptions options,
                                                    ChunkServerMetricsReporter* metrics)
     : impl_(std::make_unique<Impl>(service, options, metrics)) {}
-void ChunkServerAdminEndpoint::BindHost(const ChunkServerConfig& config, HostUpdate update) {
+void ChunkServerAdminEndpoint::BindHost(const ChunkServerConfig& config, HostUpdate update,
+                                        std::function<void(const ChunkServerConfig&)> committed) {
+  impl_->committed = std::move(committed);
   impl_->config = config;
   impl_->update_host = std::move(update);
 }

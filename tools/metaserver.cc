@@ -6,6 +6,7 @@
 #include "../src/metaserver/blob_rpc.h"
 #include "../src/metaserver/chunk_control.h"
 #include "common/log.h"
+#include "dashboard_settings.h"
 #include "metaserver/sql_store.h"
 #include "server_arguments.h"
 #include "version.h"
@@ -20,7 +21,8 @@ int main(int argc, char** argv) {
     std::cout << "Usage: kytestore_metaserver [serve | schema {apply|check}] [--config FILE.yml] "
                  "--rootserver-endpoints=host:port[,..] "
                  "[--listen=IPv4] [--advertise-address=IPv4] [--port=N] [--heartbeat-interval-seconds=N] "
-                 "[--metastore-OP=value] [--rpc-workers=N] [--metrics-log-interval-seconds=N] "
+                 "[--dashboard-port=N] [--dashboard-address=IPv4] [--dashboard-log-file=PATH] [--metastore-OP=value] "
+                 "[--rpc-workers=N] [--metrics-log-interval-seconds=N] "
                  "[--unit-capacity-bytes=N] [--redo-capacity-bytes=N] "
                  "[--session-lease-ms=N] [--placement-refresh-ms=N] [--missing-chunk-grace-ms=N] "
                  "[--writer-group-window=0..64] [--writer-group-disk-reuse=0|1] [--placement-preferred-percent=1..75] "
@@ -57,8 +59,25 @@ int main(int argc, char** argv) {
     std::cerr << "metaserver requires valid rootserver-endpoints\n";
     return 2;
   }
+  // Resolve the historical alias within its source before command-line values override YAML.
+  for (auto* values : {&args.settings.file, &args.settings.flags}) {
+    auto alias = values->extract("physical-workers");
+    if (alias.empty()) continue;
+    alias.key() = "physical-max-inflight";
+    if (!values->insert(std::move(alias)).inserted) {
+      std::cerr << "duplicate physical-max-inflight setting\n";
+      return 2;
+    }
+  }
   std::vector<root::ChunkServerEndpoint> metric_targets;
   for (const auto& [key, value] : args.Options()) {
+    if (dashboard::Options::Owns(key)) {
+      if (!network.dashboard.Assign(key, value)) {
+        std::cerr << "invalid " << key << '\n';
+        return 2;
+      }
+      continue;
+    }
     uint64_t n = 0;
     if (key == "rootserver-endpoints" || key.starts_with("metastore-")) continue;
     if (command == "metrics" && key == "endpoint" &&
@@ -110,7 +129,7 @@ int main(int argc, char** argv) {
         return 2;
       }
       options.physical_claim_workers = n;
-    } else if (key == "physical-max-inflight" || key == "physical-workers") {
+    } else if (key == "physical-max-inflight") {
       if (!n || n > meta::ServiceOptions::kMaxPhysicalInflight) {
         std::cerr << "physical-max-inflight must be between 1 and " << meta::ServiceOptions::kMaxPhysicalInflight
                   << '\n';
@@ -190,9 +209,45 @@ int main(int argc, char** argv) {
     std::cerr << s.message << '\n';
     return 1;
   }
+  dashboard::ProcessDashboard monitor;
+  if (network.dashboard.port) {
+    kytestore::tools::DashboardSettings rows(args.settings, db, network.dashboard, server.port());
+    rows.Add("rootserver-endpoints", *root_seeds, "KYTE_ROOTSERVER_ENDPOINTS");
+    rows.Add("port", network.port);
+    rows.Add("listen", network.address);
+    rows.Add("advertise-address", network.advertise_address.empty() ? network.address : network.advertise_address);
+    rows.Add("rpc-workers", network.workers);
+    rows.Add("heartbeat-interval-seconds", network.heartbeat_interval_seconds);
+    rows.Add("metrics-log-interval-seconds", network.metrics_log_interval_seconds);
+    rows.Add("metadata-gc-interval-seconds", network.metadata_gc_interval_seconds);
+    rows.Add("physical-claim-lease-ms", options.claim_lease_us / 1000);
+    rows.Add("inventory-interval-seconds", options.inventory_interval_seconds);
+    rows.Add("creation-probe-max-attempts", options.creation_probe_max_attempts);
+    rows.Add("writer-group-window", options.writer_group_window);
+    rows.Add("writer-group-disk-reuse", options.grant_placement.reuse_disks);
+    rows.Add("placement-preferred-percent", options.grant_placement.preferred_percent);
+    rows.Add("placement-candidates-per-slot", options.grant_placement.candidates_per_slot);
+    rows.Add("physical-claim-workers", options.physical_claim_workers);
+    rows.Add("physical-max-inflight", options.physical_max_inflight);
+    rows.Add("id-batch-size", options.id_batch_size);
+    rows.Add("id-low-watermark", options.id_low_watermark);
+    rows.Add("unit-capacity-bytes", options.unit_capacity);
+    rows.Add("redo-capacity-bytes", options.redo_capacity);
+    rows.Add("session-lease-ms", options.session_lease_us / 1000);
+    rows.Add("placement-refresh-ms", options.placement_refresh_us / 1000);
+    rows.Add("missing-chunk-grace-ms", options.missing_chunk_grace_us / 1000);
+    auto started =
+        monitor.Start(network.dashboard, "MetaServer", rows.Take(),
+                      [&](auto& sample, auto& phase, auto& metrics) { server.Observe(sample, phase, metrics); });
+    if (!started.ok()) {
+      std::cerr << started.message << '\n';
+      return 1;
+    }
+  }
   std::cout << "listening " << network.address << ' ' << server.port() << std::endl;
   int received = 0;
   if (sigwait(&signals, &received)) return 1;
+  monitor.Stop();
   server.Close();
   return 0;
 }

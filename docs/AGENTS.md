@@ -3,7 +3,8 @@
 These rules apply throughout `docs/`.
 
 - Keep development discussions, alternatives and investigations in the local-only `discussion/` directory. Exclude these notes from Git and release packages.
-- Put current system design, interface contracts and operator guides in `design/`. Describe behavior available in the current code, including prerequisites, error semantics and limits where relevant. Review these pages periodically and update them when module behavior changes. Check the implementation and its tests when revising a page.
+- Put current system design and interface contracts in `design/`. Check the implementation and its tests when revising a page.
+- Put user and operator instructions in `guides/` and link them from `guides/README.md`. Explain how to reach the feature, what a user should see and how to interpret the result. Keep screenshots beside the guide using relative image links. Update the instructions and examples when behavior changes.
 - Organize design pages by module or feature. Use descriptive filenames such as `sdk.md` and `replica-repair.md`. No sequence number is required. Link a new page from the appropriate index.
 - Use 64 MiB of logical capacity per physical Chunk in new sizing analyses. State the replication or EC geometry, allocation overhead and occupancy separately. The reference topology has 16 disks of 8 TiB per node.
 - Add a document to `benchmarks/` only when the repository owner explicitly requests that specific report. Identify the tested revision, date, environment, workload and verification. Keep routine measurements, samples and raw output in the build directory or CI artifacts.
