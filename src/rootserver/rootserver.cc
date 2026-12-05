@@ -21,6 +21,8 @@ Status RootServer::Initialize(const RootServerOptions& options) {
       options.listen_address.find('\0') != std::string::npos || !options.workers ||
       options.workers > RootServerOptions::kMaxWorkers)
     return Status::InvalidConfig("invalid RootServer IPv4 listen address or worker count");
+  auto registry = options.discovery.Validate(options.listen_address);
+  if (!registry.ok()) return Status::InvalidConfig(std::move(registry.message));
   std::string token;
   if (!options.disk_admin_token_file.empty()) {
     const auto s = root::DiskPolicy::ReadToken(options.disk_admin_token_file, token);
@@ -58,7 +60,7 @@ void RootServer::AwaitStore() {
         LOG(INFO, "RootServer membership ready cluster_id=%llu namespace_id=%llu",
             static_cast<unsigned long long>(options_.cluster_id),
             static_cast<unsigned long long>(store_->namespace_id()));
-        return;
+        break;
       }
       LOG_EVERY_N_SECONDS(WARNING, 5, "RootServer waiting for metastore schema code=%s detail=%s",
                           kytestore::client::CodeName(status.code), status.message.c_str());
@@ -68,6 +70,41 @@ void RootServer::AwaitStore() {
     std::unique_lock lock(stop_mutex_);
     if (stop_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms), [this] { return stopping_; })) return;
     delay_ms = std::min(2 * delay_ms, RootServerOptions::kDependencyRetryMaxMs);
+  }
+  if (!options_.discovery.url.empty()) PublishRegistration();
+}
+void RootServer::PublishRegistration() {
+  const auto& discovery = options_.discovery;
+  const auto port = listener_.port();
+  const auto name = discovery.ServiceName(options_.cluster_id);
+  std::unique_lock lock(stop_mutex_);
+  bool attempted = false, published = false;
+  while (!stopping_) {
+    lock.unlock();
+    attempted = true;
+    try {
+      auto result = discovery.Update(options_.cluster_id, options_.listen_address, port, false);
+      if (result.ok() && !published) LOG(INFO, "consul_registered service=%s port=%u", name.c_str(), unsigned(port));
+      if (!result.ok())
+        LOG_EVERY_N_SECONDS(WARNING, 30, "consul_registration_failed service=%s detail=%s", name.c_str(),
+                            result.message.c_str());
+      published = result.ok();
+    } catch (const std::exception&) {
+      LOG_EVERY_N_SECONDS(WARNING, 30, "consul_registration_failed service=%s", name.c_str());
+      published = false;
+    }
+    lock.lock();
+    stop_cv_.wait_for(lock, std::chrono::seconds(discovery.refresh_seconds), [this] { return stopping_; });
+  }
+  lock.unlock();
+  if (attempted) {
+    try {
+      auto result = discovery.Update(options_.cluster_id, options_.listen_address, port, true);
+      if (!result.ok())
+        LOG(WARNING, "consul_deregister_failed service=%s detail=%s", name.c_str(), result.message.c_str());
+    } catch (const std::exception&) {
+      LOG(WARNING, "consul_deregister_failed service=%s", name.c_str());
+    }
   }
 }
 void RootServer::Handle(int fd) {
@@ -129,8 +166,9 @@ void RootServer::StopListener() noexcept {
     stopping_ = true;
   }
   stop_cv_.notify_all();
-  listener_.Stop();
+  // Finish the bounded deregistration while this process still owns the advertised port.
   if (readiness_.joinable()) readiness_.join();
+  listener_.Stop();
   store_.reset();
 }
 void RootServer::Stop() noexcept {

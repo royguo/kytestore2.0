@@ -91,7 +91,9 @@ Status MetaServer::Initialize(const ControlPlaneOptions& options, const MetaServ
   if (!valid.ok() || network.rootserver_endpoints.empty() ||
       !MetaServerNetworkOptions::ValidRpcWorkers(network.workers) || !network.heartbeat_interval_seconds ||
       network.heartbeat_interval_seconds > root::LeasePolicy::kMaxIntervalSeconds ||
-      !root::MembershipPolicy::ValidEndpoint({network.address, 1}))
+      (network.address != "0.0.0.0" && !root::MembershipPolicy::ValidEndpoint({network.address, 1})) ||
+      !root::MembershipPolicy::ValidEndpoint(
+          {network.advertise_address.empty() ? network.address : network.advertise_address, 1}))
     return Status::InvalidConfig("invalid MetaServer discovery or listener settings");
   if (network.metrics_log_interval_seconds > MetaServerNetworkOptions::kMaxMetricsLogIntervalSeconds)
     return Status::InvalidConfig("invalid MetaServer metrics log interval");
@@ -116,7 +118,8 @@ Status MetaServer::Start() {
       return {ErrorCode::kStartupFailed, "cannot generate MetaServer instance ID"};
     auto status = listener_.Start(network_->address, network_->port, network_->workers, [this](int fd) { Handle(fd); });
     if (!status.ok()) return status;
-    report_.endpoint = {network_->address, listener_.port()};
+    report_.endpoint = {network_->advertise_address.empty() ? network_->address : network_->advertise_address,
+                        listener_.port()};
     report_.interval_seconds = network_->heartbeat_interval_seconds;
     try {
       membership_thread_ = std::thread(&MetaServer::RunMembershipLoop, this);

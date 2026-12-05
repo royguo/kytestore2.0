@@ -16,6 +16,7 @@ import uuid
 
 from aio_image import FRESH_DISK_START_SECONDS, SDK_CONTRACT_RATES, create_image, disk_args
 from postgres_fixture import sql
+from consul_registration import exercise as exercise_consul
 
 
 TEST_SCOPE = 7401
@@ -79,8 +80,9 @@ def expect(port, fields, code=0, scope=TEST_SCOPE):
 
 
 @contextmanager
-def running(binary, port=0, ready=True, cluster_id=TEST_SCOPE, scope=TEST_SCOPE):
-    process = subprocess.Popen([binary, "serve", f"--port={port}", f"--cluster-id={cluster_id}"], stdout=subprocess.PIPE, text=True)
+def running(binary, port=0, ready=True, cluster_id=TEST_SCOPE, scope=TEST_SCOPE, arguments=None):
+    args = arguments if arguments is not None else ["serve", f"--port={port}", f"--cluster-id={cluster_id}"]
+    process = subprocess.Popen([binary, *args], stdout=subprocess.PIPE, text=True)
     try:
         with selectors.DefaultSelector() as selector:
             selector.register(process.stdout, selectors.EVENT_READ)
@@ -434,10 +436,7 @@ def main(rs, *cs):
     command("schema", "apply", ok=False)  # Provisioning requires an explicit identity.
     os.environ["KYTE_RS_CLUSTER_ID"] = str(TEST_SCOPE)
     command("schema", "check", ok=False)
-    with running(rs, ready=False) as early:
-        expect(early, ["LIST", "", 1], 11)
-        command("schema", "apply", ok=True)
-        wait_ready(early)
+    exercise_consul(rs, TEST_SCOPE, running, expect, wait_ready, lambda: command("schema", "apply", ok=True))
     # An explicitly old version is refused without rewriting the operator's catalog.
     sql(os.environ, "UPDATE kyte_schema_versions SET version=1 WHERE component='rootserver'")
     command("schema", "check", ok=False)

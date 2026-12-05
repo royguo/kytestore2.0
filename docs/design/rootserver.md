@@ -2,6 +2,8 @@
 
 RootServer is the discovery entry point for SDK, MS and CS. It owns the permanent node-to-disk binding and the current session and network address of each ChunkServer disk. Deploy any number of RS processes against one writable PostgreSQL database (default) or MySQL 8.4/InnoDB database. Each RS can register, renew, resolve and list disks. CS uses this service for membership and peer resolution. MS can use the same Client to discover candidate disks. Chunk placement, seal and trim decisions belong to MS.
 
+RS accepts startup flags or a YAML file and can publish its ready endpoint to a Consul agent. [Startup configuration and service registration](service-discovery.md)
+
 ## Deployment and startup
 
 Build with Clang, libc++, MariaDB Connector/C and libcurl. Point every RS in the cluster at the same fenced primary. Apply the schema using credentials with DDL privileges. The service account needs schema inspection and ordinary membership reads and writes. [Metastore configuration](metastore.md)

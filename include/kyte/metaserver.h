@@ -32,6 +32,7 @@ struct MetaServerNetworkOptions {
   // Period in seconds for publishing this service to RootServer.
   uint64_t heartbeat_interval_seconds = root::LeasePolicy::kDefaultIntervalSeconds;
   unsigned metrics_log_interval_seconds = kDefaultMetricsLogIntervalSeconds;  // Seconds between summaries, 0 disables.
+  std::string advertise_address;  // IPv4 address published to RS. Empty uses the listener address.
 };
 
 // Injected dependencies outlive the host. Network hosts resolve their namespace before opening a store.

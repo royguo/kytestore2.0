@@ -1,0 +1,80 @@
+#include <cassert>
+#include <filesystem>
+#include <fstream>
+
+#include "kyte/chunkserver_config.h"
+#include "kyte/root/consul.h"
+#include "kytestore/sdk.h"
+
+namespace kytestore::tests::startup_settings {
+int Entry(int argc, char** argv) {
+  assert(argc == 2);
+  const std::string path = (std::filesystem::path(argv[1]) / "options.yml").string();
+  std::filesystem::create_directories(argv[1]);
+  Sdk sdk;
+  assert(sdk.InitializeFromFile(path).code == KYTESTORE_NOT_FOUND);
+  for (const auto invalid : {"unknown: 3", "rootserver-endpoints: []", "rootserver-endpoints: [bad-address]",
+                             "rootserver-endpoints: rs:9\nio-threads: 999", "io-threads: 1\nio-threads: 2",
+                             "rootserver-endpoints: rs:9\n---\n{}", "io-threads: [1]", "- not-a-mapping",
+                             "rootserver-endpoints: 'rs:9'\nconnections-per-disk: 5",
+                             "rootserver-endpoints: 'rs:9'\nread-timeout-ms: 4294967296"}) {
+    std::ofstream(path) << invalid;
+    assert(sdk.InitializeFromFile(path).code == KYTESTORE_INVALID_ARGUMENT);
+  }
+  std::ofstream(path) << "rootserver-endpoints: [rs-a:9700, 'rs-b:9700']\nmax-memory-bytes: 16777216\n"
+                         "request-timeout-ms: 444\nread-timeout-ms: 120\nwrite-timeout-ms: 231\n"
+                         "read-source-timeout-ms: 150\nread-source-cooldown-ms: 300\nio-threads: 2\n"
+                         "max-inflight-rpcs: 8\nconnections-per-disk: 4\nmax-ec-append-batch-bytes: 131072\n";
+  assert(sdk.InitializeFromFile(path).ok());
+  std::string metrics;
+  assert(sdk.GetMetricsText(metrics).ok() &&
+         metrics.find("kytestore_sdk_blob_memory_limit_bytes 16777216") != metrics.npos);
+  kytestore_blob_client_t* c = nullptr;
+  assert(kytestore_blob_client_init_from_file({path.data(), path.size()}, &c).code == KYTESTORE_OK && c);
+  assert(kytestore_blob_client_init_from_file({path.data(), path.size()}, &c).code == KYTESTORE_INVALID_ARGUMENT);
+  kytestore_blob_client_release(c);
+
+  using namespace kyte::v2::local;
+  std::ofstream(path) << "port: 19000\ndisk-data-dir: /data\ndisk-meta-dir: /meta\nnode-config-dir: /node\n"
+                         "rootserver-endpoints:\n  - \"rs-a:9700\"\n  - rs-b:9701\nadmin-port: 9132\n";
+  ChunkServerConfig config;
+  auto environment = [](std::string_view key) -> std::optional<std::string> {
+    if (key == "KYTE_ADMIN_PORT") return "9133";
+    return {};
+  };
+  auto parse = [&](std::initializer_list<std::string_view> args) {
+    return ChunkServerConfigLoader::Parse({args.begin(), args.size()}, config, environment);
+  };
+  assert(parse({"--config", path}).ok() && config.port == 19000 && config.admin_port == 9133);
+  assert(config.membership.rootserver_endpoints.size() == 2 && config.membership.rootserver_endpoints[1].port == 9701);
+  assert(config.origins.at("port") == ConfigOrigin::File &&
+         config.origins.at("admin-port") == ConfigOrigin::Environment);
+  assert(parse({"123", "--admin-port=9134", "--config", path}).ok() && config.port == 123 && config.admin_port == 9134);
+  assert(!parse({"--config", path, "--config", path}).ok());
+  std::ofstream(path) << "unknown-option: 7\n";
+  assert(!parse({"--config", path}).ok() && config.port == 123);
+
+  kyte::root::ConsulRegistration registration;
+  assert(registration.url.empty() && registration.Validate("0.0.0.0").ok());
+  assert(registration.ServiceName(7401) == "kytestore-rs-7401" &&
+         registration.ServiceName(7402) != registration.ServiceName(7401));
+  registration.url = "http://127.0.0.1:8500";
+  assert(!registration.Validate("0.0.0.0").ok());
+  registration.advertise_address = "127.0.0.1";
+  assert(registration.Validate("0.0.0.0").ok());
+  registration.url += "?invalid";
+  assert(!registration.Validate("0.0.0.0").ok());
+  return 0;
+}
+}  // namespace kytestore::tests::startup_settings
+
+namespace kytestore::tests::configured_sdk_probe {
+int Entry(int argc, char** argv) {
+  assert(argc == 2);
+  Sdk sdk;
+  assert(sdk.InitializeFromFile(argv[1]).ok());
+  BlobId id{};
+  assert(sdk.LookupBlobId("unbound-configuration-probe", id).code == KYTESTORE_NOT_FOUND);
+  return 0;
+}
+}  // namespace kytestore::tests::configured_sdk_probe

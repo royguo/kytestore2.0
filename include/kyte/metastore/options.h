@@ -6,6 +6,10 @@
 
 #include "kyte/metastore/schema.h"
 
+namespace kyte::config {
+class Settings;
+}
+
 namespace kyte::metastore {
 // Each pool connects to one writable endpoint and one database namespace.
 struct MetaStoreOptions {
@@ -23,5 +27,6 @@ struct MetaStoreOptions {
   uint16_t Port() const noexcept { return port.value_or(backend == "mysql" ? kMysqlPort : kPostgresPort); }
   Result Validate() const;
   static Result FromEnvironment(MetaStoreOptions&);
+  static Result FromSettings(const config::Settings&, MetaStoreOptions&);
 };
 }  // namespace kyte::metastore

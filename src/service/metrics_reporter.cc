@@ -12,6 +12,7 @@
 #include "kyte/maintenance_scheduler.h"
 #include "kyte/metrics.h"
 #include "kyte/photon_chunk.h"
+#include "kyte/protocol/http_token.h"
 #include "kytestore/log.h"
 #include "kytestore/system_util.h"
 #include "kytestore/thread_placement.h"
@@ -38,17 +39,9 @@ class RemoteWriteTransport {
                                "X-Prometheus-Remote-Write-Version: 0.1.0", "Expect:"})
       AddHeader(header);
     if (!o.bearer_token_file.empty()) {
-      std::ifstream input(o.bearer_token_file, std::ios::binary);
-      if (!input) return {Code::kInvalidArgument, "cannot read metrics bearer-token file"};
-      char bytes[4097];
-      input.read(bytes, sizeof(bytes));
-      const auto n = input.gcount();
-      if (n <= 0 || n > 4096) return {Code::kInvalidArgument, "metrics bearer token must be 1..4096 bytes"};
-      std::string token(bytes, n);
-      while (!token.empty() && (token.back() == '\r' || token.back() == '\n')) token.pop_back();
-      if (token.empty() || token.find_first_not_of(
-                               "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~+/=") != token.npos)
-        return {Code::kInvalidArgument, "invalid metrics bearer token"};
+      std::string token;
+      auto status = protocol::ReadHttpToken(o.bearer_token_file, token);
+      if (!status.ok()) return status;
       AddHeader(("Authorization: Bearer " + token).c_str());
     }
     if (!o.ca_file.empty()) {
