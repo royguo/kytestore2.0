@@ -1,4 +1,6 @@
 cluster-id: 7401
+# Read-only process dashboard on loopback. Set a management-network IP for remote operators.
+# dashboard-port: 19700
 listen: "127.0.0.1"
 port: 9700
 metastore-database: kytestore

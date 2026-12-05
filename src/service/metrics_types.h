@@ -87,6 +87,7 @@ struct MetricsSnapshot {
   uint64_t timestamp_ms = 0;   // Wall-clock collection time in milliseconds.
   uint64_t start_time_ms = 0;  // Process start time in milliseconds.
   uint64_t interval_seconds = MetricsOptions::kDefaultIntervalSeconds;  // Reporting interval in seconds.
+  std::array<char, KYTESTORE_NODE_ID_MAX + 1> node_id{};                // Persistent node identity owning this disk.
   std::array<char, KYTESTORE_DISK_ID_MAX + 1> disk_id{};                // Stable disk identity labeling this report.
   bool log_summary = true;                      // Emit the aggregate diagnostic log for this snapshot.
   RpcMetricsSnapshot rpc;                       // RPC traffic measurements.

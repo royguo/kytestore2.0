@@ -9,6 +9,7 @@
 | [Chunk layout](chunk-layout.md) | Permanent header, data pages, checksums, write sequence and restart scanning |
 | [Replica repair](replica-repair.md) | Selecting a repair operation, validating its source and publishing the result |
 | [Chunk operations toolkit](chunk-tools.md) | Online status, replica checks, manual repair and read-only offline metadata inspection |
+| [Per-process dashboards](process-dashboard.md) | Open one disk or service, inspect queues, browse process logs and check applied settings |
 | [Observability](observability.md) | Metrics collection and delivery, periodic log summaries and per-request timing |
 | [Alibaba Cloud benchmark](aliyun-lab.md) | Quote, run, measure and release the single-host and EC mini-cluster benchmarks |
 | [Common utilities](common.md) | Shared logging, bounded text formatting and clock conventions for service and SDK code |

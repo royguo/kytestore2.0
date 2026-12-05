@@ -15,10 +15,11 @@ class ChunkServerHost {
                   MembershipClients* membership = nullptr);
 
  private:
-  static Result Run(const ChunkServerConfig&, BackendFactory&, RepairTopologyClient*, MembershipClients&);
+  static Result Run(const ChunkServerConfig&, BackendFactory&, RepairTopologyClient*, MembershipClients&,
+                    dashboard::ProcessDashboard&);
   static Result Serve(const ChunkServerConfig&, ChunkFS&, class PhotonChunkJournal&, MemoryLocalKV&,
                       const std::string& node_id, const std::string& disk_id, uint64_t generation,
-                      RepairTopologyClient*, MembershipClients&);
+                      RepairTopologyClient*, MembershipClients&, dashboard::ProcessDashboard&);
   static int Report(const Result&);
 };
 class ChunkFSFactory {

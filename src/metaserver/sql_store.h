@@ -25,6 +25,9 @@ class SqlMetadataStore final : public MetadataStore {
   Status RunUnitReceipts(const Call&, const std::function<Status(Transaction&)>&) override;
   bool ForegroundBusy() const override { return pool_.Saturated(); }
   void Metrics(protocol::OpenMetricsCounters&) const override;
+  std::array<metastore::SqlPoolStats, 3> PoolStats() const {
+    return {pool_.Stats(), physical_pool_.Stats(), background_pool_.Stats()};
+  }
   Status RunCatalogMaintenance(const Call&, const std::function<Status(Transaction&)>&) override;
   Status RunWorkResult(const Call&, const std::function<Status(Transaction&)>&) override;
   Status RunWorkClaim(const Call&, const std::function<Status(Transaction&)>&) override;

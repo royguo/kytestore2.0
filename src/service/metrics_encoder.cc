@@ -89,10 +89,13 @@ void MetricsEncoder::Visit(const MetricsSnapshot& s, const Visitor& emit) {
   queue("tail_wait", s.rpc.resources.tail_wait);
   queue("repair_rpc", s.rpc.repair_rpc);
   emit("kytestore_chunkserver_repair_read_budget_rejections_total", "counter", s.rpc.repair_read_budget_rejections, {});
-  queue("dma_wait", s.rpc.resources.dma_wait);
-  queue("io_pending", s.rpc.resources.io_pending);
-  queue("io_resume", s.rpc.resources.io_resume);
-  queue("io_wait", s.rpc.resources.io_wait);
+  const auto coverage = s.rpc.resources.queue_coverage;
+  if (coverage != IoResourceMetrics::QueueCoverage::None) queue("io_pending", s.rpc.resources.io_pending);
+  if (coverage == IoResourceMetrics::QueueCoverage::Spdk) {
+    queue("dma_wait", s.rpc.resources.dma_wait);
+    queue("io_resume", s.rpc.resources.io_resume);
+    queue("io_wait", s.rpc.resources.io_wait);
+  }
   emit("kytestore_chunkserver_connections", "gauge", s.rpc.connections, {});
   emit("kytestore_chunkserver_connection_limit", "gauge", s.rpc.connection_limit, {});
   emit("kytestore_chunkserver_writer_chunks", "gauge", s.rpc.writer_chunks, {});
@@ -256,24 +259,19 @@ void MetricsEncoder::Visit(const MetricsSnapshot& s, const Visitor& emit) {
          {{"operation", traffic.kNames[i]}});
   counter("kytestore_chunkserver_repair_wait_seconds_total", traffic.wait_us / 1000000.0);
   gauge("kytestore_chunkserver_recovery_scan_max_seconds", s.recovery.retry_scan_max_us / 1000000.0);
-  emit("kytestore_chunkserver_disk_logical_used_bytes", "gauge", metadata.logical_used_bytes,
-       {{"disk_id", s.disk_id.data()}});
-  emit("kytestore_chunkserver_disk_logical_capacity_bytes", "gauge", metadata.logical_capacity_bytes,
-       {{"disk_id", s.disk_id.data()}});
+  if (s.node_id[0]) emit("kytestore_chunkserver_identity_info", "gauge", 1, {{"node_id", s.node_id.data()}});
+  emit("kytestore_chunkserver_disk_logical_used_bytes", "gauge", metadata.logical_used_bytes, {});
+  emit("kytestore_chunkserver_disk_logical_capacity_bytes", "gauge", metadata.logical_capacity_bytes, {});
   if (metadata.physical_used_bytes)
-    emit("kytestore_chunkserver_disk_physical_used_bytes", "gauge", *metadata.physical_used_bytes,
-         {{"disk_id", s.disk_id.data()}});
+    emit("kytestore_chunkserver_disk_physical_used_bytes", "gauge", *metadata.physical_used_bytes, {});
   const auto& disk = s.rpc.resources.disk_allocation;
   if (disk) {
-    emit("kytestore_chunkserver_disk_usable_bytes", "gauge", disk->total_units * disk->unit_bytes,
-         {{"disk_id", s.disk_id.data()}});
-    emit("kytestore_chunkserver_disk_free_bytes", "gauge", disk->free_units * disk->unit_bytes,
-         {{"disk_id", s.disk_id.data()}});
+    emit("kytestore_chunkserver_disk_usable_bytes", "gauge", disk->total_units * disk->unit_bytes, {});
+    emit("kytestore_chunkserver_disk_free_bytes", "gauge", disk->free_units * disk->unit_bytes, {});
   }
-  emit("kytestore_chunkserver_disk_stop_writing_percent", "gauge", s.rpc.resources.stop_writing_capacity_rate,
-       {{"disk_id", s.disk_id.data()}});
+  emit("kytestore_chunkserver_disk_stop_writing_percent", "gauge", s.rpc.resources.stop_writing_capacity_rate, {});
   emit("kytestore_chunkserver_disk_write_watermark_rejections_total", "counter", s.rpc.resources.watermark_rejections,
-       {{"disk_id", s.disk_id.data()}});
+       {});
   progress("repair", s.recovery.repair);
   progress("reclaim", s.recovery.reclaim);
   if (s.maintenance.tasks[size_t(MaintenanceTask::BlobAudit)].interval_us) {
@@ -338,6 +336,7 @@ std::string MetricsEncoder::OpenMetrics(const MetricsSnapshot& s, const MetricsO
     sample << std::setprecision(17);
     sample << name << "{cluster=\"" << escaped(o.cluster) << "\",instance=\"" << escaped(o.node)
            << "\",job=\"kytestore_chunkserver\"";
+    if (s.disk_id[0]) sample << ",disk_id=\"" << escaped(s.disk_id.data()) << '"';
     for (const auto& [key, label] : labels) sample << ',' << key << "=\"" << escaped(label) << '"';
     sample << "} " << value << '\n';
     auto& group = families[family];
@@ -357,6 +356,7 @@ std::string MetricsEncoder::RemoteWrite(const MetricsSnapshot& s, const MetricsO
     auto* series = request.add_timeseries();
     std::vector<std::pair<std::string_view, std::string_view>> ordered = {
         {"__name__", name}, {"cluster", o.cluster}, {"instance", o.node}, {"job", "kytestore_chunkserver"}};
+    if (s.disk_id[0]) ordered.emplace_back("disk_id", s.disk_id.data());
     ordered.insert(ordered.end(), labels.begin(), labels.end());
     std::sort(ordered.begin(), ordered.end());
     for (const auto& [key, label] : ordered) {

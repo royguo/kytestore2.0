@@ -842,7 +842,15 @@ metastore::SqlPool& SqlMetadataStore::PoolFor(Access access) {
 void SqlMetadataStore::Metrics(protocol::OpenMetricsCounters& out) const {
   if (!postgres_) return;
   constexpr std::array pools{"foreground", "physical", "catalog"};
-  const std::array stats{pool_.Stats(), physical_pool_.Stats(), background_pool_.Stats()};
+  const auto stats = PoolStats();
+  auto gauge = [&](std::string_view name, unsigned metastore::SqlPoolStats::*field) {
+    out.GaugeFamily(name);
+    for (size_t i = 0; i < pools.size(); ++i) out.Sample(stats[i].*field, {{"pool", pools[i]}});
+  };
+  gauge("kytestore_metaserver_postgres_pool_in_use", &metastore::SqlPoolStats::active);
+  gauge("kytestore_metaserver_postgres_pool_capacity", &metastore::SqlPoolStats::capacity);
+  gauge("kytestore_metaserver_postgres_pool_waiters", &metastore::SqlPoolStats::waiting);
+  gauge("kytestore_metaserver_postgres_pool_peak_waiters", &metastore::SqlPoolStats::peak_waiting);
   out.Family("kytestore_metaserver_postgres_pool_waits");
   for (size_t i = 0; i < pools.size(); ++i) out.Sample(stats[i].waits, {{"pool", pools[i]}});
   out.Family("kytestore_metaserver_postgres_pool_wait_microseconds");

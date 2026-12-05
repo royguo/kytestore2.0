@@ -136,7 +136,12 @@ int ChunkServerHost::Main(int argc, char** argv, BackendFactory& factory, Repair
     if (!membership)
       LOG(INFO, "membership_root=%s membership_meta=%s", standalone ? "standalone" : "network",
           standalone ? "in_process_mock" : "discovered");
-    return Report(Run(config, factory, topology, membership ? *membership : local_clients));
+    dashboard::ProcessDashboard dashboard;
+    if (config.dashboard.port) {
+      const auto status = dashboard.Start(config.dashboard, "ChunkServer", ChunkServerConfigLoader::Settings(config));
+      if (!status.ok()) return Report({Code::kIoError, status.message});
+    }
+    return Report(Run(config, factory, topology, membership ? *membership : local_clients, dashboard));
   } catch (const MetadataBudget::Limit&) {
     return Report({Code::kMetadataLimitExceeded, {}});
   } catch (const std::bad_alloc&) {
@@ -147,7 +152,7 @@ int ChunkServerHost::Main(int argc, char** argv, BackendFactory& factory, Repair
   }
 }
 Result ChunkServerHost::Run(const ChunkServerConfig& config, BackendFactory& factory, RepairTopologyClient* topology,
-                            MembershipClients& clients) {
+                            MembershipClients& clients, dashboard::ProcessDashboard& dashboard) {
   MetadataBudget metadata_budget(config.metadata);
   namespace fsys = std::filesystem;
   const fsys::path directory_path = config.disk_meta_dir;
@@ -173,6 +178,8 @@ Result ChunkServerHost::Run(const ChunkServerConfig& config, BackendFactory& fac
   result = metadata.Open(config.disk_meta_dir, node_id, config.spdk.format);
   if (!result.ok()) return result;
   kytestore::logging::SetProcessIdentity(node_id, metadata.disk_id());
+  dashboard.SetIdentity(node_id, metadata.disk_id());
+  dashboard.SetPhase("recovering");
   if (config.spdk.format && !metadata.created())
     return {Code::kConflict, "refuse format: metadata directory already has a disk.conf"};
   // Bind the journal and storage backend to the verified disk identity. Replay lifecycle metadata and inspect
@@ -199,15 +206,16 @@ Result ChunkServerHost::Run(const ChunkServerConfig& config, BackendFactory& fac
         u(recovery.deferred_chunks), u(recovery.scan_us), u(recovery.peak_concurrency),
         u(directory.Metadata().reclaim_pending));
     if (!ChunkServerSignals::Stopped())
-      result = Serve(config, fs, journal, directory, node_id, metadata.disk_id(), generation, topology, clients);
+      result =
+          Serve(config, fs, journal, directory, node_id, metadata.disk_id(), generation, topology, clients, dashboard);
   }
   const auto closed = fs.Close();
   return closed.ok() ? result : closed;
 }
 Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, PhotonChunkJournal& journal,
                               MemoryLocalKV& directory, const std::string& node_id, const std::string& disk_id,
-                              uint64_t recovered_generation, RepairTopologyClient* topology,
-                              MembershipClients& clients) {
+                              uint64_t recovered_generation, RepairTopologyClient* topology, MembershipClients& clients,
+                              dashboard::ProcessDashboard& dashboard) {
   const uint64_t capacity = SpdkOptionsValidator::LogicalCapacity(config.spdk);
   directory.RecordPhysicalUsage(fs.PhysicalUsedBytes());
   LocalChunkStore store(directory, fs, capacity, config.store.tail_cache_bytes);
@@ -229,6 +237,7 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
       return {Code::kInvalidArgument, "cannot determine node identity"};
     metrics_options.node = hostname;
   }
+  const auto metrics_instance = metrics_options.node;
   auto rpc = config.rpc;
   rpc.node_id = node_id;
   rpc.disk_id = disk_id;
@@ -246,8 +255,11 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
   store.ConfigureRepair(config.repair);
   if (topology) server.SetRepairer(&repairer.emplace(store, *topology, repair_peers));
   ChunkScrubber scrubber(store, directory, repairer ? &*repairer : nullptr);
+  std::optional<DiskAllocationSpace> reported_space;
   ChunkServerMetricsReporter metrics(server, std::move(metrics_options), [&](MetricsSnapshot& snapshot) {
+    kytestore::text::CopyCString(snapshot.node_id, {node_id});
     kytestore::text::CopyCString(snapshot.disk_id, {disk_id});
+    reported_space = snapshot.rpc.resources.disk_allocation;
     directory.RecordPhysicalUsage(fs.PhysicalUsedBytes());
     snapshot.rpc.resources.metadata = directory.Metadata();
     snapshot.metadata_records = snapshot.rpc.resources.metadata.records;
@@ -263,39 +275,54 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
     snapshot.journal = journal.Maintenance();
   });
   ChunkServerAdminEndpoint admin(server, config.admin, &metrics);
-  auto batch_records = config.chunk_meta_checkpoint.batch_records;
-  admin.BindHost(config, [&](const ChunkServerConfig& old, const ChunkServerConfig& next) -> Result {
-    using Task = MaintenanceTask;
-    const auto before = old.Maintenance(), after = next.Maintenance();
-    constexpr std::array editable = {Task::ChunkMetaCheckpoint, Task::RepairScrub, Task::RootHeartbeat,
-                                     Task::MetaHeartbeat};
-    for (size_t i = 0; i < editable.size(); ++i) {
-      const auto task = editable[i];
-      if (before[task] == after[task]) continue;
-      auto changed = scheduler.SetInterval(task, after[task]);
-      if (!changed.ok()) {
-        for (size_t j = 0; j < i; ++j)
-          if (before[editable[j]] != after[editable[j]]) scheduler.SetInterval(editable[j], before[editable[j]]);
-        return changed;
+  auto publish_settings = [&](const ChunkServerConfig& applied) {
+    if (!config.dashboard.port) return;
+    auto rows = ChunkServerConfigLoader::Settings(applied);
+    for (auto& row : rows)
+      if (row.name == "metrics-node" && applied.metrics.node.empty()) {
+        row.value = metrics_instance;
+        row.source = "derived";
       }
-    }
-    if (old.membership.interval_seconds != next.membership.interval_seconds) {
-      membership.SetInterval(next.membership.interval_seconds);
-      scheduler.Notify(Task::RootHeartbeat);
-      scheduler.Notify(Task::MetaHeartbeat);
-    }
-    batch_records = next.chunk_meta_checkpoint.batch_records;
-    if (old.journal.max_segment_records != next.journal.max_segment_records) {
-      journal.SetSegmentRecords(next.journal.max_segment_records);
-      if (journal.NeedsCheckpoint()) scheduler.Notify(Task::ChunkMetaCheckpoint);
-    }
-    if (old.spdk.idle_poll_us != next.spdk.idle_poll_us) fs.SetIdlePollUs(next.spdk.idle_poll_us);
-    store.SetStopWritingCapacityRate(next.store.stop_writing_capacity_rate);
-    if (old.store.stop_writing_capacity_rate != next.store.stop_writing_capacity_rate)
-      scheduler.Notify(Task::RootHeartbeat);
-    store.ConfigureRepair(next.repair);
-    return {};
-  });
+    rows.push_back({"rpc-bound-port", std::to_string(server.port()), "runtime"});
+    rows.push_back({"admin-bound-port", std::to_string(admin.port()), "runtime"});
+    dashboard.SetSettings(std::move(rows));
+  };
+  auto batch_records = config.chunk_meta_checkpoint.batch_records;
+  admin.BindHost(
+      config,
+      [&](const ChunkServerConfig& old, const ChunkServerConfig& next) -> Result {
+        using Task = MaintenanceTask;
+        const auto before = old.Maintenance(), after = next.Maintenance();
+        constexpr std::array editable = {Task::ChunkMetaCheckpoint, Task::RepairScrub, Task::RootHeartbeat,
+                                         Task::MetaHeartbeat};
+        for (size_t i = 0; i < editable.size(); ++i) {
+          const auto task = editable[i];
+          if (before[task] == after[task]) continue;
+          auto changed = scheduler.SetInterval(task, after[task]);
+          if (!changed.ok()) {
+            for (size_t j = 0; j < i; ++j)
+              if (before[editable[j]] != after[editable[j]]) scheduler.SetInterval(editable[j], before[editable[j]]);
+            return changed;
+          }
+        }
+        if (old.membership.interval_seconds != next.membership.interval_seconds) {
+          membership.SetInterval(next.membership.interval_seconds);
+          scheduler.Notify(Task::RootHeartbeat);
+          scheduler.Notify(Task::MetaHeartbeat);
+        }
+        batch_records = next.chunk_meta_checkpoint.batch_records;
+        if (old.journal.max_segment_records != next.journal.max_segment_records) {
+          journal.SetSegmentRecords(next.journal.max_segment_records);
+          if (journal.NeedsCheckpoint()) scheduler.Notify(Task::ChunkMetaCheckpoint);
+        }
+        if (old.spdk.idle_poll_us != next.spdk.idle_poll_us) fs.SetIdlePollUs(next.spdk.idle_poll_us);
+        store.SetStopWritingCapacityRate(next.store.stop_writing_capacity_rate);
+        if (old.store.stop_writing_capacity_rate != next.store.stop_writing_capacity_rate)
+          scheduler.Notify(Task::RootHeartbeat);
+        store.ConfigureRepair(next.repair);
+        return {};
+      },
+      publish_settings);
   // Drain all callbacks before destroying the modules they borrow, including on startup failure.
   struct MaintenanceGuard {
     MaintenanceScheduler& scheduler;  // Scheduler stopped when this guard exits.
@@ -380,7 +407,52 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
   const auto backend = ChunkServerConfigLoader::BackendName(config);
   LOG(INFO, "listening %s:%u backend=%.*s (Append IO-completion ACK; lifecycle recovery)",
       config.rpc.listen_address.c_str(), unsigned(server.port()), int(backend.size()), backend.data());
-  while (!ChunkServerSignals::Stopped() && !scheduler.SystemError()) photon::thread_usleep(10000);
+  publish_settings(config);
+  dashboard.SetPhase("serving");
+  uint64_t next_sample = 0;
+  while (!ChunkServerSignals::Stopped() && !scheduler.SystemError()) {
+    if (config.dashboard.port && photon::now >= next_sample) {
+      // Only the RTC owner may read these counters. Dashboard readers consume a fixed-size copy on helper CPUs.
+      const auto m = server.GetMetricsSnapshot(false);
+      const auto& r = m.resources;
+      const auto a = server.GetAdmissionSnapshot();
+      dashboard::Sample s;
+      s.writes_fenced = m.store_fenced;
+      s.timestamp_ms = kytestore::SystemUtil::UnixMillis();
+      s.queues[0] = {"Admitted RPC",
+                     "RPC admission controller",
+                     a.inflight,
+                     server.GetAdmissionConfig().max_inflight,
+                     {},
+                     a.inflight_bytes,
+                     a.oldest_age_us};
+      s.queues[1] = dashboard::Queue::Tracked("Chunk writers", "Per-Chunk write ownership", m.writer_wait);
+      s.queues[2] = dashboard::Queue::Tracked("Tail page", "Tail cache ownership", r.tail_wait);
+      if (r.queue_coverage == IoResourceMetrics::QueueCoverage::Spdk) {
+        s.queues[3] = dashboard::Queue::Tracked("DMA wait", "Storage DMA buffer pool", r.dma_wait);
+        s.queues[4] = dashboard::Queue::Tracked("I/O submission wait", "Backend submission admission", r.io_wait);
+        s.queues[6] = dashboard::Queue::Tracked("Coroutine resume", "Completion to storage coroutine", r.io_resume);
+      }
+      if (r.queue_coverage != IoResourceMetrics::QueueCoverage::None)
+        s.queues[5] = dashboard::Queue::Tracked("I/O outstanding", "Submitted data I/O awaiting completion",
+                                                r.io_pending, config.spdk.max_inflight_io);
+      s.queues[7] = dashboard::Queue::Tracked("Repair RPC", "Internal repair requests", m.repair_rpc);
+      s.queues[8] = {"RPC connections", "Open ChunkServer connections", m.connections, m.connection_limit};
+      s.logical_bytes = r.metadata.logical_used_bytes;
+      if (const auto& disk = reported_space; disk && disk->free_units <= disk->total_units && disk->unit_bytes &&
+                                             disk->total_units <= UINT64_MAX / disk->unit_bytes) {
+        s.usable_bytes = disk->total_units * disk->unit_bytes;
+        s.free_bytes = disk->free_units * disk->unit_bytes;
+        // A filesystem can share its mount with other services. Physical use must be attributable to this disk.
+        if (!config.StoresChunksInFiles()) s.used_bytes = *s.usable_bytes - *s.free_bytes;
+      }
+      dashboard.Offer(s);
+      dashboard.PublishMetrics(metrics.OpenMetrics());
+      next_sample = photon::now + dashboard::ProcessDashboard::kIntervalSeconds * 1000000ULL;
+    }
+    photon::thread_usleep(10000);
+  }
+  dashboard.SetPhase("draining");
   store.RepairBudget().Stop();
   server.CloseConnections();
   const int timer_error = scheduler.SystemError();

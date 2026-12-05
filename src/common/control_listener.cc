@@ -1,16 +1,18 @@
 #include "protocol/control_listener.h"
 
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <unistd.h>
 
 #include <cerrno>
 #include <cstring>
 
 #include "common/log.h"
+#include "common/thread_placement.h"
 
 namespace kyte::protocol {
-v2::Status ControlListener::Start(const std::string& address, uint16_t port, unsigned workers,
-                                  std::function<void(int)> handler) {
+v2::Status ControlListener::Start(const std::string& address, uint16_t port, unsigned workers, Handler handler,
+                                  Mode mode) {
   sockaddr_in bind_address{};
   bind_address.sin_family = AF_INET;
   bind_address.sin_port = htons(port);
@@ -30,14 +32,36 @@ v2::Status ControlListener::Start(const std::string& address, uint16_t port, uns
   port_ = ntohs(bind_address.sin_port);
   handler_ = std::move(handler);
   try {
-    for (unsigned i = 0; i < workers; ++i) workers_.emplace_back(&ControlListener::Serve, this);
+    if (mode == Mode::ObservedRpc) lanes_ = std::make_unique<Lane[]>(workers);
+    for (unsigned i = 0; i < workers; ++i)
+      workers_.emplace_back(&ControlListener::Serve, this, i, mode == Mode::Management);
   } catch (const std::exception& error) {
     Stop();
     return {v2::ErrorCode::kStartupFailed, error.what()};
   }
   return {};
 }
-void ControlListener::Serve() {
+ListenerStats ControlListener::Stats() const noexcept {
+  ListenerStats out;
+  out.workers = workers_.size();
+  if (lanes_)
+    for (size_t i = 0; i < workers_.size(); ++i) {
+      auto n = lanes_[i].sequence.load(std::memory_order_relaxed);
+      out.busy += n & 1;
+      out.accepted += n / 2 + (n & 1);
+    }
+  tcp_info info{};
+  socklen_t length = sizeof(info);
+  if (fd_ >= 0 && getsockopt(fd_, IPPROTO_TCP, TCP_INFO, &info, &length) == 0 && info.tcpi_state == TCP_LISTEN) {
+    out.pending = info.tcpi_unacked;
+    out.backlog = info.tcpi_sacked;
+  }
+  return out;
+}
+void ControlListener::Serve(unsigned index, bool helper) {
+  if (helper) kytestore::ThreadPlacement::BindHelper("kyte-dash-http");
+  auto* lane = lanes_ ? &lanes_[index] : nullptr;
+  uint64_t sequence = 0;
   for (;;) {
     int client = ::accept4(fd_, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
     if (client < 0) {
@@ -47,18 +71,21 @@ void ControlListener::Serve() {
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
       continue;
     }
+    if (lane) lane->sequence.store(++sequence, std::memory_order_relaxed);
     try {
-      handler_(client);
+      handler_(client, index);
     } catch (const std::exception& e) {
       LOG_EVERY_N_SECONDS(ERROR, 5, "control request failed detail=%s", e.what());
     }
     ::close(client);
+    if (lane) lane->sequence.store(++sequence, std::memory_order_relaxed);
   }
 }
 void ControlListener::Stop() noexcept {
   if (fd_ >= 0) ::shutdown(fd_, SHUT_RDWR);
   for (auto& worker : workers_) worker.join();
   workers_.clear();
+  lanes_.reset();
   if (fd_ >= 0) ::close(fd_);
   fd_ = -1;
   port_ = 0;

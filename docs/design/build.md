@@ -52,7 +52,7 @@ On x86 with SSE4.2, builds with the ISA-L CRC header and library also use its ru
 
 ## RootServer
 
-Install `libpq-dev` for RS and MS. Direct CMake builds, `build.sh` and CI enable PostgreSQL. The test dependency installer also provides the PostgreSQL server and client programs for disposable integration tests. An optional MySQL connector build requires `-DKYTE_ENABLE_MYSQL=ON` and its development libraries. [RootServer deployment](rootserver.md) · [Test guide](../../tests/README.md)
+Install `libpq-dev` for RS and MS and `libsystemd-dev` for native process journal access. Direct CMake builds, `build.sh` and CI enable PostgreSQL. The test dependency installer also provides the PostgreSQL server and client programs for disposable integration tests. An optional MySQL connector build requires `-DKYTE_ENABLE_MYSQL=ON` and its development libraries. [RootServer deployment](rootserver.md) · [Test guide](../../tests/README.md)
 
 ## Relocatable Linux bundle
 

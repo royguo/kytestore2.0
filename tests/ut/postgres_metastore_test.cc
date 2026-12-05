@@ -1418,8 +1418,10 @@ static void DriverContract(MetaStoreOptions config) {
   Ok(pool.Acquire(a));
   Ok(pool.Acquire(b));
   assert(!pool.Stats().waits && !pool.Stats().wait_us);
+  assert(pool.Stats().active == config.pool_size && pool.Stats().capacity == config.pool_size && !pool.Stats().waiting);
   assert(pool.Acquire(extra).code == Code::kBusy);
   const auto waited = pool.Stats();
+  assert(waited.peak_waiting == 1 && waited.waiting == 0 && waited.active == config.pool_size);
   assert(waited.waits == 1 && waited.wait_us > 0 && waited.timeouts == 1);
   Ok(a->CheckAuthority());
   SqlRows rows;

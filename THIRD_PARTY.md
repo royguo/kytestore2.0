@@ -15,6 +15,7 @@ The build links external libraries according to the enabled targets. The version
 | Snappy | Metrics compression, tested with 1.1.9 | BSD-3-Clause for Snappy, with separate notices for bundled components. [Upstream license](https://github.com/google/snappy/blob/1.1.9/COPYING) |
 | LibYAML | Startup configuration in the SDK, RS, MS and CS | MIT. [Upstream license](https://github.com/yaml/libyaml/blob/master/License) |
 | libcurl | Control transport, optional Consul publication and metrics transport, version 7.85 or newer | curl license. [Upstream license](https://curl.se/docs/copyright.html) |
+| libsystemd | Native systemd journal reader for the process dashboard | LGPL-2.1-or-later. See the installed systemd copyright notice. |
 | PostgreSQL libpq | Default control-plane PostgreSQL driver, dynamically linked | PostgreSQL License. [Upstream license](https://www.postgresql.org/about/licence/) |
 | MariaDB Connector/C | Optional control-plane MySQL driver, dynamically linked | LGPL-2.1-or-later. [Upstream license](https://github.com/mariadb-corporation/mariadb-connector-c/blob/3.4/COPYING.LIB) |
 | liburing | Optional experimental I/O engines | Upstream describes the LGPL and MIT licensing options and the separate kernel header notice. [Upstream license notes](https://github.com/axboe/liburing/blob/master/README#license) |

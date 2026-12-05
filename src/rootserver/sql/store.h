@@ -15,6 +15,7 @@ class SqlRootStore final : public RootStore {
   Result ListMeta(const ChunkServerEndpoint&, uint64_t, std::vector<ChunkServerEndpoint>&) const override;
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override;
   Result Schema(SchemaAction) override;
+  metastore::SqlPoolStats PoolStats() const override { return pool_.Stats(); }
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t session) override;
   Result ListDisks(const DiskPage&, std::vector<LiveDisk>&, uint64_t timeout_us) const override;
   Result Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint&, uint64_t timeout_us,

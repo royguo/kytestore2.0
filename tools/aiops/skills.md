@@ -7,6 +7,8 @@ description: Use the installed KyteStore Linux tools to inspect cluster health, 
 
 Read this file with your own agent on a Linux management host. Give the agent the Server installation prefix and the RootServer (RS) seeds for the target cluster. The native tools discover the registered MetaServers (MS) and ChunkServers (CS) through RS. The host needs network routes to those endpoints. An agent with local command execution can call the tools directly.
 
+For one process, open its configured management port at `/dashboard`. The queues, raw metrics and paginated logs are also available through read-only HTTP. Use the operator guide at `docs/design/process-dashboard.md` for source and freshness details.
+
 ## Start a session
 
 Use the deployment's existing settings. For a new shell, replace these example values with the actual installation and cluster.

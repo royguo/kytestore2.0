@@ -14,7 +14,7 @@ class ChunkServerAdminEndpoint {
   explicit ChunkServerAdminEndpoint(PhotonChunkServer& service, ChunkServerAdminOptions options = {},
                                     ChunkServerMetricsReporter* metrics = nullptr);
   using HostUpdate = std::function<Result(const ChunkServerConfig& before, const ChunkServerConfig& after)>;
-  void BindHost(const ChunkServerConfig&, HostUpdate);
+  void BindHost(const ChunkServerConfig&, HostUpdate, std::function<void(const ChunkServerConfig&)> committed = {});
   ~ChunkServerAdminEndpoint();
   Result Start(uint16_t port = 0);
   void Stop();

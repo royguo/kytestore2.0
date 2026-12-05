@@ -34,6 +34,7 @@ struct PgPoolState {
   std::mutex mutex;                           // Protects idle connections and the slot count.
   std::condition_variable ready;              // Wakes one waiter on connection return or retirement.
   std::vector<PgIdleConnection> idle;         // Idle backends and the statements retained on each connection.
+  unsigned waiting = 0, peak_waiting = 0;     // Current and peak blocked checkouts, protected by mutex.
   unsigned slots = 0;                         // Live connections plus reservations still opening.
   std::atomic<uint64_t> waits{0};             // Checkouts that reached a full pool.
   std::atomic<uint64_t> wait_us{0};           // Cumulative slot wait time from completed waits.
@@ -87,7 +88,9 @@ class PgSession final : public SqlSession {
       if (!available()) {
         pool_->waits.fetch_add(1, std::memory_order_relaxed);
         const auto start = Clock::now();
+        pool_->peak_waiting = std::max(++pool_->waiting, pool_->peak_waiting);
         const bool acquired = pool_->ready.wait_until(lock, start + c.pool_wait, available);
+        --pool_->waiting;
         pool_->wait_us.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count(),
                                  std::memory_order_relaxed);
         if (!acquired) {
@@ -559,8 +562,12 @@ class PgPool final : public SqlPool::Driver {
   }
   SqlPoolStats Stats() const override {
     constexpr auto order = std::memory_order_relaxed;
-    return {state_->waits.load(order), state_->wait_us.load(order), state_->timeouts.load(order),
-            state_->serialization.load(order), state_->deadlocks.load(order)};
+    std::lock_guard lock(state_->mutex);
+    return {state_->waits.load(order),     state_->wait_us.load(order),
+            state_->timeouts.load(order),  state_->serialization.load(order),
+            state_->deadlocks.load(order), static_cast<unsigned>(state_->slots - state_->idle.size()),
+            state_->options.pool_size,     state_->waiting,
+            state_->peak_waiting};
   }
 
  private:

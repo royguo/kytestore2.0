@@ -59,6 +59,8 @@ struct BlobCreateMetrics {
   uint64_t rejected = 0;  // Creations denied admission.
 };
 struct IoResourceMetrics {
+  enum class QueueCoverage { None, DataOnly, Spdk };
+  QueueCoverage queue_coverage = QueueCoverage::None;  // Backend queue measurements present in this sample.
   MetadataStats metadata;                              // Local metadata capacity snapshot.
   std::optional<DiskAllocationSpace> disk_allocation;  // Backend allocation-unit snapshot.
   unsigned stop_writing_capacity_rate = 0;             // Used-space percentage that closes growth admission.

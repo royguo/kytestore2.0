@@ -10,6 +10,7 @@
 
 #include "client/root_client.h"
 #include "common/config.h"
+#include "common/dashboard.h"
 #include "common/lifecycle.h"
 #include "metaserver/foreground_rpc_metrics.h"
 #include "metaserver/service.h"
@@ -24,6 +25,7 @@ struct MetaServerNetworkOptions {
 
   static constexpr bool ValidRpcWorkers(uint64_t value) { return value > 0 && value <= kMaxRpcWorkers; }
 
+  dashboard::Options dashboard;                                 // Optional read-only process diagnostics listener.
   std::vector<root::ChunkServerEndpoint> rootserver_endpoints;  // RootServer discovery seeds.
   std::string address = "127.0.0.1";                            // Listen address for the MS service.
   uint16_t port = 9800;                                         // TCP port for the MS service.
@@ -56,6 +58,7 @@ class MetaServer {
   root::Result ListLiveDisks(const root::DiskPage&, std::vector<root::LiveDisk>&,
                              uint64_t timeout_us = UINT64_MAX) const;
   Status Start();
+  void Observe(dashboard::Sample&, std::string& phase, std::string& metrics) const;
   void Stop() noexcept;
   void Close() noexcept;
   ModuleState state() const noexcept;

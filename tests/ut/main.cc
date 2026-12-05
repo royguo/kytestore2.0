@@ -84,6 +84,13 @@ int Entry(int, char**) {
 }
 }  // namespace postgres_metastore
 #ifdef KYTE_HAS_SPDK
+namespace process_dashboard {
+int Entry(int, char**) {
+  const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/ut/";
+  return Command({KYTE_TEST_PYTHON, path + "postgres_fixture.py", KYTE_TEST_PYTHON, path + "process_dashboard.py",
+                  KYTE_TEST_ROOTSERVER, KYTE_TEST_METASERVER, KYTE_TEST_SERVER});
+}
+}  // namespace process_dashboard
 namespace operator_tools {
 int Entry(int, char**) {
   const auto path = std::string(KYTE_TEST_SOURCE_DIR) + "/tests/";
