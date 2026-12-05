@@ -54,7 +54,9 @@ static void Restore(const std::string& original) {
   }
   for (uint16_t slot : {1, 4, 5})
     plan.sources.push_back({"donor", uint16_t(10 + slot), slot, uint64_t(100 + slot), {}, 0, peer.data[slot].size()});
+  bool refuse_data = false;
   peer.on_open = [&](const ReplicaLocation& donor) -> Result {
+    if (refuse_data && donor.shard == 1) return {Code::kUnavailable, "data donor offline"};
     const auto length = peer.data[donor.shard].size();
     peer.descriptor = {1, length, 17, ChunkStatus::Sealed, profile, length, plan.revision};
     return {};
@@ -89,6 +91,14 @@ static void Restore(const std::string& original) {
   peer.data[5].back() ^= 1;
   assert(open(plan) == Code::kOk);
   if (original.size() > packet) {
+    refuse_data = true;
+    assert(open(plan) == Code::kOk);  // Two independent redo equations can replace an unavailable data donor.
+    peer.on_read = [](uint16_t, uint16_t slot, uint64_t) -> Result {
+      return slot == 4 ? Result{Code::kIoError, "redo read failed"} : Result{};
+    };
+    assert(open(plan) == Code::kUnavailable);
+    peer.on_read = {};
+    refuse_data = false;
     peer.data[1] = original.substr(packet);
     const auto before = peer.opened;
     assert(open(plan) == Code::kOk && peer.opened == before + 2);
