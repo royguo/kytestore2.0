@@ -217,6 +217,8 @@ UT 失败或行覆盖率不足 90% 都返回非零。不要同时运行该 build
 
 ## Benchmarks
 
+To isolate UAW parity encoding from RPC and storage, run `uaw_encode_bench APPEND_BYTES STRIPES [DATA PARITY [INPUT_STRIPES]]` from the build directory. For the mini-cluster geometry, `./uaw_encode_bench 524288 35000 4 2` reuses one 512 KiB input. Append `256` to rotate through 128 MiB. The output reports elapsed microseconds per completed stripe and a checksum of the verification stripe.
+
 主性能与集成验收使用 **SPDK AIO + 实际存储挂载点上的独立镜像**。统一驱动在 SPDK 构建下默认
 选择 `spdk-aio`，并要求显式指定 `--data-dir`，避免把临时目录所在盘误当作目标盘。单机 CS 基准要求启用 SPDK。
 malloc 后端需显式选择，主要用于快速 UT、隔离 CPU/内存与调度成本的实验，其结果不作为实际存储性能验收。
