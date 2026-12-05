@@ -14,6 +14,15 @@ from package_install import check_installer
 
 def check(build, scratch):
     root = Path(__file__).resolve().parents[2]
+    cases = [("unknownsdk", "Unknown SDK binding"), ("java,,python", "Invalid bindings list"),
+             ("", "comma-separated list")]
+    if not (root / "bindings/python/CMakeLists.txt").exists():
+        cases.extend((s, "not implemented") for s in ("python", "java,python", "python,java"))
+    for selection, reason in cases:
+        unused = scratch / "invalid-build"
+        result = subprocess.run([root / "build.sh", f"--bindings={selection}", "--build-dir", unused],
+                                capture_output=True, text=True)
+        assert result.returncode == 2 and reason in result.stderr and not unused.exists(), result
     pack = runpy.run_path(str(root / "scripts/package-release.py"))
     check_installer(pack, root, scratch)
     cache = pack["cache_values"](build)
@@ -87,6 +96,14 @@ def check(build, scratch):
     assert not (prefix / "bin").exists() and not list(prefix.rglob("chunk_sdk.h"))
     assert not (prefix / "docs").exists() and not (prefix / "aiops").exists()
     assert f'#define KYTESTORE_VERSION_STRING "{version}"' in (prefix / "include/kytestore/version.h").read_text()
+    if "java" in cache.get("KYTE_BINDINGS", "").split(";"):
+        java = prefix / "bindings/java"
+        assert (java / f"kytestore-blob-{version}.jar").is_file()
+        assert (java / f"kytestore-blob-{version}.pom").is_file()
+        assert (java / "examples/BlobExample.java").is_file()
+        assert (prefix / cache["CMAKE_INSTALL_LIBDIR"] / "libkytestore_java.so").is_file()
+    else:
+        assert not (prefix / "bindings").exists()
 
     # An operator may work from a relocated installation without the source checkout. Preserve public documents
     # and their relative links while leaving developers' private notes on the build host.

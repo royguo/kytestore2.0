@@ -7,19 +7,23 @@ profile=release
 stdlib=${KYTE_CXX_STDLIB:-libcxx}
 output="$root/output"
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-8}
+bindings=
 install_only=false
 usage() {
-    echo 'Usage: ./build.sh [--debug|--release] [--stdlib libcxx|libstdcxx] [--install-only] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
+    echo 'Usage: ./build.sh [--debug|--release] [--stdlib libcxx|libstdcxx] [--bindings LANG,...] [--install-only] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
+    echo 'Optional SDK bindings: java (JDK 17+). The default builds the C and C++ SDK.'
     echo 'Use --install-only to install directly into DIR and use the build host runtime libraries.'
     echo 'The server, SDK and tools use the same standard library. The default is libcxx.'
 }
 while (($#)); do
     case "$1" in
-        --output|--build-dir|--jobs|--stdlib)
+        --output|--build-dir|--jobs|--stdlib|--bindings)
             [[ $# -ge 2 && -n "$2" ]] || { usage >&2; exit 2; }
-            case "$1" in --output) output=$2 ;; --build-dir) build=$2 ;; --jobs) jobs=$2 ;; --stdlib) stdlib=$2 ;; esac
+            case "$1" in --output) output=$2 ;; --build-dir) build=$2 ;; --jobs) jobs=$2 ;; --stdlib) stdlib=$2 ;; --bindings) bindings=$2 ;; esac
             shift 2 ;;
         --stdlib=*) stdlib=${1#*=}; shift ;;
+        --bindings=) echo 'Expected a comma-separated list after --bindings=' >&2; exit 2 ;;
+        --bindings=*) bindings=${1#*=}; shift ;;
         --debug) profile=debug; shift ;;
         --release) profile=release; shift ;;
         --install-only) install_only=true; shift ;;
@@ -30,6 +34,19 @@ while (($#)); do
 done
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || { usage >&2; exit 2; }
 case "$stdlib" in libcxx|libstdcxx) ;; *) usage >&2; exit 2 ;; esac
+if [[ -n $bindings ]]; then
+    [[ $bindings =~ ^[a-z][a-z0-9_]*(,[a-z][a-z0-9_]*)*$ ]] || { echo "Invalid bindings list: $bindings" >&2; exit 2; }
+    IFS=, read -r -a requested <<< "$bindings"
+    for language in "${requested[@]}"; do
+        if [[ -f "$root/bindings/$language/CMakeLists.txt" ]]; then
+            continue
+        elif [[ -f "$root/bindings/$language/README.md" ]]; then
+            echo "SDK binding '$language' is not implemented." >&2; exit 2
+        else
+            echo "Unknown SDK binding: $language" >&2; exit 2
+        fi
+    done
+fi
 build=${build:-"$root/build-$profile-$stdlib"}
 libdir=libs
 toolsdir=tools
@@ -51,7 +68,7 @@ cmake -S "$root" -B "$build" -DKYTE_ENABLE_POSTGRES=ON -DKYTE_ENABLE_MYSQL=OFF "
     -DCMAKE_BUILD_TYPE="${profile^}" -DCMAKE_INSTALL_BINDIR=bin -DCMAKE_INSTALL_LIBDIR="$libdir" -DKYTE_INSTALL_TOOLSDIR="$toolsdir" \
     -DKYTE_CXX_STDLIB="$stdlib" -DKYTE_ENABLE_PHOTON=ON -DKYTE_ENABLE_SPDK=ON -DKYTE_ENABLE_IO_ENGINE_EXPERIMENTS=OFF \
     -DKYTE_ENABLE_FAULT_INJECTION=OFF -DKYTE_ENABLE_COVERAGE=OFF -DBUILD_TESTING=OFF \
-    -DKYTE_BUILD_FIO_TOOL=ON -DKYTE_BUILD_BENCHMARKS=ON -DKYTE_RELEASE_BUNDLE=ON
+    -DKYTE_BUILD_FIO_TOOL=ON -DKYTE_BUILD_BENCHMARKS=ON -DKYTE_RELEASE_BUNDLE=ON "-DKYTE_BINDINGS=${bindings//,/;}"
 cmake --build "$build" --parallel "$jobs" --target kytestore_bundle_targets
 if "$install_only"; then
     cmake --install "$build" --prefix "$(realpath -m -- "$output")"

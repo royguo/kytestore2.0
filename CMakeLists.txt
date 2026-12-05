@@ -466,6 +466,15 @@ if(KYTE_ENABLE_PHOTON)
 endif()
 
 
+set(KYTE_BINDINGS "" CACHE STRING "Optional language bindings to include in the SDK (semicolon-separated)")
+list(REMOVE_DUPLICATES KYTE_BINDINGS)
+foreach(language IN LISTS KYTE_BINDINGS)
+  if(NOT language MATCHES "^[a-z][a-z0-9_]*$" OR NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/bindings/${language}/CMakeLists.txt")
+    message(FATAL_ERROR "Unsupported SDK binding: ${language}")
+  endif()
+  add_subdirectory("bindings/${language}")
+endforeach()
+
 add_subdirectory(plugins)
 add_subdirectory(tools)
 option(KYTE_BUILD_BENCHMARKS "Build specialist research benchmark drivers" ON)

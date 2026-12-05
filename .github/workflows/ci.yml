@@ -25,6 +25,7 @@ jobs:
       KYTE_TEST_PG_DATA_ROOT: /dev/shm
       EXTENDED_CHAOS: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' }}
       KYTE_CXX_STDLIB: libcxx
+      KYTE_CI_BINDINGS: java
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -135,7 +136,7 @@ jobs:
         if: ${{ !cancelled() && steps.storage_ready.outcome == 'success' }}
         run: bash scripts/ci/build-linux.sh bundle "$HOME/.cache/kytestore-full-ut" "$RUNNER_TEMP/release-build" "$RUNNER_TEMP/kytestore"
 
-      - name: Check the version and exercise the installed C and C++ Blob SDKs
+      - name: Check the version and exercise the installed C, C++ and Java Blob SDKs
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         env:
           CC: clang-16
@@ -145,6 +146,7 @@ jobs:
           prefix="$RUNNER_TEMP/kytestore/release"
           version=$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' "$RUNNER_TEMP/release-build/CMakeCache.txt")
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test -s "$prefix/sdk/bindings/java/kytestore-blob-$version.jar"
           [[ "$("$prefix/server/bin/kytestore_metaserver" --version)" == "kytestore_metaserver $version" ]]
           cmp assets/kytestore-architecture.png "$prefix/server/assets/kytestore-architecture.png"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then

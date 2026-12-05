@@ -337,6 +337,8 @@ def stage_package(build, cache, stage, role, version, profile, arch, stdlib, sou
                         servers=list(SERVERS), demos=["kyte_chunk_demo", "kyte_spdk_demo"],
                         runtime_data={"openssl_config_for_minimal_hosts": "share/kytestore/openssl.cnf",
                                       "https_trust_store": "deployment"})
+    else:
+        manifest["bindings"] = sorted(set(filter(None, cache.get("KYTE_BINDINGS", "").split(";"))))
     (stage / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
     write_installer(Path(cache["CMAKE_HOME_DIRECTORY"]) / "cmake/release/install.sh.in", stage, manifest)
     listing = stage / "SHA256SUMS"
