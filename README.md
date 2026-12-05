@@ -2,7 +2,7 @@
 
 [![Basic and mock unit tests on main](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
 [![Changed-line coverage gate on main](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
-[![Measured overall production line coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Froyguo%2Fkytestore2.0%2Fcommits%2Fmain%2Fstatus&query=%24.statuses%5B%3F%28%40.context%3D%3D%27Measured%20production%20line%20coverage%27%29%5D.description&label=overall%20line%20coverage&color=blue)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
+[![Measured overall production line coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Froyguo%2Fkytestore2.0%2Fcommits%2Fmain%2Fcheck-runs%3Fcheck_name%3DMeasured%2520production%2520line%2520coverage&query=%24.check_runs%5B0%5D.output.title&label=overall%20line%20coverage&color=blue)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
 
 KyteStore is a plugin-first, general-purpose distributed BLOB storage system that can power your database, object store, and more.
 

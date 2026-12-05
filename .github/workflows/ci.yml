@@ -55,7 +55,7 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     permissions:
       contents: read
-      statuses: write
+      checks: write
     uses: ./.github/workflows/coverage.yml
 
   publish-release:
