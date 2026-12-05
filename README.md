@@ -2,7 +2,7 @@
 
 [![Basic and mock unit tests on main](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
 [![Changed-line coverage gate on main](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
-[![Measured overall production line coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Froyguo%2Fkytestore2.0%2Fcommits%2Fmain%2Fcheck-runs%3Fcheck_name%3DMeasured%2520production%2520line%2520coverage&query=%24.check_runs%5B0%5D.output.title&label=overall%20line%20coverage&color=blue)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
+[![Measured overall core C/C++ line coverage](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fapi.github.com%2Frepos%2Froyguo%2Fkytestore2.0%2Fcommits%2Fmain%2Fcheck-runs%3Fcheck_name%3DMeasured%2520production%2520line%2520coverage&query=%24.check_runs%5B0%5D.output.title&label=core%20line%20coverage&color=blue)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
 
 KyteStore is a plugin-first, general-purpose distributed BLOB storage system that can power your database, object store, and more.
 
@@ -67,7 +67,7 @@ export KYTESTORE_PREFIX="$HOME/.local/kytestore"
 "$KYTESTORE_PREFIX/bin/chunk_tools" --version
 ```
 
-Daily builds run the full local unit suite with PostgreSQL, Photon and SPDK before packaging. GitHub runs basic and mock module tests. Its separate coverage check requires 90% of changed executable production C/C++ lines and reports overall coverage in the run summary. [Test and coverage guide](tests/README.md#hosted-coverage)
+Daily builds run the full local test suite with PostgreSQL, Photon and SPDK before packaging. GitHub requires basic and mock unit tests to cover at least 90% of added or modified executable core C/C++ lines in `src/` and `include/`. The coverage check also reports the overall percentage for that scope. [Test and coverage guide](tests/README.md#hosted-coverage)
 
 Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.md#relocatable-linux-bundle)
 

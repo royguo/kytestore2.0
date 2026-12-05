@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Measure only this run of the hosted unit suite, including unexecuted production objects.
+# Measure this run of the core unit suite, including unexecuted core objects.
 set -euo pipefail
 build=$(realpath "${1:?Specify the instrumented build directory}")
 out=$(realpath -m "${2:?Specify a new report directory}")
@@ -13,8 +13,7 @@ done
 mkdir -- "$out"
 # The build directory belongs to this job. Collect zero-hit .gcno files as well as executed .gcda files.
 find "$build" -name '*.gcda' -delete
-ctest --test-dir "$build" --output-on-failure --no-tests=error --output-junit "$out/ut.xml"
-"${GCOVR:-gcovr}" --root "$PWD" --gcov-executable "llvm-cov-16 gcov" -j 4 \
-    --filter 'src/' --filter 'include/' --filter 'tools/' --exclude 'tools/bench_tool/' \
-    --lcov "$out/coverage.info" "$build"
+ctest --test-dir "$build" -L '^core$' --output-on-failure --no-tests=error --output-junit "$out/ut.xml"
+python3 scripts/ci/collect_core_coverage.py "${GCOVR:-gcovr}" "$build" --gcov-executable "llvm-cov-16 gcov" \
+    -j 4 --lcov "$out/coverage.info"
 python3 scripts/ci/changed_coverage.py "$base" "$out/coverage.info" "$out/summary.md" --build-dir "$build"

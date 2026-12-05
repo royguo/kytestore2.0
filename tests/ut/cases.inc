@@ -1,6 +1,6 @@
-UT_BASIC_CASE(aliyun_mini_cluster, Basic)
+UT_ACCEPTANCE_CASE(aliyun_mini_cluster, Basic, true)
 #ifdef KYTE_TEST_MINI_CLUSTER_DRIVER
-UT_CASE(mini_cluster_io, Basic)
+UT_ACCEPTANCE_CASE(mini_cluster_io, Basic, false)
 #endif
 UT_BASIC_CASE(blob_sdk, Basic)
 UT_BASIC_CASE(blob_read_map, Basic)
@@ -22,18 +22,18 @@ UT_CASE(mysql_metastore_driver, Helper)
 UT_CASE(mysql_ms, Basic)
 UT_CASE(mysql_ms_driver, Helper)
 #ifdef KYTE_HAS_SPDK
-UT_CASE(blob_cluster, Basic)
+UT_ACCEPTANCE_CASE(blob_cluster, Basic, false)
 #endif
 #endif
 #ifdef KYTE_TEST_POSTGRES_INTEGRATION
-UT_CASE(rootserver_process, Basic)
+UT_ACCEPTANCE_CASE(rootserver_process, Basic, false)
 UT_CASE(postgres_metastore, Basic)
 UT_CASE(postgres_metastore_driver, Helper)
 #ifdef KYTE_HAS_SPDK
-UT_CASE(postgres_blob_cluster, Basic)
-UT_CASE(postgres_disk_policy, Basic)
-UT_CASE(operator_tools, Basic)
-UT_CASE(process_dashboard, Basic)
+UT_ACCEPTANCE_CASE(postgres_blob_cluster, Basic, false)
+UT_ACCEPTANCE_CASE(postgres_disk_policy, Basic, false)
+UT_ACCEPTANCE_CASE(operator_tools, Basic, false)
+UT_ACCEPTANCE_CASE(process_dashboard, Basic, false)
 #endif
 #endif
 #if defined(KYTE_HAS_SPDK) && (defined(KYTE_TEST_POSTGRES_INTEGRATION) || defined(KYTE_TEST_MYSQL_INTEGRATION))
@@ -85,28 +85,28 @@ UT_CASE(client_c, Helper)
 UT_CASE(sdk, Helper)
 #endif
 #ifdef KYTE_HAS_SPDK
-UT_CASE(metrics_process, Basic)
-UT_CASE(client_process, Basic)
-UT_CASE(aio_demo_process, Basic)
-UT_CASE(module_boundaries, Basic)
-UT_CASE(package_contract, Basic)
-UT_CASE(startup_process, Basic)
+UT_ACCEPTANCE_CASE(metrics_process, Basic, false)
+UT_ACCEPTANCE_CASE(client_process, Basic, false)
+UT_ACCEPTANCE_CASE(aio_demo_process, Basic, false)
+UT_ACCEPTANCE_CASE(module_boundaries, Basic, false)
+UT_ACCEPTANCE_CASE(package_contract, Basic, false)
+UT_ACCEPTANCE_CASE(startup_process, Basic, false)
 UT_CASE(io_metrics, Basic)
 UT_CASE(dma_request, Basic)
 UT_CASE(dma_request_uncached, Basic)
 UT_CASE(spdk_chain, Basic)
 UT_CASE(spdk_scale, Basic)
 UT_CASE(large_io_spdk, Directory)
-UT_CASE(replica_repair_process, Directory)
+UT_ACCEPTANCE_CASE(replica_repair_process, Directory, false)
 UT_CASE(replica_target, Helper)
 UT_CASE(replica_control, Helper)
 UT_CASE(spdk_recovery, Helper)
 UT_CASE(spdk_recovery_process, Basic)
 #ifdef KYTE_HAS_IO_ENGINES
-UT_CASE(io_engine_process, Basic)
+UT_ACCEPTANCE_CASE(io_engine_process, Basic, false)
 #endif
-UT_CASE(spdk_client_process, Basic)
-UT_CASE(chunk_tools_process, Basic)
+UT_ACCEPTANCE_CASE(spdk_client_process, Basic, false)
+UT_ACCEPTANCE_CASE(chunk_tools_process, Basic, false)
 #endif
 #ifdef KYTE_ENABLE_FAULT_INJECTION
 UT_BASIC_CASE(fault_injection, Basic)

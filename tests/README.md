@@ -1,6 +1,6 @@
 # Tests
 
-GitHub runs basic and mock module UTs on branch pushes and pull requests. The hosted suite exercises the public SDK, placement and recovery rules, in-memory metadata transactions, and the offline Alibaba Cloud harness. `UT_BASIC_CASE` in the case registry selects the same tests for both the fast build and the instrumented build. The C and C++ consumer tests run in both jobs. [Unit workflow](../.github/workflows/ci.yml) · [Case registry](ut/cases.inc)
+GitHub runs basic and mock module UTs on branch pushes and pull requests. Both jobs exercise the public C and C++ SDKs, placement and recovery rules, and in-memory metadata transactions. The unit workflow also runs the offline Alibaba Cloud harness and packaging checks. [Unit workflow](../.github/workflows/ci.yml) · [Case registry](ut/cases.inc)
 
 Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AIO requires a filesystem with direct I/O support. The cross-engine integration case also requires a kernel and container policy that permit `io_uring_setup`.
 
@@ -15,9 +15,11 @@ Run `./build.sh` for a daily build. It compiles the full local unit suite in a s
 
 ## Hosted coverage
 
-The coverage job instruments the PostgreSQL, Photon and SPDK production targets with Clang, runs basic and mock UTs, and exports LLVM line counts. It includes compiled C/C++ code in `src/`, `include/` and `tools/`. Benchmark drivers in `tools/bench_tool/`, tests and third-party sources are outside the production metric. The job summary gives the exact covered and executable counts for the diff and the build overall. The artifact includes the line-by-line LCOV trace.
+The coverage job instruments the PostgreSQL, Photon and SPDK targets with Clang and runs the CTest `core` group using the basic and mock profile. Changed-line and overall coverage share one source filter for compiled C/C++ in `src/` and `include/`. This includes the SDK, server and storage implementations, wire protocol and executable code in public headers. Tools (including bench and fio), operations and deployment scripts, tests and third-party code are outside the metric. The collector skips copies of core sources compiled by benchmarks and chaos probes. Each executable source line counts once across template instantiations. The artifact contains the line-by-line LCOV trace. [Coverage collector](../scripts/ci/collect_core_coverage.py)
 
-The gate requires at least 90% of added or modified executable production lines. Feature branches and PRs are compared with their merge base, and pushes to the default branch use the previous pushed revision. Pure renames add zero lines. Changes without executable production lines show N/A and still report overall coverage. A failed test, a changed implementation missing coverage data, or a changed header absent from the build fails the job. The README shows both the gate status and the measured overall percentage for `main`. The numeric badge reads a named GitHub check recorded on the tested commit. [Coverage workflow](../.github/workflows/coverage.yml)
+The gate requires at least 90% coverage of added or modified executable core lines. Feature branches and PRs are compared with their merge base, and pushes to the default branch use the previous pushed revision. A pure rename within core adds zero lines. Moving a file into core brings its executable lines into the diff. A tools-only change shows N/A for the diff and still reports overall core coverage. A failed core test, a changed implementation missing coverage data, or a changed header absent from the build fails the job. The README badges show the gate status and the measured overall percentage for `main`. [Coverage workflow](../.github/workflows/coverage.yml)
+
+Register a basic or mock core case with `UT_BASIC_CASE` and a full-profile module case with `UT_CASE`. Use `UT_ACCEPTANCE_CASE` for operator tools, package checks and end-to-end workloads. CTest runs acceptance separately so workload traffic cannot add hits to the core UT report. Run `ctest -L '^core$'` or `ctest -L '^acceptance$'` in the build directory to select a group. The daily build runs both.
 
 ## Full local unit tests
 
@@ -205,23 +207,18 @@ The [repository rules](../AGENTS.md) cover shared types and protocols.
 
 ## Full local coverage gate
 
-目标是自有生产代码的 **行覆盖率 >=90%**，另外报告函数和分支覆盖率。
-范围是完整 Photon+SPDK Debug 构建中 `src/`、`include/`、`tools/`；包括错误路径和命令行，
-不按“难测试”删除业务文件。第三方库、测试、bench/chaos/experiment 源码不计入生产覆盖率。
-未构建的物理硬件分支不代表已经运行过；NVMe 支持代码仍在分母内。
+The full local coverage gate requires **at least 90% overall line coverage** for the same core C/C++ sources as GitHub. It includes error paths and compiled NVMe support even on hosts without physical NVMe devices. Use a full Photon and SPDK Debug build with fault injection and the full test profile.
 
 ```bash
 python3 -m venv .venv-test
 .venv-test/bin/pip install -r tests/requirements.txt
-# Configure a fresh full Photon/SPDK build with CC=gcc CXX=g++ and these options.
+# Configure a fresh full Photon/SPDK build with these options.
 # -DCMAKE_BUILD_TYPE=Debug -DKYTE_ENABLE_COVERAGE=ON -DKYTE_ENABLE_FAULT_INJECTION=ON
 python3 tests/ut/run_coverage.py --build-dir build-coverage \
   --output /tmp/kytestore-coverage-report --gcovr .venv-test/bin/gcovr
 ```
 
-脚本清空该 build 的 gcda，**只跑 UT**，生成 HTML、JSON、文本、分支统计和二进制 SHA。
-UT 失败或行覆盖率不足 90% 都返回非零。不要同时运行该 build 中其他程序，避免污染计数。
-故障注入 UT 使用固定故障矩阵，混沌运行不计入此验收。
+The script clears coverage counters, runs the core module and SDK consumer tests, and writes HTML, JSON, text reports and a manifest with the tested binary's SHA-256. A failed test or overall coverage below 90% returns a nonzero exit code. Run other tests and workloads in a separate build directory to keep their counters independent.
 
 ## Benchmarks
 

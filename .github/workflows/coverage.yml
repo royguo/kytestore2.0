@@ -18,7 +18,7 @@ concurrency:
 
 jobs:
   coverage:
-    name: Production line coverage
+    name: Core C/C++ line coverage
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     outputs:
@@ -72,7 +72,7 @@ jobs:
           key: ${{ steps.deps.outputs.cache-primary-key }}
       - name: Build the instrumented production targets
         run: bash scripts/ci/build-linux.sh coverage "$HOME/.cache/kytestore-full-ut" build-coverage
-      - name: Run basic and mock UT and enforce changed-line coverage
+      - name: Run core basic and mock UT and enforce changed-line coverage
         env:
           BASE: ${{ steps.diff.outputs.base }}
         run: bash scripts/ci/measure-coverage.sh build-coverage coverage-report "$BASE"
@@ -125,5 +125,5 @@ jobs:
           jq -n --arg sha "$GITHUB_SHA" --arg gate "$GATE" --arg pct "$OVERALL" \
             --arg url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" \
             '{name: "Measured production line coverage", head_sha: $sha, status: "completed", conclusion: $gate,
-              details_url: $url, output: {title: $pct, summary: ("Basic and mock UT covered " + $pct + " of executable production C/C++ lines.")}}' \
+              details_url: $url, output: {title: $pct, summary: ("Basic and mock UT covered " + $pct + " of executable core C/C++ lines under src/ and include/.")}}' \
             | gh api --method POST "repos/$GITHUB_REPOSITORY/check-runs" --input - --silent

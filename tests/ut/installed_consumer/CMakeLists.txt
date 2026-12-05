@@ -17,6 +17,7 @@ set_target_properties(blob_c_consumer PROPERTIES C_STANDARD 11 C_STANDARD_REQUIR
 target_compile_options(blob_c_consumer PRIVATE -UNDEBUG -Wall -Wextra -Werror)
 target_link_libraries(blob_c_consumer PRIVATE KyteStore::sdk)
 add_test(NAME blob_c_consumer COMMAND blob_c_consumer)
+set_tests_properties(blob_c_consumer blob_cpp_consumer PROPERTIES LABELS core)
 
 if(NOT TARGET KyteStore::client)
   return()

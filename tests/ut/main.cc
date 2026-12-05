@@ -23,7 +23,9 @@ enum class Kind { Basic, Directory, Helper };
   int Entry(int, char**);   \
   }
 #define UT_BASIC_CASE UT_CASE
+#define UT_ACCEPTANCE_CASE(name, kind, basic) UT_CASE(name, kind)
 #include "cases.inc"
+#undef UT_ACCEPTANCE_CASE
 #undef UT_BASIC_CASE
 #undef UT_CASE
 struct Case {
@@ -31,11 +33,14 @@ struct Case {
   int (*entry)(int, char**);  // Entry function invoked by the unified test runner.
   Kind kind;                  // Execution category used by the runner.
   bool basic;                 // Runs without a database, storage device or live cluster.
+  bool acceptance;            // Verifies a tool, package or end-to-end system outside module UT coverage.
 };
 const Case cases[] = {
-#define UT_CASE(name, kind) {#name, name::Entry, Kind::kind, false},
-#define UT_BASIC_CASE(name, kind) {#name, name::Entry, Kind::kind, true},
+#define UT_CASE(name, kind) {#name, name::Entry, Kind::kind, false, false},
+#define UT_BASIC_CASE(name, kind) {#name, name::Entry, Kind::kind, true, false},
+#define UT_ACCEPTANCE_CASE(name, kind, basic) {#name, name::Entry, Kind::kind, basic, true},
 #include "cases.inc"
+#undef UT_ACCEPTANCE_CASE
 #undef UT_BASIC_CASE
 #undef UT_CASE
 };
@@ -288,12 +293,20 @@ int main(int argc, char** argv) {
       std::cout << test.name << (test.kind == Kind::Helper ? " (process role)" : "") << '\n';
     return 0;
   }
+  const std::string suite = argc > 1 ? argv[1] : "";
+  const bool acceptance_only = suite == "--acceptance";
+  const bool select_suite = acceptance_only || suite == "--core";
+  if (select_suite) {
+    --argc;
+    ++argv;
+  }
   const bool basic_only = argc == 2 && std::string(argv[1]) == "--basic";
   std::string filter;
   if (argc == 3 && std::string(argv[1]) == "--filter")
     filter = argv[2];
   else if (argc != 1 && !basic_only) {
-    std::cerr << "Usage: kytestore_ut [--list | --basic | --filter substring | --case name args...]\n";
+    std::cerr << "Usage: kytestore_ut [--list | --case name args... | [--core | --acceptance] [--basic | "
+                 "--filter substring]]\n";
     return 2;
   }
   const auto root = fs::path(KYTE_TEST_BUILD_DIR) / ("ut-results-" + std::to_string(getpid()));
@@ -303,6 +316,7 @@ int main(int argc, char** argv) {
   report << "case,status,seconds\n";
   for (const auto& test : cases) {
     if (test.kind == Kind::Helper || (basic_only && !test.basic) ||
+        (select_suite && test.acceptance != acceptance_only) ||
         std::string(test.name).find(filter) == std::string::npos)
       continue;
     const auto start = std::chrono::steady_clock::now();

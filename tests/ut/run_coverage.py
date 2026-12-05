@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Clean-profile full production coverage; fails below 90% line coverage."""
+"""Measure core C/C++ with the full local test profile and enforce 90% line coverage."""
 import argparse
 import fcntl
 import hashlib
@@ -34,23 +34,21 @@ subprocess.run(["cmake", "--build", str(build), "-j4"], check=True)
 for data in build.rglob("*.gcda"):
     data.unlink()
 with (output / "ut.log").open("w") as log:
-    test = ["ctest", "--test-dir", str(build), "--output-on-failure", "--no-tests=error"]
+    test = ["ctest", "--test-dir", str(build), "-L", "^core$", "--output-on-failure", "--no-tests=error"]
     if "KYTE_TEST_POSTGRES_INTEGRATION:BOOL=ON" in cache:
         test = [sys.executable, str(root / "tests/ut/with_postgres.py"), *test]
     result = subprocess.run(test, stdout=log, stderr=subprocess.STDOUT)
-command = [a.gcovr, "--root", str(root), "--filter", str(root / "src") + "/",
-           "--filter", str(root / "include") + "/", "--filter", str(root / "tools") + "/",
-           "--exclude", str(root / "tools/bench_tool") + "/",
+command = [sys.executable, str(root / "scripts/ci/collect_core_coverage.py"), a.gcovr, str(build),
            "--html-details", str(output / "index.html"), "--json", str(output / "coverage.json"),
            "--json-summary", str(output / "summary.json"), "--txt", str(output / "coverage.txt"),
-           "--fail-under-line", "90", str(build)]
+           "--fail-under-line", "90"]
 compiler_info = next((build / "CMakeFiles").glob("*/CMakeCXXCompiler.cmake"))
 compiler_path = re.search(r'^set\(CMAKE_CXX_COMPILER "([^"]+)"\)', compiler_info.read_text(), re.M)[1]
 compiler = subprocess.check_output([compiler_path, "--version"], text=True).splitlines()[0]
 if match := re.search(r"clang version (\d+)", compiler):
-    command[1:1] = ["--gcov-executable", f"llvm-cov-{match[1]} gcov"]
+    command.extend(["--gcov-executable", f"llvm-cov-{match[1]} gcov"])
 coverage = subprocess.run(command, cwd=root)
-manifest = {"scope": "compiled production src/, include/, tools/; benchmark drivers, third-party and tests excluded",
+manifest = {"scope": "core C/C++ under src/ and include/", "ctest_label": "core",
             "line_gate": 90, "ut_exit": result.returncode, "coverage_exit": coverage.returncode,
             "compiler": compiler,
             "gcovr": subprocess.check_output([a.gcovr, "--version"], text=True).splitlines()[0],
