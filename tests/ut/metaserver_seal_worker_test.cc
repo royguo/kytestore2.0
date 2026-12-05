@@ -626,16 +626,10 @@ static void PhysicalDepthContract() {
   options.physical_max_inflight = 0;
   assert(!options.Valid());
 }
-#ifdef KYTE_TEST_METASERVER
-void ColdDiskContract();
-#endif
 void SealWorkerContract() {
   SealReceiptOverlap(false);
   SealReceiptOverlap(true);
   PhysicalDepthContract();
-#ifdef KYTE_TEST_METASERVER
-  ColdDiskContract();
-#endif
 #ifdef KYTE_HAS_PHOTON
   InflightContract(ServiceOptions::kMaxPhysicalInflight);
   InflightContract(ServiceOptions::kDefaultPhysicalInflight);

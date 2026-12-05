@@ -19,7 +19,7 @@ void Check(bool condition, const char* label) {
     std::exit(1);
   }
 }
-class MemoryFS final : public ChunkFS {
+class MemoryFS : public ChunkFS {
  public:
   std::map<std::uint64_t, std::map<std::uint64_t, Page>> chunks;
   int fail_after_writes = -1;
@@ -65,6 +65,97 @@ class MemoryFS final : public ChunkFS {
     return {};
   }
 };
+// The page image and metadata survive rebuilding LocalChunkStore. A fault can refuse the
+// submission or change a controlled number of pages before returning its completion status.
+class CompletionFS final : public MemoryFS {
+ public:
+  Result WritePages(ChunkObjectKey id, uint64_t start, std::span<const Page> pages, IoTrace* trace,
+                    IoDeadline deadline) override {
+    if (fault == Code::kOk) return ChunkFS::WritePages(id, start, pages, trace, deadline);
+    Result failure{std::exchange(fault, Code::kOk), "injected device response"};
+    failure.data_io_not_started = rejected;
+    assert(persisted <= pages.size() && (!rejected || !persisted));
+    assert(ChunkFS::WritePages(id, start, pages.first(persisted), trace, deadline).ok());
+    return failure;
+  }
+  Code fault = Code::kOk;
+  bool rejected = false;
+  size_t persisted = 0;
+};
+
+class FreezeJournal final : public ChunkLifecycle {
+ public:
+  Result Persist(uint64_t id, ChunkState& state) override {
+    assert(id == 1);
+    state.chunk_journal_sn = ++sequence;
+    durable = state;
+    return {};
+  }
+  uint64_t sequence = 0;
+  ChunkState durable{};
+};
+
+static void WriteCompletionAndRestart() {
+  const std::string prefix = "old";
+  const std::string suffix(kPayloadBytes, 'x');
+  for (auto code : {Code::kNoSpace, Code::kIoError}) {
+    for (const int written : {-1, 0, 1, 2}) {
+      MemoryLocalKV kv;
+      CompletionFS fs;
+      FreezeJournal journal;
+      uint64_t uid = 0;
+      const bool retryable = written < 0 || (written == 0 && code == Code::kNoSpace);
+      {
+        LocalChunkStore store(kv, fs);
+        assert(store.Create(1).ok());
+        uid = ObservedUid(store, 1);
+        assert(store.Append(1, uid, 0, prefix).ok());
+        store.SetLifecycle(&journal);
+        fs.chunks[1][1] = {};  // Empty physical slot beyond the committed prefix.
+        fs.fault = code;
+        fs.rejected = written < 0;
+        fs.persisted = written > 0 ? static_cast<size_t>(written) : 0;
+        const auto failed = store.Append(1, uid, prefix.size(), suffix);
+        if (retryable) {
+          assert(failed.code == code && failed.data_io_not_started == fs.rejected);
+        } else {
+          assert(failed.code == Code::kOutcomeUnknown && failed.cause == code);
+          assert(store.SyncChunk(1, uid, prefix.size()).code == Code::kOutcomeUnknown);
+        }
+        std::string seen;
+        assert(store.Read(1, 0, prefix.size(), seen).ok() && seen == prefix);
+        ChunkState state;
+        assert(kv.Get(1, state).ok() && state.unique_id == uid && state.length == prefix.size());
+        assert(state.NeedsWriteRecovery() == !retryable);
+      }
+      if (!retryable) {
+        assert(journal.sequence == 1 && journal.durable.NeedsWriteRecovery());
+        assert(kv.Put(1, journal.durable).ok());
+      }
+      LocalChunkStore reopened(kv, fs);
+      reopened.SetLifecycle(&journal);
+      if (retryable) {
+        assert(reopened.Append(1, uid, prefix.size(), suffix).ok());
+      } else {
+        assert(reopened.Append(1, uid, prefix.size(), suffix).code == Code::kConflict);
+        ChunkInfo info;
+        const auto frozen = reopened.FreezeChunk(1, uid, {3, 7}, info);
+        if (written == 2) {
+          assert(frozen.ok() && info.length == prefix.size() + suffix.size());
+        } else {
+          assert(frozen.code == Code::kOutcomeUnknown);
+          ChunkState state;
+          assert(kv.Get(1, state).ok() && state.length == prefix.size() && state.NeedsWriteRecovery());
+          assert(reopened.FreezeChunk(1, uid, {3, 7}, info).code == Code::kOutcomeUnknown);
+          continue;
+        }
+      }
+      std::string recovered;
+      assert(reopened.Read(1, 0, prefix.size() + suffix.size(), recovered).ok() && recovered == prefix + suffix);
+    }
+  }
+}
+
 void WriteWatermark() {
   MemoryLocalKV kv;
   MemoryFS fs;
@@ -506,6 +597,7 @@ void DamageEvidence() {
   Check((state.damage->reasons & UnknownRange) && !state.damage->count, "fragmentation falls back to whole repair");
 }
 int Entry(int, char**) {
+  WriteCompletionAndRestart();
   WriteWatermark();
   DamageEvidence();
   DiscardedReadTest::Run();
