@@ -18,7 +18,6 @@ import cloud
 import report
 import observe
 import lifecycle
-import lab
 import topology as t
 
 
@@ -27,15 +26,18 @@ def plan(profile=t.MINI):
     return dict(profile="test", run=run, stack="kyte-lab-" + run, commit="d" * 40, settings=dict(
         region=t.REGION, zone=t.ZONE, resource_group="rg-test", image_id="image", bucket="existing-bucket"),
         budget="52", campaign_budget="100", digests={"server.tar.gz": "a", "mini_cluster_bench": "b", "observe.py": "c"},
-        layout=t.layout(profile), quote={"hourly_ceiling": "65.8336", "round_ceiling": "51.38"}, lanes=16, sdks=profile.sdks)
+        layout=t.layout(profile), quote={"hourly_ceiling": "65.8336", "round_ceiling": "51.38"})
 
 
 class MiniClusterTest(unittest.TestCase):
     def test_two_pinned_profiles_share_the_read_workload(self):
         cmd = [sys.executable, str(ROOT / "deploy/aliyun/lab.py"), "bench", "--describe"]
-        for profile, expected_hosts in ((t.MINI, 13), (t.SINGLE, 1)):
+        for profile, expected_hosts, lanes, workers, streams, completion in (
+                (t.MINI, 13, 16, 2, 2, "poll"), (t.SINGLE, 1, 8, 2, 4, "eventfd")):
             output = subprocess.check_output([*cmd, "--mode", profile.mode], text=True)
             self.assertIn(profile.storage.sku, output)
+            self.assertIn(f"{lanes} concurrent application lanes across {profile.sdks} SDK(s)", output)
+            self.assertIn(f"{workers} I/O workers, {streams} connections per disk. Per CS: SPDK AIO {completion}, depth 32", output)
             self.assertEqual(sum(r.count for r in profile.roles), expected_hosts)
             self.assertEqual([(p.io_bytes, p.seconds) for p in profile.phases[1:]], [(4096, 120), (32768, 120)])
             self.assertEqual(profile.phases[0].io_bytes, 524288)
@@ -119,10 +121,13 @@ class MiniClusterTest(unittest.TestCase):
 
     def test_concurrency_sweep_preserves_the_fixed_topology(self):
         cmd = [sys.executable, ROOT / "deploy/aliyun/lab.py", "bench", "--describe", "--lanes-per-client"]
-        output = subprocess.check_output([*cmd, "24"], text=True)
+        output = subprocess.check_output([*cmd, "24", "--sdk-workers", "4", "--connections-per-disk", "3",
+                                          "--aio-completion", "eventfd", "--io-depth", "64"], text=True)
         self.assertIn("24 concurrent application lanes across 4 SDK", output)
+        self.assertIn("4 I/O workers, 3 connections per disk. Per CS: SPDK AIO eventfd, depth 64", output)
         self.assertIn(t.CS.sku, output)
         self.assertNotEqual(subprocess.run([*cmd, "3"], capture_output=True).returncode, 0)
+        self.assertNotEqual(subprocess.run([*cmd, "16", "--connections-per-disk", "5"], capture_output=True).returncode, 0)
 
     def test_owner_load_distinguishes_irq_work_and_a_service_restart(self):
         first = dict(owner=("41", 500, 0, 300), cores=[(1010, 200, 20)])
@@ -160,9 +165,6 @@ class MiniClusterTest(unittest.TestCase):
         self.assertEqual(t.selected_zone(t.MINI, c.s), t.ZONE)
         self.assertEqual(t.selected_zone(t.SINGLE, c.s, "cn-hangzhou-k"), "cn-hangzhou-k")
         self.assertEqual(t.selected_zone(t.SINGLE, dict(region="cn-beijing", zone="cn-beijing-a")), "cn-beijing-a")
-        with patch("sys.argv", ["lab", "bench"]), patch.object(lab, "bench") as bench:
-            lab.main()
-            self.assertEqual((bench.call_args.args[0].lanes_per_client, t.SDK_INSTANCES), (16, 4))
 
     def test_stage_means_use_counter_deltas_with_the_physical_operation_labels(self):
         def exposition(read_samples, read_seconds):
@@ -212,6 +214,9 @@ class MiniClusterTest(unittest.TestCase):
                 path = report.write(tmp, plan(profile), result)
                 self.assertEqual(path.name, "2026-12-05-013753-CST.md")
                 body = path.read_text()
+                self.assertIn(f"{profile.tuning.sdk_workers} I/O workers per SDK, "
+                              f"{profile.tuning.connections_per_disk} connections per SDK/disk", body)
+                self.assertIn(f"SPDK AIO {profile.tuning.aio_completion}, depth 32", body)
                 self.assertIn("| Random PRead | 4 | 120 |", body)
                 self.assertIn("| Random PRead | 32 | 120 |", body)
                 self.assertIn("| SPDK submit to completion | 42.50 | — | — |", body)
@@ -234,6 +239,7 @@ class MiniClusterTest(unittest.TestCase):
 
     def test_single_deploys_and_releases_one_host_with_all_roles(self):
         p = plan(t.SINGLE)
+        p["layout"]["tuning"].update(io_depth=64, aio_completion="poll")
         c = Mock()
         c.quote.return_value = p["quote"]
         c.launch.side_effect = [[], ["i-single"]]
@@ -242,13 +248,14 @@ class MiniClusterTest(unittest.TestCase):
             lifecycle.execute(p, Path(tmp), Path(tmp)/"ledger", c)
         self.assertEqual([(r.args[0], r.args[-1]) for r in c.launch.call_args_list], [(t.SOLO, True), (t.SOLO, False)])
         self.assertEqual([r.args[1] for r in c.guest.call_args_list], ["install", "control", "storage"])
-        self.assertEqual(c.guest.call_args.args[-2:], ("local-nvme-894", 768))
+        self.assertEqual(c.guest.call_args.args[-4:], ("local-nvme-894", 768, 64, "poll"))
         measure.assert_called_once()
         c.release.assert_called_once()
 
     def test_measure_runs_both_reads_on_the_selected_hosts_and_checks_receipts(self):
         for profile in (t.SINGLE, t.MINI):
             p = plan(profile)
+            p["layout"]["tuning"].update(sdk_workers=3, connections_per_disk=1)
             c = Mock()
             hosts = {h: {"ip": h} for role in profile.roles for h in t.labels(role)}
             def guest(host, stage, *args, **kwargs):
@@ -256,8 +263,9 @@ class MiniClusterTest(unittest.TestCase):
                     return "{}"
                 if stage not in ("append", "pread"):
                     return ""
-                _, prefix, epoch, seconds, lanes, sdks, size, protection = args
-                self.assertEqual((lanes, sdks, protection), (16, profile.sdks, profile.protection))
+                _, prefix, epoch, seconds, lanes, sdks, size, protection, limit, workers, streams = args
+                self.assertEqual((lanes, sdks, protection), (profile.tuning.lanes_per_client, profile.sdks, profile.protection))
+                self.assertEqual((limit, workers, streams), (0, 3, 1))
                 clients = t.labels(profile.load)
                 owner = host["ip"] if stage == "append" else clients[(clients.index(host["ip"])+1)%len(clients)]
                 self.assertEqual(prefix, p["run"]+"-"+owner)
@@ -481,8 +489,9 @@ class MiniClusterTest(unittest.TestCase):
     def test_regressions_compare_like_environments(self):
         baseline = self.sample_result(t.MINI)
         self.assertIn("+0.00%", report.compare(baseline, baseline))
+        changed = dict(baseline["workload"], tuning=dict(baseline["workload"]["tuning"], io_depth=64))
         for invalid in (dict(baseline, status="failed"), dict(baseline, environment={"zone": "elsewhere"}),
-                        self.sample_result(t.SINGLE)):
+                        dict(baseline, workload=changed), self.sample_result(t.SINGLE)):
             with self.assertRaises(ValueError):
                 report.compare(baseline, invalid)
 

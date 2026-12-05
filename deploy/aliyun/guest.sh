@@ -156,9 +156,14 @@ SQL
         unit ms kyte_lab "$pkg" "$pkg/bin/kytestore_metaserver" serve "--listen=$ip" --port=9800 "--rootserver-endpoints=$ip:9700" --unit-capacity-bytes=67108864
         ;;
     storage)
+        ip=$1 control=$2 image_gib=$4 io_depth=$5
+        [[ $image_gib =~ ^[1-9][0-9]*$ && $io_depth =~ ^[1-9][0-9]*$ && $io_depth -le 256 ]]
+        case "$6" in
+            poll) aio_interrupts=false ;;
+            eventfd) aio_interrupts=true ;;
+            *) exit 2 ;;
+        esac
         mount_test_disk "$3"
-        ip=$1 control=$2 image_gib=$4
-        [[ $image_gib =~ ^[0-9]+$ ]]
         mkdir -p "$mount_dir/data" "$mount_dir/meta" "$mount_dir/node"
         image=$mount_dir/data/device.img
         if [[ ! -e $image ]]; then
@@ -174,7 +179,8 @@ if mv $mount_dir/initial-format $mount_dir/consumed 2>/dev/null; then format=(--
 exec "$pkg/bin/kytestore_chunkserver" 19000 --listen-address=$ip --advertise-address=$ip --admin-port=19001 \
  --disk-data-dir=$mount_dir/data --disk-meta-dir=$mount_dir/meta --node-config-dir=$mount_dir/node \
  --rootserver-endpoints=$control:9700 --read-mib-per-second=0 --write-mib-per-second=0 \
- --memory-limit-mib=2048 --fiber-stack-kib=1024 --io-depth=32 --metrics-sample-every=64 --max-connections=128 --max-inflight=128 "\${format[@]}"
+ --memory-limit-mib=2048 --fiber-stack-kib=1024 --io-depth=$io_depth --spdk-aio-interrupts=$aio_interrupts \
+ --metrics-sample-every=64 --max-connections=128 --max-inflight=128 "\${format[@]}"
 EOF
         chmod 700 cs-start
         unit cs root "$mount_dir" "$work/cs-start"
