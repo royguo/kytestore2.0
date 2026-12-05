@@ -659,7 +659,7 @@ class ReliabilitySuite:
             node.ok(1, chunk, 2 << 20, preallocate)
             expected = bytearray(b"acknowledged")
             node.ok(2, chunk, 0, len(expected), bytes(expected))
-            for word in (8, 8 | (1 << 56)):
+            for word in (254, 254 | (1 << 56)):
                 require(node.call(word, chunk, 1, 2, b"xy")[0] == 26, "unassigned opcode accepted")
             for _ in range(48):
                 payload = rng.randbytes(rng.randint(1, 2*PAYLOAD))
@@ -2419,6 +2419,46 @@ class ReliabilitySuite:
         node.stop()
         self.record("sdk_delete_reconcile", dropped_reply="ok",fresh_absence="not_found",recreated="conflict")
 
+    def inventory_restart(self):
+        # An MS may resume an in-flight page after a CS restart. Only the new directory incarnation
+        # may enumerate recovered slots, and a scan must leave acknowledged data intact.
+        node = self.node("inventory-restart")
+        node.start()
+        ids = self.rng.sample(range(100, 9999), 6)
+        model = {i: pattern(self.seed, i, 4097) for i in ids}
+        for i, payload in model.items():
+            node.put(i, payload)
+        identity = dict(node.uids)
+        def fetch(cursor, limit, expected=0):
+            with node.connect() as stream:
+                stream.sendall(frame((1 << 56) | 8, cursor[0], cursor[1], limit, unique_id=cursor[2]))
+                code, body = response(stream)
+            require(code == expected, f"inventory returned {code} instead of {expected}")
+            if expected:
+                return
+            require(len(body) >= 24 and (len(body)-24) % 32 == 0, "malformed inventory page")
+            return struct.unpack_from("!3Q", body), list(struct.iter_unpack("!4Q", body[24:]))
+        old, _ = fetch((0, 0, 0), 2)
+        require(old[1] < old[2], "test needs a partial inventory cursor")
+        node.stop(crash=True)
+        node.start()
+        fetch(old, 2, 4)
+        cursor, seen = (0, 0, 0), {}
+        while True:
+            prior = cursor
+            cursor, entries = fetch(cursor, self.rng.randint(1, 3))
+            require(cursor[0] != old[0] and cursor[1] > prior[1], "stale or nonadvancing cursor")
+            for chunk, uid, tag, _ in entries:
+                require(chunk not in seen and tag == 0, "duplicate or misattributed unit")
+                seen[chunk] = uid
+            if cursor[1] == cursor[2]:
+                break
+        require(seen == identity, "inventory changed the set of acknowledged instances")
+        for chunk, payload in model.items():
+            require(node.ok(3, chunk, 0, len(payload)) == payload, "inventory or restart changed data")
+        node.stop()
+        self.record("inventory_restart", live_units=len(seen), stale_cursor="conflict")
+
     def smoke(self, trials):
         # Each cycle visits disk, journal and memory faults in a seeded order.
         sites = [("spdk.write_complete", 2), ("journal.write", 15), ("memory.dma", 2)]
@@ -2429,6 +2469,7 @@ class ReliabilitySuite:
             self.fault_trial(i, site, operation, 1000000)
             self.crash_trial(i)
         self.repair_page_sequences()
+        self.inventory_restart()
 
     def run(self, trials):
         from replica_faults import run as replica_faults
@@ -2452,6 +2493,7 @@ class ReliabilitySuite:
         self.stale_suffix_sequence()
         self.write_sequence_barrier()
         self.repair_page_sequences()
+        self.inventory_restart()
         from target_binding import run as target_binding
         target_binding(self)
         self.network_crc()

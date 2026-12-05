@@ -254,6 +254,14 @@ static void WriterOpenDuringDiskReturn() {
                                              [](const Status&) { return false; },
                                              kytestore::tests::ControlAttempt::FreshWriter)
              .code == KYTESTORE_CONFLICT);
+  // Open can lose the reply to a physical Create while the disk is returning. The application has issued no Append.
+  unsigned attempts = 0;
+  auto acquired = kytestore::tests::AwaitControlReady(
+      [&] {
+        return attempts++ ? Status{} : Status{KYTESTORE_OUTCOME_UNKNOWN, {}, KYTESTORE_IO_TIMEOUT};
+      },
+      [](const Status&) { return true; });
+  assert(acquired.ok() && attempts == 2);
   for (auto code : {KYTESTORE_CORRUPTION, KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_CONFLICT}) {
     bool waited = false;
     auto result = kytestore::tests::AwaitControlReady([&] { return Status{code}; },

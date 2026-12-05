@@ -569,6 +569,12 @@ int Run(int argc, char** argv) {
                                        {"ms.cs.after_fence", ppm, 0, UINT64_MAX, client::Code::kOutcomeUnknown}};
   const auto placement_cases = uint32_t(std::clamp<uint64_t>(values[1] * 64, 256, 65536));
   ExerciseFrozenPlacement(values[0], placement_cases);
+  // Run the terminal creation-probe handoff with its controlled store and lost-reply schedule
+  // before arming probabilistic faults for the ordinary mixed lifecycle.
+  {
+    Fixture handoff;
+    metaserver_service::CreationProbeHandoff(handoff, handoff.store);
+  }
   fault::Configure(values[0], rules);
   Scenario scenario(values[0]);
   unsigned trial = 0;
@@ -578,10 +584,11 @@ int Run(int argc, char** argv) {
     std::cerr << "seed=" << values[0] << " trial=" << trial << " failure=" << e.what() << '\n';
     return 1;
   }
-  std::cout << "{\"seed\":" << values[0] << ",\"trials\":" << trial
-            << ",\"modeled_nodes\":8192,\"modeled_disks\":131072,\"frozen_placement_cases\":" << placement_cases
-            << ",\"service_restarts\":" << scenario.restarts << ",\"retries\":" << scenario.retries
-            << ",\"verified_bytes\":" << scenario.verified_bytes << ",\"sites\":{";
+  std::cout
+      << "{\"seed\":" << values[0] << ",\"trials\":" << trial
+      << ",\"creation_probe_handoff\":true,\"modeled_nodes\":8192,\"modeled_disks\":131072,\"frozen_placement_cases\":"
+      << placement_cases << ",\"service_restarts\":" << scenario.restarts << ",\"retries\":" << scenario.retries
+      << ",\"verified_bytes\":" << scenario.verified_bytes << ",\"sites\":{";
   bool first = true;
   for (const auto& s : fault::Snapshot()) {
     if (!first) std::cout << ',';

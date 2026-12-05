@@ -184,7 +184,8 @@ class Cluster {
             if (scan && scan->completed >= after) continue;
             covered = false;
             if (expired)
-              std::cerr << "inventory deadline disk=" << unit.target.disk_id << " chunk=" << unit.unit_chunk_id
+              std::cerr << "inventory deadline type=" << static_cast<unsigned>(type) << " disk=" << unit.target.disk_id
+                        << " chunk=" << unit.unit_chunk_id << " generation=" << (scan ? scan->generation : 0)
                         << " required=" << after << " completed=" << (scan ? scan->completed : 0)
                         << " started=" << (scan ? scan->started : 0) << " due=" << (scan ? scan->next_due : 0)
                         << " lease_until=" << (scan ? scan->lease_until : 0) << " now=" << tx.NowMicros() << '\n';
@@ -823,15 +824,11 @@ class Cluster {
       ChunkInfo info{};
       return disks[0].GetChunkInfo(chunk, info).code == KYTESTORE_NOT_FOUND;
     });
-    wait([&] {
-      BlobHandle successor;
-      auto s = sdk_.OpenBlob(id, BlobOpenMode::Append, successor);
-      if (s.code == KYTESTORE_BUSY) return false;
-      Ok(s);
-      Write(successor, "later", 0);
-      Ok(successor.Close());
-      return true;
-    });
+    // The returning units can still be finishing an earlier Create. Acquire a writer before issuing any payload.
+    BlobHandle successor;
+    OpenWriterWithRetry(id, successor);
+    Write(successor, "later", 0);
+    Ok(successor.Close());
     FreshRead(id, "later");
     ChunkInfo check{};
     assert(disks[1].InspectCreation(chunk, g.creation_tag, check).code == KYTESTORE_CONFLICT);
@@ -848,6 +845,7 @@ class Cluster {
     BlobHandle writer;
     OpenWriterWithRetry(id, writer);
     const auto units = Groups(id);
+    assert(!units.empty() && !units.front().plan.replicas.empty());
     Pause("ARM " + units.front().plan.replicas.back().target.disk_id);
     const auto bytes = Payload(kLostEnd);
     Write(writer, std::string_view(bytes).substr(0, kLostStripe), 0);

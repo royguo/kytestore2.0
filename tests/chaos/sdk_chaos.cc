@@ -147,6 +147,12 @@ class Peers {
           Require(s.code == KYTESTORE_PROTOCOL_ERROR && page.names.empty() && !page.has_more,
                   "invalid name page returned partial results");
         }
+        // Once the corrupt directory peer recovers, resume at the original exclusive cursor.
+        // A rejected page must never advance the caller past a live alias.
+        BlobNamePage healthy;
+        Check(sdk.ListBlobNames(id, "b", 2, healthy), "recover canonical aliases");
+        Require(healthy.names == std::vector<std::string>{"c", "d"} && !healthy.has_more,
+                "recovered name page skipped or duplicated an alias");
       } else
         ReaderTrial(sdk, id, addr, seed);
     }
@@ -611,8 +617,11 @@ class Peers {
         case 2:
           reply(BlobNamePage{{"c"}, true});
           break;
-        default:
+        case 3:
           reply(uint32_t{KYTESTORE_BLOB_NAME_PAGE_MAX + 1});
+          break;
+        default:
+          reply(BlobNamePage{{"c", "d"}, false});
           break;
       }
     } else if (h.op == Op::HardLink) {

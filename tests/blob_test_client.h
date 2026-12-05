@@ -31,7 +31,10 @@ template <class Operation, class Wait>
 Status AwaitControlReady(Operation operation, Wait wait, ControlAttempt attempt = ControlAttempt::Lookup) {
   for (;;) {
     auto s = operation();
-    if (!RetryableControl(s.code, attempt)) return s;
+    const bool lost_control_reply = s.code == KYTESTORE_OUTCOME_UNKNOWN &&
+                                    (s.cause_code == KYTESTORE_IO_TIMEOUT || s.cause_code == KYTESTORE_UNAVAILABLE ||
+                                     s.cause_code == KYTESTORE_DEADLINE_EXCEEDED);
+    if (!RetryableControl(s.code, attempt) && !lost_control_reply) return s;
     if (!wait(s)) return s;
   }
 }

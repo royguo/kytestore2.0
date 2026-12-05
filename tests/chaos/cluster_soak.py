@@ -21,7 +21,7 @@ from run_rootserver import wait_placement_disks
 from with_postgres import TemporaryPostgres
 
 
-FAULTS = ("restart_rs", "restart_ms", "restart_disk", "slow_disk", "return_disk", "restart_postgres")
+FAULTS = ("restart_rs", "restart_ms", "restart_disk", "slow_disk", "return_disk", "restart_postgres", "disk_and_ms_failover")
 SPACE = re.compile(rb"disk_space seq=(\d+) logical_used_bytes=(\d+) logical_capacity_bytes=\d+ physical_used_bytes=(\d+) "
                    rb"physical_known=(\d+) reclaim_pending=(\d+) usable_bytes=(\d+) free_bytes=(\d+)")
 INVENTORY = re.compile(rb"metrics_metadata seq=(\d+) records=(\d+) preparing=(\d+) locators=(\d+)")
@@ -206,7 +206,7 @@ def run(args, build, output):
             m["load_started_utc"] = utc()
             order = []
             while time.monotonic() < end:
-                wait_until(min(end, time.monotonic() + rng.uniform(11, 24)))
+                wait_until(min(end, time.monotonic() + rng.uniform(11, 18)))
                 if time.monotonic() >= end:
                     break
                 if not order:
@@ -215,10 +215,11 @@ def run(args, build, output):
                 victim = {"restart_rs": "rs", "restart_ms": rng.choice(("ms", "ms2")),
                           "restart_postgres": "postgres"}.get(fault, rng.choice(c.disks))
                 hold = rng.uniform(.25, 1.4) if fault == "slow_disk" else rng.uniform(1.0, 3.4)
-                if fault == "return_disk":
+                if fault in ("return_disk", "disk_and_ms_failover"):
                     hold = rng.uniform(4, 9)
                 event = dict(fault=fault, target=victim, at_seconds=round(time.monotonic() - start, 3),
                              hold_seconds=round(hold, 3), recovered=False)
+                # Exercise disk incarnation and MS task ownership changing in the same recovery window.
                 secondary = None
                 if args.soak_overlap:
                     if fault == "return_disk":
@@ -232,7 +233,17 @@ def run(args, build, output):
                 m["events"].append(event)
                 save(evidence, m)
                 with paused(c.live[secondary]) if secondary else nullcontext():
-                    if fault == "slow_disk":
+                    if fault == "disk_and_ms_failover":
+                        owner = rng.choice(("ms", "ms2"))
+                        event["restarted_ms"] = owner
+                        c.crash(victim)
+                        c.crash(owner)
+                        c.start(owner)
+                        c.ready(owner)
+                        wait_until(time.monotonic() + hold)
+                        c.start(victim)
+                        c.ready(victim)
+                    elif fault == "slow_disk":
                         with paused(c.live[victim]):
                             wait_until(time.monotonic() + hold)
                     elif fault == "restart_postgres":
