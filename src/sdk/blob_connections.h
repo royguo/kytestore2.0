@@ -21,7 +21,7 @@ struct BlobRuntime;
 class BlobConnections {
  public:
   BlobConnections(BlobRuntime& owner, BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory,
-                  uint32_t timeout_ms, uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes = 1)
+                  uint32_t timeout_ms, uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes)
       : owner_(owner),
         directory_(directory),
         metrics_(metrics),

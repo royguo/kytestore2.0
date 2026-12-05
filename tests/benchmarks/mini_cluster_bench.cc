@@ -180,9 +180,9 @@ void PrintArray(const std::array<uint64_t, N>& items) {
 }
 
 int Run(int argc, char** argv) {
-  if (argc < 10 || argc > 12) {
+  if (argc < 10 || argc > 13) {
     std::cerr << "usage: mini_cluster_bench append|pread RS WRITER_PREFIX START_EPOCH SECONDS LANES SDK_COUNT IO_BYTES "
-                 "replica1|ec-uaw-4-2 [MAX_APPENDS_PER_LANE [SDK_IO_THREADS]]\n";
+                 "replica1|ec-uaw-4-2 [MAX_APPENDS_PER_LANE [SDK_IO_THREADS [CONNECTIONS_PER_DISK]]]\n";
     return 2;
   }
   const std::string operation = argv[1], prefix = argv[3];
@@ -192,7 +192,9 @@ int Run(int argc, char** argv) {
   // Timed campaigns use zero. A bounded append count keeps small UT disk images independent of host speed.
   const uint64_t append_limit = argc >= 11 ? std::stoull(argv[10]) : 0;
   // Keep four network workers for published profiles and vary this one factor in local resource comparisons.
-  const int io_threads = argc == 12 ? std::stoi(argv[11]) : 4;
+  const int io_threads = argc >= 12 ? std::stoi(argv[11]) : 4;
+  const int connections = argc == 13 ? std::stoi(argv[12]) : 2;
+  if (connections < 1 || connections > KYTESTORE_BLOB_MAX_CONNECTIONS_PER_DISK) return 2;
   if (io_threads < 1 || io_threads > KYTESTORE_BLOB_MAX_IO_THREADS) return 2;
   if ((operation == "append" && io_bytes != kAppendBytes) ||
       (operation == "pread" && io_bytes != kPage && io_bytes != (32 << 10)) ||
@@ -217,7 +219,7 @@ int Run(int argc, char** argv) {
     auto sdk = std::make_unique<Sdk>();
     SdkOptions options{argv[2]};
     options.io_threads = io_threads;
-    options.connections_per_disk = 2;
+    options.connections_per_disk = connections;
     options.read_timeout_ms = options.write_timeout_ms = 3000;
     if (!sdk->Initialize(options).ok()) return 1;
     pool.emplace_back(std::move(sdk));

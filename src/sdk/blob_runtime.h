@@ -19,14 +19,15 @@ struct BlobRuntime : std::enable_shared_from_this<BlobRuntime> {
                                       ? io.max_ec_append_batch_bytes
                                       : uint32_t{KYTESTORE_BLOB_DEFAULT_EC_APPEND_BATCH_BYTES}),
         read_maps(directory, metrics, memory),
-        disks(*this, directory, metrics, memory,
-              options.read_source_timeout_ms ? options.read_source_timeout_ms
-                                             : uint32_t{KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS},
-              options.read_source_cooldown_ms ? options.read_source_cooldown_ms
-                                              : uint32_t{KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS},
-              options.io_threads ? options.io_threads : uint32_t{KYTESTORE_BLOB_DEFAULT_IO_THREADS},
-              options.max_inflight_rpcs ? options.max_inflight_rpcs : uint32_t{KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS},
-              io.connections_per_disk ? io.connections_per_disk : 1),
+        disks(
+            *this, directory, metrics, memory,
+            options.read_source_timeout_ms ? options.read_source_timeout_ms
+                                           : uint32_t{KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS},
+            options.read_source_cooldown_ms ? options.read_source_cooldown_ms
+                                            : uint32_t{KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS},
+            options.io_threads ? options.io_threads : uint32_t{KYTESTORE_BLOB_DEFAULT_IO_THREADS},
+            options.max_inflight_rpcs ? options.max_inflight_rpcs : uint32_t{KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS},
+            io.connections_per_disk ? io.connections_per_disk : uint32_t{KYTESTORE_BLOB_DEFAULT_CONNECTIONS_PER_DISK}),
         sessions(directory, memory) {
     base.Grow(sizeof(BlobRuntime) + 1024 + 8 * options.rootserver_endpoints.size);
   }

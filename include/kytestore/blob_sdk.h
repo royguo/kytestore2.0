@@ -32,7 +32,8 @@ struct SdkOptions {
       KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS;  // Maximum concurrent physical CS requests across the SDK.
   uint32_t read_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;   // End-to-end read deadline in milliseconds.
   uint32_t write_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;  // Append send deadline in milliseconds.
-  uint32_t connections_per_disk = 1;  // Physical streams sharing the SDK-wide RPC limit per disk (1 or 2).
+  // Per-disk streams share the SDK-wide RPC slots. Each additional stream reserves a coroutine stack.
+  uint32_t connections_per_disk = KYTESTORE_BLOB_DEFAULT_CONNECTIONS_PER_DISK;
   // Maximum logical Blob bytes per cross-stripe Append batch. Zero selects 1 MiB. Use 1 to send stripes separately.
   uint32_t max_ec_append_batch_bytes = KYTESTORE_BLOB_DEFAULT_EC_APPEND_BATCH_BYTES;
 };

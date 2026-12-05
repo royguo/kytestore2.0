@@ -165,7 +165,7 @@ Configure these limits in C++ `SdkOptions`. In C, pass `kytestore_blob_sdk_optio
 | `read_timeout_ms` | 300 ms | Absolute budget for an admitted PRead or MultiPRead, including queuing, fallback, and verification. |
 | `write_timeout_ms` | 300 ms | Budget for queuing, encoding, group rotation, and sending the complete Append. |
 | `max_ec_append_batch_bytes` | 1 MiB | Maximum logical Blob bytes to combine across complete EC stripes in the current Append and Chunk group. Use 1 to send each stripe separately. |
-| `connections_per_disk` | 1 | One or two streams share the disk queue and SDK-wide RPC slots. Two reserves an extra lane stack per cached disk. |
+| `connections_per_disk` | 1 | One to four streams share a disk queue and the SDK-wide RPC slots. Each additional stream reserves an 8 MiB coroutine stack per cached disk. The effective count is bounded by the SDK in-flight limit. |
 | `read_source_timeout_ms` | 500 ms | Maximum time for one physical source attempt, including connection setup and the Read RPC. The remaining call budget can shorten an attempt to leave time for alternatives. |
 | `read_source_cooldown_ms` | 5,000 ms | Avoid a recently failed source across all handles belonging to this SDK instance. |
 
