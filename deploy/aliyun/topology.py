@@ -21,7 +21,7 @@ class Role:
 CONTROL = Role("control", 1, "ecs.g8i.4xlarge", 16, 64, 12, "0.900")
 CLIENT = Role("client", 4, "ecs.c9ae.24xlarge", 96, 192, 50, "7.500")
 CS = Role("cs", 8, "ecs.i5.2xlarge", 8, 64, 20, "", 1788)
-ROLES = (CS, CONTROL, CLIENT)
+SOLO = Role("single", 1, "ecs.i4r.4xlarge", 16, 128, 8, "", 894)
 MODE = "mini-cluster"
 REGIONS = {"cn-hangzhou": "Hangzhou", "cn-beijing": "Beijing"}
 REGION, ZONE = "cn-hangzhou", "cn-hangzhou-b"
@@ -35,12 +35,53 @@ HOURLY_LIMIT, ROUND_BUDGET, CAMPAIGN_LIMIT = map(Decimal, ("66", "52", "100"))
 ALLOWANCE = Decimal("2")
 TAG = "kytestore-lab-run"
 CIDR = "172.27.1.0/24"
-# The controller uses short UTC-labelled windows on every machine. Offsets reserve time for close, manifest
-# handoff, cross-client validation and receipt collection within the same 15-minute testing window.
+
+
+@dataclass(frozen=True)
+class Phase:
+    name: str       # Receipt and telemetry key for this measurement.
+    operation: str  # Public SDK operation exercised by the guest.
+    start: int      # Seconds from the shared UTC origin until new calls can start.
+    seconds: int    # Common wall-clock interval for counting validated completions.
+    io_bytes: int   # Logical bytes per successful SDK call.
+
+
+@dataclass(frozen=True)
+class Profile:
+    mode: str           # Stable name quoted and recorded in receipts.
+    baseline_zone: str  # Default zone for this preset in the baseline region.
+    storage: Role       # Physical machines that host a ChunkServer and local NVMe.
+    control: Role       # Physical machine that hosts RS, MS and temporary PostgreSQL.
+    load: Role          # Physical machines on which application lanes run.
+    sdks: int           # Independent SDK instances per load host.
+    image_gib: int      # Preallocated SPDK AIO image size per storage host in GiB.
+    replica_count: int  # One for single-copy replication, zero for the EC_UAW preset.
+    phases: tuple[Phase, ...]  # Ordered SDK measurement windows with time for publishing between phases.
+
+    @property
+    def roles(self):
+        # The single preset co-locates the three logical roles on one billable host.
+        return tuple(dict.fromkeys((self.storage, self.control, self.load)))
+
+    @property
+    def network(self):
+        return self.load != self.storage
+
+    @property
+    def protection(self):
+        return "replica1" if self.replica_count else "ec-uaw-4-2"
+
+
+def workload(append_start, append_seconds, first_read):
+    return (Phase("append", "append", append_start, append_seconds, STRIPE),
+            Phase("pread_4k", "pread", first_read, 120, 4 << 10),
+            Phase("pread_32k", "pread", first_read + 155, 120, 32 << 10))
+
+
 NET_START, NET_END = 10, 75
-WRITE_START, WRITE_END = 90, 390
-READ_START, READ_END = 455, 755
-REPEAT_START, REPEAT_END = 775, 865
+MINI = Profile(MODE, ZONE, CS, CONTROL, CLIENT, SDK_INSTANCES, AIO_GIB, 0, workload(90, 300, 455))
+SINGLE = Profile("single", "cn-hangzhou-j", SOLO, SOLO, SOLO, 1, 768, 1, workload(10, 120, 175))
+PROFILES = {p.mode: p for p in (MINI, SINGLE)}
 
 
 def stamp(epoch=None):
@@ -75,10 +116,18 @@ def labels(role):
     return [f"{role.name}{index + 1}" for index in range(role.count)]
 
 
-def layout():
-    return dict(mode=MODE, roles=[asdict(r) for r in ROLES], data_units=DATA, parity_units=PARITY, redo_units=PARITY,
-                stripe_bytes=STRIPE, chunk_bytes=64 << 20, blob_bytes=4 << 30, aio_gib=AIO_GIB, pg_tmpfs_gib=PG_TMPFS_GIB,
-                boot_gib=BOOT_GIB, round_seconds=ROUND_SECONDS, resource_ttl_minutes=WALL_MINUTES)
+def layout(profile=MINI):
+    ec = not profile.replica_count
+    return dict(mode=profile.mode, roles=[asdict(r) for r in profile.roles], replica_count=profile.replica_count,
+                data_units=DATA if ec else 0, parity_units=PARITY if ec else 0, redo_units=PARITY if ec else 0,
+                stripe_bytes=STRIPE if ec else 0, chunk_bytes=64 << 20, blob_bytes=4 << 30, aio_gib=profile.image_gib,
+                pg_tmpfs_gib=PG_TMPFS_GIB, boot_gib=BOOT_GIB, phases=[asdict(phase) for phase in profile.phases],
+                round_seconds=ROUND_SECONDS, resource_ttl_minutes=WALL_MINUTES)
+
+
+def selected_zone(profile, settings, override=None):
+    zone = settings["zone"]
+    return override or (profile.baseline_zone if settings["region"] == REGION and zone == ZONE else zone)
 
 
 def validate_settings(s):
@@ -90,11 +139,11 @@ def validate_settings(s):
         raise ValueError("invalid resource group")
 
 
-def price_summary(rows, budget=ROUND_BUDGET):
-    if [r["role"] for r in rows] != [r.name for r in ROLES]:
+def price_summary(rows, budget, roles):
+    if [r["role"] for r in rows] != [r.name for r in roles]:
         raise ValueError("incomplete role prices")
-    current = sum(r.count * money(row["hourly"]) for r, row in zip(ROLES, rows))
-    ceiling = sum(r.count * money(row["ceiling"]) for r, row in zip(ROLES, rows))
+    current = sum(r.count * money(row["hourly"]) for r, row in zip(roles, rows))
+    ceiling = sum(r.count * money(row["ceiling"]) for r, row in zip(roles, rows))
     estimate = cents(ceiling * WALL_MINUTES / 60 + ALLOWANCE)
     if current > ceiling or ceiling > HOURLY_LIMIT or estimate > money(budget):
         raise ValueError(f"live price exceeds approved ceilings: hourly={current}, bounded hourly={ceiling}, round={estimate}")

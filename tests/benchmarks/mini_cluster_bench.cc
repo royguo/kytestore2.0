@@ -8,6 +8,7 @@
 #include <cstring>
 #include <iostream>
 #include <memory>
+#include <span>
 #include <string>
 #include <thread>
 #include <vector>
@@ -17,7 +18,7 @@
 namespace kytestore::bench {
 using Clock = std::chrono::steady_clock;
 using Wall = std::chrono::system_clock;
-constexpr size_t kBytes = 512 << 10;
+constexpr size_t kAppendBytes = 512 << 10;
 constexpr uint64_t kCapacity = 4ULL << 30;
 constexpr size_t kPage = 4096;
 
@@ -73,7 +74,7 @@ void Base(std::string& buffer, uint64_t seed) {
     std::memcpy(buffer.data() + j, &word, sizeof(word));
   }
 }
-void Stamp(std::string& buffer, uint64_t seed, uint64_t offset) {
+void Stamp(std::span<char> buffer, uint64_t seed, uint64_t offset) {
   for (size_t j = 0; j < buffer.size(); j += kPage) {
     const uint64_t word = Mix(seed ^ (offset + j));
     std::memcpy(buffer.data() + j, &word, sizeof(word));
@@ -85,29 +86,30 @@ struct Window {
   Clock::time_point end;    // Exclusive completion cutoff for throughput accounting.
 };
 
-void Write(Sdk& sdk, const std::string& prefix, Window window, Counts& out) {
-  std::string data(kBytes, '\0');
+void Write(Sdk& sdk, const std::string& prefix, Window window, BlobCreateOptions options, uint64_t append_limit,
+           Counts& out) {
+  std::string data(kAppendBytes, '\0');
   for (unsigned seq = 0; Clock::now() < window.end; ++seq) {
     const std::string name = prefix + std::to_string(seq);
     const uint64_t seed = NameSeed(name);
     Base(data, seed);
     BlobId id{};
     BlobHandle handle;
-    if (!out.Check(sdk.CreateBlob({kCapacity, ReplicaType::EcUaw, name, {4, 2, kBytes}, 0, kCapacity}, id)) ||
-        !out.Check(sdk.OpenBlob(id, BlobOpenMode::Append, handle)))
-      return;
-    for (uint64_t offset = 0; offset < kCapacity && Clock::now() < window.end; offset += kBytes) {
+    options.blob_name = name;
+    if (!out.Check(sdk.CreateBlob(options, id)) || !out.Check(sdk.OpenBlob(id, BlobOpenMode::Append, handle))) return;
+    for (uint64_t offset = 0; offset < kCapacity && Clock::now() < window.end; offset += kAppendBytes) {
       Stamp(data, seed, offset);
       BlobAppendResult result{};
       auto start = Clock::now();
       if (!out.Check(handle.Append(data, result))) break;
-      if (result.offset != offset || result.length != kBytes) {
+      if (result.offset != offset || result.length != kAppendBytes) {
         out.Fail(-1);
         break;
       }
       out.Record(start, Clock::now(), window.begin, window.end);
+      if (append_limit && out.ok + out.late >= append_limit) break;
     }
-    if (!out.Check(handle.Close()) || out.errors) return;
+    if (!out.Check(handle.Close()) || out.errors || (append_limit && out.ok + out.late >= append_limit)) return;
   }
 }
 
@@ -117,7 +119,7 @@ struct Reader {
   uint64_t seed;      // Content seed derived from the original writer's full Blob name.
 };
 
-void Read(Sdk& sdk, const std::string& prefix, Window window, Counts& out) {
+void Read(Sdk& sdk, const std::string& prefix, Window window, size_t io_bytes, Counts& out) {
   std::vector<Reader> readers;
   BlobListPage page;
   std::string cursor;
@@ -126,14 +128,14 @@ void Read(Sdk& sdk, const std::string& prefix, Window window, Counts& out) {
     for (const auto& entry : page.entries) {
       BlobStat stat{};
       if (!out.Check(sdk.StatBlob(entry.id, stat))) return;
-      if (stat.used_size_bytes % kBytes != 0) {
+      if (stat.used_size_bytes % kAppendBytes != 0) {
         out.Fail(-1);
         return;
       }
       // A writer may open its last Blob just before the window ends and close it empty.
       if (stat.used_size_bytes == 0) continue;
-      out.published_blocks += stat.used_size_bytes / kBytes;
-      Reader reader{{}, stat.used_size_bytes / kBytes, NameSeed(entry.name)};
+      out.published_blocks += stat.used_size_bytes / kAppendBytes;
+      Reader reader{{}, stat.used_size_bytes / kAppendBytes, NameSeed(entry.name)};
       if (!out.Check(sdk.OpenBlob(entry.id, BlobOpenMode::ReadOnly, reader.handle))) return;
       readers.emplace_back(std::move(reader));
     }
@@ -143,7 +145,7 @@ void Read(Sdk& sdk, const std::string& prefix, Window window, Counts& out) {
     out.Fail(-1);
     return;
   }
-  std::string data(kBytes, '\0'), expected(kBytes, '\0');
+  std::string data(io_bytes, '\0'), expected(kAppendBytes, '\0');
   uint64_t random = NameSeed(prefix);
   size_t last = readers.size();
   for (uint64_t i = 0; Clock::now() < window.end; ++i) {
@@ -153,13 +155,16 @@ void Read(Sdk& sdk, const std::string& prefix, Window window, Counts& out) {
     if (index != last) Base(expected, reader.seed);
     last = index;
     random = Mix(random + 1);
-    uint64_t offset = (random % reader.blocks) * kBytes;
-    Stamp(expected, reader.seed, offset);
+    const uint64_t slots = reader.blocks * (kAppendBytes / io_bytes);
+    const uint64_t offset = (random % slots) * io_bytes;
+    // Writes reuse the 512 KiB pattern. Compare the slice at its original position, including each absolute page stamp.
+    auto slice = std::span<char>(expected).subspan(offset % kAppendBytes, io_bytes);
+    Stamp(slice, reader.seed, offset);
     size_t got = 0;
     auto start = Clock::now();
-    if (!out.Check(reader.handle.PRead(offset, data.data(), kBytes, got))) return;
+    if (!out.Check(reader.handle.PRead(offset, data.data(), io_bytes, got))) return;
     auto completed = Clock::now();
-    if (got != kBytes || data != expected) {
+    if (got != io_bytes || std::memcmp(data.data(), slice.data(), io_bytes) != 0) {
       out.Fail(-1);
       return;
     }
@@ -175,12 +180,25 @@ void PrintArray(const std::array<uint64_t, N>& items) {
 }
 
 int Run(int argc, char** argv) {
-  if (argc != 8) {
-    std::cerr << "usage: mini_cluster_bench append|pread RS WRITER_PREFIX START_EPOCH SECONDS LANES SDK_COUNT\n";
+  if (argc != 10 && argc != 11) {
+    std::cerr << "usage: mini_cluster_bench append|pread RS WRITER_PREFIX START_EPOCH SECONDS LANES SDK_COUNT IO_BYTES "
+                 "replica1|ec-uaw-4-2 [MAX_APPENDS_PER_LANE]\n";
     return 2;
   }
   const std::string operation = argv[1], prefix = argv[3];
   const int seconds = std::stoi(argv[5]), lanes = std::stoi(argv[6]), clients = std::stoi(argv[7]);
+  const size_t io_bytes = std::stoul(argv[8]);
+  const std::string_view protection(argv[9]);
+  // Timed campaigns use zero. A bounded append count keeps small UT disk images independent of host speed.
+  const uint64_t append_limit = argc == 11 ? std::stoull(argv[10]) : 0;
+  if ((operation == "append" && io_bytes != kAppendBytes) ||
+      (operation == "pread" && io_bytes != kPage && io_bytes != (32 << 10)) ||
+      (protection != "replica1" && protection != "ec-uaw-4-2"))
+    return 2;
+  const BlobCreateOptions creation =
+      protection == "replica1"
+          ? BlobCreateOptions{kCapacity, ReplicaType::Replica, {}, {}, 1, kCapacity}
+          : BlobCreateOptions{kCapacity, ReplicaType::EcUaw, {}, {4, 2, kAppendBytes}, 0, kCapacity};
   if ((operation != "append" && operation != "pread") || seconds < 1 || seconds > 900 || clients < 1 ||
       clients > lanes || lanes > 128 || prefix.empty())
     return 2;
@@ -206,8 +224,12 @@ int Run(int argc, char** argv) {
   for (int i = 0; i < lanes; ++i) {
     threads.emplace_back([&, i] {
       std::this_thread::sleep_until(window.begin);
-      (operation == "append" ? Write : Read)(*pool[i % clients], prefix + "-" + std::to_string(i) + "-", window,
-                                             workers[i]);
+      const std::string lane_prefix = prefix + "-" + std::to_string(i) + "-";
+      if (operation == "append") {
+        Write(*pool[i % clients], lane_prefix, window, creation, append_limit, workers[i]);
+      } else {
+        Read(*pool[i % clients], lane_prefix, window, io_bytes, workers[i]);
+      }
     });
   }
   for (auto& thread : threads) thread.join();
@@ -223,8 +245,8 @@ int Run(int argc, char** argv) {
   }
   std::cout << "{\"phase\":\"" << operation << "\",\"ops\":" << total.ok << ",\"late\":" << total.late
             << ",\"errors\":" << total.errors << ",\"published_blocks\":" << total.published_blocks
-            << ",\"first_error\":" << total.first_error << ",\"seconds\":" << seconds << ",\"epoch\":" << argv[4]
-            << ",\"bins_us\":";
+            << ",\"io_bytes\":" << io_bytes << ",\"first_error\":" << total.first_error << ",\"seconds\":" << seconds
+            << ",\"epoch\":" << argv[4] << ",\"bins_us\":";
   PrintArray(total.latency);
   std::cout << ",\"interval_ops\":";
   PrintArray(total.intervals);

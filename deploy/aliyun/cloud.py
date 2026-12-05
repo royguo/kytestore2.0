@@ -1,4 +1,4 @@
-"""Alibaba Cloud ECS, ROS and OSS calls used by the mini-cluster controller."""
+"""Alibaba Cloud ECS, ROS and OSS calls used by the cloud benchmark controller."""
 
 import base64
 from datetime import datetime
@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from xml.etree import ElementTree
 
 from cli_setup import INSTALL_HELP, cli_environment, find_cli
-from topology import BOOT_GIB, CIDR, CS, IMAGE_ID, ROLES, TAG, labels, money, network_template, price_summary, stamp
+from topology import BOOT_GIB, CIDR, IMAGE_ID, PROFILES, TAG, labels, money, network_template, price_summary, stamp
 
 
 class CloudError(RuntimeError):
@@ -38,6 +38,7 @@ class Cloud:
     def __init__(self, plan):
         self.p = plan
         self.s = plan["settings"]
+        self.profile = PROFILES[plan["layout"]["mode"]]
         self.cli = find_cli() or "aliyun"
         self.flags = ["--profile", plan["profile"], "--region", self.s["region"]]
 
@@ -79,6 +80,16 @@ class Cloud:
             raise CloudError(f"benchmark image {IMAGE_ID} is unavailable in {self.s['region']}")
         self.s["image_id"] = IMAGE_ID
 
+        for role in self.profile.roles:
+            opts = {"SpotStrategy": "SpotAsPriceGo"} if role.spot_bid else {}
+            inventory = self.api("ecs", "DescribeAvailableResource", DestinationResource="InstanceType",
+                                 InstanceChargeType="PostPaid", InstanceType=role.sku, ZoneId=self.s["zone"], **opts)
+            available = (entry for zone in inventory["AvailableZones"]["AvailableZone"] if zone["ZoneId"] == self.s["zone"]
+                         for group in zone["AvailableResources"]["AvailableResource"]
+                         for entry in group["SupportedResources"]["SupportedResource"])
+            if not any(e["Value"] == role.sku and e["Status"] == "Available" for e in available):
+                raise CloudError(f"{role.sku} is unavailable in {self.s['zone']}; select another --zone and preview again")
+
     def quote(self, limit):
         def price(**args):
             row = self.api("ecs", "DescribePrice", ZoneId=self.s["zone"], PriceUnit="Hour", Period=1, Amount=1,
@@ -89,7 +100,7 @@ class Cloud:
         boot = price(ResourceType="disk", **{"DataDisk.1.Category": "cloud_essd", "DataDisk.1.Size": BOOT_GIB,
                                               "DataDisk.1.PerformanceLevel": "PL1"})
         rows = []
-        for r in ROLES:
+        for r in self.profile.roles:
             options = {"SpotStrategy": "SpotAsPriceGo", "SpotDuration": 1} if r.spot_bid else {}
             actual = price(InstanceType=r.sku, ImageId=self.s["image_id"], InternetMaxBandwidthOut=0,
                            **{"SystemDisk.Category": "cloud_essd", "SystemDisk.Size": BOOT_GIB,
@@ -100,7 +111,7 @@ class Cloud:
             if actual > ceiling:
                 raise CloudError("spot price exceeds bid for " + r.sku)
             rows.append(dict(role=r.name, sku=r.sku, count=r.count, hourly=str(actual), ceiling=str(ceiling)))
-        return price_summary(rows, limit)
+        return price_summary(rows, limit, self.profile.roles)
 
     def net(self, create=False):
         if self.p.get("stack_id"):
@@ -179,7 +190,7 @@ class Cloud:
         if (len(boots) != 1 or boots[0]["Category"] != "cloud_essd" or boots[0]["Size"] != BOOT_GIB
                 or boots[0].get("PerformanceLevel") != "PL1" or boots[0].get("DeleteWithInstance") is not True):
             raise CloudError("unexpected cloud boot disk or release policy")
-        if role == CS:
+        if role.local_nvme_gib:
             if (len(data) != 1 or data[0]["Category"] != "local_ssd_pro"
                     or data[0]["Size"] != role.local_nvme_gib):
                 raise CloudError("storage instance lacks the selected included NVMe")
@@ -188,10 +199,10 @@ class Cloud:
         return boots[0]["DiskId"]
 
     def inventory(self):
-        want = {r.name: r for r in ROLES}
+        want = {r.name: r for r in self.profile.roles}
         def ready():
             rows = self.instances()
-            if len(rows) != sum(r.count for r in ROLES) or any(x["Status"] != "Running" for x in rows):
+            if len(rows) != sum(r.count for r in self.profile.roles) or any(x["Status"] != "Running" for x in rows):
                 return None
             groups = {name: [] for name in want}
             for row in rows:
@@ -207,9 +218,9 @@ class Cloud:
                 disks = self.api("ecs", "DescribeDisks", InstanceId=row["InstanceId"])["Disks"]["Disk"]
                 boot = self.check_disks(role, disks)
                 groups[role.name].append(dict(id=row["InstanceId"], ip=ip, boot=boot))
-            if any(len(groups[r.name]) != r.count for r in ROLES):
+            if any(len(groups[r.name]) != r.count for r in self.profile.roles):
                 raise CloudError("wrong number of hosts per role")
-            return {name: v for r in ROLES for name, v in zip(labels(r), sorted(groups[r.name], key=lambda h: h["ip"]))}
+            return {name: v for r in self.profile.roles for name, v in zip(labels(r), sorted(groups[r.name], key=lambda h: h["ip"]))}
         hosts = wait(ready, 240, "running instances")
         self.p["disk_ids"] = [h["boot"] for h in hosts.values()]
         ids = {h["id"] for h in hosts.values()}

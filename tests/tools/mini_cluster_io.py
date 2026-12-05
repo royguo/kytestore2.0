@@ -11,7 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests/ut"))
 sys.path.insert(0, str(ROOT / "deploy/aliyun"))
-from topology import CS
+from topology import MINI, SINGLE
 from run_rootserver import TEST_SCOPE, membership_cs, running, wait_placement_disks
 
 
@@ -30,25 +30,29 @@ def main(build, packaged_driver=None):
             meta.wait(timeout=15)
         stack.callback(stop_ms)
         disks = set()
-        for _ in range(CS.count):
-            _, logged = stack.enter_context(membership_cs(str(cs), addr))
-            disks.add(logged(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})"))
-        wait_placement_disks(port, disks, lambda: None)
         env = dict(os.environ, LD_LIBRARY_PATH=str(build) + ":" + os.environ.get("LD_LIBRARY_PATH", ""))
-        acknowledged = 0
-        for phase in ("append", "pread"):
-            epoch = int(time.time()) + 2
-            proc = subprocess.run([driver, phase, addr, "cross-client", str(epoch), "2", "1", "1"],
-                                  env=env, capture_output=True, text=True, timeout=45)
-            assert proc.returncode == 0, (proc.stdout, proc.stderr)
-            receipt = json.loads(proc.stdout)
-            assert receipt["ops"] > 0 and receipt["errors"] == 0
-            assert sum(receipt["bins_us"]) == sum(receipt["interval_ops"]) == receipt["ops"]
-            if phase == "append":
-                acknowledged = receipt["ops"] + receipt["late"]
-            else:
-                assert receipt["published_blocks"] == acknowledged
-            print(json.dumps(receipt), flush=True)
+        # Run the one-copy path with exactly one registered CS before expanding to eight for UAW.
+        for profile in (SINGLE, MINI):
+            while len(disks) < profile.storage.count:
+                _, logged = stack.enter_context(membership_cs(str(cs), addr))
+                disks.add(logged(r"registered node=([0-9a-f]{32}) disk=([0-9a-f]{32})"))
+            wait_placement_disks(port, disks, lambda: None)
+            acknowledged = 0
+            for phase in profile.phases:
+                epoch = int(time.time()) + 2
+                proc = subprocess.run([driver, phase.operation, addr, profile.mode, str(epoch), "2", "1", "1",
+                                       str(phase.io_bytes), profile.protection, *(["16"] if phase.operation == "append" else [])],
+                                      env=env, capture_output=True, text=True, timeout=45)
+                assert proc.returncode == 0, (proc.stdout, proc.stderr)
+                receipt = json.loads(proc.stdout)
+                assert (receipt["phase"], receipt["io_bytes"]) == (phase.operation, phase.io_bytes)
+                assert receipt["ops"] > 0 and receipt["errors"] == 0
+                assert sum(receipt["bins_us"]) == sum(receipt["interval_ops"]) == receipt["ops"]
+                if phase.operation == "append":
+                    acknowledged = receipt["ops"] + receipt["late"]
+                else:
+                    assert receipt["published_blocks"] == acknowledged
+                print(profile.mode, json.dumps(receipt), flush=True)
 
 
 if __name__ == "__main__":

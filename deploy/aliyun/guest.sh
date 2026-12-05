@@ -199,14 +199,15 @@ EOF
     net)
         python3 observe.py send "$@" | tee net.json
         ;;
-    append|pread|repeat)
-        op=$stage; [[ $op != repeat ]] || op=pread
+    append|pread)
+        [[ $7 =~ ^[0-9]+$ ]]
+        receipt="$stage-$7"
         set +e
-        ./mini_cluster_bench "$op" "$@" >"$stage.json" 2>"$stage.log"
+        ./mini_cluster_bench "$stage" "$@" >"$receipt.json" 2>"$receipt.log"
         rc=$?
         set -e
-        if [[ ! -s $stage.json ]]; then tail -c 1200 "$stage.log" >&2; exit 1; fi
-        cat "$stage.json"
+        if [[ ! -s $receipt.json ]]; then tail -c 1200 "$receipt.log" >&2; exit 1; fi
+        cat "$receipt.json"
         exit "$((rc > 1 ? rc : 0))"
         ;;
     sample-result) cat telemetry.json ;;

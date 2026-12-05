@@ -10,8 +10,7 @@ import tempfile
 import time
 
 from cloud import Cloud, CloudError
-from topology import (AIO_GIB, ALLOWANCE, CAMPAIGN_LIMIT, CLIENT, CS, NET_START, NET_END, PG_TMPFS_GIB, READ_START,
-                      READ_END, REPEAT_START, REPEAT_END, ROLES, ROUND_SECONDS, WRITE_START, WRITE_END,
+from topology import (ALLOWANCE, CAMPAIGN_LIMIT, NET_START, NET_END, PG_TMPFS_GIB, PROFILES,
                       cents, labels, money, release_deadline, stamp)
 
 
@@ -91,37 +90,49 @@ def check_published(append, reads, clients):
 
 
 def measure(c, p, directory, hosts, expiry, out):
-    control = hosts["control1"]["ip"]
-    cs, clients = labels(CS), labels(CLIENT)
-    c.guest(hosts["control1"], "ready", control + ":9700", *[hosts[n]["ip"] for n in cs], seconds=620)
-    parallel(cs, lambda n: c.guest(hosts[n], "net-server", hosts[n]["ip"]))
+    profile = PROFILES[p["layout"]["mode"]]
+    control_host = labels(profile.control)[0]
+    control = hosts[control_host]["ip"]
+    cs, clients = labels(profile.storage), labels(profile.load)
+    c.guest(hosts[control_host], "ready", control + ":9700", *[hosts[n]["ip"] for n in cs], seconds=620)
+    if profile.network:
+        parallel(cs, lambda n: c.guest(hosts[n], "net-server", hosts[n]["ip"]))
     epoch = int(time.time()) + 45
-    if epoch + ROUND_SECONDS + 60 >= expiry:
-        raise CloudError("insufficient resource lifetime left for the agreed complete observation window")
-    windows = dict(network=[NET_START, NET_END], append=[WRITE_START, WRITE_END], pread=[READ_START, READ_END],
-                   repeat=[REPEAT_START, REPEAT_END])
+    windows = {phase.name: [phase.start, phase.start + phase.seconds] for phase in profile.phases}
+    end_of_run = windows[profile.phases[-1].name][1]
+    if epoch + end_of_run + 60 >= expiry:
+        raise CloudError("insufficient resource lifetime left for the complete observation window")
+    if profile.network:
+        windows["network"] = [NET_START, NET_END]
     out["epoch"] = epoch
     p["epoch"] = epoch
-    p["stage"] = "15-minute measurement"
+    p["stage"] = "measurement"
     save(directory / "state.json", p)
     print(stamp(), p["stage"], flush=True)
     # Two local scrapes per SDK phase on the first and last CS keep telemetry off the client path.
     parallel(hosts, lambda n: c.guest(hosts[n], "observe", epoch, json.dumps(windows, separators=(",", ":")),
                                       *([hosts[n]["ip"]] if n in (cs[0], cs[-1]) else [])))
-    try:
-        out["network"] = parallel(clients, lambda n: json.loads(c.guest(hosts[n], "net", epoch + NET_START,
-            NET_END - NET_START, *[hosts[x]["ip"] for x in cs[2*clients.index(n):2*clients.index(n)+2]], seconds=150)))
-    except CloudError as e:
-        out["network_error"] = str(e)
+    if profile.network:
+        try:
+            out["network"] = parallel(clients, lambda n: json.loads(c.guest(hosts[n], "net", epoch + NET_START,
+                NET_END - NET_START, *[hosts[x]["ip"] for x in cs[2*clients.index(n):2*clients.index(n)+2]], seconds=150)))
+        except CloudError as e:
+            out["network_error"] = str(e)
     save(directory / "result.json", out)
     valid = True
-    for name in ("append", "pread", "repeat"):
+    for phase in profile.phases:
+        name = phase.name
         start, end = windows[name]
         time.sleep(max(0, epoch + start - 20 - time.time()))
         def run_phase(n):
             owner = n if name == "append" else clients[(clients.index(n) + 1) % len(clients)]
-            return receipt(c.guest(hosts[n], name, control + ":9700", p["run"] + "-" + owner, epoch + start,
-                                   end - start, p["lanes"], p["sdks"], seconds=end - start + 145))
+            row = receipt(c.guest(hosts[n], phase.operation, control + ":9700", p["run"] + "-" + owner, epoch + start,
+                                   phase.seconds, p["lanes"], p["sdks"], phase.io_bytes, profile.protection,
+                                   seconds=phase.seconds + 145))
+            if (row["phase"], row["io_bytes"], row["seconds"], row["epoch"]) != (
+                    phase.operation, phase.io_bytes, phase.seconds, epoch + start):
+                raise CloudError(f"{n} returned a receipt for a different workload")
+            return row
         out["phases"][name] = parallel(clients, run_phase)
         save(directory / "result.json", out)
         replies = out["phases"][name].values()
@@ -132,7 +143,7 @@ def measure(c, p, directory, hosts, expiry, out):
         valid = valid and all(r["ops"] and not r["errors"] for r in replies)
         if not any(r["ops"] for r in replies):
             raise CloudError("no successful SDK operations during " + name)
-    time.sleep(max(0, epoch + REPEAT_END + 2 - time.time()))
+    time.sleep(max(0, epoch + end_of_run + 2 - time.time()))
     out["telemetry"] = parallel(hosts, lambda n: json.loads(c.guest(hosts[n], "sample-result")))
     if not valid:
         raise CloudError("SDK availability errors in one or more phases")
@@ -141,7 +152,8 @@ def measure(c, p, directory, hosts, expiry, out):
 def execute(p, directory, ledger, cloud=None):
     c = cloud or Cloud(p)
     state = directory / "state.json"
-    out = dict(version=1, run=p["run"], commit=p["commit"], workload=p["layout"], quote=p["quote"],
+    profile = PROFILES[p["layout"]["mode"]]
+    out = dict(version=2, run=p["run"], commit=p["commit"], workload=p["layout"], quote=p["quote"],
                digests=p["digests"], phases={}, started=stamp(),
                environment=dict(region=p["settings"]["region"], zone=p["settings"]["zone"], image=p["settings"]["image_id"],
                                 lanes=p["lanes"], sdk_instances=p["sdks"]))
@@ -166,7 +178,7 @@ def execute(p, directory, ledger, cloud=None):
         save(state, p)
         # ECS only accepts Amount=1 in DryRun mode. The real call uses MinAmount=Amount per role.
         expiry = release_deadline(time.time())
-        for role in ROLES:
+        for role in profile.roles:
             c.launch(role, net, expiry, True)
         quote = c.quote(p["budget"])
         if money(quote["round_ceiling"]) > money(p["quote"]["round_ceiling"]):
@@ -179,7 +191,7 @@ def execute(p, directory, ledger, cloud=None):
         note("allocate")
         requested = True
         # Try the largest scarce pool first, then acquire the remaining roles within the same fixed expiry.
-        for role in ROLES:
+        for role in profile.roles:
             launch_unconfirmed = True
             ids = c.launch(role, net, expiry, False)
             launch_unconfirmed = False
@@ -189,18 +201,23 @@ def execute(p, directory, ledger, cloud=None):
         p["hosts"] = hosts
         note("install")
         parallel(hosts, lambda n: c.guest(hosts[n], "install", *[p["digests"][i] for i in names], *urls))
-        control = hosts["control1"]["ip"]
-        cs = labels(CS)
+        control_host = labels(profile.control)[0]
+        control = hosts[control_host]["ip"]
+        cs = labels(profile.storage)
         note("start services")
-        parallel(["control1", *cs], lambda n: c.guest(hosts[n], "control", control, int(p["run"][:7], 16) or 1,
-                  PG_TMPFS_GIB, seconds=300) if n == "control1" else c.guest(hosts[n], "storage", hosts[n]["ip"],
-                  control, "local-nvme-" + str(CS.local_nvme_gib), AIO_GIB, seconds=240))
+        def start(host):
+            if host == control_host:
+                c.guest(hosts[host], "control", control, int(p["run"][:7], 16) or 1, PG_TMPFS_GIB, seconds=300)
+            if host in cs:
+                c.guest(hosts[host], "storage", hosts[host]["ip"], control,
+                        "local-nvme-" + str(profile.storage.local_nvme_gib), profile.image_gib, seconds=240)
+        parallel(list(dict.fromkeys([control_host, *cs])), start)
         measure(c, p, directory, hosts, expiry, out)
         out["status"] = "complete"
     except BaseException as exc:
         out.update(status="failed", error=str(exc), failed_stage=p.get("stage", "artifact upload"))
         if hosts:
-            for host in ("control1", "cs1", "client1"):
+            for host in (labels(role)[0] for role in profile.roles):
                 try:
                     out.setdefault("diagnostics", {})[host] = c.guest(hosts[host], "diagnostics", seconds=12)
                 except Exception as diag:
