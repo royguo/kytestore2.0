@@ -114,10 +114,20 @@ void CreationProbeHandoff(Fixture& f, MetadataStore& store) {
   assert(!more);
   RequireCatalogSuccess(f.b->ReconcileDisk(f.call, f.root.SessionFor(parked[1].target.replica.target), more));
   RequireCatalogSuccess(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    // Put one complete page of stale due entries ahead of this group. A collector must yield before reaching it
+    // even when the test runs on an idle database.
+    for (size_t i = 0; i < MetadataGc::kCandidatePage; ++i)
+      tx.Put(MetadataGc::DueKey(Table::Blob, 10000 + i, 1), uint64_t{0});
     MetadataGc::Schedule(tx, Table::Group, plan.plan.key.chunk_id);
     return {};
   }));
-  RequireCatalogSuccess(f.a->Collector().Run(f.call, "collector", round));
+  size_t slices = 0;
+  do {
+    // Even when the time budget allows only one candidate per slice, this finite backlog must drain.
+    assert(++slices <= 2 * MetadataGc::kCandidatePage);
+    RequireCatalogSuccess(f.a->Collector().Run(f.call, "collector", round));
+  } while (round.busy);
+  assert(slices >= 2);
   // One bounded group visit retires every proven slot on that page. The unscanned disk keeps its exact decision.
   RequireCatalogSuccess(store.Run(f.call, false, [&](Transaction& tx) -> Status {
     const auto& group = tx.Required<GroupRecord>({Table::Group, plan.plan.key.chunk_id});
