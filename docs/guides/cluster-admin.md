@@ -5,8 +5,8 @@ The console discovers RootServer, MetaServer and each disk's ChunkServer from a 
 ```sh
 ./build_admin_server.sh --with-monitoring
 cd output/release/adminserver
-tar -xzf kytestore-adminserver-monitoring-v2.0.2-linux-amd64.tar.gz
-cd kytestore-adminserver-monitoring-v2.0.2-linux-amd64
+tar -xzf kytestore-adminserver-monitoring-v2.1.0-linux-amd64.tar.gz
+cd kytestore-adminserver-monitoring-v2.1.0-linux-amd64
 ./deploy.sh
 ```
 
