@@ -70,14 +70,18 @@ def stage_table(telemetry, profile):
 
 
 def render(p, result):
-    profile = PROFILES[p["layout"]["mode"]]
+    workload = result["workload"]
+    profile = PROFILES[workload["mode"]]
+    tuning = workload["tuning"]
     started = datetime.fromisoformat(result["started"].replace("Z", "+00:00")).astimezone(timezone(timedelta(hours=8)))
     env, telemetry = result["environment"], result["telemetry"]
     clients, storage = labels(profile.load), labels(profile.storage)
     lines = [f"# {profile.mode} benchmark · {started:%Y-%m-%d %H:%M:%S UTC+8}", "",
              f"- Revision `{p['commit']}` · {env['zone']} · `{env['image']}` · Clang/libc++.",
              f"- {profile.protection}, 64 MiB Chunks, 4 GiB Blobs. "
-             f"{len(clients)} client host(s) × {p['sdks']} SDK(s), {p['lanes']} lanes per host.",
+             f"{len(clients)} client host(s) × {workload['sdks_per_client']} SDK(s), {tuning['lanes_per_client']} lanes per host.",
+             f"- {tuning['sdk_workers']} I/O workers per SDK, {tuning['connections_per_disk']} connections per SDK/disk. "
+             f"SPDK AIO {tuning['aio_completion']}, depth {tuning['io_depth']} per CS.",
              f"- ext4 + {profile.image_gib} GiB SPDK AIO image per disk. PostgreSQL and WAL on tmpfs.", "",
              "| Deployment | Hosts × SKU | vCPU / GiB per host | NIC Gbit/s | Local NVMe per host |",
              "|---|---|---:|---:|---|"]

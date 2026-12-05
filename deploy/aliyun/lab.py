@@ -19,8 +19,8 @@ import report
 from cli_setup import DEFAULT_PROFILE, cli_profile_name, configure_profile
 from cloud import Cloud
 from lifecycle import execute, load, lock, save
-from topology import (CAMPAIGN_LIMIT, DEFAULT_LANES, IMAGE_ID, MODE, PROFILES, REGION, REGIONS, ROUND_BUDGET, ZONE,
-                      layout, money, selected_zone, stamp, validate_settings)
+from topology import (CAMPAIGN_LIMIT, IMAGE_ID, MODE, PROFILES, REGION, REGIONS, ROUND_BUDGET, RUN_FORMAT_VERSION,
+                      Tuning, ZONE, layout, money, selected_zone, stamp, validate_settings)
 
 
 def state_root():
@@ -50,7 +50,7 @@ def initialize(args):
     print("Agent mode: bench --preview, then bench --approve RUN_ID. Use --budget and --campaign-budget to lower costs.")
 
 
-def display(profile, lanes, zone):
+def display(profile, tuning, zone):
     print(f"{profile.mode} | up to 15 minutes of measurement | 45-minute ECS auto-release | private VPC")
     print(f"Selected zone: {zone}; guest image: {IMAGE_ID}")
     for role in profile.roles:
@@ -60,7 +60,10 @@ def display(profile, lanes, zone):
     placement = "Dedicated control, storage and client hosts" if profile.network else "RS, MS, PG, CS and SDK on one host"
     protection = "1 replica" if profile.replica_count else "EC_UAW 4+2, 2 redo"
     print(f"{placement}. PostgreSQL on tmpfs. One {profile.image_gib} GiB SPDK AIO image per CS.")
-    print(f"{protection}; 64 MiB Chunks, 4 GiB Blobs. Load: {lanes} concurrent application lanes across {profile.sdks} SDK(s) per client.")
+    print(f"{protection}; 64 MiB Chunks, 4 GiB Blobs. Load: {tuning.lanes_per_client} concurrent application lanes "
+          f"across {profile.sdks} SDK(s) per client.")
+    print(f"  Per SDK: {tuning.sdk_workers} I/O workers, {tuning.connections_per_disk} connections per disk. "
+          f"Per CS: SPDK AIO {tuning.aio_completion}, depth {tuning.io_depth}.")
     for phase in profile.phases:
         print(f"  {phase.name:10s} {phase.io_bytes >> 10:3d} KiB per call, {phase.seconds} s")
 
@@ -80,13 +83,19 @@ def run_dir(root, run):
 def bench(args):
     root = args.state_dir.expanduser().resolve()
     profile = PROFILES[args.mode]
-    if not (args.release or args.status or args.approve) and args.lanes_per_client < profile.sdks:
+    defaults = profile.tuning
+    tuning = Tuning(lanes_per_client=args.lanes_per_client or defaults.lanes_per_client,
+                    sdk_workers=args.sdk_workers or defaults.sdk_workers,
+                    connections_per_disk=args.connections_per_disk or defaults.connections_per_disk,
+                    aio_completion=args.aio_completion or defaults.aio_completion,
+                    io_depth=args.io_depth or defaults.io_depth)
+    if not (args.release or args.status or args.approve) and tuning.lanes_per_client < profile.sdks:
         raise ValueError(f"{profile.mode} needs at least {profile.sdks} lanes for its SDK instances")
     if args.describe:
         settings = load(args.settings) if args.settings.is_file() else dict(region=REGION, zone=ZONE)
         settings["zone"] = selected_zone(profile, settings, args.zone)
         validate_settings(settings)
-        display(profile, args.lanes_per_client, settings["zone"])
+        display(profile, tuning, settings["zone"])
         return
     if args.release or args.status:
         folder = run_dir(root, args.release or args.status)
@@ -112,15 +121,16 @@ def bench(args):
         settings = load(args.settings)
         settings["zone"] = selected_zone(profile, settings, args.zone)
         validate_settings(settings)
-        display(profile, args.lanes_per_client, settings["zone"])
+        display(profile, tuning, settings["zone"])
         if not re.fullmatch("[A-Za-z0-9_-]{1,64}", args.campaign):
             raise ValueError("invalid campaign identifier")
         if not 0 < money(args.budget) <= ROUND_BUDGET or not 0 < money(args.campaign_budget) <= CAMPAIGN_LIMIT:
             raise ValueError("choose a positive round budget up to CNY 52 and campaign budget up to CNY 100")
         run = uuid.uuid4().hex
         folder = run_dir(root, run)
-        p = dict(version=2, run=run, stack="kyte-lab-" + run, layout=layout(profile), settings=settings, stage="quoted",
-                 profile=cli_profile_name(settings["profile"]), commit=artifacts.revision(args.ref), lanes=args.lanes_per_client, sdks=profile.sdks,
+        p = dict(version=RUN_FORMAT_VERSION, run=run, stack="kyte-lab-" + run, layout=layout(profile, tuning),
+                 settings=settings, stage="quoted",
+                 profile=cli_profile_name(settings["profile"]), commit=artifacts.revision(args.ref),
                  budget=args.budget, campaign=args.campaign, campaign_budget=args.campaign_budget, controller=fingerprint(),
                  quoted_at=int(time.time()))
         c = Cloud(p)
@@ -175,13 +185,18 @@ def main():
         actions.add_argument("--" + key, metavar="RUN_ID")
     run.add_argument("--mode", choices=PROFILES, default=MODE)
     run.add_argument("--zone", help="override the preset zone for this quote")
-    def lanes(value):
-        count = int(value)
-        if not 1 <= count <= 128:
-            raise argparse.ArgumentTypeError("choose 1 to 128 concurrent lanes per client")
-        return count
-    run.add_argument("--lanes-per-client", type=lanes, default=DEFAULT_LANES,
-                     help="concurrent workload lanes per client (default: %(default)s)")
+    def positive_count(limit):
+        def parse(value):
+            count = int(value)
+            if not 1 <= count <= limit:
+                raise argparse.ArgumentTypeError(f"choose a value from 1 to {limit}")
+            return count
+        return parse
+    run.add_argument("--lanes-per-client", type=positive_count(128), help="concurrent workload lanes per client")
+    run.add_argument("--sdk-workers", type=positive_count(64), help="network I/O threads per SDK")
+    run.add_argument("--connections-per-disk", type=positive_count(4), help="data connections per SDK and disk")
+    run.add_argument("--aio-completion", choices=("poll", "eventfd"), help="completion delivery on the CS owner")
+    run.add_argument("--io-depth", type=positive_count(256), help="maximum outstanding backend data I/Os per CS")
     run.add_argument("--ref", default="HEAD", help="server/SDK revision")
     run.add_argument("--bundle", type=Path, help="prebuilt clean archive of the selected revision")
     run.add_argument("--budget", default=str(ROUND_BUDGET))

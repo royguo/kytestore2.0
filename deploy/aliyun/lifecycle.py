@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from cloud import Cloud, CloudError
-from topology import (ALLOWANCE, CAMPAIGN_LIMIT, NET_START, NET_END, PG_TMPFS_GIB, PROFILES,
+from topology import (ALLOWANCE, CAMPAIGN_LIMIT, NET_START, NET_END, PG_TMPFS_GIB, PROFILES, RUN_FORMAT_VERSION,
                       cents, labels, money, release_deadline, stamp)
 
 
@@ -91,6 +91,7 @@ def check_published(append, reads, clients):
 
 def measure(c, p, directory, hosts, expiry, out):
     profile = PROFILES[p["layout"]["mode"]]
+    tuning = p["layout"]["tuning"]
     control_host = labels(profile.control)[0]
     control = hosts[control_host]["ip"]
     cs, clients = labels(profile.storage), labels(profile.load)
@@ -133,7 +134,8 @@ def measure(c, p, directory, hosts, expiry, out):
         def run_phase(n):
             owner = n if name == "append" else clients[(clients.index(n) + 1) % len(clients)]
             row = receipt(c.guest(hosts[n], phase.operation, control + ":9700", p["run"] + "-" + owner, epoch + start,
-                                   phase.seconds, p["lanes"], p["sdks"], phase.io_bytes, profile.protection,
+                                   phase.seconds, tuning["lanes_per_client"], p["layout"]["sdks_per_client"],
+                                   phase.io_bytes, profile.protection, 0, tuning["sdk_workers"], tuning["connections_per_disk"],
                                    seconds=phase.seconds + 145))
             if (row["phase"], row["io_bytes"], row["seconds"], row["epoch"]) != (
                     phase.operation, phase.io_bytes, phase.seconds, epoch + start):
@@ -159,10 +161,10 @@ def execute(p, directory, ledger, cloud=None):
     c = cloud or Cloud(p)
     state = directory / "state.json"
     profile = PROFILES[p["layout"]["mode"]]
-    out = dict(version=2, run=p["run"], commit=p["commit"], workload=p["layout"], quote=p["quote"],
+    tuning = p["layout"]["tuning"]
+    out = dict(version=RUN_FORMAT_VERSION, run=p["run"], commit=p["commit"], workload=p["layout"], quote=p["quote"],
                digests=p["digests"], phases={}, started=stamp(),
-               environment=dict(region=p["settings"]["region"], zone=p["settings"]["zone"], image=p["settings"]["image_id"],
-                                lanes=p["lanes"], sdk_instances=p["sdks"]))
+               environment=dict(region=p["settings"]["region"], zone=p["settings"]["zone"], image=p["settings"]["image_id"]))
     names = ["server.tar.gz", "mini_cluster_bench", "observe.py"]
     network_touched = reserved = bucket_ready = False
     requested = False
@@ -216,7 +218,8 @@ def execute(p, directory, ledger, cloud=None):
                 c.guest(hosts[host], "control", control, int(p["run"][:7], 16) or 1, PG_TMPFS_GIB, seconds=300)
             if host in cs:
                 c.guest(hosts[host], "storage", hosts[host]["ip"], control,
-                        "local-nvme-" + str(profile.storage.local_nvme_gib), profile.image_gib, seconds=240)
+                        "local-nvme-" + str(profile.storage.local_nvme_gib), profile.image_gib,
+                        tuning["io_depth"], tuning["aio_completion"], seconds=240)
         parallel(list(dict.fromkeys([control_host, *cs])), start)
         measure(c, p, directory, hosts, expiry, out)
         out["status"] = "complete"

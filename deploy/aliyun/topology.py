@@ -23,10 +23,10 @@ CLIENT = Role("client", 4, "ecs.c9ae.24xlarge", 96, 192, 50, "7.500")
 CS = Role("cs", 8, "ecs.i5.2xlarge", 8, 64, 20, "", 1788)
 SOLO = Role("single", 1, "ecs.i4r.4xlarge", 16, 128, 8, "", 894)
 MODE = "mini-cluster"
+RUN_FORMAT_VERSION = 3
 REGIONS = {"cn-hangzhou": "Hangzhou", "cn-beijing": "Beijing"}
 REGION, ZONE = "cn-hangzhou", "cn-hangzhou-b"
 IMAGE_ID = "ubuntu_24_04_x64_20G_alibase_20261123.vhd"
-DEFAULT_LANES, SDK_INSTANCES = 16, 4
 BOOT_GIB, AIO_GIB, PG_TMPFS_GIB = 40, 1024, 16
 DATA, PARITY, STRIPE = 4, 2, 512 << 10
 WALL_MINUTES = 45
@@ -47,6 +47,15 @@ class Phase:
 
 
 @dataclass(frozen=True)
+class Tuning:
+    lanes_per_client: int      # Synchronous application lanes shared across all SDKs on one load host.
+    sdk_workers: int           # Network I/O threads owned by each SDK instance.
+    connections_per_disk: int  # Maximum simultaneous data connections from one SDK to one target disk.
+    aio_completion: str        # SPDK AIO completion delivery on each CS owner thread, either poll or eventfd.
+    io_depth: int = 32         # Maximum outstanding backend data I/Os per CS process.
+
+
+@dataclass(frozen=True)
 class Profile:
     mode: str           # Stable name quoted and recorded in receipts.
     baseline_zone: str  # Default zone for this preset in the baseline region.
@@ -57,6 +66,7 @@ class Profile:
     image_gib: int      # Preallocated SPDK AIO image size per storage host in GiB.
     replica_count: int  # One for single-copy replication, zero for the EC_UAW preset.
     phases: tuple[Phase, ...]  # Ordered SDK measurement windows with time for publishing between phases.
+    tuning: Tuning      # Resource settings applied unless overridden before quoting.
 
     @property
     def roles(self):
@@ -79,8 +89,10 @@ def workload(append_start, append_seconds, first_read):
 
 
 NET_START, NET_END = 10, 75
-MINI = Profile(MODE, ZONE, CS, CONTROL, CLIENT, SDK_INSTANCES, AIO_GIB, 0, workload(90, 300, 455))
-SINGLE = Profile("single", "cn-hangzhou-j", SOLO, SOLO, SOLO, 1, 768, 1, workload(10, 120, 175))
+MINI = Profile(MODE, ZONE, CS, CONTROL, CLIENT, 4, AIO_GIB, 0, workload(90, 300, 455),
+               Tuning(lanes_per_client=16, sdk_workers=2, connections_per_disk=2, aio_completion="poll"))
+SINGLE = Profile("single", "cn-hangzhou-j", SOLO, SOLO, SOLO, 1, 768, 1, workload(10, 120, 175),
+                 Tuning(lanes_per_client=8, sdk_workers=2, connections_per_disk=4, aio_completion="eventfd"))
 PROFILES = {p.mode: p for p in (MINI, SINGLE)}
 
 
@@ -116,13 +128,14 @@ def labels(role):
     return [f"{role.name}{index + 1}" for index in range(role.count)]
 
 
-def layout(profile=MINI):
+def layout(profile=MINI, tuning=None):
     ec = not profile.replica_count
     return dict(mode=profile.mode, roles=[asdict(r) for r in profile.roles], replica_count=profile.replica_count,
                 data_units=DATA if ec else 0, parity_units=PARITY if ec else 0, redo_units=PARITY if ec else 0,
                 stripe_bytes=STRIPE if ec else 0, chunk_bytes=64 << 20, blob_bytes=4 << 30, aio_gib=profile.image_gib,
                 pg_tmpfs_gib=PG_TMPFS_GIB, boot_gib=BOOT_GIB, phases=[asdict(phase) for phase in profile.phases],
-                round_seconds=ROUND_SECONDS, resource_ttl_minutes=WALL_MINUTES)
+                round_seconds=ROUND_SECONDS, resource_ttl_minutes=WALL_MINUTES,
+                sdks_per_client=profile.sdks, tuning=asdict(tuning or profile.tuning))
 
 
 def selected_zone(profile, settings, override=None):
