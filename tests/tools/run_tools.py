@@ -23,6 +23,8 @@ def run(*args, ok=True):
 
 
 def main(rs, ms, cs, blob, admin, *fio):
+    from admin_package import verify
+    verify(Path(__file__).resolve().parents[2])
     run(rs, "schema", "apply", f"--cluster-id={TEST_SCOPE}")
     with ExitStack() as stack:
         token = Path(stack.enter_context(tempfile.TemporaryDirectory())) / "admin"

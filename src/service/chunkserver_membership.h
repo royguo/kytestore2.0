@@ -52,6 +52,7 @@ class MockRootServerClient final : public root::Membership {
     uint64_t expires_us = 0;          // Lease expiry in microseconds.
     uint64_t heartbeat_sn = 0;        // Monotonic heartbeat number.
     uint64_t period = 0;              // Advertised heartbeat interval in seconds.
+    std::string dashboard;            // Process dashboard route last accepted in this session.
     bool accepts_new_groups = false;  // Placement may allocate new groups on this registration.
   };
   struct Receipt {

@@ -10,12 +10,13 @@ namespace kyte::root {
 class RootWire : public protocol::ControlFrame {
  public:
   struct Request {
-    enum Op { Report, Resolve, List, Discover, PublishMeta, Policy } op{};  // Membership request selector.
-    ChunkServerReport report;                                               // ChunkServer heartbeat payload.
+    enum Op { Report, Resolve, List, Discover, PublishMeta, Policy, Inventory } op{};  // Membership request selector.
+    ChunkServerReport report;                                                          // ChunkServer heartbeat payload.
     uint64_t session = 0;             // Registration session used by this request.
+    InventoryPage inventory{};        // Operator directory cursor, independent of placement and SDK routing.
     DiskPage page{};                  // Disk page cursor and bound.
     uint64_t namespace_id = 0;        // Namespace supplied by the caller.
-    MetaServerReport meta{};          // MetaServer publication payload.
+    ControlServiceReport meta{};      // MetaServer publication payload.
     DiskPolicyRequest disk_policy{};  // Operator request for an identity-checked disk policy.
     ChunkServerEndpoint after{};      // Exclusive service endpoint cursor.
   };
@@ -30,6 +31,8 @@ class RootWire : public protocol::ControlFrame {
   }
   static Result Encode(const Request&, Frame&);
   static Result Decode(const Frame&, Request&);
+  static void EncodeInventoryReply(const Result&, uint64_t cluster_id, size_t count, Frame&);
+  static void Encode(const InventoryEntry&, Frame&);
   static void Encode(const LiveDisk&, Frame&);
   static Result Decode(const Frame&, LiveDisk&);
   static void Encode(const ChunkServerEndpoint&, Frame&);
@@ -38,6 +41,6 @@ class RootWire : public protocol::ControlFrame {
   static Result Decode(const Frame&, Reply&);
 
  private:
-  static constexpr std::string_view kPrefix = "KRS6";
+  static constexpr std::string_view kPrefix = "KRS7";
 };
 }  // namespace kyte::root

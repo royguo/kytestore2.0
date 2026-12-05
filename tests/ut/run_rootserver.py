@@ -44,7 +44,9 @@ class Report:
 def call(port, fields, *, drop=False, scope=TEST_SCOPE):
     if fields[0] == "LIST" and len(fields) == 3:
         fields = [*fields, 0]
-    frame = "\t".join(map(str, ["KRS6", *fields, scope])).encode()
+    if (fields[0] == "META" and len(fields) == 6) or (fields[0] == "REPORT" and len(fields) == 10):
+        fields = [*fields, ""]
+    frame = "\t".join(map(str, ["KRS7", *fields, scope])).encode()
     assert len(frame) < 384
     with socket.create_connection(("127.0.0.1", port), timeout=4) as conn:
         conn.sendall(frame.ljust(384, b"\0"))
@@ -55,7 +57,7 @@ def call(port, fields, *, drop=False, scope=TEST_SCOPE):
         if len(response) != 384:
             raise EOFError(f"incomplete RS reply ({len(response)} bytes)")
         version, kind, code, session, wait, ip, port, remaining, count, namespace, hint, cause, mode, revision, reason = response.rstrip(b"\0").decode().split("\t")
-        assert (version, kind) == ("KRS6", "REPLY") and 0 <= int(count) <= 64
+        assert (version, kind) == ("KRS7", "REPLY") and 0 <= int(count) <= 64
         rows = []
         for _ in range(int(count)):
             frame = stream.read(384)
@@ -64,11 +66,11 @@ def call(port, fields, *, drop=False, scope=TEST_SCOPE):
             record = frame.rstrip(b"\0").decode().split("\t")
             if fields[0] == "DISCOVER":
                 tag, kind, addr, portno = record
-                assert (tag, kind) == ("KRS6", "MS")
+                assert (tag, kind) == ("KRS7", "MS")
                 rows.append((addr, int(portno)))
                 continue
             tag, kind, node, disk, addr, portno, token, accepts, lease, access, disk_revision = record
-            assert (tag, kind) == ("KRS6", "DISK")
+            assert (tag, kind) == ("KRS7", "DISK")
             rows.append((node, disk, addr, int(portno), int(token), bool(int(accepts)), int(lease)))
     return int(code), int(session), int(wait), ip, int(port), reason, int(remaining), rows, int(namespace), mode, int(revision)
 
@@ -446,7 +448,7 @@ def main(rs, *cs):
     command("schema", "apply", ok=False)
     assert sql(os.environ, "SELECT count(*) FROM rs_clusters") == "1"
     assert sql(os.environ, "SELECT count(*) FROM kyte_schema_versions WHERE component='rootserver'") == "0"
-    sql(os.environ, "INSERT INTO kyte_schema_versions(component,version) VALUES('rootserver',3)")
+    sql(os.environ, "INSERT INTO kyte_schema_versions(component,version) VALUES('rootserver',4)")
     command("schema", "apply", ok=True)
     command("schema", "check", ok=True)
     other = TEST_SCOPE + 1

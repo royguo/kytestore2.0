@@ -11,7 +11,8 @@ class SqlRootStore final : public RootStore {
  public:
   SqlRootStore(const metastore::MetaStoreOptions& options, uint64_t cluster_id)
       : cluster_id_(cluster_id), pool_(options) {}
-  Result PublishMeta(const MetaServerReport&) override;
+  Result PublishService(std::string_view, const ControlServiceReport&) override;
+  Result Inventory(const InventoryPage&, std::vector<InventoryEntry>&) const override;
   Result ListMeta(const ChunkServerEndpoint&, uint64_t, std::vector<ChunkServerEndpoint>&) const override;
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override;
   Result Schema(SchemaAction) override;

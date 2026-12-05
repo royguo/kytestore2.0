@@ -43,7 +43,7 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
         root::MembershipPolicy::CheckSession(session, found->second.session, found->second.endpoint == report.endpoint);
     if (check.ok())
       check = root::MembershipPolicy::CheckHeartbeat(report, found->second.heartbeat_sn, found->second.period,
-                                                     found->second.accepts_new_groups);
+                                                     found->second.accepts_new_groups, found->second.dashboard);
     if (!check.ok()) return {check};
     if (now > found->second.expires_us) return {{Code::kNotFound, "membership session expired"}};
     if (report.heartbeat_sn == found->second.heartbeat_sn) return {{}, session, 0, found->second.expires_us - now};
@@ -75,6 +75,7 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
   }
   found->second.heartbeat_sn = report.heartbeat_sn;
   found->second.period = report.interval_seconds;
+  found->second.dashboard = report.dashboard;
   found->second.accepts_new_groups = report.accepts_new_groups;
   found->second.expires_us = now + MembershipOptions::LeaseMicros(report.interval_seconds);
   return {{}, session, 0, found->second.expires_us - now};

@@ -1,0 +1,275 @@
+{
+  "title": "KyteStore cluster",
+  "uid": "kytestore-cluster",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "timezone": "browser",
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Physical disk space",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kytestore-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(kytestore_chunkserver_disk_usable_bytes)",
+          "legendFormat": "Usable",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(kytestore_chunkserver_disk_free_bytes)",
+          "legendFormat": "Free",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Throughput by operation",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kytestore-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "Bps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (operation) (rate(kytestore_chunkserver_io_bytes_total[2m]))",
+          "legendFormat": "{{operation}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Requests and errors",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kytestore-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum(rate(kytestore_chunkserver_requests_total[2m]))",
+          "legendFormat": "Requests",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "sum(rate(kytestore_chunkserver_errors_total[2m]))",
+          "legendFormat": "Errors",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Request latency p99",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kytestore-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "histogram_quantile(0.99, sum by (le,operation) (rate(kytestore_chunkserver_request_duration_seconds_bucket[2m])))",
+          "legendFormat": "{{operation}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Largest disk queue depth",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kytestore-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (queue) (kytestore_chunkserver_queue_depth)",
+          "legendFormat": "{{queue}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Reachable scrape targets",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kytestore-prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 16,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "sum by (kyte_role) (up{job=\"kytestore\"})",
+          "legendFormat": "{{kyte_role}} up",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "count by (kyte_role) (up{job=\"kytestore\"})",
+          "legendFormat": "{{kyte_role}} discovered",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Control-plane RPC accept backlog",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "kytestore-prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 24,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "expr": "max by (instance) (kytestore_metaserver_rpc_accept_backlog)",
+          "legendFormat": "MS {{instance}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        },
+        {
+          "refId": "B",
+          "expr": "max by (instance) (kytestore_rootserver_rpc_accept_backlog)",
+          "legendFormat": "RS {{instance}}",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "kytestore-prometheus"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -71,7 +71,9 @@ class Process:
         return until(check)
 
 
-def main(rs, ms, cs):
+def main(rs, ms, cs, console):
+    subprocess.run(["go", "test", "-mod=readonly", "./..."],
+                   cwd=Path(__file__).resolve().parents[2] / "adminserver", check=True)
     with tempfile.TemporaryDirectory(dir=os.environ.get("KYTE_TEST_DATA")) as tmp, ExitStack() as stack:
         path = Path(tmp)
         history = path / "operator.log"
@@ -123,7 +125,7 @@ def main(rs, ms, cs):
         for i in range(2):
             data = path / f"data{i}"
             create_image(data, 128)
-            args = [*disk_args(data), "--format-spdk", "--spdk-chunk-mib=8", f"--node-config-dir={path / 'node'}",
+            args = [*disk_args(data), "--format-spdk", "--spdk-chunk-mib=8", f"--node-config-dir={path / 'node'}", seed, "--heartbeat-interval-seconds=1",
                     "--metrics-node=same-host", "--metrics-interval-seconds=1"]
             disks.append(Process(stack, path / f"cs{i}.log", cs, args))
         for disk in disks:
@@ -144,6 +146,8 @@ def main(rs, ms, cs):
             assert rows["read-mib-per-second"][1:] == ["75", "runtime", True]
             assert rows["dashboard-bound-port"][1] == str(disk.http) and rows["admin-bound-port"][1] == str(admin)
         assert len(ids) == 2 and len(node_ids) == 1 and all(ids) and all(node_ids)
+        from cluster_admin import verify_console
+        verify_console(path, console, root, port, disks, ids, until)
 
 
 if __name__ == "__main__":

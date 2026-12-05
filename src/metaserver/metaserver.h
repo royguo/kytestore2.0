@@ -58,6 +58,7 @@ class MetaServer {
   root::Result ListLiveDisks(const root::DiskPage&, std::vector<root::LiveDisk>&,
                              uint64_t timeout_us = UINT64_MAX) const;
   Status Start();
+  void SetDashboardRoute(std::string route);
   void Observe(dashboard::Sample&, std::string& phase, std::string& metrics) const;
   void Stop() noexcept;
   void Close() noexcept;
@@ -88,8 +89,9 @@ class MetaServer {
   std::atomic<meta::Service*> ready_{nullptr};
   protocol::ControlListener listener_;
   meta::ForegroundRpcMetrics rpc_metrics_;
-  root::MetaServerReport report_;
+  root::ControlServiceReport report_;
   std::thread membership_thread_, scheduler_, physical_worker_, gc_worker_, inventory_worker_;
+  std::string dashboard_route_;  // Current listener advertisement, guarded by stop_mutex_.
   std::mutex stop_mutex_;
   std::condition_variable stop_cv_;
   std::atomic<bool> stopping_{false};

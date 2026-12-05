@@ -243,6 +243,8 @@ int main(int argc, char** argv) {
       std::cerr << started.message << '\n';
       return 1;
     }
+    server.SetDashboardRoute(
+        monitor.Advertisement(network.advertise_address.empty() ? network.address : network.advertise_address));
   }
   std::cout << "listening " << network.address << ' ' << server.port() << std::endl;
   int received = 0;

@@ -12,10 +12,11 @@ Result RootService::Discover(ServiceDirectory& view, control::RetryBudget& budge
   return Discover(view, budget.deadline.Remaining());
 }
 Result MembershipPolicy::CheckHeartbeat(const ChunkServerReport& report, uint64_t previous_sn, uint64_t previous_period,
-                                        bool previous_accepts_new_groups) {
+                                        bool previous_accepts_new_groups, std::string_view previous_dashboard) {
   if (report.heartbeat_sn < previous_sn ||
       (report.heartbeat_sn == previous_sn &&
-       (report.interval_seconds != previous_period || report.accepts_new_groups != previous_accepts_new_groups)))
+       (report.interval_seconds != previous_period || report.accepts_new_groups != previous_accepts_new_groups ||
+        report.dashboard != previous_dashboard)))
     return {Code::kConflict, "stale heartbeat or changed fields in a retry"};
   return {};
 }
@@ -24,10 +25,30 @@ bool MembershipPolicy::ValidEndpoint(const ChunkServerEndpoint& ep) {
   return ep.port && ep.ip.find('\0') == std::string::npos && inet_pton(AF_INET, ep.ip.c_str(), &addr) == 1 &&
          addr.s_addr != INADDR_ANY;
 }
-Result MembershipPolicy::Validate(const MetaServerReport& report) {
-  if (!ValidEndpoint(report.endpoint) || !kytestore::SystemUtil::ValidStorageId(report.instance_id) ||
-      !report.heartbeat_sn || !report.interval_seconds || report.interval_seconds > LeasePolicy::kMaxIntervalSeconds)
-    return {Code::kInvalidArgument, "invalid MetaServer lease report"};
+bool MembershipPolicy::ValidDashboard(std::string_view route) {
+  if (route.empty()) return true;
+  if (route.size() > 54) return false;
+  auto slash = route.find('/'), colon = route.find(':');
+  uint64_t port;
+  return colon < slash && slash != route.npos && kytestore::SystemUtil::ValidStorageId(route.substr(slash + 1)) &&
+         kytestore::SystemUtil::ParseUnsigned(route.substr(colon + 1, slash - colon - 1), port) && port <= UINT16_MAX &&
+         ValidEndpoint({std::string(route.substr(0, colon)), static_cast<uint16_t>(port)});
+}
+Result MembershipPolicy::Validate(const InventoryPage& p) {
+  if (p.limit && p.limit <= 256) {
+    if (p.role == "cs" && !p.after_port && (p.after.empty() || kytestore::SystemUtil::ValidStorageId(p.after)))
+      return {};
+    if ((p.role == "ms" || p.role == "rs") &&
+        ((p.after.empty() && !p.after_port) || ValidEndpoint({p.after, p.after_port})))
+      return {};
+  }
+  return {Code::kInvalidArgument, "invalid inventory role, cursor or page size"};
+}
+Result MembershipPolicy::Validate(const ControlServiceReport& report) {
+  if (!ValidDashboard(report.dashboard) || !ValidEndpoint(report.endpoint) ||
+      !kytestore::SystemUtil::ValidStorageId(report.instance_id) || !report.heartbeat_sn || !report.interval_seconds ||
+      report.interval_seconds > LeasePolicy::kMaxIntervalSeconds)
+    return {Code::kInvalidArgument, "invalid control service lease report"};
   return {};
 }
 std::string_view DiskPolicy::Name(DiskAccess mode) {
@@ -72,7 +93,8 @@ Result MembershipPolicy::Validate(const DiskPage& page) {
   return {};
 }
 Result MembershipPolicy::Validate(const ChunkServerReport& r) {
-  if (!kytestore::SystemUtil::ValidStorageId(r.node_id) || !kytestore::SystemUtil::ValidStorageId(r.disk_ids.front()) ||
+  if (!ValidDashboard(r.dashboard) || !kytestore::SystemUtil::ValidStorageId(r.node_id) ||
+      !kytestore::SystemUtil::ValidStorageId(r.disk_ids.front()) ||
       (!r.attempt_id.empty() && !kytestore::SystemUtil::ValidStorageId(r.attempt_id)) || !ValidEndpoint(r.endpoint) ||
       !r.heartbeat_sn || !r.interval_seconds || r.interval_seconds > LeasePolicy::kMaxIntervalSeconds)
     return {Code::kInvalidArgument, "invalid membership report"};

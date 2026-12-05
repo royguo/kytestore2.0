@@ -48,6 +48,7 @@ struct ChunkServerReport {
   uint64_t heartbeat_sn = 1;                                         // Monotonic sequence within the registration.
   std::optional<ChunkServerEndpoint> observer;                       // Local affinity for an address takeover.
   bool accepts_new_groups = true;                                    // Whether this disk accepts new placement.
+  std::string dashboard;  // Optional IPv4:port/boot-id for the process management listener.
 };
 // remaining_lease_us is the confirmed time left at the primary, including on a replay.
 struct RootHeartbeatReply {
@@ -82,11 +83,29 @@ struct ServiceDirectory {
   uint64_t namespace_id = 0;                     // RS-issued scope for MS requests.
   std::vector<ChunkServerEndpoint> metaservers;  // Live MS addresses available for discovery.
 };
-struct MetaServerReport {
-  ChunkServerEndpoint endpoint;                                      // Advertised MetaServer address.
-  std::string instance_id;                                           // Identity of this running MS instance.
-  uint64_t heartbeat_sn = 0;                                         // Monotonic sequence of its heartbeat.
+struct ControlServiceReport {
+  ChunkServerEndpoint endpoint;  // Advertised business address for an RS or MS instance.
+  std::string instance_id;       // Random identity of this running control service.
+  uint64_t heartbeat_sn = 0;     // Monotonic sequence of its heartbeat.
   uint64_t interval_seconds = LeasePolicy::kDefaultIntervalSeconds;  // Advertised renewal period in seconds.
+  std::string dashboard;  // Optional IPv4:port/boot-id for the process management listener.
+};
+struct InventoryPage {
+  std::string role;         // One of cs, ms, rs.
+  std::string after;        // Exclusive disk ID for CS or IP address for control services; empty starts a scan.
+  uint16_t after_port = 0;  // RPC port of the last control service; zero for a disk cursor.
+  uint64_t limit = 128;     // Maximum records to return from this cluster and role.
+  uint64_t cluster_id = 0;  // Management cluster scope; zero discovers the cluster from the first page.
+};
+struct InventoryEntry {
+  std::string node;           // Stable node ID for a disk process; empty for control services.
+  std::string disk;           // Stable disk ID; empty for control services.
+  ChunkServerEndpoint rpc;    // Advertised business endpoint; may be empty for a superseded disk.
+  std::string dashboard;      // Management address and boot ID from the same lease.
+  uint64_t remaining_us = 0;  // Remaining database lease at query time; zero means expired or superseded.
+  uint64_t seen_us = 0;       // Unix microseconds of the last accepted heartbeat.
+  std::string access;         // Administrative disk policy; empty for control services.
+  bool accepts = false;       // Whether the disk reported that it can accept new placements.
 };
 class Membership {
  public:
@@ -100,16 +119,18 @@ class RootService : public Membership {
  public:
   virtual Result Discover(ServiceDirectory&, uint64_t timeout_us = UINT64_MAX) const = 0;
   virtual Result Discover(ServiceDirectory&, control::RetryBudget&) const;
-  virtual Result PublishMeta(const MetaServerReport&) = 0;
+  virtual Result PublishMeta(const ControlServiceReport&) = 0;
 };
 class MembershipPolicy {
  public:
   static Result Validate(const DiskPolicyRequest&);
   static Result Validate(const DiskPage&);
-  static Result Validate(const MetaServerReport&);
+  static Result Validate(const ControlServiceReport&);
+  static bool ValidDashboard(std::string_view);
+  static Result Validate(const InventoryPage&);
   static bool ValidEndpoint(const ChunkServerEndpoint&);
   static Result CheckHeartbeat(const ChunkServerReport&, uint64_t previous_sn, uint64_t previous_period,
-                               bool previous_accepts_new_groups);
+                               bool previous_accepts_new_groups, std::string_view previous_dashboard);
   static Result Validate(const ChunkServerReport&);
   static bool Conflicts(const ChunkServerReport& incoming, std::string_view disk, const ChunkServerEndpoint& old);
   static Result CheckSession(uint64_t requested, uint64_t current, bool same_endpoint);

@@ -248,8 +248,10 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
   }
   TcpReplicaClient repair_peers(&clients.root);
   std::optional<ChunkRepairer> repairer;
-  ChunkServerMembership membership(
-      clients, {node_id, {config.membership.advertise_address, 0}, {disk_id}, config.membership.interval_seconds});
+  ChunkServerReport report{
+      node_id, {config.membership.advertise_address, 0}, {disk_id}, config.membership.interval_seconds};
+  report.dashboard = dashboard.Advertisement(config.membership.advertise_address);
+  ChunkServerMembership membership(clients, std::move(report));
   PhotonChunkServer server(store, std::move(rpc));
   server.SetMembership(&membership);
   store.ConfigureRepair(config.repair);

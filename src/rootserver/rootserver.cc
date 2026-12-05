@@ -6,6 +6,7 @@
 #include "common/control_dashboard.h"
 #include "common/io_deadline.h"
 #include "common/log.h"
+#include "common/system_util.h"
 #include "protocol/control_socket.h"
 #include "protocol/root_rpc.h"
 
@@ -22,6 +23,9 @@ Status RootServer::Initialize(const RootServerOptions& options) {
       options.listen_address.find('\0') != std::string::npos || !options.workers ||
       options.workers > RootServerOptions::kMaxWorkers)
     return Status::InvalidConfig("invalid RootServer IPv4 listen address or worker count");
+  const auto& advertise = options.discovery.advertise_address;
+  if (!root::MembershipPolicy::ValidEndpoint({advertise.empty() ? options.listen_address : advertise, 1}))
+    return Status::InvalidConfig("RootServer requires a reachable IPv4 advertise-address for cluster discovery");
   auto registry = options.discovery.Validate(options.listen_address);
   if (!registry.ok()) return Status::InvalidConfig(std::move(registry.message));
   std::string token;
@@ -74,7 +78,7 @@ void RootServer::AwaitStore() {
     if (stop_cv_.wait_for(lock, std::chrono::milliseconds(delay_ms), [this] { return stopping_; })) return;
     delay_ms = std::min(2 * delay_ms, RootServerOptions::kDependencyRetryMaxMs);
   }
-  if (!options_.discovery.url.empty()) PublishRegistration();
+  PublishRegistration();
 }
 void RootServer::PublishRegistration() {
   const auto& discovery = options_.discovery;
@@ -82,22 +86,53 @@ void RootServer::PublishRegistration() {
   const auto name = discovery.ServiceName(options_.cluster_id);
   std::unique_lock lock(stop_mutex_);
   bool attempted = false, published = false;
+  root::ControlServiceReport report;
+  report.endpoint = {discovery.advertise_address.empty() ? options_.listen_address : discovery.advertise_address, port};
+  using Clock = std::chrono::steady_clock;
+  auto next_lease = Clock::now();
+  auto next_consul = discovery.url.empty() ? Clock::time_point::max() : next_lease;
+  // One supervisor drives two independent deadlines. A Consul refresh never changes the RS directory lease.
   while (!stopping_) {
+    const auto now = Clock::now();
+    const bool renew = now >= next_lease || report.dashboard != dashboard_route_;
+    report.dashboard = dashboard_route_;
     lock.unlock();
-    attempted = true;
-    try {
-      auto result = discovery.Update(options_.cluster_id, options_.listen_address, port, false);
-      if (result.ok() && !published) LOG(INFO, "consul_registered service=%s port=%u", name.c_str(), unsigned(port));
-      if (!result.ok())
-        LOG_EVERY_N_SECONDS(WARNING, 30, "consul_registration_failed service=%s detail=%s", name.c_str(),
-                            result.message.c_str());
-      published = result.ok();
-    } catch (const std::exception&) {
-      LOG_EVERY_N_SECONDS(WARNING, 30, "consul_registration_failed service=%s", name.c_str());
-      published = false;
+    if (renew) {
+      next_lease = now + std::chrono::milliseconds(RootServerOptions::kDependencyRetryMaxMs);
+      try {
+        if (report.instance_id.empty() && !kytestore::SystemUtil::RandomStorageId(report.instance_id)) {
+          LOG_EVERY_N_SECONDS(WARNING, 30, "root_inventory_identity_unavailable");
+        } else {
+          ++report.heartbeat_sn;
+          const auto result = store_->PublishService("rs", report);
+          if (result.ok())
+            next_lease = now + std::chrono::seconds(report.interval_seconds);
+          else
+            LOG_EVERY_N_SECONDS(WARNING, 30, "root_inventory_heartbeat code=%s detail=%s",
+                                kytestore::client::CodeName(result.code), result.message.c_str());
+        }
+      } catch (const std::exception& e) {
+        LOG_EVERY_N_SECONDS(WARNING, 30, "root_inventory_heartbeat_failed detail=%s", e.what());
+      }
+    }
+    if (now >= next_consul) {
+      next_consul = now + std::chrono::seconds(discovery.refresh_seconds);
+      attempted = true;
+      try {
+        auto result = discovery.Update(options_.cluster_id, options_.listen_address, port, false);
+        if (result.ok() && !published) LOG(INFO, "consul_registered service=%s port=%u", name.c_str(), unsigned(port));
+        if (!result.ok())
+          LOG_EVERY_N_SECONDS(WARNING, 30, "consul_registration_failed service=%s detail=%s", name.c_str(),
+                              result.message.c_str());
+        published = result.ok();
+      } catch (const std::exception&) {
+        LOG_EVERY_N_SECONDS(WARNING, 30, "consul_registration_failed service=%s", name.c_str());
+        published = false;
+      }
     }
     lock.lock();
-    stop_cv_.wait_for(lock, std::chrono::seconds(discovery.refresh_seconds), [this] { return stopping_; });
+    stop_cv_.wait_until(lock, std::min(next_lease, next_consul),
+                        [&] { return stopping_ || dashboard_route_ != report.dashboard; });
   }
   lock.unlock();
   if (attempted) {
@@ -109,6 +144,13 @@ void RootServer::PublishRegistration() {
       LOG(WARNING, "consul_deregister_failed service=%s", name.c_str());
     }
   }
+}
+void RootServer::SetDashboardRoute(std::string route) {
+  {
+    std::lock_guard lock(stop_mutex_);
+    dashboard_route_ = std::move(route);
+  }
+  stop_cv_.notify_all();
 }
 void RootServer::Observe(dashboard::Sample& s, std::string& phase, std::string& metrics) const {
   const bool ready = ready_.load(std::memory_order_acquire);
@@ -128,7 +170,7 @@ void RootServer::Observe(dashboard::Sample& s, std::string& phase, std::string& 
     out.Family("kytestore_rootserver_postgres_pool_timeouts");
     out.Sample(pool.timeouts);
   }
-  constexpr std::array names{"report", "resolve", "list", "discover", "publish_meta", "disk_policy"};
+  constexpr std::array names{"report", "resolve", "list", "discover", "publish_meta", "disk_policy", "inventory"};
   std::array<uint64_t, names.size()> calls{}, errors{};
   for (size_t w = 0; counters_ && w < options_.workers; ++w)
     for (size_t i = 0; i < names.size(); ++i) {
@@ -156,11 +198,15 @@ void RootServer::Handle(int fd, unsigned worker) {
   }
   if (reply.heartbeat.status.ok()) {
     reply.namespace_id = store_->namespace_id();
-    if (req.namespace_id && req.namespace_id != reply.namespace_id)
+    if (req.op == root::RootWire::Request::Inventory && req.inventory.cluster_id &&
+        req.inventory.cluster_id != options_.cluster_id)
+      reply.heartbeat.status = {root::Code::kNamespaceMismatch, "RootServer belongs to a different cluster"};
+    else if (req.namespace_id && req.namespace_id != reply.namespace_id)
       reply.heartbeat.status = {root::Code::kNamespaceMismatch, "RootServer belongs to a different namespace"};
   }
   std::vector<root::ChunkServerEndpoint> metas;
   std::vector<root::LiveDisk> disks;
+  std::vector<root::InventoryEntry> inventory;
   if (reply.heartbeat.status.ok()) {
     if (req.op == root::RootWire::Request::Report)
       reply.heartbeat = store_->Report(req.report, req.session);
@@ -176,6 +222,9 @@ void RootServer::Handle(int fd, unsigned worker) {
     else if (req.op == root::RootWire::Request::Discover) {
       reply.heartbeat.status = store_->ListMeta(req.after, req.page.limit, metas);
       reply.count = metas.size();
+    } else if (req.op == root::RootWire::Request::Inventory) {
+      reply.heartbeat.status = store_->Inventory(req.inventory, inventory);
+      reply.count = inventory.size();
     } else if (req.op == root::RootWire::Request::List) {
       reply.heartbeat.status = store_->ListDisks(req.page, disks, deadline.Remaining());
       reply.count = disks.size();
@@ -187,11 +236,19 @@ void RootServer::Handle(int fd, unsigned worker) {
     counters_[worker].calls[req.op].fetch_add(1, std::memory_order_relaxed);
     if (!reply.heartbeat.status.ok()) counters_[worker].errors[req.op].fetch_add(1, std::memory_order_relaxed);
   }
-  root::RootWire::Encode(reply, frame);
+  if (decoded && req.op == root::RootWire::Request::Inventory)
+    root::RootWire::EncodeInventoryReply(reply.heartbeat.status, options_.cluster_id, inventory.size(), frame);
+  else
+    root::RootWire::Encode(reply, frame);
   if (!protocol::ControlSocket::Transfer(fd, frame, true, deadline)) return;
   for (const auto& endpoint : metas) {
     root::RootWire::Encode(endpoint, frame);
     if (!protocol::ControlSocket::Transfer(fd, frame, true, deadline)) return;
+  }
+  if (!inventory.empty()) {
+    std::vector<root::RootWire::Frame> records(inventory.size());
+    for (size_t i = 0; i < records.size(); ++i) root::RootWire::Encode(inventory[i], records[i]);
+    protocol::ControlSocket::Transfer(fd, root::RootWire::PageBytes(records), true, deadline);
   }
   if (!disks.empty()) {
     std::vector<root::RootWire::Frame> records(disks.size());

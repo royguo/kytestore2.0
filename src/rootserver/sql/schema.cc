@@ -5,6 +5,7 @@ namespace kyte::root {
 using namespace metastore;
 Result SqlRootStore::Schema(SchemaAction action) {
   static constexpr SqlColumn scope{"cluster_id", "bigint unsigned"};
+  static constexpr SqlColumn dashboard{"dashboard", "varbinary(54)"};
   static constexpr SqlColumn clusters[] = {scope, {"namespace_id", "bigint unsigned"}};
   static constexpr SqlColumn nodes[] = {scope, {"node_id", "binary(16)"}};
   static constexpr SqlColumn disks[] = {scope,
@@ -20,12 +21,15 @@ Result SqlRootStore::Schema(SchemaAction action) {
                                         {"accepts_new_groups", "tinyint unsigned"},
                                         {"access_mode", "tinyint unsigned"},
                                         {"access_revision", "bigint unsigned"},
-                                        {"access_fence_us", "bigint unsigned"}};
+                                        {"access_fence_us", "bigint unsigned"},
+                                        dashboard};
   static constexpr SqlColumn attempts[] = {{"session", "bigint unsigned", false, "auto_increment"},
                                            scope,
                                            {"attempt_id", "binary(16)"},
                                            {"disk_id", "binary(16)"}};
   static constexpr SqlColumn metas[] = {scope,
+                                        {"role", "varbinary(2)"},
+                                        dashboard,
                                         {"ip", "varbinary(15)"},
                                         {"port", "smallint unsigned"},
                                         {"instance_id", "binary(16)"},
@@ -40,7 +44,7 @@ Result SqlRootStore::Schema(SchemaAction action) {
                                            {"by_endpoint", "cluster_id,ip,port", true}};
   static constexpr SqlIndex attempt_keys[] = {{"PRIMARY", "session", true},
                                               {"by_attempt", "cluster_id,attempt_id", true}};
-  static constexpr SqlIndex meta_keys[] = {{"PRIMARY", "cluster_id,ip,port", true}};
+  static constexpr SqlIndex meta_keys[] = {{"PRIMARY", "cluster_id,role,ip,port", true}};
   static constexpr SqlTable tables[] = {
       {"rs_clusters",
        "CREATE TABLE IF NOT EXISTS rs_clusters(cluster_id BIGINT UNSIGNED PRIMARY KEY,namespace_id BIGINT UNSIGNED NOT "
@@ -57,7 +61,8 @@ Result SqlRootStore::Schema(SchemaAction action) {
        "ip VARBINARY(15),port SMALLINT UNSIGNED,session BIGINT UNSIGNED NOT NULL,renewals BIGINT UNSIGNED NOT NULL,"
        "heartbeat_sn BIGINT UNSIGNED NOT NULL,period_s INT UNSIGNED NOT NULL,expires_us BIGINT UNSIGNED NOT NULL,"
        "accepts_new_groups TINYINT UNSIGNED NOT NULL,access_mode TINYINT UNSIGNED NOT NULL,"
-       "access_revision BIGINT UNSIGNED NOT NULL,access_fence_us BIGINT UNSIGNED NOT NULL,"
+       "access_revision BIGINT UNSIGNED NOT NULL,access_fence_us BIGINT UNSIGNED NOT NULL,dashboard VARBINARY(54) NOT "
+       "NULL,"
        "PRIMARY KEY(cluster_id,disk_id),INDEX by_access(cluster_id,access_mode,disk_id),INDEX "
        "by_node(cluster_id,node_id,disk_id),UNIQUE KEY "
        "by_endpoint(cluster_id,ip,port)) ENGINE=InnoDB",
@@ -68,11 +73,12 @@ Result SqlRootStore::Schema(SchemaAction action) {
        "attempt_id BINARY(16) NOT NULL,disk_id BINARY(16) NOT NULL,UNIQUE KEY by_attempt(cluster_id,attempt_id)) "
        "ENGINE=InnoDB",
        attempts, attempt_keys},
-      {"rs_metaservers",
-       "CREATE TABLE IF NOT EXISTS rs_metaservers(cluster_id BIGINT UNSIGNED NOT NULL,ip VARBINARY(15) NOT NULL,"
+      {"rs_services",
+       "CREATE TABLE IF NOT EXISTS rs_services(cluster_id BIGINT UNSIGNED NOT NULL,role VARBINARY(2) NOT "
+       "NULL,dashboard VARBINARY(54) NOT NULL,ip VARBINARY(15) NOT NULL,"
        "port SMALLINT UNSIGNED NOT NULL,instance_id BINARY(16) NOT NULL,heartbeat_sn BIGINT UNSIGNED NOT NULL,period_s "
        "INT UNSIGNED NOT NULL,"
-       "expires_us BIGINT UNSIGNED NOT NULL,PRIMARY KEY(cluster_id,ip,port)) ENGINE=InnoDB",
+       "expires_us BIGINT UNSIGNED NOT NULL,PRIMARY KEY(cluster_id,role,ip,port)) ENGINE=InnoDB",
        metas, meta_keys}};
   std::unique_ptr<SqlSession> session;
   auto result = pool_.Acquire(session);
@@ -94,13 +100,13 @@ Result SqlRootStore::Schema(SchemaAction action) {
     SqlRows rows;
     status = session->Query(
         "SELECT 1 WHERE EXISTS(SELECT 1 FROM rs_clusters) OR EXISTS(SELECT 1 FROM rs_nodes) OR "
-        "EXISTS(SELECT 1 FROM rs_disks) OR EXISTS(SELECT 1 FROM rs_attempts) OR EXISTS(SELECT 1 FROM rs_metaservers)",
+        "EXISTS(SELECT 1 FROM rs_disks) OR EXISTS(SELECT 1 FROM rs_attempts) OR EXISTS(SELECT 1 FROM rs_services)",
         {}, rows);
     if (status.ok() && !rows.empty()) return {Code::kConflict, "unversioned RS catalog contains data"};
     return status;
   };
   const SchemaStep steps[] = {{initialize, [&] { return run(false); }}};
-  const SchemaPlan plan{"rootserver", steps, 3};
+  const SchemaPlan plan{"rootserver", steps, 4};
   result = action == SchemaAction::Apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan);
   if (!result.ok()) return result;
   if (action == SchemaAction::Apply) {

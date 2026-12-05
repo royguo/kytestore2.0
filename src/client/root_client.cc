@@ -100,7 +100,7 @@ Result RootServerClient::Discover(ServiceDirectory& out, control::RetryBudget& p
   out = std::move(view);
   return {};
 }
-Result RootServerClient::PublishMeta(const MetaServerReport& report) {
+Result RootServerClient::PublishMeta(const ControlServiceReport& report) {
   Exchange op;
   op.request.op = RootWire::Request::PublishMeta;
   op.request.meta = report;

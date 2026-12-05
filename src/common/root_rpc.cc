@@ -11,6 +11,12 @@ Result RootWire::Encode(const Request& req, Frame& frame) {
     EncodeFields(frame, kPrefix, {"DISCOVER", req.after.ip, req.after.port, req.page.limit, req.namespace_id});
     return {};
   }
+  if (req.op == Request::Inventory) {
+    const auto& p = req.inventory;
+    auto status = MembershipPolicy::Validate(p);
+    if (status.ok()) EncodeFields(frame, kPrefix, {"INVENTORY", p.role, p.after, p.after_port, p.limit, p.cluster_id});
+    return status;
+  }
   if (!req.namespace_id) return {Code::kNamespaceMismatch, "missing namespace for scoped RootServer operation"};
   if (req.op == Request::Policy) {
     const auto& p = req.disk_policy;
@@ -27,7 +33,7 @@ Result RootWire::Encode(const Request& req, Frame& frame) {
     if (valid.ok())
       EncodeFields(frame, kPrefix,
                    {"META", m.endpoint.ip, m.endpoint.port, m.instance_id, m.heartbeat_sn, m.interval_seconds,
-                    req.namespace_id});
+                    m.dashboard, req.namespace_id});
     return valid;
   }
   if (req.op == Request::List) {
@@ -44,9 +50,10 @@ Result RootWire::Encode(const Request& req, Frame& frame) {
     auto check = MembershipPolicy::Validate(r);
     if (!check.ok()) return check;
     if (!req.session && r.attempt_id.empty()) return {Code::kInvalidArgument, "missing registration attempt"};
-    EncodeFields(frame, kPrefix,
-                 {"REPORT", r.node_id, r.disk_ids.front(), r.endpoint.ip, r.endpoint.port, r.interval_seconds,
-                  req.session, r.attempt_id, r.heartbeat_sn, unsigned(r.accepts_new_groups), req.namespace_id});
+    EncodeFields(
+        frame, kPrefix,
+        {"REPORT", r.node_id, r.disk_ids.front(), r.endpoint.ip, r.endpoint.port, r.interval_seconds, req.session,
+         r.attempt_id, r.heartbeat_sn, unsigned(r.accepts_new_groups), r.dashboard, req.namespace_id});
   } else {
     EncodeFields(frame, kPrefix, {"RESOLVE", r.node_id, r.disk_ids.front(), req.namespace_id});
   }
@@ -71,6 +78,22 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
     out = std::move(req);
     return {};
   }
+  if (f[1] == "INVENTORY" && n == 6) {
+    req.op = Request::Inventory;
+    auto& p = req.inventory;
+    p.cluster_id = req.namespace_id;
+    req.namespace_id = 0;
+    p.role = f[2];
+    p.after = f[3];
+    uint64_t port;
+    if (!kytestore::SystemUtil::ParseUnsigned(f[4], port) || port > UINT16_MAX ||
+        !kytestore::SystemUtil::ParseUnsigned(f[5], p.limit))
+      return {Code::kInvalidArgument, "invalid inventory cursor"};
+    p.after_port = static_cast<uint16_t>(port);
+    auto status = MembershipPolicy::Validate(p);
+    if (status.ok()) out = std::move(req);
+    return status;
+  }
   if (!req.namespace_id) return {Code::kNamespaceMismatch, "missing namespace for scoped RootServer operation"};
   if (f[1] == "POLICY" && n == 8) {
     req.op = Request::Policy;
@@ -86,7 +109,7 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
     if (status.ok()) out = std::move(req);
     return status;
   }
-  if (f[1] == "META" && n == 7) {
+  if (f[1] == "META" && n == 8) {
     req.op = Request::PublishMeta;
     auto& m = req.meta;
     uint64_t port = 0;
@@ -96,6 +119,7 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
       return {Code::kInvalidArgument, "invalid MetaServer report fields"};
     m.endpoint = {std::string(f[2]), static_cast<uint16_t>(port)};
     m.instance_id = f[4];
+    m.dashboard = f[7];
     auto status = MembershipPolicy::Validate(m);
     if (status.ok()) out = std::move(req);
     return status;
@@ -117,7 +141,7 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
   r.disk_ids[0] = f[3];
   if (n == 4 && f[1] == "RESOLVE")
     req.op = Request::Resolve;
-  else if (n == 11 && f[1] == "REPORT") {
+  else if (n == 12 && f[1] == "REPORT") {
     req.op = Request::Report;
     uint64_t port;
     if (!kytestore::SystemUtil::ParseUnsigned(f[5], port) || port > UINT16_MAX ||
@@ -126,6 +150,7 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
         !kytestore::SystemUtil::ParseUnsigned(f[9], r.heartbeat_sn) || (f[10] != "0" && f[10] != "1"))
       return {Code::kInvalidArgument, "invalid numeric membership field"};
     r.endpoint = {std::string(f[4]), static_cast<uint16_t>(port)};
+    r.dashboard = f[11];
     r.attempt_id = f[8];
     r.accepts_new_groups = f[10] == "1";
     if (!req.session && r.attempt_id.empty()) return {Code::kInvalidArgument, "missing registration attempt"};
@@ -135,6 +160,15 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
     return {Code::kProtocolError, "unknown membership operation or field count"};
   out = std::move(req);
   return {};
+}
+void RootWire::EncodeInventoryReply(const Result& status, uint64_t cluster_id, size_t count, Frame& frame) {
+  EncodeFields(frame, kPrefix,
+               {"INVENTORY_REPLY", unsigned(status.code), cluster_id, count, kytestore::client::CodeName(status.code)});
+}
+void RootWire::Encode(const InventoryEntry& e, Frame& frame) {
+  EncodeFields(frame, kPrefix,
+               {"TARGET", e.node, e.disk, e.rpc.ip, e.rpc.port, e.dashboard, e.remaining_us, e.seen_us, e.access,
+                unsigned(e.accepts)});
 }
 void RootWire::Encode(const LiveDisk& d, Frame& frame) {
   EncodeFields(frame, kPrefix,

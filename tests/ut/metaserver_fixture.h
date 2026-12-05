@@ -59,7 +59,7 @@ class RootClient final : public kyte::root::RootService {
     out = {namespace_id, {}};
     return {};
   }
-  kyte::root::Result PublishMeta(const kyte::root::MetaServerReport&) override { return {}; }
+  kyte::root::Result PublishMeta(const kyte::root::ControlServiceReport&) override { return {}; }
   kyte::root::RootHeartbeatReply Report(const kyte::root::ChunkServerReport&, uint64_t) override;
   kyte::root::Result Resolve(std::string_view, std::string_view, ChunkServerEndpoint&, uint64_t,
                              uint64_t* session = nullptr) const override;

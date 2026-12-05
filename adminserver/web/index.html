@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>KyteStore · Cluster console</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="mark" aria-hidden="true">K</span>KyteStore <span class="slash">/</span>
+        <span class="muted">AdminServer</span>
+      </div>
+      <nav>
+        <a href="/">Topology</a><a id="history" hidden href="/grafana/d/kytestore-cluster/">Metrics history ↗</a>
+      </nav>
+    </header>
+    <main>
+      <section class="heading">
+        <div>
+          <h1>Cluster overview</h1>
+          <div id="stamp" class="muted" aria-live="polite">Connecting to AdminServer…</div>
+        </div>
+        <button id="refresh">Refresh view</button>
+      </section>
+      <p id="notice" role="status" hidden></p>
+      <section class="cards" aria-label="Cluster statistics">
+        <article><small>Storage nodes</small><strong id="nodes">—</strong></article>
+        <article><small>Disk leases</small><strong id="disks">—</strong><span id="disknote"></span></article>
+        <article><small>Physical space used</small><strong id="space">—</strong><span id="coverage"></span></article>
+        <article><small>Control services</small><strong id="control">—</strong></article>
+      </section>
+      <section class="panel">
+        <div class="bar">
+          <h2>Process directory</h2>
+          <div class="filters">
+            <select id="role" aria-label="Filter by role">
+              <option value="">All roles</option>
+              <option value="cs">ChunkServer</option>
+              <option value="ms">MetaServer</option>
+              <option value="rs">RootServer</option></select
+            ><input
+              id="search"
+              placeholder="Node, disk or endpoint"
+              aria-label="Filter by node, disk or endpoint"
+            />
+          </div>
+        </div>
+        <div class="scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Process / Disk</th>
+                <th>Node / RPC endpoint</th>
+                <th>Lease</th>
+                <th>Placement</th>
+                <th>Used / Usable</th>
+                <th>Last heartbeat</th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+        <p id="empty">Waiting for inventory…</p>
+        <div class="bar">
+          <small id="range"></small>
+          <div><button id="prev" disabled>Previous</button> <button id="next" disabled>Next</button></div>
+        </div>
+      </section>
+      <section id="detail" class="panel" hidden>
+        <div class="bar">
+          <div>
+            <small id="detail-role"></small>
+            <h2 id="detail-title">Process</h2>
+          </div>
+          <button id="close">Close</button>
+        </div>
+        <nav id="tabs">
+          <button data-kind="status">Queues</button><button data-kind="config">Configuration</button
+          ><button data-kind="metrics">Metrics</button><button data-kind="logs">Logs</button>
+        </nav>
+        <div id="detail-body"></div>
+        <div id="log-actions" hidden><button id="tail">Latest logs</button> <button id="older">Older logs</button></div>
+      </section>
+    </main>
+  </body>
+</html>
