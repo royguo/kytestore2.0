@@ -6,17 +6,20 @@ import re
 import select
 import secrets
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
 import time
 
-from aio_image import create_image, disk_args
+from aio_image import create_image
 from run_rootserver import TEST_SCOPE, call, wait_placement_disks, wait_ready
 
 
 def main(ut, rs, ms, cs, scenario="full"):
     disk_policy = scenario == "disk-policy"
+    # The unified runner gives single-node cases a shared identity path. Here each simulated node owns its YAML path.
+    os.environ.pop("KYTE_NODE_CONFIG_DIR", None)
     with tempfile.TemporaryDirectory(prefix="blob-cluster.") as tmp, ExitStack() as resources:
         path = Path(tmp)
 
@@ -52,7 +55,7 @@ def main(ut, rs, ms, cs, scenario="full"):
         admin_token.write_text(secrets.token_hex(16) + "\n")
         root = start("rs", [rs, "serve", "--port=0", f"--cluster-id={TEST_SCOPE}",
                             f"--disk-admin-token-file={admin_token}"])
-        port = int(watch("rs", root, r"listening 127\.0\.0\.1 (\d+)"))
+        port = int(watch("rs", root, r"listening (?:127\.0\.0\.1|0\.0\.0\.0) (\d+)"))
         wait_ready(port)
         addr = f"127.0.0.1:{port}"
         seeds = "--rootserver-endpoints=" + addr
@@ -62,7 +65,14 @@ def main(ut, rs, ms, cs, scenario="full"):
         with os.fdopen(write_end, "wb") as disconnected:
             check = subprocess.run([ms, "schema", "check", seeds], stderr=disconnected, timeout=10)
         assert check.returncode == 1, check.returncode
-        subprocess.run([ms, "schema", "apply", seeds], check=True)
+        # Exercise seed failover separately from the long writer recovery scenario.
+        with socket.socket() as unused:
+            unused.bind(("127.0.0.1", 0))
+            offline = unused.getsockname()[1]
+        seed_yaml = f"rootserver-endpoints:\n  - 127.0.0.1:{offline}\n  - {addr}\n"
+        ms_config = path / "ms.yml"
+        ms_config.write_text(f"rootserver-endpoints: [{addr}]\nlisten: 0.0.0.0\nadvertise-address: 127.0.0.1\nport: 0\n")
+        subprocess.run([ms, "schema", "apply", "--config", ms_config, f"--rootserver-endpoints=127.0.0.1:{offline},{addr}"], check=True)
         for value in ("0", "257"):
             invalid = subprocess.run([ms, "serve", seeds, "--physical-max-inflight=" + value],
                                      capture_output=True, text=True, timeout=5)
@@ -80,17 +90,24 @@ def main(ut, rs, ms, cs, scenario="full"):
             invalid = subprocess.run([ms, "serve", seeds, f"--{key}={value}"], capture_output=True, text=True, timeout=5)
             assert invalid.returncode == 2 and key in invalid.stderr, invalid
         # The takeover driver waits 30 s for a writer. Allow several physical grants after a worker or disk is stopped.
-        ms_args = [ms, "serve", "--writer-group-window=0", "--port=0", seeds, "--session-lease-ms=6000",
+        ms_args = [ms, "serve", f"--config={ms_config}", "--writer-group-window=0", "--session-lease-ms=6000",
                    "--physical-claim-lease-ms=2000",
                    "--unit-capacity-bytes=131072", "--redo-capacity-bytes=131250", "--missing-chunk-grace-ms=1200"]
         if disk_policy:
             ms_args.append("--placement-refresh-ms=100")
-        meta = start("ms", [*ms_args, "--metrics-log-interval-seconds=1"])
-        meta_port = watch("ms", meta, r"listening 127\.0\.0\.1 (\d+)")
+        # Keep the queue-based handoff and the disk-census handoff independently observable.
+        # The private-grant phase starts the census on the same disks after the forced outages end.
+        takeover_args = [*ms_args, "--inventory-interval-seconds=0", "--metrics-log-interval-seconds=1"]
+        meta = start("ms", takeover_args)
+        meta_port = watch("ms", meta, r"listening (?:127\.0\.0\.1|0\.0\.0\.0) (\d+)")
         deadline = time.monotonic() + 15
         while not call(port, ["DISCOVER", "", 0, 64])[7]:
             assert time.monotonic() < deadline and meta.poll() is None
             time.sleep(0.05)
+
+        sdk_config = path / "sdk.yml"
+        sdk_config.write_text(seed_yaml + "request-timeout-ms: 3000\n")
+        subprocess.run([ut, "--case", "configured_sdk_probe", sdk_config], check=True, timeout=10)
 
         def check_summary(name, proc, workers):
             line = watch(name, proc, r"(event=ms_performance[^\n]*)")
@@ -147,14 +164,17 @@ def main(ut, rs, ms, cs, scenario="full"):
                     data = path / f"d{i}" / "data"
                     create_image(data, 64)
                     name = f"cs{i}"
-                    proc = start(name, [cs, *disk_args(data), "--format-spdk", "--spdk-memory-mib=128", seeds,
-                                        f"--node-config-dir={node/'identity'}", f"--heartbeat-interval-seconds={1 if disk_policy else 10}"])
+                    config = path / f"{name}.yml"
+                    config.write_text(f"rootserver-endpoints: [{addr}]\nport: 0\ndisk-data-dir: {data}\n"
+                                      f"disk-meta-dir: {data.parent / 'data.meta'}\nnode-config-dir: {node / 'identity'}\n"
+                                      f"spdk-memory-mib: 128\nheartbeat-interval-seconds: {1 if disk_policy else 10}\n")
+                    proc = start(name, [cs, "--config", config, "--format-spdk"])
                     registered = watch(name, proc, r"registered (node=[0-9a-f]{32} disk=[0-9a-f]{32})")
                     node_id, disk = (field.split("=")[1] for field in registered.split())
                     expected.add((node_id, disk))
                     disk_names[disk] = name
                     disks[disk] = proc
-                assert len(disks) == disk_count
+                assert len(disks) == disk_count and len({node for node, _ in expected}) == disk_count - 1
                 wait_placement_disks(port, expected, check_live)
             elif line.startswith("POLICY "):
                 _, disk, mode = line.split()
@@ -189,10 +209,13 @@ def main(ut, rs, ms, cs, scenario="full"):
                 creating.kill()
                 creating.wait(5)
             elif line == "LOSE_WRITER":
+                # EC 8+3 with redo needs enough distinct eligible nodes again after the previous outage.
+                wait_placement_disks(port, expected, check_live)
                 writer = start("lost-writer", [ut, "--case", "blob_cluster_driver", addr, "lost-writer"], True)
-                assert select.select([writer.stdout], [], [], 20)[0]
+                writer_log = path / "lost-writer.log"
+                assert select.select([writer.stdout], [], [], 35)[0], writer_log.read_text()[-4000:]
                 arm = writer.stdout.readline().strip().split()
-                assert len(arm) == 2 and arm[0] == "ARM", arm
+                assert len(arm) == 2 and arm[0] == "ARM", (arm, writer_log.read_text()[-4000:])
                 missing = disks[arm[1]]
                 meta.send_signal(signal.SIGSTOP)
                 writer.stdin.write("continue\n")
@@ -210,9 +233,9 @@ def main(ut, rs, ms, cs, scenario="full"):
                 check_summary("ms", meta, 8)
                 meta.kill()
                 meta.wait(5)
-                meta = start("successor-ms", [*ms_args, "--physical-max-inflight=8", "--physical-claim-workers=3", "--rpc-workers=3",
-                                               "--metrics-log-interval-seconds=1"])
-                meta_port = watch("successor-ms", meta, r"listening 127\.0\.0\.1 (\d+)")
+                meta = start("successor-ms", [*takeover_args, "--physical-max-inflight=8",
+                                               "--physical-claim-workers=3", "--rpc-workers=3"])
+                meta_port = watch("successor-ms", meta, r"listening (?:127\.0\.0\.1|0\.0\.0\.0) (\d+)")
                 watch("successor-ms", meta, r"MetaServer bound namespace_id=(\d+)")
             elif line == "RETURN_FROZEN_DISK":
                 missing.send_signal(signal.SIGCONT)
@@ -226,8 +249,7 @@ def main(ut, rs, ms, cs, scenario="full"):
         # an existing RS membership entry leads to the new process immediately.
         meta.terminate()
         meta.wait(10)
-        private_args = [arg if arg != "--port=0" else f"--port={meta_port}" for arg in ms_args
-                        if not arg.startswith("--writer-group-window=")]
+        private_args = [arg for arg in ms_args if not arg.startswith("--writer-group-window=")] + [f"--port={meta_port}"]
         # A returning disk can have a failed page from the previous, longer inventory cadence.
         meta = start("private-ms", [*private_args, "--writer-group-disk-reuse=1", "--inventory-interval-seconds=1",
                                     "--metrics-log-interval-seconds=0"])

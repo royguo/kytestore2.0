@@ -273,6 +273,22 @@ class Chaos:
             self.checked(rs, ["RESOLVE", r.node, r.disk], 11)
         self.record("expired_replay")
 
+    def placement_after_failover(self):
+        # A lost full-disk heartbeat can be replayed on a peer. List and Resolve serve different consumers.
+        disk = Report(self.id(), self.id(), 31250, self.id(), period=3600)
+        token = self.checked(self.rs[0], disk.fields())[1]
+        full = replace(disk, sn=disk.sn + 1, accepts_new_groups=False)
+        self.rpc(self.rs[0], full.fields(token), drop=True)
+        self.checked(self.rs[1], full.fields(token))
+        cursor = f"{int(disk.disk,16)-1:032x}"
+        for peer in self.rs:
+            row, = self.checked(peer, ["LIST", cursor, 1])[7]
+            assert row[:6] == (disk.node, disk.disk, disk.ip, disk.port, token, False) and row[6] > 0
+            assert self.checked(peer, ["RESOLVE", disk.node, disk.disk])[3:5] == (disk.ip, disk.port)
+        self.checked(self.rs[2], replace(full, sn=full.sn+1, accepts_new_groups=True).fields(token))
+        assert self.checked(self.rs[0], ["LIST", cursor, 1])[7][0][5]
+        self.record("full_disk_recovered", disk=disk.disk, token=token)
+
     def lost_reply(self):
         r = replace(self.hot, attempt=self.id())
         self.rpc(self.rs[0], r.fields(), drop=True)
@@ -406,6 +422,7 @@ class Chaos:
 
     def run(self, owned):
         self.bootstrap()
+        self.placement_after_failover()
         self.expiry_replay()
         self.lost_reply()
         if owned:

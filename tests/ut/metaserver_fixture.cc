@@ -10,6 +10,10 @@
 #include "kyte/protocol/uaw_redo.h"
 
 namespace kytestore::tests::meta_fixture {
+void RequireCatalogSuccess(const Status& status) {
+  if (!status.ok()) throw std::runtime_error("catalog " + std::to_string(status.code) + ": " + status.message);
+}
+
 void Faults::Once(std::string site, kytestore_status_t code) {
   std::lock_guard lock(mutex_);
   once_[std::move(site)] = code;

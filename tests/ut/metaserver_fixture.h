@@ -10,6 +10,7 @@
 
 namespace kytestore::tests::meta_fixture {
 using namespace kyte::meta;
+void RequireCatalogSuccess(const Status& status);
 
 // A cold ID-range refill can win a row after a SERIALIZABLE transaction took its snapshot.
 // Retry only this native PostgreSQL conflict. Callers capture a single operation ID across attempts.
