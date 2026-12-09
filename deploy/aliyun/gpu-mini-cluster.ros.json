@@ -1,0 +1,97 @@
+{
+  "ROSTemplateFormatVersion": "2015-09-01",
+  "Description": "Four private inference hosts for a shared KV cache. Each has an NVIDIA L20 48 GB, 16 vCPUs, 128 GiB RAM and a 16 Gbit/s baseline VPC link.",
+  "Parameters": {
+    "ZoneId": {"Type": "String", "Default": "cn-hangzhou-j"},
+    "ImageId": {"Type": "String", "Default": "ubuntu_24_04_x64_20G_alibase_20261123.vhd"},
+    "AutoReleaseTime": {
+      "Type": "String",
+      "AllowedPattern": "[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z",
+      "Description": "ECS release deadline in UTC, formatted as YYYY-MM-DDThh:mm:ssZ."
+    }
+  },
+  "Resources": {
+    "Vpc": {
+      "Type": "ALIYUN::ECS::VPC",
+      "Properties": {"VpcName": "kytestore-gpu-lab", "CidrBlock": "172.27.0.0/16"}
+    },
+    "Subnet": {
+      "Type": "ALIYUN::ECS::VSwitch",
+      "Properties": {"VpcId": {"Ref": "Vpc"}, "ZoneId": {"Ref": "ZoneId"}, "CidrBlock": "172.27.1.0/24"}
+    },
+    "PeerGroup": {
+      "Type": "ALIYUN::ECS::SecurityGroup",
+      "Properties": {
+        "VpcId": {"Ref": "Vpc"},
+        "SecurityGroupIngress": [{"IpProtocol": "tcp", "PortRange": "1/65535", "SourceCidrIp": "172.27.1.0/24"}]
+      }
+    },
+    "StorageNodes": {
+      "Type": "ALIYUN::ECS::InstanceGroup",
+      "Properties": {
+        "MaxAmount": 3,
+        "Tags": [{"Key": "kytestore-role", "Value": "storage"}],
+        "InstanceType": "ecs.gn8is.4xlarge",
+        "InstanceChargeType": "PostPaid",
+        "SpotStrategy": "NoSpot",
+        "ZoneId": {"Ref": "ZoneId"},
+        "ImageId": {"Ref": "ImageId"},
+        "AutoReleaseTime": {"Ref": "AutoReleaseTime"},
+        "VpcId": {"Ref": "Vpc"},
+        "VSwitchId": {"Ref": "Subnet"},
+        "SecurityGroupId": {"Ref": "PeerGroup"},
+        "AllocatePublicIP": false,
+        "InternetMaxBandwidthOut": 0,
+        "SystemDiskCategory": "cloud_essd",
+        "SystemDiskPerformanceLevel": "PL1",
+        "SystemDiskSize": 128,
+        "DiskMappings": [{"Category": "elastic_ephemeral_disk_premium", "Size": "1024"}]
+      }
+    },
+    "MetadataNode": {
+      "Type": "ALIYUN::ECS::InstanceGroup",
+      "Properties": {
+        "MaxAmount": 1,
+        "Tags": [{"Key": "kytestore-role", "Value": "metadata"}],
+        "InstanceType": "ecs.gn8is.4xlarge",
+        "InstanceChargeType": "PostPaid",
+        "SpotStrategy": "NoSpot",
+        "ZoneId": {"Ref": "ZoneId"},
+        "ImageId": {"Ref": "ImageId"},
+        "AutoReleaseTime": {"Ref": "AutoReleaseTime"},
+        "VpcId": {"Ref": "Vpc"},
+        "VSwitchId": {"Ref": "Subnet"},
+        "SecurityGroupId": {"Ref": "PeerGroup"},
+        "AllocatePublicIP": false,
+        "InternetMaxBandwidthOut": 0,
+        "SystemDiskCategory": "cloud_essd",
+        "SystemDiskPerformanceLevel": "PL1",
+        "SystemDiskSize": 128
+      }
+    }
+  },
+  "Outputs": {
+    "InstanceIds": {
+      "Description": "Install the inference stack and KV cache adapter on every instance.",
+      "Value": [
+        {"Fn::Select": [0, {"Fn::GetAtt": ["StorageNodes", "InstanceIds"]}]},
+        {"Fn::Select": [1, {"Fn::GetAtt": ["StorageNodes", "InstanceIds"]}]},
+        {"Fn::Select": [2, {"Fn::GetAtt": ["StorageNodes", "InstanceIds"]}]},
+        {"Fn::Select": [0, {"Fn::GetAtt": ["MetadataNode", "InstanceIds"]}]}
+      ]
+    },
+    "PrivateIps": {
+      "Description": "Private inference addresses in the same order as InstanceIds.",
+      "Value": [
+        {"Fn::Select": [0, {"Fn::GetAtt": ["StorageNodes", "PrivateIps"]}]},
+        {"Fn::Select": [1, {"Fn::GetAtt": ["StorageNodes", "PrivateIps"]}]},
+        {"Fn::Select": [2, {"Fn::GetAtt": ["StorageNodes", "PrivateIps"]}]},
+        {"Fn::Select": [0, {"Fn::GetAtt": ["MetadataNode", "PrivateIps"]}]}
+      ]
+    },
+    "StoragePrivateIps": {"Value": {"Fn::GetAtt": ["StorageNodes", "PrivateIps"]}},
+    "MetadataPrivateIp": {"Value": {"Fn::Select": [0, {"Fn::GetAtt": ["MetadataNode", "PrivateIps"]}]}},
+    "RootServerEndpoint": {"Value": {"Fn::Join": [":", [{"Fn::Select": [0, {"Fn::GetAtt": ["MetadataNode", "PrivateIps"]}]}, "9700"]]}},
+    "CacheReplicaCount": {"Description": "Explicit replica_count for each KV cache Blob created by the adapter.", "Value": 2}
+  }
+}

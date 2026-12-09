@@ -1,0 +1,6 @@
+#!/bin/sh
+set -eu
+bin=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+engine="$bin/fio_kytestore_@kind@.so"
+if test ! -f "$engine"; then engine="$bin/../@CMAKE_INSTALL_LIBDIR@/fio_kytestore_@kind@.so"; fi
+exec "$bin/kytestore-fio" --ioengine="$engine" "$@"

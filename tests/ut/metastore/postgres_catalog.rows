@@ -1,0 +1,94 @@
+# PostgreSQL catalog projection for the installed RootServer and MetaServer schema.
+# C rows are columns in ordinal order. I rows are indexes. Boolean cells use the driver text representation.
+kyte_schema_versions|C|component|bytea|1||octet_length(component) <= 64|1|
+kyte_schema_versions|C|version|bigint|1||version >= 0 AND version <= '4294967295'::bigint|1|
+kyte_schema_versions|I|kyte_schema_versions_pkey|1|1|component|1|
+ms_id_allocator|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+ms_id_allocator|C|id_kind|smallint|1||id_kind >= 0 AND id_kind <= 255|1|
+ms_id_allocator|C|reserved_through|numeric(20,0)|1||reserved_through >= 0::numeric AND reserved_through <= '18446744073709551615'::numeric|1|
+ms_id_allocator|I|ms_id_allocator_pkey|1|1|cluster_id,id_kind|1|
+ms_records|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+ms_records|C|record_key|bytea|1||octet_length(record_key) <= 1041|1|
+ms_records|C|body|bytea|1||octet_length(body) <= 16777215|1|
+ms_records|I|ms_records_pkey|1|1|cluster_id,record_key|1|
+ms_task_catalog_maintenance|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+ms_task_catalog_maintenance|C|action|smallint|1||action >= 0 AND action <= 255|1|
+ms_task_catalog_maintenance|C|owner_id|numeric(20,0)|1||owner_id >= 0::numeric AND owner_id <= '18446744073709551615'::numeric|1|
+ms_task_catalog_maintenance|C|subject_id|numeric(20,0)|1||subject_id >= 0::numeric AND subject_id <= '18446744073709551615'::numeric|1|
+ms_task_catalog_maintenance|C|available_at_us|numeric(20,0)|1||available_at_us >= 0::numeric AND available_at_us <= '18446744073709551615'::numeric|1|
+ms_task_catalog_maintenance|C|progress|numeric(20,0)|1||progress >= 0::numeric AND progress <= '18446744073709551615'::numeric|1|
+ms_task_catalog_maintenance|I|ms_task_catalog_maintenance_due|0|0|cluster_id,action,available_at_us,owner_id,subject_id|1|
+ms_task_catalog_maintenance|I|ms_task_catalog_maintenance_pkey|1|1|cluster_id,action,owner_id,subject_id|1|
+ms_task_chunk_lifecycle|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|task_id|numeric(20,0)|1||task_id >= 0::numeric AND task_id <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|blob_id|numeric(20,0)|1||blob_id >= 0::numeric AND blob_id <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|group_id|numeric(20,0)|1||group_id >= 0::numeric AND group_id <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|action|smallint|1||action >= 0 AND action <= 255|1|
+ms_task_chunk_lifecycle|C|decision_revision|numeric(20,0)|1||decision_revision >= 0::numeric AND decision_revision <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|placement_revision|numeric(20,0)|1||placement_revision >= 0::numeric AND placement_revision <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|unit_id|numeric(20,0)|1||unit_id >= 0::numeric AND unit_id <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|slot|integer|1||slot >= 0 AND slot <= 65535|1|
+ms_task_chunk_lifecycle|C|node_id|bytea|1||octet_length(node_id) <= 255|1|
+ms_task_chunk_lifecycle|C|disk_id|bytea|1||octet_length(disk_id) <= 32|1|
+ms_task_chunk_lifecycle|C|unique_id|numeric(20,0)|1||unique_id >= 0::numeric AND unique_id <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|available_at_us|numeric(20,0)|0||available_at_us >= 0::numeric AND available_at_us <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|claim_generation|numeric(20,0)|1||claim_generation >= 0::numeric AND claim_generation <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|claim_owner|bytea|1||octet_length(claim_owner) <= 255|1|
+ms_task_chunk_lifecycle|C|failure_count|bigint|1||failure_count >= 0 AND failure_count <= '4294967295'::bigint|1|
+ms_task_chunk_lifecycle|C|last_error|bigint|1||last_error >= 0 AND last_error <= '4294967295'::bigint|1|
+ms_task_chunk_lifecycle|C|target_failed_since_us|numeric(20,0)|1||target_failed_since_us >= 0::numeric AND target_failed_since_us <= '18446744073709551615'::numeric|1|
+ms_task_chunk_lifecycle|C|claim_bucket|smallint|1||claim_bucket >= 0 AND claim_bucket <= 255|1|
+ms_task_chunk_lifecycle|C|awaiting_reconciliation|smallint|1||awaiting_reconciliation >= 0 AND awaiting_reconciliation <= 255|1|
+ms_task_chunk_lifecycle|C|payload|bytea|1||octet_length(payload) <= 16777215|1|
+ms_task_chunk_lifecycle|I|ms_task_chunk_lifecycle_disk_groups|0|0|cluster_id,disk_id,group_id|1|
+ms_task_chunk_lifecycle|I|ms_task_chunk_lifecycle_due|0|0|cluster_id,available_at_us,task_id|1|available_at_us IS NOT NULL
+ms_task_chunk_lifecycle|I|ms_task_chunk_lifecycle_group|0|0|cluster_id,blob_id,group_id,task_id|1|
+ms_task_chunk_lifecycle|I|ms_task_chunk_lifecycle_group_due|0|0|cluster_id,claim_bucket,available_at_us,task_id|1|available_at_us IS NOT NULL
+ms_task_chunk_lifecycle|I|ms_task_chunk_lifecycle_pkey|1|1|cluster_id,task_id|1|
+ms_task_gc|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+ms_task_gc|C|object_kind|smallint|1||object_kind >= 0 AND object_kind <= 255|1|
+ms_task_gc|C|object_id|numeric(20,0)|1||object_id >= 0::numeric AND object_id <= '18446744073709551615'::numeric|1|
+ms_task_gc|C|available_at_us|numeric(20,0)|1||available_at_us >= 0::numeric AND available_at_us <= '18446744073709551615'::numeric|1|
+ms_task_gc|C|progress|numeric(20,0)|1||progress >= 0::numeric AND progress <= '18446744073709551615'::numeric|1|
+ms_task_gc|I|ms_task_gc_due|0|0|cluster_id,available_at_us,object_id,object_kind|1|
+ms_task_gc|I|ms_task_gc_pkey|1|1|cluster_id,object_kind,object_id|1|
+rs_attempts|C|session|bigint|1|a||1|
+rs_attempts|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+rs_attempts|C|attempt_id|bytea|1||octet_length(attempt_id) = 16|1|
+rs_attempts|C|disk_id|bytea|1||octet_length(disk_id) = 16|1|
+rs_attempts|I|rs_attempts_by_attempt|1|0|cluster_id,attempt_id|1|
+rs_attempts|I|rs_attempts_pkey|1|1|session|1|
+rs_clusters|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+rs_clusters|I|rs_clusters_pkey|1|1|cluster_id|1|
+rs_disks|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+rs_disks|C|disk_id|bytea|1||octet_length(disk_id) = 16|1|
+rs_disks|C|node_id|bytea|1||octet_length(node_id) = 16|1|
+rs_disks|C|ip|bytea|0||octet_length(ip) <= 15|1|
+rs_disks|C|port|integer|0||port >= 0 AND port <= 65535|1|
+rs_disks|C|session|numeric(20,0)|1||session >= 0::numeric AND session <= '18446744073709551615'::numeric|1|
+rs_disks|C|renewals|numeric(20,0)|1||renewals >= 0::numeric AND renewals <= '18446744073709551615'::numeric|1|
+rs_disks|C|heartbeat_sn|numeric(20,0)|1||heartbeat_sn >= 0::numeric AND heartbeat_sn <= '18446744073709551615'::numeric|1|
+rs_disks|C|period_s|bigint|1||period_s >= 0 AND period_s <= '4294967295'::bigint|1|
+rs_disks|C|expires_us|numeric(20,0)|1||expires_us >= 0::numeric AND expires_us <= '18446744073709551615'::numeric|1|
+rs_disks|C|accepts_new_groups|smallint|1||accepts_new_groups >= 0 AND accepts_new_groups <= 255|1|
+rs_disks|C|access_mode|smallint|1||access_mode >= 0 AND access_mode <= 255|1|
+rs_disks|C|access_revision|numeric(20,0)|1||access_revision >= 0::numeric AND access_revision <= '18446744073709551615'::numeric|1|
+rs_disks|C|access_fence_us|numeric(20,0)|1||access_fence_us >= 0::numeric AND access_fence_us <= '18446744073709551615'::numeric|1|
+rs_disks|C|dashboard|bytea|1||octet_length(dashboard) <= 54|1|
+rs_disks|I|rs_disks_by_access|0|0|cluster_id,access_mode,disk_id|1|
+rs_disks|I|rs_disks_by_endpoint|1|0|cluster_id,ip,port|1|
+rs_disks|I|rs_disks_by_node|0|0|cluster_id,node_id,disk_id|1|
+rs_disks|I|rs_disks_pkey|1|1|cluster_id,disk_id|1|
+rs_nodes|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+rs_nodes|C|node_id|bytea|1||octet_length(node_id) = 16|1|
+rs_nodes|I|rs_nodes_pkey|1|1|cluster_id,node_id|1|
+rs_services|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+rs_services|C|role|bytea|1||octet_length(role) <= 2|1|
+rs_services|C|dashboard|bytea|1||octet_length(dashboard) <= 54|1|
+rs_services|C|ip|bytea|1||octet_length(ip) <= 15|1|
+rs_services|C|port|integer|1||port >= 0 AND port <= 65535|1|
+rs_services|C|instance_id|bytea|1||octet_length(instance_id) = 16|1|
+rs_services|C|heartbeat_sn|numeric(20,0)|1||heartbeat_sn >= 0::numeric AND heartbeat_sn <= '18446744073709551615'::numeric|1|
+rs_services|C|period_s|bigint|1||period_s >= 0 AND period_s <= '4294967295'::bigint|1|
+rs_services|C|expires_us|numeric(20,0)|1||expires_us >= 0::numeric AND expires_us <= '18446744073709551615'::numeric|1|
+rs_services|I|rs_services_pkey|1|1|cluster_id,role,ip,port|1|

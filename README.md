@@ -1,0 +1,181 @@
+# KyteStore
+
+[![Basic and mock unit tests on main](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/ci.yml?query=branch%3Amain+event%3Apush)
+[![Changed-line coverage gate on main](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml/badge.svg?branch=main&event=push)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
+[![Last measured overall core C/C++ line coverage on main](https://raw.githubusercontent.com/royguo/kytestore2.0/coverage-badges/core-line-coverage.svg)](https://github.com/royguo/kytestore2.0/actions/workflows/coverage.yml?query=branch%3Amain+event%3Apush)
+
+KyteStore is a plugin-first, general-purpose distributed BLOB storage system that can power your database, object store, and more.
+
+**NOTE:**
+- KyteStore (2.0) is a rewrite of the existing commercial product KyteStore 1.0 via AI-assisted coding.
+- KyteStore is currently under active development, and all contributions are welcome.
+- KyteStore is currently **NOT production ready**, please use it with caution.
+
+[Get started](#build-from-source) · [C and C++ SDK guide](docs/design/sdk.md) · [Release notes](releases/README.md)
+
+## Features
+
+- **Plugin First.** Plugins build on the public Blob C API, directly or through its C++ wrapper. This lets adapters expose database or object-storage APIs while sharing the same Blob I/O path. [SDK plugin design](docs/design/sdk.md#sdk-plugins)
+- **Append-only Blobs.** Append bytes, read one or more ranges by absolute offset, and publish the latest length with `Sync` or `Close`. The C11, C++17 and Java 17 SDKs support synchronous and asynchronous data I/O.
+- **Replication and erasure coding.** Choose the replica count or Reed–Solomon geometry per Blob. `EC_UAW` protects partial stripes with replicated redo and accepts byte-granular appends. `EC_AW` accepts full stripes. [Protection modes](docs/design/sdk.md#redundancy-at-blob-creation)
+- **Local SSD read cache.** SDK handles can share a bounded, checksum-verified cache for repeated Blob reads. [Configure the Chunk cache](docs/guides/sdk-chunk-cache.md)
+- **Zero-copy I/O.** ChunkFS shares DMA-backed pages with the RPC path for eligible transfers. CRC32C protects RPC payloads and stored pages. [Chunk layout](docs/design/chunk-layout.md)
+- **Run-to-completion with SPDK.** One ChunkServer serves each disk. Photon coroutines submit I/O and handle SPDK completions on the disk's owner thread. The standard Linux configuration uses SPDK blobstore over direct AIO. [Storage configuration](docs/design/build.md#chunkserver-storage-target)
+
+## Architecture
+
+![Applications access the Blob SDK through C11, C++17 or JNI. The SDK extension points are RocksDB, KV Cache API and FS. RootServer and MetaServer share a MetaStore. Its backends are labeled PostgreSQL, MySQL and FoundationDB. The SDK sends data directly to one ChunkServer process per disk.](assets/kytestore-architecture.png)
+
+C applications call the public ABI in `libkytestore_sdk`. The C++17 wrapper and Java 17 JNI binding use the same ABI. [SDK interface](docs/design/sdk.md#blob-interface) · [Java SDK guide](docs/guides/java-sdk.md)
+
+The RocksDB plugin opens the same logical database directory from one Primary and multiple read-only Secondary processes. It builds separately against an installed KyteStore SDK. The diagram also shows SDK extension points for a KV Cache API and distributed filesystems. [RocksDB user guide](docs/guides/plugin-rocksdb.md)
+
+The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. [System design and guides](docs/design/README.md)
+
+Each physical cluster has one stable 64-bit `cluster_id`. RootServer publishes it to MetaServer, ChunkServer and the SDK. Within that cluster, applications choose a business namespace by numeric ID. A Blob ID encodes the cluster ID (64 bits), namespace ID (16 bits) and a sequence reserved by MetaServer (48 bits).
+
+RootServer keeps membership and MetaServer keeps the Blob catalog in MetaStore. See the [MetaStore configuration](docs/design/metastore.md) for server backend selection.
+
+## Blob namespaces
+
+Every cluster starts with namespace `default` (ID `1`). Omitting the namespace ID selects it. Two applications can use the same Blob name in different namespaces. With `blob_tool` on your path and `KYTE_ROOTSERVER_ENDPOINTS` set, create a namespace before using its ID.
+
+```sh
+blob_tool namespace-create --namespace-id 42 --name orders --description "Order events"
+blob_tool create --namespace-id 42 --name events/today --capacity 1048576
+blob_tool lookup --namespace-id 42 --name events/today
+blob_tool list --namespace-id 42 --prefix events/
+blob_tool list --prefix events/
+blob_tool namespace-list
+```
+
+The first `list` reads namespace 42. The second reads only `default`. An empty prefix lists every live binding in the selected namespace. `namespace-list` shows the ID, current name, soft-deletion flag and description. Renaming preserves the ID. Soft deletion preserves the namespace, its existing Blobs and the ability to create a late Blob using its ID. [Namespace usage and cluster topology](docs/guides/blob-namespaces.md)
+
+## Benchmarks
+
+The local MetaStore comparison runs the same MetaServer operations on PostgreSQL and FoundationDB. The measurements include Blob creation, map reads, writer publication and Seal processing. [Single-host measurements](docs/benchmarks/single/2026-12-06-metastore.md)
+
+### EC_UAW mini-cluster
+
+| Role | Alibaba Cloud instances | Deployment |
+|---|---|---|
+| Storage | 8 × `ecs.i5.2xlarge` (8 vCPU, 64 GiB each) | One ChunkServer per local NVMe SSD, 20 Gbit/s per host |
+| Clients | 4 × `ecs.c9ae.24xlarge` (96 vCPU, 192 GiB each) | 4 clients × 4 SDKs, 50 Gbit/s per host |
+| Control | 1 × `ecs.g8i.4xlarge` (16 vCPU, 64 GiB) | RootServer, MetaServer and PostgreSQL on tmpfs |
+
+With EC_UAW 4+2 and 512 KiB I/O, the four clients sustained **8.631 GiB/s sequential append** and **15.919 GiB/s random read** over separate five-minute windows. A fresh-SDK read replay reached **15.779 GiB/s**. [Full report (2026-12-05)](docs/benchmarks/mini-cluster/2026-12-05-013753-CST.md) · [Reproduce the benchmark](docs/design/aliyun-lab.md) · [Local workloads](tests/README.md#benchmarks) · [Packaged workload examples](tools/bench_tool/README.md)
+
+## Build from source
+
+From the repository root on Linux, use `build.sh` to create a release package in `output/`. The default toolchain is Clang with libc++. [One-time dependency setup](docs/design/build.md#prepare-a-linux-build)
+
+```sh
+./build.sh --jobs 8
+```
+
+To include the Java JAR, Maven POM and JNI library in the SDK package, use `./build.sh --bindings=java` with a Linux JDK 17 or newer.
+
+For a local installation, choose a prefix and use it for the single-node quickstart.
+
+```sh
+export KYTESTORE_PREFIX="$HOME/.local/kytestore"
+./build.sh --install-only --output "$KYTESTORE_PREFIX"
+"$KYTESTORE_PREFIX/bin/chunk_tools" --version
+```
+
+Daily builds run the full local test suite with PostgreSQL, Photon and SPDK before packaging. GitHub requires basic and mock unit tests to cover at least 90% of added or modified executable core C/C++ lines in `src/` and `include/`. The coverage check also reports the overall percentage for that scope. [Test and coverage guide](tests/README.md#hosted-coverage)
+
+Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.md#relocatable-linux-bundle)
+
+## Build plugins
+
+After `./build.sh` has produced the SDK, build RocksDB from the repository root with one command.
+
+```sh
+./build_plugins.sh --plugin rocksdb
+```
+
+The script uses `output/release/sdk/`, or `output/debug/sdk/` when only a debug SDK is present. It initializes the pinned plugin dependencies on first use, runs the plugin tests and writes the versioned archive and its SHA-256 file to `output/rocksdb/`. The package includes `db_bench`, `ldb` and `sst_dump`. Use `kyte-rocksdb-admin` to run read-only inspections against a live logical database. Pass `--sdk PREFIX` to select another SDK. Use `./build_plugins.sh --plugin rocksdb --help` for the remaining options. [Operator commands](plugin/rocksdb/README.md#operator-tools) · [Run the Primary and Secondary example](plugin/rocksdb/examples/README.md)
+
+The Primary and each Secondary open the same directory in the same business namespace. An open can register a missing namespace from its numeric ID and display name. Omitting the namespace selects `default` (ID 1). The SDKs resolve file locations through the control plane and read or write file bytes directly on the ChunkServers. [Open a database in a business namespace](docs/guides/plugin-rocksdb.md#choose-a-business-namespace)
+
+![RocksDB clients use the Blob SDK for RootServer discovery, MetaServer routing and direct I/O on three KyteStore storage nodes.](docs/guides/images/rocksdb-plugin-architecture.png)
+
+## Deploy a single-node cluster
+
+Point RS and MS at an existing FoundationDB cluster and use a filesystem that supports direct I/O for CS. PostgreSQL is available through an explicit backend setting. The quickstart creates the service schemas, starts all three servers and reads back a single-replica Blob. [Single-node quickstart](docs/design/quickstart.md)
+
+Inspect a running service's queues, settings and logs through its management port. [Open a server dashboard](docs/guides/process-dashboard.md) · [Deploy the cluster console](docs/guides/cluster-admin.md)
+
+For an Alibaba Cloud benchmark, run `python3 deploy/aliyun/lab.py init` once, then `python3 deploy/aliyun/lab.py bench`. Review the mini-cluster price and time limit, and retrieve the Blob I/O results from OSS. [Cloud test lab](docs/design/aliyun-lab.md)
+
+Give the SDK, MS and CS the RootServer seeds for one cluster. The SDK accepts C or C++ options or a YAML file. All three servers accept startup flags and per-role YAML files. RS can optionally register itself with a Consul agent after its metastore is ready. The packages include configuration examples under `share/kytestore/examples/`. [Service discovery and startup configuration](docs/design/service-discovery.md)
+
+```sh
+export PATH="$KYTESTORE_PREFIX/bin:$KYTESTORE_PREFIX/tools:$PATH"
+```
+
+### Asynchronous random read
+
+This example reads two random bytes from an existing Blob with one `MultiPReadAsync` call. Link `KyteStore::sdk` and pass a RootServer address and Blob name. [Build and run the C and C++ examples](docs/design/sdk-examples.md#build-and-run)
+
+<details>
+<summary>Complete C++17 example</summary>
+
+```cpp
+#include <kytestore/cpp/sdk.h>
+
+#include <future>
+#include <iostream>
+#include <random>
+#include <utility>
+
+class Completion final : public kytestore::BlobCompletion {
+ public:
+  std::promise<kytestore::Status> result;
+  void Done(kytestore::Status status) noexcept override {
+    auto signal = std::move(result);
+    signal.set_value(std::move(status));
+  }
+};
+
+int main(int argc, char** argv) {
+  if (argc != 3) return 2;
+  kytestore::Sdk sdk;
+  kytestore::BlobId id{};
+  kytestore::BlobStat stat{};
+  kytestore::BlobHandle reader;
+  auto s = sdk.Initialize({argv[1]});
+  if (s.ok()) s = sdk.LookupBlobId(argv[2], id);
+  if (s.ok()) s = sdk.StatBlob(id, stat);
+  if (s.ok()) s = sdk.OpenBlob(id, kytestore::BlobOpenMode::ReadOnly, reader);
+  if (!s.ok()) return 1;
+  if (stat.first_valid_offset == stat.used_size_bytes) return 0;
+
+  std::random_device rng;
+  std::uniform_int_distribution<uint64_t> pick(stat.first_valid_offset, stat.used_size_bytes - 1);
+  unsigned char bytes[2]{};
+  kytestore::BlobReadRange ranges[] = {{pick(rng), &bytes[0], 1, 0, {}}, {pick(rng), &bytes[1], 1, 0, {}}};
+  Completion done;
+  auto finished = done.result.get_future();
+  s = reader.MultiPReadAsync(ranges, 2, done);
+  if (!s.ok()) return 1;  // Only admitted requests deliver a callback.
+  if (!finished.get().ok()) return 1;
+  for (size_t i = 0; i < 2; ++i) {
+    if (ranges[i].bytes_read != 1) return 1;  // The retained range may have changed since StatBlob.
+    std::cout << ranges[i].offset << ' ' << static_cast<unsigned>(bytes[i]) << '\n';
+  }
+}
+```
+
+</details>
+
+## Limitations
+
+A Blob has one active writer, a name of 1–1,024 bytes and up to 128 GiB of retained data. An Append or PRead accepts up to 64 MiB. MultiPRead accepts up to 128 ranges totaling 64 MiB. [SDK contracts](docs/design/sdk.md)
+
+## Contributing
+
+We welcome bug reports, reproducible workloads and focused pull requests. [Contribution guide](CONTRIBUTING.md) · [Issues](https://github.com/royguo/kytestore2.0/issues)
+
+KyteStore is licensed under AGPL-3.0-only. [License](LICENSE) · [Third-party notices](THIRD_PARTY.md)

@@ -1,0 +1,9 @@
+# Add the reachable RootServer seeds for one cluster. Other settings use the SDK defaults.
+rootserver-endpoints:
+  - "127.0.0.1:9700"
+
+# Optional ephemeral SSD read cache. Set both directory and capacity to enable it.
+# chunk-cache-dir: /mnt/local-ssd/kytestore
+# chunk-cache-capacity-bytes: 10737418240
+# chunk-cache-block-bytes: 8388608
+# chunk-cache-policy: lru

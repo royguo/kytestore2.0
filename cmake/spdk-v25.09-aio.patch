@@ -1,0 +1,123 @@
+--- a/module/bdev/aio/bdev_aio.c
++++ b/module/bdev/aio/bdev_aio.c
+@@ -122,14 +122,8 @@
+ 
+ 	fd = open(disk->filename, io_flag | O_DIRECT);
+ 	if (fd < 0) {
+-		/* Try without O_DIRECT for non-disk files */
+-		fd = open(disk->filename, io_flag);
+-		if (fd < 0) {
+-			SPDK_ERRLOG("open() failed (file:%s), errno %d: %s\n",
+-				    disk->filename, errno, spdk_strerror(errno));
+-			disk->fd = -1;
+-			return -1;
+-		}
++		disk->fd = -1;
++		return -errno;
+ 	}
+ 
+ 	disk->fd = fd;
+@@ -208,9 +202,12 @@
+ {
+ 	struct iocb *iocb = &aio_task->iocb;
+ 	struct bdev_aio_io_channel *aio_ch = spdk_io_channel_get_ctx(ch);
++	int rc;
+ 
+ 	if (type == SPDK_BDEV_IO_TYPE_READ) {
+ 		io_prep_preadv(iocb, fdisk->fd, iov, iovcnt, offset);
++	} else if (type == SPDK_BDEV_IO_TYPE_FLUSH) {
++		io_prep_fsync(iocb, fdisk->fd);
+ 	} else {
+ 		io_prep_pwritev(iocb, fdisk->fd, iov, iovcnt, offset);
+ 	}
+@@ -220,14 +217,15 @@
+ 	}
+ 	iocb->data = aio_task;
+ #if defined(RWF_NOWAIT) && defined(SPDK_CONFIG_AIO_HAVE_RW_FLAGS)
+-	if (fdisk->use_nowait) {
++	if (type != SPDK_BDEV_IO_TYPE_FLUSH && fdisk->use_nowait) {
+ 		iocb->aio_rw_flags = RWF_NOWAIT;
+ 	}
+ #endif
+ 	aio_task->len = nbytes;
+ 	aio_task->ch = aio_ch;
+ 
+-	return io_submit(aio_ch->io_ctx, 1, &iocb);
++	rc = io_submit(aio_ch->io_ctx, 1, &iocb);
++	return rc == 1 ? 0 : (rc < 0 ? rc : -EIO);
+ }
+ #endif
+ 
+@@ -249,7 +247,7 @@
+ 
+ 	rc = bdev_aio_submit_io(type, fdisk, ch, aio_task, iov, iovcnt, nbytes, offset);
+ 	if (spdk_unlikely(rc < 0)) {
+-		if (rc == -EAGAIN) {
++		if (rc == -EAGAIN && type != SPDK_BDEV_IO_TYPE_FLUSH) {
+ 			spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), SPDK_BDEV_IO_STATUS_NOMEM);
+ 		} else {
+ 			spdk_bdev_io_complete_aio_status(spdk_bdev_io_from_ctx(aio_task), rc);
+@@ -261,8 +259,9 @@
+ }
+ 
+ static void
+-bdev_aio_flush(struct file_disk *fdisk, struct bdev_aio_task *aio_task)
+-{
++bdev_aio_flush(struct file_disk *fdisk, struct spdk_io_channel *ch, struct bdev_aio_task *aio_task)
++{
++#ifdef __FreeBSD__
+ 	int rc = fsync(fdisk->fd);
+ 
+ 	if (rc == 0) {
+@@ -270,6 +269,9 @@
+ 	} else {
+ 		spdk_bdev_io_complete_aio_status(spdk_bdev_io_from_ctx(aio_task), -errno);
+ 	}
++#else
++	bdev_aio_rw(SPDK_BDEV_IO_TYPE_FLUSH, fdisk, ch, aio_task, NULL, 0, 0, 0);
++#endif
+ }
+ 
+ #ifndef __FreeBSD__
+@@ -478,7 +480,7 @@
+ 			 */
+ 			res = (int)events[i].res;
+ 			if (res < 0) {
+-				if (res == -EAGAIN) {
++				if (res == -EAGAIN && aio_task->iocb.aio_lio_opcode != IO_CMD_FSYNC) {
+ 					spdk_bdev_io_complete(spdk_bdev_io_from_ctx(aio_task), SPDK_BDEV_IO_STATUS_NOMEM);
+ 				} else {
+ 					SPDK_ERRLOG("failed to complete aio: rc %"PRId64"\n", events[i].res);
+@@ -642,7 +644,7 @@
+ 		return 0;
+ 
+ 	case SPDK_BDEV_IO_TYPE_FLUSH:
+-		bdev_aio_flush((struct file_disk *)bdev_io->bdev->ctxt,
++		bdev_aio_flush((struct file_disk *)bdev_io->bdev->ctxt, ch,
+ 			       (struct bdev_aio_task *)bdev_io->driver_ctx);
+ 		return 0;
+ 
+@@ -935,9 +937,9 @@
+ 		goto error_return;
+ 	}
+ 
+-	if (bdev_aio_open(fdisk)) {
+-		SPDK_ERRLOG("Unable to open file %s. fd: %d errno: %d\n", filename, fdisk->fd, errno);
+-		rc = -errno;
++	rc = bdev_aio_open(fdisk);
++	if (rc != 0) {
++		SPDK_ERRLOG("O_DIRECT open failed for %s: %s\n", filename, spdk_strerror(-rc));
+ 		goto error_return;
+ 	}
+ 
+--- a/module/blob/bdev/blob_bdev.c
++++ b/module/blob/bdev/blob_bdev.c
+@@ -59,7 +59,7 @@
+ 	if (success) {
+ 		bserrno = 0;
+ 	} else {
+-		bserrno = -EIO;
++		spdk_bdev_io_get_aio_status(bdev_io, &bserrno);
+ 	}
+ 	cb_args->cb_fn(cb_args->channel, cb_args->cb_arg, bserrno);
+ 	spdk_bdev_free_io(bdev_io);

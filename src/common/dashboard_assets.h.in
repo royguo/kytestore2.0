@@ -1,0 +1,5 @@
+#pragma once
+#include <string_view>
+namespace kyte::dashboard {
+inline constexpr std::string_view kDashboardHtml = R"KYTEDASH(@KYTE_DASHBOARD_HTML@)KYTEDASH";
+}  // namespace kyte::dashboard

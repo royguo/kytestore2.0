@@ -1,0 +1,11 @@
+# Standalone configuration for minimal images that use the built-in default provider.
+openssl_conf = kytestore_init
+
+[kytestore_init]
+providers = kytestore_providers
+
+[kytestore_providers]
+default = kytestore_default
+
+[kytestore_default]
+activate = 1

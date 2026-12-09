@@ -1,0 +1,323 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <new>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "kytestore/cpp/blob_types.h"
+#include "kytestore/cpp/status.h"
+
+namespace kytestore {
+using BlobAppendResult = kytestore_blob_append_result_t;
+using BlobReadRange = kytestore_blob_read_range_t;
+
+enum class BlobOpenMode : uint32_t { ReadOnly = KYTESTORE_BLOB_READ_ONLY, Append = KYTESTORE_BLOB_APPEND };
+
+enum class ChunkCachePolicy { Lru = KYTESTORE_BLOB_CACHE_LRU };
+
+struct SdkOptions {
+  std::string_view rootserver_endpoints{};  // Comma-separated RootServer seed addresses used for discovery.
+  uint32_t request_timeout_ms =
+      KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS;  // Deadline for a control-plane call in milliseconds.
+  uint32_t read_source_timeout_ms =
+      KYTESTORE_BLOB_DEFAULT_READ_SOURCE_TIMEOUT_MS;  // Deadline for one physical read source in milliseconds.
+  uint32_t read_source_cooldown_ms =
+      KYTESTORE_BLOB_DEFAULT_READ_SOURCE_COOLDOWN_MS;  // Read-source and shared disk retry interval in milliseconds.
+  uint64_t max_memory_bytes =
+      KYTESTORE_BLOB_DEFAULT_MEMORY_BYTES;  // Managed memory budget shared by this SDK's handles in bytes.
+  uint32_t io_threads = KYTESTORE_BLOB_DEFAULT_IO_THREADS;  // Number of CS network threads in this SDK.
+  uint32_t max_inflight_rpcs =
+      KYTESTORE_BLOB_DEFAULT_INFLIGHT_RPCS;  // Maximum concurrent physical CS requests across the SDK.
+  uint32_t read_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;   // End-to-end read deadline in milliseconds.
+  uint32_t write_timeout_ms = KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS;  // Append send deadline in milliseconds.
+  // Maximum data streams to one disk across this SDK. Zero selects the default of eight.
+  uint32_t connections_per_disk = KYTESTORE_BLOB_DEFAULT_CONNECTIONS_PER_DISK;
+  // Maximum logical Blob bytes per cross-stripe Append batch. Zero selects 1 MiB. Use 1 to send stripes separately.
+  uint32_t max_ec_append_batch_bytes = KYTESTORE_BLOB_DEFAULT_EC_APPEND_BATCH_BYTES;
+  std::string_view chunk_cache_dir{};       // Local SSD directory shared by this SDK's handles.
+  uint64_t chunk_cache_capacity_bytes = 0;  // Cache data and checksum byte budget. Zero disables caching.
+  uint32_t chunk_cache_block_bytes = KYTESTORE_BLOB_DEFAULT_CACHE_BLOCK_BYTES;  // Chunk bytes per eviction file.
+  ChunkCachePolicy chunk_cache_policy = ChunkCachePolicy::Lru;  // Eviction order shared by the SDK handles.
+};
+
+struct BlobStat {
+  uint64_t capacity_bytes = 0;      // Capacity in retained logical bytes.
+  uint64_t used_size_bytes = 0;     // Absolute published EOF in bytes.
+  uint64_t first_valid_offset = 0;  // Absolute first retained byte.
+  ReplicaType replica_type{};       // Protection scheme set at creation.
+  uint32_t link_count = 0;          // Current number of names for this Blob.
+  EcLayout ec{};                    // Stripe geometry for EC modes.
+  uint16_t replica_count = 0;       // Configured copy count, zero for EC.
+};
+
+namespace detail {
+inline Status BlobStatus(kytestore_blob_status_t result) noexcept {
+  Status status{result.code, {}, result.cause_code};
+  if (!status.ok()) {
+    try {
+      status.message = kytestore_status_label(result.code);
+    } catch (const std::bad_alloc&) {
+      // The original status must reach the caller even during memory pressure.
+    }
+  }
+  return status;
+}
+inline kytestore_blob_string_view_t BlobView(std::string_view value) noexcept { return {value.data(), value.size()}; }
+}  // namespace detail
+
+inline Status FormatBlobId(BlobId id, std::string& text) {
+  char buffer[KYTESTORE_BLOB_ID_TEXT_SIZE + 1];
+  auto status = kytestore_blob_id_format(id, buffer);
+  text.clear();
+  if (status.code == KYTESTORE_OK) {
+    try {
+      text.assign(buffer, KYTESTORE_BLOB_ID_TEXT_SIZE);
+    } catch (const std::bad_alloc&) {
+      status.code = KYTESTORE_OUT_OF_MEMORY;
+    }
+  }
+  return detail::BlobStatus(status);
+}
+inline Status ParseBlobId(std::string_view text, BlobId& id) {
+  return detail::BlobStatus(kytestore_blob_id_parse(detail::BlobView(text), &id));
+}
+
+// The caller owns this object until Done is called. A completion may run inline or on a shared SDK request worker.
+// Return promptly. Blocking or long CPU work can delay unrelated handles and SDK instances in this process.
+// Hand expensive work to the application's executor and retain any buffers that work will use.
+// A rejected submission leaves ownership with the caller immediately.
+class BlobCompletion {
+ public:
+  virtual ~BlobCompletion() = default;
+  virtual void Done(Status final_status) noexcept = 0;
+
+ private:
+  friend class BlobHandle;
+  kytestore_blob_completion_t Native() noexcept {
+    return {[](void* self, kytestore_blob_status_t status) {
+              static_cast<BlobCompletion*>(self)->Done(detail::BlobStatus(status));
+            },
+            this};
+  }
+};
+
+class BlobHandle {
+ public:
+  BlobHandle() = default;
+  BlobHandle(const BlobHandle&) = delete;
+  BlobHandle& operator=(const BlobHandle&) = delete;
+  BlobHandle(BlobHandle&& other) noexcept : handle_(std::exchange(other.handle_, nullptr)) {}
+  BlobHandle& operator=(BlobHandle&& other) noexcept {
+    if (this != &other) {
+      kytestore_blob_handle_release(handle_);
+      handle_ = std::exchange(other.handle_, nullptr);
+    }
+    return *this;
+  }
+  ~BlobHandle() { kytestore_blob_handle_release(handle_); }
+
+  // A final OK supplies the appended range. OutcomeUnknown means some or all
+  // bytes may already be present, so replaying data can duplicate the append.
+  Status Append(std::string_view data, BlobAppendResult& out, uint32_t timeout_ms = 0) {
+    return detail::BlobStatus(
+        kytestore_blob_append_with_timeout(handle_, data.data(), data.size(), &out, timeout_ms, {}));
+  }
+  // Async calls borrow buffers, outputs and the completion until Done. A
+  // successful submission delivers the final status exactly once, possibly inline.
+  Status AppendAsync(std::string_view data, BlobAppendResult& out, BlobCompletion& done, uint32_t timeout_ms = 0) {
+    return detail::BlobStatus(
+        kytestore_blob_append_with_timeout(handle_, data.data(), data.size(), &out, timeout_ms, done.Native()));
+  }
+  Status PRead(uint64_t offset, void* buffer, size_t length, size_t& bytes_read, uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(
+        kytestore_blob_pread_with_timeout(handle_, offset, buffer, length, &bytes_read, timeout_ms, {}));
+  }
+  Status PReadAsync(uint64_t offset, void* buffer, size_t length, size_t& bytes_read, BlobCompletion& done,
+                    uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(
+        kytestore_blob_pread_with_timeout(handle_, offset, buffer, length, &bytes_read, timeout_ms, done.Native()));
+  }
+  Status MultiPRead(BlobReadRange* ranges, size_t count, uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(kytestore_blob_multipread_with_timeout(handle_, ranges, count, timeout_ms, {}));
+  }
+  Status MultiPReadAsync(BlobReadRange* ranges, size_t count, BlobCompletion& done, uint32_t timeout_ms = 0) const {
+    return detail::BlobStatus(
+        kytestore_blob_multipread_with_timeout(handle_, ranges, count, timeout_ms, done.Native()));
+  }
+  // Publish the acknowledged EOF for other readers and keep the writer and its active tail open.
+  Status Sync(uint64_t& published_end) { return detail::BlobStatus(kytestore_blob_sync(handle_, &published_end)); }
+  Status Close() { return detail::BlobStatus(kytestore_blob_close(handle_)); }
+
+ private:
+  friend class Sdk;
+  kytestore_blob_handle_t* handle_ = nullptr;
+};
+
+class Sdk {
+ public:
+  Sdk() = default;
+  Sdk(const Sdk&) = delete;
+  Sdk& operator=(const Sdk&) = delete;
+  ~Sdk() { kytestore_blob_client_release(client_); }
+
+  // Attempts to reserve the SDK operation-ID range at startup. An unreachable cluster allows offline initialization.
+  Status Initialize(const SdkOptions& options) {
+    return detail::BlobStatus(kytestore_blob_client_init_with_cache_options(
+        {detail::BlobView(options.rootserver_endpoints), options.request_timeout_ms, options.read_source_timeout_ms,
+         options.read_source_cooldown_ms, options.max_memory_bytes, options.io_threads, options.max_inflight_rpcs},
+        {options.read_timeout_ms, options.write_timeout_ms, options.connections_per_disk,
+         options.max_ec_append_batch_bytes},
+        {detail::BlobView(options.chunk_cache_dir), options.chunk_cache_capacity_bytes, options.chunk_cache_block_bytes,
+         static_cast<kytestore_blob_cache_policy_t>(options.chunk_cache_policy)},
+        &client_));
+  }
+  // Load the same SDK options from a per-instance YAML file. Opens no network connection.
+  Status InitializeFromFile(std::string_view path) {
+    return detail::BlobStatus(kytestore_blob_client_init_from_file(detail::BlobView(path), &client_));
+  }
+  Status GetMetricsText(std::string& text) const {
+    char buffer[KYTESTORE_BLOB_METRICS_TEXT_CAPACITY];
+    size_t size = 0;
+    auto status = detail::BlobStatus(kytestore_blob_metrics_text(client_, buffer, sizeof(buffer), &size));
+    text.clear();
+    if (status.ok()) {
+      try {
+        text.assign(buffer, size - 1);
+      } catch (const std::bad_alloc&) {
+        return {KYTESTORE_OUT_OF_MEMORY, {}};
+      }
+    }
+    return status;
+  }
+  Status CreateNamespace(uint16_t id, std::string_view name, std::string_view description = {}) const {
+    return detail::BlobStatus(
+        kytestore_blob_namespace_create(client_, id, detail::BlobView(name), detail::BlobView(description)));
+  }
+  Status RenameNamespace(uint16_t id, std::string_view name) const {
+    return detail::BlobStatus(kytestore_blob_namespace_rename(client_, id, detail::BlobView(name)));
+  }
+  Status SoftDeleteNamespace(uint16_t id) const {
+    return detail::BlobStatus(kytestore_blob_namespace_soft_delete(client_, id));
+  }
+  Status ListNamespaces(uint16_t after_id, uint32_t limit, NamespacePage& page) const {
+    page = {};
+    if (!limit || limit > KYTESTORE_NAMESPACE_PAGE_MAX) return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, 0});
+    try {
+      auto slots = std::make_unique<kytestore_namespace_t[]>(limit);
+      uint32_t count = 0;
+      uint8_t more = 0;
+      auto s = kytestore_blob_namespace_list(client_, after_id, limit, slots.get(), &count, &more);
+      if (s.code != KYTESTORE_OK) return detail::BlobStatus(s);
+      page.entries.reserve(count);
+      for (uint32_t i = 0; i < count; ++i)
+        page.entries.push_back({slots[i].id, slots[i].name, slots[i].description, slots[i].soft_deleted != 0});
+      page.has_more = more != 0;
+      return {};
+    } catch (const std::bad_alloc&) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_OUT_OF_MEMORY, 0});
+    }
+  }
+  Status CreateBlob(const BlobCreateOptions& options, BlobId& id) const {
+    return detail::BlobStatus(kytestore_blob_create(
+        client_,
+        {options.capacity_bytes, static_cast<uint16_t>(options.replica_type), detail::BlobView(options.blob_name),
+         options.ec, options.replica_count, options.expected_blob_size_bytes, options.namespace_id},
+        &id));
+  }
+  Status LookupBlobId(std::string_view blob_name, BlobId& id,
+                      uint16_t namespace_id = KYTESTORE_DEFAULT_NAMESPACE_ID) const {
+    return detail::BlobStatus(
+        kytestore_blob_lookup_id_in_namespace(client_, namespace_id, detail::BlobView(blob_name), &id));
+  }
+  Status HardLinkBlob(BlobId id, std::string_view new_name) const {
+    return detail::BlobStatus(kytestore_blob_hard_link(client_, id, detail::BlobView(new_name)));
+  }
+  // Move the name currently bound to id. Replacement preserves all other hard links to either Blob.
+  Status RenameBlob(BlobId id, std::string_view old_name, std::string_view new_name,
+                    RenameMode mode = RenameMode::NoReplace) const {
+    return detail::BlobStatus(kytestore_blob_rename_with_mode(client_, id, detail::BlobView(old_name),
+                                                              detail::BlobView(new_name), static_cast<uint32_t>(mode)));
+  }
+  Status UnlinkBlob(BlobId id, std::string_view name) const {
+    return detail::BlobStatus(kytestore_blob_unlink(client_, id, detail::BlobView(name)));
+  }
+  Status ListBlobNames(BlobId id, std::string_view after_name, uint32_t limit, BlobNamePage& page) const {
+    if (!limit || limit > KYTESTORE_BLOB_NAME_PAGE_MAX) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, KYTESTORE_OK});
+    }
+    try {
+      std::unique_ptr<kytestore_blob_name_entry_t[]> slots(new kytestore_blob_name_entry_t[limit]);
+      uint32_t count = 0;
+      uint8_t more = 0;
+      auto status =
+          kytestore_blob_list_names(client_, id, detail::BlobView(after_name), limit, slots.get(), &count, &more);
+      // after_name may borrow the last name from the caller's previous page.
+      page.names.clear();
+      page.has_more = false;
+      if (status.code == KYTESTORE_OK) {
+        page.names.reserve(count);
+        for (uint32_t i = 0; i < count; ++i) page.names.emplace_back(slots[i].data, slots[i].size);
+        page.has_more = more != 0;
+      }
+      return detail::BlobStatus(status);
+    } catch (const std::bad_alloc&) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_OUT_OF_MEMORY, KYTESTORE_OK});
+    }
+  }
+  Status ListBlobs(std::string_view prefix, std::string_view after_name, uint32_t limit, BlobListPage& page,
+                   uint16_t namespace_id = KYTESTORE_DEFAULT_NAMESPACE_ID) const {
+    if (!limit || limit > KYTESTORE_BLOB_NAME_PAGE_MAX) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, 0});
+    }
+    try {
+      std::unique_ptr<kytestore_blob_binding_t[]> slots(new kytestore_blob_binding_t[limit]);
+      uint32_t count = 0;
+      uint8_t more = 0;
+      auto s = kytestore_blob_list_in_namespace(client_, namespace_id, detail::BlobView(prefix),
+                                                detail::BlobView(after_name), limit, slots.get(), &count, &more);
+      // The cursor may refer to an entry in the previous page.
+      BlobListPage result;
+      result.entries.reserve(count);
+      for (uint32_t i = 0; i < count; ++i)
+        result.entries.push_back({std::string(slots[i].name.data, slots[i].name.size), slots[i].id});
+      result.has_more = more != 0;
+      page = std::move(result);
+      return detail::BlobStatus(s);
+    } catch (const std::bad_alloc&) {
+      page = {};
+      return detail::BlobStatus({KYTESTORE_OUT_OF_MEMORY, 0});
+    }
+  }
+  Status OpenBlob(BlobId id, BlobOpenMode mode, BlobHandle& out) const {
+    return detail::BlobStatus(kytestore_blob_open(client_, id, static_cast<uint32_t>(mode), &out.handle_));
+  }
+  Status StatBlob(BlobId id, BlobStat& out) const {
+    kytestore_blob_stat_t stat{};
+    auto status = kytestore_blob_stat(client_, id, &stat);
+    out = {stat.capacity_bytes,     stat.used_size_bytes,
+           stat.first_valid_offset, static_cast<ReplicaType>(stat.replica_type),
+           stat.link_count,         stat.ec,
+           stat.replica_count};
+    return detail::BlobStatus(status);
+  }
+  // Shorten the tail to an absolute offset at or above first_valid_offset.
+  Status TruncateBlob(BlobId id, uint64_t new_length) const {
+    return detail::BlobStatus(kytestore_blob_truncate(client_, id, new_length));
+  }
+  Status FTruncateBlob(BlobId id, uint64_t before_offset, uint64_t& first_valid_offset) const {
+    return detail::BlobStatus(kytestore_blob_ftruncate(client_, id, before_offset, &first_valid_offset));
+  }
+  Status DeleteBlob(BlobId id) const { return detail::BlobStatus(kytestore_blob_delete(client_, id)); }
+
+ private:
+  kytestore_blob_client_t* client_ = nullptr;
+};
+}  // namespace kytestore

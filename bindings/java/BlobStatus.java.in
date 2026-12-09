@@ -1,0 +1,13 @@
+package io.kytestore;
+
+/** Primary and underlying public C ABI status codes. Zero means success. */
+public record BlobStatus(int code, int causeCode) {
+@java_status_codes@
+    void check() {
+        if (code != OK) throw new BlobException(code, causeCode);
+    }
+
+    @Override public String toString() {
+        return causeCode == OK ? Native.label(code) : Native.label(code) + " (" + Native.label(causeCode) + ")";
+    }
+}

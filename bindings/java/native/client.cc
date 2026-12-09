@@ -1,0 +1,278 @@
+#include <array>
+#include <cstring>
+#include <memory>
+#include <new>
+
+#include "bridge.h"
+
+namespace kytestore::jni {
+static kytestore_blob_client_t* Client(jlong value) { return reinterpret_cast<kytestore_blob_client_t*>(value); }
+static kytestore_blob_id_t Id(jlong high, jlong low) {
+  return {static_cast<uint64_t>(high), static_cast<uint64_t>(low)};
+}
+
+// The Java byte array is immutable for the lifetime of this call. JNI may lend its storage or give us a copy.
+class Bytes {
+ public:
+  Bytes(JNIEnv* env, jbyteArray array)
+      : env_(env), array_(array), size_(env->GetArrayLength(array)), data_(env->GetByteArrayElements(array, nullptr)) {}
+  ~Bytes() {
+    if (data_) env_->ReleaseByteArrayElements(array_, data_, JNI_ABORT);
+  }
+  Bytes(const Bytes&) = delete;
+  explicit operator bool() const { return data_ != nullptr; }
+  kytestore_blob_string_view_t view() const {
+    return {reinterpret_cast<const char*>(data_), static_cast<size_t>(size_)};
+  }
+
+ private:
+  JNIEnv* env_;       // JVM interface belonging to this calling thread.
+  jbyteArray array_;  // Local reference borrowed from the native call.
+  jsize size_;        // Number of bytes, excluding any terminator.
+  jbyte* data_;       // Borrowed or copied array contents, returned on scope exit.
+};
+
+static bool SetBytes(JNIEnv* env, jobjectArray array, jsize index, const char* data, jsize size) {
+  auto bytes = env->NewByteArray(size);
+  if (!bytes) return false;
+  env->SetByteArrayRegion(bytes, 0, size, reinterpret_cast<const jbyte*>(data));
+  if (!env->ExceptionCheck()) env->SetObjectArrayElement(array, index, bytes);
+  env->DeleteLocalRef(bytes);
+  return !env->ExceptionCheck();
+}
+
+static void StoreId(JNIEnv* env, jlongArray out, kytestore_blob_status_t status, const kytestore_blob_id_t& id) {
+  if (Check(env, status)) {
+    const jlong words[] = {static_cast<jlong>(id.high), static_cast<jlong>(id.low)};
+    env->SetLongArrayRegion(out, 0, 2, words);
+  }
+}
+}  // namespace kytestore::jni
+
+using namespace kytestore::jni;
+
+JNIEXPORT jstring JNICALL Java_io_kytestore_Native_label(JNIEnv* env, jclass, jint code) {
+  return env->NewStringUTF(kytestore_status_label(code));
+}
+JNIEXPORT jlong JNICALL Java_io_kytestore_Native_fromFile(JNIEnv* env, jclass, jbyteArray source) {
+  Bytes bytes(env, source);
+  if (!bytes) return 0;
+  kytestore_blob_client_t* client = nullptr;
+  auto status = kytestore_blob_client_init_from_file(bytes.view(), &client);
+  return Check(env, status) ? reinterpret_cast<jlong>(client) : 0;
+}
+JNIEXPORT jlong JNICALL Java_io_kytestore_Native_connect(JNIEnv* env, jclass, jbyteArray seeds, jint control,
+                                                         jint source_timeout, jint cooldown, jlong memory, jint threads,
+                                                         jint inflight, jint read_timeout, jint write_timeout,
+                                                         jint connections, jint batch) {
+  Bytes bytes(env, seeds);
+  if (!bytes) return 0;
+  kytestore_blob_client_t* client = nullptr;
+  kytestore_blob_sdk_options_t options{};
+  options.rootserver_endpoints = bytes.view();
+  options.request_timeout_ms = control;
+  options.read_source_timeout_ms = source_timeout;
+  options.read_source_cooldown_ms = cooldown;
+  options.max_memory_bytes = memory;
+  options.io_threads = threads;
+  options.max_inflight_rpcs = inflight;
+  kytestore_blob_io_options_t io{};
+  io.read_timeout_ms = read_timeout;
+  io.write_timeout_ms = write_timeout;
+  io.connections_per_disk = connections;
+  io.max_ec_append_batch_bytes = batch;
+  auto status = kytestore_blob_client_init_with_io_options(options, io, &client);
+  return Check(env, status) ? reinterpret_cast<jlong>(client) : 0;
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_releaseClient(JNIEnv*, jclass, jlong peer) {
+  kytestore_blob_client_release(Client(peer));
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_create(JNIEnv* env, jclass, jlong peer, jbyteArray name, jlong capacity,
+                                                       jint type, jint copies, jint data, jint parity, jint stripe,
+                                                       jlong expected, jint namespace_id, jlongArray out) {
+  Bytes bytes(env, name);
+  if (!bytes) return;
+  kytestore_blob_create_options_t options{};
+  options.blob_name = bytes.view();
+  options.capacity_bytes = capacity;
+  options.replica_type = type;
+  options.replica_count = copies;
+  options.ec = {static_cast<uint16_t>(data), static_cast<uint16_t>(parity), static_cast<uint32_t>(stripe)};
+  options.expected_blob_size_bytes = expected;
+  options.namespace_id = namespace_id;
+  kytestore_blob_id_t id{};
+  auto status = kytestore_blob_create(Client(peer), options, &id);
+  StoreId(env, out, status, id);
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_lookup(JNIEnv* env, jclass, jlong peer, jbyteArray name,
+                                                       jint namespace_id, jlongArray out) {
+  Bytes bytes(env, name);
+  if (!bytes) return;
+  kytestore_blob_id_t id{};
+  auto status = kytestore_blob_lookup_id_in_namespace(Client(peer), namespace_id, bytes.view(), &id);
+  StoreId(env, out, status, id);
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_link(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
+                                                     jbyteArray name) {
+  Bytes bytes(env, name);
+  if (bytes) Check(env, kytestore_blob_hard_link(Client(peer), Id(high, low), bytes.view()));
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_unlink(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
+                                                       jbyteArray name) {
+  Bytes bytes(env, name);
+  if (bytes) Check(env, kytestore_blob_unlink(Client(peer), Id(high, low), bytes.view()));
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_rename(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
+                                                       jbyteArray old_name, jbyteArray new_name, jboolean replace) {
+  Bytes old_bytes(env, old_name);
+  if (!old_bytes) return;
+  Bytes new_bytes(env, new_name);
+  if (new_bytes)
+    Check(env, kytestore_blob_rename_with_mode(
+                   Client(peer), Id(high, low), old_bytes.view(), new_bytes.view(),
+                   replace ? KYTESTORE_BLOB_RENAME_REPLACE_EXISTING : KYTESTORE_BLOB_RENAME_NO_REPLACE));
+}
+JNIEXPORT jboolean JNICALL Java_io_kytestore_Native_list(JNIEnv* env, jclass, jlong peer, jint namespace_id, jlong high,
+                                                         jlong low, jbyteArray prefix, jbyteArray after,
+                                                         jobjectArray names, jlongArray ids) {
+  const jsize limit = env->GetArrayLength(names);
+  if (limit < 1 || limit > KYTESTORE_BLOB_NAME_PAGE_MAX) {
+    Check(env, {KYTESTORE_INVALID_ARGUMENT, 0});
+    return false;
+  }
+  Bytes cursor(env, after);
+  if (!cursor) return false;
+  uint32_t count{};
+  uint8_t more{};
+  std::unique_ptr<kytestore_blob_name_entry_t[]> aliases;
+  std::unique_ptr<kytestore_blob_binding_t[]> bindings;
+  if (high) {
+    aliases.reset(new (std::nothrow) kytestore_blob_name_entry_t[limit]);
+    if (!aliases) {
+      Check(env, {KYTESTORE_OUT_OF_MEMORY, 0});
+      return false;
+    }
+    if (!Check(env, kytestore_blob_list_names(Client(peer), Id(high, low), cursor.view(), limit, aliases.get(), &count,
+                                              &more)))
+      return false;
+  } else {
+    Bytes filter(env, prefix);
+    if (!filter) return false;
+    bindings.reset(new (std::nothrow) kytestore_blob_binding_t[limit]);
+    if (!bindings) {
+      Check(env, {KYTESTORE_OUT_OF_MEMORY, 0});
+      return false;
+    }
+    if (!Check(env, kytestore_blob_list_in_namespace(Client(peer), namespace_id, filter.view(), cursor.view(), limit,
+                                                     bindings.get(), &count, &more)))
+      return false;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto& entry = high ? aliases[i] : bindings[i].name;
+    if (!SetBytes(env, names, i, entry.data, entry.size)) return false;
+    if (bindings) {
+      const jlong words[] = {static_cast<jlong>(bindings[i].id.high), static_cast<jlong>(bindings[i].id.low)};
+      env->SetLongArrayRegion(ids, 2 * i, 2, words);
+      if (env->ExceptionCheck()) return false;
+    }
+  }
+  return more;
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_createNamespace(JNIEnv* env, jclass, jlong peer, jint id,
+                                                                jbyteArray name, jbyteArray description) {
+  Bytes n(env, name);
+  if (!n) return;
+  Bytes d(env, description);
+  if (d) Check(env, kytestore_blob_namespace_create(Client(peer), id, n.view(), d.view()));
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_renameNamespace(JNIEnv* env, jclass, jlong peer, jint id,
+                                                                jbyteArray name) {
+  Bytes n(env, name);
+  if (n) Check(env, kytestore_blob_namespace_rename(Client(peer), id, n.view()));
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_softDeleteNamespace(JNIEnv* env, jclass, jlong peer, jint id) {
+  Check(env, kytestore_blob_namespace_soft_delete(Client(peer), id));
+}
+JNIEXPORT jboolean JNICALL Java_io_kytestore_Native_listNamespaces(JNIEnv* env, jclass, jlong peer, jint after,
+                                                                   jintArray ids, jobjectArray names,
+                                                                   jobjectArray descriptions, jbooleanArray deleted) {
+  const auto limit = env->GetArrayLength(ids);
+  if (limit < 1 || limit > KYTESTORE_NAMESPACE_PAGE_MAX) {
+    Check(env, {KYTESTORE_INVALID_ARGUMENT, 0});
+    return false;
+  }
+  std::unique_ptr<kytestore_namespace_t[]> entries(new (std::nothrow) kytestore_namespace_t[limit]);
+  if (!entries) {
+    Check(env, {KYTESTORE_OUT_OF_MEMORY, 0});
+    return false;
+  }
+  uint32_t count{};
+  uint8_t more{};
+  if (!Check(env, kytestore_blob_namespace_list(Client(peer), after, limit, entries.get(), &count, &more)))
+    return false;
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto& e = entries[i];
+    if (!SetBytes(env, names, i, e.name, std::strlen(e.name)) ||
+        !SetBytes(env, descriptions, i, e.description, std::strlen(e.description)))
+      return false;
+    const jint id = e.id;
+    const jboolean soft_deleted = e.soft_deleted;
+    env->SetIntArrayRegion(ids, i, 1, &id);
+    if (env->ExceptionCheck()) return false;
+    env->SetBooleanArrayRegion(deleted, i, 1, &soft_deleted);
+    if (env->ExceptionCheck()) return false;
+  }
+  return more;
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_stat(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
+                                                     jlongArray out) {
+  kytestore_blob_stat_t s{};
+  if (!Check(env, kytestore_blob_stat(Client(peer), Id(high, low), &s))) return;
+  const jlong fields[] = {static_cast<jlong>(s.capacity_bytes),
+                          static_cast<jlong>(s.used_size_bytes),
+                          static_cast<jlong>(s.first_valid_offset),
+                          s.link_count,
+                          s.replica_type,
+                          s.replica_count,
+                          s.ec.data_units,
+                          s.ec.parity_units,
+                          s.ec.stripe_size_bytes};
+  env->SetLongArrayRegion(out, 0, 9, fields);
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_truncate(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
+                                                         jlong length) {
+  Check(env, kytestore_blob_truncate(Client(peer), Id(high, low), length));
+}
+JNIEXPORT jlong JNICALL Java_io_kytestore_Native_ftruncate(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
+                                                           jlong before) {
+  uint64_t first{};
+  Check(env, kytestore_blob_ftruncate(Client(peer), Id(high, low), before, &first));
+  return static_cast<jlong>(first);
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_delete(JNIEnv* env, jclass, jlong peer, jlong high, jlong low) {
+  Check(env, kytestore_blob_delete(Client(peer), Id(high, low)));
+}
+JNIEXPORT jstring JNICALL Java_io_kytestore_Native_metrics(JNIEnv* env, jclass, jlong peer) {
+  std::array<char, KYTESTORE_BLOB_METRICS_TEXT_CAPACITY> text;
+  size_t size{};
+  if (!Check(env, kytestore_blob_metrics_text(Client(peer), text.data(), text.size(), &size))) return nullptr;
+  return env->NewStringUTF(text.data());
+}
+JNIEXPORT jlong JNICALL Java_io_kytestore_Native_open(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
+                                                      jboolean append) {
+  kytestore_blob_handle_t* handle = nullptr;
+  auto status = kytestore_blob_open(Client(peer), Id(high, low),
+                                    append ? KYTESTORE_BLOB_APPEND : KYTESTORE_BLOB_READ_ONLY, &handle);
+  return Check(env, status) ? reinterpret_cast<jlong>(handle) : 0;
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_closeHandle(JNIEnv* env, jclass, jlong handle) {
+  Check(env, kytestore_blob_close(Handle(handle)));
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_releaseHandle(JNIEnv*, jclass, jlong handle) {
+  kytestore_blob_handle_release(Handle(handle));
+}
+JNIEXPORT jlong JNICALL Java_io_kytestore_Native_sync(JNIEnv* env, jclass, jlong handle) {
+  uint64_t end{};
+  Check(env, kytestore_blob_sync(Handle(handle), &end));
+  return static_cast<jlong>(end);
+}

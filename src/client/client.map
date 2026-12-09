@@ -1,0 +1,4 @@
+KYTESTORE_CLIENT_7 {
+  global: kytestore_*;
+  local: *;
+};

@@ -1,0 +1,42 @@
+name: Publish core coverage badge
+
+on:
+  workflow_run:
+    workflows: ['Changed-line coverage ≥ 90%']
+    types: [completed]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref_name == github.event.repository.default_branch) ||
+      (github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: publish-core-coverage-badge
+      cancel-in-progress: false
+    permissions:
+      checks: read
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - name: Publish the completed default-branch measurement
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_BRANCH: ${{ github.event.repository.default_branch }}
+          TESTED_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: |
+          overall=$(gh api --method GET "repos/$GITHUB_REPOSITORY/commits/$TESTED_SHA/check-runs" \
+            -f check_name='Measured production line coverage' \
+            --jq '[.check_runs[] | select(.app.slug == "github-actions" and .status == "completed")] | first.output.title // empty')
+          if [[ -z "$overall" && -n "$CONCLUSION" && "$CONCLUSION" != success ]]; then
+            echo 'No measurement was produced. Keeping the last published badge.'
+            exit 0
+          fi
+          bash scripts/ci/publish-coverage-badge.sh "$SOURCE_BRANCH" "$TESTED_SHA" "$overall"

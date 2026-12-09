@@ -1,0 +1,6 @@
+[submodule "plugin/rocksdb/third_party/rocksdb"]
+	path = plugin/rocksdb/third_party/rocksdb
+	url = https://github.com/meta/rocksdb.git
+[submodule "plugin/rocksdb/third_party/gflags"]
+	path = plugin/rocksdb/third_party/gflags
+	url = https://github.com/gflags/gflags.git

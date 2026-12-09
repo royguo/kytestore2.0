@@ -1,0 +1,6 @@
+if(BUILD_TESTING)
+  add_subdirectory(ut)
+endif()
+if(KYTE_ENABLE_FAULT_INJECTION)
+  add_subdirectory(chaos)
+endif()

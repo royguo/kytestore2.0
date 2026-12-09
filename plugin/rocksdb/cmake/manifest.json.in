@@ -1,0 +1,12 @@
+{
+  "package": "kytestore-rocksdb",
+  "version": "@PROJECT_VERSION@",
+  "adapter_commit": "@adapter_commit@",
+  "adapter_modified": @adapter_modified@,
+  "rocksdb_version": "@upstream_version@",
+  "rocksdb_commit": "@upstream_commit@",
+  "db_bench_gflags_version": "@gflags_version@",
+  "kytestore_sdk_version": "@KyteStoreClient_VERSION@",
+  "system": "@CMAKE_SYSTEM_NAME@",
+  "architecture": "@CMAKE_SYSTEM_PROCESSOR@"
+}

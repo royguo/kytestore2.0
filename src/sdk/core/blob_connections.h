@@ -1,0 +1,137 @@
+#pragma once
+#include <sys/uio.h>
+
+#include <algorithm>
+#include <condition_variable>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <span>
+
+#ifdef KYTE_BLOB_DATA_CLIENT
+#include "client/chunk_cache.h"
+#endif
+#include "blob_condition.h"
+#include "blob_directory.h"
+#include "blob_disk_health.h"
+#include "blob_metrics.h"
+#include "blob_read_health.h"
+#include "blob_rpc_slots.h"
+#include "kytestore/chunk_sdk.h"
+#include "protocol/disk_seal.h"
+
+namespace kytestore::blob {
+struct BlobRuntime;
+class BlobConnections {
+ public:
+  BlobConnections(BlobRuntime& owner, BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory,
+                  uint32_t timeout_ms, uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes)
+      : owner_(owner),
+        directory_(directory),
+        metrics_(metrics),
+        memory_(memory),
+        timeout_us_(uint64_t(timeout_ms) * 1000),
+        health_(uint64_t(cooldown_ms) * 1000, memory::InstanceBudget::Lease(memory)),
+        disk_health_(uint64_t(cooldown_ms) * 1000, memory),
+        threads_(threads),
+        depth_(depth),
+        lanes_(std::min(depth, lanes ? lanes : uint32_t{KYTESTORE_BLOB_DEFAULT_CONNECTIONS_PER_DISK})),
+        pool_charge_(memory) {}
+  struct NetworkStats {
+    uint32_t threads = 0;          // Number of configured network threads.
+    uint32_t active = 0;           // Physical requests currently active.
+    uint32_t peak = 0;             // Peak physical request concurrency.
+    uint32_t limit = 0;            // SDK-wide in-flight RPC cap.
+    uint32_t lanes = 0;            // Live physical data stream handlers across this SDK.
+    uint32_t per_disk_limit = 0;   // Maximum simultaneous data connections to one disk for this SDK.
+    bool cache_enabled = false;    // This SDK has a local SSD cache.
+    uint64_t cache_used = 0;       // SSD bytes reserved for data and checksum pages.
+    uint64_t cache_files = 0;      // Block files indexed by this SDK.
+    uint64_t cache_hits = 0;       // Bytes supplied to the planner by fully verified local runs.
+    uint64_t cache_evictions = 0;  // Block files evicted for capacity or memory.
+    uint64_t cache_errors = 0;     // Local cache I/O or integrity failures.
+    uint64_t idle_closed = 0;      // Idle stream handlers released since network startup.
+    uint32_t cache_inflight = 0;   // Admitted local read and fill windows that have not finished.
+  };
+  NetworkStats Stats() const {
+#ifdef KYTE_BLOB_DATA_CLIENT
+    std::lock_guard lock(pool_mutex_);
+    auto stats = kytestore_io_pool_stats(pool_.get());
+    const auto lanes = kytestore_io_pool_lane_stats(pool_.get());
+    const auto cache = cache_ ? kytestore_chunk_cache_stats(cache_.get()) : client::CacheStats{};
+    return {stats.threads,     stats.active,
+            stats.peak,        depth_,
+            lanes.live,        lanes_,
+            bool(cache_),      cache.used,
+            cache.files,       cache.hits,
+            cache.evictions,   cache.errors,
+            lanes.idle_closed, cache_ ? kytestore_chunk_cache_inflight(cache_.get()) : 0u};
+#else
+    return {.limit = depth_, .per_disk_limit = lanes_};
+#endif
+  }
+#ifdef KYTE_BLOB_DATA_CLIENT
+  kytestore_status_t InitCache(kytestore_blob_cache_options_t options) {
+    kytestore_chunk_cache* cache = nullptr;
+    const auto code = kytestore_chunk_cache_create(options, memory_, &cache);
+    cache_.reset(cache);
+    return code;
+  }
+#endif
+  Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, char* output, size_t length, bool probe,
+              bool& skipped, BlobRpcSlots* slots = nullptr, uint64_t revision = 0);
+  Status Read(BlobId, const kyte::meta::ReadSlice::Unit&, uint64_t offset, std::span<const iovec> output, size_t length,
+              bool probe, bool& skipped, BlobRpcSlots* slots, bool localize_range_fault = false, uint64_t revision = 0);
+  bool HasCoolingDisks() const noexcept { return disk_health_.Cooling(); }
+  using Unit = kyte::meta::ReadSlice::Unit;
+  Status CheckDisk(BlobId, const Unit&, const std::shared_ptr<ChunkSdk>& bound = {}, bool last_read_source = false);
+  void ObserveDiskFailure(BlobId, const Unit&, kytestore_status_t cause) noexcept;
+  size_t RpcLimit() const { return depth_; }
+  void RejectRedoRange(const kyte::meta::ReadSlice::Unit& source, uint64_t at, size_t length) {
+    health_.Finish({}, source, at, length, KYTESTORE_CRC_FAILED);
+  }
+  Status Get(const ChunkServerTarget&, const ChunkServerEndpoint&, BlobId, std::shared_ptr<ChunkSdk>&,
+             bool* dialed = nullptr);
+  Status NotifySeals(BlobId, const ChunkServerTarget&, const ChunkServerEndpoint&, std::span<const protocol::DiskSeal>);
+  Status NotifyDelete(BlobId, const kyte::meta::DetachedUnit&);
+  unsigned Prefer(const kyte::meta::ReadSlice&, uint64_t candidates);
+
+ private:
+  struct Entry {
+    Entry(std::string node, uint64_t score, memory::InstanceBudget::Lease credit)
+        : charge(std::move(credit)), node_id(std::move(node)), rank(score) {}
+    memory::InstanceBudget::Lease charge;  // Memory reservation for this cached connection.
+    std::string node_id;                   // Expected owner of the disk.
+    uint64_t rank;                         // SDK-local preference among equivalent sources.
+    std::shared_ptr<ChunkSdk> client;      // Shared bound Chunk Client.
+    Status status;                         // Outcome of the connection attempt.
+    BlobCondition ready;                   // Notifies concurrent callers waiting for the dial.
+    bool connecting = true;                // One caller is establishing the connection.
+  };
+  void RequestCheck(BlobId, const Unit&, uint64_t read_end) noexcept;
+  std::shared_ptr<Entry> RetireIdle();  // Caller holds mutex_; destroy the result outside the lock.
+  Status Connect(const ChunkServerTarget&, ChunkServerEndpoint, BlobId, std::shared_ptr<ChunkSdk>&, bool*);
+  static constexpr uint64_t kIdleStreamUs = 1'000'000;
+  BlobRuntime& owner_;
+  BlobDirectory& directory_;
+  BlobMetrics& metrics_;
+  memory::InstanceBudget& memory_;
+  const uint64_t timeout_us_;
+  BlobReadHealth health_;
+  BlobDiskHealth disk_health_;
+  const uint32_t threads_, depth_, lanes_;
+  memory::InstanceBudget::Lease pool_charge_;
+#ifdef KYTE_BLOB_DATA_CLIENT
+  Status ReadRemote(BlobId, const Unit&, uint64_t, std::span<const iovec>, size_t, bool, bool&, BlobRpcSlots*, bool);
+  std::unique_ptr<kytestore_chunk_cache, decltype(&kytestore_chunk_cache_destroy)> cache_{
+      nullptr, kytestore_chunk_cache_destroy};
+  Status EnsurePool();
+  mutable std::mutex pool_mutex_;
+  std::unique_ptr<kytestore_io_pool, decltype(&kytestore_io_pool_destroy)> pool_{nullptr, kytestore_io_pool_destroy};
+#endif
+  const uint64_t affinity_ = kyte::protocol::ReadSources::Start();
+  std::mutex mutex_;
+  std::map<std::string, std::shared_ptr<Entry>> clients_;
+};
+
+}  // namespace kytestore::blob

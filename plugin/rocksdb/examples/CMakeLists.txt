@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(KyteRocksDBConsumer LANGUAGES CXX)
+find_package(KyteStoreRocksDB CONFIG REQUIRED)
+add_executable(read_write read_write.cc)
+target_link_libraries(read_write PRIVATE KyteStoreRocksDB::kytestore_rocksdb)

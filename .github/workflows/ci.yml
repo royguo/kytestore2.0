@@ -1,0 +1,87 @@
+name: Unit tests
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ut-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  unit:
+    name: Basic and mock module UT
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install the unit-test toolchain
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends clang-16 clang-format-16 libc++-16-dev libc++abi-16-dev \
+            ninja-build libcurl4-openssl-dev libssl-dev libsystemd-dev libyaml-dev systemd-journal-remote
+      - name: Check formatting
+        run: python3 scripts/ci/check-format.py
+      - name: Build and run the hosted unit suite
+        run: |
+          cmake -S . -B build-ci -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DKYTE_TEST_BASIC_ONLY=ON \
+            -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_ENABLE_PHOTON=OFF -DKYTE_ENABLE_SPDK=OFF \
+            -DKYTE_ENABLE_FDB=OFF -DKYTE_ENABLE_POSTGRES=OFF -DKYTE_ENABLE_MYSQL=OFF -DKYTE_BUILD_BENCHMARKS=OFF -DKYTE_PROCESS_ALLOCATOR=system
+          cmake --build build-ci --parallel 4 --target kytestore_ut
+          ctest --test-dir build-ci --output-on-failure --no-tests=error --output-junit ut.xml
+      - name: Upload unit-test results
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: unit-test-results
+          path: |
+            build-ci/ut.xml
+            build-ci/Testing/Temporary/LastTest.log
+            build-ci/ut-results-*/results.csv
+            build-ci/ut-results-*/**/output.log
+          retention-days: 7
+
+  tag-coverage:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: read
+      checks: write
+    uses: ./.github/workflows/coverage.yml
+
+  publish-release:
+    name: Publish the source release
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [unit, tag-coverage]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Publish the tag and release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          tag="$GITHUB_REF_NAME"
+          notes=(--title "KyteStore $tag" --notes-file "releases/$tag.md")
+          if draft=$(gh release view "$tag" --json isDraft --jq .isDraft); then
+            if [[ "$draft" == true ]]; then
+              gh release edit "$tag" "${notes[@]}" --draft=false
+            fi
+          else
+            gh release create "$tag" "${notes[@]}" --verify-tag
+          fi
