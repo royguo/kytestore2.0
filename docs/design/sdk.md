@@ -552,7 +552,7 @@ return sdk.ProbeAndSetParams(&qp);
 
 `ProbeAndSetParams()` is optional. It enumerates live disks from RS under the SDK request deadline and opens a normal data lane to an eligible CS. A successful call retains the verified connection for Blob I/O under the usual idle and cache eviction rules. The four returned fields describe CS-initiated RDMA READ for Blob Append and RDMA WRITE for Blob Read. Each new connection negotiates against its own peer. Ordinary Blob I/O also negotiates on its first connection and needs no disk listing or separate probe.
 
-A probe requires `kRDMA`. An empty live RDMA directory returns `Unavailable`. A TCP fallback, a stream-only RDMA connection, or a peer without QP reporting cannot satisfy the probe and returns `Unsupported` if it is the last attempted disk. On failure the output is cleared and existing connections remain usable. A successful re-probe replaces the cached connection for that disk while current requests finish on the old one. [Public C interface](../../include/kytestore/c/blob.h) · [SDK transport experiment](../guides/aliyun-dev-lab.md)
+An SDK built without RDMA support returns `Unsupported` for the probe. In an RDMA-enabled build, the probe requires `kRDMA` and returns `InvalidArgument` for `kTCP`. An empty live RDMA directory returns `Unavailable`. If the last disk binds over TCP, offers only streaming RDMA, or lacks QP reporting, the probe returns `Unsupported`. On failure the output is cleared and existing connections remain usable. A successful re-probe replaces the cached connection for that disk while current requests finish on the old one. [Public C interface](../../include/kytestore/c/blob.h) · [SDK transport experiment](../guides/aliyun-dev-lab.md)
 
 
 ## Build a single-node Chunk SDK example
