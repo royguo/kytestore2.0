@@ -17,7 +17,8 @@ using BlobReadRange = kytestore_blob_read_range_t;
 
 enum class BlobOpenMode : uint32_t { ReadOnly = KYTESTORE_BLOB_READ_ONLY, Append = KYTESTORE_BLOB_APPEND };
 
-enum class TransportPreference { PreferTcp = KYTESTORE_PREFER_TCP, PreferRdma = KYTESTORE_PREFER_RDMA };
+using RdmaParams = kytestore_rdma_params_t;
+using RdmaQpInfo = kytestore_rdma_qp_info_t;
 
 enum class ChunkCachePolicy { Lru = KYTESTORE_BLOB_CACHE_LRU };
 
@@ -43,8 +44,9 @@ struct SdkOptions {
   std::string_view chunk_cache_dir{};       // Local SSD directory shared by this SDK's handles.
   uint64_t chunk_cache_capacity_bytes = 0;  // Cache data and checksum byte budget. Zero disables caching.
   uint32_t chunk_cache_block_bytes = KYTESTORE_BLOB_DEFAULT_CACHE_BLOCK_BYTES;  // Chunk bytes per eviction file.
-  ChunkCachePolicy chunk_cache_policy = ChunkCachePolicy::Lru;  // Eviction order shared by the SDK handles.
-  TransportPreference transport_preference = TransportPreference::PreferTcp;  // Preferred CS data transport.
+  ChunkCachePolicy chunk_cache_policy = ChunkCachePolicy::Lru;     // Eviction order shared by the SDK handles.
+  TransportProtocol transport_protocol = TransportProtocol::kTCP;  // First protocol to try for a CS data connection.
+  RdmaParams rdma_params{};  // Per-instance requests. Each zero field selects automatic sizing.
 };
 
 struct BlobStat {
@@ -169,14 +171,17 @@ class Sdk {
 
   // Attempts to reserve the SDK operation-ID range at startup. An unreachable cluster allows offline initialization.
   Status Initialize(const SdkOptions& options) {
-    return detail::BlobStatus(kytestore_blob_client_init_with_transport(
+    return detail::BlobStatus(kytestore_blob_client_init_with_rdma_params(
         {detail::BlobView(options.rootserver_endpoints), options.request_timeout_ms, options.read_source_timeout_ms,
          options.read_source_cooldown_ms, options.max_memory_bytes, options.io_threads, options.max_inflight_rpcs},
         {options.read_timeout_ms, options.write_timeout_ms, options.connections_per_disk,
          options.max_ec_append_batch_bytes},
         {detail::BlobView(options.chunk_cache_dir), options.chunk_cache_capacity_bytes, options.chunk_cache_block_bytes,
          static_cast<kytestore_blob_cache_policy_t>(options.chunk_cache_policy)},
-        static_cast<kytestore_transport_preference_t>(options.transport_preference), &client_));
+        static_cast<kytestore_transport_protocol_t>(options.transport_protocol), options.rdma_params, &client_));
+  }
+  Status ProbeAndSetParams(RdmaQpInfo* applied = nullptr) const {
+    return detail::BlobStatus(kytestore_blob_probe_and_set_params(client_, applied));
   }
   // Load the same SDK options from a per-instance YAML file. Opens no network connection.
   Status InitializeFromFile(std::string_view path) {

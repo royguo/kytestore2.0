@@ -53,7 +53,7 @@ Status BlobConnections::Get(const ChunkServerTarget& target, const ChunkServerEn
       clients_.erase(it);
     }
     memory::InstanceBudget::Lease charge(memory_);
-    if (!charge.TryGrow(sizeof(Entry) + target.node_id.size() + target.disk_id.size() + 192)) {
+    if (!charge.TryGrow(Entry::Reservation(target))) {
       // Destroying an old dispatcher can join a worker. Release the directory lock and repeat the lookup.
       if (!retired) retired = RetireIdle();
       if (!retired) return {KYTESTORE_OUT_OF_MEMORY, "disk cache entry budget exhausted"};
@@ -80,7 +80,9 @@ Status BlobConnections::Get(const ChunkServerTarget& target, const ChunkServerEn
     entry->status = std::move(status);
     entry->client = out;
     entry->connecting = false;
-    if (!entry->status.ok()) clients_.erase(target.disk_id);
+    // A fresh verified probe can replace this entry while its original dial is yielding.
+    auto current = clients_.find(target.disk_id);
+    if (!entry->status.ok() && current != clients_.end() && current->second == entry) clients_.erase(current);
   }
   entry->ready.notify_all();
   return entry->status;
@@ -144,7 +146,7 @@ Status BlobConnections::EnsurePool() {
 }
 
 Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndpoint address, BlobId blob,
-                                std::shared_ptr<ChunkSdk>& out, bool* dialed) {
+                                std::shared_ptr<ChunkSdk>& out, bool* dialed, kytestore_rdma_qp_info_t* applied) {
   if (!address.HasPort()) {
     auto status = BlobControlExecutor::Call([&] { return directory_.Resolve(target, address); });
     if (!status.ok()) return status;
@@ -154,7 +156,8 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
   opts.host = address.ip;
   opts.port = address.port;
   opts.rdma_port = address.rdma_port;
-  opts.transport_preference = preference_;
+  opts.transport_protocol = transport_protocol_;
+  opts.rdma_params = rdma_;
   opts.max_connections = lanes_;
   opts.max_inflight_requests = std::max(opts.max_inflight_requests, lanes_);
   opts.timeout_us = std::min(directory_.TimeoutUs(), ChunkSdkOptions::kMaxTimeoutUs);
@@ -168,6 +171,7 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
   // Disk routing state and its dispatcher live in the SDK cache. Data stream stacks are reported separately.
   constexpr uint64_t cache_bytes = (256U << 10) + KYTESTORE_CLIENT_DISPATCH_STACK_BYTES;
   while (!client->charge.TryGrow(cache_bytes)) {
+    if (applied) return {KYTESTORE_OUT_OF_MEMORY, "insufficient budget for a probe alongside existing connections"};
     std::shared_ptr<Entry> idle;
     {
       std::lock_guard lock(mutex_);
@@ -176,13 +180,75 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
     if (!idle) return {KYTESTORE_OUT_OF_MEMORY, "no idle disk connection to reclaim"};
   }
   if (dialed) *dialed = true;
-  auto status = client->OpenBound(opts, pool_.get());
+  auto status = client->OpenBound(opts, pool_.get(), applied);
   if (!status.ok()) return status;
   metrics_.OpenedDisk();
   out = std::move(client);
   return {};
 }
 
+#ifdef KYTE_ENABLE_RDMA
+Status BlobConnections::ProbeDisk(const kyte::root::LiveDisk& disk, kytestore_rdma_qp_info_t& qp) {
+  const ChunkServerTarget target{disk.node_id, disk.disk_id};
+  memory::InstanceBudget::Lease charge(memory_);
+  if (!charge.TryGrow(Entry::Reservation(target)))
+    return {KYTESTORE_OUT_OF_MEMORY, "disk probe cache budget exhausted"};
+  auto replacement = std::make_shared<Entry>(disk.node_id, kyte::protocol::ReadSources::Rank(affinity_, disk.disk_id),
+                                             std::move(charge));
+  std::shared_ptr<Entry> previous;
+  {
+    std::lock_guard lock(mutex_);
+    if (auto it = clients_.find(disk.disk_id); it != clients_.end()) previous = it->second;
+  }
+  // The initial bind borrows this deadline. Subsequent I/O on the retained client uses its normal timeout.
+  BlobDeadline attempt(BlobDeadline::Current().Capped(timeout_us_));
+  auto result = Connect(target, disk.endpoint, {directory_.Roots().cluster_id(), 0}, replacement->client, nullptr, &qp);
+  if (!result.ok()) return result;
+  replacement->connecting = false;
+  {
+    // Publish only a verified CS binding. In-flight callers retain their old client across the swap.
+    std::lock_guard lock(mutex_);
+    auto& current = clients_[disk.disk_id];
+    if (current && current != previous && current->node_id != disk.node_id)
+      return {KYTESTORE_CONFLICT, "disk owner changed during RDMA probe"};
+    current.swap(replacement);
+  }
+  return {};
+}
+
+Status BlobConnections::ProbeAndSetParams(kytestore_rdma_qp_info_t* applied) {
+  if (transport_protocol_ != TransportProtocol::kRDMA) return {KYTESTORE_INVALID_ARGUMENT, "RDMA probe requires RDMA"};
+  const auto deadline = BlobDeadline::Current().Capped(directory_.TimeoutUs());
+  BlobDeadline scope(deadline);
+  const auto& roots = directory_.Roots();
+  kyte::root::DiskPage page;
+  Status last{KYTESTORE_UNAVAILABLE, "no reachable live RDMA disk"};
+  for (;;) {
+    if (deadline.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "RDMA probe deadline"};
+    std::vector<kyte::root::LiveDisk> disks;
+    auto listed = BlobControlExecutor::Call([&] { return roots.ListDisks(page, disks, deadline.Remaining()); });
+    if (!listed.ok())
+      return {static_cast<kytestore_status_t>(listed.code), std::move(listed.message),
+              static_cast<kytestore_status_t>(listed.cause)};
+    for (const auto& disk : disks) {
+      if (disk.disk_id <= page.after_disk_id) return {KYTESTORE_PROTOCOL_ERROR, "invalid RDMA disk directory cursor"};
+      page.after_disk_id = disk.disk_id;
+      if (!disk.endpoint.rdma_port || !disk.session || !disk.remaining_lease_us ||
+          disk.access == kyte::root::DiskAccess::Offline)
+        continue;
+      if (deadline.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "RDMA probe deadline"};
+      kytestore_rdma_qp_info_t qp{};
+      last = ProbeDisk(disk, qp);
+      if (last.ok()) {
+        if (applied) *applied = qp;
+        return {};
+      }
+      if (last.code == KYTESTORE_OUT_OF_MEMORY) return last;
+    }
+    if (disks.size() < page.limit) return last;
+  }
+}
+#endif
 // Inspect reachability without sending user data. A whole-step preflight prevents a known-offline
 // required disk from turning an otherwise unissued Append into a partial distributed write.
 Status BlobConnections::CheckDisk(BlobId blob, const Unit& unit, const std::shared_ptr<ChunkSdk>& bound,

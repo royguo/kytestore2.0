@@ -26,7 +26,7 @@ class BlobConnections {
  public:
   BlobConnections(BlobRuntime& owner, BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory,
                   uint32_t timeout_ms, uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes,
-                  kytestore_transport_preference_t preference = KYTESTORE_PREFER_TCP)
+                  TransportProtocol transport_protocol = TransportProtocol::kTCP, kytestore_rdma_params_t rdma = {})
       : owner_(owner),
         directory_(directory),
         metrics_(metrics),
@@ -37,7 +37,8 @@ class BlobConnections {
         threads_(threads),
         depth_(depth),
         lanes_(std::min(depth, lanes ? lanes : uint32_t{KYTESTORE_BLOB_DEFAULT_CONNECTIONS_PER_DISK})),
-        preference_(preference),
+        transport_protocol_(transport_protocol),
+        rdma_(rdma),
         pool_charge_(memory) {}
   struct NetworkStats {
     uint32_t threads = 0;          // Number of configured network threads.
@@ -94,12 +95,16 @@ class BlobConnections {
   }
   Status Get(const ChunkServerTarget&, const ChunkServerEndpoint&, BlobId, std::shared_ptr<ChunkSdk>&,
              bool* dialed = nullptr);
+  Status ProbeAndSetParams(kytestore_rdma_qp_info_t* applied);
   Status NotifySeals(BlobId, const ChunkServerTarget&, const ChunkServerEndpoint&, std::span<const protocol::DiskSeal>);
   Status NotifyDelete(BlobId, const kyte::meta::DetachedUnit&);
   unsigned Prefer(const kyte::meta::ReadSlice&, uint64_t candidates);
 
  private:
   struct Entry {
+    static size_t Reservation(const ChunkServerTarget& target) {
+      return sizeof(Entry) + target.node_id.size() + target.disk_id.size() + 192;
+    }
     Entry(std::string node, uint64_t score, memory::InstanceBudget::Lease credit)
         : charge(std::move(credit)), node_id(std::move(node)), rank(score) {}
     memory::InstanceBudget::Lease charge;  // Memory reservation for this cached connection.
@@ -112,7 +117,9 @@ class BlobConnections {
   };
   void RequestCheck(BlobId, const Unit&, uint64_t read_end) noexcept;
   std::shared_ptr<Entry> RetireIdle();  // Caller holds mutex_; destroy the result outside the lock.
-  Status Connect(const ChunkServerTarget&, ChunkServerEndpoint, BlobId, std::shared_ptr<ChunkSdk>&, bool*);
+  Status ProbeDisk(const kyte::root::LiveDisk&, kytestore_rdma_qp_info_t&);
+  Status Connect(const ChunkServerTarget&, ChunkServerEndpoint, BlobId, std::shared_ptr<ChunkSdk>&, bool*,
+                 kytestore_rdma_qp_info_t* applied = nullptr);
   static constexpr uint64_t kIdleStreamUs = 1'000'000;
   BlobRuntime& owner_;
   BlobDirectory& directory_;
@@ -122,7 +129,8 @@ class BlobConnections {
   BlobReadHealth health_;
   BlobDiskHealth disk_health_;
   const uint32_t threads_, depth_, lanes_;
-  const kytestore_transport_preference_t preference_;  // Startup preference shared by this instance's lanes.
+  const TransportProtocol transport_protocol_;  // Startup protocol shared by this instance's lanes.
+  const kytestore_rdma_params_t rdma_;          // Immutable hints for this SDK, including later reconnects.
   memory::InstanceBudget::Lease pool_charge_;
 #ifdef KYTE_BLOB_DATA_CLIENT
   Status ReadRemote(BlobId, const Unit&, uint64_t, std::span<const iovec>, size_t, bool, bool&, BlobRpcSlots*, bool);

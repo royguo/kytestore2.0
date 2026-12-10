@@ -30,11 +30,13 @@ struct Endpoint : rdma_cm_id {
   Endpoint* peer = nullptr;   // Protected by lock, cleared before peer destruction.
   int bound = -1;             // Real port reservation, also checks listener conflicts.
   bool passive = false;       // Accepted side of a connection, used to inject faults into replies.
+  unsigned depth = 0;         // RDMA READ resources accepted by the responder.
   bool disconnected = false;  // A closed QP rejects new receive postings.
 };
 struct Queue : ibv_cq {
-  std::deque<ibv_wc> ready;  // Completions in transport order.
-  bool armed = false;        // Consume at most one event per arm.
+  std::deque<ibv_wc> ready;     // Completions in transport order.
+  unsigned pending_direct = 0;  // Submitted one-sided WQEs whose completion has not yet been polled.
+  bool armed = false;           // Consume at most one event per arm.
 };
 struct Signals : ibv_comp_channel {
   Queue* queue = nullptr;  // Single CQ attached to this completion channel.
@@ -44,6 +46,8 @@ struct Receive {
   ibv_sge memory;  // Registered capacity offered to the sender.
 };
 struct Pair : ibv_qp {
+  unsigned send_sge = 1;                                  // QP-negotiated SGE count for data WQEs.
+  unsigned direct_slots = 0;                              // SQ capacity reserved for one-sided transfers.
   Endpoint* endpoint;                                     // Parent CM connection.
   std::deque<std::pair<ibv_sge, unsigned char>> pending;  // DMA reads held until QP destruction in the timeout test.
   std::deque<Receive> slots;                              // Never deliver data without a posted receive.
@@ -51,6 +55,12 @@ struct Pair : ibv_qp {
 static std::map<uint16_t, Endpoint*> listeners;
 static std::map<uint32_t, ibv_mr*> regions;
 static uint32_t next_key;
+static std::map<uint32_t, Endpoint*> borrowed_remote;
+static std::map<uint32_t, int> access_flags;
+static unsigned Setting(const char* name, unsigned fallback) {
+  const auto* value = std::getenv(name);
+  return value ? unsigned(std::atoi(value)) : fallback;
+}
 static void Notify(int fd) {
   const uint64_t one = 1;
   assert(write(fd, &one, sizeof(one)) == sizeof(one));
@@ -71,8 +81,13 @@ static void Push(Endpoint* ep, rdma_cm_event_type type, const rdma_conn_param* p
     if (bad_hello && params->private_data_len &&
         std::strcmp(bad_hello, type == RDMA_CM_EVENT_CONNECT_REQUEST ? "request" : "reply") == 0)
       e->data[0] ^= 1;
+    e->param.conn = *params;
+    e->param.conn.initiator_depth = params->responder_resources;
+    e->param.conn.responder_resources = params->initiator_depth;
     e->param.conn.private_data = e->data.data();
     e->param.conn.private_data_len = params->private_data_len;
+    if (const char* words = std::getenv("KYTE_TEST_VERBS_HELLO_WORDS"))
+      e->param.conn.private_data_len = std::min<unsigned>(params->private_data_len, 4 * std::atoi(words));
   }
   auto* ch = static_cast<Channel*>(ep->channel);
   ch->events.push_back(e);
@@ -96,6 +111,7 @@ static void Disconnect(Endpoint* ep) {
   if (!ep->peer) return;
   for (auto* end : {ep, ep->peer}) {
     end->disconnected = true;
+    std::erase_if(borrowed_remote, [&](const auto& item) { return item.second == end; });
     if (auto* qp = static_cast<Pair*>(end->qp)) {
       for (const auto& slot : qp->slots) Complete(qp->recv_cq, slot.id, IBV_WC_RECV, 0, IBV_WC_WR_FLUSH_ERR);
       qp->slots.clear();
@@ -118,11 +134,55 @@ static int Send(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr** bad) {
     return ECONNRESET;
   }
   auto* peer = static_cast<Pair*>(ep->qp);
+  if (wr->opcode == IBV_WR_RDMA_READ || wr->opcode == IBV_WR_RDMA_WRITE) {
+    auto* local = static_cast<Pair*>(qp);
+    const bool pull = wr->opcode == IBV_WR_RDMA_READ;
+    const unsigned cap = pull ? std::min(local->send_sge, Setting("KYTE_TEST_READ_SGE", 16)) : local->send_sge;
+    assert(!wr->next && wr->num_sge > 0 && unsigned(wr->num_sge) <= cap && wr->send_flags == IBV_SEND_SIGNALED);
+    const uint32_t key = wr->wr.rdma.rkey;
+    uint64_t address = wr->wr.rdma.remote_addr;
+    auto found = regions.find(key);
+    assert(found != regions.end() && found->second->pd == peer->pd && found->second->rkey == key);
+    assert(access_flags.at(key) & (pull ? IBV_ACCESS_REMOTE_READ : IBV_ACCESS_REMOTE_WRITE));
+    if (std::getenv("KYTE_TEST_DIRECT_POST_ERROR")) {
+      *bad = wr;
+      return EIO;
+    }
+    auto& cq = *static_cast<Queue*>(qp->send_cq);
+    const auto limit =
+        pull ? std::min(local->endpoint->depth, Setting("KYTE_TEST_RTS_DEPTH", UINT8_MAX)) : local->direct_slots;
+    assert(cq.pending_direct < local->direct_slots);
+    assert(cq.pending_direct < limit);
+    ++cq.pending_direct;
+    for (int i = 0; i < wr->num_sge; ++i) {
+      auto s = wr->sg_list[i];
+      assert(Valid(s, qp->pd) && Valid({address, s.length, key}, peer->pd));
+      if (pull) assert(access_flags.at(s.lkey) & IBV_ACCESS_LOCAL_WRITE);
+      if (std::getenv("KYTE_TEST_DIRECT_STALL")) {
+        // The QP destructor checks that every local source or destination remains pinned at teardown.
+        borrowed_remote[key] = ep;
+        local->pending.emplace_back(s, *reinterpret_cast<unsigned char*>(s.addr));
+      } else {
+        void* here = reinterpret_cast<void*>(s.addr);
+        void* there = reinterpret_cast<void*>(address);
+        std::memcpy(pull ? here : there, pull ? there : here, s.length);
+        if (std::getenv("KYTE_TEST_DIRECT_CORRUPT")) *static_cast<char*>(pull ? here : there) ^= 1;
+      }
+      address += s.length;
+    }
+    if (!std::getenv("KYTE_TEST_DIRECT_STALL")) {
+      Complete(qp->send_cq, wr->wr_id, pull ? IBV_WC_RDMA_READ : IBV_WC_RDMA_WRITE, 0,
+               std::getenv("KYTE_TEST_DIRECT_CQE_ERROR") ? IBV_WC_REM_ACCESS_ERR : IBV_WC_SUCCESS);
+    }
+    return 0;
+  }
   assert(wr && !wr->next && wr->num_sge == 1 && wr->opcode == IBV_WR_SEND && wr->send_flags == IBV_SEND_SIGNALED);
   if (std::getenv("KYTE_TEST_VERBS_HOLD_DMA")) {
     auto s = *wr->sg_list;
     assert(Valid(s, qp->pd) && s.length > 4);
-    static_cast<Pair*>(qp)->pending.emplace_back(s, *reinterpret_cast<unsigned char*>(s.addr + 4));
+    s.addr += 4;
+    s.length -= 4;
+    static_cast<Pair*>(qp)->pending.emplace_back(s, *reinterpret_cast<unsigned char*>(s.addr));
     return 0;
   }
   if (const char* error = std::getenv("KYTE_TEST_VERBS_SEND_ERROR")) {
@@ -134,8 +194,12 @@ static int Send(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr** bad) {
   auto slot = peer->slots.front();
   peer->slots.pop_front();
   const auto& s = *wr->sg_list;
+  if (std::getenv("KYTE_TEST_DELAY_INLINE") && static_cast<Pair*>(qp)->endpoint->passive && s.length == 84)
+    usleep(80'000);  // Deliver the CS control reply during the receipt-only grace window.
   assert(Valid(s, qp->pd) && Valid(slot.memory, peer->pd) && s.length <= slot.memory.length);
   std::memcpy(reinterpret_cast<void*>(slot.memory.addr), reinterpret_cast<void*>(s.addr), s.length);
+  if (std::getenv("KYTE_TEST_DESCRIPTOR_DAMAGE") && !static_cast<Pair*>(qp)->endpoint->passive && s.length > 84)
+    *reinterpret_cast<char*>(slot.memory.addr + s.length - 1) ^= 1;
   if (std::getenv("KYTE_TEST_VERBS_BAD_GRANT")) std::memset(reinterpret_cast<void*>(slot.memory.addr), 0xff, 4);
   const char* close = static_cast<Pair*>(qp)->endpoint->passive && s.length > sizeof(uint32_t)
                           ? std::getenv("KYTE_TEST_VERBS_CLOSE_AFTER_REPLY")
@@ -162,6 +226,8 @@ static int Poll(ibv_cq* cq, int n, ibv_wc* dst) {
   int i = 0;
   while (!rows.empty() && i < n) {
     if (i && rows.front().status == IBV_WC_WR_FLUSH_ERR && std::getenv("KYTE_TEST_VERBS_SEPARATE_FLUSH")) break;
+    if (rows.front().opcode == IBV_WC_RDMA_READ || rows.front().opcode == IBV_WC_RDMA_WRITE)
+      --static_cast<Queue*>(cq)->pending_direct;
     dst[i++] = rows.front();
     rows.pop_front();
   }
@@ -260,6 +326,7 @@ int rdma_connect(rdma_cm_id* id, rdma_conn_param* params) {
   child->route.addr.src_sin = ep->route.addr.dst_sin;
   ep->peer = child;
   child->peer = ep;
+  child->depth = params->responder_resources;
   Push(child, RDMA_CM_EVENT_CONNECT_REQUEST, params);
   return 0;
 }
@@ -275,6 +342,8 @@ int rdma_accept(rdma_cm_id* id, rdma_conn_param* params) {
     errno = ECONNRESET;
     return -1;
   }
+  assert(params->initiator_depth <= ep->depth);
+  ep->depth = params->initiator_depth;
   Push(ep->peer, RDMA_CM_EVENT_ESTABLISHED, params);
   if (std::getenv("KYTE_TEST_VERBS_STALL_ACCEPT"))
     unsetenv("KYTE_TEST_VERBS_STALL_ACCEPT");
@@ -305,6 +374,21 @@ int rdma_ack_cm_event(rdma_cm_event* e) {
   delete static_cast<Event*>(e);
   return 0;
 }
+int ibv_query_device(ibv_context*, ibv_device_attr* device) {
+  if (std::getenv("KYTE_TEST_LEGACY_VERBS")) return EOPNOTSUPP;
+  device->max_sge = Setting("KYTE_TEST_WRITE_SGE", 16);
+  device->max_sge_rd = Setting("KYTE_TEST_READ_SGE", 16);
+  device->max_qp_init_rd_atom = Setting("KYTE_TEST_READ_DEPTH", 4);
+  device->max_qp_rd_atom = Setting("KYTE_TEST_RESPONDER_DEPTH", device->max_qp_init_rd_atom);
+  device->max_cqe = Setting("KYTE_TEST_CQE", 128);
+  device->max_qp_wr = Setting("KYTE_TEST_SQ_WR", 128);
+  return 0;
+}
+int ibv_query_qp(ibv_qp* qp, ibv_qp_attr* attr, int mask, ibv_qp_init_attr*) {
+  assert(mask == IBV_QP_MAX_QP_RD_ATOMIC);
+  attr->max_rd_atomic = std::min(static_cast<Pair*>(qp)->endpoint->depth, Setting("KYTE_TEST_RTS_DEPTH", UINT8_MAX));
+  return 0;
+}
 ibv_pd* ibv_alloc_pd(ibv_context* ctx) {
   auto* pd = New<ibv_pd>();
   pd->context = ctx;
@@ -314,18 +398,39 @@ int ibv_dealloc_pd(ibv_pd* pd) {
   delete pd;
   return 0;
 }
-ibv_mr* ibv_reg_mr(ibv_pd* pd, void* addr, size_t len, int) {
+ibv_mr* ibv_reg_mr(ibv_pd* pd, void* addr, size_t len, int access) {
+  if ((access & (IBV_ACCESS_REMOTE_READ | IBV_ACCESS_REMOTE_WRITE)) && std::getenv("KYTE_TEST_EXPOSE_FAIL")) {
+    errno = ENOMEM;
+    return nullptr;
+  }
   std::lock_guard guard(lock);
+  if (const auto* after = std::getenv("KYTE_TEST_MAP_FAIL_AFTER"); after && access == IBV_ACCESS_LOCAL_WRITE) {
+    if (!std::atoi(after)) {
+      unsetenv("KYTE_TEST_MAP_FAIL_AFTER");
+      errno = ENOMEM;
+      return nullptr;
+    }
+    setenv("KYTE_TEST_MAP_FAIL_AFTER", "0", 1);
+  }
   auto* mr = New<ibv_mr>();
   mr->addr = addr;
   mr->length = len;
   mr->pd = pd;
   mr->lkey = ++next_key;
+  mr->rkey = mr->lkey;
+  access_flags[mr->lkey] = access;
   regions.emplace(mr->lkey, mr);
   return mr;
 }
+ibv_mr* ibv_reg_mr_iova2(ibv_pd* pd, void* addr, size_t len, uint64_t iova, unsigned access) {
+  // rdma-core dispatches dynamic access flags through this ABI even when they contain no optional bits.
+  assert(iova == reinterpret_cast<uintptr_t>(addr));
+  return ibv_reg_mr(pd, addr, len, int(access));
+}
 int ibv_dereg_mr(ibv_mr* mr) {
   std::lock_guard guard(lock);
+  assert(!borrowed_remote.contains(mr->rkey));
+  access_flags.erase(mr->lkey);
   regions.erase(mr->lkey);
   delete mr;
   return 0;
@@ -341,8 +446,13 @@ int ibv_destroy_comp_channel(ibv_comp_channel* ch) {
   delete static_cast<Signals*>(ch);
   return 0;
 }
-ibv_cq* ibv_create_cq(ibv_context* ctx, int, void*, ibv_comp_channel* ch, int) {
+ibv_cq* ibv_create_cq(ibv_context* ctx, int entries, void*, ibv_comp_channel* ch, int) {
+  if ((entries > 14 && std::getenv("KYTE_TEST_SMALL_CQ")) || unsigned(entries) > Setting("KYTE_TEST_CREATE_CQE", 128)) {
+    errno = ENOMEM;
+    return nullptr;
+  }
   auto* q = New<Queue>();
+  q->cqe = entries;
   q->context = ctx;
   q->channel = ch;
   static_cast<Signals*>(ch)->queue = q;
@@ -361,7 +471,14 @@ int ibv_get_cq_event(ibv_comp_channel* ch, ibv_cq** cq, void** ctx) {
 }
 void ibv_ack_cq_events(ibv_cq*, unsigned) {}
 int rdma_create_qp(rdma_cm_id* id, ibv_pd* pd, ibv_qp_init_attr* attr) {
+  if ((attr->cap.max_send_wr > 5 && std::getenv("KYTE_TEST_SMALL_QP")) ||
+      attr->cap.max_send_sge > Setting("KYTE_TEST_CREATE_SGE", 128)) {
+    errno = EINVAL;
+    return -1;
+  }
   auto* pair = New<Pair>();
+  pair->direct_slots = attr->cap.max_send_wr - 5;
+  pair->send_sge = attr->cap.max_send_sge;
   pair->context = id->verbs;
   pair->pd = pd;
   pair->endpoint = static_cast<Endpoint*>(id);
@@ -375,7 +492,7 @@ void rdma_destroy_qp(rdma_cm_id* id) {
   auto* qp = static_cast<Pair*>(id->qp);
   for (const auto& [sge, original] : qp->pending) {
     assert(Valid(sge, qp->pd));
-    assert(*reinterpret_cast<unsigned char*>(sge.addr + 4) == original);
+    assert(*reinterpret_cast<unsigned char*>(sge.addr) == original);
   }
   delete qp;
   id->qp = nullptr;

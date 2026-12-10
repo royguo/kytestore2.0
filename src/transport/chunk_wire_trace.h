@@ -46,11 +46,20 @@ class ChunkWireTrace {
       s.wire->data_->io_error = n ? error : ECONNRESET;
     }
 #ifdef KYTE_ENABLE_RDMA
-    if (s.transport == ChunkTransport::Rdma) s.wire->data_->latest = rdma::Observe(s);
+    if (s.transport == TransportProtocol::kRDMA) s.wire->data_->latest = rdma::Observe(s);
 #endif
     errno = error;
     return n;
   }
+#ifdef KYTE_ENABLE_RDMA
+  static void PlacementFinished(const ChunkStream& s, uint64_t started, int error) {
+    if (!s.wire) return;
+    auto& data = *s.wire->data_;
+    data.placement_ns += SystemUtil::MonotonicNanos() - started;
+    data.latest = rdma::Observe(s);
+    if (error) data.io_error = error;
+  }
+#endif
   static void ResponseHeaderRead(const ChunkStream& s) noexcept {
     if (s.wire) s.wire->data_->header_rx_ns = s.wire->data_->transfers[Rx].ns;
   }
@@ -82,6 +91,7 @@ class ChunkWireTrace {
     int io_error = 0;                  // Errno of the last failed stream call; EOF is reported as ECONNRESET.
     bool complete = false;      // The CS sent the complete reply, or the client received it and verified its CRC.
     uint64_t header_rx_ns = 0;  // Client socket time spent receiving the response header, including server execution.
+    uint64_t placement_ns = 0;  // Time registering CS pages, posting one-sided WRs and awaiting their CQEs.
     rdma::Counters baseline{}, latest{};  // Snapshots taken while the underlying stream is still alive.
     Transfer transfers[2]{};              // Per-direction socket observations indexed by Rx and Tx.
   };

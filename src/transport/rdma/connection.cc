@@ -20,32 +20,47 @@ bool Connection::Fail(int error) {
   Error(failure_);
   return false;
 }
-Connection::~Connection() {
+void Connection::StopDma() {
   const int saved = errno;
   // No WQE can still reach the slab after QP destruction, including on a timeout with unobserved CQEs.
   if (id_->qp) {
     if (peer_.slots) rdma_disconnect(id());
     rdma_destroy_qp(id());
   }
+  errno = saved;
+}
+Connection::~Connection() {
+  const int saved = errno;
+  StopDma();
+  if (exposure_) exposure_->Release();
+  for (auto& ref : mappings_)
+    if (auto mapping = ref.lock()) mapping->Reset();
   if (mr_) ibv_dereg_mr(mr_);
+  if (slab_charge_) budget_->Give(slab_charge_);
   if (cq_) ibv_destroy_cq(cq_);
   if (events_) ibv_destroy_comp_channel(events_);
   if (pd_) ibv_dealloc_pd(pd_);
   if (poll_fd_ >= 0) ::close(poll_fd_);
   errno = saved;
 }
-bool Connection::Open() {
+bool Connection::Open(unsigned peer_modes, unsigned peer_read_depth, QueuePairOptions options,
+                      kytestore_rdma_params_t sdk) {
+  qp_options_ = options;
+  sdk_params_ = sdk;
+  if (budget_) {
+    if (!budget_->Take(kRegisteredBytes)) return Fail(ENOBUFS);
+    slab_charge_ = kRegisteredBytes;
+  }
+  if (!budget_) {
+    const char* minimum = std::getenv("KYTE_RDMA_DIRECT_MIN_BYTES");
+    uint64_t value;
+    if (minimum && SystemUtil::ParseUnsigned(minimum, value)) threshold_ = value;
+  }
   pd_ = ibv_alloc_pd(id_->verbs);
   if (!pd_) return false;
   events_ = ibv_create_comp_channel(id_->verbs);
   if (!events_ || fcntl(events_->fd, F_SETFL, O_NONBLOCK) < 0) return false;
-  cq_ = ibv_create_cq(id_->verbs, kReceives + kSends + 1, nullptr, events_, 0);
-  if (!cq_) return false;
-  ibv_qp_init_attr attr{};
-  attr.qp_type = IBV_QPT_RC;
-  attr.send_cq = attr.recv_cq = cq_;
-  attr.cap = {kSends, kReceives, 1, 1, 0};
-  if (rdma_create_qp(id(), pd_, &attr)) return false;
+  if (!CreateQueues(peer_modes, peer_read_depth)) return false;
   void* slab = nullptr;
   const int error = posix_memalign(&slab, 4096, kRegisteredBytes);
   if (error) return Fail(error);
@@ -65,6 +80,8 @@ bool Connection::Open() {
   return true;
 }
 void Connection::SetPeer(const Peer& peer) {
+  modes_ &= peer.modes;
+  if (!budget_ && !peer.tuning && (sdk_params_.max_sge || sdk_params_.direct_depth)) modes_ = 0;
   peer_ = peer;
   remote_ = peer.slots;
 }
@@ -110,7 +127,16 @@ bool Connection::OnCompletion(const ibv_wc& wc) {
           static_cast<unsigned long long>(wc.wr_id), unsigned(wc.status), wc.vendor_err);
     Fail(wc.status == IBV_WC_RETRY_EXC_ERR ? ETIMEDOUT : ECONNRESET);
     // SQ and RQ share a CQ. A failed SEND can precede valid RECVs. Only wr_id identifies the queue on error.
-    return wc.wr_id >= kReceives && wc.wr_id < kReceives + kSends;
+    return wc.wr_id >= kReceives && wc.wr_id < kReceives + kSends + qp_.Slots();
+  }
+  if ((wc.opcode == IBV_WC_RDMA_READ || wc.opcode == IBV_WC_RDMA_WRITE) && wc.wr_id >= kReceives + kSends &&
+      wc.wr_id < kReceives + kSends + qp_.Slots()) {
+    const unsigned slot = wc.wr_id - kReceives - kSends;
+    if (!(direct_slots_ & (uint64_t{1} << slot))) return Fail(EPROTO);
+    direct_slots_ &= ~(uint64_t{1} << slot);
+    --outstanding_;
+    counters_.direct_bytes += posted_bytes_[slot];
+    return true;
   }
   if (wc.opcode == IBV_WC_SEND && wc.wr_id >= kReceives && wc.wr_id < kReceives + kSends) {
     const unsigned bit = 1U << (wc.wr_id - kReceives);
@@ -229,6 +255,7 @@ ssize_t Connection::send(const iovec* parts, int count, int flags) {
     if (n) std::memcpy(out + bytes, parts[i].iov_base, n);
     bytes += n;
   }
+  counters_.staged_tx += bytes;
   // The caller can release its iovecs as soon as the registered copy is posted. The slot stays owned by the SQ.
   return !bytes || Post(slot, bytes) ? ssize_t(bytes) : -1;
 }
@@ -264,10 +291,11 @@ ssize_t Connection::recv(const iovec* parts, int count, int flags) {
     }
   }
   if (!failure_) ReturnCredits(false);
+  counters_.staged_rx += bytes;
   return ssize_t(bytes);
 }
 int Connection::shutdown(ShutdownHow) {
-  if (!failure_) rdma_disconnect(id());
+  if (!failure_ && id_->qp) rdma_disconnect(id());
   receive_ended_ = true;
   count_ = 0;
   Fail(ECONNRESET);

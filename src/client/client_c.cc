@@ -145,7 +145,21 @@ kytestore_status_t kytestore_client_open_target(const kytestore_client_options_v
 kytestore_status_t kytestore_client_open_pooled(kytestore_io_pool* pool, const kytestore_client_options_v2_t* options,
                                                 const kytestore_client_target_options_t* target,
                                                 kytestore_client_t** output, kytestore_error_t* error) {
+  return kytestore_client_open_pooled_rdma(pool, {}, nullptr, options, target, output, error);
+}
+kytestore_status_t kytestore_client_open_target_rdma(kytestore_rdma_params_t params,
+                                                     const kytestore_client_options_v2_t* options,
+                                                     const kytestore_client_target_options_t* target,
+                                                     kytestore_client_t** output, kytestore_error_t* error) {
+  return kytestore_client_open_pooled_rdma(nullptr, params, nullptr, options, target, output, error);
+}
+kytestore_status_t kytestore_client_open_pooled_rdma(kytestore_io_pool* pool, kytestore_rdma_params_t params,
+                                                     kytestore_rdma_qp_info_t* applied,
+                                                     const kytestore_client_options_v2_t* options,
+                                                     const kytestore_client_target_options_t* target,
+                                                     kytestore_client_t** output, kytestore_error_t* error) {
   if (output) *output = nullptr;
+  if (applied) *applied = {};
   return ClientCUtil::Guard(error, [&]() -> Result {
     if (!options || !output || options->base.struct_size != sizeof(*options) || options->base.abi_version != 2 ||
         options->base.reserved || !options->base.host)
@@ -154,10 +168,11 @@ kytestore_status_t kytestore_client_open_pooled(kytestore_io_pool* pool, const k
     const auto& base = options->base;
     config.host = base.host;
     config.port = base.port;
-    if (options->transport_preference > KYTESTORE_PREFER_RDMA)
-      return {Code::kInvalidArgument, "invalid transport preference"};
+    if (options->transport_protocol > KYTESTORE_TRANSPORT_RDMA)
+      return {Code::kInvalidArgument, "invalid transport protocol"};
     config.rdma_port = options->rdma_port;
-    config.transport_preference = static_cast<kytestore_transport_preference_t>(options->transport_preference);
+    config.rdma_params = params;
+    config.transport_protocol = static_cast<kytestore::TransportProtocol>(options->transport_protocol);
     config.timeout_us = base.timeout_us;
     config.max_inflight_requests = base.max_inflight_requests;
     config.max_inflight_bytes = base.max_inflight_bytes;
@@ -173,6 +188,11 @@ kytestore_status_t kytestore_client_open_pooled(kytestore_io_pool* pool, const k
     }
     auto client = std::make_unique<kytestore_client>();
     auto result = ClientCore::Open(config, client->core, pool);
+    if (result.ok() && applied) {
+      *applied = client->core->OpeningRdmaParams();
+      if (!applied->read_depth && !applied->write_depth)
+        return {Code::kUnsupported, "disk connection did not negotiate native RDMA placement"};
+    }
     if (result.ok()) *output = client.release();
     return result;
   });

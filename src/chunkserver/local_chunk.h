@@ -196,6 +196,8 @@ class ChunkFS {
   virtual std::optional<uint64_t> PhysicalUsedBytes() const { return {}; }
   virtual Result AcquirePages(std::size_t count, PageBuffer& output, IoTrace* trace = nullptr);
   // All-or-nothing request allocation. Never waits while holding partial loans.
+  // The default allocator serves a request in one contiguous block. Pool backends can impose a smaller maximum.
+  virtual size_t RequestBlockPages() const { return SIZE_MAX; }
   virtual Result AcquireBuffer(uint64_t offset, size_t length, ChunkBuffer& output, IoTrace* trace = nullptr);
   virtual Result ReadPages(ChunkObjectKey id, std::uint64_t index, std::span<Page> pages, IoTrace* trace = nullptr,
                            IoDeadline deadline = {});
@@ -277,6 +279,7 @@ class LocalChunkStore {
   Result Append(std::uint64_t id, uint64_t unique_id, std::uint64_t expect_offset, std::string_view data,
                 IoTrace* trace = nullptr);
   Result PrepareBuffer(uint64_t offset, size_t length, ChunkBuffer& output, IoTrace* trace = nullptr);
+  size_t RequestBlockPages() const { return fs_.RequestBlockPages(); }
   // Caller serializes writers and verifies the whole request CRC before Append.
   Result Append(uint64_t id, uint64_t unique_id, ChunkBuffer& input, IoTrace* trace = nullptr, IoDeadline deadline = {},
                 bool grouped = false, uint64_t* assigned_offset = nullptr, AppendObservation* observation = nullptr);

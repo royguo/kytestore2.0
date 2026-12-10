@@ -108,6 +108,7 @@ if(KYTE_ENABLE_PHOTON)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_PHOTON=1
     KYTE_TEST_CLIENT="$<TARGET_FILE:kytestore_client>")
   if(KYTE_ENABLE_RDMA)
+    target_sources(kytestore_ut PRIVATE transport/direct_payload_test.cc transport/rdma_sdk_params_test.cc)
     add_library(kyte_test_verbs_loopback SHARED transport/verbs_loopback.cc)
     target_include_directories(kyte_test_verbs_loopback PRIVATE "${KYTE_RDMACM_INCLUDE}")
     set_target_properties(kyte_test_verbs_loopback PROPERTIES CXX_VISIBILITY_PRESET default)
@@ -115,9 +116,21 @@ if(KYTE_ENABLE_PHOTON)
     add_dependencies(kytestore_ut kyte_test_verbs_loopback)
     add_test(NAME chunk_transport_loopback COMMAND "${CMAKE_COMMAND}" -E env
       "LD_PRELOAD=$<TARGET_FILE:kyte_test_verbs_loopback>" "$<TARGET_FILE:kytestore_ut>" --case chunk_transport loopback)
+    add_test(NAME chunk_transport_qp_auto COMMAND "${CMAKE_COMMAND}" -E env
+      "LD_PRELOAD=$<TARGET_FILE:kyte_test_verbs_loopback>" "$<TARGET_FILE:kytestore_ut>" --case chunk_transport qp-auto)
+    add_test(NAME chunk_transport_sdk_probe COMMAND "${CMAKE_COMMAND}" -E env
+      "LD_PRELOAD=$<TARGET_FILE:kyte_test_verbs_loopback>" "$<TARGET_FILE:kytestore_ut>" --case chunk_transport sdk-probe)
     add_test(NAME chunk_transport_fragmented COMMAND "${CMAKE_COMMAND}" -E env "KYTE_TEST_VERBS_8K=1"
       "LD_PRELOAD=$<TARGET_FILE:kyte_test_verbs_loopback>" "$<TARGET_FILE:kytestore_ut>" --case chunk_transport loopback)
-    set_tests_properties(chunk_transport_loopback chunk_transport_fragmented PROPERTIES TIMEOUT 30 LABELS "ut;core")
+    add_test(NAME chunk_transport_legacy COMMAND "${CMAKE_COMMAND}" -E env "KYTE_TEST_LEGACY_VERBS=1" "KYTE_TEST_VERBS_8K=1"
+      "LD_PRELOAD=$<TARGET_FILE:kyte_test_verbs_loopback>" "$<TARGET_FILE:kytestore_ut>" --case chunk_transport loopback)
+    if(KYTE_ENABLE_SPDK AND KYTE_TEST_POSTGRES_INTEGRATION)
+      add_test(NAME chunk_transport_spdk_direct COMMAND "${CMAKE_COMMAND}" -E env
+        "LD_PRELOAD=$<TARGET_FILE:kyte_test_verbs_loopback>" "$<TARGET_FILE:kytestore_ut>" --case chunk_transport spdk-direct)
+      set_tests_properties(chunk_transport_spdk_direct PROPERTIES TIMEOUT 60 LABELS "ut;acceptance")
+    endif()
+    set_tests_properties(chunk_transport_loopback chunk_transport_fragmented chunk_transport_legacy chunk_transport_qp_auto chunk_transport_sdk_probe
+      PROPERTIES TIMEOUT 30 LABELS "ut;core")
   endif()
   set_source_files_properties(transport/photon_chain_test.cc PROPERTIES COMPILE_DEFINITIONS KYTE_AIO_OWNER_AUDIT=1)
   get_filename_component(LIBAIO_LIBRARY_DIR "${LIBAIO_LIBRARY}" DIRECTORY)

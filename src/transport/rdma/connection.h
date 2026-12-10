@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "common/io_deadline.h"
+#include "transport/rdma/direct.h"
 #include "transport/rdma/socket.h"
 
 namespace kytestore::wire::rdma {
@@ -31,17 +32,60 @@ Channel NewChannel();
 int Address(sockaddr* address, EndPoint& endpoint);
 int Error(int code);
 
+struct LocalMapping;
+// Owner-local memlock accounting shared by all accepted QPs on this listener.
+class RegistrationBudget {
+ public:
+  explicit RegistrationBudget(size_t bytes) : available_(bytes) {}
+  bool Fits(size_t bytes) const { return bytes <= available_ + reclaimable_; }
+  bool Take(size_t bytes);
+  void Park(LocalMapping& mapping);
+  void Activate(LocalMapping& mapping);
+  void Give(size_t bytes) { available_ += bytes; }
+
+ private:
+  size_t available_;
+  size_t reclaimable_ = 0;        // Idle storage mappings that can be evicted to admit a new QP or active transfer.
+  LocalMapping* idle_ = nullptr;  // Non-owning list. Mappings detach before either backing allocation or PD closes.
+};
+struct LocalMapping final : memory::DmaMapping {
+  ibv_mr* mr = nullptr;                        // Locally accessible NIC registration for the CS storage allocation.
+  std::shared_ptr<RegistrationBudget> budget;  // Owns the charge until deregistration.
+  size_t charged = 0;                          // Bytes reserved against the listener including page alignment.
+  LocalMapping* next = nullptr;                // Next reclaimable mapping in this listener's budget.
+  LocalMapping** link = nullptr;               // Pointer that refers to this idle mapping, null while active.
+  void Reset();
+  ~LocalMapping() override { Reset(); }
+};
 // The lane's RTC is the sole CQ consumer. Destruction removes the QP before releasing any DMA-visible storage.
 class Connection final : public photon::net::ISocketStream {
  public:
-  Connection(Channel channel, Id id) : channel_(std::move(channel)), id_(std::move(id)) {}
+  Connection(Channel channel, Id id, std::shared_ptr<RegistrationBudget> budget = {})
+      : channel_(std::move(channel)), id_(std::move(id)), budget_(std::move(budget)) {}
   ~Connection() override;
-  bool Open();
+  bool Open(unsigned peer_modes = 0, unsigned peer_read_depth = 0, QueuePairOptions options = {},
+            kytestore_rdma_params_t sdk = {});
+  bool ReportsPlan() const { return peer_.tuning; }
+  uint64_t BindPlan() const { return peer_.tuning ? PackPlan(qp_) : UINT64_MAX; }
+  unsigned read_depth() const { return budget_ ? qp_.read_depth : responder_depth_; }
+  unsigned modes() const { return modes_; }
+  bool direct(bool append) const { return modes_ & (append ? kPull : kPush); }
+  bool Eligible(size_t bytes, bool append) const { return direct(append) && threshold_ && bytes >= threshold_; }
+  Placement Transfer(RemoteCursor& remote, iovec backing, memory::DmaMappingSlot* slot, std::span<const iovec> pages,
+                     bool pull, const Deadline& deadline);
+  void Fallback() { ++counters_.inline_fallback; }
   void SetPeer(const Peer& peer);
   void PendingAccept() { accept_end_ = Deadline(2'000'000).ExpiresUs(); }
   rdma_cm_id* id() const { return id_.get(); }
   bool Lost();
-  Counters counters() const { return counters_; }
+  Counters counters() const {
+    auto out = counters_;
+    out.read_sge = qp_.read_sge;
+    out.write_sge = qp_.write_sge;
+    out.read_depth = qp_.read_depth;
+    out.write_depth = qp_.write_depth;
+    return out;
+  }
 
   ssize_t send(const iovec* parts, int count, int flags) override;
   ssize_t recv(const iovec* parts, int count, int flags) override;
@@ -71,6 +115,11 @@ class Connection final : public photon::net::ISocketStream {
   void timeout(uint64_t us) override { timeout_ = us; }
 
  private:
+  friend class Exposure;
+  kytestore_rdma_params_t sdk_params_{};  // This SDK's proposal, used only for its own QP.
+  bool CreateQueues(unsigned peer_modes, unsigned peer_read_depth);
+  void StopDma();
+  std::shared_ptr<LocalMapping> Map(iovec backing, memory::DmaMappingSlot* slot);
   bool Fail(int error);
   bool FinishAccept(const Deadline&);
   bool PostReceive(unsigned slot);
@@ -91,6 +140,21 @@ class Connection final : public photon::net::ISocketStream {
   ibv_cq* cq_ = nullptr;
   ibv_pd* pd_ = nullptr;
   ibv_mr* mr_ = nullptr;
+  std::shared_ptr<RegistrationBudget> budget_;           // Server-side shared registered-memory budget.
+  size_t slab_charge_ = 0;                               // Pinned bytes reserved for this connection's stream buffers.
+  Exposure* exposure_ = nullptr;                         // SDK keys belonging to the single outstanding RPC.
+  std::array<std::weak_ptr<LocalMapping>, 8> mappings_;  // Bounded, allocation-owned CS pool mappings.
+  size_t next_mapping_ = 0;                              // Next cache entry to retire on this lane.
+  size_t threshold_ = kDirectThreshold;  // SDK minimum payload bytes for direct placement, zero disables offers.
+  unsigned modes_ = 0;            // One-sided directions supported locally and, after the CM handshake, by the peer.
+  QueuePairOptions qp_options_;   // CS policy used to size this connection, including its storage batch.
+  QueuePairLimits device_;        // Local device and remote CM ceilings before policy or provider adjustments.
+  QueuePairPlan qp_;              // Effective CS limits, narrowed after QP creation and CM establishment.
+  unsigned responder_depth_ = 0;  // Local READ responder resources advertised by the SDK.
+  unsigned outstanding_ = 0;      // Signaled one-sided WRs posted by this serialized connection.
+  uint64_t direct_slots_ = 0;     // Bit per occupied direct SQ slot, separate from control SENDs.
+  std::array<uint32_t, kPlacementPages> posted_bytes_{};  // Logical length of each outstanding one-sided WR.
+  static_assert(kPlacementPages <= sizeof(direct_slots_) * 8);
   int poll_fd_ = -1;  // Pollable set containing both CM and CQ event descriptors.
   std::unique_ptr<char, decltype(&std::free)> slab_{nullptr, &std::free};
   std::array<Received, kReceives> incoming_{};  // Received data remains pinned until fully consumed.

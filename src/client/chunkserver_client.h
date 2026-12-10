@@ -24,8 +24,10 @@ class ChunkServerClient {
   Result Connect(const std::string& host, std::uint16_t port,
                  std::uint64_t timeout_us = ClientOptions::kDefaultTimeoutUs, const ChunkServerTarget& expected = {},
                  ChunkServerTarget* observed = nullptr);
-  Result Connect(const ChunkServerEndpoint&, kytestore_transport_preference_t, uint64_t timeout_us,
-                 const ChunkServerTarget& expected = {}, ChunkServerTarget* observed = nullptr);
+  Result Connect(const ChunkServerEndpoint&, TransportProtocol, uint64_t timeout_us,
+                 const ChunkServerTarget& expected = {}, ChunkServerTarget* observed = nullptr,
+                 kytestore_rdma_params_t params = {});
+  kytestore_rdma_qp_info_t RdmaParams() const;
   bool FailedRdmaStream() const;  // The last data stream failed on RDMA and has yet to be replaced.
   bool IdleDisconnected() const;  // Owner-only preflight before issuing an Append on a reused stream.
   Result SetTimeout(std::uint64_t timeout_us);

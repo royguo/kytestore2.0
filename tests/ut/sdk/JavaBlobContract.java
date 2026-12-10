@@ -44,9 +44,17 @@ public class JavaBlobContract {
         fails(BlobStatus.INVALID_ARGUMENT, () -> BlobClient.connect("invalid"));
         var options = new BlobClient.Options(0, 0, 0, 0, 65, 0, 0, 0, 0, 0);
         fails(BlobStatus.INVALID_ARGUMENT, () -> BlobClient.connect("127.0.0.1:1", options));
-        var rdma = BlobClient.Options.DEFAULT.withTransportPreference(BlobClient.TransportPreference.PREFER_RDMA);
-        check(BlobClient.Options.DEFAULT.transportPreference() == BlobClient.TransportPreference.PREFER_TCP);
-        check(rdma.transportPreference() == BlobClient.TransportPreference.PREFER_RDMA);
+        var rdma = BlobClient.Options.DEFAULT.withTransportProtocol(BlobClient.TransportProtocol.kRDMA);
+        check(rdma.rdmaMaxSge() == 0 && rdma.rdmaDirectDepth() == 0);
+        var capped = BlobClient.Options.DEFAULT.withRdmaParams(7, 3)
+            .withTransportProtocol(BlobClient.TransportProtocol.kRDMA);
+        check(capped.rdmaMaxSge() == 7 && capped.rdmaDirectDepth() == 3);
+        try {
+            rdma.withRdmaParams(0, -1);
+            throw new AssertionError("Negative RDMA depth accepted");
+        } catch (IllegalArgumentException expected) { }
+        check(BlobClient.Options.DEFAULT.transportProtocol() == BlobClient.TransportProtocol.kTCP);
+        check(rdma.transportProtocol() == BlobClient.TransportProtocol.kRDMA);
         try (var client = BlobClient.connect("127.0.0.1:1", rdma)) {
             check(client.metrics().contains("# TYPE"));
         }
@@ -55,9 +63,16 @@ public class JavaBlobContract {
             Files.writeString(config, "rootserver-endpoints:\n  - \"127.0.0.1:1\"\n");
             var client = BlobClient.fromFile(config);
             check(client.metrics().contains("# TYPE"));
+            try {
+                client.probeAndSetParams();
+                throw new AssertionError("TCP-only SDK accepted an RDMA probe");
+            } catch (BlobException error) {
+                check(error.status().code() == BlobStatus.INVALID_ARGUMENT || error.status().code() == BlobStatus.UNSUPPORTED);
+            }
             client.close();
             client.close();
             fails(BlobStatus.CLOSED, client::metrics);
+            fails(BlobStatus.CLOSED, client::probeAndSetParams);
         } finally { Files.delete(config); }
         fails(BlobStatus.NOT_FOUND, () -> BlobClient.fromFile(config));
     }

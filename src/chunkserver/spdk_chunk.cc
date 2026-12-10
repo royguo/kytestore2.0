@@ -588,7 +588,11 @@ struct PhotonSpdkChunkFS::Impl {
           nullptr, std::min(buffer.block_pages, buffer.page_count - i * buffer.block_pages), request_pool.get(),
           [](void* owner, Page* page) noexcept { static_cast<kytestore::memory::DmaPool*>(owner)->Release(page); });
     if (!request_pool->TryAcquireMany(count, &buffer, [](void* context, size_t i, void* pages) noexcept {
-          static_cast<ChunkBuffer*>(context)->blocks[i].data = static_cast<Page*>(pages);
+          auto& block = static_cast<ChunkBuffer*>(context)->blocks[i];
+          block.data = static_cast<Page*>(pages);
+          auto& pool = *static_cast<kytestore::memory::DmaPool*>(block.owner);
+          block.mapping = pool.MappingSlot(pages);
+          block.allocation_bytes = pool.block_bytes();
         }))
       return count > request_pool->capacity()
                  ? Result{Code::kRequestTooLarge, "request exceeds total request DMA capacity"}

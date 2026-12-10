@@ -48,6 +48,23 @@ void BlobPeers::Discover(int fd) {
   Root::Request request;
   if (!Socket::Transfer(fd, frame, false, deadline) || !Root::Decode(frame, request).ok()) return;
   ++root_requests_;
+  if (request.op == Root::Request::List) {
+    Root::Reply reply{};
+    reply.cluster_id = kId.high;
+    std::vector<Root::Frame> records;
+    {
+      std::lock_guard lock(routes_mutex_);
+      for (const auto& disk : listing_) {
+        if (disk.disk_id > request.page.after_disk_id && records.size() < request.page.limit)
+          Root::Encode(disk, records.emplace_back());
+      }
+    }
+    reply.count = records.size();
+    Root::Encode(reply, frame);
+    if (Socket::Transfer(fd, frame, true, deadline) && !records.empty())
+      Socket::Transfer(fd, Root::PageBytes(records), true, deadline);
+    return;
+  }
   if (request.op == Root::Request::Resolve) {
     for (size_t i = 0; i < disks_.size(); ++i) {
       const auto target = Target(i);
@@ -185,6 +202,17 @@ void BlobPeers::Meta(int fd) {
     block.unique_ids = {disk + 1};
     block.chunk_ids = {1};
     block.target_indices = {0};
+  }
+  {
+    std::lock_guard lock(routes_mutex_);
+    if (read_disk_) {
+      const auto& [disk, uid] = *read_disk_;
+      map.info.replica_count = 1;
+      block.targets = {{{disk.node_id, disk.disk_id}, disk.endpoint}};
+      block.unique_ids = {uid};
+      block.chunk_ids = {1};
+      block.target_indices = {0};
+    }
   }
   MapWire::SendReadMap(fd, request, map, deadline);
 }

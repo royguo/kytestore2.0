@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/memory/dma_mapping.h"
 #include "common/metrics/queue.h"
 
 namespace kytestore::memory {
@@ -48,7 +49,7 @@ class DmaPool {
           // the pool later remains uninitialized; received/read bytes fill it.
           std::memset(p, 0, bytes_);
           try {
-            blocks_.emplace(p, false);
+            blocks_.try_emplace(p);
           } catch (...) {
             free_(p);
             throw;
@@ -58,14 +59,17 @@ class DmaPool {
         }
       }
     } catch (...) {
-      for (auto [p, busy] : blocks_) free_(p);
+      for (const auto& [p, block] : blocks_) free_(p);
       throw;
     }
   }
   ~DmaPool() {
     CheckOwner();
     if (stats_.live || stats_.acquiring) std::terminate();
-    for (auto [p, busy] : blocks_) free_(p);
+    for (auto& [p, block] : blocks_) {
+      block.mapping.reset();
+      free_(p);
+    }
   }
   DmaPool(const DmaPool&) = delete;
   DmaPool& operator=(const DmaPool&) = delete;
@@ -87,7 +91,7 @@ class DmaPool {
     if (cache_ && !free_list_.empty()) {
       p = free_list_.back();
       free_list_.pop_back();
-      blocks_.at(p) = true;
+      blocks_.at(p).busy = true;
     } else {
       p = allocate_(bytes_);
       if (!p) {
@@ -96,7 +100,7 @@ class DmaPool {
         return nullptr;
       }
       try {
-        blocks_.emplace(p, true);
+        blocks_.try_emplace(p).first->second.busy = true;
       } catch (...) {
         free_(p);
         permits_.signal(1);
@@ -128,9 +132,9 @@ class DmaPool {
   void Release(void* p) noexcept {
     CheckOwner();
     auto it = blocks_.find(p);
-    if (it == blocks_.end() || !it->second) std::terminate();
+    if (it == blocks_.end() || !it->second.busy) std::terminate();
     if (cache_) {
-      it->second = false;
+      it->second.busy = false;
       free_list_.push_back(p);
     } else {
       blocks_.erase(it);
@@ -142,8 +146,9 @@ class DmaPool {
   bool Owns(void* p, std::size_t bytes) const {
     CheckOwner();
     const auto it = blocks_.find(p);
-    return bytes <= bytes_ && it != blocks_.end() && it->second;
+    return bytes <= bytes_ && it != blocks_.end() && it->second.busy;
   }
+  DmaMappingSlot* MappingSlot(void* p) { return cache_ ? &blocks_.at(p).mapping : nullptr; }
   bool WouldWait() const {
     CheckOwner();
     return permits_.count() == 0;
@@ -173,7 +178,11 @@ class DmaPool {
   AllocateFn allocate_;
   FreeFn free_;
   photon::semaphore permits_;
-  std::unordered_map<void*, bool> blocks_;
+  struct Block {
+    bool busy = false;       // The block has an outstanding loan.
+    DmaMappingSlot mapping;  // Destroy before freeing the backing allocation.
+  };
+  std::unordered_map<void*, Block> blocks_;
   std::vector<void*> free_list_;
   Stats stats_;
   kytestore::metrics::QueueTracker waiters_;

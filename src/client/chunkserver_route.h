@@ -12,7 +12,8 @@ class ChunkServerRoute {
   explicit ChunkServerRoute(const ClientOptions& options)
       : target_(options.target),
         endpoint_{options.host, options.port, options.rdma_port},
-        preference_(options.transport_preference),
+        transport_protocol_(options.transport_protocol),
+        rdma_(options.rdma_params),
         limit_(options.target_refresh_failures),
         resolve_(options.resolve_target),
         context_(options.resolve_context),
@@ -29,7 +30,8 @@ class ChunkServerRoute {
   Result Refresh(Deadline);
   ChunkServerTarget target_;
   ChunkServerEndpoint endpoint_;
-  const kytestore_transport_preference_t preference_;  // First advertised transport attempted on a new lane.
+  const TransportProtocol transport_protocol_;  // First advertised transport attempted on a new lane.
+  const kytestore_rdma_params_t rdma_;          // SDK proposal retained across route refresh and reconnect.
   uint32_t limit_, failures_ = 0;
   kytestore_resolve_target_fn resolve_;
   void* context_;

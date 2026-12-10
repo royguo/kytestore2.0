@@ -77,13 +77,32 @@ static bool Expect(rdma_cm_id* id, rdma_cm_event_type type, const Deadline& dead
 bool Connection::FinishAccept(const Deadline& deadline) {
   const auto end = Deadline::Until(std::min(accept_end_, deadline.ExpiresUs()));
   if (!Expect(id(), RDMA_CM_EVENT_ESTABLISHED, end)) return Fail(errno);
+  if (qp_.read_depth) {
+    // The established QP is authoritative if the provider negotiated a shallower initiator window.
+    ibv_qp_attr state{};
+    ibv_qp_init_attr initial{};
+    qp_.read_depth = ibv_query_qp(id()->qp, &state, IBV_QP_MAX_QP_RD_ATOMIC, &initial)
+                         ? 0
+                         : std::min(qp_.read_depth, unsigned(state.max_rd_atomic));
+    if (!qp_.read_depth) qp_.read_sge = 0;
+  }
+  LOG(INFO,
+      "rdma_qp_config qp=%u batch_pages=%u configured_max_sge=%u configured_direct_depth=%u sdk_max_sge=%u "
+      "sdk_direct_depth=%u "
+      "device_send_sge=%u device_read_sge=%u device_read_depth=%u peer_read_depth=%u device_direct_slots=%u "
+      "qp_read_sge=%u qp_read_depth=%u qp_write_sge=%u qp_write_depth=%u",
+      id()->qp->qp_num, qp_options_.block_pages, qp_options_.max_sge, qp_options_.direct_depth, sdk_params_.max_sge,
+      sdk_params_.direct_depth, device_.send_sge, device_.read_sge, device_.read_depth, device_.peer_depth,
+      device_.direct_slots, qp_.read_sge, qp_.read_depth, qp_.write_sge, qp_.write_depth);
   accept_end_ = 0;
   return true;
 }
-static rdma_conn_param Params(const Hello& hello) {
+static rdma_conn_param Params(const Hello& hello, unsigned initiate, unsigned respond) {
   rdma_conn_param params{};
   params.private_data = hello.data();
   params.private_data_len = sizeof(hello);
+  params.initiator_depth = initiate;
+  params.responder_resources = respond;
   params.retry_count = 7;
   params.rnr_retry_count = 7;
   return params;
@@ -93,6 +112,7 @@ static int TimeoutMillis(const Deadline& deadline) {
 }
 class Client final : public photon::net::ISocketClient {
  public:
+  explicit Client(kytestore_rdma_params_t params) : params_(params) {}
   Connection* connect(const EndPoint& remote, const EndPoint* local) override {
     const Deadline total(timeout_);
     // Reserve part of this transport's existing dial budget for an ephemeral port collision or transient CM timeout.
@@ -125,7 +145,7 @@ class Client final : public photon::net::ISocketClient {
   void timeout(uint64_t us) override { timeout_ = us; }
 
  private:
-  static Connection* Dial(const EndPoint& remote, const EndPoint* local, const Deadline& deadline, const char*& stage) {
+  Connection* Dial(const EndPoint& remote, const EndPoint* local, const Deadline& deadline, const char*& stage) {
     stage = "cm_id";
     auto channel = NewChannel();
     auto id = NewId(channel);
@@ -143,9 +163,9 @@ class Client final : public photon::net::ISocketClient {
       return nullptr;
     auto connection = std::make_unique<Connection>(std::move(channel), std::move(id));
     stage = "queue_pair";
-    if (!connection->Open()) return nullptr;
-    const auto hello = Handshake();
-    auto params = Params(hello);
+    if (!connection->Open(0, 0, {}, params_)) return nullptr;
+    const auto hello = Handshake(connection->modes(), params_);
+    auto params = Params(hello, 0, connection->read_depth());
     Peer peer;
     stage = "connect";
     if (rdma_connect(connection->id(), &params)) return nullptr;
@@ -154,11 +174,13 @@ class Client final : public photon::net::ISocketClient {
     connection->SetPeer(peer);
     return connection.release();
   }
+  kytestore_rdma_params_t params_;  // Immutable policy for every dial and retry from this SDK.
   uint64_t timeout_ = UINT64_MAX;
 };
 class Server final : public photon::net::ISocketServer {
  public:
-  explicit Server(std::function<bool()> has_room) : has_room_(std::move(has_room)) {}
+  Server(std::function<bool()> has_room, size_t bytes, QueuePairOptions options)
+      : has_room_(std::move(has_room)), budget_(std::make_shared<RegistrationBudget>(bytes)), options_(options) {}
   int bind(const EndPoint& ep) override {
     if (id_) return Error(EINVAL);
     channel_ = NewChannel();
@@ -180,9 +202,12 @@ class Server final : public photon::net::ISocketServer {
     Peer peer;
     bool valid = peer.Decode(
         {static_cast<const unsigned char*>(event->param.conn.private_data), event->param.conn.private_data_len});
+    // CM reports depths from the event recipient's perspective. The SDK's responder_resources at connect
+    // becomes the CS initiator_depth on CONNECT_REQUEST.
+    const unsigned peer_depth = (peer.modes & kPull) ? event->param.conn.initiator_depth : 0;
     rdma_ack_cm_event(event);
     // The owner admits this stream before accepting another. Check the pinned-byte budget before allocating the MR.
-    if (has_room_ && !has_room_()) {
+    if ((has_room_ && !has_room_()) || !budget_->Fits(kRegisteredBytes)) {
       rdma_reject(child.get(), nullptr, 0);
       Error(ENOBUFS);
       return nullptr;
@@ -193,10 +218,10 @@ class Server final : public photon::net::ISocketServer {
       if (!valid) Error(EPROTO);
       return nullptr;
     }
-    auto conn = std::make_unique<Connection>(std::move(channel), std::move(child));
-    if (!conn->Open()) return nullptr;
-    const auto hello = Handshake();
-    auto params = Params(hello);
+    auto conn = std::make_unique<Connection>(std::move(channel), std::move(child), budget_);
+    if (!conn->Open(peer.modes, peer_depth, options_, peer.params)) return nullptr;
+    const auto hello = Handshake(conn->modes());
+    auto params = Params(hello, conn->read_depth(), 0);
     conn->SetPeer(peer);
     if (rdma_accept(conn->id(), &params)) return nullptr;
     // The connection's own coroutine finishes the handshake. A stalled peer cannot hold up the listen backlog.
@@ -223,10 +248,16 @@ class Server final : public photon::net::ISocketServer {
 
  private:
   std::function<bool()> has_room_;
+  std::shared_ptr<RegistrationBudget> budget_;
+  QueuePairOptions options_;  // Startup policy applied to accepted QPs on this listener.
   Channel channel_;
   Id id_;
   uint64_t timeout_ = UINT64_MAX;
 };
-photon::net::ISocketClient* NewClient() { return new Client; }
-photon::net::ISocketServer* NewServer(std::function<bool()> has_room) { return new Server(std::move(has_room)); }
+photon::net::ISocketClient* NewClient(kytestore_rdma_params_t params) { return new Client(params); }
+bool ReportsPlan(photon::net::ISocketStream* s) { return static_cast<Connection*>(s)->ReportsPlan(); }
+uint64_t BindPlan(photon::net::ISocketStream* s) { return static_cast<Connection*>(s)->BindPlan(); }
+photon::net::ISocketServer* NewServer(std::function<bool()> has_room, size_t budget, QueuePairOptions options) {
+  return new Server(std::move(has_room), budget, options);
+}
 }  // namespace kytestore::wire::rdma

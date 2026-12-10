@@ -9,6 +9,7 @@
 #include "kytestore/chunk_options.h"
 #include "rootserver/membership.h"
 #include "service/admission.h"
+#include "transport/rdma/queue_pair.h"
 
 namespace kyte::v2::local {
 // All storage/host defaults live here; no runner owns a second copy.
@@ -88,14 +89,16 @@ struct RpcConnectionResources {
   static constexpr uint64_t kCacheLifetimeUs = 1'000'000;   // Maximum time to retain a disconnected handler.
   uint32_t max_connections = 200000;  // Maximum open data sockets per CS, including peers awaiting their disk bind.
   uint64_t stack_bytes =
-      KYTESTORE_DATA_CONNECTION_STACK_BYTES;        // Virtual bytes per data-handler stack outside managed memory.
-  uint64_t rdma_buffer_budget_bytes = 64ULL << 20;  // Maximum registered slab bytes across active RDMA streams.
+      KYTESTORE_DATA_CONNECTION_STACK_BYTES;  // Virtual bytes per data-handler stack outside managed memory.
+  uint64_t rdma_buffer_budget_bytes = 64ULL
+                                      << 20;  // Budget for RDMA stream slabs and locally registered storage pages.
   uint64_t fd_ceiling = UINT64_MAX;  // First descriptor reserved for other work, derived from the soft NOFILE limit.
   bool Valid() const { return max_connections && RuntimeDefaults::ValidFiberStackBytes(stack_bytes); }
 };
 struct PhotonChunkServerOptions {
   kytestore::ChunkListenerMode listen_mode = kytestore::ChunkListenerMode::Tcp;  // Enabled data listeners on this disk.
-  uint16_t rdma_port = 0;  // Separate RDMA port; zero asks RDMA CM for an available port.
+  uint16_t rdma_port = 0;                           // Separate RDMA port; zero asks RDMA CM for an available port.
+  kytestore::wire::rdma::QueuePairOptions rdma_qp;  // Per-connection policy for native RDMA data placement.
   static constexpr uint64_t kDefaultMetricsSampleEvery = 64, kMaxMetricsSampleEvery = 1000000;
   // Fixed startup resource limits, separate from online admission settings.
   RpcConnectionResources connections;                          // Startup resource allowances for the data listener.

@@ -167,7 +167,7 @@ class TransportMismatch(RuntimeError):
     """A completed fio run included a lane on another transport."""
 
 
-def fio_sample(name, block, size, op, pref, env, *, trace=False, jobs=1, prefix=()):
+def fio_sample(name, block, size, op, protocol, env, *, trace=False, jobs=1, prefix=()):
     dest = Path(f"{name}-{op}.json")
     flags = ["--verify=crc32c", "--verify_state_save=0", "--verify_state_load=0"]
     if op == "write":
@@ -179,14 +179,14 @@ def fio_sample(name, block, size, op, pref, env, *, trace=False, jobs=1, prefix=
             *flags]
     for filename in filenames(name, jobs):
         args.extend(["--name=" + filename, "--filename=" + filename])
-    job_env = dict(env, KYTE_TRANSPORT_PREFERENCE="PREFER_" + pref, KYTE_CHUNK_WIRE_TRACE_EVERY="1" if trace else "0")
+    job_env = dict(env, KYTE_TRANSPORT_PROTOCOL=protocol, KYTE_CHUNK_WIRE_TRACE_EVERY="1" if trace else "0")
     log = run(*args, env=job_env, timeout=90)
     relevant = [line for line in log.splitlines() if "chunk_transport_" in line or "rdma_connect_" in line or "rdma_completion_failed" in line]
     Path(f"{name}-{op}.transport.log").write_text("\n".join(relevant) + "\n")
     actual = set(re.findall(r"chunk_transport_connected transport=(TCP|RDMA)", log))
-    if actual != {pref} or "chunk_transport_fallback" in log:
+    if actual != {protocol} or "chunk_transport_fallback" in log:
         evidence = [line for line in relevant if "fallback" in line]
-        raise TransportMismatch(f"requested {pref}, observed {actual}: " + " | ".join(evidence[-3:]))
+        raise TransportMismatch(f"requested {protocol}, observed {actual}: " + " | ".join(evidence[-3:]))
     job, = json.loads(dest.read_text())["jobs"]
     sample = job[op]
     if job["error"] or sample["io_bytes"] != size or sample["total_ios"] != size // block:
@@ -195,10 +195,10 @@ def fio_sample(name, block, size, op, pref, env, *, trace=False, jobs=1, prefix=
     if trace:
         rows = [line for line in log.splitlines() if " rpc_wire " in line and " side=client " in line]
         expected = "append" if op == "write" else "read"
-        if len(rows) != 1 or f" transport={pref} operation={expected} " not in rows[0] or " frame_complete=1 " not in rows[0]:
-            raise RuntimeError(f"missing complete {pref} {expected} client wire trace: {rows}")
+        if len(rows) != 1 or f" transport={protocol} operation={expected} " not in rows[0] or " frame_complete=1 " not in rows[0]:
+            raise RuntimeError(f"missing complete {protocol} {expected} client wire trace: {rows}")
         return rows[0]
-    return dict(transport=pref, rw=op, jobs=jobs, bytes=size, bs=block, ios=sample["total_ios"], iops=sample["iops"],
+    return dict(transport=protocol, rw=op, jobs=jobs, bytes=size, bs=block, ios=sample["total_ios"], iops=sample["iops"],
                 mib_s=sample["bw_bytes"] / (1 << 20), mean_inflight=sample["iops"] * sample["lat_ns"]["mean"] / 1e9,
                 p50_us=pct["50.000000"] / 1000,
                 p99_us=pct["99.000000"] / 1000)
@@ -214,15 +214,15 @@ def measure(host, params):
         for block, size in ((4096, params["small_mib"] << 20), (1 << 20, params["large_mib"] << 20)):
             for n in range(1, params["rounds"] + 1):
                 order = ("TCP", "RDMA") if n % 4 in (0, 1) else ("RDMA", "TCP")
-                for pref in order:
+                for protocol in order:
                     for trial in range(2):
-                        name = f"bench-{attempt}-{n}-{block}-{pref}-{jobs}-{trial}"
+                        name = f"bench-{attempt}-{n}-{block}-{protocol}-{jobs}-{trial}"
                         for filename in filenames(name, jobs):
                             run("blob_tool", "create", "--name", filename, "--capacity", str(size // jobs),
                                 "--copies", "1", env=env)
                         time.sleep(2)
                         try:
-                            pair = [fio_sample(name, block, size, op, pref, env, jobs=jobs) for op in ("write", "read")]
+                            pair = [fio_sample(name, block, size, op, protocol, env, jobs=jobs) for op in ("write", "read")]
                         except TransportMismatch as error:
                             excluded.append({"case": name, "reason": str(error)})
                             Path("excluded.json").write_text(json.dumps(excluded))
@@ -240,11 +240,11 @@ def diagnose(host):
     env = dict(os.environ, KYTE_ROOTSERVER_ENDPOINTS=f"{host}:9700")
     block = 1 << 20
     traces = []
-    for pref in ("TCP", "RDMA"):
-        name = f"trace-{time.time_ns()}-{pref}"
+    for protocol in ("TCP", "RDMA"):
+        name = f"trace-{time.time_ns()}-{protocol}"
         run("blob_tool", "create", "--name", name, "--capacity", str(block), "--copies", "1", env=env)
         for op in ("write", "read"):
-            traces.append(fio_sample(name, block, block, op, pref, env, trace=True))
+            traces.append(fio_sample(name, block, block, op, protocol, env, trace=True))
     return {"wire": traces}
 
 

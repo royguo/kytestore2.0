@@ -22,6 +22,10 @@
 #include "transport/photon_chunk.h"
 #include "transport/photon_request_context.h"
 #include "transport/photon_wire.h"
+#include "transport/rdma/direct.h"
+#ifdef KYTE_ENABLE_RDMA
+#include "transport/rdma/chunk_payload.h"
+#endif
 #include "transport/rpc_connection_pool.h"
 namespace kyte::v2::local {
 using namespace kytestore::wire;
@@ -135,13 +139,13 @@ struct PhotonChunkServer::Impl {
   };
   photon::mutex lifecycle_lock;  // Protects listener lifecycle transitions.
   struct Listener {
-    kytestore::ChunkTransport transport;                 // Protocol handled by this accept fiber.
+    kytestore::TransportProtocol transport;              // Protocol handled by this accept fiber.
     std::unique_ptr<photon::net::ISocketServer> socket;  // Socket bound on the storage owner.
     photon::thread* fiber = nullptr;                     // Interruptible accept loop.
     photon::join_handle* join = nullptr;                 // Joined before releasing the listener.
     uint16_t port = 0;                                   // Actual bound port, including OS-assigned ports.
   };
-  Listener tcp{kytestore::ChunkTransport::Tcp, {}}, rdma{kytestore::ChunkTransport::Rdma, {}};
+  Listener tcp{kytestore::TransportProtocol::kTCP, {}}, rdma{kytestore::TransportProtocol::kRDMA, {}};
 
   // Only active/waiting operations keep an entry. Unknown IDs cannot grow
   // this table forever; a shared handle remains valid across IO yields.
@@ -256,10 +260,24 @@ struct PhotonChunkServer::Impl {
     return true;
   }
   bool RespondPages(RpcConnectionPool::Connection stream, const Header& request, const ChunkBuffer& output,
-                    const PhotonWireIO::Deadline& deadline, IoTrace* trace, bool repair_source) {
+                    const PhotonWireIO::Deadline& deadline, IoTrace* trace, bool repair_source,
+                    const rdma::Descriptor& descriptor) {
     auto response = FrameCodec::ResponseHeader(request);
     FrameCodec::Encode(response, HeaderSlot::OperationOrStatus, static_cast<uint64_t>(Code::kOk));
     FrameCodec::Encode(response, HeaderSlot::Length, output.length);
+    bool placed = false;
+#ifdef KYTE_ENABLE_RDMA
+    if (descriptor.count) {
+      IoStageScope send(trace, IoStage::Send);
+      const auto placement = rdma::TransferPages(stream, descriptor, output, false, deadline);
+      if (placement == rdma::Placement::Failed) return false;
+      placed = placement == rdma::Placement::Complete;
+      if (placed) {
+        FrameCodec::Encode(response, HeaderSlot::Offset, FrameCodec::kDirectReadComplete);
+        IoTrace::Add(trace, IoCounter::SendBytes, output.length);
+      }
+    }
+#endif
     if (!PhotonWireIO::Checksum(
             response, output.page_count, [&](size_t i) { return output.Payload(i); }, deadline, trace))
       return false;
@@ -268,7 +286,7 @@ struct PhotonChunkServer::Impl {
       std::array<iovec, 65> parts;
       size_t count = 0;
       if (first == 0) parts[count++] = {response.data(), response.size()};
-      const auto pages = std::min<size_t>(64, output.page_count - first);
+      const auto pages = placed ? 0 : std::min<size_t>(64, output.page_count - first);
       for (size_t i = 0; i < pages; ++i) {
         const auto payload = output.Payload(first + i);
         parts[count++] = {const_cast<char*>(payload.data()), payload.size()};
@@ -287,8 +305,8 @@ struct PhotonChunkServer::Impl {
         return false;
       }
       first += pages;
-      if (first < output.page_count) photon::thread_yield();
-    } while (first < output.page_count);
+      if (!placed && first < output.page_count) photon::thread_yield();
+    } while (!placed && first < output.page_count);
     ChunkWireTrace::ResponseComplete(stream);
     RequestTrace::Finish(trace, true, Code::kOk);
     return true;
@@ -311,7 +329,9 @@ struct PhotonChunkServer::Impl {
     // Client sends body before receiving a reply. Drain without payload allocation
     // so the next request remains framed; slow/partial senders are disconnected.
     PhotonWireIO::Deadline deadline(options.rejected_drain_timeout_us);
-    if (!Drain(stream, FrameCodec::BodyBytes(op, length), deadline, trace)) return false;
+    if (!FrameCodec::DirectCount(FrameCodec::Decode(request, HeaderSlot::OperationOrStatus)) &&
+        !Drain(stream, FrameCodec::BodyBytes(op, length), deadline, trace))
+      return false;
     if (message.empty())
       message = code == Code::kRequestTooLarge
                     ? "request exceeds total server byte budget; reduce IO size or raise budget"
@@ -322,11 +342,14 @@ struct PhotonChunkServer::Impl {
 
   void CloseConnections();
   Result OpenListener(Listener& listener, uint16_t port) {
+    auto qp = options.rdma_qp;
+    qp.block_pages = std::min<size_t>(store.RequestBlockPages(), kytestore::wire::rdma::kPlacementPages);
     std::unique_ptr<photon::net::ISocketServer> socket(kytestore::wire::ChunkSocket::Server(
-        listener.transport, [this] { return connections.HasRdmaBufferCapacity(); }));
+        listener.transport, [this] { return connections.HasRdmaBufferCapacity(); },
+        options.connections.rdma_buffer_budget_bytes, qp));
     if (!socket) return RpcTransport::Error();
     const int reuse = 1;
-    if (listener.transport == kytestore::ChunkTransport::Tcp &&
+    if (listener.transport == kytestore::TransportProtocol::kTCP &&
         socket->setsockopt(SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0)
       return RpcTransport::Error();
     if (socket->bind(port, photon::net::IPAddr(options.listen_address.c_str())) < 0 || socket->listen() < 0)
@@ -407,7 +430,11 @@ struct PhotonChunkServer::Impl {
           Respond(stream, Code::kProtocolError, request, "invalid target identity", deadline, trace);
         return false;
       }
-      if (!Respond(stream, Code::kOk, request, target_identity, deadline, trace)) return false;
+      uint64_t qp = UINT64_MAX;
+#ifdef KYTE_ENABLE_RDMA
+      if (stream.transport == kytestore::TransportProtocol::kRDMA) qp = rdma::BindPlan(stream);
+#endif
+      if (!Respond(stream, Code::kOk, request, target_identity, deadline, trace, qp)) return false;
       if (size) return true;
     }
     return false;
@@ -504,6 +531,22 @@ struct PhotonChunkServer::Impl {
                                                                  : std::string(kytestore::client::CodeName(invalid));
           Respond(stream, invalid, request, message, deadline, trace, UINT64_MAX, append);
           break;  // Invalid framing is never reused, and no data operation has run.
+        }
+        rdma::Descriptor descriptor;
+        if (const auto n = FrameCodec::DirectCount(wire_op)) {
+#ifdef KYTE_ENABLE_RDMA
+          // Check the protected header and all range metadata before admission, DMA or rejection reuses the stream.
+          const auto check = FrameCodec::Decode(request, HeaderSlot::Crc);
+          rdma::Descriptor::Bytes encoded;
+          if (stream.transport != kytestore::TransportProtocol::kRDMA ||
+              !rdma::SupportsDirect(stream, append != nullptr) ||
+              (append ? check >> 32 : check) != FrameCodec::HeaderCrc(request) ||
+              !PhotonWireIO::Receive(stream, encoded.data(), rdma::Descriptor::Size(n), deadline, nullptr, trace) ||
+              !descriptor.Decode(request, encoded, n, length))
+            break;
+#else
+          break;
+#endif
         }
         validation.Stop();
         kytestore::tracing::StageTimer admit(trace->detail(), IoStage::Admission);
@@ -602,7 +645,7 @@ struct PhotonChunkServer::Impl {
             if (target == Code::kOffsetMismatch) reason = "expected offset differs from local EOF";
             if (target == Code::kChunkFrozen) reason = "chunk is frozen for writer recovery";
             if (!Respond(stream, observed.code, request, reason, deadline, trace, UINT64_MAX, append) ||
-                !Drain(stream, length, deadline, trace))
+                (!descriptor.count && !Drain(stream, length, deadline, trace)))
               break;
             continue;
           }
@@ -621,7 +664,33 @@ struct PhotonChunkServer::Impl {
             if (!Reject(stream, op, length, request, prepared.code, trace, prepared.message, append)) break;
             continue;
           }
-          if (!ReceivePayload(stream, input, crc, deadline, trace)) {
+          bool placed = false;
+#ifdef KYTE_ENABLE_RDMA
+          if (descriptor.count) {
+            rdma::Placement placement;
+            {
+              IoStageScope receive(trace, IoStage::Receive);
+              placement = rdma::TransferPages(stream, descriptor, input, true, deadline);
+            }
+            if (placement == rdma::Placement::Failed) break;
+            placed = placement == rdma::Placement::Complete;
+            if (placed) {
+              IoTrace::Add(trace, IoCounter::ReceiveBytes, length);
+              Header checked = request;
+              if (!PhotonWireIO::Checksum(
+                      checked, input.page_count, [&](size_t i) { return input.Payload(i); }, deadline, trace, nullptr,
+                      false, IoStage::RequestCrc))
+                break;
+              crc = FrameCodec::Decode(checked, HeaderSlot::Crc);
+            } else {
+              // All completed direct reads have quiesced. Restart this body's transfer before any storage mutation.
+              auto inline_request = FrameCodec::RequestInlineHeader(request);
+              iovec part{inline_request.data(), inline_request.size()};
+              if (!PhotonWireIO::SendV(stream, &part, 1, deadline, trace)) break;
+            }
+          }
+#endif
+          if (!placed && !ReceivePayload(stream, input, crc, deadline, trace)) {
             observed.code = kytestore::client::IoCode(errno);
             ++admission_stats.transport_errors;
             break;
@@ -844,10 +913,11 @@ struct PhotonChunkServer::Impl {
             result.code == Code::kDeadlineExceeded && (op == Operation::Read || result.data_io_not_started)
                 ? PhotonWireIO::Deadline(options.rejected_drain_timeout_us)
                 : deadline;
-        const bool sent = result.ok() && op == Operation::Read
-                              ? RespondPages(stream, request, read_output, reply_deadline, trace, view.id.has_value())
-                              : Respond(stream, result.code, request, body, reply_deadline, trace,
-                                        op == Operation::Create ? created_uid : assigned_offset, append, result.cause);
+        const bool sent =
+            result.ok() && op == Operation::Read
+                ? RespondPages(stream, request, read_output, reply_deadline, trace, view.id.has_value(), descriptor)
+                : Respond(stream, result.code, request, body, reply_deadline, trace,
+                          op == Operation::Create ? created_uid : assigned_offset, append, result.cause);
         if (!sent) {
           observed.code = kytestore::client::IoCode(errno);
           ++admission_stats.transport_errors;

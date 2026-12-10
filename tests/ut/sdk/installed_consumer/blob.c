@@ -88,5 +88,11 @@ int main(void) {
                                           .max_ec_append_batch_bytes = 1536u << 10};
   assert(kytestore_blob_client_init_with_io_options(sdk_options, io, &client).code == KYTESTORE_OK);
   kytestore_blob_client_release(client);
+  client = NULL;
+  const kytestore_transport_protocol_t protocol = KYTESTORE_TRANSPORT_RDMA;
+  assert(
+      kytestore_blob_client_init_with_transport(sdk_options, io, (kytestore_blob_cache_options_t){0}, protocol, &client)
+          .code == KYTESTORE_OK);
+  kytestore_blob_client_release(client);
   return 0;
 }

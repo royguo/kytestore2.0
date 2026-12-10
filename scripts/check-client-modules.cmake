@@ -24,7 +24,14 @@ foreach(line IN LISTS blob_lines)
   list(APPEND blob_exports "${CMAKE_MATCH_1}")
 endforeach()
 list(SORT blob_exports)
-if(NOT blob_exports STREQUAL "append;append_with_timeout;client_init;client_init_from_file;client_init_with_cache_options;client_init_with_io_options;client_init_with_transport;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list;list_in_namespace;list_names;lookup_id;lookup_id_in_namespace;metrics_text;multipread;multipread_with_timeout;namespace_create;namespace_list;namespace_rename;namespace_soft_delete;open;pread;pread_with_timeout;rename;rename_with_mode;stat;sync;truncate;unlink")
+set(expected_blob_exports
+  append append_with_timeout client_init client_init_from_file client_init_with_cache_options
+  client_init_with_io_options client_init_with_rdma_params client_init_with_transport client_release close create
+  delete ftruncate handle_release hard_link id_format id_parse list list_in_namespace list_names lookup_id
+  lookup_id_in_namespace metrics_text multipread multipread_with_timeout namespace_create namespace_list
+  namespace_rename namespace_soft_delete open pread pread_with_timeout probe_and_set_params rename rename_with_mode
+  stat sync truncate unlink)
+if(NOT blob_exports STREQUAL expected_blob_exports)
   message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
 endif()
 execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"
@@ -45,14 +52,15 @@ foreach(line IN LISTS lines)
   math(EXPR exports "${exports}+1")
 endforeach()
 foreach(entry IN ITEMS io_pool_create io_pool_create_elastic io_pool_destroy io_pool_stats io_pool_lane_stats io_post io_post_shared
-                       io_current io_park io_wake io_call_native client_open_pooled
+                       io_current io_park io_wake io_call_native client_open_pooled client_open_pooled_rdma
                        chunk_cache_create chunk_cache_destroy chunk_cache_probe chunk_cache_transfer chunk_cache_stats
                        chunk_cache_inflight)
   if(NOT symbols MATCHES "kytestore_${entry}@@KYTESTORE_CLIENT_8")
     message(FATAL_ERROR "Missing private SDK runtime entry: ${entry}")
   endif()
 endforeach()
-if(NOT exports EQUAL 57 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_8" OR
+if(NOT exports EQUAL 59 OR NOT symbols MATCHES "kytestore_client_open_target_rdma@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_8" OR
    NOT symbols MATCHES "kytestore_chunk_read_unitv@@KYTESTORE_CLIENT_8" OR
    NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_8" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_8" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_8" OR
    NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_8" OR

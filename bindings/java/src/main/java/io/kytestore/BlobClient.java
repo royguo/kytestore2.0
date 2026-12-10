@@ -11,34 +11,48 @@ import java.util.function.LongFunction;
 
 /** A client for one physical KyteStore cluster. Close all its handles before closing the client. */
 public final class BlobClient implements AutoCloseable {
-    /** Connection order for each newly opened ChunkServer data stream. */
-    public enum TransportPreference {
-        PREFER_TCP(0), PREFER_RDMA(1);
+    /** First protocol to try for a ChunkServer data stream. The SDK can fall back to the other advertised protocol. */
+    public enum TransportProtocol {
+        kTCP(0), kRDMA(1);
         final int code;
-        TransportPreference(int code) { this.code = code; }
+        TransportProtocol(int code) { this.code = code; }
     }
 
     /** Timeouts and cooldown are milliseconds. Zero selects each native default. */
     public record Options(int requestTimeoutMs, int readSourceTimeoutMs, int readSourceCooldownMs, long maxMemoryBytes,
                           int ioThreads, int maxInflightRpcs, int readTimeoutMs, int writeTimeoutMs,
-                          int connectionsPerDisk, int maxEcAppendBatchBytes, TransportPreference transportPreference) {
+                          int connectionsPerDisk, int maxEcAppendBatchBytes, TransportProtocol transportProtocol,
+                          int rdmaMaxSge, int rdmaDirectDepth) {
+        public Options(int requestTimeoutMs, int readSourceTimeoutMs, int readSourceCooldownMs, long maxMemoryBytes,
+                       int ioThreads, int maxInflightRpcs, int readTimeoutMs, int writeTimeoutMs,
+                       int connectionsPerDisk, int maxEcAppendBatchBytes, TransportProtocol transportProtocol) {
+            this(requestTimeoutMs, readSourceTimeoutMs, readSourceCooldownMs, maxMemoryBytes, ioThreads, maxInflightRpcs,
+                 readTimeoutMs, writeTimeoutMs, connectionsPerDisk, maxEcAppendBatchBytes, transportProtocol, 0, 0);
+        }
         public Options(int requestTimeoutMs, int readSourceTimeoutMs, int readSourceCooldownMs, long maxMemoryBytes,
                        int ioThreads, int maxInflightRpcs, int readTimeoutMs, int writeTimeoutMs,
                        int connectionsPerDisk, int maxEcAppendBatchBytes) {
             this(requestTimeoutMs, readSourceTimeoutMs, readSourceCooldownMs, maxMemoryBytes, ioThreads, maxInflightRpcs,
-                 readTimeoutMs, writeTimeoutMs, connectionsPerDisk, maxEcAppendBatchBytes, TransportPreference.PREFER_TCP);
+                 readTimeoutMs, writeTimeoutMs, connectionsPerDisk, maxEcAppendBatchBytes, TransportProtocol.kTCP);
         }
-        public Options withTransportPreference(TransportPreference preference) {
+        public Options withTransportProtocol(TransportProtocol transportProtocol) {
             return new Options(requestTimeoutMs, readSourceTimeoutMs, readSourceCooldownMs, maxMemoryBytes, ioThreads,
                                maxInflightRpcs, readTimeoutMs, writeTimeoutMs, connectionsPerDisk, maxEcAppendBatchBytes,
-                               preference);
+                               transportProtocol, rdmaMaxSge, rdmaDirectDepth);
+        }
+        /** Request scatter width and in-flight depth for this client. Each zero selects automatic sizing. */
+        public Options withRdmaParams(int maxSge, int directDepth) {
+            return new Options(requestTimeoutMs, readSourceTimeoutMs, readSourceCooldownMs, maxMemoryBytes, ioThreads,
+                               maxInflightRpcs, readTimeoutMs, writeTimeoutMs, connectionsPerDisk, maxEcAppendBatchBytes,
+                               transportProtocol, maxSge, directDepth);
         }
         public static final Options DEFAULT = new Options(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         public Options {
-            Objects.requireNonNull(transportPreference);
+            Objects.requireNonNull(transportProtocol);
             if (requestTimeoutMs < 0 || readSourceTimeoutMs < 0 || readSourceCooldownMs < 0 || maxMemoryBytes < 0 ||
                 ioThreads < 0 || maxInflightRpcs < 0 || readTimeoutMs < 0 || writeTimeoutMs < 0 ||
-                connectionsPerDisk < 0 || maxEcAppendBatchBytes < 0) throw new IllegalArgumentException("Negative SDK option");
+                connectionsPerDisk < 0 || maxEcAppendBatchBytes < 0 || rdmaMaxSge < 0 || rdmaDirectDepth < 0)
+                throw new IllegalArgumentException("Negative SDK option");
         }
     }
 
@@ -73,6 +87,8 @@ public final class BlobClient implements AutoCloseable {
     public static final int DEFAULT_NAMESPACE_ID = 1;
     public record Namespace(int id, String name, String description, boolean softDeleted) {}
     public record Binding(BlobName name, BlobId id) {}
+    /** Effective CS-initiated RDMA READ (Blob append) and WRITE (Blob read) settings for one disk connection. */
+    public record RdmaQpInfo(int readSge, int writeSge, int readDepth, int writeDepth) {}
     public record Page<T>(List<T> entries, boolean hasMore) {
         public Page { entries = List.copyOf(entries); }
     }
@@ -89,10 +105,10 @@ public final class BlobClient implements AutoCloseable {
     }
     public static BlobClient connect(String rootServerEndpoints, Options options) {
         var client = new BlobClient();
-        client.peer = Native.connect(rootServerEndpoints.getBytes(StandardCharsets.UTF_8), options.requestTimeoutMs,
+        client.peer = Native.connectWithRdmaParams(rootServerEndpoints.getBytes(StandardCharsets.UTF_8), options.requestTimeoutMs,
                 options.readSourceTimeoutMs, options.readSourceCooldownMs, options.maxMemoryBytes, options.ioThreads,
                 options.maxInflightRpcs, options.readTimeoutMs, options.writeTimeoutMs, options.connectionsPerDisk,
-                options.maxEcAppendBatchBytes, options.transportPreference.code);
+                options.maxEcAppendBatchBytes, options.transportProtocol.code, options.rdmaMaxSge, options.rdmaDirectDepth);
         return client;
     }
     public static BlobClient fromFile(Path yaml) {
@@ -113,6 +129,14 @@ public final class BlobClient implements AutoCloseable {
     private static int namespaceId(int id) {
         if (id < 1 || id > 65535) throw new IllegalArgumentException("Namespace ID must be 1 through 65535");
         return id;
+    }
+    /** Probe and retain a negotiated data connection to one live disk. Requires kRDMA. */
+    public RdmaQpInfo probeAndSetParams() {
+        int[] values = new int[4];
+        return use(p -> {
+            Native.probeAndSetParams(p, values);
+            return new RdmaQpInfo(values[0], values[1], values[2], values[3]);
+        });
     }
     public void createNamespace(int id, String name) { createNamespace(id, name, ""); }
     public void createNamespace(int id, String name, String description) {
