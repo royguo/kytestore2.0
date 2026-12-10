@@ -39,9 +39,18 @@ int Entry(int argc, char** argv) {
   assert(kytestore_blob_client_init_from_file({path.data(), path.size()}, &c).code == KYTESTORE_INVALID_ARGUMENT);
   kytestore_blob_client_release(c);
 
-  std::ofstream(path) << "rootserver-endpoints: 'rs:9'\ntransport-protocol: TCP\n";
+  std::ofstream(path) << "rootserver-endpoints: '127.0.0.1:1'\ntransport-protocol: TCP\n";
   Sdk tcp;
-  assert(tcp.InitializeFromFile(path).ok() && tcp.ProbeAndSetParams().code == KYTESTORE_INVALID_ARGUMENT);
+  assert(tcp.InitializeFromFile(path).ok());
+  RdmaQpInfo effective{1, 1, 1, 1};
+  const auto probe = tcp.ProbeAndSetParams(&effective);
+#ifdef KYTE_ENABLE_RDMA
+  assert(probe.code == KYTESTORE_INVALID_ARGUMENT);
+#else
+  assert(probe.code == KYTESTORE_UNSUPPORTED);
+  assert(sdk.ProbeAndSetParams().code == KYTESTORE_UNSUPPORTED);
+#endif
+  assert(!effective.read_sge && !effective.write_sge && !effective.read_depth && !effective.write_depth);
 
   using namespace kyte::v2::local;
   std::ofstream(path) << "port: 19000\ndisk-data-dir: /data\ndisk-meta-dir: /meta\nnode-config-dir: /node\n"
