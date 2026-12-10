@@ -15,6 +15,7 @@
 #include "common/fault_injection.h"
 #include "common/io_deadline.h"
 #include "protocol/chunk_rpc.h"
+#include "transport/chunk_wire_trace.h"
 namespace kytestore::wire {
 class PhotonWireIO {
   // Borrow the caller's descriptors for one syscall. Only a vector crossing
@@ -33,12 +34,14 @@ class PhotonWireIO {
         }
         remaining -= part.iov_len;
       }
+      bytes = kWorkQuantum - remaining;
     }
     ~VectorWindow() {
       if (clipped) clipped->iov_len = original;
     }
     VectorWindow(const VectorWindow&) = delete;
-    int count = 0;
+    int count = 0;  // Number of offered descriptors.
+    size_t bytes;   // Offered bytes after clipping this call to the work quantum.
 
    private:
     iovec* clipped = nullptr;
@@ -84,8 +87,8 @@ class PhotonWireIO {
       return true;
     }
   };
-  static bool Receive(photon::net::ISocketStream* s, void* data, size_t size, const Deadline& deadline,
-                      uint32_t* crc = nullptr, IoTrace* trace = nullptr, uint64_t* crc_us = nullptr) {
+  static bool Receive(ChunkStream s, void* data, size_t size, const Deadline& deadline, uint32_t* crc = nullptr,
+                      IoTrace* trace = nullptr, uint64_t* crc_us = nullptr) {
     IoStageScope receive(trace, IoStage::Receive);
     if (trace) {
       KYTE_FAULT_DELAY("rpc.receive", photon::thread_usleep);
@@ -98,7 +101,7 @@ class PhotonWireIO {
       if (Fault(s, "rpc.receive_error")) return false;
 #endif
       const auto bytes = std::min(size, size_t(256U << 10));
-      const ssize_t n = s->read(p, bytes);
+      const ssize_t n = ChunkWireTrace::Call(s, ChunkWireTrace::Rx, bytes, 1, [&] { return s->read(p, bytes); });
       if (n <= 0) {
         if (n == 0) errno = ECONNRESET;
         return false;
@@ -119,8 +122,10 @@ class PhotonWireIO {
     }
     return true;
   }
-  static bool ReceiveHeader(photon::net::ISocketStream* s, Header& h, const Deadline& d) {
-    return Receive(s, h.data(), h.size(), d);
+  static bool ReceiveHeader(ChunkStream s, Header& h, const Deadline& d) {
+    const bool received = Receive(s, h.data(), h.size(), d);
+    ChunkWireTrace::ResponseHeaderRead(s);
+    return received;
   }
   // The initial deadline bounds an idle socket. Once the first bytes arrive, give this request
   // its own deadline, including the remaining header and body. A pinned source or bind can end sooner.
@@ -142,8 +147,8 @@ class PhotonWireIO {
   }
   // Scatter directly into final payload locations, checking only received bytes.
   // Like SendV, advance descriptors after partial transfers; never flatten data.
-  static bool ReceiveV(photon::net::ISocketStream* s, iovec* vectors, size_t count, const Deadline& deadline,
-                       uint32_t* crc, IoTrace* trace = nullptr, uint64_t* crc_us = nullptr) {
+  static bool ReceiveV(ChunkStream s, iovec* vectors, size_t count, const Deadline& deadline, uint32_t* crc,
+                       IoTrace* trace = nullptr, uint64_t* crc_us = nullptr) {
     IoStageScope receive(trace, IoStage::Receive);
     size_t worked = 0;
     if (trace) {
@@ -162,7 +167,8 @@ class PhotonWireIO {
       ssize_t n;
       {
         VectorWindow window(vectors, count);
-        n = s->recv(vectors, window.count);
+        n = ChunkWireTrace::Call(s, ChunkWireTrace::Rx, window.bytes, window.count,
+                                 [&] { return s->recv(vectors, window.count); });
       }
       if (n <= 0) {
         if (n == 0) errno = ECONNRESET;
@@ -305,15 +311,14 @@ class PhotonWireIO {
   // On TCP expose the writable wait so a slow report can precede a backpressured send.
   // RDMA handles are owned by rdma-core and must go through the Photon stream.
   static ssize_t SendTracedReply(photon::net::ISocketStream* stream, iovec* parts, size_t count,
-                                 const Deadline& deadline, tracing::Timings& timing, const char* code, uint64_t started,
-                                 bool kernel_socket) {
-    const int fd = kernel_socket ? stream->get_underlay_fd() : -1;
+                                 const Deadline& deadline, tracing::Timings& timing, const char* code,
+                                 uint64_t started) {
+    const int fd = stream->get_underlay_fd();
     msghdr message{};
     message.msg_iov = parts;
     message.msg_iovlen = count;
     for (;;) {
-      timing.Report(code, "before_send", started);
-      if (timing.reported || fd < 0) return stream->send(parts, int(count));
+      if (fd < 0 || timing.reported) return stream->send(parts, int(count));
       const auto n = ::sendmsg(fd, &message, MSG_DONTWAIT | MSG_NOSIGNAL);
       if (n >= 0) return n;
       if (errno != EINTR) {
@@ -321,12 +326,12 @@ class PhotonWireIO {
         if (photon::wait_for_fd_writable(fd, deadline.Remaining()) < 0 && errno != EINTR) return -1;
       }
       if (!deadline.Apply(stream)) return -1;
+      timing.Report(code, "before_send", started);
     }
   }
   // Mutates only the caller's short iovec array, never the borrowed payloads.
-  static bool SendV(photon::net::ISocketStream* s, iovec* vectors, size_t count, const Deadline& deadline,
-                    IoTrace* trace = nullptr, bool* sent_any = nullptr, const char* reply_status = nullptr,
-                    bool kernel_socket = true) {
+  static bool SendV(ChunkStream s, iovec* vectors, size_t count, const Deadline& deadline, IoTrace* trace = nullptr,
+                    bool* sent_any = nullptr, const char* reply_status = nullptr) {
     auto* detail = trace && reply_status ? trace->detail() : nullptr;
     IoStageScope send(trace, IoStage::Send);
     if (trace) {
@@ -346,9 +351,12 @@ class PhotonWireIO {
       ssize_t written;
       {
         VectorWindow window(vectors, count);
-        written = detail && !detail->reported ? SendTracedReply(s, vectors, window.count, deadline, *detail,
-                                                                reply_status, send.started_us(), kernel_socket)
-                                              : s->send(vectors, window.count);
+        if (detail && !detail->reported) detail->Report(reply_status, "before_send", send.started_us());
+        written = ChunkWireTrace::Call(s, ChunkWireTrace::Tx, window.bytes, window.count, [&] {
+          return detail && !detail->reported && s.transport == ChunkTransport::Tcp
+                     ? SendTracedReply(s, vectors, window.count, deadline, *detail, reply_status, send.started_us())
+                     : s->send(vectors, window.count);
+        });
       }
       if (written <= 0) {
         if (written == 0) errno = ECONNRESET;

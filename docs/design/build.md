@@ -26,11 +26,11 @@ deps="$HOME/.local/kytestore-deps"
 CMAKE_BUILD_PARALLEL_LEVEL=8 bash scripts/ci/build-ut-deps.sh "$deps"
 ```
 
-For native RDMA, include `--rdma` when installing system dependencies and enable the RSocket backend when building Photon.
+For native RDMA, include `--rdma` when installing system dependencies to install the RDMA CM and verbs headers.
 
 ```sh
 sudo bash scripts/ci/install-ubuntu-deps.sh --with-tests --rdma
-KYTE_ENABLE_RDMA=ON bash scripts/ci/build-ut-deps.sh "$deps"
+bash scripts/ci/build-ut-deps.sh "$deps"
 ```
 
 Set the paths in the shell where you run `build.sh`. The private prefix supplies the matching protobuf, Snappy and liburing builds. SPDK's DPDK modules are discovered through pkg-config. The release packager uses the upstream notices collected by the dependency builder.

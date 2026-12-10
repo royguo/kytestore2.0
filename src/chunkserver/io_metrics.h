@@ -106,7 +106,12 @@ class IoTrace {
     return trace && trace->sampled() ? kytestore::SystemUtil::MonotonicMicros() : 0;
   }
   static void Add(IoTrace* trace, IoCounter counter, uint64_t n = 1) noexcept {
-    if (trace && trace->metrics_) trace->metrics_->counters[size_t(counter)] += n;
+    if (!trace) return;
+    if (trace->metrics_) trace->metrics_->counters[size_t(counter)] += n;
+    if (trace->detail_) {
+      if (counter == IoCounter::PageCopyBytes) trace->detail_->page_copy_bytes += n;
+      if (counter == IoCounter::StagingCopyBytes) trace->detail_->staging_copy_bytes += n;
+    }
   }
   // Backend IO / resume are per submission histograms; other stages accumulate
   // once per sampled request, including failures. Nested stages are not additive.

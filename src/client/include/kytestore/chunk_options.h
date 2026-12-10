@@ -24,7 +24,7 @@ struct ChunkServerEndpoint {
   static constexpr size_t kMaxHostBytes = 253;
   std::string ip;          // Network address of the service.
   uint16_t port = 0;       // TCP port. Zero when TCP is not advertised.
-  uint16_t rdma_port = 0;  // RSocket port on the same service IP. Zero when RDMA is not advertised.
+  uint16_t rdma_port = 0;  // Native RC data port on the same service IP. Zero when RDMA is not advertised.
   bool HasPort() const { return port || rdma_port; }
   bool SharesListener(const ChunkServerEndpoint& other) const {
     return ip == other.ip && ((port && port == other.port) || (rdma_port && rdma_port == other.rdma_port));

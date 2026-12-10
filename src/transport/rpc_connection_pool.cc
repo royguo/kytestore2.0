@@ -24,8 +24,7 @@ bool RpcConnectionPool::RecordAcceptError(int error) {
 bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream, kytestore::ChunkTransport transport) try {
   if (stopping_) return false;
   const bool rdma = transport == kytestore::ChunkTransport::Rdma;
-  if (rdma &&
-      rdma_connections_ >= resources_.rdma_buffer_budget_bytes / kytestore::wire::ChunkSocket::kRdmaBufferBytes) {
+  if (rdma && !HasRdmaBufferCapacity()) {
     RecordAcceptError(ENOMEM);
     return false;
   }

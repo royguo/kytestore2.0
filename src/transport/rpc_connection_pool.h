@@ -15,13 +15,12 @@ namespace kyte::v2::local {
 class RpcConnectionPool {
  public:
   using Stream = photon::net::ISocketStream;
-  struct Connection {
-    Stream* stream;                       // Borrowed for this handler, owned by the pool.
-    kytestore::ChunkTransport transport;  // Fixed when accepted. Only TCP exposes a kernel socket.
-    operator Stream*() const { return stream; }
-  };
+  using Connection = kytestore::wire::ChunkStream;
   RpcConnectionPool(RpcConnectionResources resources, std::function<void(Connection)> serve);
   bool Accept(std::unique_ptr<Stream> stream, kytestore::ChunkTransport transport = kytestore::ChunkTransport::Tcp);
+  bool HasRdmaBufferCapacity() const {
+    return rdma_connections_ < resources_.rdma_buffer_budget_bytes / kytestore::wire::ChunkSocket::kRdmaBufferBytes;
+  }
   bool RecordAcceptError(int error);
   void Start() { stopping_ = false; }
   void Close();

@@ -91,9 +91,10 @@ struct PhotonChunkServer::Impl {
       context_.unique_id = 0;
       context_.chunk_id = 0;
     }
-    static void Finish(IoTrace* io, bool sent) noexcept {
+    static void Finish(IoTrace* io, bool sent, Code code) noexcept {
       if (auto* times = io ? io->detail() : nullptr) {
-        if (!sent) times->Report("transport_error", "send_failed");
+        times->Report(sent ? kytestore::client::CodeName(code) : "transport_error",
+                      sent ? "after_send" : "send_failed");
         times->finished = true;
       }
     }
@@ -234,10 +235,10 @@ struct PhotonChunkServer::Impl {
     std::array<iovec, 5> parts{};
     parts[0] = {response.data(), response.size()};
     for (size_t i = 0; i < count; ++i) parts[i + 1] = {const_cast<char*>(body[i].data()), body[i].size()};
-    const bool sent =
-        PhotonWireIO::SendV(stream, parts.data(), count + 1, deadline, trace, nullptr,
-                            kytestore::client::CodeName(code), stream.transport == kytestore::ChunkTransport::Tcp);
-    RequestTrace::Finish(trace, sent);
+    const bool sent = PhotonWireIO::SendV(stream, parts.data(), count + 1, deadline, trace, nullptr,
+                                          kytestore::client::CodeName(code));
+    if (sent) ChunkWireTrace::ResponseComplete(stream);
+    RequestTrace::Finish(trace, sent, code);
     return sent;
   }
   bool ReceivePayload(RpcConnectionPool::Connection stream, ChunkBuffer& input, uint32_t& crc,
@@ -281,15 +282,15 @@ struct PhotonChunkServer::Impl {
           return false;
         }
       }
-      if (!PhotonWireIO::SendV(stream, parts.data(), count, deadline, trace, nullptr, "ok",
-                               stream.transport == kytestore::ChunkTransport::Tcp)) {
-        RequestTrace::Finish(trace, false);
+      if (!PhotonWireIO::SendV(stream, parts.data(), count, deadline, trace, nullptr, "ok")) {
+        RequestTrace::Finish(trace, false, Code::kOk);
         return false;
       }
       first += pages;
       if (first < output.page_count) photon::thread_yield();
     } while (first < output.page_count);
-    RequestTrace::Finish(trace, true);
+    ChunkWireTrace::ResponseComplete(stream);
+    RequestTrace::Finish(trace, true, Code::kOk);
     return true;
   }
   static bool Drain(RpcConnectionPool::Connection stream, uint64_t length, const PhotonWireIO::Deadline& deadline,
@@ -321,7 +322,8 @@ struct PhotonChunkServer::Impl {
 
   void CloseConnections();
   Result OpenListener(Listener& listener, uint16_t port) {
-    std::unique_ptr<photon::net::ISocketServer> socket(kytestore::wire::ChunkSocket::Server(listener.transport));
+    std::unique_ptr<photon::net::ISocketServer> socket(kytestore::wire::ChunkSocket::Server(
+        listener.transport, [this] { return connections.HasRdmaBufferCapacity(); }));
     if (!socket) return RpcTransport::Error();
     const int reuse = 1;
     if (listener.transport == kytestore::ChunkTransport::Tcp &&
@@ -448,6 +450,9 @@ struct PhotonChunkServer::Impl {
       auto* trace = &observed.trace;
       RequestTrace request_trace(context, *trace, request, RpcMetricsSnapshot::kOperations[observed.operation],
                                  first_byte_us);
+      ChunkWireTrace wire_trace(stream, context.trace, op, true, context.chunk_id,
+                                FrameCodec::Decode(request, HeaderSlot::Tag), first_byte_us,
+                                {std::nullopt, context.node_id, context.disk_id});
       AppendObservation observation{context.chunk_id};
       auto* append = op == Operation::Append ? &observation : nullptr;
       try {

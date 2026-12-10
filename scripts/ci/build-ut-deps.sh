@@ -68,7 +68,7 @@ fetch_source alibaba/PhotonLibOS 2c70e439dd1ca01065ff4412ad465e5a4e1aaa12 "$work
 patch --batch --fuzz=0 -d "$work/photon" -p1 < "$repo/cmake/photon-optional-file-cache.patch"
 cmake -S "$work/photon" -B "$work/photon-build" "${cpp[@]}" -DCMAKE_AR=/usr/bin/ar \
     -DPHOTON_ENABLE_FILE_CACHE=OFF -DPHOTON_ENABLE_LIBCURL=OFF -DPHOTON_ENABLE_BLK=OFF \
-    -DPHOTON_BUILD_TESTING=OFF -DPHOTON_ENABLE_URING=ON "-DPHOTON_ENABLE_RSOCKET=${KYTE_ENABLE_RDMA:-OFF}" \
+    -DPHOTON_BUILD_TESTING=OFF -DPHOTON_ENABLE_URING=ON \
     -DURING_INCLUDE_DIRS="$prefix/include" -DURING_LIBRARIES="$prefix/lib/liburing.so"
 cmake --build "$work/photon-build" --parallel "$jobs" --target copy_includes _photon_static_archive
 mkdir -p "$deps/photon/output"

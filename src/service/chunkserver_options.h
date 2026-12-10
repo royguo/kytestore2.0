@@ -89,7 +89,7 @@ struct RpcConnectionResources {
   uint32_t max_connections = 200000;  // Maximum open data sockets per CS, including peers awaiting their disk bind.
   uint64_t stack_bytes =
       KYTESTORE_DATA_CONNECTION_STACK_BYTES;        // Virtual bytes per data-handler stack outside managed memory.
-  uint64_t rdma_buffer_budget_bytes = 64ULL << 20;  // Maximum requested send/receive ring bytes in active RDMA streams.
+  uint64_t rdma_buffer_budget_bytes = 64ULL << 20;  // Maximum registered slab bytes across active RDMA streams.
   uint64_t fd_ceiling = UINT64_MAX;  // First descriptor reserved for other work, derived from the soft NOFILE limit.
   bool Valid() const { return max_connections && RuntimeDefaults::ValidFiberStackBytes(stack_bytes); }
 };

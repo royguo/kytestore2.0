@@ -136,6 +136,10 @@ def run(suite):
     require(len(sent)==1 and sent[0]["phase"]=="before_send" and int(sent[0]["total_us"])>50000,
             f"no pre-response report for a backpressured socket: {sent}")
     check_backend_timing(sent[0], node.process.pid)
+    wire = [r for r in reports(node, "rpc_wire") if r["wire_id"] == "93"]
+    require(len(wire) == 1 and wire[0]["frame_complete"] == "1" and wire[0]["transport"] == "TCP" and
+            wire[0]["tag"] == sent[0]["tag"] and int(wire[0]["tx_bytes"]) == len(large) + HEADER.size and
+            int(wire[0]["elapsed_us"]) >= int(sent[0]["total_us"]), "missing full delayed reply wire trace")
     require(int(sent[0]["backend_submissions"]) > 1, "missing submissions on a multi-block read")
     node.stop()
     # Forward the same trace from an install RPC to the donor view and its reads.

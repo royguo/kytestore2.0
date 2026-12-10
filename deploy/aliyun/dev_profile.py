@@ -124,12 +124,15 @@ def spec_from(args):
     if sdk_preset:
         if set(roles) != {"client", "server"} or any(g["count"] != 1 or not g["erdma"] for g in roles.values()):
             raise ValueError("sdk-transport requires one client and one server, both with an ERI")
-        bounds = {"rounds": (1, 3), "small_mib": (1, 16), "large_mib": (1, 256)}
-        compare = str(params.get("compare_baseline", False)).lower()
-        if set(params) != {*bounds, "compare_baseline"} or compare not in ("true", "false"):
-            raise ValueError("sdk-transport expects rounds, small_mib, large_mib and a boolean compare_baseline")
+        bounds = {"rounds": (1, 4), "concurrency": (1, 8), "batch_pages": (1, 256), "small_mib": (1, 16), "large_mib": (1, 256)}
+        flags = {k: str(params[k]).lower() for k in ("compare_baseline", "wire_trace", "cpu_profile")}
+        if set(params) != {*bounds, *flags} or any(v not in ("true", "false") for v in flags.values()):
+            raise ValueError("sdk-transport expects rounds, concurrency, batch_pages, small_mib, large_mib and boolean compare_baseline, wire_trace, cpu_profile")
         spec["params"] = {k: integer(params[k], *v, k) for k, v in bounds.items()}
-        spec["params"]["compare_baseline"] = compare == "true"
+        spec["params"].update({k: v == "true" for k, v in flags.items()})
+        total = spec["params"]
+        if total["large_mib"] % total["concurrency"] or total["small_mib"] * 256 % total["concurrency"]:
+            raise ValueError("each independent SDK job must receive a whole number of blocks at both sizes")
     if args.interactive:
         if not (link_preset or sdk_preset):
             raise ValueError("--interactive requires the rdma-link or sdk-transport preset")
@@ -178,6 +181,16 @@ def spec_from(args):
         prepare, *phases = spec["steps"]
         spec["steps"] = [prepare, *(dict(step, name=step["name"] + "-" + variant)
                                     for variant in ("baseline", "candidate") for step in phases)]
+    if sdk_preset and spec["params"]["wire_trace"]:
+        # Trace one candidate I/O per direction after the timed workloads have finished.
+        verify = steps[-1]
+        spec["steps"].extend(dict(verify, name=name, role=role)
+                             for name, role in (("diagnose", "client"), ("collect", "server")))
+    if sdk_preset and spec["params"]["cpu_profile"]:
+        template = steps[-1]
+        for kind in ("tcp", "rdma"):
+            spec["steps"].extend(dict(template, name=action + "-" + kind, role=role) for action, role in
+                                 (("cpustart", "server"), ("cpuwork", "client"), ("cpuend", "server")))
     return spec
 
 
