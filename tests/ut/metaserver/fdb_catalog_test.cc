@@ -229,12 +229,14 @@ static void RenewalContract(NativeProbe& probe, const kyte::metastore::MetaStore
   r.node_id.assign(32, '1');
   r.disk_ids.front().assign(32, '2');
   r.attempt_id.assign(32, '3');
-  r.endpoint = {"127.0.0.1", 19700};
+  r.endpoint = {"127.0.0.1", 0, 19700};
   const auto disk = Database::Scope(cluster) + "/rs/disk/" + r.disk_ids.front();
   const auto marker = Database::Scope(cluster) + "/rs/schema";
   auto registered = a->Report(r, 0);
   assert(registered.status.ok() && registered.session);
   auto token = registered.session;
+  ChunkServerEndpoint resolved;
+  assert(b->Resolve(r.node_id, r.disk_ids.front(), resolved, 1'000'000).ok() && resolved == r.endpoint);
   ++r.heartbeat_sn;
   assert(a->Report(r, token).status.ok());
   // Another RS changes policy between two new sequence numbers. A delayed renewal must retain that
@@ -262,9 +264,10 @@ static void RenewalContract(NativeProbe& probe, const kyte::metastore::MetaStore
   assert(a->Report(r, token).status.ok());
   saved = probe.Get(disk);
   ++r.heartbeat_sn;
+  const auto schema = probe.Get(marker).value();
   probe.Replace(marker, "incompatible");
   assert(a->Report(r, token).status.code == Code::kConflict && saved == probe.Get(disk));
-  probe.Replace(marker, "1");
+  probe.Replace(marker, schema);
   assert(a->Report(r, token).status.ok());
   saved = probe.Get(disk);
   const auto clock = Database::Scope(cluster) + "/clock";

@@ -5,6 +5,7 @@
 
 #include "kytestore/c/status.h"
 #include "kytestore/replica_type.h"
+#include "kytestore/transport.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -152,6 +153,11 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_format(kytestore_bl
                                                                     char text[KYTESTORE_BLOB_ID_TEXT_SIZE + 1]);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blob_string_view_t text,
                                                                    kytestore_blob_id_t* id);
+
+// Initialize all per-instance options and choose a preferred CS data transport.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init_with_transport(
+    kytestore_blob_sdk_options_t options, kytestore_blob_io_options_t io, kytestore_blob_cache_options_t cache,
+    kytestore_transport_preference_t preference, kytestore_blob_client_t** client);
 
 // Initialize an empty client slot. The client owns its copy of the RootServer seeds
 // and attempts to reserve its operation-ID range. An offline SDK retries before mutation.

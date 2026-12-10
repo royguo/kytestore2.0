@@ -26,6 +26,13 @@ deps="$HOME/.local/kytestore-deps"
 CMAKE_BUILD_PARALLEL_LEVEL=8 bash scripts/ci/build-ut-deps.sh "$deps"
 ```
 
+For native RDMA, include `--rdma` when installing system dependencies and enable the RSocket backend when building Photon.
+
+```sh
+sudo bash scripts/ci/install-ubuntu-deps.sh --with-tests --rdma
+KYTE_ENABLE_RDMA=ON bash scripts/ci/build-ut-deps.sh "$deps"
+```
+
 Set the paths in the shell where you run `build.sh`. The private prefix supplies the matching protobuf, Snappy and liburing builds. SPDK's DPDK modules are discovered through pkg-config. The release packager uses the upstream notices collected by the dependency builder.
 
 ```sh
@@ -38,7 +45,7 @@ export CMAKE_GENERATOR=Ninja
 export CMAKE_PREFIX_PATH="$deps/prefix${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"
 ```
 
-These paths apply to both the unit-test and production build trees. Run `./build.sh` as a regular user to start a private PostgreSQL instance and run the full local UT before packaging. Pass additional native dependency paths after `--` to apply them to both trees. Keep the dependency paths available when running a host-linked installation. Use a separate build directory for a different compiler or standard library. [Build and install](../../README.md#build-from-source)
+These paths apply to both the unit-test and production build trees. Run `./build.sh` as a regular user to start a private PostgreSQL instance and run the full local UT before packaging. Pass additional native dependency paths after `--` to apply them to both trees. Keep the dependency paths available when running a host-linked installation. Use `./build.sh --rdma` to package the RDMA-enabled SDK and server. Use a separate build directory for a different compiler or standard library. [Build and install](../../README.md#build-from-source)
 
 ## Prerequisites
 
@@ -161,7 +168,7 @@ ctest --test-dir build-client --output-on-failure
 cmake --install build-client --prefix "$PWD/sdk-install"
 ```
 
-The `KyteStoreClient` CMake package follows the product version. Use `find_package(KyteStoreClient 2 CONFIG REQUIRED)` and link `KyteStore::sdk` for C and C++ Blob applications. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.7`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target in a host-linked installation. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
+The `KyteStoreClient` CMake package follows the product version. Use `find_package(KyteStoreClient 2 CONFIG REQUIRED)` and link `KyteStore::sdk` for C and C++ Blob applications. A build without Photon supports Blob catalog operations. For remote data I/O, deploy the Photon-enabled package with its companion `libkytestore_client.so.8`. Photon is linked statically into that companion library. Tools that talk to one wire v19 ChunkServer can link the internal `KyteStore::client` target in a host-linked installation. Set `CMAKE_PREFIX_PATH` to the install prefix. [Blob SDK](sdk.md#blob-interface) · [Single-node integration example](sdk.md#build-a-single-node-chunk-sdk-example)
 
 ## Build the ChunkServer
 

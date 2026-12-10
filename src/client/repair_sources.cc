@@ -18,7 +18,8 @@ bool RepairSources::SelectAlternates(RepairTopology& fresh, bool opened, std::ve
     const bool changed_endpoint =
         !opened && std::any_of(fresh.sources.begin(), fresh.sources.end(), [&](const auto& location) {
           return location.SameReplica(*failed_source_) &&
-                 (location.host != failed_source_->host || location.port != failed_source_->port);
+                 (location.host != failed_source_->host || location.port != failed_source_->port ||
+                  location.rdma_port != failed_source_->rdma_port);
         });
     if (!changed_endpoint) failed_donors.push_back(*failed_source_);
   } else if (opened) {

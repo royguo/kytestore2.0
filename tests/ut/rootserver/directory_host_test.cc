@@ -91,7 +91,7 @@ static void Inventory(uint16_t port, const InventoryPage& q, uint64_t cluster_id
   IoDeadline deadline(3000000);
   assert(ControlSocket::Transfer(fd.value, frame, true, deadline));
   assert(ControlSocket::Transfer(fd.value, frame, false, deadline));
-  auto header = "KRS8\tINVENTORY_REPLY\t" + std::to_string(static_cast<unsigned>(code)) + "\t42\t" +
+  auto header = "KRS9\tINVENTORY_REPLY\t" + std::to_string(static_cast<unsigned>(code)) + "\t42\t" +
                 std::to_string(expected.size()) + "\t" + client::CodeName(code);
   assert(std::string_view(frame.data()) == header);
   for (const auto& record : expected) {
@@ -242,8 +242,8 @@ int Entry(int, char**) {
   Inventory(root.port(), {"cs", "", 0, 2}, 71, Code::kClusterMismatch);
   assert(!store.queries);
   Inventory(root.port(), {"cs", "", 0, 2}, 42, Code::kOk,
-            {"KRS8\tTARGET\t" + node + "\t" + first_disk + "\t127.0.0.1\t9999\t\t1\t12\tactive\t1",
-             "KRS8\tTARGET\t" + node + "\t" + next_disk + "\t\t0\t\t0\t15\toffline\t0"});
+            {"KRS9\tTARGET\t" + node + "\t" + first_disk + "\t127.0.0.1\t9999\t\t1\t12\tactive\t1",
+             "KRS9\tTARGET\t" + node + "\t" + next_disk + "\t\t0\t\t0\t15\toffline\t0"});
   Inventory(root.port(), {"cs", std::string(32, 'a'), 0, 2}, 0, Code::kOk);
   Inventory(root.port(), {"ms", "", 0, 1}, 42, Code::kUnavailable);
   assert(store.queries == 3);

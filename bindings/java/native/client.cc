@@ -64,7 +64,7 @@ JNIEXPORT jlong JNICALL Java_io_kytestore_Native_fromFile(JNIEnv* env, jclass, j
 JNIEXPORT jlong JNICALL Java_io_kytestore_Native_connect(JNIEnv* env, jclass, jbyteArray seeds, jint control,
                                                          jint source_timeout, jint cooldown, jlong memory, jint threads,
                                                          jint inflight, jint read_timeout, jint write_timeout,
-                                                         jint connections, jint batch) {
+                                                         jint connections, jint batch, jint preference) {
   Bytes bytes(env, seeds);
   if (!bytes) return 0;
   kytestore_blob_client_t* client = nullptr;
@@ -81,7 +81,12 @@ JNIEXPORT jlong JNICALL Java_io_kytestore_Native_connect(JNIEnv* env, jclass, jb
   io.write_timeout_ms = write_timeout;
   io.connections_per_disk = connections;
   io.max_ec_append_batch_bytes = batch;
-  auto status = kytestore_blob_client_init_with_io_options(options, io, &client);
+  if (preference != KYTESTORE_PREFER_TCP && preference != KYTESTORE_PREFER_RDMA) {
+    Check(env, {KYTESTORE_INVALID_ARGUMENT, KYTESTORE_OK});
+    return 0;
+  }
+  auto status = kytestore_blob_client_init_with_transport(
+      options, io, {}, static_cast<kytestore_transport_preference_t>(preference), &client);
   return Check(env, status) ? reinterpret_cast<jlong>(client) : 0;
 }
 JNIEXPORT void JNICALL Java_io_kytestore_Native_releaseClient(JNIEnv*, jclass, jlong peer) {

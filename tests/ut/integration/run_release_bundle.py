@@ -42,7 +42,7 @@ def exercise(bundle, work):
     image = create_image(work / "disk/data")
     subprocess.run(command("chunk_tools", "--version"), check=True)
     # Even if the host has this SONAME, the isolated loader must report it missing.
-    moved_so = lib / "libkytestore_client.so.7"
+    moved_so = lib / "libkytestore_client.so.8"
     main = "int kytestore_test_client_c(int,char**); int main(int n,char**v){return kytestore_test_client_c(n,v);}"
     subprocess.run([os.environ.get("CC", "cc"), "-I", Path(__file__).resolve().parents[3] / "include", "-x", "c", "-",
                     Path(__file__).resolve().parents[1] / "client/client_c_test.c", "-L", lib, "-lkytestore_client",
@@ -51,7 +51,7 @@ def exercise(bundle, work):
     moved_so.rename(lib / ".hidden")
     try:
         missing = subprocess.run(command("check_client"), capture_output=True, timeout=5)
-        assert missing.returncode and b"libkytestore_client.so.7" in missing.stderr
+        assert missing.returncode and b"libkytestore_client.so.8" in missing.stderr
     finally:
         (lib / ".hidden").rename(moved_so)
 

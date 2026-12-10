@@ -22,7 +22,7 @@ Result MembershipPolicy::CheckHeartbeat(const ChunkServerReport& report, uint64_
 }
 bool MembershipPolicy::ValidEndpoint(const ChunkServerEndpoint& ep) {
   in_addr addr{};
-  return ep.port && ep.ip.find('\0') == std::string::npos && inet_pton(AF_INET, ep.ip.c_str(), &addr) == 1 &&
+  return ep.HasPort() && ep.ip.find('\0') == std::string::npos && inet_pton(AF_INET, ep.ip.c_str(), &addr) == 1 &&
          addr.s_addr != INADDR_ANY;
 }
 bool MembershipPolicy::ValidDashboard(std::string_view route) {
@@ -45,7 +45,7 @@ Result MembershipPolicy::Validate(const InventoryPage& p) {
   return {Code::kInvalidArgument, "invalid inventory role, cursor or page size"};
 }
 Result MembershipPolicy::Validate(const ControlServiceReport& report) {
-  if (!ValidDashboard(report.dashboard) || !ValidEndpoint(report.endpoint) ||
+  if (report.endpoint.rdma_port || !ValidDashboard(report.dashboard) || !ValidEndpoint(report.endpoint) ||
       !kytestore::SystemUtil::ValidStorageId(report.instance_id) || !report.heartbeat_sn || !report.interval_seconds ||
       report.interval_seconds > LeasePolicy::kMaxIntervalSeconds)
     return {Code::kInvalidArgument, "invalid control service lease report"};
@@ -101,7 +101,7 @@ Result MembershipPolicy::Validate(const ChunkServerReport& r) {
   return {};
 }
 bool MembershipPolicy::Conflicts(const ChunkServerReport& r, std::string_view disk, const ChunkServerEndpoint& old) {
-  return old.ip != r.endpoint.ip || (disk == r.disk_ids.front() && old.port != r.endpoint.port);
+  return old.ip != r.endpoint.ip || (disk == r.disk_ids.front() && old != r.endpoint);
 }
 Result MembershipPolicy::CheckSession(uint64_t requested, uint64_t current, bool same_endpoint) {
   if (!current || requested != current || !same_endpoint) return {Code::kConflict, "membership session superseded"};
@@ -110,7 +110,7 @@ Result MembershipPolicy::CheckSession(uint64_t requested, uint64_t current, bool
 Result MembershipPolicy::ValidateEndpoints(const std::vector<ChunkServerEndpoint>& endpoints) {
   if (endpoints.size() > 32) return {Code::kInvalidArgument, "endpoint list exceeds 32 entries"};
   for (const auto& ep : endpoints) {
-    if (!ep.port || ep.ip.empty() || ep.ip.size() > ChunkServerEndpoint::kMaxHostBytes ||
+    if (!ep.port || ep.rdma_port || ep.ip.empty() || ep.ip.size() > ChunkServerEndpoint::kMaxHostBytes ||
         ep.ip.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-") !=
             std::string::npos)
       return {Code::kInvalidArgument, "invalid service hostname or port"};

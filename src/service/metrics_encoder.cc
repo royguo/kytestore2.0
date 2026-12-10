@@ -98,6 +98,13 @@ void MetricsEncoder::Visit(const MetricsSnapshot& s, const Visitor& emit) {
   }
   const auto& connections = s.rpc.connections;
   emit("kytestore_chunkserver_connections", "gauge", connections.active, {});
+  emit("kytestore_chunkserver_transport_connections", "gauge", connections.active - connections.rdma_active,
+       {{"transport", "tcp"}});
+  emit("kytestore_chunkserver_transport_connections", "gauge", connections.rdma_active, {{"transport", "rdma"}});
+  emit("kytestore_chunkserver_transport_connections_accepted_total", "counter",
+       connections.created + connections.reused - connections.rdma_accepted, {{"transport", "tcp"}});
+  emit("kytestore_chunkserver_transport_connections_accepted_total", "counter", connections.rdma_accepted,
+       {{"transport", "rdma"}});
   emit("kytestore_chunkserver_connection_limit", "gauge", connections.limit, {});
   emit("kytestore_chunkserver_connection_stack_reserved_bytes", "gauge", connections.stack_bytes, {});
   emit("kytestore_chunkserver_connection_socket_estimated_bytes", "gauge", connections.socket_bytes, {});

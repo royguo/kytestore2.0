@@ -37,9 +37,18 @@ class Report:
     ip: str = "127.0.0.1"
     sn: int = 1
     accepts_new_groups: bool = True
+    rdma_port: int = 0
 
     def fields(self, session=0):
-        return ["REPORT", self.node, self.disk, self.ip, self.port, self.period, session, self.attempt, self.sn, int(self.accepts_new_groups)]
+        ports = f"{self.port}/{self.rdma_port}" if self.rdma_port else self.port
+        return ["REPORT", self.node, self.disk, self.ip, ports, self.period, session, self.attempt, self.sn, int(self.accepts_new_groups)]
+
+
+def disk_ports(field):
+    if "/" in field:
+        tcp, rdma = field.split("/")
+        return int(tcp), int(rdma)
+    return int(field)
 
 
 def call(port, fields, *, drop=False, cluster_id=TEST_CLUSTER_ID):
@@ -47,7 +56,7 @@ def call(port, fields, *, drop=False, cluster_id=TEST_CLUSTER_ID):
         fields = [*fields, 0]
     if (fields[0] == "META" and len(fields) == 6) or (fields[0] == "REPORT" and len(fields) == 10):
         fields = [*fields, ""]
-    frame = "\t".join(map(str, ["KRS8", *fields, cluster_id])).encode()
+    frame = "\t".join(map(str, ["KRS9", *fields, cluster_id])).encode()
     assert len(frame) < 384
     with socket.create_connection(("127.0.0.1", port), timeout=4) as conn:
         conn.sendall(frame.ljust(384, b"\0"))
@@ -58,7 +67,7 @@ def call(port, fields, *, drop=False, cluster_id=TEST_CLUSTER_ID):
         if len(response) != 384:
             raise EOFError(f"incomplete RS reply ({len(response)} bytes)")
         version, kind, code, session, wait, ip, port, remaining, count, reply_cluster_id, hint, cause, mode, revision, reason = response.rstrip(b"\0").decode().split("\t")
-        assert (version, kind) == ("KRS8", "REPLY") and 0 <= int(count) <= 64
+        assert (version, kind) == ("KRS9", "REPLY") and 0 <= int(count) <= 64
         rows = []
         for _ in range(int(count)):
             frame = stream.read(384)
@@ -67,13 +76,13 @@ def call(port, fields, *, drop=False, cluster_id=TEST_CLUSTER_ID):
             record = frame.rstrip(b"\0").decode().split("\t")
             if fields[0] == "DISCOVER":
                 tag, kind, addr, portno = record
-                assert (tag, kind) == ("KRS8", "MS")
+                assert (tag, kind) == ("KRS9", "MS")
                 rows.append((addr, int(portno)))
                 continue
             tag, kind, node, disk, addr, portno, token, accepts, lease, access, disk_revision = record
-            assert (tag, kind) == ("KRS8", "DISK")
-            rows.append((node, disk, addr, int(portno), int(token), bool(int(accepts)), int(lease)))
-    return int(code), int(session), int(wait), ip, int(port), reason, int(remaining), rows, int(reply_cluster_id), mode, int(revision)
+            assert (tag, kind) == ("KRS9", "DISK")
+            rows.append((node, disk, addr, disk_ports(portno), int(token), bool(int(accepts)), int(lease)))
+    return int(code), int(session), int(wait), ip, disk_ports(port), reason, int(remaining), rows, int(reply_cluster_id), mode, int(revision)
 
 
 def expect(port, fields, code=0, cluster_id=TEST_CLUSTER_ID):
@@ -242,6 +251,19 @@ def delayed_heartbeat(a, b):
     contender = replace(holder, port=31009, attempt=identity())
     assert expect(a, contender.fields(), 8)[2] > 20_000_000
     expect(b, replace(longer, sn=3, period=1).fields(session))
+
+
+def transport_routes(a, b):
+    first = Report(identity(), identity(), 0, identity(), rdma_port=31234)
+    second = Report(identity(), identity(), 31235, identity(), rdma_port=31234)
+    initial = expect(a, first.fields())[1]
+    assert expect(b, ["RESOLVE", first.node, first.disk])[3:5] == (first.ip, (0, 31234))
+    expect(a, first.fields(initial))
+    replacement = expect(b, second.fields())[1]
+    expect(a, ["RESOLVE", first.node, first.disk], 11)
+    assert expect(a, ["RESOLVE", second.node, second.disk])[3:5] == (second.ip, (31235, 31234))
+    expect(b, replace(second, rdma_port=31236).fields(replacement), 4)
+    expect(a, second.fields(replacement))
 
 
 def competing(a, b):
@@ -521,7 +543,7 @@ def main(rs, *cs):
     command("schema", "apply", ok=False)
     assert sql(os.environ, "SELECT count(*) FROM rs_clusters") == "1"
     assert sql(os.environ, "SELECT count(*) FROM kyte_schema_versions WHERE component='rootserver'") == "0"
-    sql(os.environ, "INSERT INTO kyte_schema_versions(component,version) VALUES('rootserver',5)")
+    sql(os.environ, "INSERT INTO kyte_schema_versions(component,version) VALUES('rootserver',6)")
     command("schema", "apply", ok=True)
     command("schema", "check", ok=True)
     other = TEST_CLUSTER_ID + 1
@@ -540,6 +562,7 @@ def main(rs, *cs):
         disk_policy_contract(a, b, token)
         same_attempt_and_fencing(a, b)
         competing(a, b)
+        transport_routes(a, b)
         delayed_heartbeat(a, b)
         siblings(a, b)
         missing_storage(a, b)

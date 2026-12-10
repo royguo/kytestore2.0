@@ -154,6 +154,10 @@ kytestore_status_t kytestore_client_open_pooled(kytestore_io_pool* pool, const k
     const auto& base = options->base;
     config.host = base.host;
     config.port = base.port;
+    if (options->transport_preference > KYTESTORE_PREFER_RDMA)
+      return {Code::kInvalidArgument, "invalid transport preference"};
+    config.rdma_port = options->rdma_port;
+    config.transport_preference = static_cast<kytestore_transport_preference_t>(options->transport_preference);
     config.timeout_us = base.timeout_us;
     config.max_inflight_requests = base.max_inflight_requests;
     config.max_inflight_bytes = base.max_inflight_bytes;

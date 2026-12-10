@@ -65,13 +65,13 @@ static void RouteFailureLeavesNoNewBinding() {
     Code status;     // Status expected by the caller of Resolve.
   };
   const std::array cases{Example{{"primary", "1"}, Code::kCorruption},
-                         Example{{"read_only", "1", "127.0.0.1", "9000", "1", "81", "0", "0"}, Code::kUnavailable},
-                         Example{{"primary", "0", {}, {}, "0", {}, "0", "0"}, Code::kNotFound},
-                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "2", "1"}, Code::kBusy},
-                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "2", "0"}, Code::kUnavailable},
-                         Example{{"primary", "1", "127.0.0.1", "65536", "1", "81", "0", "0"}, Code::kCorruption},
-                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "0", "0", "0"}, Code::kCorruption},
-                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "0", "0"}, Code::kOk}};
+                         Example{{"read_only", "1", "127.0.0.1", "9000", "1", "81", "0", "0", "0"}, Code::kUnavailable},
+                         Example{{"primary", "0", {}, {}, "0", {}, "0", "0", "0"}, Code::kNotFound},
+                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "2", "1", "0"}, Code::kBusy},
+                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "2", "0", "0"}, Code::kUnavailable},
+                         Example{{"primary", "1", "127.0.0.1", "65536", "1", "81", "0", "0", "0"}, Code::kCorruption},
+                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "0", "0", "0", "0"}, Code::kCorruption},
+                         Example{{"primary", "1", "127.0.0.1", "9000", "1", "81", "0", "0", "7171"}, Code::kOk}};
   unsigned index = 0;
   postgres_peer::Peer peer([&](std::string_view sql, const Parameters& args) -> Reply {
     if (sql == "DISCARD ALL") return {"DISCARD ALL"};
@@ -85,7 +85,7 @@ static void RouteFailureLeavesNoNewBinding() {
     uint64_t session = 0;
     assert(store.Resolve(node, disk, ep, 1'000'000, &session).code == example.status);
     if (example.status == Code::kOk) {
-      assert(ep.ip == "127.0.0.1" && ep.port == 9000 && session == 81);
+      assert(ep.ip == "127.0.0.1" && ep.port == 9000 && ep.rdma_port == 7171 && session == 81);
     } else {
       assert(ep.ip == "old" && ep.port == 1 && !session);
     }

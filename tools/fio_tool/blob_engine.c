@@ -28,6 +28,14 @@ static int blob_init(struct thread_data* td) {
     return job_error(td, EINVAL, "supported workloads: read, randread, sequential write");
   const char* seeds = getenv("KYTE_ROOTSERVER_ENDPOINTS");
   if (!seeds || !*seeds) return job_error(td, EINVAL, "set KYTE_ROOTSERVER_ENDPOINTS");
+  kytestore_transport_preference_t preference = KYTESTORE_PREFER_TCP;
+  const char* value = getenv("KYTE_TRANSPORT_PREFERENCE");
+  if (value) {
+    if (!strcmp(value, "PREFER_RDMA"))
+      preference = KYTESTORE_PREFER_RDMA;
+    else if (strcmp(value, "PREFER_TCP"))
+      return job_error(td, EINVAL, "KYTE_TRANSPORT_PREFERENCE expects PREFER_TCP or PREFER_RDMA");
+  }
   struct blob_job* j = calloc(1, sizeof(*j));
   if (!j) return ENOMEM;
   j->depth = td->o.iodepth;
@@ -36,7 +44,9 @@ static int blob_init(struct thread_data* td) {
   int error = ENOMEM;
   if (j->ready && j->events) {
     kytestore_blob_sdk_options_t opts = {.rootserver_endpoints = {seeds, strlen(seeds)}};
-    error = fio_status_errno(kytestore_blob_client_init(opts, &j->client).code);
+    kytestore_blob_io_options_t io = {0};
+    kytestore_blob_cache_options_t cache = {0};
+    error = fio_status_errno(kytestore_blob_client_init_with_transport(opts, io, cache, preference, &j->client).code);
     if (!error) {
       error = pthread_mutex_init(&j->lock, NULL);
       if (!error) {

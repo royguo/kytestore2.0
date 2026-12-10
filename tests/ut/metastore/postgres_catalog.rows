@@ -65,6 +65,7 @@ rs_disks|C|disk_id|bytea|1||octet_length(disk_id) = 16|1|
 rs_disks|C|node_id|bytea|1||octet_length(node_id) = 16|1|
 rs_disks|C|ip|bytea|0||octet_length(ip) <= 15|1|
 rs_disks|C|port|integer|0||port >= 0 AND port <= 65535|1|
+rs_disks|C|rdma_port|integer|0||rdma_port >= 0 AND rdma_port <= 65535|1|
 rs_disks|C|session|numeric(20,0)|1||session >= 0::numeric AND session <= '18446744073709551615'::numeric|1|
 rs_disks|C|renewals|numeric(20,0)|1||renewals >= 0::numeric AND renewals <= '18446744073709551615'::numeric|1|
 rs_disks|C|heartbeat_sn|numeric(20,0)|1||heartbeat_sn >= 0::numeric AND heartbeat_sn <= '18446744073709551615'::numeric|1|
@@ -78,6 +79,7 @@ rs_disks|C|dashboard|bytea|1||octet_length(dashboard) <= 54|1|
 rs_disks|I|rs_disks_by_access|0|0|cluster_id,access_mode,disk_id|1|
 rs_disks|I|rs_disks_by_endpoint|1|0|cluster_id,ip,port|1|
 rs_disks|I|rs_disks_by_node|0|0|cluster_id,node_id,disk_id|1|
+rs_disks|I|rs_disks_by_rdma_endpoint|1|0|cluster_id,ip,rdma_port|1|
 rs_disks|I|rs_disks_pkey|1|1|cluster_id,disk_id|1|
 rs_nodes|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
 rs_nodes|C|node_id|bytea|1||octet_length(node_id) = 16|1|

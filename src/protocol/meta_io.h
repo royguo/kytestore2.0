@@ -77,7 +77,7 @@ class MetaIoWire {
                                                   kytestore::memory::InstanceBudget::Lease* retained = nullptr);
 
  private:
-  // Version 21 scopes Blob name listings and adds the business namespace registry.
-  static constexpr std::string_view kMagic = "KBI21";
+  // Version 22 carries TCP and RDMA disk ports in placement and read maps.
+  static constexpr std::string_view kMagic = "KBI22";
 };
 }  // namespace kyte::protocol

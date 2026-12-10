@@ -30,7 +30,7 @@ C applications call the public ABI in `libkytestore_sdk`. The C++17 wrapper and 
 
 The RocksDB plugin opens the same logical database directory from one Primary and multiple read-only Secondary processes. It builds separately against an installed KyteStore SDK. The diagram also shows SDK extension points for a KV Cache API and distributed filesystems. [RocksDB user guide](docs/guides/plugin-rocksdb.md)
 
-The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. [System design and guides](docs/design/README.md)
+The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. ChunkServer can serve TCP, native RDMA or both on the same disk. The SDK defaults to TCP and can prefer RDMA with automatic TCP fallback. [Data transport configuration](docs/design/service-discovery.md#chunkserver-data-transports) · [System design and guides](docs/design/README.md)
 
 Each physical cluster has one stable 64-bit `cluster_id`. RootServer publishes it to MetaServer, ChunkServer and the SDK. Within that cluster, applications choose a business namespace by numeric ID. A Blob ID encodes the cluster ID (64 bits), namespace ID (16 bits) and a sequence reserved by MetaServer (48 bits).
 

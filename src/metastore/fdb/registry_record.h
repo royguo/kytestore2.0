@@ -27,12 +27,12 @@ struct RegistryRecord {
   }
 };
 inline std::string RegistryRecord::Encode(std::string_view key) const {
-  std::string out(1, 1);
+  std::string out(1, 2);
   String(out, owner);
   String(out, route.ip);
   String(out, dashboard);
-  for (auto n : {uint64_t(route.port), session, heartbeat, period, expiry, fence, uint64_t(policy.access),
-                 policy.revision, uint64_t(accepts)})
+  for (auto n : {uint64_t(route.port), uint64_t(route.rdma_port), session, heartbeat, period, expiry, fence,
+                 uint64_t(policy.access), policy.revision, uint64_t(accepts)})
     out += Database::Number(n);
   using kyte::v2::local::ExtendCrc32c;
   return out + Database::Number(ExtendCrc32c(ExtendCrc32c(0, key), out));
@@ -40,7 +40,7 @@ inline std::string RegistryRecord::Encode(std::string_view key) const {
 inline RegistryRecord RegistryRecord::Decode(std::string_view key, std::string_view bytes) {
   using kyte::v2::local::ExtendCrc32c;
   auto corrupt = [] { throw Failure{{Code::kCorruption, "invalid FDB directory record"}}; };
-  if (bytes.size() < 9 || bytes.front() != 1 ||
+  if (bytes.size() < 9 || bytes.front() != 2 ||
       Database::DecodeNumber(bytes.substr(bytes.size() - 8)) !=
           ExtendCrc32c(ExtendCrc32c(0, key), bytes.substr(0, bytes.size() - 8)))
     corrupt();
@@ -63,7 +63,7 @@ inline RegistryRecord RegistryRecord::Decode(std::string_view key, std::string_v
   row.owner = string();
   row.route.ip = string();
   row.dashboard = string();
-  auto port = number();
+  auto port = number(), rdma = number();
   row.session = number();
   row.heartbeat = number();
   row.period = number();
@@ -73,10 +73,11 @@ inline RegistryRecord RegistryRecord::Decode(std::string_view key, std::string_v
   row.policy.revision = number();
   auto yes = number();
   if (row.owner.empty() || !row.period || row.period > root::LeasePolicy::kMaxIntervalSeconds ||
-      row.expiry < root::LeasePolicy::LeaseMicros(row.period) || port > UINT16_MAX ||
+      row.expiry < root::LeasePolicy::LeaseMicros(row.period) || port > UINT16_MAX || rdma > UINT16_MAX ||
       mode > unsigned(root::DiskAccess::Offline) || yes > 1 || !bytes.empty())
     corrupt();
   row.route.port = port;
+  row.route.rdma_port = rdma;
   row.policy.access = static_cast<root::DiskAccess>(mode);
   row.accepts = yes;
   return row;

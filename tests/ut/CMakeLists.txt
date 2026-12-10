@@ -99,6 +99,7 @@ if(KYTE_ENABLE_PHOTON)
     service/metrics_reporter_fault_test.cc
     service/metrics_test.cc
     service/process_resources_test.cc
+    transport/chunk_transport_test.cc
     transport/aio_owner_audit.cc
     transport/large_io_test.cc
     transport/memory_rpc_test.cc
@@ -106,6 +107,15 @@ if(KYTE_ENABLE_PHOTON)
     transport/photon_chain_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_HAS_PHOTON=1
     KYTE_TEST_CLIENT="$<TARGET_FILE:kytestore_client>")
+  if(KYTE_ENABLE_RDMA)
+    add_library(kyte_test_rsocket_loopback SHARED transport/rsocket_loopback.c)
+    target_include_directories(kyte_test_rsocket_loopback PRIVATE "${KYTE_RDMACM_INCLUDE}")
+    set_target_properties(kyte_test_rsocket_loopback PROPERTIES C_VISIBILITY_PRESET default)
+    add_dependencies(kytestore_ut kyte_test_rsocket_loopback)
+    add_test(NAME chunk_transport_loopback COMMAND "${CMAKE_COMMAND}" -E env
+      "LD_PRELOAD=$<TARGET_FILE:kyte_test_rsocket_loopback>" "$<TARGET_FILE:kytestore_ut>" --case chunk_transport loopback)
+    set_tests_properties(chunk_transport_loopback PROPERTIES TIMEOUT 30)
+  endif()
   set_source_files_properties(transport/photon_chain_test.cc PROPERTIES COMPILE_DEFINITIONS KYTE_AIO_OWNER_AUDIT=1)
   get_filename_component(LIBAIO_LIBRARY_DIR "${LIBAIO_LIBRARY}" DIRECTORY)
   find_path(LIBAIO_INCLUDE_DIR libaio.h HINTS "${LIBAIO_LIBRARY_DIR}/../include" REQUIRED)

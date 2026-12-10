@@ -10,7 +10,7 @@ using namespace kyte::root;
 class Registry final : public RootStore {
  public:
   Registry(const MetaStoreOptions& o, uint64_t cluster)
-      : RootStore(cluster), db_(o.cluster_file, Database::Scope(cluster), "rs", "1", o.io_timeout_seconds) {}
+      : RootStore(cluster), db_(o.cluster_file, Database::Scope(cluster), "rs", "2", o.io_timeout_seconds) {}
   Result Schema(SchemaAction a) override { return db_.Schema(a == SchemaAction::Apply); }
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t) override;
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override;
@@ -52,6 +52,13 @@ class Registry final : public RootStore {
     return k;
   }
   static std::string Endpoint(const ChunkServerEndpoint& ep) { return ep.ip + char(0) + Database::Number(ep.port); }
+  // One reverse claim per protocol. Distinct transports may share an IP and port number.
+  std::vector<std::string> ListenerKeys(const ChunkServerEndpoint& ep) const {
+    std::vector<std::string> keys;
+    if (ep.port) keys.push_back(Key("endpoint", Endpoint(ep)));
+    if (ep.rdma_port) keys.push_back(Key("rdma_endpoint", Endpoint({ep.ip, ep.rdma_port})));
+    return keys;
+  }
   static std::optional<RegistryRecord> Read(FDBTransaction* t, const std::string& k) {
     auto value = Database::Get(t, k);
     if (!value) return {};
@@ -85,7 +92,7 @@ class Registry final : public RootStore {
 };
 void Registry::Retire(FDBTransaction* t, const std::string& disk, RegistryRecord r) {
   if (!r.session) return;
-  Database::Erase(t, Key("endpoint", Endpoint(r.route)));
+  for (const auto& route : ListenerKeys(r.route)) Database::Erase(t, route);
   Database::Erase(t, Key("node", r.owner + "/" + disk));
   r.session = 0;
   r.route = {};
@@ -116,18 +123,20 @@ RootHeartbeatReply Registry::Register(FDBTransaction* t, uint64_t now, const Chu
     auto other = Read(t, Key("disk", id));
     if (!other || !other->session || other->owner != r.node_id)
       return {{Code::kCorruption, "invalid node route index"}};
-    if (other->route.ip == r.endpoint.ip && (id != disk || other->route.port == r.endpoint.port)) continue;
+    if (other->route.ip == r.endpoint.ip && (id != disk || other->route == r.endpoint)) continue;
     wait = std::max(wait, Observe(id, other->session, other->heartbeat, other->period));
     if (other->expiry >= now) wait = std::max(wait, other->expiry - now + 1);
     retired.emplace_back(std::move(id), std::move(*other));
   }
   if (wait) return {{Code::kBusy, "previous endpoint has a live or unconfirmed lease"}, 0, wait};
   for (auto& [id, other] : retired) Retire(t, id, std::move(other));
-  const auto route = Key("endpoint", Endpoint(r.endpoint));
-  if (auto prior = Database::Get(t, route); prior && *prior != disk) {
-    auto other = Read(t, Key("disk", *prior));
-    if (!other || other->route != r.endpoint) return {{Code::kCorruption, "invalid endpoint index"}};
-    Retire(t, *prior, std::move(*other));
+  const auto routes = ListenerKeys(r.endpoint);
+  for (const auto& route : routes) {
+    if (auto prior = Database::Get(t, route); prior && *prior != disk) {
+      auto other = Read(t, Key("disk", *prior));
+      if (!other || !other->route.SharesListener(r.endpoint)) return {{Code::kCorruption, "invalid endpoint index"}};
+      Retire(t, *prior, std::move(*other));
+    }
   }
   const auto seq = Key("next");
   auto high = Database::Get(t, seq);
@@ -136,7 +145,7 @@ RootHeartbeatReply Registry::Register(FDBTransaction* t, uint64_t now, const Chu
   const auto session = last + 1;
   Database::Set(t, seq, Database::Number(session));
   Database::Set(t, ak, disk + Database::Number(session));
-  Database::Set(t, route, disk);
+  for (const auto& route : routes) Database::Set(t, route, disk);
   Database::Set(t, prefix + disk, "");
   auto& row = binding ? *binding : binding.emplace();
   const auto duration = LeasePolicy::LeaseMicros(r.interval_seconds);

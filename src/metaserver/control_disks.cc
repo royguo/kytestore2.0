@@ -36,6 +36,7 @@ Status ControlDisks::Dial(const Call& call, const ReplicaSlot& slot, const v2::l
   kytestore::ChunkSdkOptions options;
   options.host = std::move(endpoint.ip);
   options.port = endpoint.port;
+  options.rdma_port = endpoint.rdma_port;
   options.target = slot.target;
   options.max_connections = std::min(depth_, ServiceOptions::kPhysicalPerDisk);
   // PhysicalAttempt sets a fresh absolute deadline for every caller, including the first dial.

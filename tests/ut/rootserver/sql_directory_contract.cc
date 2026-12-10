@@ -47,18 +47,20 @@ class Catalog {
 };
 
 static void DirectoryPages(Catalog& db) {
-  Parameters active{"primary", node, disk, "127.0.0.1", "9876", "34", "1", "100", "140", "0", "5"};
+  Parameters active{"primary", node, disk, "127.0.0.1", "9876", "34", "1", "100", "140", "0", "5", "3245"};
   const auto offline_id = std::string(32, 'd');
-  Parameters dormant{"primary", node, offline_id, {}, {}, "0", "0", "100", "99", "2", "6"};
+  Parameters dormant{"primary", node, offline_id, {}, {}, "0", "0", "100", "99", "2", "6", "0"};
   std::vector<LiveDisk> out;
   DiskPage request{"", 2, DiskPage::View::WithOffline};
   db.Expect("OR access_mode=2", {active, dormant}, "SELECT 2", {"42", "", "2"});
   assert(db.store.ListDisks(request, out, 500000).ok() && out.size() == 2);
-  assert(out[0].session == 34 && out[0].accepts_new_groups && out[0].remaining_lease_us == 40);
+  assert(out[0].session == 34 && out[0].accepts_new_groups && out[0].remaining_lease_us == 40 &&
+         out[0].endpoint.rdma_port == 3245);
   assert(out[1].disk_id == offline_id && !out[1].endpoint.port && !out[1].session && out[1].policy_revision == 6 &&
          !out[1].accepts_new_groups);
   request.view = DiskPage::View::Restricted;
-  for (size_t n : {size_t{1}, size_t{2}, size_t{4}, size_t{6}, size_t{7}, size_t{8}, size_t{9}, size_t{10}}) {
+  for (size_t n :
+       {size_t{1}, size_t{2}, size_t{4}, size_t{6}, size_t{7}, size_t{8}, size_t{9}, size_t{10}, size_t{11}}) {
     auto bad = active;
     bad[n] = "invalid";
     db.Expect("access_mode IN (1,2)", {active, bad});
@@ -71,7 +73,7 @@ static void DirectoryPages(Catalog& db) {
   assert(db.store.ListDisks(request, out, 500000).code == Code::kCorruption);
   request.view = DiskPage::View::Live;
   request.after_disk_id = disk;
-  Parameters empty(11);
+  Parameters empty(12);
   empty.front() = "primary";
   db.Expect("session<>0", {active, empty});
   assert(db.store.ListDisks(request, out, 500000).code == Code::kCorruption && out.size() == 2);
@@ -155,7 +157,7 @@ static void Registration(Catalog& db) {
   assert(busy.status.code == Code::kBusy && busy.retry_after_us >= 141);
   attempt({{"73", node}});
   assert(db.store.Report(report, 0).status.code == Code::kConflict);
-  const Parameters current{node, "127.0.0.1", "9000", "73", "1", "1", "240", "1", "1", "9", ""};
+  const Parameters current{node, "127.0.0.1", "9000", "73", "1", "1", "240", "1", "1", "9", "", "0"};
   const auto renewal = [&](Parameters row) { db.Expect("heartbeat_sn,period_s,expires_us", {row}); };
   attempt({{"73", disk}});
   renewal(current);

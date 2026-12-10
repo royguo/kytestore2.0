@@ -28,6 +28,9 @@ enum class ChunkServerConfigLoader::Key {
   RepairSourceAttempts,
   RepairTopology,
   ListenAddress,
+  ListenTransports,
+  RdmaPort,
+  RdmaBufferBudget,
   AdminPort,
   DashboardAddress,
   DashboardPort,
@@ -110,6 +113,9 @@ std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Option
                                        {Key::RepairSourceAttempts, "repair-source-attempts"},
                                        {Key::RepairTopology, "mock-repair-topology"},
                                        {Key::ListenAddress, "listen-address"},
+                                       {Key::ListenTransports, "listen-transports"},
+                                       {Key::RdmaPort, "rdma-port"},
+                                       {Key::RdmaBufferBudget, "rdma-buffer-budget-mib"},
                                        {Key::AdminPort, "admin-port"},
                                        {Key::DashboardAddress, dashboard::Options::kAddress.data()},
                                        {Key::DashboardPort, dashboard::Options::kPort.data()},
@@ -202,6 +208,18 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::strin
     c.membership.node_config_dir = text;
     return {};
   }
+  if (key == Key::ListenTransports) {
+    using Mode = kytestore::ChunkListenerMode;
+    if (text == "tcp")
+      c.rpc.listen_mode = Mode::Tcp;
+    else if (text == "rdma")
+      c.rpc.listen_mode = Mode::Rdma;
+    else if (text == "tcp,rdma" || text == "rdma,tcp")
+      c.rpc.listen_mode = Mode::Both;
+    else
+      return {Code::kInvalidArgument, "listen-transports expects tcp, rdma or tcp,rdma"};
+    return {};
+  }
   if (key == Key::ListenAddress || key == Key::AdvertiseAddress) {
     in_addr ip{};
     std::string address(text);
@@ -275,6 +293,7 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::strin
   if (foreground_rate && text == "-1") text = "0";
   uint64_t n = 0;
   if (!SystemUtil::ParseUnsigned(text, n)) return {Code::kInvalidArgument, "invalid unsigned integer"};
+  if (key == Key::RdmaPort && n > UINT16_MAX) return {Code::kInvalidArgument, "rdma-port exceeds 65535"};
   if (key == Key::AdminPort && n > 65535) return {Code::kInvalidArgument, "admin port exceeds 65535"};
   if ((key == Key::Cpu || key == Key::Numa) && n >= 1024)
     return {Code::kInvalidArgument, "CPU/NUMA index must be below 1024"};
@@ -288,6 +307,9 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::strin
     return {};
   };
   switch (key) {
+    case Key::RdmaBufferBudget:
+      if (!n) return {Code::kInvalidArgument, "RDMA buffer budget must be positive"};
+      return scaled(c.rpc.connections.rdma_buffer_budget_bytes, 20);
     case Key::Heartbeat:
       c.membership.interval_seconds = n;
       break;
@@ -299,6 +321,9 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::strin
       break;
     case Key::MetricsTimeout:
       c.metrics.timeout_ms = n;
+      break;
+    case Key::RdmaPort:
+      c.rpc.rdma_port = n;
       break;
     case Key::AdminPort:
       c.admin_port = n;
@@ -689,7 +714,13 @@ Result ChunkServerConfigLoader::Validate(ChunkServerConfig& c) {
       c.metadata.max_bytes < (1ULL << 20))
     return {Code::kInvalidArgument, "invalid metadata record or byte limit"};
 
-  if (c.port && c.port == c.admin_port) return {Code::kInvalidArgument, "conflicting service/admin ports"};
+  using Mode = kytestore::ChunkListenerMode;
+  if (c.rpc.listen_mode == Mode::Tcp && c.rpc.rdma_port)
+    return {Code::kInvalidArgument, "rdma-port requires an RDMA listener"};
+  if (c.rpc.listen_mode == Mode::Both && c.port && c.port == c.rpc.rdma_port)
+    return {Code::kInvalidArgument, "dual listeners require distinct configured ports"};
+  if (c.rpc.listen_mode != Mode::Rdma && c.port && c.port == c.admin_port)
+    return {Code::kInvalidArgument, "conflicting service/admin ports"};
   if (c.placement.owner_cpu < -1 || c.placement.owner_cpu >= 1024 || c.placement.numa_node < -1 ||
       c.placement.numa_node >= 1024)
     return {Code::kInvalidArgument, "invalid CPU/NUMA index"};
@@ -709,7 +740,8 @@ Result ChunkServerConfigLoader::Validate(ChunkServerConfig& c) {
   plan = {};
   plan.external_bytes = c.memory.runtime_reserve_bytes + MetricsOptions::kExternalReserveBytes;
   plan.external_bytes += SpdkOptionsValidator::ReservationBytes(c.spdk);
-  const uint64_t fibers = 3 + c.admin.max_connections;
+  if (c.rpc.listen_mode != Mode::Tcp) plan.external_bytes += c.rpc.connections.rdma_buffer_budget_bytes;
+  const uint64_t fibers = 3 + c.admin.max_connections + (c.rpc.listen_mode == Mode::Both);
   plan.control_stack_bytes = RuntimeDefaults::kSchedulerStackBytes + RuntimeDefaults::kRetentionStackBytes +
                              RuntimeDefaults::kNativePhotonStacks * RuntimeDefaults::kFiberStackBytes +
                              fibers * c.fiber_stack_bytes +
@@ -784,6 +816,14 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c, Key k) {
       return c.metrics.ca_file.empty() ? "system trust store" : "configured (path redacted)";
     case Key::IoEngine:
       return std::string(IoEngineName(c.io_engine));
+    case Key::ListenTransports:
+      return c.rpc.listen_mode == kytestore::ChunkListenerMode::Tcp    ? "tcp"
+             : c.rpc.listen_mode == kytestore::ChunkListenerMode::Rdma ? "rdma"
+                                                                       : "tcp,rdma";
+    case Key::RdmaPort:
+      return number(c.rpc.rdma_port);
+    case Key::RdmaBufferBudget:
+      return number(c.rpc.connections.rdma_buffer_budget_bytes >> 20);
     case Key::ListenAddress:
       return c.rpc.listen_address;
     case Key::DashboardAddress:

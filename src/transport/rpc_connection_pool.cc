@@ -5,7 +5,7 @@
 #include "common/photon_memory.h"
 
 namespace kyte::v2::local {
-RpcConnectionPool::RpcConnectionPool(RpcConnectionResources resources, std::function<void(Stream*)> serve)
+RpcConnectionPool::RpcConnectionPool(RpcConnectionResources resources, std::function<void(Connection)> serve)
     : resources_(resources), serve_(std::move(serve)) {}
 
 bool RpcConnectionPool::RecordAcceptError(int error) {
@@ -21,9 +21,16 @@ bool RpcConnectionPool::RecordAcceptError(int error) {
   return false;
 }
 
-bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream) try {
+bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream, kytestore::ChunkTransport transport) try {
+  if (stopping_) return false;
+  const bool rdma = transport == kytestore::ChunkTransport::Rdma;
+  if (rdma &&
+      rdma_connections_ >= resources_.rdma_buffer_budget_bytes / kytestore::wire::ChunkSocket::kRdmaBufferBytes) {
+    RecordAcceptError(ENOMEM);
+    return false;
+  }
   const int fd = stream->get_underlay_fd();
-  if (fd < 0 || uint64_t(fd) >= resources_.fd_ceiling) {
+  if (!rdma && (fd < 0 || uint64_t(fd) >= resources_.fd_ceiling)) {
     RecordAcceptError(EMFILE);
     return false;
   }
@@ -39,20 +46,26 @@ bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream) try {
 
   auto handler = active_.begin();
   handler->stream = std::move(stream);
+  handler->transport = transport;
+  if (rdma) ++rdma_connections_;
   if (reused) {
     ++stats_.reused;
+    if (rdma) ++stats_.rdma_accepted;
     handler->ready.notify_one();
   } else {
     // Register the socket before starting the fiber so a concurrent Stop owns even its pending handshake.
     try {
       if (PhotonMemory::CreateConnection([this, handler] { Run(handler); }, resources_.stack_bytes)) {
         ++stats_.created;
+        if (rdma) ++stats_.rdma_accepted;
         return true;
       }
     } catch (...) {
+      if (rdma) --rdma_connections_;
       active_.erase(handler);
       throw;
     }
+    if (rdma) --rdma_connections_;
     active_.erase(handler);
     RecordAcceptError(ENOMEM);
     return false;
@@ -65,7 +78,8 @@ bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream) try {
 
 void RpcConnectionPool::Run(Handlers::iterator handler) {
   for (;;) {
-    serve_(handler->stream.get());
+    serve_({handler->stream.get(), handler->transport});
+    if (handler->transport == kytestore::ChunkTransport::Rdma) --rdma_connections_;
     // Serve has released every request, trace and replica view. Only the handler and its stack are reusable.
     handler->stream.reset();
     if (stopping_ || idle_.size() >= RpcConnectionResources::kMaxCachedBytes / resources_.stack_bytes) {
@@ -94,9 +108,11 @@ void RpcConnectionPool::Close() {
 RpcConnectionStats RpcConnectionPool::Stats() const {
   auto result = stats_;
   result.active = active_.size();
+  result.rdma_active = rdma_connections_;
   result.cached_bytes = idle_.size() * resources_.stack_bytes;
   result.stack_bytes = result.cached_bytes + result.active * resources_.stack_bytes;
-  result.socket_bytes = result.active * RpcConnectionResources::kSocketBytes;
+  result.socket_bytes = (result.active - result.rdma_active) * RpcConnectionResources::kSocketBytes +
+                        result.rdma_active * kytestore::wire::ChunkSocket::kRdmaBufferBytes;
   result.limit = resources_.max_connections;
   return result;
 }

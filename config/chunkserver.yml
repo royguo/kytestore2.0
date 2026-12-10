@@ -1,6 +1,10 @@
 rootserver-endpoints:
   - "127.0.0.1:9700"
 port: 19000
+# Enable native RDMA in the build before selecting rdma or tcp,rdma.
+# listen-transports: tcp,rdma
+# rdma-port: 19001
+# rdma-buffer-budget-mib: 64
 # Choose a distinct management port per disk process on the same host.
 # dashboard-port: 19101
 listen-address: "127.0.0.1"

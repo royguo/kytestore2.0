@@ -23,10 +23,11 @@ struct ReplicaLocation {
   kytestore::ChunkServerTarget target;     // Expected node and disk identity.
   uint64_t unique_id = 0;                  // Expected source incarnation.
   std::optional<uint64_t> sealed_length;   // Physical bytes certified for this source when supplied.
+  uint16_t rdma_port = 0;                  // Alternative RDMA port of this source, zero if unavailable.
   bool SameReplica(const ReplicaLocation& other) const {
     if (chunk_id != other.chunk_id || shard != other.shard || unique_id != other.unique_id) return false;
     if (!target.Empty() || !other.target.Empty()) return target == other.target;
-    return host == other.host && port == other.port;
+    return host == other.host && port == other.port && rdma_port == other.rdma_port;
   }
 };
 struct RepairTopology {

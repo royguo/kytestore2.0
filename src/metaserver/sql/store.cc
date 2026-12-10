@@ -675,7 +675,7 @@ void SqlMetadataStore::LogFailure(const Call& call, bool writable, const char* s
 
 Status SqlMetadataStore::Schema(bool apply) {
   using namespace metastore;
-  static_assert(RecordFormat::kVersion == 22, "Bump the MS schema version when changing stored rows");
+  static_assert(RecordFormat::kVersion == 23, "Bump the MS schema version when changing stored rows");
   static_assert(KYTESTORE_BLOB_NAME_MAX_BYTES + 17 == 1041);
   static constexpr SqlColumn columns[] = {
       {"cluster_id", "bigint unsigned"}, {"record_key", "varbinary(1041)"}, {"body", "mediumblob"}};

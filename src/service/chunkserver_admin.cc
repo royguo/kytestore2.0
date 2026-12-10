@@ -81,6 +81,10 @@ struct ChunkServerAdminEndpoint::Impl {
              << " service_errors=" << rpc.service_errors << " transport_errors=" << rpc.transport_errors
              << " large_io_requests=" << rpc.large_io_requests << " rpc_crc_failures=" << rpc.rpc_crc_failures
              << " connection_rejections=" << rpc.connection_rejections << " connections=" << connections.active
+             << " tcp_connections=" << connections.active - connections.rdma_active
+             << " rdma_connections=" << connections.rdma_active
+             << " tcp_accepted=" << connections.created + connections.reused - connections.rdma_accepted
+             << " rdma_accepted=" << connections.rdma_accepted
              << " connection_stack_reserved_bytes=" << connections.stack_bytes
              << " connection_limit=" << connections.limit
              << " connection_socket_estimated_bytes=" << connections.socket_bytes

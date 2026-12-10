@@ -14,6 +14,7 @@ int Entry(int, char**) {
   request.cluster_id = 7;
   request.report.dashboard = "192.0.2.7:9100/" + std::string(32, 'a');
   request.report.accepts_new_groups = false;
+  request.report.endpoint.rdma_port = 65535;
   RootWire::Request decoded{};
   RootWire::Frame frame;
   assert(RootWire::Encode(request, frame).ok());
@@ -36,6 +37,16 @@ int Entry(int, char**) {
   LiveDisk listed;
   RootWire::Encode(writable, frame);
   assert(RootWire::Decode(frame, listed).ok() && !listed.accepts_new_groups && listed.remaining_lease_us == 123);
+  for (const ChunkServerEndpoint endpoint : {ChunkServerEndpoint{"127.0.0.1", 0, 4512}, {"127.0.0.1", 42, 4512}}) {
+    writable.endpoint = endpoint;
+    RootWire::Encode(writable, frame);
+    assert(RootWire::Decode(frame, listed).ok() && listed.endpoint == endpoint);
+    RootWire::Reply resolved{}, checked{};
+    resolved.cluster_id = request.cluster_id;
+    resolved.endpoint = endpoint;
+    RootWire::Encode(resolved, frame);
+    assert(RootWire::Decode(frame, checked).ok() && checked.endpoint == endpoint);
+  }
   assert(RootWire::Encode(request, frame).ok());
   frame.back() = 'x';
   assert(RootWire::Decode(frame, decoded).code == Code::kProtocolError);
@@ -58,7 +69,7 @@ int Entry(int, char**) {
   RootWire::Encode(reply, frame);
   assert(RootWire::Decode(frame, parsed).ok() && parsed.heartbeat.status.message == "a   b");
   frame.fill(0);
-  constexpr char invalid[] = "KRS8\tREPLY\t999\t0\t0\t\t0\tinvalid";
+  constexpr char invalid[] = "KRS9\tREPLY\t999\t0\t0\t\t0\tinvalid";
   std::memcpy(frame.data(), invalid, sizeof(invalid));
   assert(RootWire::Decode(frame, parsed).code == Code::kProtocolError);
   request.op = RootWire::Request::List;
@@ -72,7 +83,7 @@ int Entry(int, char**) {
   assert(RootWire::Decode(frame, unpacked).ok() && unpacked.disk_id == disk.disk_id &&
          unpacked.session == disk.session);
   // Check the entire fixed-size frame, including padding left after reusing a longer reply.
-  std::string expected = "KRS8\tDISK\t" + disk.node_id + '\t' + disk.disk_id +
+  std::string expected = "KRS9\tDISK\t" + disk.node_id + '\t' + disk.disk_id +
                          "\t127.0.0.1\t65535\t18446744073709551615\t1\t18446744073709551615\tactive\t0";
   expected.resize(frame.size(), '\0');
   assert(std::memcmp(frame.data(), expected.data(), frame.size()) == 0);
@@ -80,7 +91,7 @@ int Entry(int, char**) {
   for (size_t size = frame.size() - 15; size <= frame.size(); ++size) {
     ChunkServerEndpoint endpoint{std::string(size, 'a'), 65535};
     RootWire::Encode(endpoint, frame);
-    expected = "KRS8\tMS\t" + endpoint.ip + "\t65535";
+    expected = "KRS9\tMS\t" + endpoint.ip + "\t65535";
     expected.resize(frame.size() - 1, '\0');
     expected.push_back('\0');
     assert(std::memcmp(frame.data(), expected.data(), frame.size()) == 0);

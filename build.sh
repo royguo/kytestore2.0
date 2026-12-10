@@ -8,13 +8,15 @@ stdlib=${KYTE_CXX_STDLIB:-libcxx}
 output="$root/output"
 jobs=${CMAKE_BUILD_PARALLEL_LEVEL:-8}
 bindings=
+rdma=OFF
 install_only=false
 test_first=true
 if [[ ${KYTE_SKIP_TESTS:-0} == 1 ]]; then test_first=false; fi
 usage() {
-    echo 'Usage: ./build.sh [--debug|--release] [--stdlib libcxx|libstdcxx] [--bindings LANG,...] [--install-only] [--skip-tests] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
+    echo 'Usage: ./build.sh [--debug|--release] [--rdma] [--stdlib libcxx|libstdcxx] [--bindings LANG,...] [--install-only] [--skip-tests] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
     echo 'Daily builds run the full local unit suite first. Use --skip-tests for packaging an already tested revision.'
     echo 'Optional SDK bindings: java (JDK 17+). The default builds the C and C++ SDK.'
+    echo 'Use --rdma with an RSocket-enabled Photon archive and rdma-core development libraries.'
     echo 'Use --install-only to install directly into DIR and use the build host runtime libraries.'
     echo 'The server, SDK and tools use the same standard library. The default is libcxx.'
 }
@@ -27,6 +29,7 @@ while (($#)); do
         --stdlib=*) stdlib=${1#*=}; shift ;;
         --bindings=) echo 'Expected a comma-separated list after --bindings=' >&2; exit 2 ;;
         --bindings=*) bindings=${1#*=}; shift ;;
+        --rdma) rdma=ON; shift ;;
         --debug) profile=debug; shift ;;
         --release) profile=release; shift ;;
         --install-only) install_only=true; shift ;;
@@ -64,7 +67,7 @@ done
 mkdir -p -- "$build"
 exec 9>"$build/.bundle-build.lock"
 flock -x 9
-deps=("-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=$install_only")
+deps=("-DCMAKE_INSTALL_RPATH_USE_LINK_PATH=$install_only" "-DKYTE_ENABLE_RDMA=$rdma")
 for var in PHOTON_ROOT SPDK_ROOT LIBAIO_LIBRARY KYTE_FDB_ROOT; do
     if [[ -n ${!var:-} ]]; then deps+=("-D$var=${!var}"); fi
 done

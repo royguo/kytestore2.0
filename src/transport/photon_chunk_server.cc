@@ -132,8 +132,16 @@ struct PhotonChunkServer::Impl {
       }
     }
   };
-  photon::mutex lifecycle_lock;                          // Protects listener lifecycle transitions.
-  std::unique_ptr<photon::net::ISocketServer> listener;  // Server accepting Chunk RPC streams.
+  photon::mutex lifecycle_lock;  // Protects listener lifecycle transitions.
+  struct Listener {
+    kytestore::ChunkTransport transport;                 // Protocol handled by this accept fiber.
+    std::unique_ptr<photon::net::ISocketServer> socket;  // Socket bound on the storage owner.
+    photon::thread* fiber = nullptr;                     // Interruptible accept loop.
+    photon::join_handle* join = nullptr;                 // Joined before releasing the listener.
+    uint16_t port = 0;                                   // Actual bound port, including OS-assigned ports.
+  };
+  Listener tcp{kytestore::ChunkTransport::Tcp, {}}, rdma{kytestore::ChunkTransport::Rdma, {}};
+
   // Only active/waiting operations keep an entry. Unknown IDs cannot grow
   // this table forever; a shared handle remains valid across IO yields.
   struct ChunkWriter {
@@ -187,19 +195,16 @@ struct PhotonChunkServer::Impl {
   std::string target_identity;                     // Encoded node and disk identity for replies.
   RtcEventRecorder events;                         // RTC thread observations.
   long owner = kytestore::SystemUtil::ThreadId();  // Operating-system thread owning this server.
-  uint16_t bound_port = 0;                         // Actual bound RPC port.
   bool stopping = false;                           // Shutdown has been requested.
-  photon::thread* accept_thread = nullptr;         // Accept-loop coroutine.
-  photon::join_handle* accept_join = nullptr;      // Join handle for the accept loop.
   MaintenanceScheduler embedded_scheduler;         // Scheduler owned by a standalone server instance.
   explicit Impl(LocalChunkStore& s, PhotonChunkServerOptions o)
       : store(s),
         options(o),
         admission(o.admission, kytestore::SystemUtil::MonotonicMicros()),
-        connections(o.connections, [this](auto* stream) { Serve(stream); }) {
+        connections(o.connections, [this](auto stream) { Serve(stream); }) {
     store.SetCooperativeYield(&RpcTransport::YieldOwner, [](uint64_t us) { photon::thread_usleep(us); });
   }
-  bool Respond(photon::net::ISocketStream* stream, Code code, const Header& request, std::string_view output,
+  bool Respond(RpcConnectionPool::Connection stream, Code code, const Header& request, std::string_view output,
                const PhotonWireIO::Deadline& deadline, IoTrace* trace = nullptr, uint64_t assigned_offset = UINT64_MAX,
                const AppendObservation* append = nullptr, Code cause = Code::kOk) {
     // No outcome, including rejection, may leave an unsolicited frame before the next ordinary RPC reply.
@@ -229,12 +234,13 @@ struct PhotonChunkServer::Impl {
     std::array<iovec, 5> parts{};
     parts[0] = {response.data(), response.size()};
     for (size_t i = 0; i < count; ++i) parts[i + 1] = {const_cast<char*>(body[i].data()), body[i].size()};
-    const bool sent = PhotonWireIO::SendV(stream, parts.data(), count + 1, deadline, trace, nullptr,
-                                          kytestore::client::CodeName(code));
+    const bool sent =
+        PhotonWireIO::SendV(stream, parts.data(), count + 1, deadline, trace, nullptr,
+                            kytestore::client::CodeName(code), stream.transport == kytestore::ChunkTransport::Tcp);
     RequestTrace::Finish(trace, sent);
     return sent;
   }
-  bool ReceivePayload(photon::net::ISocketStream* stream, ChunkBuffer& input, uint32_t& crc,
+  bool ReceivePayload(RpcConnectionPool::Connection stream, ChunkBuffer& input, uint32_t& crc,
                       const PhotonWireIO::Deadline& deadline, IoTrace* trace) {
     for (size_t first = 0; first < input.page_count; first += 64) {
       std::array<iovec, 64> parts;
@@ -248,7 +254,7 @@ struct PhotonChunkServer::Impl {
     }
     return true;
   }
-  bool RespondPages(photon::net::ISocketStream* stream, const Header& request, const ChunkBuffer& output,
+  bool RespondPages(RpcConnectionPool::Connection stream, const Header& request, const ChunkBuffer& output,
                     const PhotonWireIO::Deadline& deadline, IoTrace* trace, bool repair_source) {
     auto response = FrameCodec::ResponseHeader(request);
     FrameCodec::Encode(response, HeaderSlot::OperationOrStatus, static_cast<uint64_t>(Code::kOk));
@@ -275,7 +281,8 @@ struct PhotonChunkServer::Impl {
           return false;
         }
       }
-      if (!PhotonWireIO::SendV(stream, parts.data(), count, deadline, trace, nullptr, "ok")) {
+      if (!PhotonWireIO::SendV(stream, parts.data(), count, deadline, trace, nullptr, "ok",
+                               stream.transport == kytestore::ChunkTransport::Tcp)) {
         RequestTrace::Finish(trace, false);
         return false;
       }
@@ -285,7 +292,7 @@ struct PhotonChunkServer::Impl {
     RequestTrace::Finish(trace, true);
     return true;
   }
-  static bool Drain(photon::net::ISocketStream* stream, uint64_t length, const PhotonWireIO::Deadline& deadline,
+  static bool Drain(RpcConnectionPool::Connection stream, uint64_t length, const PhotonWireIO::Deadline& deadline,
                     IoTrace* trace) {
     std::array<char, 4096> discard{};
     size_t discarded = 0;
@@ -298,7 +305,7 @@ struct PhotonChunkServer::Impl {
     }
     return true;
   }
-  bool Reject(photon::net::ISocketStream* stream, Operation op, uint64_t length, const Header& request, Code code,
+  bool Reject(RpcConnectionPool::Connection stream, Operation op, uint64_t length, const Header& request, Code code,
               IoTrace* trace, std::string_view message, const AppendObservation* append) {
     // Client sends body before receiving a reply. Drain without payload allocation
     // so the next request remains framed; slow/partial senders are disconnected.
@@ -313,17 +320,32 @@ struct PhotonChunkServer::Impl {
   }
 
   void CloseConnections();
-  void Accept() {
+  Result OpenListener(Listener& listener, uint16_t port) {
+    std::unique_ptr<photon::net::ISocketServer> socket(kytestore::wire::ChunkSocket::Server(listener.transport));
+    if (!socket) return RpcTransport::Error();
+    const int reuse = 1;
+    if (listener.transport == kytestore::ChunkTransport::Tcp &&
+        socket->setsockopt(SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse)) < 0)
+      return RpcTransport::Error();
+    if (socket->bind(port, photon::net::IPAddr(options.listen_address.c_str())) < 0 || socket->listen() < 0)
+      return RpcTransport::Error();
+    photon::net::EndPoint address;
+    if (socket->getsockname(address) < 0) return RpcTransport::Error();
+    listener.port = address.port;
+    listener.socket = std::move(socket);
+    return {};
+  }
+  void Accept(Listener& listener) {
     while (!stopping) {
       try {
-        std::unique_ptr<photon::net::ISocketStream> accepted(listener->accept());
+        std::unique_ptr<photon::net::ISocketStream> accepted(listener.socket->accept());
         if (stopping) break;
         if (!accepted) {
           if (connections.RecordAcceptError(errno)) ++admission_stats.connection_rejections;
           photon::thread_usleep(1000);
           continue;
         }
-        if (!connections.Accept(std::move(accepted))) {
+        if (!connections.Accept(std::move(accepted), listener.transport)) {
           ++admission_stats.connection_rejections;
           photon::thread_yield();
         }
@@ -337,7 +359,7 @@ struct PhotonChunkServer::Impl {
       }
     }
   }
-  void Serve(photon::net::ISocketStream* stream) noexcept {
+  void Serve(RpcConnectionPool::Connection stream) noexcept {
     try {
       kytestore::tracing::Context context{options.node_id, options.disk_id};
       kytestore::tracing::PhotonContextScope connection_context(context);
@@ -346,7 +368,7 @@ struct PhotonChunkServer::Impl {
       ++admission_stats.service_errors;
     }
   }
-  bool BindConnection(photon::net::ISocketStream* stream, kytestore::tracing::Context& context) {
+  bool BindConnection(RpcConnectionPool::Connection stream, kytestore::tracing::Context& context) {
     const PhotonWireIO::Deadline bind_end(options.request_timeout_us);
     for (unsigned round = 0; round < 2; ++round) {
       Header request{};
@@ -390,7 +412,7 @@ struct PhotonChunkServer::Impl {
   }
   // The connection already passed the disk bind handshake. Validate the request header and admission budget
   // before receiving a large payload. Verify its CRC before dispatching storage and retain buffers through reply.
-  void ServeRequests(photon::net::ISocketStream* stream, kytestore::tracing::Context& context) {
+  void ServeRequests(RpcConnectionPool::Connection stream, kytestore::tracing::Context& context) {
     struct SourceView {
       LocalChunkStore& store;      // Store holding the repair source.
       std::optional<uint64_t> id;  // Optional logical Chunk pinned by this view.
@@ -867,7 +889,7 @@ Result PhotonChunkServer::StartListener(uint16_t port) { return StartImpl(port, 
 Result PhotonChunkServer::StartImpl(uint16_t port, bool embedded_watchdog) try {
   if (kytestore::SystemUtil::ThreadId() != impl_->owner) return {Code::kInvalidArgument, {}};
   photon::scoped_lock lifecycle(impl_->lifecycle_lock);
-  if (impl_->listener || !impl_->connections.Empty()) return {Code::kInvalidArgument, {}};
+  if (impl_->tcp.socket || impl_->rdma.socket || !impl_->connections.Empty()) return {Code::kInvalidArgument, {}};
   // Standalone hosts supply the mounted identities. Embedded stores have a
   // process-local identity for the lifetime of this server object.
   for (auto* id : {&impl_->options.node_id, &impl_->options.disk_id}) {
@@ -884,31 +906,34 @@ Result PhotonChunkServer::StartImpl(uint16_t port, bool embedded_watchdog) try {
       !impl_->options.rejected_drain_timeout_us ||
       impl_->options.rejected_drain_timeout_us > RuntimeDefaults::kMaxTimeoutUs)
     return {Code::kInvalidArgument, "invalid fixed server options"};
-  impl_->listener.reset(photon::net::new_tcp_socket_server());
-  if (!impl_->listener) return RpcTransport::Error();
-  const int reuse_address = 1;
-  if (impl_->listener->setsockopt(SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address)) < 0 ||
-      impl_->listener->bind(port, photon::net::IPAddr(impl_->options.listen_address.c_str())) < 0 ||
-      impl_->listener->listen() < 0) {
-    auto r = RpcTransport::Error();
-    impl_->listener.reset();
-    return r;
+  using Mode = kytestore::ChunkListenerMode;
+  const auto mode = impl_->options.listen_mode;
+  if (mode != Mode::Tcp && mode != Mode::Rdma && mode != Mode::Both)
+    return {Code::kInvalidArgument, "invalid ChunkServer listener selection"};
+  // Bind every requested port before starting any handler or publishing membership. Roll back both on failure.
+  if (mode != Mode::Rdma) {
+    auto r = impl_->OpenListener(impl_->tcp, port);
+    if (!r.ok()) return r;
   }
-  photon::net::EndPoint endpoint;
-  if (impl_->listener->getsockname(endpoint) < 0) {
-    auto r = RpcTransport::Error();
-    impl_->listener.reset();
-    return r;
+  if (mode != Mode::Tcp) {
+    const auto rdma_port = mode == Mode::Rdma && !impl_->options.rdma_port ? port : impl_->options.rdma_port;
+    auto r = impl_->OpenListener(impl_->rdma, rdma_port);
+    if (!r.ok()) {
+      impl_->CloseConnections();
+      return r;
+    }
   }
-  impl_->bound_port = endpoint.port;
   impl_->stopping = false;
   impl_->connections.Start();
-  impl_->accept_thread = PhotonMemory::Create([self = impl_.get()] { self->Accept(); });
-  if (!impl_->accept_thread) {
-    impl_->listener.reset();
-    return {Code::kOutOfMemory, {}};
+  for (auto* listener : {&impl_->tcp, &impl_->rdma}) {
+    if (!listener->socket) continue;
+    listener->fiber = PhotonMemory::Create([self = impl_.get(), listener] { self->Accept(*listener); });
+    if (!listener->fiber) {
+      impl_->CloseConnections();
+      return {Code::kOutOfMemory, "could not start ChunkServer accept fiber"};
+    }
+    listener->join = photon::thread_enable_join(listener->fiber);
   }
-  impl_->accept_join = photon::thread_enable_join(impl_->accept_thread);
   if (embedded_watchdog) {
     auto result = impl_->embedded_scheduler.Start({{MaintenanceTask::RpcWatchdog, MaintenanceSchedule::kWatchdogUs,
                                                     [this](const std::atomic<bool>&) { return InspectRequests(); }}});
@@ -924,19 +949,20 @@ Result PhotonChunkServer::StartImpl(uint16_t port, bool embedded_watchdog) try {
   return {Code::kInternal, {}};
 }
 void PhotonChunkServer::Impl::CloseConnections() {
-  if (!listener) return;
+  if (!tcp.socket && !rdma.socket) return;
   stopping = true;
   connections.Close();
   embedded_scheduler.Stop();
-  if (accept_thread) {
-    photon::thread_interrupt(accept_thread);
-    photon::thread_join(accept_join);
+  for (auto* listener : {&tcp, &rdma})
+    if (listener->fiber) photon::thread_interrupt(listener->fiber);
+  for (auto* listener : {&tcp, &rdma}) {
+    if (listener->join) photon::thread_join(listener->join);
+    listener->fiber = nullptr;
+    listener->join = nullptr;
+    listener->socket.reset();
+    listener->port = 0;
   }
-  accept_thread = nullptr;
-  accept_join = nullptr;
-  listener.reset();
-  LOG(INFO, "rpc_shutdown port=%u active_handlers=%llu", unsigned(bound_port),
-      (unsigned long long)connections.Stats().active);
+  LOG(INFO, "rpc_shutdown active_handlers=%llu", (unsigned long long)connections.Stats().active);
 }
 void PhotonChunkServer::CloseConnections() {
   if (kytestore::SystemUtil::ThreadId() != impl_->owner) std::terminate();
@@ -950,7 +976,8 @@ void PhotonChunkServer::Stop() {
   // Keep handler state alive until all request fibers leave. Disk IO is not cancelled.
   while (!impl_->connections.Empty()) photon::thread_usleep(1000);
 }
-uint16_t PhotonChunkServer::port() const { return impl_->bound_port; }
+uint16_t PhotonChunkServer::port() const { return impl_->tcp.port; }
+uint16_t PhotonChunkServer::rdma_port() const { return impl_->rdma.port; }
 const PhotonChunkServerOptions& PhotonChunkServer::Options() const { return impl_->options; }
 void PhotonChunkServer::UpdateRpcTuning(const PhotonChunkServerOptions& o) {
   impl_->options.metrics_sample_every = o.metrics_sample_every;

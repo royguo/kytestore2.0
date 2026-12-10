@@ -44,6 +44,12 @@ public class JavaBlobContract {
         fails(BlobStatus.INVALID_ARGUMENT, () -> BlobClient.connect("invalid"));
         var options = new BlobClient.Options(0, 0, 0, 0, 65, 0, 0, 0, 0, 0);
         fails(BlobStatus.INVALID_ARGUMENT, () -> BlobClient.connect("127.0.0.1:1", options));
+        var rdma = BlobClient.Options.DEFAULT.withTransportPreference(BlobClient.TransportPreference.PREFER_RDMA);
+        check(BlobClient.Options.DEFAULT.transportPreference() == BlobClient.TransportPreference.PREFER_TCP);
+        check(rdma.transportPreference() == BlobClient.TransportPreference.PREFER_RDMA);
+        try (var client = BlobClient.connect("127.0.0.1:1", rdma)) {
+            check(client.metrics().contains("# TYPE"));
+        }
         Path config = Files.createTempFile("kytestore-java", ".yml");
         try {
             Files.writeString(config, "rootserver-endpoints:\n  - \"127.0.0.1:1\"\n");
