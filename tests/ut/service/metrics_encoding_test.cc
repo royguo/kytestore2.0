@@ -28,6 +28,9 @@ int Entry(int, char**) {
   snapshot.start_time_ms = 1700000000000;
   snapshot.rpc.resources.request_dma_bytes = 1048576;
   snapshot.rpc.resources.request_dma_rejected = 7;
+  snapshot.rpc.connections.active = 5;
+  snapshot.rpc.connections.rdma_active = 2;
+  snapshot.rpc.connections.rdma_accepted = 5;
   snapshot.rpc.connections.reused = 12;
   snapshot.rpc.connections.limit = 200000;
   snapshot.rpc.connections.stack_bytes = 2ULL << 20;
@@ -82,6 +85,13 @@ int Entry(int, char**) {
         ++connection_series;
       }
     }
+    if (labels.at("__name__") == "kytestore_chunkserver_transport_connections" ||
+        labels.at("__name__") == "kytestore_chunkserver_transport_connections_accepted_total") {
+      const bool rdma = labels.at("transport") == "rdma";
+      const bool active = labels.at("__name__") == "kytestore_chunkserver_transport_connections";
+      assert(series.samples(0).value() == (active ? (rdma ? 2 : 3) : (rdma ? 5 : 7)));
+      ++connection_series;
+    }
     if (labels.at("__name__") == "kytestore_chunkserver_connection_handlers_reused_total") {
       assert(series.samples(0).value() == 12);
       ++connection_series;
@@ -114,7 +124,8 @@ int Entry(int, char**) {
       if (labels.at("le") == "0.000100") assert(series.samples(0).value() == 2);
     }
   }
-  assert(connection_series == 7 && found && running && pruned && wait_reported && request.timeseries_size() < 586 + 3);
+  assert(connection_series == 11 && found && running && pruned && wait_reported &&
+         request.timeseries_size() < 586 + 3 + 4);
   const auto stale = MetricsEncoder::RemoteWrite(snapshot, options, true);
   assert(snappy::Uncompress(stale.data(), stale.size(), &decoded));
   assert(request.ParseFromString(decoded));

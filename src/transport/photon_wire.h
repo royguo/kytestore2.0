@@ -302,12 +302,12 @@ class PhotonWireIO {
       body.assign(identity);  // Confirm the discovered identity on the same stream before using it.
     }
   }
-  // The server owns a plain TCP stream and is its sole writer. Expose the
-  // writable wait so a slow report can precede even a backpressured final send.
+  // On TCP expose the writable wait so a slow report can precede a backpressured send.
+  // RDMA handles are owned by rdma-core and must go through the Photon stream.
   static ssize_t SendTracedReply(photon::net::ISocketStream* stream, iovec* parts, size_t count,
-                                 const Deadline& deadline, tracing::Timings& timing, const char* code,
-                                 uint64_t started) {
-    const int fd = stream->get_underlay_fd();
+                                 const Deadline& deadline, tracing::Timings& timing, const char* code, uint64_t started,
+                                 bool kernel_socket) {
+    const int fd = kernel_socket ? stream->get_underlay_fd() : -1;
     msghdr message{};
     message.msg_iov = parts;
     message.msg_iovlen = count;
@@ -325,7 +325,8 @@ class PhotonWireIO {
   }
   // Mutates only the caller's short iovec array, never the borrowed payloads.
   static bool SendV(photon::net::ISocketStream* s, iovec* vectors, size_t count, const Deadline& deadline,
-                    IoTrace* trace = nullptr, bool* sent_any = nullptr, const char* reply_status = nullptr) {
+                    IoTrace* trace = nullptr, bool* sent_any = nullptr, const char* reply_status = nullptr,
+                    bool kernel_socket = true) {
     auto* detail = trace && reply_status ? trace->detail() : nullptr;
     IoStageScope send(trace, IoStage::Send);
     if (trace) {
@@ -345,9 +346,9 @@ class PhotonWireIO {
       ssize_t written;
       {
         VectorWindow window(vectors, count);
-        written = detail && !detail->reported
-                      ? SendTracedReply(s, vectors, window.count, deadline, *detail, reply_status, send.started_us())
-                      : s->send(vectors, window.count);
+        written = detail && !detail->reported ? SendTracedReply(s, vectors, window.count, deadline, *detail,
+                                                                reply_status, send.started_us(), kernel_socket)
+                                              : s->send(vectors, window.count);
       }
       if (written <= 0) {
         if (written == 0) errno = ECONNRESET;

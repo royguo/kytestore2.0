@@ -13,7 +13,7 @@ namespace kyte::meta {
 // record.
 class RecordFormat {
  public:
-  static constexpr uint8_t kVersion = 22;  // Blob names and registry records carry business namespace identity.
+  static constexpr uint8_t kVersion = 23;              // Data routes contain both TCP and RDMA ports.
   static constexpr size_t kMaxBytes = (1U << 24) - 1;  // MEDIUMBLOB
   [[noreturn]] static void Invalid() { throw StoreFailure{{KYTESTORE_CORRUPTION, "invalid MS metadata record"}}; }
   [[noreturn]] static void TooLarge() {
@@ -115,7 +115,8 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, kytestore::ChunkServerTarget>)
       io(v.node_id, v.disk_id);
     else if constexpr (std::is_same_v<U, ReplicaSlot>)
-      io(v.slot, v.target, v.unique_id, v.role, v.ordinal, v.unit_chunk_id, v.endpoint.ip, v.endpoint.port);
+      io(v.slot, v.target, v.unique_id, v.role, v.ordinal, v.unit_chunk_id, v.endpoint.ip, v.endpoint.port,
+         v.endpoint.rdma_port);
     else if constexpr (std::is_same_v<U, ChunkPlan>)
       io(v.key, v.writer_epoch, v.blob_start, v.capacity_bytes, v.replica_type, v.replicas, v.packet_bytes,
          v.layout_version, v.unit_capacity_bytes, v.redo_capacity_bytes, v.ec, v.replica_count);
@@ -146,7 +147,7 @@ class RecordFormat {
       io(v.group_index, v.placement, v.epoch, v.version, v.parity_prefix, v.protected_end, v.redo_start, v.redo_end,
          v.digest);
     else if constexpr (std::is_same_v<U, ReadTarget>)
-      io(v.target, v.endpoint.ip, v.endpoint.port);
+      io(v.target, v.endpoint.ip, v.endpoint.port, v.endpoint.rdma_port);
     else if constexpr (std::is_same_v<U, ReadMapBlock>)
       io(v.groups, v.targets, v.chunk_ids, v.target_indices, v.unique_ids, v.tails);
     else if constexpr (std::is_same_v<U, ReadView>)
@@ -170,7 +171,7 @@ class RecordFormat {
     else if constexpr (std::is_same_v<U, GroupSealNotice>)
       io(v.group_id, v.first_task, v.revision, v.time);
     else if constexpr (std::is_same_v<U, DetachedUnit>)
-      io(v.target.node_id, v.target.disk_id, v.endpoint.ip, v.endpoint.port, v.chunk, v.uid);
+      io(v.target.node_id, v.target.disk_id, v.endpoint.ip, v.endpoint.port, v.endpoint.rdma_port, v.chunk, v.uid);
     else if constexpr (std::is_same_v<U, RangeRelease>) {
       io(v.units);
       if (v.units.size() > RangeRelease::kUnits) Invalid();

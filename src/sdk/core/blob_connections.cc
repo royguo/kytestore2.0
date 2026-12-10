@@ -145,7 +145,7 @@ Status BlobConnections::EnsurePool() {
 
 Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndpoint address, BlobId blob,
                                 std::shared_ptr<ChunkSdk>& out, bool* dialed) {
-  if (!address.port) {
+  if (!address.HasPort()) {
     auto status = BlobControlExecutor::Call([&] { return directory_.Resolve(target, address); });
     if (!status.ok()) return status;
   }
@@ -153,6 +153,8 @@ Status BlobConnections::Connect(const ChunkServerTarget& target, ChunkServerEndp
   opts.target = target;
   opts.host = address.ip;
   opts.port = address.port;
+  opts.rdma_port = address.rdma_port;
+  opts.transport_preference = preference_;
   opts.max_connections = lanes_;
   opts.max_inflight_requests = std::max(opts.max_inflight_requests, lanes_);
   opts.timeout_us = std::min(directory_.TimeoutUs(), ChunkSdkOptions::kMaxTimeoutUs);

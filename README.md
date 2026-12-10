@@ -30,7 +30,7 @@ C applications call the public ABI in `libkytestore_sdk`. The C++17 wrapper and 
 
 The RocksDB plugin opens the same logical database directory from one Primary and multiple read-only Secondary processes. It builds separately against an installed KyteStore SDK. The diagram also shows SDK extension points for a KV Cache API and distributed filesystems. [RocksDB user guide](docs/guides/plugin-rocksdb.md)
 
-The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. [System design and guides](docs/design/README.md)
+The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. ChunkServer can serve TCP, native RDMA or both on the same disk. The SDK defaults to TCP and can prefer RDMA with automatic TCP fallback. [Data transport configuration](docs/design/service-discovery.md#chunkserver-data-transports) · [System design and guides](docs/design/README.md)
 
 Each physical cluster has one stable 64-bit `cluster_id`. RootServer publishes it to MetaServer, ChunkServer and the SDK. Within that cluster, applications choose a business namespace by numeric ID. A Blob ID encodes the cluster ID (64 bits), namespace ID (16 bits) and a sequence reserved by MetaServer (48 bits).
 
@@ -108,6 +108,8 @@ Point RS and MS at an existing FoundationDB cluster and use a filesystem that su
 Inspect a running service's queues, settings and logs through its management port. [Open a server dashboard](docs/guides/process-dashboard.md) · [Deploy the cluster console](docs/guides/cluster-admin.md)
 
 For an Alibaba Cloud benchmark, run `python3 deploy/aliyun/lab.py init` once, then `python3 deploy/aliyun/lab.py bench`. Review the mini-cluster price and time limit, and retrieve the Blob I/O results from OSS. [Cloud test lab](docs/design/aliyun-lab.md)
+
+For a custom node count or instance type, use `python3 deploy/aliyun/lab.py dev --preview` to check inventory and cost. Use `rdma-link` to measure the network or `sdk-transport` to compare verified 4 KiB and 1 MiB Blob reads and appends over TCP and native RDMA on the same ECS pair. [Network benchmark](docs/guides/aliyun-dev-lab.md#verify-the-basic-rdma-link-and-tune-send-depth) · [SDK benchmark](docs/guides/aliyun-dev-lab.md#compare-small-and-large-blob-io-on-the-gpu-free-erdma-pair)
 
 Give the SDK, MS and CS the RootServer seeds for one cluster. The SDK accepts C or C++ options or a YAML file. All three servers accept startup flags and per-role YAML files. RS can optionally register itself with a Consul agent after its metastore is ready. The packages include configuration examples under `share/kytestore/examples/`. [Service discovery and startup configuration](docs/design/service-discovery.md)
 

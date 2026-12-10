@@ -77,4 +77,4 @@ sequenceDiagram
     Operator->>Admin: Open historical charts at /grafana/
 ```
 
-The inventory uses RS schema version 5 and membership protocol KRS8. Deploy matching RS, MS, CS, SDK and operator tools that speak to RS. Provision a fresh catalog for this version. For local diagnostics independent of AdminServer, see the [process dashboard guide](process-dashboard.md).
+The inventory uses RS schema version 6 and membership protocol KRS9. Deploy matching RS, MS, CS, SDK and operator tools that speak to RS. Provision a fresh catalog for this version. For local diagnostics independent of AdminServer, see the [process dashboard guide](process-dashboard.md).

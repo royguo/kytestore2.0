@@ -139,7 +139,8 @@ static uint32_t TaskChecksum(uint64_t cluster_id, const ReplicaWork& w, ReplicaW
 static std::string Payload(uint64_t cluster_id, const ReplicaWork& w) {
   const auto& s = w.target.replica;
   RowWriter writer;
-  writer(RecordFormat::kVersion, w.target.chunk.index, s.role, s.ordinal, s.endpoint.ip, s.endpoint.port, w.action);
+  writer(RecordFormat::kVersion, w.target.chunk.index, s.role, s.ordinal, s.endpoint.ip, s.endpoint.port,
+         s.endpoint.rdma_port, w.action);
   writer(TaskChecksum(cluster_id, w, w.Operation(), writer.data));
   return std::move(writer.data);
 }
@@ -186,7 +187,7 @@ TaskRecord PhysicalTasks::Read(const std::vector<std::optional<std::string>>& ro
   uint8_t version;
   reader(version);
   if (version != RecordFormat::kVersion) RecordFormat::Invalid();
-  reader(w.target.chunk.index, s.role, s.ordinal, s.endpoint.ip, s.endpoint.port, w.action);
+  reader(w.target.chunk.index, s.role, s.ordinal, s.endpoint.ip, s.endpoint.port, s.endpoint.rdma_port, w.action);
   if (!reader.bytes.empty() || action != w.Operation() || !t.ValidState()) RecordFormat::Invalid();
   return t;
 }

@@ -11,7 +11,7 @@
 #include "service/chunkserver_options.h"
 #include "service/metrics_types.h"
 namespace kyte::v2::local {
-// Bounded, versioned Chunk RPC over Photon TCP.
+// Bounded, versioned Chunk RPC over Photon data streams.
 class PhotonChunkServer {
  public:
   explicit PhotonChunkServer(LocalChunkStore& store, PhotonChunkServerOptions options = {});
@@ -24,7 +24,8 @@ class PhotonChunkServer {
   // Stop listening and disconnect clients before waiting for storage completions.
   void CloseConnections();
   void Stop();
-  uint16_t port() const;
+  uint16_t port() const;       // Bound TCP data port, zero if disabled.
+  uint16_t rdma_port() const;  // Bound RDMA data port, zero if disabled.
   // Owner-only, synchronous configuration transactions. In-flight work is never cancelled.
   const PhotonChunkServerOptions& Options() const;
   void UpdateRpcTuning(const PhotonChunkServerOptions&);

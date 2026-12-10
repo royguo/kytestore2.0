@@ -650,5 +650,11 @@ class GpuMiniClusterTest(unittest.TestCase):
                 gpu.quote(self.api, self.storage, self.image)
 
 
+def load_tests(loader, tests, pattern):
+    import aliyun_dev_profile_test
+    tests.addTests(loader.loadTestsFromModule(aliyun_dev_profile_test))
+    return tests
+
+
 if __name__ == "__main__":
     unittest.main()

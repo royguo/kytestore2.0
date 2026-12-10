@@ -25,7 +25,8 @@ struct BlobRuntime;
 class BlobConnections {
  public:
   BlobConnections(BlobRuntime& owner, BlobDirectory& directory, BlobMetrics& metrics, memory::InstanceBudget& memory,
-                  uint32_t timeout_ms, uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes)
+                  uint32_t timeout_ms, uint32_t cooldown_ms, uint32_t threads, uint32_t depth, uint32_t lanes,
+                  kytestore_transport_preference_t preference = KYTESTORE_PREFER_TCP)
       : owner_(owner),
         directory_(directory),
         metrics_(metrics),
@@ -36,6 +37,7 @@ class BlobConnections {
         threads_(threads),
         depth_(depth),
         lanes_(std::min(depth, lanes ? lanes : uint32_t{KYTESTORE_BLOB_DEFAULT_CONNECTIONS_PER_DISK})),
+        preference_(preference),
         pool_charge_(memory) {}
   struct NetworkStats {
     uint32_t threads = 0;          // Number of configured network threads.
@@ -120,6 +122,7 @@ class BlobConnections {
   BlobReadHealth health_;
   BlobDiskHealth disk_health_;
   const uint32_t threads_, depth_, lanes_;
+  const kytestore_transport_preference_t preference_;  // Startup preference shared by this instance's lanes.
   memory::InstanceBudget::Lease pool_charge_;
 #ifdef KYTE_BLOB_DATA_CLIENT
   Status ReadRemote(BlobId, const Unit&, uint64_t, std::span<const iovec>, size_t, bool, bool&, BlobRpcSlots*, bool);

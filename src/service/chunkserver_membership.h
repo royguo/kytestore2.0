@@ -78,7 +78,10 @@ class ChunkServerMembership {
                                           kytestore_target_endpoint_t* endpoint, kytestore_error_t* error);
   Result RootHeartbeat(bool accepts_new_groups = true);
   Result MetaHeartbeat();
-  void SetBoundPort(uint16_t port) { report_.endpoint.port = port; }
+  void SetBoundPort(uint16_t tcp, uint16_t rdma = 0) {
+    report_.endpoint.port = tcp;
+    report_.endpoint.rdma_port = rdma;
+  }
   void SetInterval(uint64_t seconds) { report_.interval_seconds = seconds; }
   bool HasLease(uint64_t now_us) const noexcept { return expires_us_ && now_us <= expires_us_; }
   bool MatchesCluster(uint64_t cluster_id) const noexcept {

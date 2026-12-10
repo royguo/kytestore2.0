@@ -20,6 +20,7 @@ struct Options {
   std::string data_dir;                                 // Local directory containing the backing image.
   std::string meta_dir;                                 // Local per-disk metadata directory.
   uint16_t port = 0;                                    // Remote service port.
+  uint16_t rdma_port = 0;                               // Optional native RDMA port on the same CS host.
   ChunkServerTarget expected;                           // Stable node and disk binding to verify.
   uint64_t chunk = 0;                                   // Logical Chunk ID for inspection or repair.
   uint64_t first_page = 0;                              // First zero-based data-page index.

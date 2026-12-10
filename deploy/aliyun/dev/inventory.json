@@ -1,0 +1,5 @@
+{
+  "name": "inventory",
+  "roles": {"dev": {"count": 1, "sku": "ecs.g7.xlarge"}},
+  "steps": [{"name": "inventory", "role": "*", "script": "inventory.py"}]
+}

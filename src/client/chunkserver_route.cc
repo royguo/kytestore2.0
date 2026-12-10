@@ -11,7 +11,7 @@
 namespace kytestore::client {
 bool ChunkServerRoute::ValidEndpoint(const ChunkServerEndpoint& endpoint) {
   in_addr address{};
-  return endpoint.port && endpoint.ip.find('\0') == endpoint.ip.npos &&
+  return endpoint.HasPort() && endpoint.ip.find('\0') == endpoint.ip.npos &&
          ::inet_pton(AF_INET, endpoint.ip.c_str(), &address) == 1 && address.s_addr != INADDR_ANY;
 }
 void ChunkServerRoute::Invalidate() {
@@ -51,15 +51,17 @@ Result ChunkServerRoute::Refresh(Deadline deadline) {
     kytestore_target_endpoint_t found{};
     kytestore_error_t error{};
     const auto code = resolve_(context_, target_.node_id.c_str(), target_.disk_id.c_str(), left, &found, &error);
-    if (code || !std::memchr(found.ip, 0, sizeof(found.ip)) || !ValidEndpoint({found.ip, found.port})) {
+    if (code || !std::memchr(found.ip, 0, sizeof(found.ip)) ||
+        !ValidEndpoint({found.ip, found.port, found.rdma_port})) {
       next_lookup_us_ = SystemUtil::MonotonicMicros() + ClientOptions::kTargetRetryBackoffUs;
       return {code && IsValidCode(code) ? static_cast<Code>(code) : Code::kUnavailable,
               code ? std::string(text::CStringView(error.message)) : "invalid resolved endpoint"};
     }
-    endpoint_ = {found.ip, found.port};
+    endpoint_ = {found.ip, found.port, found.rdma_port};
     LOG_EVERY_N_SECONDS(INFO, 5, (logging::Fields{std::nullopt, target_.node_id, target_.disk_id}),
-                        "chunk_target_resolved node=%s disk=%s endpoint=%s:%u", target_.node_id.c_str(),
-                        target_.disk_id.c_str(), endpoint_.ip.c_str(), unsigned(endpoint_.port));
+                        "chunk_target_resolved node=%s disk=%s endpoint=%s:%u rdma_port=%u", target_.node_id.c_str(),
+                        target_.disk_id.c_str(), endpoint_.ip.c_str(), unsigned(endpoint_.port),
+                        unsigned(endpoint_.rdma_port));
   }
   failures_ = 0;
   refresh_due_ = false;
@@ -82,7 +84,7 @@ Result ChunkServerRoute::Connect(ChunkServerClient& rpc, uint64_t& bound, Deadli
     // Reserve time for a fresh lookup and dial even when a stale endpoint accepts TCP but never replies.
     const uint32_t slots = resolve_ && !retried_lookup ? limit_ - failures_ + 1 : 1;
     const auto timeout = std::clamp(left / slots, uint64_t{1}, ClientOptions::kMaxTimeoutUs);
-    result = rpc.Connect(endpoint.ip, endpoint.port, timeout, expected, &actual);
+    result = rpc.Connect(endpoint, preference_, timeout, expected, &actual);
     if (generation != generation_) {
       rpc.Close();
       continue;

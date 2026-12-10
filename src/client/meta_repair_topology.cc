@@ -52,10 +52,10 @@ Result MetaRepairTopologyClient::Translate(uint64_t id, const meta::RepairView& 
     seen |= bit;
     const auto& bound = p.replicas[r.slot];
     if (bound.target != r.target || r.slot == unit->slot || bound.unique_id != r.unique_id || !r.unique_id ||
-        !r.endpoint.port || r.unit_chunk_id != bound.unit_chunk_id || r.unit_chunk_id != source.chunk_id)
+        !r.endpoint.HasPort() || r.unit_chunk_id != bound.unit_chunk_id || r.unit_chunk_id != source.chunk_id)
       return {Code::kConflict, "source differs from the MS placement"};
     plan.sources.push_back({r.endpoint.ip, r.endpoint.port, ec ? r.slot : uint16_t(KYTESTORE_NO_EC_SHARD),
-                            r.unit_chunk_id, r.target, r.unique_id, unit_end(r.slot)});
+                            r.unit_chunk_id, r.target, r.unique_id, unit_end(r.slot), r.endpoint.rdma_port});
   }
   if (plan.sources.size() > 1) {
     const auto start =

@@ -2,6 +2,7 @@
 
 | Guide | What you can do |
 | --- | --- |
+| [Run a private Alibaba Cloud experiment](aliyun-dev-lab.md) | Quote a custom topology, run a paired fio transport comparison and collect the results before releasing the nodes. |
 | [Cache Blob reads on a local SSD](sdk-chunk-cache.md) | Configure a per-SDK SSD budget and eviction granularity, and verify read hits and cache health. |
 | [Manage Blob namespaces](blob-namespaces.md) | Register and rename a namespace, inspect soft-deleted entries and trace the namespace and physical cluster IDs through the storage topology. |
 | [Run the cluster console](cluster-admin.md) | Inspect service and disk topology, compare disk utilization and failure rates in Grafana, and open the corresponding process log. |

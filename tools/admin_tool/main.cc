@@ -53,7 +53,9 @@ static int OnDisk(std::string_view cmd, const Arguments& args, kyte::root::RootS
   Check(root.Resolve(node, disk, endpoint, UINT64_MAX, &session));
   const std::string address = endpoint.ip + ":" + std::to_string(endpoint.port);
   if (cmd == "disk") {
-    std::cout << "disk=" << disk << " node=" << node << " cs=" << address << " session=" << session << '\n';
+    std::cout << "disk=" << disk << " node=" << node << " cs=" << (endpoint.port ? address : "-");
+    if (endpoint.rdma_port) std::cout << " rdma=" << endpoint.ip << ':' << endpoint.rdma_port;
+    std::cout << " session=" << session << '\n';
     return 0;
   }
   const auto path = std::filesystem::read_symlink("/proc/self/exe").parent_path() / "chunk_tools";
@@ -68,6 +70,10 @@ static int OnDisk(std::string_view cmd, const Arguments& args, kyte::root::RootS
                                 "--disk-id",
                                 std::string(disk),
                                 "--json"};
+  if (endpoint.rdma_port) {
+    keys.emplace_back("--rdma-port");
+    keys.emplace_back(std::to_string(endpoint.rdma_port));
+  }
   if (!inventory) {
     keys.emplace_back("--chunk");
     keys.emplace_back(args.Required("--chunk"));
@@ -212,8 +218,13 @@ static int Run(std::string_view cmd, const Arguments& args) {
       ++total;
       writable += d.accepts_new_groups;
       if (cmd == "health") continue;
-      std::cout << "disk=" << d.disk_id << " node=" << d.node_id << " cs=" << d.endpoint.ip << ':' << d.endpoint.port
-                << " session=" << d.session << " placement=" << unsigned(d.accepts_new_groups)
+      std::cout << "disk=" << d.disk_id << " node=" << d.node_id << " cs=";
+      if (d.endpoint.port)
+        std::cout << d.endpoint.ip << ':' << d.endpoint.port;
+      else
+        std::cout << '-';
+      if (d.endpoint.rdma_port) std::cout << " rdma=" << d.endpoint.ip << ':' << d.endpoint.rdma_port;
+      std::cout << " session=" << d.session << " placement=" << unsigned(d.accepts_new_groups)
                 << " access=" << DiskPolicy::Name(d.access) << " lease_us=" << d.remaining_lease_us << '\n';
     }
     if (disks.size() < page.limit) break;

@@ -42,6 +42,7 @@ struct OperationMetrics {
 };
 struct RpcConnectionStats {
   uint64_t active = 0;             // Open data sockets including handshakes.
+  uint64_t rdma_active = 0;        // Subset of active data sockets accepted by the RDMA listener.
   uint64_t stack_bytes = 0;        // Virtual stack capacity of active and cached data handlers, outside managed memory.
   uint64_t cached_bytes = 0;       // Portion of stack_bytes retained for reuse after disconnect.
   uint64_t socket_bytes = 0;       // Estimated transport bytes for open sockets, not measured RSS.
@@ -51,6 +52,7 @@ struct RpcConnectionStats {
   uint64_t count_rejections = 0;   // Sockets rejected at the configured connection ceiling.
   uint64_t memory_rejections = 0;  // Sockets rejected after an actual allocator or transport memory failure.
   uint64_t fd_rejections = 0;      // Sockets refused to preserve descriptor headroom or by OS descriptor exhaustion.
+  uint64_t rdma_accepted = 0;      // RDMA streams admitted since listener construction, including disconnected peers.
 };
 struct RpcMetricsSnapshot {
   static constexpr std::array<std::string_view, 17> kOperations = {

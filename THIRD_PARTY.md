@@ -19,6 +19,7 @@ The build links external libraries according to the enabled targets. The version
 | FoundationDB C client | Default control-plane metadata driver, dynamically linked | Apache License 2.0. [Upstream notices](https://github.com/apple/foundationdb/blob/7.4.8/LICENSE) |
 | PostgreSQL libpq | PostgreSQL metadata driver, dynamically linked | PostgreSQL License. [Upstream license](https://www.postgresql.org/about/licence/) |
 | MariaDB Connector/C | Optional control-plane MySQL driver, dynamically linked | LGPL-2.1-or-later. [Upstream license](https://github.com/mariadb-corporation/mariadb-connector-c/blob/3.4/COPYING.LIB) |
+| rdma-core | Optional native Chunk RPC transport using librdmacm RSocket and libibverbs | The rdma-core distribution includes the license and notices for each component. [Upstream rdma-core](https://github.com/linux-rdma/rdma-core) |
 | liburing | Optional experimental I/O engines | Upstream describes the LGPL and MIT licensing options and the separate kernel header notice. [Upstream license notes](https://github.com/axboe/liburing/blob/master/README#license) |
 
 A product distributor must include required notices/licenses and comply with each

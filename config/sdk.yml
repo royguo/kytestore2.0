@@ -2,6 +2,9 @@
 rootserver-endpoints:
   - "127.0.0.1:9700"
 
+# ChunkServer data connection preference. Use PREFER_RDMA to try its RDMA port first.
+# transport-preference: PREFER_TCP
+
 # Optional ephemeral SSD read cache. Set both directory and capacity to enable it.
 # chunk-cache-dir: /mnt/local-ssd/kytestore
 # chunk-cache-capacity-bytes: 10737418240

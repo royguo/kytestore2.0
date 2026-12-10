@@ -29,6 +29,7 @@ kytestore_status_t kytestore_client_resolve_disk(void* context, const char* node
     if (endpoint.ip.size() >= sizeof(out->ip)) return KYTESTORE_PROTOCOL_ERROR;
     kytestore::text::CopyCString(out->ip, {endpoint.ip});
     out->port = endpoint.port;
+    out->rdma_port = endpoint.rdma_port;
     return KYTESTORE_OK;
   } catch (const std::bad_alloc&) {
     return KYTESTORE_OUT_OF_MEMORY;

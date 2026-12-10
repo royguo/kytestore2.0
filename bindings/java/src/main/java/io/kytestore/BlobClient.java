@@ -11,12 +11,31 @@ import java.util.function.LongFunction;
 
 /** A client for one physical KyteStore cluster. Close all its handles before closing the client. */
 public final class BlobClient implements AutoCloseable {
+    /** Connection order for each newly opened ChunkServer data stream. */
+    public enum TransportPreference {
+        PREFER_TCP(0), PREFER_RDMA(1);
+        final int code;
+        TransportPreference(int code) { this.code = code; }
+    }
+
     /** Timeouts and cooldown are milliseconds. Zero selects each native default. */
     public record Options(int requestTimeoutMs, int readSourceTimeoutMs, int readSourceCooldownMs, long maxMemoryBytes,
                           int ioThreads, int maxInflightRpcs, int readTimeoutMs, int writeTimeoutMs,
-                          int connectionsPerDisk, int maxEcAppendBatchBytes) {
+                          int connectionsPerDisk, int maxEcAppendBatchBytes, TransportPreference transportPreference) {
+        public Options(int requestTimeoutMs, int readSourceTimeoutMs, int readSourceCooldownMs, long maxMemoryBytes,
+                       int ioThreads, int maxInflightRpcs, int readTimeoutMs, int writeTimeoutMs,
+                       int connectionsPerDisk, int maxEcAppendBatchBytes) {
+            this(requestTimeoutMs, readSourceTimeoutMs, readSourceCooldownMs, maxMemoryBytes, ioThreads, maxInflightRpcs,
+                 readTimeoutMs, writeTimeoutMs, connectionsPerDisk, maxEcAppendBatchBytes, TransportPreference.PREFER_TCP);
+        }
+        public Options withTransportPreference(TransportPreference preference) {
+            return new Options(requestTimeoutMs, readSourceTimeoutMs, readSourceCooldownMs, maxMemoryBytes, ioThreads,
+                               maxInflightRpcs, readTimeoutMs, writeTimeoutMs, connectionsPerDisk, maxEcAppendBatchBytes,
+                               preference);
+        }
         public static final Options DEFAULT = new Options(0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
         public Options {
+            Objects.requireNonNull(transportPreference);
             if (requestTimeoutMs < 0 || readSourceTimeoutMs < 0 || readSourceCooldownMs < 0 || maxMemoryBytes < 0 ||
                 ioThreads < 0 || maxInflightRpcs < 0 || readTimeoutMs < 0 || writeTimeoutMs < 0 ||
                 connectionsPerDisk < 0 || maxEcAppendBatchBytes < 0) throw new IllegalArgumentException("Negative SDK option");
@@ -73,7 +92,7 @@ public final class BlobClient implements AutoCloseable {
         client.peer = Native.connect(rootServerEndpoints.getBytes(StandardCharsets.UTF_8), options.requestTimeoutMs,
                 options.readSourceTimeoutMs, options.readSourceCooldownMs, options.maxMemoryBytes, options.ioThreads,
                 options.maxInflightRpcs, options.readTimeoutMs, options.writeTimeoutMs, options.connectionsPerDisk,
-                options.maxEcAppendBatchBytes);
+                options.maxEcAppendBatchBytes, options.transportPreference.code);
         return client;
     }
     public static BlobClient fromFile(Path yaml) {

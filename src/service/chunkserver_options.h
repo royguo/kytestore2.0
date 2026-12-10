@@ -6,6 +6,7 @@
 
 #include "client/chunk_profile.h"
 #include "kytestore/c/io_limits.h"
+#include "kytestore/chunk_options.h"
 #include "rootserver/membership.h"
 #include "service/admission.h"
 
@@ -87,11 +88,14 @@ struct RpcConnectionResources {
   static constexpr uint64_t kCacheLifetimeUs = 1'000'000;   // Maximum time to retain a disconnected handler.
   uint32_t max_connections = 200000;  // Maximum open data sockets per CS, including peers awaiting their disk bind.
   uint64_t stack_bytes =
-      KYTESTORE_DATA_CONNECTION_STACK_BYTES;  // Virtual bytes per data-handler stack outside managed memory.
+      KYTESTORE_DATA_CONNECTION_STACK_BYTES;        // Virtual bytes per data-handler stack outside managed memory.
+  uint64_t rdma_buffer_budget_bytes = 64ULL << 20;  // Maximum requested send/receive ring bytes in active RDMA streams.
   uint64_t fd_ceiling = UINT64_MAX;  // First descriptor reserved for other work, derived from the soft NOFILE limit.
   bool Valid() const { return max_connections && RuntimeDefaults::ValidFiberStackBytes(stack_bytes); }
 };
 struct PhotonChunkServerOptions {
+  kytestore::ChunkListenerMode listen_mode = kytestore::ChunkListenerMode::Tcp;  // Enabled data listeners on this disk.
+  uint16_t rdma_port = 0;  // Separate RDMA port; zero asks RDMA CM for an available port.
   static constexpr uint64_t kDefaultMetricsSampleEvery = 64, kMaxMetricsSampleEvery = 1000000;
   // Fixed startup resource limits, separate from online admission settings.
   RpcConnectionResources connections;                          // Startup resource allowances for the data listener.

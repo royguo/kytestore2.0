@@ -39,7 +39,8 @@ Result SqlRootStore::ReadClock(SqlSession& db, uint64_t& now) {
 RootHeartbeatReply SqlRootStore::Renew(SqlSession& db, const ChunkServerReport& r, uint64_t session) {
   static const SqlStatement membership([](const SqlDialect& d) {
     return "SELECT " + d.Hex("node_id") +
-           ",ip,port,session,heartbeat_sn,period_s,expires_us,accepts_new_groups,access_mode,access_revision,dashboard "
+           ",ip,COALESCE(port,0),session,heartbeat_sn,period_s,expires_us,accepts_new_groups,access_mode,access_"
+           "revision,dashboard,COALESCE(rdma_port,0) "
            "FROM "
            "rs_disks WHERE cluster_id=? AND "
            "disk_id=" +
@@ -58,6 +59,7 @@ RootHeartbeatReply SqlRootStore::Renew(SqlSession& db, const ChunkServerReport& 
   if (!status.ok()) return {StorageStatus(std::move(status))};
   if (rows.empty()) return {{Code::kNotFound, "unregistered disk"}};
   const auto& row = rows.front();
+  if (row.size() != 12) return {{Code::kCorruption, "invalid stored membership"}};
   if (row[0] != r.node_id) return {{Code::kConflict, "disk belongs to another node"}};
   uint64_t current = 0, previous_sn = 0, previous_period = 0;
   if (!row[3] || !row[4] || !row[5] || !SystemUtil::ParseUnsigned(*row[3], current) ||
@@ -66,7 +68,8 @@ RootHeartbeatReply SqlRootStore::Renew(SqlSession& db, const ChunkServerReport& 
   DiskPolicy policy;
   if (!DecodePolicy(row[8], row[9], policy)) return {{Code::kCorruption, "invalid stored disk policy"}};
   status = MembershipPolicy::CheckSession(session, current,
-                                          row[1] == r.endpoint.ip && row[2] == std::to_string(r.endpoint.port));
+                                          row[1] == r.endpoint.ip && row[2] == std::to_string(r.endpoint.port) &&
+                                              row[11] == std::to_string(r.endpoint.rdma_port));
   if (!status.ok()) return {status};
   if (row[7] != "0" && row[7] != "1") return {{Code::kCorruption, "invalid placement eligibility"}};
   status = MembershipPolicy::CheckHeartbeat(r, previous_sn, previous_period, row[7] == "1", row[10].value_or(""));
@@ -106,13 +109,15 @@ RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerRepor
   static const SqlStatement incumbents([](const SqlDialect& d) {
     return "SELECT " + d.Hex("disk_id") +
            ",session,renewals,period_s,expires_us FROM rs_disks WHERE cluster_id=? AND node_id=" + d.Id() +
-           " AND session<>0 AND (ip<>? OR (disk_id=" + d.Id() + " AND port<>?)) FOR UPDATE";
+           " AND session<>0 AND (ip<>? OR (disk_id=" + d.Id() +
+           " AND (COALESCE(port,0)<>? OR COALESCE(rdma_port,0)<>?))) FOR UPDATE";
   });
   static const SqlStatement release_disk([](const SqlDialect& d) {
-    return "UPDATE rs_disks SET session=0,ip=NULL,port=NULL WHERE cluster_id=? AND disk_id=" + d.Id();
+    return "UPDATE rs_disks SET session=0,ip=NULL,port=NULL,rdma_port=NULL WHERE cluster_id=? AND disk_id=" + d.Id();
   });
   static const SqlStatement release_endpoint([](const SqlDialect& d) {
-    return "UPDATE rs_disks SET session=0,ip=NULL,port=NULL WHERE cluster_id=? AND ip=? AND port=? AND disk_id<>" +
+    return "UPDATE rs_disks SET session=0,ip=NULL,port=NULL,rdma_port=NULL WHERE cluster_id=? AND ip=? AND (port=? OR "
+           "rdma_port=?) AND disk_id<>" +
            d.Id();
   });
   static const SqlStatement add_receipt([](const SqlDialect& d) {
@@ -120,14 +125,16 @@ RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerRepor
   });
   static const SqlStatement update_route([](const SqlDialect& d) {
     return "UPDATE rs_disks SET "
-           "ip=?,port=?,session=?,renewals=1,heartbeat_sn=?,period_s=?,accepts_new_groups=?,dashboard=?,expires_us=" +
+           "ip=?,port=NULLIF(?,0),rdma_port=NULLIF(?,0),session=?,renewals=1,heartbeat_sn=?,period_s=?,accepts_new_"
+           "groups=?,dashboard=?,expires_us=" +
            d.Clock() + "+? WHERE cluster_id=? AND disk_id=" + d.Id();
   });
   static const SqlStatement create_route([](const SqlDialect& d) {
     return "INSERT INTO "
-           "rs_disks(ip,port,session,renewals,heartbeat_sn,period_s,accepts_new_groups,dashboard,expires_us,cluster_id,"
+           "rs_disks(ip,port,rdma_port,session,renewals,heartbeat_sn,period_s,accepts_new_groups,dashboard,expires_us,"
+           "cluster_id,"
            "disk_id,"
-           "node_id,access_mode,access_revision,access_fence_us) VALUES(?,?,?,1,?,?,?,?," +
+           "node_id,access_mode,access_revision,access_fence_us) VALUES(?,NULLIF(?,0),NULLIF(?,0),?,1,?,?,?,?," +
            d.Clock() + "+?,?," + d.Id() + "," + d.Id() + ",0,0,0)";
   });
   const auto& disk = r.disk_ids.front();
@@ -153,7 +160,9 @@ RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerRepor
   if (known && !DecodePolicy(rows[0][1], rows[0][2], policy))
     return {{Code::kCorruption, "invalid stored disk policy"}};
   // The node index limits the scan to siblings. Renewals and endpoint replacement lock the same disk rows.
-  status = db.Query(incumbents.For(db), {cluster_id_, r.node_id, r.endpoint.ip, disk, uint64_t(r.endpoint.port)}, rows);
+  status = db.Query(
+      incumbents.For(db),
+      {cluster_id_, r.node_id, r.endpoint.ip, disk, uint64_t(r.endpoint.port), uint64_t(r.endpoint.rdma_port)}, rows);
   if (!status.ok()) return {StorageStatus(std::move(status))};
   uint64_t now = 0, wait = 0;
   if (!rows.empty()) {
@@ -175,7 +184,8 @@ RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerRepor
     status = db.Write(release_disk.For(db), {cluster_id_, *row[0]});
     if (!status.ok()) return {StorageStatus(std::move(status))};
   }
-  status = db.Write(release_endpoint.For(db), {cluster_id_, r.endpoint.ip, uint64_t(r.endpoint.port), disk});
+  status = db.Write(release_endpoint.For(db),
+                    {cluster_id_, r.endpoint.ip, uint64_t(r.endpoint.port), uint64_t(r.endpoint.rdma_port), disk});
   if (!status.ok()) return {StorageStatus(std::move(status))};
   status = db.Write(add_receipt.For(db), {cluster_id_, r.attempt_id, disk});
   if (!status.ok()) return {StorageStatus(std::move(status))};
@@ -189,12 +199,12 @@ RootHeartbeatReply SqlRootStore::Register(SqlSession& db, const ChunkServerRepor
   const auto duration = LeasePolicy::LeaseMicros(r.interval_seconds);
   if (known)
     status = db.Write(update_route.For(db),
-                      {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
-                       uint64_t(r.accepts_new_groups), r.dashboard, duration, cluster_id_, disk});
+                      {r.endpoint.ip, uint64_t(r.endpoint.port), uint64_t(r.endpoint.rdma_port), token, r.heartbeat_sn,
+                       r.interval_seconds, uint64_t(r.accepts_new_groups), r.dashboard, duration, cluster_id_, disk});
   else
-    status = db.Write(create_route.For(db),
-                      {r.endpoint.ip, uint64_t(r.endpoint.port), token, r.heartbeat_sn, r.interval_seconds,
-                       uint64_t(r.accepts_new_groups), r.dashboard, duration, cluster_id_, disk, r.node_id});
+    status = db.Write(create_route.For(db), {r.endpoint.ip, uint64_t(r.endpoint.port), uint64_t(r.endpoint.rdma_port),
+                                             token, r.heartbeat_sn, r.interval_seconds, uint64_t(r.accepts_new_groups),
+                                             r.dashboard, duration, cluster_id_, disk, r.node_id});
   if (!status.ok()) return {StorageStatus(std::move(status))};
   return {{}, token, 0, duration, {}, policy};
 }
@@ -240,16 +250,16 @@ Result SqlRootStore::Resolve(std::string_view node, std::string_view disk, Chunk
   // The role and the route come from the same statement, including a missing route.
   static const SqlStatement sql([](const SqlDialect& d) {
     return "SELECT " + d.Authority() +
-           ",d.disk_id IS NOT NULL,d.ip,d.port,(d.session<>0 AND d.expires_us>=" + d.Clock() +
+           ",d.disk_id IS NOT NULL,d.ip,COALESCE(d.port,0),(d.session<>0 AND d.expires_us>=" + d.Clock() +
            "),d.session,d.access_mode,(d.access_fence_us>=" + d.Clock() +
-           ") FROM (SELECT 1) p LEFT JOIN rs_disks d ON d.cluster_id=? AND d.disk_id=" + d.Id() +
-           " AND d.node_id=" + d.Id();
+           "),COALESCE(d.rdma_port,0) FROM (SELECT 1) p LEFT JOIN rs_disks d ON d.cluster_id=? AND d.disk_id=" +
+           d.Id() + " AND d.node_id=" + d.Id();
   });
   result = db->Query(sql.For(*db), {cluster_id_, disk, node}, rows);
   if (!result.ok()) return StorageStatus(std::move(result));
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   const auto& row = rows.front();
-  if (rows.size() != 1 || row.size() != 8) return {Code::kCorruption, "invalid disk route record"};
+  if (rows.size() != 1 || row.size() != 9) return {Code::kCorruption, "invalid disk route record"};
   if (row[1] != "1") return {Code::kNotFound, "unknown disk on node"};
   if (row[6] != "0" && row[6] != "1" && row[6] != "2") return {Code::kCorruption, "invalid disk access mode"};
   if (row[6] == "2") {
@@ -257,10 +267,11 @@ Result SqlRootStore::Resolve(std::string_view node, std::string_view disk, Chunk
     return {Code::kUnavailable, "disk is administratively offline"};
   }
   if (row[4] != "1") return {Code::kUnavailable, "disk has no live endpoint"};
-  uint64_t port;
-  if (!row[2] || !row[3] || !SystemUtil::ParseUnsigned(*row[3], port) || !port || port > UINT16_MAX)
+  uint64_t port, rdma;
+  if (!row[8] || !SystemUtil::ParseUnsigned(*row[8], rdma) || rdma > UINT16_MAX || !row[2] || !row[3] ||
+      !SystemUtil::ParseUnsigned(*row[3], port) || port > UINT16_MAX)
     return {Code::kCorruption, "invalid stored route"};
-  ChunkServerEndpoint resolved{*row[2], static_cast<uint16_t>(port)};
+  ChunkServerEndpoint resolved{*row[2], static_cast<uint16_t>(port), static_cast<uint16_t>(rdma)};
   if (!MembershipPolicy::ValidEndpoint(resolved)) return {Code::kCorruption, "invalid stored endpoint"};
   uint64_t token;
   if (!row[5] || !SystemUtil::ParseUnsigned(*row[5], token) || !token)
@@ -284,10 +295,10 @@ Result SqlRootStore::ListDisks(const DiskPage& page, std::vector<LiveDisk>& out,
       if (view == DiskPage::View::WithOffline) filter += " OR access_mode=2";
     }
     return "SELECT " + d.Authority() + "," + d.Hex("d.node_id") + "," + d.Hex("d.disk_id") +
-           ",d.ip,d.port,d.session,d.accepts_new_groups," + d.Clock() +
-           ",d.expires_us,d.access_mode,d.access_revision" +
+           ",d.ip,COALESCE(d.port,0),d.session,d.accepts_new_groups," + d.Clock() +
+           ",d.expires_us,d.access_mode,d.access_revision,COALESCE(d.rdma_port,0)" +
            " FROM (SELECT 1) p LEFT JOIN (SELECT "
-           "node_id,disk_id,ip,port,session,accepts_new_groups,expires_us,access_mode,access_revision FROM "
+           "node_id,disk_id,ip,port,rdma_port,session,accepts_new_groups,expires_us,access_mode,access_revision FROM "
            "rs_disks WHERE cluster_id=? AND disk_id>" +
            d.Id() + " AND (" + filter + ")" + " ORDER BY disk_id LIMIT ?) d ON TRUE ORDER BY d.disk_id";
   };
@@ -304,14 +315,14 @@ Result SqlRootStore::ListDisks(const DiskPage& page, std::vector<LiveDisk>& out,
   if (auto role = db->CheckAuthority(rows); !role.ok()) return StorageStatus(std::move(role));
   std::vector<LiveDisk> disks;
   for (const auto& row : rows) {
-    if (row.size() != 11) return {Code::kCorruption, "invalid disk directory record"};
+    if (row.size() != 12) return {Code::kCorruption, "invalid disk directory record"};
     if (!row[2]) {
       if (rows.size() != 1 || row[1]) return {Code::kCorruption, "incomplete disk directory page"};
       break;
     }
     if (!row[1] || !SystemUtil::ValidStorageId(*row[1]) || !SystemUtil::ValidStorageId(*row[2]))
       return {Code::kCorruption, "invalid disk directory identity"};
-    uint64_t port, session, now, expiry;
+    uint64_t port, rdma, session, now, expiry;
     DiskPolicy policy;
     if (!row[7] || !row[8] || !row[9] || !SystemUtil::ParseUnsigned(*row[7], now) ||
         !SystemUtil::ParseUnsigned(*row[8], expiry) || !DecodePolicy(row[9], row[10], policy))
@@ -320,12 +331,13 @@ Result SqlRootStore::ListDisks(const DiskPage& page, std::vector<LiveDisk>& out,
       disks.push_back({*row[1], *row[2], {}, 0, false, 0, policy.access, policy.revision});
       continue;
     }
-    if (!row[3] || !row[4] || !row[5] || !SystemUtil::ParseUnsigned(*row[4], port) || port > UINT16_MAX ||
+    if (!row[11] || !SystemUtil::ParseUnsigned(*row[11], rdma) || rdma > UINT16_MAX || !row[3] || !row[4] || !row[5] ||
+        !SystemUtil::ParseUnsigned(*row[4], port) || port > UINT16_MAX ||
         !SystemUtil::ParseUnsigned(*row[5], session) || !session || (row[6] != "0" && row[6] != "1"))
       return {Code::kCorruption, "invalid disk directory record"};
     LiveDisk disk{*row[1],
                   *row[2],
-                  {*row[3], static_cast<uint16_t>(port)},
+                  {*row[3], static_cast<uint16_t>(port), static_cast<uint16_t>(rdma)},
                   session,
                   row[6] == "1" && policy.access == DiskAccess::Active,
                   expiry > now ? expiry - now : 0,

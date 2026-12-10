@@ -21,6 +21,7 @@ kytestore_status_t ChunkServerMembership::ResolveTarget(void* context, const cha
   if (address.ip.size() >= sizeof(endpoint->ip)) return KYTESTORE_INVALID_ARGUMENT;
   kytestore::text::CopyCString(endpoint->ip, {address.ip});
   endpoint->port = address.port;
+  endpoint->rdma_port = address.rdma_port;
   return KYTESTORE_OK;
 }
 RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report, uint64_t session) {
@@ -51,10 +52,10 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
   if (!session) {
     uint64_t wait_us = 0;
     const ChunkServerEndpoint* incumbent = nullptr;
-    Registration* reused_endpoint = nullptr;
+    std::vector<Registration*> reused_endpoints;
     for (auto& [id, record] : disks_) {
       if (!record.session) continue;
-      if (id != disk && record.endpoint == report.endpoint) reused_endpoint = &record;
+      if (id != disk && record.endpoint.SharesListener(report.endpoint)) reused_endpoints.push_back(&record);
       if (record.node != report.node_id || now > record.expires_us) continue;
       if (root::MembershipPolicy::Conflicts(report, id, record.endpoint) && record.expires_us - now + 1 > wait_us) {
         wait_us = record.expires_us - now + 1;
@@ -71,7 +72,7 @@ RootHeartbeatReply MockRootServerClient::Report(const ChunkServerReport& report,
     if (!report.attempt_id.empty()) receipts_.emplace(report.attempt_id, Receipt{disk, session});
     found = disks_.insert_or_assign(disk, Registration{report.node_id, report.endpoint, session}).first;
     // One data listener serves one disk. Publish the new owner before retiring the old route.
-    if (reused_endpoint) reused_endpoint->session = 0;
+    for (auto* reused_endpoint : reused_endpoints) reused_endpoint->session = 0;
   }
   found->second.heartbeat_sn = report.heartbeat_sn;
   found->second.period = report.interval_seconds;
@@ -177,9 +178,9 @@ Result ChunkServerMembership::RootHeartbeat(bool accepts_new_groups) {
     return reply.status;
   }
   if (session_ != reply.session)
-    LOG(INFO, "registered node=%s disk=%s ip=%s port=%u membership_session=%llu", sent.node_id.c_str(),
+    LOG(INFO, "registered node=%s disk=%s ip=%s port=%u membership_session=%llu rdma_port=%u", sent.node_id.c_str(),
         sent.disk_ids.front().c_str(), sent.endpoint.ip.c_str(), unsigned(sent.endpoint.port),
-        (unsigned long long)reply.session);
+        (unsigned long long)reply.session, unsigned(sent.endpoint.rdma_port));
   if (access_ != reply.policy.access) {
     access_ = reply.policy.access;
     LOG(INFO, "event=disk_policy_applied disk=%s mode=%s revision=%llu", sent.disk_ids.front().c_str(),

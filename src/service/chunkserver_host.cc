@@ -291,6 +291,7 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
         row.value = metrics_instance;
         row.source = "derived";
       }
+    rows.push_back({"rdma-bound-port", std::to_string(server.rdma_port()), "runtime"});
     rows.push_back({"rpc-bound-port", std::to_string(server.port()), "runtime"});
     rows.push_back({"admin-bound-port", std::to_string(admin.port()), "runtime"});
     dashboard.SetSettings(std::move(rows));
@@ -344,7 +345,7 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
   } guard{scheduler, journal, store.RepairBudget()};
   auto result = server.StartListener(config.port);
   if (!result.ok()) return result;
-  membership.SetBoundPort(server.port());
+  membership.SetBoundPort(server.port(), server.rdma_port());
   using Task = MaintenanceTask;
   result = scheduler.Start(
       {{Task::ChunkMetaCheckpoint, periods[Task::ChunkMetaCheckpoint],
@@ -413,8 +414,9 @@ Result ChunkServerHost::Serve(const ChunkServerConfig& config, ChunkFS& fs, Phot
   if (periods[Task::BlobAudit]) scheduler.Notify(Task::BlobAudit);
   LOG(INFO, "admin 127.0.0.1:%u (loopback only; runtime settings are volatile)", unsigned(admin.port()));
   const auto backend = ChunkServerConfigLoader::BackendName(config);
-  LOG(INFO, "listening %s:%u backend=%.*s (Append IO-completion ACK; lifecycle recovery)",
-      config.rpc.listen_address.c_str(), unsigned(server.port()), int(backend.size()), backend.data());
+  LOG(INFO, "listening %s:%u backend=%.*s rdma_port=%u (Append IO-completion ACK; lifecycle recovery)",
+      config.rpc.listen_address.c_str(), unsigned(server.port()), int(backend.size()), backend.data(),
+      unsigned(server.rdma_port()));
   publish_settings(config);
   dashboard.SetPhase("serving");
   uint64_t next_sample = 0;

@@ -14,6 +14,7 @@ Result SqlRootStore::Schema(SchemaAction action) {
                                         {"node_id", "binary(16)"},
                                         {"ip", "varbinary(15)", true},
                                         {"port", "smallint unsigned", true},
+                                        {"rdma_port", "smallint unsigned", true},
                                         {"session", "bigint unsigned"},
                                         {"renewals", "bigint unsigned"},
                                         {"heartbeat_sn", "bigint unsigned"},
@@ -42,7 +43,8 @@ Result SqlRootStore::Schema(SchemaAction action) {
   static constexpr SqlIndex disk_keys[] = {{"PRIMARY", "cluster_id,disk_id", true},
                                            {"by_node", "cluster_id,node_id,disk_id", false},
                                            {"by_access", "cluster_id,access_mode,disk_id", false},
-                                           {"by_endpoint", "cluster_id,ip,port", true}};
+                                           {"by_endpoint", "cluster_id,ip,port", true},
+                                           {"by_rdma_endpoint", "cluster_id,ip,rdma_port", true}};
   static constexpr SqlIndex attempt_keys[] = {{"PRIMARY", "session", true},
                                               {"by_attempt", "cluster_id,attempt_id", true}};
   static constexpr SqlIndex meta_keys[] = {{"PRIMARY", "cluster_id,role,ip,port", true}};
@@ -56,14 +58,15 @@ Result SqlRootStore::Schema(SchemaAction action) {
       {"rs_disks",
        "CREATE TABLE IF NOT EXISTS rs_disks(cluster_id BIGINT UNSIGNED NOT NULL,disk_id BINARY(16) NOT NULL,node_id "
        "BINARY(16) NOT NULL,"
-       "ip VARBINARY(15),port SMALLINT UNSIGNED,session BIGINT UNSIGNED NOT NULL,renewals BIGINT UNSIGNED NOT NULL,"
+       "ip VARBINARY(15),port SMALLINT UNSIGNED,rdma_port SMALLINT UNSIGNED,session BIGINT UNSIGNED NOT NULL,renewals "
+       "BIGINT UNSIGNED NOT NULL,"
        "heartbeat_sn BIGINT UNSIGNED NOT NULL,period_s INT UNSIGNED NOT NULL,expires_us BIGINT UNSIGNED NOT NULL,"
        "accepts_new_groups TINYINT UNSIGNED NOT NULL,access_mode TINYINT UNSIGNED NOT NULL,"
        "access_revision BIGINT UNSIGNED NOT NULL,access_fence_us BIGINT UNSIGNED NOT NULL,dashboard VARBINARY(54) NOT "
        "NULL,"
        "PRIMARY KEY(cluster_id,disk_id),INDEX by_access(cluster_id,access_mode,disk_id),INDEX "
        "by_node(cluster_id,node_id,disk_id),UNIQUE KEY "
-       "by_endpoint(cluster_id,ip,port)) ENGINE=InnoDB",
+       "by_endpoint(cluster_id,ip,port),UNIQUE KEY by_rdma_endpoint(cluster_id,ip,rdma_port)) ENGINE=InnoDB",
        disks, disk_keys},
       {"rs_attempts",
        "CREATE TABLE IF NOT EXISTS rs_attempts(session BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,cluster_id BIGINT "
@@ -104,7 +107,7 @@ Result SqlRootStore::Schema(SchemaAction action) {
     return status;
   };
   const SchemaStep steps[] = {{initialize, [&] { return run(false); }}};
-  const SchemaPlan plan{"rootserver", steps, 5};
+  const SchemaPlan plan{"rootserver", steps, 6};
   result = action == SchemaAction::Apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan);
   if (!result.ok()) return result;
   if (action == SchemaAction::Apply) {

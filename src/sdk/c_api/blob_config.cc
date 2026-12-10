@@ -13,6 +13,7 @@ kytestore_blob_status_t kytestore_blob_client_init_from_file(kytestore_blob_stri
   auto status = kyte::config::Settings::ReadYaml({path.data, path.size}, file);
   if (!status.ok()) return {static_cast<kytestore_status_t>(status.code), KYTESTORE_OK};
   kytestore_blob_sdk_options_t options{};
+  auto preference = KYTESTORE_PREFER_TCP;
   kytestore_blob_io_options_t io{};
   kytestore_blob_cache_options_t cache{};
   const std::pair<std::string_view, uint32_t*> numbers[] = {
@@ -29,6 +30,11 @@ kytestore_blob_status_t kytestore_blob_client_init_from_file(kytestore_blob_stri
   for (const auto& [key, value] : file) {
     if (key == "rootserver-endpoints") {
       options.rootserver_endpoints = {value.data(), value.size()};
+    } else if (key == "transport-preference") {
+      if (value == "PREFER_RDMA")
+        preference = KYTESTORE_PREFER_RDMA;
+      else if (value != "PREFER_TCP")
+        return invalid;
     } else if (key == "chunk-cache-policy") {
       if (value != "lru") return invalid;
     } else if (key == "chunk-cache-dir") {
@@ -51,7 +57,7 @@ kytestore_blob_status_t kytestore_blob_client_init_from_file(kytestore_blob_stri
     }
   }
   // Both public entry points validate the same options and copy the seeds before returning a live client.
-  return kytestore_blob_client_init_with_cache_options(options, io, cache, client);
+  return kytestore_blob_client_init_with_transport(options, io, cache, preference, client);
 } catch (const std::bad_alloc&) {
   return {KYTESTORE_OUT_OF_MEMORY, KYTESTORE_OK};
 } catch (...) {

@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-const wire = "KRS8"
+const wire = "KRS9"
 const frameSize = 384
 const pageLimit = 128
 
@@ -20,6 +20,7 @@ type Target struct {
 	Role    string    `json:"role"`             // rs, ms or cs.
 	Node    string    `json:"node,omitempty"`   // Persistent CS node identity.
 	Disk    string    `json:"disk,omitempty"`   // Persistent physical disk identity.
+	RDMA    string    `json:"rdma,omitempty"`   // Optional native RDMA data endpoint of a disk.
 	RPC     string    `json:"rpc,omitempty"`    // Advertised business endpoint.
 	Route   string    `json:"route,omitempty"`  // Dashboard IPv4:port/boot-id, scoped to this lease.
 	Expires time.Time `json:"expires"`          // Conservative local expiry from the start of the page request.
@@ -104,16 +105,28 @@ func readPage(ctx context.Context, seed, clusterID, role, after string, port uin
 		}
 		lease, e1 := strconv.ParseUint(v[7], 10, 64)
 		seen, e2 := strconv.ParseInt(v[8], 10, 64)
-		p, e3 := strconv.ParseUint(v[5], 10, 16)
+		tcp, rdma, hasRDMA := strings.Cut(v[5], "/")
+		p, e3 := strconv.ParseUint(tcp, 10, 16)
+		if hasRDMA {
+			rp, err := strconv.ParseUint(rdma, 10, 16)
+			if role != "cs" || rp == 0 || err != nil || v[4] == "" {
+				return nil, "", errors.New("invalid RDMA endpoint")
+			}
+		}
 		if e1 != nil || lease > 2*86400*1000000 || e2 != nil || seen < 0 || e3 != nil || (v[10] != "0" && v[10] != "1") {
 			return nil, "", errors.New("invalid inventory measurements")
 		}
 		t := Target{Role: role, Node: v[2], Disk: v[3], Route: v[6], Expires: start.UTC().Add(time.Duration(lease) * time.Microsecond), Seen: time.UnixMicro(seen).UTC(), Policy: v[9], Accepts: v[10] == "1"}
 		if v[4] != "" {
-			if p == 0 || net.ParseIP(v[4]).To4() == nil {
+			if (p == 0 && !hasRDMA) || net.ParseIP(v[4]).To4() == nil {
 				return nil, "", errors.New("invalid RPC endpoint")
 			}
-			t.RPC = net.JoinHostPort(v[4], v[5])
+			if p != 0 {
+				t.RPC = net.JoinHostPort(v[4], tcp)
+			}
+			if hasRDMA {
+				t.RDMA = net.JoinHostPort(v[4], rdma)
+			}
 		}
 		if role == "cs" {
 			if !id(t.Node) || !id(t.Disk) {

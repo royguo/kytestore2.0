@@ -48,7 +48,8 @@ class ClientCoreUtil {
   static constexpr uint64_t kBatchTarget = KYTESTORE_APPEND_BATCH_TARGET;
   static bool Mutates(Operation op) { return op != Operation::Read && op != Operation::Info; }
   static Result Validate(const ClientOptions& options, bool elastic) {
-    if ((options.port || !options.resolve_target) && !ChunkServerRoute::ValidEndpoint({options.host, options.port}))
+    if ((options.port || options.rdma_port || !options.resolve_target) &&
+        !ChunkServerRoute::ValidEndpoint({options.host, options.port, options.rdma_port}))
       return {Code::kInvalidArgument, "numeric IPv4 endpoint required without a target resolver"};
     if ((!options.target.Empty() || options.resolve_target) && !options.target.Valid())
       return {Code::kInvalidArgument, "a resolved target requires both node_id and disk_id"};
@@ -364,7 +365,11 @@ struct ClientCore::Impl : ClientCoreUtil {
     auto timed = lane.rpc.SetTimeout(us);
     if (!timed.ok()) return timed;
     auto result = Issue(lane, mutation_issued, prepare);
-    if ((!pool || first.operation != Operation::Append) && result.transport_before_send && Remaining(lane.group)) {
+    const bool retry_read = !lane.group.individual_results && first.operation == Operation::Read &&
+                            result.transport_failure && route.CanRetryReadOnTcp(lane.rpc);
+    const bool unsent = (!pool || first.operation != Operation::Append) && result.transport_before_send;
+    // Reads can overwrite a partial response after rebinding the same disk. Sent mutations keep their original result.
+    if ((unsent || retry_read) && Remaining(lane.group)) {
       route.Observe(lane.bound_generation, result);
       lane.SetRetired(true);
       mutation_issued = false;
@@ -373,7 +378,7 @@ struct ClientCore::Impl : ClientCoreUtil {
       if (!connected.ok()) return connected;
       lane.SetRetired(false);
       const auto left = Remaining(lane.group);
-      if (!left) return {Code::kDeadlineExceeded, "deadline before retrying an unsent request"};
+      if (!left) return {Code::kDeadlineExceeded, "deadline before safe data retry"};
       timed = lane.rpc.SetTimeout(left);
       if (!timed.ok()) return timed;
       ClientStageScope retry_prepare(&lane.group.trace, KYTESTORE_CLIENT_GROUP_PREPARE);

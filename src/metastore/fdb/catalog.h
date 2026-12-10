@@ -3,7 +3,7 @@
 namespace kyte::metastore::fdb {
 class Catalog : public MetadataStore {
  public:
-  static constexpr std::string_view kSchemaVersion = "2";  // Names are keyed by business namespace.
+  static constexpr std::string_view kSchemaVersion = "3";  // Names are keyed by business namespace.
   Catalog(uint64_t cluster_id, std::string scope, const std::string& file, unsigned timeout, bool live)
       : cluster_id_(cluster_id),
         database_(file, scope, "ms", kSchemaVersion, timeout),

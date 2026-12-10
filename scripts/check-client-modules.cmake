@@ -24,7 +24,7 @@ foreach(line IN LISTS blob_lines)
   list(APPEND blob_exports "${CMAKE_MATCH_1}")
 endforeach()
 list(SORT blob_exports)
-if(NOT blob_exports STREQUAL "append;append_with_timeout;client_init;client_init_from_file;client_init_with_cache_options;client_init_with_io_options;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list;list_in_namespace;list_names;lookup_id;lookup_id_in_namespace;metrics_text;multipread;multipread_with_timeout;namespace_create;namespace_list;namespace_rename;namespace_soft_delete;open;pread;pread_with_timeout;rename;rename_with_mode;stat;sync;truncate;unlink")
+if(NOT blob_exports STREQUAL "append;append_with_timeout;client_init;client_init_from_file;client_init_with_cache_options;client_init_with_io_options;client_init_with_transport;client_release;close;create;delete;ftruncate;handle_release;hard_link;id_format;id_parse;list;list_in_namespace;list_names;lookup_id;lookup_id_in_namespace;metrics_text;multipread;multipread_with_timeout;namespace_create;namespace_list;namespace_rename;namespace_soft_delete;open;pread;pread_with_timeout;rename;rename_with_mode;stat;sync;truncate;unlink")
   message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
 endif()
 execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"
@@ -36,10 +36,10 @@ string(REPLACE "\n" ";" lines "${symbols}")
 set(exports 0)
 foreach(line IN LISTS lines)
   # llvm-nm also prints the version suffix on the absolute ELF version node.
-  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_CLIENT_7(@@KYTESTORE_CLIENT_7)?$")
+  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_CLIENT_8(@@KYTESTORE_CLIENT_8)?$")
     continue()
   endif()
-  if(NOT line MATCHES " T kytestore_[a-z0-9_]+@@KYTESTORE_CLIENT_7$")
+  if(NOT line MATCHES " T kytestore_[a-z0-9_]+@@KYTESTORE_CLIENT_8$")
     message(FATAL_ERROR "Unexpected client ABI export: ${line}")
   endif()
   math(EXPR exports "${exports}+1")
@@ -48,24 +48,24 @@ foreach(entry IN ITEMS io_pool_create io_pool_create_elastic io_pool_destroy io_
                        io_current io_park io_wake io_call_native client_open_pooled
                        chunk_cache_create chunk_cache_destroy chunk_cache_probe chunk_cache_transfer chunk_cache_stats
                        chunk_cache_inflight)
-  if(NOT symbols MATCHES "kytestore_${entry}@@KYTESTORE_CLIENT_7")
+  if(NOT symbols MATCHES "kytestore_${entry}@@KYTESTORE_CLIENT_8")
     message(FATAL_ERROR "Missing private SDK runtime entry: ${entry}")
   endif()
 endforeach()
-if(NOT exports EQUAL 57 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_read_unitv@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_client_exchange_deadline@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_client_exchange_trace@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_client_open_target@@KYTESTORE_CLIENT_7" OR NOT symbols MATCHES "kytestore_chunk_create_with_profile@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_appendv_with_result@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_append_with_result@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_mark_readonly@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_sync@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_freeze@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_notify_delete@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_seal_batch@@KYTESTORE_CLIENT_7" OR
-   NOT symbols MATCHES "kytestore_chunk_seal_frozen@@KYTESTORE_CLIENT_7")
+if(NOT exports EQUAL 57 OR NOT symbols MATCHES "kytestore_chunk_create_tagged@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_read_unitv@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_inspect_creation@@KYTESTORE_CLIENT_8" OR NOT symbols MATCHES "kytestore_chunk_read_unit@@KYTESTORE_CLIENT_8" OR NOT symbols MATCHES "kytestore_chunk_create_unit@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_client_resolve_disk@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_client_exchange_deadline@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_client_exchange_trace@@KYTESTORE_CLIENT_8" OR NOT symbols MATCHES "kytestore_client_open_target@@KYTESTORE_CLIENT_8" OR NOT symbols MATCHES "kytestore_chunk_create_with_profile@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_appendv_with_result@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_append_with_result@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_mark_readonly@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_sync@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_freeze@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_notify_delete@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_seal_batch@@KYTESTORE_CLIENT_8" OR
+   NOT symbols MATCHES "kytestore_chunk_seal_frozen@@KYTESTORE_CLIENT_8")
   message(FATAL_ERROR "Unexpected Client C ABI (found ${exports} exports): ${symbols}")
 endif()
 

@@ -41,6 +41,6 @@ class RootWire : public protocol::ControlFrame {
   static Result Decode(const Frame&, Reply&);
 
  private:
-  static constexpr std::string_view kPrefix = "KRS8";
+  static constexpr std::string_view kPrefix = "KRS9";
 };
 }  // namespace kyte::root

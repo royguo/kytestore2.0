@@ -252,7 +252,7 @@ Status ChunkControl::InspectBinding(const Call& call, const ReplicaWork& work, c
   v2::local::InternalChunkClient disk;
   if (limit.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "inspection deadline before CS connect"};
   kytestore::ChunkServerTarget observed;
-  r = disk.Connect(endpoint.ip, endpoint.port, limit.Remaining(), slot.target, &observed);
+  r = disk.Connect(endpoint, KYTESTORE_PREFER_TCP, limit.Remaining(), slot.target, &observed);
   if (r.code == Code::kConflict && observed.Valid() && observed != slot.target) {
     if (kind == ReplicaWork::CheckChunk) {
       evidence = ChunkProbe{};
@@ -457,7 +457,7 @@ static Status OnInventoryDisk(const v2::local::IoDeadline& budget, const kytesto
     if (!runtime.Ready()) return {KYTESTORE_INTERNAL, "cannot start inventory runtime"};
     if (budget.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, "inventory discovery expired"};
     v2::local::InternalChunkClient disk;
-    auto r = disk.Connect(endpoint.ip, endpoint.port, budget.Remaining(), target);
+    auto r = disk.Connect(endpoint, KYTESTORE_PREFER_TCP, budget.Remaining(), target);
     if (r.ok() && !budget.Expired())
       r = action(disk, budget);
     else if (r.ok())

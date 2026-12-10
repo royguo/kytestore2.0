@@ -3,10 +3,30 @@
 #include "common/system_util.h"
 
 namespace kyte::root {
+// The disk route field holds the TCP port and, when advertised, "/RDMA-port".
+// A zero TCP port with a nonzero RDMA port represents a native-RDMA-only disk.
+static std::string DiskPorts(const ChunkServerEndpoint& ep) {
+  auto text = std::to_string(ep.port);
+  if (ep.rdma_port) text += "/" + std::to_string(ep.rdma_port);
+  return text;
+}
+static bool ReadDiskPorts(std::string_view field, ChunkServerEndpoint& ep) {
+  const auto slash = field.find('/');
+  uint64_t tcp, rdma = 0;
+  if (!kytestore::SystemUtil::ParseUnsigned(field.substr(0, slash), tcp) || tcp > UINT16_MAX) return false;
+  if (slash != field.npos &&
+      (!kytestore::SystemUtil::ParseUnsigned(field.substr(slash + 1), rdma) || !rdma || rdma > UINT16_MAX))
+    return false;
+  ep.port = static_cast<uint16_t>(tcp);
+  ep.rdma_port = static_cast<uint16_t>(rdma);
+  return true;
+}
+
 Result RootWire::Encode(const Request& req, Frame& frame) {
   if (req.op == Request::Discover) {
     if (req.page.limit > DiskPage::kDefaultEntries ||
-        ((!req.after.ip.empty() || req.after.port) && !MembershipPolicy::ValidEndpoint(req.after)))
+        (req.after.rdma_port ||
+         ((!req.after.ip.empty() || req.after.port) && !MembershipPolicy::ValidEndpoint(req.after))))
       return {Code::kInvalidArgument, "invalid discovery cursor"};
     EncodeFields(frame, kPrefix, {"DISCOVER", req.after.ip, req.after.port, req.page.limit, req.cluster_id});
     return {};
@@ -53,7 +73,7 @@ Result RootWire::Encode(const Request& req, Frame& frame) {
     if (!req.session && r.attempt_id.empty()) return {Code::kInvalidArgument, "missing registration attempt"};
     EncodeFields(
         frame, kPrefix,
-        {"REPORT", r.node_id, r.disk_ids.front(), r.endpoint.ip, r.endpoint.port, r.interval_seconds, req.session,
+        {"REPORT", r.node_id, r.disk_ids.front(), r.endpoint.ip, DiskPorts(r.endpoint), r.interval_seconds, req.session,
          r.attempt_id, r.heartbeat_sn, unsigned(r.accepts_new_groups), r.dashboard, req.cluster_id});
   } else {
     EncodeFields(frame, kPrefix, {"RESOLVE", r.node_id, r.disk_ids.front(), req.cluster_id});
@@ -142,13 +162,11 @@ Result RootWire::Decode(const Frame& frame, Request& out) {
     req.op = Request::Resolve;
   else if (n == 12 && f[1] == "REPORT") {
     req.op = Request::Report;
-    uint64_t port;
-    if (!kytestore::SystemUtil::ParseUnsigned(f[5], port) || port > UINT16_MAX ||
-        !kytestore::SystemUtil::ParseUnsigned(f[6], r.interval_seconds) ||
+    if (!ReadDiskPorts(f[5], r.endpoint) || !kytestore::SystemUtil::ParseUnsigned(f[6], r.interval_seconds) ||
         !kytestore::SystemUtil::ParseUnsigned(f[7], req.session) ||
         !kytestore::SystemUtil::ParseUnsigned(f[9], r.heartbeat_sn) || (f[10] != "0" && f[10] != "1"))
       return {Code::kInvalidArgument, "invalid numeric membership field"};
-    r.endpoint = {std::string(f[4]), static_cast<uint16_t>(port)};
+    r.endpoint.ip = f[4];
     r.dashboard = f[11];
     r.attempt_id = f[8];
     r.accepts_new_groups = f[10] == "1";
@@ -166,30 +184,31 @@ void RootWire::EncodeInventoryReply(const Result& status, uint64_t cluster_id, s
 }
 void RootWire::Encode(const InventoryEntry& e, Frame& frame) {
   EncodeFields(frame, kPrefix,
-               {"TARGET", e.node, e.disk, e.rpc.ip, e.rpc.port, e.dashboard, e.remaining_us, e.seen_us, e.access,
+               {"TARGET", e.node, e.disk, e.rpc.ip, DiskPorts(e.rpc), e.dashboard, e.remaining_us, e.seen_us, e.access,
                 unsigned(e.accepts)});
 }
 void RootWire::Encode(const LiveDisk& d, Frame& frame) {
   EncodeFields(frame, kPrefix,
-               {"DISK", d.node_id, d.disk_id, d.endpoint.ip, d.endpoint.port, d.session, unsigned(d.accepts_new_groups),
-                d.remaining_lease_us, DiskPolicy::Name(d.access), d.policy_revision});
+               {"DISK", d.node_id, d.disk_id, d.endpoint.ip, DiskPorts(d.endpoint), d.session,
+                unsigned(d.accepts_new_groups), d.remaining_lease_us, DiskPolicy::Name(d.access), d.policy_revision});
 }
 Result RootWire::Decode(const Frame& frame, LiveDisk& out) {
   Fields f{};
-  uint64_t port, session, remaining;
+  ChunkServerEndpoint endpoint;
+  uint64_t session, remaining;
   if (Split(frame, f) != 11 || f[0] != kPrefix || f[1] != "DISK" || !kytestore::SystemUtil::ValidStorageId(f[2]) ||
-      !kytestore::SystemUtil::ValidStorageId(f[3]) || !kytestore::SystemUtil::ParseUnsigned(f[5], port) ||
-      port > UINT16_MAX || !kytestore::SystemUtil::ParseUnsigned(f[6], session) || (f[7] != "0" && f[7] != "1") ||
+      !kytestore::SystemUtil::ValidStorageId(f[3]) || !ReadDiskPorts(f[5], endpoint) ||
+      !kytestore::SystemUtil::ParseUnsigned(f[6], session) || (f[7] != "0" && f[7] != "1") ||
       !kytestore::SystemUtil::ParseUnsigned(f[8], remaining))
     return {Code::kProtocolError, "invalid disk record"};
-  LiveDisk d{std::string(f[2]), std::string(f[3]), {std::string(f[4]), static_cast<uint16_t>(port)},
-             session,           f[7] == "1",       remaining};
+  endpoint.ip = f[4];
+  LiveDisk d{std::string(f[2]), std::string(f[3]), std::move(endpoint), session, f[7] == "1", remaining};
   const auto mode = DiskPolicy::Parse(f[9]);
   if (!mode || (*mode != DiskAccess::Active && d.accepts_new_groups) ||
       !kytestore::SystemUtil::ParseUnsigned(f[10], d.policy_revision))
     return {Code::kProtocolError, "invalid directory disk policy"};
   d.access = *mode;
-  if (!(d.access != DiskAccess::Active && !d.session && !remaining && d.endpoint.ip.empty() && !port) &&
+  if (!(d.access != DiskAccess::Active && !d.session && !remaining && d.endpoint.ip.empty() && !d.endpoint.HasPort()) &&
       (!d.session || !MembershipPolicy::ValidEndpoint(d.endpoint)))
     return {Code::kProtocolError, "invalid disk endpoint"};
   out = std::move(d);
@@ -211,11 +230,11 @@ Result RootWire::Decode(const Frame& frame, ChunkServerEndpoint& out) {
 }
 void RootWire::Encode(const Reply& reply, Frame& frame) {
   const auto& h = reply.heartbeat;
-  size_t used =
-      EncodeFields(frame, kPrefix,
-                   {"REPLY", static_cast<unsigned>(h.status.code), h.session, h.retry_after_us, reply.endpoint.ip,
-                    reply.endpoint.port, h.remaining_lease_us, reply.count, reply.cluster_id, EncodeHint(h.status),
-                    static_cast<unsigned>(h.status.cause), DiskPolicy::Name(h.policy.access), h.policy.revision, ""});
+  size_t used = EncodeFields(
+      frame, kPrefix,
+      {"REPLY", static_cast<unsigned>(h.status.code), h.session, h.retry_after_us, reply.endpoint.ip,
+       DiskPorts(reply.endpoint), h.remaining_lease_us, reply.count, reply.cluster_id, EncodeHint(h.status),
+       static_cast<unsigned>(h.status.cause), DiskPolicy::Name(h.policy.access), h.policy.revision, ""});
   for (char c : h.status.message) {
     if (used == frame.size() - 1) break;
     frame[used++] = static_cast<unsigned char>(c) < 32 ? ' ' : c;
@@ -224,12 +243,11 @@ void RootWire::Encode(const Reply& reply, Frame& frame) {
 Result RootWire::Decode(const Frame& frame, Reply& out) {
   Fields f{};
   Reply r{};
-  uint64_t code, port, cause;
+  uint64_t code, cause;
   if (Split(frame, f) != 15 || f[0] != kPrefix || f[1] != "REPLY" ||
       !kytestore::SystemUtil::ParseUnsigned(f[2], code) || !kytestore::client::IsValidCode(code) ||
       !kytestore::SystemUtil::ParseUnsigned(f[3], r.heartbeat.session) ||
-      !kytestore::SystemUtil::ParseUnsigned(f[4], r.heartbeat.retry_after_us) ||
-      !kytestore::SystemUtil::ParseUnsigned(f[6], port) || port > UINT16_MAX ||
+      !kytestore::SystemUtil::ParseUnsigned(f[4], r.heartbeat.retry_after_us) || !ReadDiskPorts(f[6], r.endpoint) ||
       !kytestore::SystemUtil::ParseUnsigned(f[7], r.heartbeat.remaining_lease_us) ||
       !kytestore::SystemUtil::ParseUnsigned(f[8], r.count) || r.count > DiskPage::kMaxEntries || (code && r.count) ||
       !kytestore::SystemUtil::ParseUnsigned(f[9], r.cluster_id) || (!code && !r.cluster_id) ||
@@ -242,7 +260,7 @@ Result RootWire::Decode(const Frame& frame, Reply& out) {
   r.heartbeat.status = {static_cast<Code>(code), std::string(f[14])};
   r.heartbeat.status.cause = static_cast<Code>(cause);
   if (!DecodeHint(f[10], r.heartbeat.status)) return {Code::kProtocolError, "invalid membership reply evidence"};
-  r.endpoint = {std::string(f[5]), static_cast<uint16_t>(port)};
+  r.endpoint.ip = f[5];
   out = std::move(r);
   return {};
 }

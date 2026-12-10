@@ -13,9 +13,9 @@ static const std::string disk(32, 'd'), node(32, 'a'), boot(32, 'b');
 static const std::string route = "127.0.0.1:8000/" + boot;
 
 static void PublishInventoryPages() {
-  const Parameters live{node,      disk, "127.0.0.1", "65535", route,     "3000000",
-                        "3000000", "1",  "1",         "1",     "2999999", "primary"};
-  const Parameters retired{node, disk, {}, {}, "", "0", "123", "1", "2", "0", "123", "primary"};
+  const Parameters live{node, disk, "127.0.0.1", "65535",   route,     "3000000", "3000000",
+                        "1",  "1",  "1",         "2999999", "primary", "7171"};
+  const Parameters retired{node, disk, {}, {}, "", "0", "123", "1", "2", "0", "123", "primary", "0"};
   const Parameters service{{},        {},  "127.0.0.2", "8888", route,     "2000001",
                            "2000001", "1", {},          "0",    "2000001", "primary"};
   const InventoryPage cs{"cs", disk, 0, 256}, ms{"ms", "127.0.0.1", 65535, 1}, rs{"rs", "", 0, 1};
@@ -40,7 +40,8 @@ static void PublishInventoryPages() {
                                                                                                 {9, {}},
                                                                                                 {9, "2"},
                                                                                                 {10, {}},
-                                                                                                {11, "read_only"}}) {
+                                                                                                {11, "read_only"},
+                                                                                                {12, "65536"}}) {
     auto bad = live;
     bad[column] = value;
     pages.push_back({cs, {live, std::move(bad)}, column == 11 ? Code::kUnavailable : Code::kCorruption});
@@ -75,7 +76,8 @@ static void PublishInventoryPages() {
     } else if (page.rows.empty()) {
       assert(out.empty());
     } else if (page.request.role == "cs") {
-      assert(out.size() == 2 && out[0].node == node && out[0].disk == disk && out[0].rpc.port == 65535);
+      assert(out.size() == 2 && out[0].node == node && out[0].disk == disk && out[0].rpc.port == 65535 &&
+             out[0].rpc.rdma_port == 7171);
       assert(out[0].dashboard == route && out[0].access == DiskPolicy::Name(DiskAccess::NoAllocate) && out[0].accepts);
       assert(out[0].remaining_us == 1 && out[0].seen_us == 1000000);
       assert(!out[1].remaining_us && !out[1].seen_us && !out[1].accepts && !out[1].rpc.port &&
@@ -182,16 +184,16 @@ static void DiskReceipt(bool previously_known) {
     if (sql.starts_with("SELECT currval")) return {"SELECT 1", {{{"33"}}}};
     if (sql.starts_with("INSERT INTO rs_disks") || sql.starts_with("UPDATE rs_disks SET ip=")) {
       assert(previously_known == sql.starts_with("UPDATE"));
-      Parameters expected{"127.0.0.1", "9000", "33", "1", "1", "1", route, duration, "42", disk};
+      Parameters expected{"127.0.0.1", "9000", "0", "33", "1", "1", "1", route, duration, "42", disk};
       if (!previously_known) expected.emplace_back(node);
       assert(args == expected && ++registrations == 1);
       return {previously_known ? "UPDATE 1" : "INSERT 0 1"};
     }
-    if (sql.find(",access_revision,dashboard FROM rs_disks") != sql.npos) {
+    if (sql.find(",access_revision,dashboard,COALESCE(rdma_port,0)") != sql.npos) {
       assert((args == Parameters{"42", disk}));
       return {"SELECT 1",
               {{node, "127.0.0.1", "9000", "33", "1", "1", "2000001", "1", previously_known ? "1" : "0",
-                previously_known ? "4" : "0", route}}};
+                previously_known ? "4" : "0", route, "0"}}};
     }
     if (sql.starts_with("UPDATE rs_disks SET renewals=")) {
       assert((args == Parameters{"2", "1", "1", "", duration, "42", disk}));

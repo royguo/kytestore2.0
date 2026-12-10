@@ -14,9 +14,9 @@
 namespace kytestore::tools {
 static constexpr std::string_view usage = R"(Usage: chunk_tools COMMAND [options] [--json]
   status          --admin HOST:PORT
-  disk inventory  --rpc IPV4:PORT --node-id NODE --disk-id DISK [--limit 1..128]
+  disk inventory  --rpc IPV4:PORT [--rdma-port RDMA_PORT] --node-id NODE --disk-id DISK [--limit 1..128]
                   [--incarnation N --position N --ceiling N]
-  chunk info      --rpc IPV4:PORT --chunk ID [--node-id NODE --disk-id DISK]
+  chunk info      --rpc IPV4:PORT [--rdma-port RDMA_PORT] --chunk ID [--node-id NODE --disk-id DISK]
   chunk verify    --rpc IPV4:PORT --chunk ID [--offset BYTES] [--length BYTES]
   chunk repair    --rpc IPV4:PORT --chunk ID --node-id NODE --disk-id DISK
                   --kind pages|missing-tail|whole|install [--first-page N --page-count N]
@@ -56,6 +56,7 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
       allowed.insert("--metadata-memory-mib");
   } else
     return {Code::kInvalidArgument, "unknown command: " + name};
+  if (allowed.contains("--rpc")) allowed.insert("--rdma-port");
   std::map<std::string_view, std::string_view> values;
   for (; i < argc; ++i) {
     std::string_view key = argv[i];
@@ -94,9 +95,14 @@ Result ChunkTools::Parse(int argc, char** argv, Options& o) {
   }
   const auto endpoint = values[o.command == Command::Status ? "--admin" : "--rpc"];
   const auto colon = endpoint.rfind(':');
+  uint64_t rdma = 0;
+  if (values.contains("--rdma-port") &&
+      (!SystemUtil::ParseUnsigned(values["--rdma-port"], rdma) || !rdma || rdma > UINT16_MAX))
+    return {Code::kInvalidArgument, "rdma-port must be between 1 and 65535"};
+  o.rdma_port = static_cast<uint16_t>(rdma);
   uint64_t port = 0;
   if (!colon || colon == endpoint.npos || endpoint.find_first_of("/@?#\\ \t\r\n") != endpoint.npos ||
-      !SystemUtil::ParseUnsigned(endpoint.substr(colon + 1), port) || !port || port > 65535)
+      !SystemUtil::ParseUnsigned(endpoint.substr(colon + 1), port) || (!port && !rdma) || port > 65535)
     return {Code::kInvalidArgument, "endpoint must be HOST:PORT"};
   o.host = endpoint.substr(0, colon);
   o.port = static_cast<uint16_t>(port);

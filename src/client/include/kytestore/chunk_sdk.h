@@ -217,6 +217,8 @@ class ChunkSdk {
     kytestore_client_options_v2_t options_v2;
     kytestore_client_options_v2_init(&options_v2);
     auto& config = options_v2.base;
+    options_v2.rdma_port = options.rdma_port;
+    options_v2.transport_preference = options.transport_preference;
     options_v2.max_connections = options.max_connections;
     options_v2.max_append_batch = options.max_append_batch;
     options_v2.metrics_sample_every = options.metrics_sample_every;

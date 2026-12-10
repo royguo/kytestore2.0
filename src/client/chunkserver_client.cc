@@ -12,6 +12,7 @@
 #include "common/append_dispatch_probe.h"
 #include "common/log.h"
 #include "common/system_util.h"
+#include "transport/chunk_socket.h"
 #include "transport/photon_wire.h"
 namespace kytestore::client {
 using namespace kytestore::wire;
@@ -30,9 +31,10 @@ class ClientTransport {
 };
 
 struct ChunkServerClient::Impl {
-  RequestOrigin source;            // Request origin used in framing.
-  ChunkServerTarget bound_target;  // Stable node and disk verified on this connection.
-  bool explicitly_bound = false;   // Target validation was explicitly requested.
+  ChunkTransport transport = ChunkTransport::Tcp;  // Actual transport of the bound data stream.
+  RequestOrigin source;                            // Request origin used in framing.
+  ChunkServerTarget bound_target;                  // Stable node and disk verified on this connection.
+  bool explicitly_bound = false;                   // Target validation was explicitly requested.
   explicit Impl(RequestOrigin s) : source(s) {}
   std::unique_ptr<photon::net::ISocketClient> dialer;   // Socket client used to establish the connection.
   std::unique_ptr<photon::net::ISocketStream> stream;   // Currently connected RPC stream.
@@ -42,11 +44,15 @@ struct ChunkServerClient::Impl {
   uint64_t sequence = 0;                                // Next RPC correlation sequence.
   uint64_t last_request_us = 0;                         // Timestamp of the latest request in microseconds.
   // A lane owns the stream and has no pending replies here. Readability means EOF, error or a stray frame.
+  void DropFailedStream() {
+    if (transport == ChunkTransport::Rdma) failed_rdma_stream = true;
+    stream.reset();
+  }
+  bool failed_rdma_stream = false;  // Prefer the alternative on the next bind after this lane loses an RDMA stream.
   bool IdleDisconnected(uint64_t now) const {
     if (!stream) return true;
     if (!last_request_us || now - last_request_us < ClientOptions::kIdlePeerProbeUs) return false;
-    pollfd peer{stream->get_underlay_fd(), POLLIN, 0};
-    return ::poll(&peer, 1, 0) > 0;
+    return ChunkSocket::IdleDisconnected(transport, stream.get());
   }
   Result MutateInstance(Operation op, uint64_t id, uint64_t uid, uint64_t offset, uint64_t length) {
     if (!uid) return {Code::kInvalidArgument, "local unique_id is required"};
@@ -81,7 +87,7 @@ struct ChunkServerClient::Impl {
     if (!stream) return {Code::kUnavailable, "client disconnected", true, false};
     const auto now = SystemUtil::MonotonicMicros();
     if (IdleDisconnected(now)) {
-      stream.reset();
+      DropFailedStream();
       Result lost{Code::kUnavailable, "idle ChunkServer connection closed before send", true, false};
       lost.transport_before_send = true;
       return lost;
@@ -135,7 +141,7 @@ struct ChunkServerClient::Impl {
           result.code = Code::kDeadlineExceeded;
           result.message = "send deadline before first request byte";
         }
-        stream.reset();
+        DropFailedStream();
         return result;
       }
     }
@@ -147,7 +153,7 @@ struct ChunkServerClient::Impl {
       ClientStageScope wait(trace, KYTESTORE_CLIENT_RESPONSE_WAIT);
       if (!PhotonWireIO::ReceiveHeader(stream.get(), response, deadline)) {
         auto result = ClientTransport::Error(true, mutation);
-        stream.reset();
+        DropFailedStream();
         return result;
       }
     }
@@ -162,7 +168,7 @@ struct ChunkServerClient::Impl {
         !IsValidCode(cause) || (cause && code != uint64_t(Code::kOutcomeUnknown)) || prefix > bytes ||
         (op == Operation::Append ? (prefix < AppendFields{}.size() || prefix > kMaxAppendPrefix) : prefix != 0) ||
         (code && bytes - prefix > kMaxErrorBytes) || !IsValidCode(code)) {
-      stream.reset();
+      DropFailedStream();
       return NormalizeTransport({Code::kProtocolError, "invalid RPC response", true, mutation});
     }
     const auto expected = op == Operation::Read                                            ? length
@@ -172,7 +178,7 @@ struct ChunkServerClient::Impl {
                                                                                            : 0;
     if (!code && (op == Operation::Inventory ? !protocol::ChunkInventoryPage::ValidSize(bytes, length)
                                              : bytes - prefix != expected)) {
-      stream.reset();
+      DropFailedStream();
       return NormalizeTransport({Code::kProtocolError, "unexpected RPC result length", true, mutation});
     }
     uint32_t crc;
@@ -182,7 +188,7 @@ struct ChunkServerClient::Impl {
     }
     auto verify = [&]() -> Result {
       if (FrameCodec::Decode(response, HeaderSlot::Crc) == crc) return {};
-      stream.reset();
+      DropFailedStream();
       return NormalizeTransport({Code::kCrcFailed, "RPC response CRC32C mismatch", true, mutation});
     };
     ClientStageScope receive(trace, KYTESTORE_CLIENT_RESPONSE_BODY);
@@ -194,7 +200,7 @@ struct ChunkServerClient::Impl {
         if (!PhotonWireIO::ReceiveV(stream.get(), batch.data(), count, deadline, &crc, nullptr,
                                     trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
           auto result = ClientTransport::Error(true);
-          stream.reset();
+          DropFailedStream();
           return result;
         }
         destination = destination.subspan(count);
@@ -206,7 +212,7 @@ struct ChunkServerClient::Impl {
       if (!PhotonWireIO::Receive(stream.get(), direct, bytes, deadline, &crc, nullptr,
                                  trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
         auto result = ClientTransport::Error(true);
-        stream.reset();
+        DropFailedStream();
         return result;
       }
       return verify();
@@ -215,14 +221,14 @@ struct ChunkServerClient::Impl {
     std::array<unsigned char, kMaxAppendPrefix> metadata;
     if (prefix && !PhotonWireIO::Receive(stream.get(), metadata.data(), prefix, deadline, &crc, nullptr)) {
       auto result = ClientTransport::Error(true, mutation);
-      stream.reset();
+      DropFailedStream();
       return result;
     }
     std::string body(bytes - prefix, '\0');
     if (!PhotonWireIO::Receive(stream.get(), body.data(), body.size(), deadline, &crc, nullptr,
                                trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
       auto result = ClientTransport::Error(true, mutation);
-      stream.reset();
+      DropFailedStream();
       return result;
     }
     auto checked = verify();
@@ -243,7 +249,7 @@ struct ChunkServerClient::Impl {
                      uid != expect_uid)) ||
           (code == uint64_t(Code::kOffsetMismatch) &&
            (uid != expect_uid || !uid || eof == UINT64_MAX || eof == offset))) {
-        stream.reset();
+        DropFailedStream();
         return NormalizeTransport({Code::kProtocolError, "invalid append receipt", true, true});
       }
       if (actual_offset) *actual_offset = actual;
@@ -266,7 +272,7 @@ struct ChunkServerClient::Impl {
       const auto actual = FrameCodec::Decode(response, HeaderSlot::Offset);
       if ((actual != UINT64_MAX && actual > uint64_t(INT64_MAX)) || (!code && actual != offset) ||
           (code == uint64_t(Code::kSealNeedsRepair) && actual == UINT64_MAX)) {
-        stream.reset();
+        DropFailedStream();
         return NormalizeTransport({Code::kProtocolError, "invalid seal receipt", true, true});
       }
       seal->observed_eof = actual;
@@ -277,7 +283,7 @@ struct ChunkServerClient::Impl {
     if (code) {
       const bool rejected_crc =
           code == static_cast<uint64_t>(Code::kCrcFailed) && body.starts_with("RPC request CRC32C mismatch");
-      if (rejected_crc) stream.reset();
+      if (rejected_crc) DropFailedStream();
       Result failure{static_cast<Code>(code), std::move(body), rejected_crc, false};
       failure.cause = static_cast<Code>(cause);
       return failure;
@@ -285,7 +291,7 @@ struct ChunkServerClient::Impl {
     if (op == Operation::Create && actual_offset) {
       const auto uid = FrameCodec::Decode(response, HeaderSlot::CreatedUid);
       if (!uid) {
-        stream.reset();
+        DropFailedStream();
         return NormalizeTransport({Code::kProtocolError, "missing created chunk UID", true, true});
       }
       *actual_offset = uid;
@@ -298,32 +304,79 @@ ChunkServerClient::ChunkServerClient(RequestOrigin source) : impl_(std::make_uni
 ChunkServerClient::~ChunkServerClient() { Close(); }
 Result ChunkServerClient::Connect(const std::string& host, uint16_t port, uint64_t timeout,
                                   const ChunkServerTarget& expected, ChunkServerTarget* observed) {
-  if (kytestore::SystemUtil::ThreadId() != impl_->owner || timeout == 0 || timeout > ClientOptions::kMaxTimeoutUs)
-    return {Code::kInvalidArgument, "client owner/timeout"};
-  if (!expected.Empty() && !expected.Valid()) return {Code::kInvalidArgument, "invalid expected node/disk"};
+  return Connect({host, port}, KYTESTORE_PREFER_TCP, timeout, expected, observed);
+}
+Result ChunkServerClient::Connect(const ChunkServerEndpoint& endpoint, kytestore_transport_preference_t preference,
+                                  uint64_t timeout, const ChunkServerTarget& expected, ChunkServerTarget* observed) {
+  if (SystemUtil::ThreadId() != impl_->owner || !timeout || timeout > ClientOptions::kMaxTimeoutUs ||
+      !endpoint.HasPort() || (!expected.Empty() && !expected.Valid()) ||
+      (preference != KYTESTORE_PREFER_TCP && preference != KYTESTORE_PREFER_RDMA))
+    return {Code::kInvalidArgument, "invalid data connection options"};
   photon::scoped_lock guard(impl_->lock);
-  PhotonWireIO::Deadline deadline(timeout);
+  PhotonWireIO::Deadline total(timeout);
   impl_->stream.reset();
   impl_->dialer.reset();
   impl_->timeout = timeout;
-  impl_->dialer.reset(photon::net::new_tcp_socket_client());
-  if (!impl_->dialer) return ClientTransport::Error();
-  impl_->dialer->timeout(timeout);
-  std::unique_ptr<photon::net::ISocketStream> stream(
-      impl_->dialer->connect(photon::net::EndPoint(photon::net::IPAddr(host.c_str()), port)));
-  if (!stream) return ClientTransport::Error();
-  ChunkServerTarget actual;
-  auto result = PhotonWireIO::BindTarget(stream.get(), impl_->source, expected.Empty() ? impl_->bound_target : expected,
-                                         actual, deadline);
-  if (result.ok()) {
-    impl_->bound_target = actual;
+  const bool recovering = impl_->failed_rdma_stream && endpoint.port && preference == KYTESTORE_PREFER_RDMA &&
+                          (expected.Empty() || expected == impl_->bound_target);
+  const bool rdma_first = preference == KYTESTORE_PREFER_RDMA && !recovering;
+  const auto first = rdma_first ? ChunkTransport::Rdma : ChunkTransport::Tcp;
+  const auto other = rdma_first ? ChunkTransport::Tcp : ChunkTransport::Rdma;
+  Result failure{Code::kUnavailable, "preferred transport is not advertised"};
+  // No application frame has been sent. Each candidate must bind the expected disk using its own stream.
+  // Reserve half the remaining deadline for the other port if both are advertised.
+  for (auto kind : {first, other}) {
+    const uint16_t port = kind == ChunkTransport::Rdma ? endpoint.rdma_port : endpoint.port;
+    if (!port) continue;
+    const auto left = total.Remaining();
+    if (!left) return PhotonWireIO::Deadline::Rejected();
+    const auto budget = kind == first && endpoint.port && endpoint.rdma_port ? std::max<uint64_t>(left / 2, 1) : left;
+    if (recovering && kind == first)
+      LOG(WARNING, (logging::Fields{std::nullopt, expected.node_id, expected.disk_id}),
+          "chunk_transport_fallback from=RDMA to=TCP host=%s port=%u reason=previous RDMA data stream failed",
+          endpoint.ip.c_str(), unsigned(port));
+    if (kind == other)
+      LOG(WARNING, (logging::Fields{std::nullopt, expected.node_id, expected.disk_id}),
+          "chunk_transport_fallback from=%s to=%s host=%s port=%u node=%s disk=%s reason=%s", ChunkSocket::Name(first),
+          ChunkSocket::Name(other), endpoint.ip.c_str(), unsigned(port), expected.node_id.c_str(),
+          expected.disk_id.c_str(), failure.message.c_str());
+    PhotonWireIO::Deadline attempt(budget);
+    std::unique_ptr<photon::net::ISocketClient> dialer(ChunkSocket::Client(kind));
+    if (!dialer) {
+      failure = ClientTransport::Error();
+      continue;
+    }
+    dialer->timeout(budget);
+    std::unique_ptr<photon::net::ISocketStream> stream(
+        dialer->connect(photon::net::EndPoint(photon::net::IPAddr(endpoint.ip.c_str()), port)));
+    if (!stream) {
+      failure = ClientTransport::Error();
+      continue;
+    }
+    ChunkServerTarget actual;
+    failure = PhotonWireIO::BindTarget(stream.get(), impl_->source, expected.Empty() ? impl_->bound_target : expected,
+                                       actual, attempt);
+    if (observed) *observed = actual;
+    if (!failure.ok()) continue;
+    LOG(INFO, (logging::Fields{std::nullopt, actual.node_id, actual.disk_id}),
+        "chunk_transport_connected transport=%s host=%s port=%u", ChunkSocket::Name(kind), endpoint.ip.c_str(),
+        unsigned(port));
+    impl_->failed_rdma_stream = false;
+    impl_->transport = kind;
+    impl_->bound_target = std::move(actual);
     impl_->explicitly_bound = expected.Valid();
+    impl_->dialer = std::move(dialer);
     impl_->stream = std::move(stream);
+    return {};
   }
-  if (observed) *observed = std::move(actual);
-  return result;
+  return failure;
 }
-bool ChunkServerClient::IdleDisconnected() const { return impl_->IdleDisconnected(SystemUtil::MonotonicMicros()); }
+bool ChunkServerClient::IdleDisconnected() const {
+  const bool lost = impl_->IdleDisconnected(SystemUtil::MonotonicMicros());
+  if (lost && impl_->stream && impl_->transport == ChunkTransport::Rdma) impl_->failed_rdma_stream = true;
+  return lost;
+}
+bool ChunkServerClient::FailedRdmaStream() const { return impl_->failed_rdma_stream; }
 Result ChunkServerClient::SetTimeout(uint64_t timeout) {
   if (kytestore::SystemUtil::ThreadId() != impl_->owner || timeout == 0 || timeout > ClientOptions::kMaxTimeoutUs)
     return {Code::kInvalidArgument, "client owner/timeout"};

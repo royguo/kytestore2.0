@@ -11,14 +11,16 @@ class ChunkServerRoute {
   using Deadline = kyte::v2::local::IoDeadline;
   explicit ChunkServerRoute(const ClientOptions& options)
       : target_(options.target),
-        endpoint_{options.host, options.port},
+        endpoint_{options.host, options.port, options.rdma_port},
+        preference_(options.transport_preference),
         limit_(options.target_refresh_failures),
         resolve_(options.resolve_target),
         context_(options.resolve_context),
-        refresh_due_(!options.port) {}
+        refresh_due_(!endpoint_.HasPort()) {}
   static bool ValidEndpoint(const ChunkServerEndpoint&);
   const ChunkServerTarget& Target() const noexcept { return target_; }
   uint64_t Generation() const { return generation_; }
+  bool CanRetryReadOnTcp(const ChunkServerClient& rpc) const { return endpoint_.port && rpc.FailedRdmaStream(); }
   bool Observe(uint64_t generation, const Result& result);
   Result Connect(ChunkServerClient& rpc, uint64_t& bound, Deadline deadline);
 
@@ -27,6 +29,7 @@ class ChunkServerRoute {
   Result Refresh(Deadline);
   ChunkServerTarget target_;
   ChunkServerEndpoint endpoint_;
+  const kytestore_transport_preference_t preference_;  // First advertised transport attempted on a new lane.
   uint32_t limit_, failures_ = 0;
   kytestore_resolve_target_fn resolve_;
   void* context_;

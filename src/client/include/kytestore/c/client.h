@@ -9,6 +9,7 @@
 #include "kytestore/c/io_limits.h"
 #include "kytestore/c/status.h"
 #include "kytestore/replica_type.h"
+#include "kytestore/transport.h"
 
 #if defined(__GNUC__) || defined(__clang__)
 #define KYTESTORE_CLIENT_API __attribute__((visibility("default")))
@@ -20,7 +21,7 @@
 extern "C" {
 #endif
 
-#define KYTESTORE_CLIENT_ABI_VERSION 7u
+#define KYTESTORE_CLIENT_ABI_VERSION 8u
 typedef struct kytestore_client kytestore_client_t;
 struct iovec;
 
@@ -44,8 +45,9 @@ typedef struct kytestore_error {
   uint32_t cause_code;  // Underlying status of an uncertain operation, or KYTESTORE_OK.
 } kytestore_error_t;
 typedef struct kytestore_target_endpoint {
-  char ip[16];    // NUL-terminated IPv4 address.
-  uint16_t port;  // TCP port of the ChunkServer.
+  char ip[16];         // NUL-terminated IPv4 address.
+  uint16_t port;       // TCP port of the ChunkServer, or zero when disabled.
+  uint16_t rdma_port;  // RDMA port of the same ChunkServer, or zero when disabled.
 } kytestore_target_endpoint_t;
 // Called on the Client IO owner. The resolver must honor timeout_us and keep the
 // requested node/disk fixed. Its context must remain valid through Client shutdown.
@@ -76,6 +78,8 @@ typedef struct kytestore_client_options_v2 {
   uint32_t max_connections;         // 1..64 Photon channels on one internal OS owner.
   uint32_t max_append_batch;        // 1..64 adjacent appends per batch. A request above 4 MiB travels alone.
   uint64_t metrics_sample_every;    // 0: counters only; 1: all timing; N: probability 1/N, <=1000000.
+  uint16_t rdma_port;               // Initial RDMA service port; zero for TCP-only targets.
+  uint16_t transport_preference;    // KYTESTORE_PREFER_TCP (zero) or KYTESTORE_PREFER_RDMA.
 } kytestore_client_options_v2_t;
 
 typedef struct kytestore_client_target_options {

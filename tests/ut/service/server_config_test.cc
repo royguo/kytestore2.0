@@ -76,6 +76,21 @@ class ConfigTest {
     assert(Parse({"0"}, c, {{"KYTE_METADATA_MAX_RECORDS", "99"}, {"KYTE_METADATA_MEMORY_MIB", "4"}}).ok());
     assert(c.metadata.max_records == 99 && c.metadata.max_bytes == (4ULL << 20));
     assert(Parse({"0"}, c, {{"KYTE_MAX_OPEN_HANDLES", "4"}}).ok() && c.handles.max_open_handles == 4);
+    using Mode = kytestore::ChunkListenerMode;
+    assert(c.rpc.listen_mode == Mode::Tcp && !c.rpc.rdma_port);
+    const auto tcp_memory = c.memory_plan;
+    assert(Parse({"2010", "--listen-transports=tcp,rdma", "--rdma-port=2011", "--rdma-buffer-budget-mib=16"}, c).ok());
+    assert(c.memory_plan.external_bytes == tcp_memory.external_bytes + (16ULL << 20));
+    assert(c.memory_plan.control_stack_bytes == tcp_memory.control_stack_bytes + c.fiber_stack_bytes);
+    assert(c.rpc.listen_mode == Mode::Both && c.rpc.rdma_port == 2011);
+    assert(Parse({"2010", "--listen-transports=rdma"}, c).ok() && c.rpc.listen_mode == Mode::Rdma);
+    assert(!Parse({"2010", "--listen-transports=tcp,rdma", "--rdma-port=2010"}, c).ok());
+    assert(!Parse({"2010", "--rdma-port=2011"}, c).ok());
+    assert(!Parse({"2010", "--listen-transports=tcp,tcp"}, c).ok());
+    assert(!Parse({"2010", "--listen-transports=rdma", "--rdma-port=65536"}, c).ok());
+    assert(!Parse({"2010", "--listen-transports=rdma", "--rdma-buffer-budget-mib=0"}, c).ok());
+    assert(!Parse({"2010", "--listen-transports=rdma", "--rdma-buffer-budget-mib=999999"}, c).ok());
+    assert(Parse({"0"}, c).ok());
     const auto defaults = ChunkServerConfigLoader::Describe(c);
     assert(defaults.find("config max-connections=200000") != defaults.npos &&
            defaults.find("config connection-stack-kib=1024") != defaults.npos);
