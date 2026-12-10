@@ -47,6 +47,7 @@ class PhotonSpdkChunkFS final : public ChunkFS {
   Result InspectChunk(uint64_t id, ChunkState&, RecoveryStats&, bool& retryable_io,
                       ChunkInspection mode = ChunkInspection::Recover) override;
   std::size_t BatchPages() const override;
+  size_t RequestBlockPages() const override { return BatchPages(); }
   Result AcquirePages(std::size_t count, PageBuffer& output, IoTrace* trace = nullptr) override;
   Result AcquireBuffer(uint64_t offset, size_t length, ChunkBuffer& output, IoTrace* trace = nullptr) override;
   Result ReadPages(ChunkObjectKey id, uint64_t index, std::span<Page> pages, IoTrace* trace = nullptr,

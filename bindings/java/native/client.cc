@@ -61,10 +61,10 @@ JNIEXPORT jlong JNICALL Java_io_kytestore_Native_fromFile(JNIEnv* env, jclass, j
   auto status = kytestore_blob_client_init_from_file(bytes.view(), &client);
   return Check(env, status) ? reinterpret_cast<jlong>(client) : 0;
 }
-JNIEXPORT jlong JNICALL Java_io_kytestore_Native_connect(JNIEnv* env, jclass, jbyteArray seeds, jint control,
-                                                         jint source_timeout, jint cooldown, jlong memory, jint threads,
-                                                         jint inflight, jint read_timeout, jint write_timeout,
-                                                         jint connections, jint batch, jint preference) {
+JNIEXPORT jlong JNICALL Java_io_kytestore_Native_connectWithRdmaParams(
+    JNIEnv* env, jclass, jbyteArray seeds, jint control, jint source_timeout, jint cooldown, jlong memory, jint threads,
+    jint inflight, jint read_timeout, jint write_timeout, jint connections, jint batch, jint transport_protocol,
+    jint max_sge, jint direct_depth) {
   Bytes bytes(env, seeds);
   if (!bytes) return 0;
   kytestore_blob_client_t* client = nullptr;
@@ -81,13 +81,34 @@ JNIEXPORT jlong JNICALL Java_io_kytestore_Native_connect(JNIEnv* env, jclass, jb
   io.write_timeout_ms = write_timeout;
   io.connections_per_disk = connections;
   io.max_ec_append_batch_bytes = batch;
-  if (preference != KYTESTORE_PREFER_TCP && preference != KYTESTORE_PREFER_RDMA) {
+  if ((transport_protocol != KYTESTORE_TRANSPORT_TCP && transport_protocol != KYTESTORE_TRANSPORT_RDMA) ||
+      max_sge < 0 || direct_depth < 0) {
     Check(env, {KYTESTORE_INVALID_ARGUMENT, KYTESTORE_OK});
     return 0;
   }
-  auto status = kytestore_blob_client_init_with_transport(
-      options, io, {}, static_cast<kytestore_transport_preference_t>(preference), &client);
+  auto status = kytestore_blob_client_init_with_rdma_params(
+      options, io, {}, static_cast<kytestore_transport_protocol_t>(transport_protocol),
+      {static_cast<uint32_t>(max_sge), static_cast<uint32_t>(direct_depth)}, &client);
   return Check(env, status) ? reinterpret_cast<jlong>(client) : 0;
+}
+JNIEXPORT void JNICALL Java_io_kytestore_Native_probeAndSetParams(JNIEnv* env, jclass, jlong peer, jintArray out) {
+  kytestore_rdma_qp_info_t qp{};
+  if (Check(env, kytestore_blob_probe_and_set_params(Client(peer), &qp))) {
+    const jint values[] = {static_cast<jint>(qp.read_sge), static_cast<jint>(qp.write_sge),
+                           static_cast<jint>(qp.read_depth), static_cast<jint>(qp.write_depth)};
+    env->SetIntArrayRegion(out, 0, 4, values);
+  }
+}
+// Existing JARs call the original JNI entry point with automatic queue sizing.
+extern "C" JNIEXPORT jlong JNICALL Java_io_kytestore_Native_connect(JNIEnv* env, jclass type, jbyteArray seeds,
+                                                                    jint control, jint source_timeout, jint cooldown,
+                                                                    jlong memory, jint threads, jint inflight,
+                                                                    jint read_timeout, jint write_timeout,
+                                                                    jint connections, jint batch,
+                                                                    jint transport_protocol) {
+  return Java_io_kytestore_Native_connectWithRdmaParams(env, type, seeds, control, source_timeout, cooldown, memory,
+                                                        threads, inflight, read_timeout, write_timeout, connections,
+                                                        batch, transport_protocol, 0, 0);
 }
 JNIEXPORT void JNICALL Java_io_kytestore_Native_releaseClient(JNIEnv*, jclass, jlong peer) {
   kytestore_blob_client_release(Client(peer));

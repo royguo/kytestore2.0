@@ -17,7 +17,8 @@ class RpcConnectionPool {
   using Stream = photon::net::ISocketStream;
   using Connection = kytestore::wire::ChunkStream;
   RpcConnectionPool(RpcConnectionResources resources, std::function<void(Connection)> serve);
-  bool Accept(std::unique_ptr<Stream> stream, kytestore::ChunkTransport transport = kytestore::ChunkTransport::Tcp);
+  bool Accept(std::unique_ptr<Stream> stream,
+              kytestore::TransportProtocol transport = kytestore::TransportProtocol::kTCP);
   bool HasRdmaBufferCapacity() const {
     return rdma_connections_ < resources_.rdma_buffer_budget_bytes / kytestore::wire::ChunkSocket::kRdmaBufferBytes;
   }
@@ -30,7 +31,7 @@ class RpcConnectionPool {
  private:
   struct Handler {
     std::unique_ptr<Stream> stream;  // Current peer, destroyed when its serving loop exits.
-    kytestore::ChunkTransport transport = kytestore::ChunkTransport::Tcp;  // Transport of the active stream.
+    kytestore::TransportProtocol transport = kytestore::TransportProtocol::kTCP;  // Transport of the active stream.
     photon::condition_variable ready;  // Owner-local wakeup on reuse, pressure or shutdown.
   };
   using Handlers = std::list<Handler>;

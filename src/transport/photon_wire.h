@@ -213,8 +213,8 @@ class PhotonWireIO {
   }
   template <class PartAt>
   static bool Checksum(Header& h, size_t count, PartAt part_at, const Deadline& deadline, IoTrace* trace = nullptr,
-                       uint64_t* crc_us = nullptr, bool protect_header = false) {
-    IoStageScope checksum(trace, IoStage::ResponseCrc);
+                       uint64_t* crc_us = nullptr, bool protect_header = false, IoStage stage = IoStage::ResponseCrc) {
+    IoStageScope checksum(trace, stage);
     uint32_t crc;
     {
       CrcTimer cpu(crc_us);
@@ -265,7 +265,7 @@ class PhotonWireIO {
   }
   static client::Result BindTarget(photon::net::ISocketStream* stream, client::RequestOrigin origin,
                                    const ChunkServerTarget& expected, ChunkServerTarget& actual,
-                                   const Deadline& deadline) {
+                                   const Deadline& deadline, kytestore_rdma_qp_info_t* qp = nullptr) {
     using client::Code;
     auto io_error = [] {
       const int e = errno;
@@ -304,7 +304,11 @@ class PhotonWireIO {
       if (!FrameCodec::DecodeTarget(identity, actual)) return {Code::kProtocolError, "invalid server identity", true};
       if (code || (!discover && identity != body))
         return {Code::kConflict, "target mismatch: actual node=" + actual.node_id + " disk=" + actual.disk_id};
-      if (!discover) return {};
+      if (!discover) {
+        if (qp && !rdma::UnpackPlan(FrameCodec::Decode(reply, HeaderSlot::Offset), *qp))
+          return {Code::kProtocolError, "invalid negotiated RDMA queue limits", true};
+        return {};
+      }
       body.assign(identity);  // Confirm the discovered identity on the same stream before using it.
     }
   }
@@ -353,7 +357,7 @@ class PhotonWireIO {
         VectorWindow window(vectors, count);
         if (detail && !detail->reported) detail->Report(reply_status, "before_send", send.started_us());
         written = ChunkWireTrace::Call(s, ChunkWireTrace::Tx, window.bytes, window.count, [&] {
-          return detail && !detail->reported && s.transport == ChunkTransport::Tcp
+          return detail && !detail->reported && s.transport == TransportProtocol::kTCP
                      ? SendTracedReply(s, vectors, window.count, deadline, *detail, reply_status, send.started_us())
                      : s->send(vectors, window.count);
         });

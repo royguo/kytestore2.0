@@ -145,6 +145,12 @@ class FrameCodec {
     }
     return reply;
   }
+  static Header RequestInlineHeader(const Header& request) {
+    auto reply = ResponseHeader(request);
+    Encode(reply, HeaderSlot::OperationOrStatus, kRequestInline);
+    Encode(reply, HeaderSlot::Crc, HeaderCrc(reply));
+    return reply;
+  }
   static constexpr bool RequiresInstance(Operation op) {
     return op == Operation::Delete || op == Operation::Trim || op == Operation::Sync;
   }
@@ -171,6 +177,15 @@ class FrameCodec {
     target.disk_id = body.substr(2 + node, disk);
     return true;
   }
+  // Bits 16..22 advertise the number of registered SDK ranges after this header on a negotiated RDMA stream.
+  static constexpr unsigned kMaxDirectRanges = 64;
+  static constexpr uint64_t kDirectCountMask = 0x7fULL << 16;
+  static unsigned DirectCount(uint64_t word) { return unsigned((word & kDirectCountMask) >> 16); }
+  static void SetDirectCount(Header& h, unsigned count) {
+    Encode(h, HeaderSlot::OperationOrStatus, Decode(h, HeaderSlot::OperationOrStatus) | (uint64_t(count) << 16));
+  }
+  static constexpr uint64_t kDirectReadComplete = 0x4b445201;  // Successful read reply Offset after DMA completion.
+  static constexpr uint64_t kRequestInline = 0x4b494e01;       // Intermediate status asking for the same Append body.
   static constexpr uint64_t kGroupedAppend = 1ULL << 8;
   template <size_t N, class Slot>
   static void Encode(std::array<unsigned char, N>& h, Slot slot, uint64_t value) {
@@ -204,8 +219,12 @@ class FrameCodec {
   }
   static bool ValidOperation(uint64_t word) {
     const auto op = GetOperation(word);
-    if (GetSource(word) > 1 || (word & 0x00ffffffffffff00ULL & ~kGroupedAppend) || op < Operation::Create ||
-        op > Operation::Seal)
+    if (GetSource(word) > 1 || (word & 0x00ffffffffffff00ULL & ~(kGroupedAppend | kDirectCountMask)) ||
+        op < Operation::Create || op > Operation::Seal)
+      return false;
+    if (DirectCount(word) &&
+        (DirectCount(word) > kMaxDirectRanges || GetSource(word) != uint64_t(client::RequestOrigin::Sdk) ||
+         (op != Operation::Append && op != Operation::Read)))
       return false;
     return op == Operation::Append || !(word & kGroupedAppend);
   }

@@ -22,7 +22,7 @@ ChunkWireTrace::ChunkWireTrace(ChunkStream& stream, const kytestore_trace_option
   data_.emplace(Data{policy, op, server, chunk, tag, started, target, SocketBytes(stream, SO_SNDBUF),
                      SocketBytes(stream, SO_RCVBUF)});
 #ifdef KYTE_ENABLE_RDMA
-  if (stream.transport == ChunkTransport::Rdma) data_->latest = data_->baseline = rdma::Observe(stream);
+  if (stream.transport == TransportProtocol::kRDMA) data_->latest = data_->baseline = rdma::Observe(stream);
 #endif
   stream_.wire = this;
   errno = saved;
@@ -34,7 +34,7 @@ ChunkWireTrace::~ChunkWireTrace() {
   const int saved = errno;
   const auto elapsed = SystemUtil::MonotonicMicros() - d.started;
   if (tracing::Timings::ShouldReport(d.policy, elapsed) && logging::Enabled(logging::Level::WARNING)) {
-    std::array<char, 1024> buffer;
+    std::array<char, 1536> buffer;
     text::Writer fields(std::span{buffer}.first(buffer.size() - 1));
     for (auto dir : {Tx, Rx}) {
       const auto& t = d.transfers[dir];
@@ -53,7 +53,7 @@ ChunkWireTrace::~ChunkWireTrace() {
       field("us", t.ns / 1000);
       if (dir == Rx && !d.server) field("header_us", d.header_rx_ns / 1000);
     }
-    if (stream_.transport == ChunkTransport::Rdma) {
+    if (stream_.transport == TransportProtocol::kRDMA) {
       auto field = [&](std::string_view key, uint64_t rdma::Counters::*counter) {
         fields.Append(" verbs_");
         fields.Append(key);
@@ -67,6 +67,27 @@ ChunkWireTrace::~ChunkWireTrace() {
       field("send_cqe", &rdma::Counters::send_cqe);
       field("credit_wait", &rdma::Counters::credit_wait);
       field("sleeps", &rdma::Counters::sleeps);
+      field("staged_tx_bytes", &rdma::Counters::staged_tx);
+      field("staged_rx_bytes", &rdma::Counters::staged_rx);
+      field("read_wr", &rdma::Counters::read_wr);
+      field("write_wr", &rdma::Counters::write_wr);
+      field("direct_bytes", &rdma::Counters::direct_bytes);
+      field("mr_reg", &rdma::Counters::registrations);
+      field("mr_hit", &rdma::Counters::cache_hits);
+      field("inline_fallback", &rdma::Counters::inline_fallback);
+      field("direct_waits", &rdma::Counters::direct_waits);
+      if (d.server) {
+        fields.Append(" verbs_direct_us=");
+        fields.Decimal(d.placement_ns / 1000);
+        fields.Append(" qp_write_sge=");
+        fields.Decimal(d.latest.write_sge);
+        fields.Append(" qp_read_sge=");
+        fields.Decimal(d.latest.read_sge);
+        fields.Append(" qp_write_depth=");
+        fields.Decimal(d.latest.write_depth);
+        fields.Append(" qp_read_depth=");
+        fields.Decimal(d.latest.read_depth);
+      }
     }
     buffer[fields.Size()] = 0;
     LOG(WARNING, d.target,

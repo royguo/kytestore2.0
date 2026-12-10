@@ -154,10 +154,18 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_format(kytestore_bl
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_id_parse(kytestore_blob_string_view_t text,
                                                                    kytestore_blob_id_t* id);
 
-// Initialize all per-instance options and choose a preferred CS data transport.
+// Initialize per-instance options and choose which protocol to try first for CS data connections.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init_with_transport(
     kytestore_blob_sdk_options_t options, kytestore_blob_io_options_t io, kytestore_blob_cache_options_t cache,
-    kytestore_transport_preference_t preference, kytestore_blob_client_t** client);
+    kytestore_transport_protocol_t transport_protocol, kytestore_blob_client_t** client);
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_client_init_with_rdma_params(
+    kytestore_blob_sdk_options_t options, kytestore_blob_io_options_t io, kytestore_blob_cache_options_t cache,
+    kytestore_transport_protocol_t transport_protocol, kytestore_rdma_params_t params,
+    kytestore_blob_client_t** client);
+// Discover a live RDMA disk, negotiate a fresh data lane and keep it for this SDK. Optional output describes that lane.
+// Requires RDMA. A fallback TCP connection cannot satisfy an explicit probe.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_probe_and_set_params(kytestore_blob_client_t* client,
+                                                                               kytestore_rdma_qp_info_t* applied);
 
 // Initialize an empty client slot. The client owns its copy of the RootServer seeds
 // and attempts to reserve its operation-ID range. An offline SDK retries before mutation.

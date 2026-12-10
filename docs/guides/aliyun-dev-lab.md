@@ -72,18 +72,20 @@ python3 deploy/aliyun/dev/rdma_report.py ~/.local/state/kytestore/aliyun/dev-run
 
 ### Configure a Blob SDK client
 
-Build the SDK and ChunkServer with `./build.sh --rdma` and the RDMA CM and verbs development libraries. Start the CS with `--listen-transports=tcp,rdma` and a distinct `--rdma-port`. The SDK discovers both ports for the same disk. Set its preference in the SDK YAML file and load it with C++ `InitializeFromFile`, Java `BlobClient.fromFile` or C `kytestore_blob_client_init_from_file`.
+Build the SDK and ChunkServer with `./build.sh --rdma` and the RDMA CM and verbs development libraries. Start the CS with `--listen-transports=tcp,rdma` and a distinct `--rdma-port`. The SDK discovers both ports for the same disk. Select the first protocol in the SDK YAML file and load it with C++ `InitializeFromFile`, Java `BlobClient.fromFile` or C `kytestore_blob_client_init_from_file`.
 
 ```yaml
 rootserver-endpoints: ["10.0.0.12:9700"]
-transport-preference: PREFER_RDMA
+transport-protocol: RDMA
 ```
 
-For `blob_fio`, set `KYTE_ROOTSERVER_ENDPOINTS` and `KYTE_TRANSPORT_PREFERENCE=PREFER_RDMA` or `PREFER_TCP`. Compare identical single-replica Blobs on the same hosts. Check the selected transport in the client log and the CS per-transport connection counters. The separate `rdma-link` preset measures fio's native network engines and verbs. [Transport configuration](../design/service-discovery.md#chunkserver-data-transports) · [Blob fio usage](../../tools/README.md#cluster-fio)
+For `blob_fio`, set `KYTE_ROOTSERVER_ENDPOINTS` and `KYTE_TRANSPORT_PROTOCOL=RDMA` or `TCP`. Compare identical single-replica Blobs on the same hosts. Check the selected transport in the client log and the CS per-transport connection counters. The separate `rdma-link` preset measures fio's native network engines and verbs. [Transport configuration](../design/service-discovery.md#chunkserver-data-transports) · [Blob fio usage](../../tools/README.md#cluster-fio)
 
 ### Compare small and large Blob I/O on the GPU-free eRDMA pair
 
-Build the server and SDK with RDMA enabled. The experiment uses the local binaries and the verified eRDMA userspace archive built above. It runs PostgreSQL, RS, MS and one dual-listener SPDK AIO CS on the server. The client uses the public Blob SDK via `blob_fio`. Both transports use single-replica Blobs and one outstanding request per handle. Pass `--param concurrency=8 --param rounds=4` to measure one and eight independent Blob handles on the same pair with balanced transport order. Single-lane trials finish before the parallel trials. Each transport receives the same settling interval. The report lists excluded fallback attempts and permits one retry with new Blobs. Each case transfers the same aggregate byte count across the selected jobs. The report includes fio total submission-to-completion p50 and p99 latency. Each read verifies the CRC32C data written by the preceding sequential Append.
+Leave the SDK and CS queue parameters on `auto` for a first run. For a controlled comparison, set `rdma-max-sge` or `rdma-direct-depth` on the test SDK. The CS connection log `rdma_qp_config` records each lane's SDK request and the effective READ and WRITE widths and depths. [Configuration and limits](../design/service-discovery.md#chunkserver-data-transports)
+
+Build the server and SDK with RDMA enabled. For three-way comparisons, run the same client workload with `TCP`, then `RDMA` with `KYTE_RDMA_DIRECT_MIN_BYTES=0` in the client process, and finally `RDMA` with the default threshold. A sampled CS trace reports `verbs_direct_bytes` and the negotiated QP limits. The experiment uses the local binaries and the verified eRDMA userspace archive built above. It runs PostgreSQL, RS, MS and one dual-listener SPDK AIO CS on the server. The client uses the public Blob SDK via `blob_fio`. Both transports use single-replica Blobs and one outstanding request per handle. Pass `--param concurrency=8 --param rounds=4` to measure one and eight independent Blob handles on the same pair with balanced transport order. Single-lane trials finish before the parallel trials. Each transport receives the same settling interval. The report lists excluded fallback attempts and permits one retry with new Blobs. Each case transfers the same aggregate byte count across the selected jobs. The report includes fio total submission-to-completion p50 and p99 latency. Each read verifies the CRC32C data written by the preceding sequential Append.
 
 ```sh
 deploy/aliyun/dev/build-sdk-transport-tools.sh "$BUILD" output/rdma-lab-tools.tar.gz output/sdk-transport.tar.gz

@@ -52,6 +52,11 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_pooled(kytestore_i
                                                                      const kytestore_client_options_v2_t*,
                                                                      const kytestore_client_target_options_t*,
                                                                      kytestore_client_t**, kytestore_error_t*);
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_pooled_rdma(kytestore_io_pool*, kytestore_rdma_params_t,
+                                                                          kytestore_rdma_qp_info_t*,
+                                                                          const kytestore_client_options_v2_t*,
+                                                                          const kytestore_client_target_options_t*,
+                                                                          kytestore_client_t**, kytestore_error_t*);
 }
 
 namespace kytestore::client {

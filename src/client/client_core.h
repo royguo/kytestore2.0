@@ -45,6 +45,7 @@ class ClientCore {
   Result Seal(uint64_t id, kytestore_seal_info_t& decision, ChunkFreezeToken token = {});
   Result Delete(std::uint64_t id, std::uint64_t unique_id, bool notify = false);
   ClientStats GetStats() const;
+  kytestore_rdma_qp_info_t OpeningRdmaParams() const;
   ClientMetricsSnapshot GetMetrics() const;
   void Shutdown();
 

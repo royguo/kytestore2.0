@@ -27,6 +27,7 @@ The public SDK implements Blob creation, lookup, stat, name management, deletion
 |---|---|
 | `sdk.Initialize(options)` | Copies 1–32 comma-separated RootServer `host:port` endpoints locally. Control calls default to 30 seconds. Data reads and appends each default to 300 ms. Invalid endpoints or a second initialization return `InvalidArgument`. |
 | `sdk.GetMetricsText(text)` | Returns an OpenMetrics snapshot for this SDK instance. Counters cover successful read extents by route, map refresh attempts by reason, failed public reads, cooldown skips and recovery probes. |
+| `sdk.ProbeAndSetParams(&qp)` | With `kRDMA`, preopens one verified disk connection and returns its effective RDMA READ and WRITE widths and depths. Ordinary Blob I/O negotiates these automatically. |
 | `sdk.CreateBlob(options, id)` | Exclusively creates an empty named Blob with capacity from 1 byte through 128 GiB inclusive. The optional `expected_blob_size_bytes` sizes writer placement batches. Zero selects 4 GiB. A larger capacity returns `OutOfRange`. The default policy is `Replica` with three copies. A name collision returns `AlreadyExists`. Failure clears the output ID. |
 | `sdk.CreateNamespace(id, name, description)` | Registers a unique ID and name. Description defaults to empty. |
 | `sdk.RenameNamespace(id, name)`, `sdk.SoftDeleteNamespace(id)` | Rename an active namespace or mark it deleted. ID 1 is permanent. |
@@ -495,10 +496,64 @@ Each traced physical Append or Read also produces an `rpc_wire` line when that e
 | `tx_us`, `rx_us`, `rx_header_us`, `elapsed_us` | Wall time in send or receive calls, including cooperative waits, and elapsed time through local RPC exit. The client records the response-header portion of receive time in `rx_header_us`. Subtract this from `rx_us` to isolate socket time spent receiving the body. Header wait can include server execution. The server measures through handing the entire reply to its local transport. Peer delivery is observed at the client. |
 | `frame_complete`, `io_errno` | The server handed the entire reply to its stream, or the client received and CRC-verified that reply. A complete frame can carry a business error. A failed socket call records its errno and EOF records `ECONNRESET`. Failures before a socket call can leave errno zero. |
 | `verbs_data_tx/rx`, `verbs_credit_tx/rx`, `verbs_send_cqe`, `verbs_credit_wait`, `verbs_sleeps` | RC data and standalone credit messages posted or received, completed sends, data sends waiting for receive credits and worker sleeps on CQ/CM readiness during the sampled stream calls. The CS takes its first snapshot after receiving the request header. |
+| `verbs_staged_tx_bytes`, `verbs_staged_rx_bytes` | Bytes copied into or out of registered stream slots, including headers, descriptors and receipts. A successful direct transfer stages only control bytes. |
+| `verbs_direct_bytes`, `verbs_read_wr`, `verbs_write_wr` | Logical bytes with completed one-sided work on the CS and posted READ/WRITE work requests. READ pulls an Append from the SDK. WRITE delivers a Blob read to the SDK. |
+| `verbs_mr_reg`, `verbs_mr_hit`, `verbs_inline_fallback`, `verbs_direct_us` | Successful payload registrations, reused CS pool mappings attempts declined because registration or read resources were unavailable, and CS time spent mapping pages, posting WRs and waiting for their completions. |
+| `qp_read_sge`, `qp_write_sge`, `qp_read_depth`, `qp_write_depth`, `verbs_direct_waits` | CS limits on local scatter/gather entries per WR and outstanding WRs, and progress calls made when the direct window filled. |
 
 For the asynchronous Blob SDK, set `KYTE_CHUNK_WIRE_TRACE_EVERY=N` in the client process before opening it. A positive integer selects the first eligible physical data RPC and then one in every N on each lane. Explicit caller trace options take precedence. Zero or an unset variable disables automatic sampling. The client forwards the selected trace ID to the CS using the regular RPC header.
 
-Build both endpoints with `./build.sh --rdma`. The optional RDMA listener uses RDMA CM and RC SEND/RECV. Each disk connection has one registered slab. The RTC polls its CQ and sleeps on completion or disconnect events when idle. The SDK and CS gather ordinary caller or storage page vectors into a registered TX slot and scatter received bytes into their final logical destinations. The TX slot stays pinned through send completion and the RX slot is reposted after the parser consumes its final byte. The credit word reports successful reposts and one peer receive remains reserved for control. Chunk request IDs, CRC, append receipts and explicit Sync semantics apply on both transports. Run trace and CPU sampling separately from timed runs. [SDK transport experiment](../guides/aliyun-dev-lab.md)
+### RDMA payload placement
+
+Build both endpoints with `./build.sh --rdma` and select `RDMA` in the SDK. When connecting, RC peers negotiate each one-sided direction. The SDK offers direct placement for physical SDK reads and appends of at least 65,536 bytes with up to 64 registered ranges. Small requests, internal repair traffic, overlapping read destinations and peers without the relevant capability use the registered SEND/RECV stream. Set `KYTE_RDMA_DIRECT_MIN_BYTES` in the SDK process before connecting to select a different crossover in bytes. Set it to `0` for a staged RDMA baseline on the same hosts.
+
+```mermaid
+sequenceDiagram
+    participant SDK as SDK business buffer
+    participant CS as CS storage pages
+    participant Disk as SPDK Blobstore
+    SDK->>CS: Append header and read-only source descriptors
+    CS->>SDK: RDMA READ into private page payloads
+    CS->>CS: Check request CRC and build page headers
+    CS->>Disk: Submit pages
+    Disk-->>CS: Storage completion
+    CS-->>SDK: Append receipt
+    SDK->>CS: Read header and writable destination descriptors
+    CS->>Disk: Read pages
+    Disk-->>CS: Storage completion
+    CS->>CS: Verify stored pages
+    CS->>SDK: RDMA WRITE logical page payloads
+    CS-->>SDK: Read completion and CRC
+    SDK->>SDK: Verify CRC before returning data
+```
+
+The SDK registers only the ranges borrowed for the current RPC and releases their keys after the verified reply. The CS supplies a local scatter list that skips the 14-byte header of every 4,096-byte physical page. The RNIC maps those payloads into consecutive offsets within each SDK range. A page loan lasts through all of its DMA completions. On timeout or disconnect the transport destroys the QP before returning buffers still exposed to DMA. The ordinary Append receipt and subsequent Blob Sync keep their existing meanings.
+
+A disk worker caches up to eight NIC registrations per QP for stable SPDK request blocks of up to 256 KiB each. An active registration is pinned. The listener can reclaim idle mappings for another connection. A cached read tail or an uncached allocation receives a scoped registration. Actual SDK registration failure selects the stream before the request is sent. If the CS runs out of registration budget, it can ask for the original Append body on the same RPC before storage dispatch, or return a full inline read after quiescing any placed prefix. Failed one-sided work closes the QP. An incomplete Append receipt retains the normal uncertain-outcome semantics.
+
+The CS sizes each queue pair when RDMA CM selects the device. The placement batch is the smaller of 64 pages and the backend's request block. Each direction uses the largest supported scatter width useful for that batch. Its automatic outstanding depth is the number of WRs needed for one batch against a contiguous SDK range, rounded up. A 64-page batch therefore uses one WR at width 64, four at width 16 or 64 at width 1. Each direction is clamped independently. RDMA READ also obeys the device's read scatter and initiator limits, the SDK's responder resources and the depth of the established QP. Multiple SDK ranges can require additional WRs. The RTC reclaims a slot before exceeding its window. Each WR is signaled.
+
+One-sided operations share SQ capacity because a lane transfers one RPC at a time. The CS reserves the larger of the two directional windows in addition to its stream SENDs and sizes the CQ to cover posted work. A provider that rejects the requested resources is retried at smaller sizes before falling back to the stream. Each CS connection logs the SDK request, CS policy, device and effective limits in `rdma_qp_config`. The SDK advertises its READ response capacity automatically. [Configuration and limits](service-discovery.md#chunkserver-data-transports)
+
+An application can enable RDMA and leave both numbers at zero. To change them, set either field when opening the SDK. The CS applies any operator ceilings, then reports the established QP's effective values in the existing disk identity reply.
+
+```cpp
+kytestore::SdkOptions options;
+options.rootserver_endpoints = "127.0.0.1:9700";
+options.transport_protocol = kytestore::TransportProtocol::kRDMA;
+// Optional. Limit scatter width to 8; let the connection choose its depth.
+options.rdma_params.max_sge = 8;
+kytestore::Sdk sdk;
+auto status = sdk.Initialize(options);
+if (!status.ok()) return status;
+kytestore::RdmaQpInfo qp{};
+return sdk.ProbeAndSetParams(&qp);
+```
+
+`ProbeAndSetParams()` is optional. It enumerates live disks from RS under the SDK request deadline and opens a normal data lane to an eligible CS. A successful call retains the verified connection for Blob I/O under the usual idle and cache eviction rules. The four returned fields describe CS-initiated RDMA READ for Blob Append and RDMA WRITE for Blob Read. Each new connection negotiates against its own peer. Ordinary Blob I/O also negotiates on its first connection and needs no disk listing or separate probe.
+
+A probe requires `kRDMA`. An empty live RDMA directory returns `Unavailable`. A TCP fallback, a stream-only RDMA connection, or a peer without QP reporting cannot satisfy the probe and returns `Unsupported` if it is the last attempted disk. On failure the output is cleared and existing connections remain usable. A successful re-probe replaces the cached connection for that disk while current requests finish on the old one. [Public C interface](../../include/kytestore/c/blob.h) · [SDK transport experiment](../guides/aliyun-dev-lab.md)
+
 
 ## Build a single-node Chunk SDK example
 

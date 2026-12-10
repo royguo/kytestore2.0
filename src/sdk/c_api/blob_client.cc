@@ -107,14 +107,23 @@ kytestore_blob_status_t kytestore_blob_client_init_with_cache_options(kytestore_
                                                                       kytestore_blob_io_options_t io,
                                                                       kytestore_blob_cache_options_t cache,
                                                                       kytestore_blob_client_t** client) {
-  return kytestore_blob_client_init_with_transport(options, io, cache, KYTESTORE_PREFER_TCP, client);
+  return kytestore_blob_client_init_with_transport(options, io, cache, KYTESTORE_TRANSPORT_TCP, client);
 }
 kytestore_blob_status_t kytestore_blob_client_init_with_transport(kytestore_blob_sdk_options_t options,
                                                                   kytestore_blob_io_options_t io,
                                                                   kytestore_blob_cache_options_t cache,
-                                                                  kytestore_transport_preference_t preference,
+                                                                  kytestore_transport_protocol_t transport_protocol,
                                                                   kytestore_blob_client_t** client) {
-  if (preference != KYTESTORE_PREFER_TCP && preference != KYTESTORE_PREFER_RDMA) return BlobClient::Invalid;
+  return kytestore_blob_client_init_with_rdma_params(options, io, cache, transport_protocol, {}, client);
+}
+kytestore_blob_status_t kytestore_blob_client_init_with_rdma_params(kytestore_blob_sdk_options_t options,
+                                                                    kytestore_blob_io_options_t io,
+                                                                    kytestore_blob_cache_options_t cache,
+                                                                    kytestore_transport_protocol_t transport_protocol,
+                                                                    kytestore_rdma_params_t params,
+                                                                    kytestore_blob_client_t** client) {
+  if (transport_protocol != KYTESTORE_TRANSPORT_TCP && transport_protocol != KYTESTORE_TRANSPORT_RDMA)
+    return BlobClient::Invalid;
   if (cache.policy != KYTESTORE_BLOB_CACHE_LRU) return BlobClient::Invalid;
   if (cache.directory.size && (!cache.directory.data || memchr(cache.directory.data, 0, cache.directory.size)))
     return BlobClient::Invalid;
@@ -130,7 +139,8 @@ kytestore_blob_status_t kytestore_blob_client_init_with_transport(kytestore_blob
     std::vector<kytestore::ChunkServerEndpoint> parsed;
     if (!kyte::root::MembershipPolicy::ParseEndpoints({endpoints.data, endpoints.size}, parsed).ok())
       return BlobClient::Invalid;
-    auto runtime = std::make_shared<kytestore::blob::BlobRuntime>(std::move(parsed), options, io, preference);
+    auto runtime = std::make_shared<kytestore::blob::BlobRuntime>(
+        std::move(parsed), options, io, static_cast<kytestore::TransportProtocol>(transport_protocol), params);
     if (cache.capacity_bytes) {
 #ifdef KYTE_BLOB_DATA_CLIENT
       const auto status = runtime->disks.InitCache(cache);
@@ -149,6 +159,16 @@ kytestore_blob_status_t kytestore_blob_client_init_with_transport(kytestore_blob
   }
 }
 
+kytestore_blob_status_t kytestore_blob_probe_and_set_params(kytestore_blob_client_t* client,
+                                                            kytestore_rdma_qp_info_t* applied) {
+  if (applied) *applied = {};
+  if (!client) return BlobClient::Closed;
+#ifdef KYTE_ENABLE_RDMA
+  return BlobClient::Guard([&] { return BlobClient::Public(client->runtime->disks.ProbeAndSetParams(applied)); });
+#else
+  return {KYTESTORE_UNSUPPORTED, KYTESTORE_OK};
+#endif
+}
 kytestore_blob_status_t kytestore_blob_metrics_text(kytestore_blob_client_t* client, char* output, size_t capacity,
                                                     size_t* required) {
   if (required) *required = 0;

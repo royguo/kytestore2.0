@@ -2,6 +2,22 @@
 
 The `io.kytestore` package runs on Java 17 or later on Linux. JNI calls the public Blob C ABI. Build the SDK with a JDK that includes `javac`, `jar` and Linux JNI headers. Maven is optional.
 
+## Select RDMA queue settings
+
+Build the SDK with `./build.sh --rdma --bindings=java` and enable the CS RDMA listener. `BlobClient.Options.DEFAULT` tries TCP first. Select `BlobClient.TransportProtocol.kRDMA` to try RDMA first and negotiate its scatter width and in-flight depth automatically. When the selected protocol is unavailable, the SDK tries the other advertised protocol for the same disk and logs the outcome. To override either value, call `withRdmaParams(maxSge, directDepth)` before connecting. Each zero selects automatic sizing.
+
+```java
+var options = BlobClient.Options.DEFAULT
+    .withTransportProtocol(BlobClient.TransportProtocol.kRDMA)
+    .withRdmaParams(0, 8);
+try (var client = BlobClient.connect("127.0.0.1:9700", options)) {
+    var qp = client.probeAndSetParams();
+    System.out.println(qp);
+}
+```
+
+The optional probe opens and retains one data connection. The result reports the CS's effective width and depth for each direction. Ordinary Blob I/O can establish the same connection on demand. [Transport configuration](../design/service-discovery.md#chunkserver-data-transports)
+
 ## Select a business namespace
 
 Register the namespace once per physical cluster. The trailing ID on `create`, `lookup` and `list` selects that namespace. Omitting it selects `default` (ID 1). Use `listNamespaces(0, 64)` to start enumerating all records, including descriptions and soft-deletion flags. [Cluster topology and namespace lifecycle](blob-namespaces.md)

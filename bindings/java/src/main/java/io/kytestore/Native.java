@@ -8,9 +8,10 @@ final class Native {
 
     static native String label(int code);
     static native long fromFile(byte[] path);
-    static native long connect(byte[] seeds, int requestTimeout, int sourceTimeout, int cooldown, long memory,
+    static native long connectWithRdmaParams(byte[] seeds, int requestTimeout, int sourceTimeout, int cooldown, long memory,
                                int threads, int inflight, int readTimeout, int writeTimeout, int connections, int batch,
-                               int transportPreference);
+                               int transportProtocol, int maxSge, int directDepth);
+    static native void probeAndSetParams(long client, int[] values);
     static native void releaseClient(long client);
     static native void create(long client, byte[] name, long capacity, int type, int replicas, int dataUnits,
                               int parityUnits, int stripeSize, long expectedSize, int namespaceId, long[] id);

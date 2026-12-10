@@ -351,7 +351,9 @@ if(KYTE_ENABLE_PHOTON)
   # Shared CRC/log utilities contain no server, local store or journal code.
   add_library(kytestore_chunkserver_client STATIC src/client/chunkserver_client.cc src/client/chunkserver_route.cc src/common/photon_log.cc src/transport/chunk_wire_trace.cc)
   if(KYTE_ENABLE_RDMA)
-    target_sources(kytestore_chunkserver_client PRIVATE src/transport/rdma/connection.cc src/transport/rdma/socket.cc)
+    target_compile_definitions(kytestore_sdk PRIVATE KYTE_ENABLE_RDMA=1)
+    target_sources(kytestore_chunkserver_client PRIVATE src/transport/rdma/connection.cc src/transport/rdma/direct.cc
+      src/transport/rdma/queue_pair.cc src/transport/rdma/socket.cc)
   endif()
   target_link_libraries(kytestore_chunkserver_client PUBLIC kyte_photon_runtime kytestore_util)
   add_library(kytestore_client_core STATIC src/client/client_core.cc src/client/client_metrics.cc src/client/sdk_io_slots.cc)
@@ -397,6 +399,9 @@ if(KYTE_ENABLE_PHOTON)
     src/transport/photon_chunk_server.cc src/transport/rpc_connection_pool.cc src/chunkserver/photon_chunk_meta_checkpoint.cc
     src/chunkserver/chunk_journal.cc src/chunkserver/chunk_journal_reader.cc src/chunkserver/chunk_recovery.cc
     src/service/chunkserver_host.cc src/service/maintenance_scheduler.cc src/service/process_resources.cc)
+  if(KYTE_ENABLE_RDMA)
+    target_sources(kytestore_chunkserver_runtime PRIVATE src/transport/rdma/chunk_payload.cc)
+  endif()
   target_link_libraries(kytestore_chunkserver_runtime PUBLIC kyte_local_chunk kyte_photon_runtime kyte_root_client_photon PRIVATE kytestore_chunkserver_client)
   # Internal convenience target for tools that use both endpoints.
   add_library(kyte_photon INTERFACE)

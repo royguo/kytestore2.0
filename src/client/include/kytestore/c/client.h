@@ -79,7 +79,7 @@ typedef struct kytestore_client_options_v2 {
   uint32_t max_append_batch;        // 1..64 adjacent appends per batch. A request above 4 MiB travels alone.
   uint64_t metrics_sample_every;    // 0: counters only; 1: all timing; N: probability 1/N, <=1000000.
   uint16_t rdma_port;               // Initial RDMA service port; zero for TCP-only targets.
-  uint16_t transport_preference;    // KYTESTORE_PREFER_TCP (zero) or KYTESTORE_PREFER_RDMA.
+  uint16_t transport_protocol;      // KYTESTORE_TRANSPORT_TCP (zero) or KYTESTORE_TRANSPORT_RDMA.
 } kytestore_client_options_v2_t;
 
 typedef struct kytestore_client_target_options {
@@ -202,6 +202,10 @@ KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_target(const kytes
                                                                      kytestore_error_t* error);
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_v2(const kytestore_client_options_v2_t*,
                                                                  kytestore_client_t**, kytestore_error_t*);
+KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open_target_rdma(kytestore_rdma_params_t,
+                                                                          const kytestore_client_options_v2_t*,
+                                                                          const kytestore_client_target_options_t*,
+                                                                          kytestore_client_t**, kytestore_error_t*);
 KYTESTORE_CLIENT_API uint32_t kytestore_client_abi_version(void);
 KYTESTORE_CLIENT_API void kytestore_client_options_init(kytestore_client_options_t* options);
 KYTESTORE_CLIENT_API kytestore_status_t kytestore_client_open(const kytestore_client_options_t* options,

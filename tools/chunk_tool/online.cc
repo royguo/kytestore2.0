@@ -102,7 +102,7 @@ Result ChunkTools::Online(const Options& o, Report& out) {
   InternalChunkClient rpc;
   ChunkServerTarget actual;
   if (o.command != Command::Inventory) out.fields.emplace_back("chunk_id", o.chunk);
-  auto result = rpc.Connect({o.host, o.port, o.rdma_port}, KYTESTORE_PREFER_TCP,
+  auto result = rpc.Connect({o.host, o.port, o.rdma_port}, kytestore::TransportProtocol::kTCP,
                             client::ClientOptions::kDefaultTimeoutUs, o.expected, &actual);
   if (!actual.Empty()) {
     out.fields.emplace_back("node_id", actual.node_id);

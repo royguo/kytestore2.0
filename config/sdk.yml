@@ -2,8 +2,11 @@
 rootserver-endpoints:
   - "127.0.0.1:9700"
 
-# ChunkServer data connection preference. Use PREFER_RDMA to try its RDMA port first.
-# transport-preference: PREFER_TCP
+# TCP (default) or RDMA. If the first protocol cannot bind, the SDK tries the other advertised port on the same disk.
+# transport-protocol: TCP
+# Optional per-SDK direct RDMA settings. Omit either key for automatic sizing on each connection.
+# rdma-max-sge: auto
+# rdma-direct-depth: auto
 
 # Optional ephemeral SSD read cache. Set both directory and capacity to enable it.
 # chunk-cache-dir: /mnt/local-ssd/kytestore

@@ -17,7 +17,6 @@ struct ChunkServerTarget {
   }
   bool operator==(const ChunkServerTarget& other) const { return node_id == other.node_id && disk_id == other.disk_id; }
 };
-enum class ChunkTransport { Tcp, Rdma };
 enum class ChunkListenerMode { Tcp, Rdma, Both };
 
 struct ChunkServerEndpoint {
@@ -54,8 +53,9 @@ struct ChunkSdkOptions {
   uint32_t max_append_batch = kDefaultAppendBatch;                 // Maximum logical appends in a single RPC.
   uint64_t metrics_sample_every = kDefaultMetricsSampleEvery;      // Sampling divisor for client timing.
   uint16_t rdma_port = 0;                                          // Initial RDMA port of the same disk.
-  kytestore_transport_preference_t transport_preference = KYTESTORE_PREFER_TCP;  // Preferred advertised transport.
-  ChunkServerTarget target;                                          // Expected stable node and disk identity.
+  TransportProtocol transport_protocol = TransportProtocol::kTCP;  // Preferred advertised transport.
+  kytestore_rdma_params_t rdma_params{};  // Optional ceilings proposed on each RDMA lane of this disk client.
+  ChunkServerTarget target;               // Expected stable node and disk identity.
   uint32_t target_refresh_failures = kDefaultTargetRefreshFailures;  // Failures before looking up the target again.
   kytestore_resolve_target_fn resolve_target = nullptr;              // Route refresh function.
   void* resolve_context = nullptr;                                   // Caller-owned context for the route refresh.

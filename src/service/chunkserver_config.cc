@@ -31,6 +31,8 @@ enum class ChunkServerConfigLoader::Key {
   ListenTransports,
   RdmaPort,
   RdmaBufferBudget,
+  RdmaMaxSge,
+  RdmaDirectDepth,
   AdminPort,
   DashboardAddress,
   DashboardPort,
@@ -116,6 +118,8 @@ std::span<const ChunkServerConfigLoader::Option> ChunkServerConfigLoader::Option
                                        {Key::ListenTransports, "listen-transports"},
                                        {Key::RdmaPort, "rdma-port"},
                                        {Key::RdmaBufferBudget, "rdma-buffer-budget-mib"},
+                                       {Key::RdmaMaxSge, "rdma-max-sge"},
+                                       {Key::RdmaDirectDepth, "rdma-direct-depth"},
                                        {Key::AdminPort, "admin-port"},
                                        {Key::DashboardAddress, dashboard::Options::kAddress.data()},
                                        {Key::DashboardPort, dashboard::Options::kPort.data()},
@@ -195,6 +199,14 @@ Result ChunkServerConfigLoader::Assign(ChunkServerConfig& c, Key key, std::strin
   }
   if (key == Key::RootEndpoints) return root::MembershipPolicy::ParseEndpoints(text, c.membership.rootserver_endpoints);
   using kytestore::SystemUtil;
+  if (key == Key::RdmaMaxSge || key == Key::RdmaDirectDepth) {
+    uint64_t value = 0;
+    if (text != "auto" && (!SystemUtil::ParseUnsigned(text, value) || !value || value > UINT32_MAX))
+      return {Code::kInvalidArgument, "RDMA QP option expects auto or a positive 32-bit integer"};
+    auto& setting = key == Key::RdmaMaxSge ? c.rpc.rdma_qp.max_sge : c.rpc.rdma_qp.direct_depth;
+    setting = unsigned(value);
+    return {};
+  }
   if (key == Key::MetricsUrl) {
     c.metrics.remote_write_url = text;
     return {};
@@ -824,6 +836,10 @@ std::string ChunkServerConfigLoader::Value(const ChunkServerConfig& c, Key k) {
       return number(c.rpc.rdma_port);
     case Key::RdmaBufferBudget:
       return number(c.rpc.connections.rdma_buffer_budget_bytes >> 20);
+    case Key::RdmaMaxSge:
+      return c.rpc.rdma_qp.max_sge ? number(c.rpc.rdma_qp.max_sge) : "auto";
+    case Key::RdmaDirectDepth:
+      return c.rpc.rdma_qp.direct_depth ? number(c.rpc.rdma_qp.direct_depth) : "auto";
     case Key::ListenAddress:
       return c.rpc.listen_address;
     case Key::DashboardAddress:

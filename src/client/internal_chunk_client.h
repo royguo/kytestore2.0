@@ -19,10 +19,10 @@ class InternalChunkClient final {
                  const kytestore::ChunkServerTarget& target = {}, kytestore::ChunkServerTarget* observed = nullptr) {
     return rpc_.Connect(host, port, timeout_us, target, observed);
   }
-  Result Connect(const kytestore::ChunkServerEndpoint& endpoint, kytestore_transport_preference_t preference,
+  Result Connect(const kytestore::ChunkServerEndpoint& endpoint, kytestore::TransportProtocol transport_protocol,
                  uint64_t timeout, const kytestore::ChunkServerTarget& target,
                  kytestore::ChunkServerTarget* observed = nullptr) {
-    return rpc_.Connect(endpoint, preference, timeout, target, observed);
+    return rpc_.Connect(endpoint, transport_protocol, timeout, target, observed);
   }
   Result SetTimeout(uint64_t us) { return rpc_.SetTimeout(us); }
   Result Create(uint64_t id) { return rpc_.Create(id); }

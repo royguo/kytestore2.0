@@ -15,12 +15,16 @@ struct Completion final : kytestore::BlobCompletion {
 };
 
 int main() {
+  kytestore::SdkOptions options;
+  assert(options.transport_protocol == kytestore::TransportProtocol::kTCP);
+  options.transport_protocol = kytestore::TransportProtocol::kRDMA;
+  options.rootserver_endpoints = "127.0.0.1:1";
   kytestore::Sdk sdk;
   kytestore::BlobId id{};
   std::string text;
   assert(kytestore::FormatBlobId({1, 42}, text).ok());
   assert(kytestore::ParseBlobId(text, id).ok() && id.low == 42);
-  assert(sdk.Initialize({"127.0.0.1:1"}).ok());
+  assert(sdk.Initialize(options).ok());
   assert(sdk.CreateBlob({4096, kytestore::ReplicaType::Replica, "logs/current"}, id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.LookupBlobId("logs/current", id).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.RenameBlob({1, 2}, "logs/current", "logs/old").code == KYTESTORE_UNAVAILABLE);

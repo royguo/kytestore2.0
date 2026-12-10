@@ -109,6 +109,7 @@ class BlobDirectory {
     return {static_cast<kytestore_status_t>(r.code), std::move(r.message), static_cast<kytestore_status_t>(r.cause)};
   }
   uint64_t TimeoutUs() const { return timeout_us_; }
+  const kyte::root::RootServerClient& Roots() const { return roots_; }
   kyte::control::RetryStats Stats() const { return metas_.Stats(); }
   bool Matches(BlobId id) const {
     auto view = std::atomic_load(&cached_);

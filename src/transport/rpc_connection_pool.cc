@@ -21,9 +21,9 @@ bool RpcConnectionPool::RecordAcceptError(int error) {
   return false;
 }
 
-bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream, kytestore::ChunkTransport transport) try {
+bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream, kytestore::TransportProtocol transport) try {
   if (stopping_) return false;
-  const bool rdma = transport == kytestore::ChunkTransport::Rdma;
+  const bool rdma = transport == kytestore::TransportProtocol::kRDMA;
   if (rdma && !HasRdmaBufferCapacity()) {
     RecordAcceptError(ENOMEM);
     return false;
@@ -78,7 +78,7 @@ bool RpcConnectionPool::Accept(std::unique_ptr<Stream> stream, kytestore::ChunkT
 void RpcConnectionPool::Run(Handlers::iterator handler) {
   for (;;) {
     serve_({handler->stream.get(), handler->transport});
-    if (handler->transport == kytestore::ChunkTransport::Rdma) --rdma_connections_;
+    if (handler->transport == kytestore::TransportProtocol::kRDMA) --rdma_connections_;
     // Serve has released every request, trace and replica view. Only the handler and its stack are reusable.
     handler->stream.reset();
     if (stopping_ || idle_.size() >= RpcConnectionResources::kMaxCachedBytes / resources_.stack_bytes) {

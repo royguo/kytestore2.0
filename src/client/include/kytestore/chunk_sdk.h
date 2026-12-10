@@ -46,7 +46,10 @@ class ChunkSdk {
     }
     return *this;
   }
-  Status Open(const ChunkSdkOptions& options) { return OpenWith(options, kytestore_client_open_target); }
+  Status Open(const ChunkSdkOptions& options) {
+    return OpenWith(options,
+                    [&](auto... args) { return kytestore_client_open_target_rdma(options.rdma_params, args...); });
+  }
   void Close() noexcept { kytestore_client_close(std::exchange(client_, nullptr)); }
   Status Shutdown() {
     if (!client_) return {};
@@ -218,7 +221,7 @@ class ChunkSdk {
     kytestore_client_options_v2_init(&options_v2);
     auto& config = options_v2.base;
     options_v2.rdma_port = options.rdma_port;
-    options_v2.transport_preference = options.transport_preference;
+    options_v2.transport_protocol = static_cast<uint16_t>(options.transport_protocol);
     options_v2.max_connections = options.max_connections;
     options_v2.max_append_batch = options.max_append_batch;
     options_v2.metrics_sample_every = options.metrics_sample_every;

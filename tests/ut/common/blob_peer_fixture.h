@@ -8,6 +8,7 @@
 #include "kytestore/cpp/sdk.h"
 #include "protocol/control_listener.h"
 #include "protocol/meta_io.h"
+#include "rootserver/membership.h"
 
 namespace kytestore::tests::blob_peer {
 enum class Fault {
@@ -69,6 +70,15 @@ class BlobPeers {
   unsigned DiskReads() const { return disk_reads_.load(); }
   uint64_t ReadSlots() const { return read_slots_.load(); }
   std::string RootAddress() const { return "127.0.0.1:" + std::to_string(root_.port()); }
+  // Direct the mock read map to an external single-replica CS and independently control RS enumeration.
+  void SetReadDisk(kyte::root::LiveDisk disk, uint64_t uid) {
+    std::lock_guard lock(routes_mutex_);
+    read_disk_.emplace(std::move(disk), uid);
+  }
+  void SetDiskListing(std::vector<kyte::root::LiveDisk> disks) {
+    std::lock_guard lock(routes_mutex_);
+    listing_ = std::move(disks);
+  }
   bool OperationChanged() const { return operation_changed_.load(); }
   unsigned Hits() const { return hits_.load(); }
   unsigned RemovalCalls() const { return removals_.load(); }
@@ -123,6 +133,9 @@ class BlobPeers {
   // Catalog requests are serialized by the single mock MS listener worker.
   std::atomic<unsigned> issued_{0}, catalog_creates_{0}, receipt_queries_{0};
   std::mutex observation_mutex_;
+  std::mutex routes_mutex_;
+  std::vector<kyte::root::LiveDisk> listing_;
+  std::optional<std::pair<kyte::root::LiveDisk, uint64_t>> read_disk_;
   std::vector<kyte::meta::OperationId> catalog_ids_;
   bool created_ = false;
   kyte::protocol::MetaIoWire::Op removal_op_ = kyte::protocol::MetaIoWire::Op::DeleteBlob;

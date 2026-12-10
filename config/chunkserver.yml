@@ -5,6 +5,9 @@ port: 19000
 # listen-transports: tcp,rdma
 # rdma-port: 19001
 # rdma-buffer-budget-mib: 64
+# Optional operator limits for direct RDMA. Each SDK can request its own settings at connection time.
+# rdma-max-sge: auto
+# rdma-direct-depth: auto
 # Choose a distinct management port per disk process on the same host.
 # dashboard-port: 19101
 listen-address: "127.0.0.1"

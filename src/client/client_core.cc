@@ -275,6 +275,7 @@ struct ClientCore::Impl : ClientCoreUtil {
   bool stopping = false;                        // Shutdown has been requested.
   bool owner_failed = false;                    // Runtime owner failed to initialize or run.
   Result initialization;                        // Status returned from startup.
+  kytestore_rdma_qp_info_t opening_qp{};        // First lane's verified report, published once with initialization.
   std::thread worker;                           // Private I/O owner thread when used.
   kytestore_io_pool* pool = nullptr;            // Shared SDK I/O worker pool when supplied.
   bool owner_pending = false;                   // Work is pending on the owner loop.
@@ -866,6 +867,7 @@ struct ClientCore::Impl : ClientCoreUtil {
         IoSlot slot(pool, opening_deadline.Remaining());
         result = slot ? route.Connect(lanes[0]->rpc, lanes[0]->bound_generation, opening_deadline)
                       : ChunkServerRoute::Deadline::Rejected();
+        if (result.ok()) opening_qp = lanes[0]->rpc.RdmaParams();
       }
       if (result.ok()) {
         for (auto& lane : lanes) {
@@ -1063,6 +1065,7 @@ Result ClientCore::Open(const ClientOptions& options, std::unique_ptr<ClientCore
   if (result.ok()) output = std::move(client);
   return result;
 }
+kytestore_rdma_qp_info_t ClientCore::OpeningRdmaParams() const { return impl_->opening_qp; }
 ClientStats ClientCore::GetStats() const {
   std::lock_guard lock(impl_->mutex);
   auto stats = impl_->counters;

@@ -91,6 +91,18 @@ class ConfigTest {
     assert(!Parse({"2010", "--listen-transports=rdma", "--rdma-buffer-budget-mib=0"}, c).ok());
     assert(!Parse({"2010", "--listen-transports=rdma", "--rdma-buffer-budget-mib=999999"}, c).ok());
     assert(Parse({"0"}, c).ok());
+    assert(ChunkServerConfigLoader::Describe(c).find("rdma-max-sge=auto") != std::string::npos);
+    assert(ChunkServerConfigLoader::Describe(c).find("rdma-direct-depth=auto") != std::string::npos);
+    assert(Parse({"0", "--rdma-max-sge=128"}, c, {{"KYTE_RDMA_MAX_SGE", "4"}, {"KYTE_RDMA_DIRECT_DEPTH", "12"}}).ok());
+    assert(c.rpc.rdma_qp.max_sge == 128 && c.rpc.rdma_qp.direct_depth == 12);
+    assert(ChunkServerConfigLoader::Describe(c).find("rdma-direct-depth=12 source=environment") != std::string::npos);
+    assert(ChunkServerConfigLoader::Describe(c).find("rdma-max-sge=128 source=command-line") != std::string::npos);
+    assert(Parse({"0", "--rdma-direct-depth=auto"}, c, {{"KYTE_RDMA_DIRECT_DEPTH", "8"}}).ok());
+    assert(!c.rpc.rdma_qp.max_sge && !c.rpc.rdma_qp.direct_depth);
+    for (auto invalid :
+         {"--rdma-max-sge=0", "--rdma-direct-depth=-1", "--rdma-max-sge=4294967296", "--rdma-direct-depth=automatic"})
+      assert(Parse({"0", invalid}, c).code == Code::kInvalidArgument);
+    assert(Parse({"0"}, c).ok());
     const auto defaults = ChunkServerConfigLoader::Describe(c);
     assert(defaults.find("config max-connections=200000") != defaults.npos &&
            defaults.find("config connection-stack-kib=1024") != defaults.npos);

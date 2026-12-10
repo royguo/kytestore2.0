@@ -14,6 +14,7 @@
 
 #include "chunkserver/chunk_result.h"
 #include "client/chunk_profile.h"
+#include "common/memory/dma_mapping.h"
 #include "common/system_util.h"
 #include "protocol/chunk_pages.h"
 #include "protocol/chunk_state.h"
@@ -31,10 +32,12 @@ using Page = std::array<std::byte, kPageBytes>;
 // Move-only buffer loan. A backend may supply registered DMA memory. The loan
 // must end before closing that backend and must stay on its owner thread.
 struct PageBuffer {
-  Page* data = nullptr;                              // First physical page of the allocation.
-  std::size_t count = 0;                             // Number of contiguous pages.
-  void* owner = nullptr;                             // Allocator context passed back on release.
-  void (*release)(void*, Page*) noexcept = nullptr;  // Returns data to its owner when the buffer is destroyed.
+  Page* data = nullptr;                                  // First physical page of the allocation.
+  std::size_t count = 0;                                 // Number of contiguous pages.
+  void* owner = nullptr;                                 // Allocator context passed back on release.
+  void (*release)(void*, Page*) noexcept = nullptr;      // Returns data to its owner when the buffer is destroyed.
+  kytestore::memory::DmaMappingSlot* mapping = nullptr;  // Optional allocation-owned network mapping cache.
+  size_t allocation_bytes = 0;  // Stable backing range available for mapping while this loan is held.
   PageBuffer() = default;
   PageBuffer(Page* p, std::size_t n, void* o, void (*f)(void*, Page*) noexcept)
       : data(p), count(n), owner(o), release(f) {}
@@ -47,6 +50,8 @@ struct PageBuffer {
       Reset();
       data = std::exchange(other.data, nullptr);
       count = std::exchange(other.count, 0);
+      mapping = std::exchange(other.mapping, nullptr);
+      allocation_bytes = std::exchange(other.allocation_bytes, 0);
       owner = other.owner;
       release = other.release;
     }
@@ -55,6 +60,8 @@ struct PageBuffer {
   void Reset() noexcept {
     if (data) release(owner, std::exchange(data, nullptr));
     count = 0;
+    mapping = nullptr;
+    allocation_bytes = 0;
   }
   std::span<Page> pages() { return {data, count}; }
 };

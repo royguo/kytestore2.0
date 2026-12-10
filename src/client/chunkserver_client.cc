@@ -12,7 +12,11 @@
 #include "common/append_dispatch_probe.h"
 #include "common/log.h"
 #include "common/system_util.h"
+#include "transport/chunk_iovec.h"
 #include "transport/chunk_socket.h"
+#ifdef KYTE_ENABLE_RDMA
+#include "transport/rdma/direct.h"
+#endif
 #include "transport/photon_wire.h"
 namespace kytestore::client {
 using namespace kytestore::wire;
@@ -31,11 +35,12 @@ class ClientTransport {
 };
 
 struct ChunkServerClient::Impl {
-  ChunkTransport transport = ChunkTransport::Tcp;  // Actual transport of the bound data stream.
-  RequestOrigin source;                            // Request origin used in framing.
-  ChunkServerTarget bound_target;                  // Stable node and disk verified on this connection.
-  bool explicitly_bound = false;                   // Target validation was explicitly requested.
-  ChunkWireTrace::Sampler wire_sampler;            // Selects physical data RPCs on this lane when requested.
+  TransportProtocol transport = TransportProtocol::kTCP;  // Actual transport of the bound data stream.
+  kytestore_rdma_qp_info_t qp{};         // Verified CS limits on this bound connection, zero on TCP or an older peer.
+  RequestOrigin source;                  // Request origin used in framing.
+  ChunkServerTarget bound_target;        // Stable node and disk verified on this connection.
+  bool explicitly_bound = false;         // Target validation was explicitly requested.
+  ChunkWireTrace::Sampler wire_sampler;  // Selects physical data RPCs on this lane when requested.
   explicit Impl(RequestOrigin s) : source(s) {}
   std::unique_ptr<photon::net::ISocketClient> dialer;   // Socket client used to establish the connection.
   std::unique_ptr<photon::net::ISocketStream> stream;   // Currently connected RPC stream.
@@ -46,10 +51,38 @@ struct ChunkServerClient::Impl {
   uint64_t last_request_us = 0;                         // Timestamp of the latest request in microseconds.
   // A lane owns the stream and has no pending replies here. Readability means EOF, error or a stray frame.
   void DropFailedStream() {
-    if (transport == ChunkTransport::Rdma) failed_rdma_stream = true;
+    if (transport == TransportProtocol::kRDMA) failed_rdma_stream = true;
     stream.reset();
   }
   bool failed_rdma_stream = false;  // Prefer the alternative on the next bind after this lane loses an RDMA stream.
+  Result DialAndBind(TransportProtocol protocol, const std::string& host, uint16_t port, uint64_t budget,
+                     const ChunkServerTarget& expected, ChunkServerTarget* observed, kytestore_rdma_params_t params) {
+    PhotonWireIO::Deadline deadline(budget);
+    std::unique_ptr<photon::net::ISocketClient> client(ChunkSocket::Client(protocol, params));
+    if (!client) return ClientTransport::Error();
+    client->timeout(budget);
+    std::unique_ptr<photon::net::ISocketStream> socket(
+        client->connect(photon::net::EndPoint(photon::net::IPAddr(host.c_str()), port)));
+    if (!socket) return ClientTransport::Error();
+    ChunkServerTarget actual;
+    kytestore_rdma_qp_info_t negotiated{};
+    kytestore_rdma_qp_info_t* report = nullptr;
+#ifdef KYTE_ENABLE_RDMA
+    if (protocol == TransportProtocol::kRDMA && rdma::ReportsPlan(socket.get())) report = &negotiated;
+#endif
+    auto result = PhotonWireIO::BindTarget(socket.get(), source, expected.Empty() ? bound_target : expected, actual,
+                                           deadline, report);
+    if (observed) *observed = actual;
+    if (!result.ok()) return result;
+    failed_rdma_stream = false;
+    transport = protocol;
+    qp = negotiated;
+    bound_target = std::move(actual);
+    explicitly_bound = expected.Valid();
+    dialer = std::move(client);
+    stream = std::move(socket);
+    return {};
+  }
   bool IdleDisconnected(uint64_t now) const {
     if (!stream) return true;
     if (!last_request_us || now - last_request_us < ClientOptions::kIdlePeerProbeUs) return false;
@@ -117,6 +150,28 @@ struct ChunkServerClient::Impl {
                           "large client IO: op=%llu chunk=%llu bytes=%llu exceeds soft limit 16 MiB; hard limit 64 MiB "
                           "must not be exceeded",
                           (unsigned long long)op, (unsigned long long)id, (unsigned long long)length);
+    std::array<iovec, ClientOptions::kMaxAppendBatch + 1> vectors{};
+    vectors[0] = {request.data(), request.size()};
+    for (size_t i = 0; i < input.size(); ++i) vectors[i + 1] = {const_cast<char*>(input[i].data()), input[i].size()};
+    std::span<iovec> outgoing(vectors.data(), 1 + input.size());
+#ifdef KYTE_ENABLE_RDMA
+    // A string-returning Read publishes its temporary destination only after the final CRC passes.
+    std::string read_storage;
+    rdma::Exposure exposure;
+    if (transport == TransportProtocol::kRDMA && source == RequestOrigin::Sdk &&
+        (op == Operation::Read || op == Operation::Append) && rdma::Eligible(socket, length, op == Operation::Append)) {
+      iovec single{direct, size_t(length)};
+      if (op == Operation::Read && !direct && destination.empty()) {
+        read_storage.resize(length);
+        direct = single.iov_base = read_storage.data();
+      }
+      const auto buffers = op == Operation::Append ? std::span<const iovec>(outgoing.subspan(1))
+                           : destination.empty()   ? std::span<const iovec>(&single, 1)
+                                                   : destination;
+      if (exposure.Prepare(socket, buffers, op == Operation::Append))
+        FrameCodec::SetDirectCount(request, exposure.count);
+    }
+#endif
     {
       ClientStageScope checksum(trace, KYTESTORE_CLIENT_REQUEST_CRC);
       if (trace) {
@@ -126,9 +181,17 @@ struct ChunkServerClient::Impl {
                                          trace ? trace->Time(KYTESTORE_CLIENT_REQUEST_CRC_WORK) : nullptr))
         return {Code::kDeadlineExceeded, "CRC deadline before send; not sent"};
     }
-    std::array<iovec, ClientOptions::kMaxAppendBatch + 1> vectors{};
-    vectors[0] = {request.data(), request.size()};
-    for (size_t i = 0; i < input.size(); ++i) vectors[i + 1] = {const_cast<char*>(input[i].data()), input[i].size()};
+
+#ifdef KYTE_ENABLE_RDMA
+    rdma::Descriptor::Bytes descriptor;
+    std::array<iovec, 2> control;
+    if (exposure.count) {
+      exposure.Encode(request, descriptor);
+      control = {vectors.front(), iovec{descriptor.data(), rdma::Descriptor::Size(exposure.count)}};
+      outgoing = control;
+      exposure.Publish();
+    }
+#endif
     Header response{};
     const bool mutation = op != Operation::Read && op != Operation::Info && op != Operation::Inventory &&
                           op != Operation::OpenReplica && op != Operation::ReplicaInfo;
@@ -139,7 +202,7 @@ struct ChunkServerClient::Impl {
       }
       bool sent = false;
       KYTE_APPEND_PROBE(op == Operation::Append, Sending, id, offset, 0, 0, 0, 0);
-      if (!PhotonWireIO::SendV(socket, vectors.data(), input.size() + 1, deadline, nullptr, &sent)) {
+      if (!PhotonWireIO::SendV(socket, outgoing.data(), outgoing.size(), deadline, nullptr, &sent)) {
         auto result = ClientTransport::Error(sent, mutation);
         if (!sent && result.transport_errno == ETIMEDOUT) {
           result.code = Code::kDeadlineExceeded;
@@ -151,7 +214,10 @@ struct ChunkServerClient::Impl {
     }
     KYTE_APPEND_PROBE(op == Operation::Append, Sent, id, offset, 0, 0, 0, 0);
     if (FrameCodec::OneWay(request)) return {};
-    // Only a fully transmitted mutation can use this shared receipt window. Never extend admission or send.
+      // Only a fully transmitted mutation can use this shared receipt window. Never extend admission or send.
+#ifdef KYTE_ENABLE_RDMA
+    const auto send_deadline = deadline;
+#endif
     if (receipt_deadline_us) deadline = PhotonWireIO::Deadline(PhotonWireIO::Deadline::Until(receipt_deadline_us));
     {
       ClientStageScope wait(trace, KYTESTORE_CLIENT_RESPONSE_WAIT);
@@ -161,6 +227,21 @@ struct ChunkServerClient::Impl {
         return result;
       }
     }
+#ifdef KYTE_ENABLE_RDMA
+    if (op == Operation::Append && exposure.count && response == FrameCodec::RequestInlineHeader(request)) {
+      // CS declined direct placement before dispatch. Supply the body of the outstanding request exactly once.
+      if (send_deadline.Expired()) {
+        DropFailedStream();
+        return {Code::kDeadlineExceeded, "inline append body deadline expired before storage dispatch"};
+      }
+      if (!PhotonWireIO::SendV(socket, vectors.data() + 1, input.size(), send_deadline) ||
+          !PhotonWireIO::ReceiveHeader(socket, response, deadline)) {
+        auto result = ClientTransport::Error(true, true);
+        DropFailedStream();
+        return result;
+      }
+    }
+#endif
     KYTE_APPEND_PROBE(op == Operation::Append, Header, id, offset, 0, 0, 0, 0);
     const auto code = FrameCodec::Decode(response, HeaderSlot::OperationOrStatus),
                bytes = FrameCodec::Decode(response, HeaderSlot::Length);
@@ -192,17 +273,50 @@ struct ChunkServerClient::Impl {
     }
     auto verify = [&]() -> Result {
       if (FrameCodec::Decode(response, HeaderSlot::Crc) == crc) {
+#ifdef KYTE_ENABLE_RDMA
+        exposure.Confirm();
+#endif
         ChunkWireTrace::ResponseComplete(socket);
         return {};
       }
       DropFailedStream();
       return NormalizeTransport({Code::kCrcFailed, "RPC response CRC32C mismatch", true, mutation});
     };
+    auto finish_read = [&] {
+      auto result = verify();
+#ifdef KYTE_ENABLE_RDMA
+      if (result.ok() && !read_storage.empty()) output = std::move(read_storage);
+#endif
+      return result;
+    };
     ClientStageScope receive(trace, KYTESTORE_CLIENT_RESPONSE_BODY);
+#ifdef KYTE_ENABLE_RDMA
+    if (!code && op == Operation::Read &&
+        FrameCodec::Decode(response, HeaderSlot::Offset) == FrameCodec::kDirectReadComplete) {
+      if (!exposure.count) {
+        DropFailedStream();
+        return NormalizeTransport({Code::kProtocolError, "unexpected direct read completion", true});
+      }
+      Header checked = response;
+      if (!PhotonWireIO::Checksum(
+              checked, exposure.count,
+              [&](size_t i) {
+                const auto& range = exposure.ranges[i];
+                return std::string_view(reinterpret_cast<const char*>(range.address), range.length);
+              },
+              deadline, nullptr, trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
+        auto result = ClientTransport::Error(true);
+        DropFailedStream();
+        return result;
+      }
+      crc = FrameCodec::Decode(checked, HeaderSlot::Crc);
+      return finish_read();
+    }
+#endif
     if (!code && op == Operation::Read && !destination.empty()) {
       while (!destination.empty()) {
         std::array<iovec, 64> batch;
-        const auto count = std::min(batch.size(), destination.size());
+        const auto count = DisjointPrefix(destination.first(std::min(batch.size(), destination.size())));
         std::copy_n(destination.begin(), count, batch.begin());
         if (!PhotonWireIO::ReceiveV(socket, batch.data(), count, deadline, &crc, nullptr,
                                     trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
@@ -222,7 +336,7 @@ struct ChunkServerClient::Impl {
         DropFailedStream();
         return result;
       }
-      return verify();
+      return finish_read();
     }
     // Receive the small receipt separately; successful Appends allocate no response body.
     std::array<unsigned char, kMaxAppendPrefix> metadata;
@@ -311,79 +425,64 @@ ChunkServerClient::ChunkServerClient(RequestOrigin source) : impl_(std::make_uni
 ChunkServerClient::~ChunkServerClient() { Close(); }
 Result ChunkServerClient::Connect(const std::string& host, uint16_t port, uint64_t timeout,
                                   const ChunkServerTarget& expected, ChunkServerTarget* observed) {
-  return Connect({host, port}, KYTESTORE_PREFER_TCP, timeout, expected, observed);
+  return Connect({host, port}, TransportProtocol::kTCP, timeout, expected, observed);
 }
-Result ChunkServerClient::Connect(const ChunkServerEndpoint& endpoint, kytestore_transport_preference_t preference,
-                                  uint64_t timeout, const ChunkServerTarget& expected, ChunkServerTarget* observed) {
+Result ChunkServerClient::Connect(const ChunkServerEndpoint& endpoint, TransportProtocol transport_protocol,
+                                  uint64_t timeout, const ChunkServerTarget& expected, ChunkServerTarget* observed,
+                                  kytestore_rdma_params_t params) {
   if (SystemUtil::ThreadId() != impl_->owner || !timeout || timeout > ClientOptions::kMaxTimeoutUs ||
       !endpoint.HasPort() || (!expected.Empty() && !expected.Valid()) ||
-      (preference != KYTESTORE_PREFER_TCP && preference != KYTESTORE_PREFER_RDMA))
+      (transport_protocol != TransportProtocol::kTCP && transport_protocol != TransportProtocol::kRDMA))
     return {Code::kInvalidArgument, "invalid data connection options"};
   photon::scoped_lock guard(impl_->lock);
   PhotonWireIO::Deadline total(timeout);
   impl_->stream.reset();
   impl_->dialer.reset();
   impl_->timeout = timeout;
-  const bool recovering = impl_->failed_rdma_stream && endpoint.port && preference == KYTESTORE_PREFER_RDMA &&
+  const bool recovering = impl_->failed_rdma_stream && endpoint.port &&
+                          transport_protocol == TransportProtocol::kRDMA &&
                           (expected.Empty() || expected == impl_->bound_target);
-  const bool rdma_first = preference == KYTESTORE_PREFER_RDMA && !recovering;
-  const auto first = rdma_first ? ChunkTransport::Rdma : ChunkTransport::Tcp;
-  const auto other = rdma_first ? ChunkTransport::Tcp : ChunkTransport::Rdma;
-  Result failure{Code::kUnavailable, "preferred transport is not advertised"};
+  const auto first = recovering ? TransportProtocol::kTCP : transport_protocol;
+  const auto other = first == TransportProtocol::kTCP ? TransportProtocol::kRDMA : TransportProtocol::kTCP;
+  Result failure{Code::kUnavailable, transport_protocol == TransportProtocol::kRDMA ? "RDMA port is not advertised"
+                                                                                    : "TCP port is not advertised"};
   // No application frame has been sent. Each candidate must bind the expected disk using its own stream.
   // Reserve half the remaining deadline for the other port if both are advertised.
   for (auto kind : {first, other}) {
-    const uint16_t port = kind == ChunkTransport::Rdma ? endpoint.rdma_port : endpoint.port;
+    const uint16_t port = kind == TransportProtocol::kRDMA ? endpoint.rdma_port : endpoint.port;
     if (!port) continue;
     const auto left = total.Remaining();
     if (!left) return PhotonWireIO::Deadline::Rejected();
     const auto budget = kind == first && endpoint.port && endpoint.rdma_port ? std::max<uint64_t>(left / 2, 1) : left;
-    if (recovering && kind == first)
-      LOG(WARNING, (logging::Fields{std::nullopt, expected.node_id, expected.disk_id}),
-          "chunk_transport_fallback from=RDMA to=TCP host=%s port=%u reason=previous RDMA data stream failed",
-          endpoint.ip.c_str(), unsigned(port));
-    if (kind == other)
-      LOG(WARNING, (logging::Fields{std::nullopt, expected.node_id, expected.disk_id}),
-          "chunk_transport_fallback from=%s to=%s host=%s port=%u node=%s disk=%s reason=%s", ChunkSocket::Name(first),
-          ChunkSocket::Name(other), endpoint.ip.c_str(), unsigned(port), expected.node_id.c_str(),
-          expected.disk_id.c_str(), failure.message.c_str());
-    PhotonWireIO::Deadline attempt(budget);
-    std::unique_ptr<photon::net::ISocketClient> dialer(ChunkSocket::Client(kind));
-    if (!dialer) {
-      failure = ClientTransport::Error();
+    auto result = impl_->DialAndBind(kind, endpoint.ip, port, budget, expected, observed, params);
+    if (kind != transport_protocol) {
+      const auto& target = result.ok() ? impl_->bound_target : expected;
+      const char* reason = recovering ? "previous RDMA data stream failed" : failure.message.c_str();
+      LOG(WARNING, (logging::Fields{std::nullopt, target.node_id, target.disk_id}),
+          "chunk_transport_fallback from=%s to=%s host=%s port=%u status=%s reason=%s",
+          ChunkSocket::Name(transport_protocol), ChunkSocket::Name(kind), endpoint.ip.c_str(), unsigned(port),
+          CodeName(result.code), reason);
+    }
+    if (!result.ok()) {
+      failure = std::move(result);
       continue;
     }
-    dialer->timeout(budget);
-    std::unique_ptr<photon::net::ISocketStream> stream(
-        dialer->connect(photon::net::EndPoint(photon::net::IPAddr(endpoint.ip.c_str()), port)));
-    if (!stream) {
-      failure = ClientTransport::Error();
-      continue;
-    }
-    ChunkServerTarget actual;
-    failure = PhotonWireIO::BindTarget(stream.get(), impl_->source, expected.Empty() ? impl_->bound_target : expected,
-                                       actual, attempt);
-    if (observed) *observed = actual;
-    if (!failure.ok()) continue;
-    LOG(INFO, (logging::Fields{std::nullopt, actual.node_id, actual.disk_id}),
+    LOG(INFO, (logging::Fields{std::nullopt, impl_->bound_target.node_id, impl_->bound_target.disk_id}),
         "chunk_transport_connected transport=%s host=%s port=%u", ChunkSocket::Name(kind), endpoint.ip.c_str(),
         unsigned(port));
-    impl_->failed_rdma_stream = false;
-    impl_->transport = kind;
-    impl_->bound_target = std::move(actual);
-    impl_->explicitly_bound = expected.Valid();
-    impl_->dialer = std::move(dialer);
-    impl_->stream = std::move(stream);
     return {};
   }
   return failure;
 }
 bool ChunkServerClient::IdleDisconnected() const {
   const bool lost = impl_->IdleDisconnected(SystemUtil::MonotonicMicros());
-  if (lost && impl_->stream && impl_->transport == ChunkTransport::Rdma) impl_->failed_rdma_stream = true;
+  if (lost && impl_->stream && impl_->transport == TransportProtocol::kRDMA) impl_->failed_rdma_stream = true;
   return lost;
 }
 bool ChunkServerClient::FailedRdmaStream() const { return impl_->failed_rdma_stream; }
+kytestore_rdma_qp_info_t ChunkServerClient::RdmaParams() const {
+  return impl_->stream ? impl_->qp : kytestore_rdma_qp_info_t{};
+}
 Result ChunkServerClient::SetTimeout(uint64_t timeout) {
   if (kytestore::SystemUtil::ThreadId() != impl_->owner || timeout == 0 || timeout > ClientOptions::kMaxTimeoutUs)
     return {Code::kInvalidArgument, "client owner/timeout"};

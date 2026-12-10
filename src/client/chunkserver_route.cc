@@ -84,7 +84,7 @@ Result ChunkServerRoute::Connect(ChunkServerClient& rpc, uint64_t& bound, Deadli
     // Reserve time for a fresh lookup and dial even when a stale endpoint accepts TCP but never replies.
     const uint32_t slots = resolve_ && !retried_lookup ? limit_ - failures_ + 1 : 1;
     const auto timeout = std::clamp(left / slots, uint64_t{1}, ClientOptions::kMaxTimeoutUs);
-    result = rpc.Connect(endpoint, preference_, timeout, expected, &actual);
+    result = rpc.Connect(endpoint, transport_protocol_, timeout, expected, &actual, rdma_);
     if (generation != generation_) {
       rpc.Close();
       continue;

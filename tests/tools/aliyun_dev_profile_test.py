@@ -278,6 +278,7 @@ class DevProfileTest(unittest.TestCase):
                 Path(name + "-read.json").write_text(json.dumps({"jobs": [job]}))
             save_sample(4096)
             self.assertEqual(sdk_transport.fio_sample(name, 4096, 4096, "read", "RDMA", {})["p99_us"], 2)
+            self.assertEqual(run.call_args.kwargs["env"]["KYTE_TRANSPORT_PROTOCOL"], "RDMA")
             self.assertEqual(run.call_args.kwargs["env"]["KYTE_CHUNK_WIRE_TRACE_EVERY"], "0")
             with self.assertRaisesRegex(RuntimeError, "missing complete"):
                 sdk_transport.fio_sample(name, 4096, 4096, "read", "RDMA", {}, trace=True)

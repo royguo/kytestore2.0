@@ -11,6 +11,9 @@
 #include "common/fault_injection.h"
 #include "protocol/chunk_pages.h"
 #include "transport/chunk_wire_trace.h"
+#ifdef KYTE_ENABLE_RDMA
+#include "transport/rdma/direct.h"
+#endif
 #include "transport/photon_chunk.h"
 #include "ut/common/chunk_instance.h"
 #include "ut/common/memory_chunk_fs.h"
@@ -37,7 +40,35 @@ static uint64_t Number(std::string_view row, std::string_view field) {
   return n;
 }
 
-static void TraceData(PhotonChunkClient& lane, bool loopback) {
+static void CheckConnect(PhotonChunkClient& lane, const ChunkServerEndpoint& endpoint, TransportProtocol requested,
+                         const ChunkServerTarget& disk, const char* attempted, std::string_view reason = {},
+                         bool succeeds = true) {
+  StderrCapture capture;
+  const auto result = lane.Connect(endpoint, requested, kTimeout, disk);
+  const auto log = capture.Finish();
+  assert(result.ok() == succeeds);
+  if (reason.empty()) {
+    assert(log.find("chunk_transport_fallback ") == log.npos);
+  } else {
+    const auto row = WireRow(log, "chunk_transport_fallback ");
+    const auto start = log.rfind('\n', log.find("chunk_transport_fallback "));
+    assert(log.compare(start == log.npos ? 0 : start + 1, 9, "[WARNING ") == 0);
+    const auto from = requested == TransportProtocol::kRDMA ? "RDMA" : "TCP";
+    assert(row.starts_with(std::string("chunk_transport_fallback from=") + from + " to=" + attempted + " "));
+    assert(row.find(" host=" + endpoint.ip + " ") != row.npos);
+    assert(Number(row, " port=") == (std::string_view(attempted) == "TCP" ? endpoint.port : endpoint.rdma_port));
+    assert(row.find(std::string(" status=") + client::CodeName(result.code) + " reason=" + std::string(reason)) !=
+           row.npos);
+  }
+  if (succeeds) {
+    assert(WireRow(log, "chunk_transport_connected ")
+               .starts_with(std::string("chunk_transport_connected transport=") + attempted + " "));
+  } else {
+    assert(log.find("chunk_transport_connected ") == log.npos);
+  }
+}
+
+static void TraceData(PhotonChunkClient& lane, bool loopback, const wire::rdma::QueuePairPlan* expected = nullptr) {
   constexpr size_t bytes = 1U << 20;
   assert(lane.Create(2).ok());
   const auto uid = ObservedUid(lane, 2);
@@ -52,8 +83,20 @@ static void TraceData(PhotonChunkClient& lane, bool loopback) {
   assert(lane.ReadInto(2, 0, 1, read.data()).ok());
   tracing::Context::ExchangeCallerTrace({1004, 0, 0});
   assert(lane.ReadInto(2, 0, 1, read.data()).ok());
+  tracing::Context::ExchangeCallerTrace({1005, 0, 1});
+  assert(lane.Append(2, uid, bytes, std::string_view(payload).substr(0, 4096)).ok());
+  tracing::Context::ExchangeCallerTrace({1006, 0, 1});
+  assert(lane.ReadInto(2, bytes, 4096, read.data()).ok());
   tracing::Context::ExchangeCallerTrace(prior);
   const auto log = capture.Finish();
+  if (loopback) {
+    for (auto id : {"rpc_wire wire_id=1005 side=cs ", "rpc_wire wire_id=1006 side=cs "}) {
+      auto row = WireRow(log, id);
+      assert(Number(row, " verbs_direct_bytes=") == 0);
+      assert(Number(row, " verbs_staged_tx_bytes=") + Number(row, " verbs_staged_rx_bytes=") >= 4096);
+    }
+    if (std::getenv("KYTE_TEST_REPORT_DIRECT")) std::fputs(log.c_str(), stdout);
+  }
   const auto write_cs = WireRow(log, "rpc_wire wire_id=1001 side=cs ");
   const auto read_cs = WireRow(log, "rpc_wire wire_id=1002 side=cs ");
   const auto write_client = WireRow(log, "rpc_wire wire_id=1001 side=client ");
@@ -64,6 +107,29 @@ static void TraceData(PhotonChunkClient& lane, bool loopback) {
     assert(Number(row, " sndbuf_bytes=") > 0 && Number(row, " rcvbuf_bytes=") > 0);
   }
   assert(log.find("wire_id=1003 ") == log.npos && log.find("wire_id=1004 ") == log.npos);
+  assert(Number(write_cs, " tag=") == Number(write_client, " tag="));
+  assert(Number(read_cs, " tag=") == Number(read_client, " tag="));
+  if (loopback && !std::getenv("KYTE_TEST_LEGACY_VERBS")) {
+    assert(Number(write_cs, " verbs_direct_bytes=") == bytes && Number(read_cs, " verbs_direct_bytes=") == bytes);
+    constexpr auto pages = (bytes + protocol::kPayloadBytes - 1) / protocol::kPayloadBytes;
+    const auto read_sge = Number(write_cs, " qp_read_sge="), write_sge = Number(read_cs, " qp_write_sge=");
+    const auto write_wr = Number(write_cs, " verbs_read_wr="), read_wr = Number(read_cs, " verbs_write_wr=");
+    const auto posts = [](size_t width) {
+      constexpr auto batch = wire::rdma::kPlacementPages;
+      return (pages / batch) * ((batch + width - 1) / width) + (pages % batch + width - 1) / width;
+    };
+    assert(write_wr == posts(read_sge) && read_wr == posts(write_sge));
+    if (expected) {
+      assert(read_sge == expected->read_sge && write_sge == expected->write_sge);
+      assert(Number(write_cs, " qp_read_depth=") == expected->read_depth);
+      assert(Number(read_cs, " qp_write_depth=") == expected->write_depth);
+    }
+    for (auto row : {write_cs, read_cs, write_client, read_client}) {
+      assert(Number(row, " verbs_staged_tx_bytes=") < 256 && Number(row, " verbs_staged_rx_bytes=") < 256);
+      assert(Number(row, " verbs_data_tx=") <= 1);
+    }
+    return;
+  }
   assert(Number(write_cs, " rx_bytes=") == bytes && Number(write_cs, " rx_max_iov=") == 64);
   assert(Number(write_client, " tx_bytes=") == bytes + wire::Header{}.size());
   assert(Number(write_client, " rx_bytes=") == Number(write_cs, " tx_bytes="));
@@ -113,7 +179,7 @@ static void ConcurrentIO(const ChunkServerEndpoint& route) {
     auto* thread = photon::thread_create11([&, i] {
       PhotonChunkClient lane;
       const uint64_t id = 100 + i;
-      assert(lane.Connect({route.ip, 0, route.rdma_port}, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+      assert(lane.Connect({route.ip, 0, route.rdma_port}, TransportProtocol::kRDMA, kTimeout, target).ok());
       assert(lane.Create(id).ok());
       const auto uid = ObservedUid(lane, id);
       size_t offset = 0;
@@ -142,7 +208,7 @@ static void AppendAtDisconnect(const ChunkServerEndpoint& route, PhotonChunkClie
   if (reply_segment) assert(setenv("KYTE_TEST_VERBS_REPLY_SEGMENT", std::to_string(reply_segment).c_str(), 1) == 0);
   const ChunkServerEndpoint rdma{route.ip, 0, route.rdma_port};
   PhotonChunkClient writer;
-  assert(writer.Connect(rdma, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+  assert(writer.Connect(rdma, TransportProtocol::kRDMA, kTimeout, target).ok());
   assert(unsetenv("KYTE_TEST_VERBS_REPLY_SEGMENT") == 0);
   const std::string value = "verify";
   assert(setenv("KYTE_TEST_VERBS_CLOSE_AFTER_REPLY", corrupt ? "corrupt" : "close", 1) == 0);
@@ -158,10 +224,74 @@ static void AppendAtDisconnect(const ChunkServerEndpoint& route, PhotonChunkClie
   std::string output;
   assert(observer.GetInfo(id, info).ok() && info.length == value.size());
   assert(observer.Read(id, 0, value.size(), output).ok() && output == value);
-  assert(writer.Connect(rdma, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+  assert(writer.Connect(rdma, TransportProtocol::kRDMA, kTimeout, target).ok());
   assert(writer.Read(id, 0, value.size(), output).ok() && output == value);
 }
 
+#ifdef KYTE_ENABLE_RDMA
+void DirectPayloadCases(const ChunkServerEndpoint&, PhotonChunkClient&);
+void DirectSpdkCases();
+void SdkQueuePairCases();
+static void QueuePairCases() {
+  using namespace wire::rdma;
+  const auto exercise = [](QueuePairOptions options, QueuePairPlan expected,
+                           std::initializer_list<std::pair<const char*, const char*>> device,
+                           kytestore_rdma_params_t sdk = {}) {
+    for (auto [key, value] : device) assert(setenv(key, value, 1) == 0);
+    {
+      storage_fixture::MemoryFS fs;
+      MemoryLocalKV kv;
+      LocalChunkStore store(kv, fs);
+      PhotonChunkServerOptions config;
+      config.node_id = target.node_id;
+      config.disk_id = target.disk_id;
+      config.listen_mode = ChunkListenerMode::Rdma;
+      config.rdma_qp = options;
+      config.admission.read.mib_per_second = config.admission.write.mib_per_second = 0;
+      PhotonChunkServer server(store, config);
+      assert(server.Start().ok());
+      PhotonChunkClient lane;
+      StderrCapture capture;
+      assert(
+          lane.Connect({"127.0.0.1", 0, server.rdma_port()}, TransportProtocol::kRDMA, kTimeout, target, nullptr, sdk)
+              .ok());
+      const auto applied = lane.RdmaParams();
+      assert(applied.read_sge == expected.read_sge && applied.write_sge == expected.write_sge &&
+             applied.read_depth == expected.read_depth && applied.write_depth == expected.write_depth);
+      const auto log = capture.Finish();
+      auto config_row = WireRow(log, "rdma_qp_config ");
+      assert(Number(config_row, " configured_max_sge=") == options.max_sge);
+      assert(Number(config_row, " configured_direct_depth=") == options.direct_depth);
+      assert(Number(config_row, " sdk_max_sge=") == sdk.max_sge &&
+             Number(config_row, " sdk_direct_depth=") == sdk.direct_depth);
+      assert(Number(config_row, " qp_read_depth=") == expected.read_depth);
+      if (std::getenv("KYTE_TEST_REPORT_DIRECT")) std::fputs(log.c_str(), stdout);
+      TraceData(lane, true, &expected);
+    }
+    for (auto [key, value] : device) unsetenv(key);
+  };
+  // On a wide NIC, one WR covers the whole block. A READ-limited NIC or peer gets independent direction limits.
+  exercise({}, {64, 64, 1, 1}, {{"KYTE_TEST_WRITE_SGE", "128"}, {"KYTE_TEST_READ_SGE", "128"}});
+  exercise({}, {8, 32, 8, 2},
+           {{"KYTE_TEST_WRITE_SGE", "32"}, {"KYTE_TEST_READ_SGE", "8"}, {"KYTE_TEST_READ_DEPTH", "64"}});
+  exercise({}, {1, 16, 12, 4},
+           {{"KYTE_TEST_READ_SGE", "1"}, {"KYTE_TEST_READ_DEPTH", "32"}, {"KYTE_TEST_RESPONDER_DEPTH", "12"}});
+  exercise({}, {1, 16, 3, 4},
+           {{"KYTE_TEST_READ_SGE", "1"}, {"KYTE_TEST_READ_DEPTH", "64"}, {"KYTE_TEST_RTS_DEPTH", "3"}});
+  exercise({}, {1, 16, 6, 4}, {{"KYTE_TEST_READ_SGE", "1"}, {"KYTE_TEST_READ_DEPTH", "64"}, {"KYTE_TEST_CQE", "20"}});
+  exercise({}, {1, 16, 2, 2}, {{"KYTE_TEST_READ_SGE", "1"}, {"KYTE_TEST_READ_DEPTH", "64"}, {"KYTE_TEST_SQ_WR", "7"}});
+  // An entry rejected at allocation can be retried at a smaller capacity and still complete direct I/O.
+  exercise({}, {8, 8, 2, 2}, {{"KYTE_TEST_CREATE_SGE", "8"}});
+  exercise({}, {1, 16, 4, 4},
+           {{"KYTE_TEST_READ_SGE", "1"}, {"KYTE_TEST_READ_DEPTH", "64"}, {"KYTE_TEST_CREATE_CQE", "18"}});
+  // Overrides can lower or raise the automatic target. Drive slot 63 through post and completion.
+  exercise({7, 0}, {7, 7, 4, 10}, {});
+  exercise({0, 2}, {16, 16, 2, 2}, {});
+  exercise({8, 6}, {4, 4, 3, 6}, {{"KYTE_TEST_READ_DEPTH", "16"}, {"KYTE_TEST_RTS_DEPTH", "3"}}, {4, 12});
+  exercise({7, 0}, {7, 7, 2, 2}, {}, {UINT32_MAX, 2});
+  exercise({128, 128}, {1, 16, 64, 64}, {{"KYTE_TEST_READ_SGE", "1"}, {"KYTE_TEST_READ_DEPTH", "128"}});
+}
+#endif
 static void Exercise(bool loopback) {
   storage_fixture::MemoryFS fs;
   MemoryLocalKV kv;
@@ -178,10 +308,16 @@ static void Exercise(bool loopback) {
   assert((server.rdma_port() != 0) == loopback);
   const ChunkServerEndpoint route{"127.0.0.1", server.port(), server.rdma_port()};
   PhotonChunkClient tcp, reader;
-  assert(tcp.Connect(route, KYTESTORE_PREFER_TCP, kTimeout, target).ok());
-  assert(reader.Connect(route, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+  CheckConnect(tcp, route, TransportProtocol::kTCP, target, "TCP");
+  if (loopback)
+    CheckConnect(reader, route, TransportProtocol::kRDMA, target, "RDMA");
+  else
+    CheckConnect(reader, route, TransportProtocol::kRDMA, target, "TCP", "RDMA port is not advertised");
   assert(server.GetConnectionStats().active == 2 && server.GetConnectionStats().rdma_active == unsigned(loopback));
   TraceData(reader, loopback);
+#ifdef KYTE_ENABLE_RDMA
+  if (loopback && !std::getenv("KYTE_TEST_LEGACY_VERBS")) DirectPayloadCases(route, tcp);
+#endif
   assert(tcp.Create(1).ok());
   const auto uid = ObservedUid(tcp, 1);
   assert(tcp.Append(1, uid, 0, "shared").ok());
@@ -196,27 +332,33 @@ static void Exercise(bool loopback) {
   photon::net::EndPoint unused;
   assert(reserved->getsockname(unused) == 0);
   PhotonChunkClient fallback;
-  assert(fallback.Connect({route.ip, route.port, unused.port}, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+  CheckConnect(fallback, {route.ip, route.port, unused.port}, TransportProtocol::kRDMA, target, "TCP", "transport: ");
   assert(fallback.Read(1, 0, 11, output).ok() && output == "shared disk");
   assert(server.GetConnectionStats().rdma_active == unsigned(loopback));
-  assert(!fallback.Connect({route.ip, 0, unused.port}, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
-  assert(!fallback.Connect({}, KYTESTORE_PREFER_TCP, kTimeout, target).ok());
+  assert(!fallback.Connect({route.ip, 0, unused.port}, TransportProtocol::kRDMA, kTimeout, target).ok());
+  assert(!fallback.Connect({}, TransportProtocol::kTCP, kTimeout, target).ok());
+  CheckConnect(fallback, {route.ip, unused.port, unused.port}, TransportProtocol::kRDMA, target, "TCP",
+               "transport: ", false);
   if (loopback) {
+    CheckConnect(fallback, {route.ip, unused.port, route.rdma_port}, TransportProtocol::kTCP, target, "RDMA",
+                 "transport: ");
+    assert(fallback.Read(1, 0, 11, output).ok() && output == "shared disk");
     options.listen_mode = ChunkListenerMode::Rdma;
     options.disk_id = "second";
     options.connections.rdma_buffer_budget_bytes = wire::rdma::kRegisteredBytes;
     PhotonChunkServer only(store, options);
     assert(only.Start().ok() && !only.port() && only.rdma_port());
     const ChunkServerTarget second{options.node_id, options.disk_id};
-    assert(fallback.Connect({route.ip, 0, only.rdma_port()}, KYTESTORE_PREFER_TCP, kTimeout, second).ok());
+    CheckConnect(fallback, {route.ip, 0, only.rdma_port()}, TransportProtocol::kTCP, second, "RDMA",
+                 "TCP port is not advertised");
     assert(only.GetConnectionStats().rdma_active == 1);
     PhotonChunkClient excess;
-    assert(!excess.Connect({route.ip, 0, only.rdma_port()}, KYTESTORE_PREFER_RDMA, kTimeout, second).ok());
+    assert(!excess.Connect({route.ip, 0, only.rdma_port()}, TransportProtocol::kRDMA, kTimeout, second).ok());
     assert(only.GetConnectionStats().memory_rejections == 1);
     // A reachable RDMA port bound to a different disk must never receive the application request.
-    assert(fallback.Connect({route.ip, route.port, only.rdma_port()}, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+    assert(fallback.Connect({route.ip, route.port, only.rdma_port()}, TransportProtocol::kRDMA, kTimeout, target).ok());
     assert(fallback.Read(1, 0, 6, output).ok() && output == "shared");
-    assert(!fallback.Connect({route.ip, 0, only.rdma_port()}, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+    assert(!fallback.Connect({route.ip, 0, only.rdma_port()}, TransportProtocol::kRDMA, kTimeout, target).ok());
     only.Stop();
     options.listen_mode = ChunkListenerMode::Both;
     options.rdma_port = unused.port;
@@ -239,7 +381,7 @@ static void Exercise(bool loopback) {
   if (loopback) {
     const auto before = server.GetConnectionStats().rdma_accepted;
     assert(reader.FailedRdmaStream());
-    assert(reader.Connect(route, KYTESTORE_PREFER_RDMA, kTimeout, target).ok());
+    CheckConnect(reader, route, TransportProtocol::kRDMA, target, "TCP", "previous RDMA data stream failed");
     assert(!reader.FailedRdmaStream() && server.GetConnectionStats().rdma_accepted == before);
     const auto prior = server.GetConnectionStats();
     auto recovered_read = std::async(std::launch::async, [route, uid] {
@@ -248,7 +390,7 @@ static void Exercise(bool loopback) {
       options.host = route.ip;
       options.port = route.port;
       options.rdma_port = route.rdma_port;
-      options.transport_preference = KYTESTORE_PREFER_RDMA;
+      options.transport_protocol = TransportProtocol::kRDMA;
       options.max_connections = 1;
       std::unique_ptr<client::ClientCore> core;
       assert(client::ClientCore::Open(options, core).ok());
@@ -322,9 +464,19 @@ static void HandshakeFailures() {
 static void NativeEdges() {
   using namespace wire::rdma;
   Peer peer;
-  auto hello = Handshake();
+  auto hello = Handshake(kPush | kPull, {7, 3});
   auto bytes = std::span(reinterpret_cast<const unsigned char*>(hello.data()), sizeof(hello));
-  assert(peer.Decode(bytes) && !peer.Decode(bytes.first(4)));
+  assert(peer.Decode(bytes) && peer.modes == (kPush | kPull) && peer.tuning && peer.params.max_sge == 7 &&
+         peer.params.direct_depth == 3);
+  assert(peer.Decode(bytes.first(20)) && peer.modes == (kPush | kPull) && !peer.tuning && !peer.params.max_sge);
+  hello[5] = 0;
+  assert(peer.Decode(bytes) && !peer.tuning && !peer.params.direct_depth && peer.modes == (kPush | kPull));
+  kytestore_rdma_qp_info_t qp{};
+  assert(UnpackPlan(PackPlan({0, 64, 0, 64}), qp) && !qp.read_depth && qp.write_sge == 64 && qp.write_depth == 64);
+  assert(!UnpackPlan(0, qp) && !UnpackPlan(PackPlan({2, 3, 0, 3}), qp) && !UnpackPlan(PackPlan({0, 3, 0, 65}), qp));
+  auto merged = QueuePairOptions{16, 4}.ForPeer({32, 2});
+  assert(merged.max_sge == 16 && merged.direct_depth == 2);
+  assert(peer.Decode(bytes.first(12)) && !peer.modes && !peer.Decode(bytes.first(4)));
   hello[0] = 0;
   assert(!peer.Decode(bytes));
   HandshakeFailures();
@@ -406,6 +558,23 @@ static void NativeEdges() {
 }
 #endif
 int Entry(int argc, char** argv) {
+#ifdef KYTE_ENABLE_RDMA
+  if (argc == 2 && (std::string_view(argv[1]) == "qp-auto" || std::string_view(argv[1]) == "sdk-probe")) {
+    assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) == 0);
+    if (std::string_view(argv[1]) == "qp-auto")
+      QueuePairCases();
+    else
+      SdkQueuePairCases();
+    return photon::fini();
+  }
+#endif
+#if defined(KYTE_ENABLE_RDMA) && defined(KYTE_HAS_SPDK)
+  if (argc == 2 && std::string_view(argv[1]) == "spdk-direct") {
+    assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) == 0);
+    DirectSpdkCases();
+    return photon::fini();
+  }
+#endif
   if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "loopback")) return 2;
   assert(photon::init(photon::INIT_EVENT_EPOLL, photon::INIT_IO_NONE) == 0);
 #ifdef KYTE_ENABLE_RDMA

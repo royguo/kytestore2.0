@@ -95,7 +95,7 @@ blob_fio --name=check --filename=bench/run --rw=randread --size=64m --bs=64k --i
   --verify=crc32c --verify_state_load=0 --output-format=json
 ```
 
-Set `KYTE_TRANSPORT_PREFERENCE=PREFER_RDMA` or `PREFER_TCP` before starting `blob_fio`. The client logs the transport selected for each data connection. The launcher selects the packaged SDK plugin. Leave the fio job's `ioengine` unset. The reported latency includes the SDK and cluster path. Hardware queue depth and physical bytes can differ with replication, EC or SDK batching. Run the operator regression against native PostgreSQL and real RS, MS and SPDK AIO CS processes with `python3 tests/ut/with_postgres.py "$BUILD/kytestore_ut" --case operator_tools`. [fio job options](https://fio.readthedocs.io/en/latest/fio_doc.html)
+Set `KYTE_TRANSPORT_PROTOCOL=RDMA` or `TCP` before starting `blob_fio`. The client logs the transport selected for each data connection. The launcher selects the packaged SDK plugin. Leave the fio job's `ioengine` unset. The reported latency includes the SDK and cluster path. Hardware queue depth and physical bytes can differ with replication, EC or SDK batching. Run the operator regression against native PostgreSQL and real RS, MS and SPDK AIO CS processes with `python3 tests/ut/with_postgres.py "$BUILD/kytestore_ut" --case operator_tools`. [fio job options](https://fio.readthedocs.io/en/latest/fio_doc.html)
 
 ### Disk admission
 
