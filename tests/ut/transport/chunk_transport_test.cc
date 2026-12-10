@@ -286,6 +286,39 @@ static void Exercise(bool loopback) {
 }
 #ifdef KYTE_ENABLE_RDMA
 // Exercise the production CM/verbs adapters against the test provider before the business RPC tests.
+static void HandshakeFailures() {
+  using namespace wire::rdma;
+  for (bool bad_request : {true, false}) {
+    std::unique_ptr<photon::net::ISocketServer> listener(NewServer());
+    assert(listener->bind(0, photon::net::IPAddr("127.0.0.1")) == 0);
+    const auto ep = listener->getsockname();
+    std::unique_ptr<photon::net::ISocketClient> dialer(NewClient());
+    dialer->timeout(kTimeout);
+    // The retry following a transient source port collision must report the final refusal.
+    assert(setenv("KYTE_TEST_VERBS_DIAL_ONCE", std::to_string(EADDRINUSE).c_str(), 1) == 0);
+    assert(!dialer->connect(ep) && errno == ECONNREFUSED);
+    assert(listener->listen() == 0);
+    listener->timeout(0);
+    assert(!listener->accept() && errno == ETIMEDOUT);
+    listener->timeout(kTimeout);
+    assert(setenv("KYTE_TEST_VERBS_BAD_HELLO", bad_request ? "request" : "reply", 1) == 0);
+    int dial_error = 0;
+    auto* worker = photon::thread_create11([&] {
+      assert(!dialer->connect(ep));
+      dial_error = errno;
+    });
+    auto* wait = photon::thread_enable_join(worker);
+    std::unique_ptr<photon::net::ISocketStream> server(listener->accept());
+    if (bad_request)
+      assert(!server && errno == EPROTO);
+    else
+      assert(server);
+    photon::thread_join(wait);
+    assert(dial_error == (bad_request ? ECONNREFUSED : EPROTO));
+    assert(unsetenv("KYTE_TEST_VERBS_BAD_HELLO") == 0);
+  }
+}
+
 static void NativeEdges() {
   using namespace wire::rdma;
   Peer peer;
@@ -294,8 +327,9 @@ static void NativeEdges() {
   assert(peer.Decode(bytes) && !peer.Decode(bytes.first(4)));
   hello[0] = 0;
   assert(!peer.Decode(bytes));
-  enum class Edge { HeldDma, BadGrant, QueuedReceives };
-  for (auto edge : {Edge::HeldDma, Edge::BadGrant, Edge::QueuedReceives}) {
+  HandshakeFailures();
+  enum class Edge { HeldDma, BadGrant, QueuedReceives, SendTimeout };
+  for (auto edge : {Edge::HeldDma, Edge::BadGrant, Edge::QueuedReceives, Edge::SendTimeout}) {
     std::unique_ptr<photon::net::ISocketServer> listener(NewServer());
     assert(listener->bind(0, photon::net::IPAddr("127.0.0.1")) == 0 && listener->listen() == 0);
     photon::net::EndPoint ep;
@@ -324,23 +358,32 @@ static void NativeEdges() {
       assert(stalled_server->recv(&byte, 1) == -1 && errno == ETIMEDOUT);
     }
     iovec records[] = {{const_cast<char*>("first"), 5}, {const_cast<char*>("next"), 4}};
-    assert(client->send(records, 2) == 9);
+    assert(client->writev(records, 2) == 9);
     char buf[10]{};
-    assert(server->recv(buf, 3) == 3);
+    assert(server->read(buf, 3) == 3);
     iovec rest[] = {{buf + 3, 2}, {buf + 5, 4}};
-    assert(server->recv(rest, 2) == 6 && std::string_view(buf, 9) == "firstnext");
+    assert(server->readv(rest, 2) == 6 && std::string_view(buf, 9) == "firstnext");
+    assert(!Disconnected(client.get()) && !Disconnected(server.get()));
     if (edge == Edge::QueuedReceives) {
       // SQ and RQ report independently. Put a failed outgoing SEND ahead of three completed incoming SENDs.
-      assert(setenv("KYTE_TEST_VERBS_FLUSH_SEND", "1", 1) == 0);
+      assert(setenv("KYTE_TEST_VERBS_SEND_ERROR", "flush", 1) == 0);
       assert(server->send("?", 1) == 1);
-      assert(unsetenv("KYTE_TEST_VERBS_FLUSH_SEND") == 0);
-      assert(client->send("abc", 3) == 3 && client->send("def", 3) == 3 && client->send("ghi", 3) == 3);
+      assert(unsetenv("KYTE_TEST_VERBS_SEND_ERROR") == 0);
+      assert(client->write("abc", 3) == 3 && client->write("def", 3) == 3 && client->write("ghi", 3) == 3);
       client.reset();
+      // The idle probe may see the CM disconnect before the parser polls the CQ.
+      assert(Disconnected(server.get()));
       assert(server->recv(buf, 2) == 2 && std::string_view(buf, 2) == "ab");
       assert(server->recv(buf, 5) == 5 && std::string_view(buf, 5) == "cdefg");
       assert(server->recv(buf, sizeof(buf)) == 2 && std::string_view(buf, 2) == "hi");
       assert(server->recv(buf, 1) == -1 && errno == ECONNRESET);
       assert(server->send("?", 1) == -1 && errno == ECONNRESET);
+    } else if (edge == Edge::SendTimeout) {
+      assert(setenv("KYTE_TEST_VERBS_SEND_ERROR", "timeout", 1) == 0);
+      assert(server->send("?", 1) == 1);
+      assert(unsetenv("KYTE_TEST_VERBS_SEND_ERROR") == 0);
+      assert(server->recv(buf, 1) == -1 && errno == ETIMEDOUT);
+      assert(Disconnected(server.get()) && server->send("?", 1) == -1 && errno == ETIMEDOUT);
     } else if (edge == Edge::BadGrant) {
       assert(setenv("KYTE_TEST_VERBS_BAD_GRANT", "1", 1) == 0);
       assert(client->send("?", 1) == 1);

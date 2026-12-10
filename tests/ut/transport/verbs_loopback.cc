@@ -67,6 +67,10 @@ static void Push(Endpoint* ep, rdma_cm_event_type type, const rdma_conn_param* p
       uint32_t bytes = htonl(limit ? std::atoi(limit) : 8192);
       std::memcpy(e->data.data() + 4, &bytes, 4);
     }
+    const char* bad_hello = std::getenv("KYTE_TEST_VERBS_BAD_HELLO");
+    if (bad_hello && params->private_data_len &&
+        std::strcmp(bad_hello, type == RDMA_CM_EVENT_CONNECT_REQUEST ? "request" : "reply") == 0)
+      e->data[0] ^= 1;
     e->param.conn.private_data = e->data.data();
     e->param.conn.private_data_len = params->private_data_len;
   }
@@ -121,8 +125,9 @@ static int Send(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr** bad) {
     static_cast<Pair*>(qp)->pending.emplace_back(s, *reinterpret_cast<unsigned char*>(s.addr + 4));
     return 0;
   }
-  if (std::getenv("KYTE_TEST_VERBS_FLUSH_SEND")) {
-    Complete(qp->send_cq, wr->wr_id, IBV_WC_SEND, 0, IBV_WC_WR_FLUSH_ERR);
+  if (const char* error = std::getenv("KYTE_TEST_VERBS_SEND_ERROR")) {
+    const auto status = std::strcmp(error, "timeout") == 0 ? IBV_WC_RETRY_EXC_ERR : IBV_WC_WR_FLUSH_ERR;
+    Complete(qp->send_cq, wr->wr_id, IBV_WC_SEND, 0, status);
     return 0;
   }
   assert(!peer->slots.empty());
