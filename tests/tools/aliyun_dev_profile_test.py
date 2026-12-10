@@ -177,8 +177,9 @@ class DevProfileTest(unittest.TestCase):
         self.assertEqual([s["name"] for s in spec["steps"]],
                          ["prepare", "services-baseline", "measure-baseline", "verify-baseline",
                           "services-candidate", "measure-candidate", "verify-candidate"])
-        for overrides in (("--role", "client=2@ecs.c9i.large"), ("--param", "large_mib=0"),
-                          ("--param", "rounds=4"), ("--param", "compare_baseline=maybe")):
+        self.assertEqual(spec["params"]["batch_pages"], 64)
+        for overrides in (("--role", "client=2@ecs.c9i.large"), ("--param", "large_mib=0"), ("--param", "batch_pages=257"),
+                          ("--param", "rounds=5"), ("--param", "compare_baseline=maybe"), ("--param", "wire_trace=maybe")):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 dev.spec_from(self.args(*base, *overrides))
         import tarfile
@@ -188,6 +189,65 @@ class DevProfileTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "baseline server and client"):
             self.preview(*base, "--param", "compare_baseline=true", "--bundle", str(archive))
         self.factory.assert_not_called()
+
+    def test_sdk_pairs_concurrency_and_excludes_mixed_samples(self):
+        from contextlib import chdir
+        mixed = []
+        def sample(name, block, size, op, pref, env, jobs):
+            if pref == "RDMA" and op == "read" and not mixed:
+                mixed.append(name)
+                raise sdk_transport.TransportMismatch("mixed lanes")
+            return dict(transport=pref, jobs=jobs, bs=block, bytes=size, rw=op,
+                        ios=size // block, iops=1, mib_s=1, p50_us=1, p99_us=2, mean_inflight=jobs)
+        with chdir(self.root), patch.object(sdk_transport, "run") as create, \
+                patch.object(sdk_transport, "fio_sample", side_effect=sample), patch("time.sleep"):
+            data = sdk_transport.measure("host", dict(concurrency=8, rounds=4, small_mib=8, large_mib=8))
+        self.assertEqual(len(data["samples"]), 64)
+        rows = [dict(zip(data["fields"], row)) for row in data["samples"]]
+        self.assertEqual([rows[i]["jobs"] for i in (0, 31, 32, 63)], [1, 1, 8, 8])
+        self.assertEqual([rows[i]["transport"] for i in (0, 4, 8, 12)], ["TCP", "RDMA", "RDMA", "TCP"])
+        self.assertEqual(data["excluded"], [{"case": mixed[0], "reason": "mixed lanes"}])
+        created = [call.args[3] for call in create.call_args_list]
+        self.assertEqual(len(created), len(set(created)))
+
+    def test_sdk_retries_readiness_on_the_existing_spdk_process(self):
+        from contextlib import chdir
+        with chdir(self.root), patch.object(sdk_transport.subprocess, "run", return_value=Mock(returncode=0)), \
+                patch.object(sdk_transport, "start_unit") as start, patch.object(sdk_transport, "stats",
+                return_value={"tcp_accepted": 0, "rdma_accepted": 0}):
+            Path("cs-started").write_text("candidate")
+            Path("cs.log").write_text("registered node=test")
+            self.assertEqual(sdk_transport.services("host")["before"]["rdma_accepted"], 0)
+            self.assertEqual(sdk_transport.services("host"), {"already_ready": True})
+            start.assert_not_called()
+
+    def test_sdk_concurrency_and_cpu_profile(self):
+        base = ("--experiment", "sdk-transport", "--param", "concurrency=8")
+        spec = dev.spec_from(self.args(*base, "--param", "cpu_profile=true"))
+        self.assertEqual(spec["params"]["concurrency"], 8)
+        self.assertEqual([(s["name"], s["role"]) for s in spec["steps"][-3:]],
+                         [("cpustart-rdma", "server"), ("cpuwork-rdma", "client"), ("cpuend-rdma", "server")])
+        with self.assertRaisesRegex(ValueError, "whole number"):
+            dev.spec_from(self.args(*base, "--param", "large_mib=3"))
+        self.assertEqual(len(set(sdk_transport.filenames("blob", 8))), 8)
+
+    def test_sdk_reports_a_permanent_chunkserver_startup_error_immediately(self):
+        from contextlib import chdir
+        with chdir(self.root), patch.object(sdk_transport.subprocess, "run",
+                side_effect=[Mock(returncode=0), Mock(returncode=3)]), patch.object(sdk_transport.time, "sleep") as sleep:
+            Path("cs-started").write_text("candidate")
+            Path("cs.log").write_text("invalid_argument: memory plan exceeds memory-limit-mib")
+            with self.assertRaisesRegex(sdk_transport.ServiceExited, "memory plan exceeds"):
+                sdk_transport.services("host")
+            sleep.assert_not_called()
+
+    def test_sdk_wire_diagnostics_follow_timed_candidate(self):
+        for compare in ("false", "true"):
+            spec = dev.spec_from(self.args("--experiment", "sdk-transport", "--param", "wire_trace=true",
+                                           "--param", "compare_baseline=" + compare))
+            self.assertEqual([(s["name"], s["role"]) for s in spec["steps"][-2:]],
+                             [("diagnose", "client"), ("collect", "server")])
+            self.assertIn("verify", spec["steps"][-3]["name"])
 
     def test_sdk_upload_retry_keeps_same_instances_and_expiry(self):
         self.cloud.hosts.return_value = {r: [{"id": "i-" + r, "ip": f"172.27.0.{i}"}]
@@ -210,7 +270,7 @@ class DevProfileTest(unittest.TestCase):
     def test_sdk_transport_rejects_fallback_and_incomplete_measurements(self):
         name = str(self.root / "job")
         sample = {"io_bytes": 4096, "total_ios": 1, "iops": 20, "bw_bytes": 81920,
-                  "clat_ns": {"percentile": {"50.000000": 1000, "99.000000": 2000}}}
+                  "lat_ns": {"mean": 1500, "percentile": {"50.000000": 1000, "99.000000": 2000}}}
         log = "chunk_transport_connected transport=RDMA"
         with patch.object(sdk_transport, "run", return_value=log) as run:
             def save_sample(bytes_read):
@@ -218,6 +278,13 @@ class DevProfileTest(unittest.TestCase):
                 Path(name + "-read.json").write_text(json.dumps({"jobs": [job]}))
             save_sample(4096)
             self.assertEqual(sdk_transport.fio_sample(name, 4096, 4096, "read", "RDMA", {})["p99_us"], 2)
+            self.assertEqual(run.call_args.kwargs["env"]["KYTE_CHUNK_WIRE_TRACE_EVERY"], "0")
+            with self.assertRaisesRegex(RuntimeError, "missing complete"):
+                sdk_transport.fio_sample(name, 4096, 4096, "read", "RDMA", {}, trace=True)
+            wire = "rpc_wire wire_id=17 side=client transport=RDMA operation=read frame_complete=1 io_errno=0"
+            run.return_value = log + "\n[WARNING] " + wire
+            self.assertIn(wire, sdk_transport.fio_sample(name, 4096, 4096, "read", "RDMA", {}, trace=True))
+            self.assertEqual(run.call_args.kwargs["env"]["KYTE_CHUNK_WIRE_TRACE_EVERY"], "1")
             for bad in ("chunk_transport_connected transport=TCP", log + " chunk_transport_fallback", ""):
                 run.return_value = bad
                 with self.subTest(log=bad), self.assertRaisesRegex(RuntimeError, "requested RDMA"):

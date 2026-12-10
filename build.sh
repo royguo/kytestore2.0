@@ -16,7 +16,7 @@ usage() {
     echo 'Usage: ./build.sh [--debug|--release] [--rdma] [--stdlib libcxx|libstdcxx] [--bindings LANG,...] [--install-only] [--skip-tests] [--output DIR] [--build-dir DIR] [--jobs N] [-- CMake options]'
     echo 'Daily builds run the full local unit suite first. Use --skip-tests for packaging an already tested revision.'
     echo 'Optional SDK bindings: java (JDK 17+). The default builds the C and C++ SDK.'
-    echo 'Use --rdma with an RSocket-enabled Photon archive and rdma-core development libraries.'
+    echo 'Use --rdma with Photon and the librdmacm and libibverbs development libraries.'
     echo 'Use --install-only to install directly into DIR and use the build host runtime libraries.'
     echo 'The server, SDK and tools use the same standard library. The default is libcxx.'
 }

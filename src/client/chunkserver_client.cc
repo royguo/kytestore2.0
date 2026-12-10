@@ -35,6 +35,7 @@ struct ChunkServerClient::Impl {
   RequestOrigin source;                            // Request origin used in framing.
   ChunkServerTarget bound_target;                  // Stable node and disk verified on this connection.
   bool explicitly_bound = false;                   // Target validation was explicitly requested.
+  ChunkWireTrace::Sampler wire_sampler;            // Selects physical data RPCs on this lane when requested.
   explicit Impl(RequestOrigin s) : source(s) {}
   std::unique_ptr<photon::net::ISocketClient> dialer;   // Socket client used to establish the connection.
   std::unique_ptr<photon::net::ISocketStream> stream;   // Currently connected RPC stream.
@@ -95,7 +96,10 @@ struct ChunkServerClient::Impl {
     last_request_us = now;
     Header request{};
     const auto tag = ++sequence;
-    const auto tracing = kytestore::tracing::Context::Options();
+    const auto tracing = wire_sampler.Select(kytestore::tracing::Context::Options(), op, source);
+    ChunkStream socket{stream.get(), transport};
+    ChunkWireTrace wire_trace(socket, tracing, op, false, id, tag, now,
+                              {expect_uid, bound_target.node_id, bound_target.disk_id});
     FrameCodec::SetTraceOptions(request, tracing);
     FrameCodec::Encode(request, HeaderSlot::UniqueId, expect_uid);
     const bool freezing = recovery_mode == SealMode::FreezeAtLocalEnd;
@@ -135,7 +139,7 @@ struct ChunkServerClient::Impl {
       }
       bool sent = false;
       KYTE_APPEND_PROBE(op == Operation::Append, Sending, id, offset, 0, 0, 0, 0);
-      if (!PhotonWireIO::SendV(stream.get(), vectors.data(), input.size() + 1, deadline, nullptr, &sent)) {
+      if (!PhotonWireIO::SendV(socket, vectors.data(), input.size() + 1, deadline, nullptr, &sent)) {
         auto result = ClientTransport::Error(sent, mutation);
         if (!sent && result.transport_errno == ETIMEDOUT) {
           result.code = Code::kDeadlineExceeded;
@@ -151,7 +155,7 @@ struct ChunkServerClient::Impl {
     if (receipt_deadline_us) deadline = PhotonWireIO::Deadline(PhotonWireIO::Deadline::Until(receipt_deadline_us));
     {
       ClientStageScope wait(trace, KYTESTORE_CLIENT_RESPONSE_WAIT);
-      if (!PhotonWireIO::ReceiveHeader(stream.get(), response, deadline)) {
+      if (!PhotonWireIO::ReceiveHeader(socket, response, deadline)) {
         auto result = ClientTransport::Error(true, mutation);
         DropFailedStream();
         return result;
@@ -187,7 +191,10 @@ struct ChunkServerClient::Impl {
       crc = FrameCodec::HeaderCrc(response);
     }
     auto verify = [&]() -> Result {
-      if (FrameCodec::Decode(response, HeaderSlot::Crc) == crc) return {};
+      if (FrameCodec::Decode(response, HeaderSlot::Crc) == crc) {
+        ChunkWireTrace::ResponseComplete(socket);
+        return {};
+      }
       DropFailedStream();
       return NormalizeTransport({Code::kCrcFailed, "RPC response CRC32C mismatch", true, mutation});
     };
@@ -197,7 +204,7 @@ struct ChunkServerClient::Impl {
         std::array<iovec, 64> batch;
         const auto count = std::min(batch.size(), destination.size());
         std::copy_n(destination.begin(), count, batch.begin());
-        if (!PhotonWireIO::ReceiveV(stream.get(), batch.data(), count, deadline, &crc, nullptr,
+        if (!PhotonWireIO::ReceiveV(socket, batch.data(), count, deadline, &crc, nullptr,
                                     trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
           auto result = ClientTransport::Error(true);
           DropFailedStream();
@@ -209,7 +216,7 @@ struct ChunkServerClient::Impl {
       return verify();
     }
     if (!code && op == Operation::Read && direct) {
-      if (!PhotonWireIO::Receive(stream.get(), direct, bytes, deadline, &crc, nullptr,
+      if (!PhotonWireIO::Receive(socket, direct, bytes, deadline, &crc, nullptr,
                                  trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
         auto result = ClientTransport::Error(true);
         DropFailedStream();
@@ -219,13 +226,13 @@ struct ChunkServerClient::Impl {
     }
     // Receive the small receipt separately; successful Appends allocate no response body.
     std::array<unsigned char, kMaxAppendPrefix> metadata;
-    if (prefix && !PhotonWireIO::Receive(stream.get(), metadata.data(), prefix, deadline, &crc, nullptr)) {
+    if (prefix && !PhotonWireIO::Receive(socket, metadata.data(), prefix, deadline, &crc, nullptr)) {
       auto result = ClientTransport::Error(true, mutation);
       DropFailedStream();
       return result;
     }
     std::string body(bytes - prefix, '\0');
-    if (!PhotonWireIO::Receive(stream.get(), body.data(), body.size(), deadline, &crc, nullptr,
+    if (!PhotonWireIO::Receive(socket, body.data(), body.size(), deadline, &crc, nullptr,
                                trace ? trace->Time(KYTESTORE_CLIENT_RESPONSE_CRC) : nullptr)) {
       auto result = ClientTransport::Error(true, mutation);
       DropFailedStream();

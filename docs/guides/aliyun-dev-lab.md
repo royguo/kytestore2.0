@@ -72,7 +72,7 @@ python3 deploy/aliyun/dev/rdma_report.py ~/.local/state/kytestore/aliyun/dev-run
 
 ### Configure a Blob SDK client
 
-Build the SDK and ChunkServer with `./build.sh --rdma` and an RSocket-enabled Photon dependency. Start the CS with `--listen-transports=tcp,rdma` and a distinct `--rdma-port`. The SDK discovers both ports for the same disk. Set its preference in the SDK YAML file and load it with C++ `InitializeFromFile`, Java `BlobClient.fromFile` or C `kytestore_blob_client_init_from_file`.
+Build the SDK and ChunkServer with `./build.sh --rdma` and the RDMA CM and verbs development libraries. Start the CS with `--listen-transports=tcp,rdma` and a distinct `--rdma-port`. The SDK discovers both ports for the same disk. Set its preference in the SDK YAML file and load it with C++ `InitializeFromFile`, Java `BlobClient.fromFile` or C `kytestore_blob_client_init_from_file`.
 
 ```yaml
 rootserver-endpoints: ["10.0.0.12:9700"]
@@ -83,7 +83,7 @@ For `blob_fio`, set `KYTE_ROOTSERVER_ENDPOINTS` and `KYTE_TRANSPORT_PREFERENCE=P
 
 ### Compare small and large Blob I/O on the GPU-free eRDMA pair
 
-Build the server and SDK with RDMA enabled. The experiment uses the local binaries and the verified eRDMA userspace archive built above. It runs PostgreSQL, RS, MS and one dual-listener SPDK AIO CS on the server. The client uses the public Blob SDK via `blob_fio`. Both transports use a single-replica Blob and queue depth one. Each read verifies the CRC32C data written by the preceding sequential Append.
+Build the server and SDK with RDMA enabled. The experiment uses the local binaries and the verified eRDMA userspace archive built above. It runs PostgreSQL, RS, MS and one dual-listener SPDK AIO CS on the server. The client uses the public Blob SDK via `blob_fio`. Both transports use single-replica Blobs and one outstanding request per handle. Pass `--param concurrency=8 --param rounds=4` to measure one and eight independent Blob handles on the same pair with balanced transport order. Single-lane trials finish before the parallel trials. Each transport receives the same settling interval. The report lists excluded fallback attempts and permits one retry with new Blobs. Each case transfers the same aggregate byte count across the selected jobs. The report includes fio total submission-to-completion p50 and p99 latency. Each read verifies the CRC32C data written by the preceding sequential Append.
 
 ```sh
 deploy/aliyun/dev/build-sdk-transport-tools.sh "$BUILD" output/rdma-lab-tools.tar.gz output/sdk-transport.tar.gz
@@ -92,6 +92,8 @@ python3 deploy/aliyun/lab.py dev --approve RUN_ID
 ```
 
 Each of three rounds alternates transport order for 4 KiB and 1 MiB I/O. The client checks the negotiated transport, exact I/O count and byte count before recording throughput and completion p50/p99 in `results/measure/client-0.json`. The server reports accepted connections by transport in `results/verify/server-0.json`. To compare a previous transport build on the same hardware, pass its SDK experiment archive as the fourth argument to the bundle script and add `--param compare_baseline=true` to the preview. Both builds use the same IPs, disk and original auto-release deadline. In interactive mode a failed upload or guest step can be retried on the existing pair. After all requested measurements and verification finish the controller releases both nodes.
+
+Add `--param wire_trace=true` to the SDK transport preview to collect a separate diagnostic pass after all timed measurements. The candidate performs one 1 MiB Append and one CRC-verified Read per transport. The controller saves client wire lines in `results/diagnose/client-0.json` and CS wire lines and stage summaries in `results/collect/server-0.json` before release. Match them by `wire_id`, which appears as `trace_id` in the stage line. The native build includes RC data and credit counts. Use `--param batch_pages=256` to compare a larger SPDK submission batch with the 64-page default on both transports. Add `--param cpu_profile=true` for separate Linux perf counter passes on the SDK and CS. Each report identifies unavailable PMU events. [Wire trace fields](../design/sdk.md#trace-the-complete-data-transfer)
 
 ## Supply a custom experiment
 

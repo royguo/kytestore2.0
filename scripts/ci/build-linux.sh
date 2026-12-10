@@ -40,6 +40,8 @@ case "$mode" in
         python3 tests/ut/with_postgres.py ctest --test-dir "$build" --output-on-failure --no-tests=error --output-junit ut.xml
         ;;
     coverage)
+        # Exercise the native RC transport with the in-process verbs provider.
+        options+=("-DKYTE_ENABLE_RDMA=${KYTE_ENABLE_RDMA:-OFF}")
         cmake -S . -B "$build" "${options[@]}" -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON \
             -DKYTE_ENABLE_COVERAGE=ON -DKYTE_TEST_BASIC_ONLY=ON -DKYTE_ENABLE_FAULT_INJECTION=ON -DKYTE_BINDINGS= \
             -DKYTE_TEST_POSTGRES_INTEGRATION=OFF -DKYTE_TEST_MYSQL_INTEGRATION=OFF -DKYTE_BUILD_BENCHMARKS=OFF

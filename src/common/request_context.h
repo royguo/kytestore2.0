@@ -45,6 +45,8 @@ struct Timings {
   bool internal = false;                          // Request is internal repair or maintenance traffic.
   std::string_view operation;                     // RPC operation associated with these timings.
   uint32_t touched = 0;                           // Stages for which timing was recorded.
+  uint64_t page_copy_bytes = 0;                   // Bytes copied by the Chunk page layout on this request.
+  uint64_t staging_copy_bytes = 0;                // Bytes copied between request pages and storage staging buffers.
   uint32_t backend_submissions = 0;               // Number of backend submissions.
   uint64_t backend_first_submit_ns = 0;           // First backend submission timestamp in nanoseconds.
   uint64_t backend_last_callback_ns = 0;          // Last observed storage callback timestamp in nanoseconds.
@@ -57,6 +59,11 @@ struct Timings {
     ++backend_submissions;
     backend_last_callback_ns = completed_ns;
     backend_callback_tid = SystemUtil::ThreadId();
+  }
+  static bool ShouldReport(const kytestore_trace_options_t& policy, uint64_t elapsed_us) noexcept {
+    // Strict threshold in milliseconds without overflowing on very large wire values.
+    return policy.trace_id && (policy.force_log || (policy.max_timeout_ms && elapsed_us &&
+                                                    (elapsed_us - 1) / 1000 >= policy.max_timeout_ms));
   }
   void Report(const char* code, const char* phase, uint64_t send_started = 0) noexcept;
   static_assert(kStageNames.size() <= 32);

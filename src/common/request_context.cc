@@ -15,9 +15,7 @@ void Timings::Report(const char* code, const char* phase, uint64_t send_started)
   const auto* ctx = Context::Current();
   if (!ctx || !ctx->trace.trace_id) return;
   const auto now = SystemUtil::MonotonicMicros(), total = now - started_us;
-  // Division avoids overflow even when the wire threshold is UINT64_MAX.
-  if (!ctx->trace.force_log && (!ctx->trace.max_timeout_ms || !total || (total - 1) / 1000 < ctx->trace.max_timeout_ms))
-    return;
+  if (!ShouldReport(ctx->trace, total)) return;
   reported = true;
   if (!logging::Enabled(logging::Level::WARNING)) return;
   char stages[768];
@@ -40,12 +38,14 @@ void Timings::Report(const char* code, const char* phase, uint64_t send_started)
                   static_cast<unsigned long long>(backend_last_callback_ns), backend_callback_tid);
   LOG(WARNING,
       "%s operation=%.*s chunk=%llu tag=%llu source=%s offset=%llu length=%llu code=%s phase=%s max_timeout_ms=%llu "
-      "start_mono_us=%llu total_us=%llu%s%s",
+      "start_mono_us=%llu total_us=%llu page_copy_bytes=%llu staging_copy_bytes=%llu%s%s",
       ctx->trace.force_log ? "rpc_trace" : "rpc_slow", int(operation.size()), operation.data(),
       static_cast<unsigned long long>(ctx->chunk_id), static_cast<unsigned long long>(tag),
       internal ? "internal" : "sdk", static_cast<unsigned long long>(offset), static_cast<unsigned long long>(length),
       code, phase, static_cast<unsigned long long>(ctx->trace.max_timeout_ms),
-      static_cast<unsigned long long>(started_us), static_cast<unsigned long long>(total), stages, backend);
+      static_cast<unsigned long long>(started_us), static_cast<unsigned long long>(total),
+      static_cast<unsigned long long>(page_copy_bytes), static_cast<unsigned long long>(staging_copy_bytes), stages,
+      backend);
 }
 Context* Context::Current() noexcept {
   if (fiber_lookup) {

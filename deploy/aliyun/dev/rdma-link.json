@@ -6,7 +6,7 @@
   },
   "ttl_minutes": 30,
   "params": {"size_mib": 1024, "suite": "full"},
-  "modules": ["fio_network.py"],
+  "modules": ["fio_network.py", "rdma_guest.py"],
   "steps": [
     {"name": "prepare", "role": "*", "script": "rdma_link.py"},
     {"name": "smc-probe", "role": "*", "script": "smc_probe.py"},

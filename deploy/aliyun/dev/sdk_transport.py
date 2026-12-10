@@ -4,18 +4,26 @@ import json
 import os
 from pathlib import Path
 import re
+import resource
 import shutil
 import http.client
 import subprocess
 import time
 
-import rdma_link as hw
+import rdma_guest as hw
+import sdk_perf
+
+
+class ServiceExited(Exception):
+    """An exited systemd unit cannot become ready during this attempt."""
 
 
 def run(*args, env=None, timeout=45):
     proc = subprocess.run(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, text=True)
     if proc.returncode:
-        raise RuntimeError(f"{Path(args[0]).name} exited {proc.returncode}: {proc.stdout[-1800:]}")
+        errors = [line for line in proc.stdout.splitlines() if re.search(r'\[ERROR|\berr=|no_space|failed:', line, re.I)]
+        detail = "\n".join(errors[:3])[-700:]
+        raise RuntimeError(f"{Path(args[0]).name} exited {proc.returncode}: {proc.stdout[-420:]}\n{detail}")
     return proc.stdout.strip()
 
 
@@ -84,9 +92,27 @@ def stats():
 
 def services(host, variant="candidate"):
     before_file = Path("before-" + variant + ".json")
-    if before_file.exists():
-        stats()
-        return {"already_ready": True}
+    marker = Path("cs-started")
+    def ready():
+        def registered():
+            log = Path("cs.log")
+            text = log.read_text(errors="replace") if log.exists() else ""
+            if subprocess.run(["systemctl", "is-active", "--quiet", "kyte-dev-cs"]).returncode:
+                raise ServiceExited(f"ChunkServer exited during startup: {text[-600:]}")
+            if "registered node=" not in text:
+                raise RuntimeError(text[-600:])
+            return stats()
+        before = wait_ready(registered, 180)
+        before_file.write_text(json.dumps(before))
+        return {"listeners": {"tcp": 19000, "rdma": 19001}, "before": before}
+
+    if marker.is_file() and marker.read_text() == variant and subprocess.run(
+            ["systemctl", "is-active", "--quiet", "kyte-dev-cs"]).returncode == 0:
+        if before_file.exists():
+            stats()
+            return {"already_ready": True}
+        # Initial SPDK formatting can exceed the first readiness window. Keep the live process and its image.
+        return ready()
     # The private benchmark machines are disposable. Services survive individual Cloud Assistant invocations.
     version = run("pg_lsclusters", "--no-header").split()[0]
     if subprocess.run(["pg_isready", "-q"]).returncode:
@@ -109,68 +135,167 @@ def services(host, variant="candidate"):
         start_unit("ms", binary / "kytestore_metaserver", "serve", "--listen=" + host, "--port=9800", roots,
                    "--unit-capacity-bytes=67108864")
         Path("control.ready").touch()
+    params = json.loads(os.environ["KYTE_LAB_PARAMS"])
     data = Path("disk/data").resolve()
     data.mkdir(parents=True, exist_ok=True)
     image = data / "device.img"
     fresh = not image.exists()
     if fresh:
-        run("fallocate", "-l", "4G", image)
+        # Each transport writes distinct Blobs. Reserve room for the baseline, paired retries, metadata and profiling.
+        groups = 2 if params["concurrency"] > 1 else 1
+        variants = 2 if params.get("compare_baseline") else 1
+        nominal_mib = 2 * groups * variants * params["rounds"] * (params["small_mib"] + params["large_mib"])
+        gib = max(4 if groups == 1 else 12, 2 + (2 * nominal_mib + 1023) // 1024)
+        run("fallocate", "-l", f"{gib}G", image)
     cs = (hw.TOOLS / "baseline/bin" if variant == "baseline" else binary) / "kytestore_chunkserver"
     start_unit("cs", cs, "19000", "--listen-address=" + host, "--advertise-address=" + host,
                "--listen-transports=tcp,rdma", "--rdma-port=19001", "--admin-port=19002", roots,
                "--disk-data-dir=" + str(data), "--disk-meta-dir=" + str(data.parent / "meta"),
-               "--node-config-dir=" + str(data.parent / "node"), "--spdk-memory-mib=128", "--heartbeat-interval-seconds=1",
-               "--read-mib-per-second=0", "--write-mib-per-second=0", *(["--format-spdk"] if fresh else []))
-    def registered():
-        text = Path("cs.log").read_text(errors="replace")
-        if "registered node=" not in text:
-            raise RuntimeError(text[-600:])
-        return stats()
-    before = wait_ready(registered, 45)
-    before_file.write_text(json.dumps(before))
-    return {"listeners": {"tcp": 19000, "rdma": 19001}, "before": before}
+               "--node-config-dir=" + str(data.parent / "node"), "--spdk-memory-mib=512", "--memory-limit-mib=2048",
+               "--heartbeat-interval-seconds=1",
+               "--read-mib-per-second=0", "--write-mib-per-second=0", "--batch-pages=" + str(params.get("batch_pages", 64)),
+               *(["--format-spdk"] if fresh else []))
+    marker.write_text(variant)
+    return ready()
 
 
-def fio_sample(name, block, size, op, pref, env):
+def filenames(name, jobs):
+    return [name] if jobs == 1 else [f"{name}-{j}" for j in range(jobs)]
+
+
+class TransportMismatch(RuntimeError):
+    """A completed fio run included a lane on another transport."""
+
+
+def fio_sample(name, block, size, op, pref, env, *, trace=False, jobs=1, prefix=()):
     dest = Path(f"{name}-{op}.json")
     flags = ["--verify=crc32c", "--verify_state_save=0", "--verify_state_load=0"]
     if op == "write":
         flags.append("--do_verify=0")
-    args = ["blob_fio", "--thread=1", "--name=" + name, "--filename=" + name, "--rw=" + op,
-            "--bs=" + str(block), "--size=" + str(size), "--iodepth=1", "--numjobs=1",
-            "--output-format=json", "--output=" + str(dest), *flags]
-    log = run(*args, env=dict(env, KYTE_TRANSPORT_PREFERENCE="PREFER_" + pref), timeout=90)
+    if size % (block * jobs):
+        raise ValueError("each fio job must transfer a whole number of blocks")
+    args = [*prefix, "blob_fio", "--thread=1", "--rw=" + op, "--bs=" + str(block), "--size=" + str(size // jobs),
+            "--iodepth=1", "--group_reporting=1", "--lat_percentiles=1", "--output-format=json", "--output=" + str(dest),
+            *flags]
+    for filename in filenames(name, jobs):
+        args.extend(["--name=" + filename, "--filename=" + filename])
+    job_env = dict(env, KYTE_TRANSPORT_PREFERENCE="PREFER_" + pref, KYTE_CHUNK_WIRE_TRACE_EVERY="1" if trace else "0")
+    log = run(*args, env=job_env, timeout=90)
+    relevant = [line for line in log.splitlines() if "chunk_transport_" in line or "rdma_connect_" in line or "rdma_completion_failed" in line]
+    Path(f"{name}-{op}.transport.log").write_text("\n".join(relevant) + "\n")
     actual = set(re.findall(r"chunk_transport_connected transport=(TCP|RDMA)", log))
     if actual != {pref} or "chunk_transport_fallback" in log:
-        raise RuntimeError(f"requested {pref}, observed {actual}: {log[-1100:]}")
+        evidence = [line for line in relevant if "fallback" in line]
+        raise TransportMismatch(f"requested {pref}, observed {actual}: " + " | ".join(evidence[-3:]))
     job, = json.loads(dest.read_text())["jobs"]
     sample = job[op]
     if job["error"] or sample["io_bytes"] != size or sample["total_ios"] != size // block:
         raise RuntimeError(f"incomplete {name} {op}: {job['error']}, {sample['io_bytes']} bytes")
-    pct = sample["clat_ns"]["percentile"]
-    return dict(transport=pref, rw=op, bytes=size, bs=block, ios=sample["total_ios"], iops=sample["iops"],
-                mib_s=sample["bw_bytes"] / (1 << 20), p50_us=pct["50.000000"] / 1000,
+    pct = sample["lat_ns"]["percentile"]
+    if trace:
+        rows = [line for line in log.splitlines() if " rpc_wire " in line and " side=client " in line]
+        expected = "append" if op == "write" else "read"
+        if len(rows) != 1 or f" transport={pref} operation={expected} " not in rows[0] or " frame_complete=1 " not in rows[0]:
+            raise RuntimeError(f"missing complete {pref} {expected} client wire trace: {rows}")
+        return rows[0]
+    return dict(transport=pref, rw=op, jobs=jobs, bytes=size, bs=block, ios=sample["total_ios"], iops=sample["iops"],
+                mib_s=sample["bw_bytes"] / (1 << 20), mean_inflight=sample["iops"] * sample["lat_ns"]["mean"] / 1e9,
+                p50_us=pct["50.000000"] / 1000,
                 p99_us=pct["99.000000"] / 1000)
 
 
 def measure(host, params):
     env = dict(os.environ, KYTE_ROOTSERVER_ENDPOINTS=f"{host}:9700")
-    results = []
-    # Unique names allow a failed job to be repeated on the same disk without replaying a write.
+    results, excluded = [], []
     attempt = str(time.time_ns())
-    for n in range(1, params["rounds"] + 1):
-        order = ("TCP", "RDMA") if n % 2 else ("RDMA", "TCP")
+    # Finish every single-lane trial before starting the eight-lane workloads. Balance the transport measured first
+    # over four rounds. Give both transports the same recovery interval and a separate Blob per active writer.
+    for jobs in dict.fromkeys((1, params["concurrency"])):
         for block, size in ((4096, params["small_mib"] << 20), (1 << 20, params["large_mib"] << 20)):
-            for pref in order:
-                name = f"bench-{attempt}-{n}-{block}-{pref}"
-                run("blob_tool", "create", "--name", name, "--capacity", str(size), "--copies", "1", env=env)
-                for op in ("write", "read"):
-                    sample = fio_sample(name, block, size, op, pref, env)
-                    results.append(dict(sample, round=n))
-                    Path("samples.json").write_text(json.dumps(results))
-    fields = ("round", "transport", "rw", "bs", "bytes", "ios", "iops", "mib_s", "p50_us", "p99_us")
-    return {"fields": fields, "samples": [[round(row[k], 3) if isinstance(row[k], float) else row[k] for k in fields]
-                                         for row in results]}
+            for n in range(1, params["rounds"] + 1):
+                order = ("TCP", "RDMA") if n % 4 in (0, 1) else ("RDMA", "TCP")
+                for pref in order:
+                    for trial in range(2):
+                        name = f"bench-{attempt}-{n}-{block}-{pref}-{jobs}-{trial}"
+                        for filename in filenames(name, jobs):
+                            run("blob_tool", "create", "--name", filename, "--capacity", str(size // jobs),
+                                "--copies", "1", env=env)
+                        time.sleep(2)
+                        try:
+                            pair = [fio_sample(name, block, size, op, pref, env, jobs=jobs) for op in ("write", "read")]
+                        except TransportMismatch as error:
+                            excluded.append({"case": name, "reason": str(error)})
+                            Path("excluded.json").write_text(json.dumps(excluded))
+                            if trial: raise
+                            continue
+                        results.extend(dict(sample, round=n) for sample in pair)
+                        Path("samples.json").write_text(json.dumps(results))
+                        break
+    fields = ("round", "transport", "rw", "jobs", "bs", "bytes", "ios", "iops", "mib_s", "p50_us", "p99_us", "mean_inflight")
+    return {"fields": fields, "excluded": excluded,
+            "samples": [[round(row[k], 3) if isinstance(row[k], float) else row[k] for k in fields] for row in results]}
+
+
+def diagnose(host):
+    env = dict(os.environ, KYTE_ROOTSERVER_ENDPOINTS=f"{host}:9700")
+    block = 1 << 20
+    traces = []
+    for pref in ("TCP", "RDMA"):
+        name = f"trace-{time.time_ns()}-{pref}"
+        run("blob_tool", "create", "--name", name, "--capacity", str(block), "--copies", "1", env=env)
+        for op in ("write", "read"):
+            traces.append(fio_sample(name, block, block, op, pref, env, trace=True))
+    return {"wire": traces}
+
+
+def collect_traces():
+    # The final candidate verify checkpoint excludes old logs if a session step is retried.
+    with Path("cs.log").open("rb") as log:
+        log.seek(int(Path("wire-start").read_text()))
+        lines = log.read().decode(errors="replace").splitlines()
+    wire, stages = {}, {}
+    for line in lines:
+        fields = dict(re.findall(r"(\w+)=([^ ]+)", line))
+        if " rpc_trace " in line:
+            stages[fields["trace_id"]] = line
+        if " rpc_wire " in line and fields.get("side") == "cs" and fields.get("frame_complete") == "1":
+            wire[fields["transport"], fields["operation"]] = (fields["wire_id"], line)
+    keys = [(kind, op) for kind in ("TCP", "RDMA") for op in ("append", "read")]
+    if any(k not in wire or wire[k][0] not in stages for k in keys):
+        raise RuntimeError("missing completed CS wire or stage trace for the diagnostic requests")
+    return {"wire": [wire[k][1] for k in keys], "stages": [stages[wire[k][0]] for k in keys]}
+
+
+def cpu_profile(action, kind, host):
+    if kind not in ("tcp", "rdma"):
+        raise ValueError("unknown profile transport")
+    folder = Path("profile-" + kind).resolve()
+    if action == "cpustart":
+        folder.mkdir(exist_ok=True)
+        for name in ("ready", "stop", "result.json"):
+            (folder / name).unlink(missing_ok=True)
+        pid = run("systemctl", "show", "kyte-dev-cs", "-p", "MainPID", "--value")
+        run("systemd-run", "--quiet", "--collect", "--unit=kyte-dev-perf-" + kind,
+            "/usr/bin/python3", str(Path(sdk_perf.__file__).resolve()), pid, str(folder))
+        def ready():
+            if not (folder / "ready").is_file():
+                raise RuntimeError("waiting for CS CPU sampler")
+            return {"cs_pid": int(pid)}
+        return wait_ready(ready, 10)
+    if action == "cpuend":
+        (folder / "stop").touch()
+        return wait_ready(lambda: json.loads((folder / "result.json").read_text()), 5)
+    env = dict(os.environ, KYTE_ROOTSERVER_ENDPOINTS=f"{host}:9700")
+    block, size = 1 << 20, 128 << 20
+    name = f"profile-{kind}-{time.time_ns()}"
+    run("blob_tool", "create", "--name", name, "--capacity", str(size), "--copies", "1", env=env)
+    results = {}
+    for op in ("write", "read"):
+        counters = sdk_perf.Counters([0])
+        before = sdk_perf.children_cpu()
+        sample = fio_sample(name, block, size, op, kind.upper(), env)
+        results[op] = dict(counters.finish(), child_cpu_s=sdk_perf.children_cpu() - before, bytes=size, mib_s=sample["mib_s"])
+    return results
 
 
 def main():
@@ -181,6 +306,14 @@ def main():
     role = env["KYTE_LAB_ROLE"]
     me, peer = roles[role][0], roles["server" if role == "client" else "client"][0]
     hw.configure_tools()
+    if role == "client":
+        soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
+        if soft != resource.RLIM_INFINITY:
+            try:
+                resource.setrlimit(resource.RLIMIT_MEMLOCK, (resource.RLIM_INFINITY, resource.RLIM_INFINITY))
+            except (ValueError, OSError):
+                resource.setrlimit(resource.RLIMIT_MEMLOCK, (hard, hard))
+
     if variant == "baseline":
         libs = hw.TOOLS / "baseline/lib"
         if not libs.is_dir():
@@ -188,11 +321,19 @@ def main():
         env["LD_LIBRARY_PATH"] = str(libs) + ":" + env["LD_LIBRARY_PATH"]
     if service == "prepare":
         data = prepare(env, role, me, peer)
+    elif service in ("cpustart", "cpuwork", "cpuend"):
+        data = cpu_profile(service, variant, peer)
     elif service == "services":
         data = services(me, variant)
     elif service == "measure":
         data = measure(peer, json.loads(env["KYTE_LAB_PARAMS"]))
+    elif service == "diagnose":
+        data = diagnose(peer)
+    elif service == "collect":
+        data = collect_traces()
     elif service == "verify":
+        if variant == "candidate" and json.loads(env["KYTE_LAB_PARAMS"]).get("wire_trace"):
+            Path("wire-start").write_text(str(Path("cs.log").stat().st_size))
         current = stats()
         before = json.loads(Path("before-" + variant + ".json").read_text())
         data = {k: v - before[k] for k, v in current.items()}

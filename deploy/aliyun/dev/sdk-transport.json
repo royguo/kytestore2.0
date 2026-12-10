@@ -5,8 +5,8 @@
     "server": {"count": 1, "sku": "ecs.c9i.xlarge", "erdma": true}
   },
   "ttl_minutes": 45,
-  "params": {"rounds": 3, "small_mib": 4, "large_mib": 128, "compare_baseline": false},
-  "modules": ["fio_network.py", "rdma_link.py"],
+  "params": {"rounds": 3, "concurrency": 1, "batch_pages": 64, "small_mib": 4, "large_mib": 128, "compare_baseline": false, "wire_trace": false, "cpu_profile": false},
+  "modules": ["fio_network.py", "rdma_guest.py", "sdk_perf.py"],
   "steps": [
     {"name": "prepare", "role": "*", "script": "sdk_transport.py"},
     {"name": "services", "role": "server", "script": "sdk_transport.py"},
