@@ -1,0 +1,16 @@
+{
+  "name": "sdk-transport",
+  "roles": {
+    "client": {"count": 1, "sku": "ecs.c9i.large", "erdma": true},
+    "server": {"count": 1, "sku": "ecs.c9i.xlarge", "erdma": true}
+  },
+  "ttl_minutes": 45,
+  "params": {"rounds": 3, "small_mib": 4, "large_mib": 128, "compare_baseline": false},
+  "modules": ["fio_network.py", "rdma_link.py"],
+  "steps": [
+    {"name": "prepare", "role": "*", "script": "sdk_transport.py"},
+    {"name": "services", "role": "server", "script": "sdk_transport.py"},
+    {"name": "measure", "role": "client", "script": "sdk_transport.py"},
+    {"name": "verify", "role": "server", "script": "sdk_transport.py"}
+  ]
+}

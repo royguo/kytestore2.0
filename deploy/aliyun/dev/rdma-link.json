@@ -1,0 +1,18 @@
+{
+  "name": "rdma-link",
+  "roles": {
+    "client": {"count": 1, "sku": "ecs.c9i.large", "erdma": true},
+    "server": {"count": 1, "sku": "ecs.c9i.xlarge", "erdma": true}
+  },
+  "ttl_minutes": 30,
+  "params": {"size_mib": 1024, "suite": "full"},
+  "modules": ["fio_network.py"],
+  "steps": [
+    {"name": "prepare", "role": "*", "script": "rdma_link.py"},
+    {"name": "smc-probe", "role": "*", "script": "smc_probe.py"},
+    {"name": "round-1", "role": "*", "script": "rdma_link.py"},
+    {"name": "round-2", "role": "*", "script": "rdma_link.py"},
+    {"name": "round-3", "role": "*", "script": "rdma_link.py"},
+    {"name": "verify", "role": "*", "script": "rdma_link.py"}
+  ]
+}

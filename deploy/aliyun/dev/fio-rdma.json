@@ -1,0 +1,18 @@
+{
+  "name": "fio-rdma",
+  "roles": {
+    "server": {"count": 1, "sku": "ecs.c9i.large", "erdma": true},
+    "client": {"count": 1, "sku": "ecs.c9i.large", "erdma": true}
+  },
+  "params": {"block_bytes": 65536, "size_mib": 4096, "rounds": 3, "port": 18515},
+  "steps": [
+    {"name": "preflight", "role": "*", "script": "fio_network.py"},
+    {"name": "listen-rdma", "role": "server", "script": "fio_network.py"},
+    {"name": "run-rdma", "role": "client", "script": "fio_network.py"},
+    {"name": "finish-rdma", "role": "server", "script": "fio_network.py"},
+    {"name": "listen-tcp", "role": "server", "script": "fio_network.py"},
+    {"name": "run-tcp", "role": "client", "script": "fio_network.py"},
+    {"name": "finish-tcp", "role": "server", "script": "fio_network.py"},
+    {"name": "compare", "role": "client", "script": "fio_network.py"}
+  ]
+}

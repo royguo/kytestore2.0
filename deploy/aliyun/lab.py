@@ -15,6 +15,7 @@ import time
 import uuid
 
 import artifacts
+import dev_profile
 import gpu_mini_cluster
 import report
 from cli_setup import DEFAULT_PROFILE, cli_profile_name, configure_profile
@@ -175,7 +176,9 @@ def main():
     init = commands.add_parser("init", help="configure your local profile and region")
     run = commands.add_parser("bench", help="quote or run a storage benchmark")
     gpu = commands.add_parser("gpu-mini-cluster", help="describe the GPU cache lab or check live stock and prices")
-    for sub in (init, run, gpu):
+    dev = commands.add_parser("dev", help="plan or run a configurable private experiment")
+    dev_profile.arguments(dev, state_root())
+    for sub in (init, run, gpu, dev):
         sub.add_argument("--settings", type=Path, default=Path.home() / ".config/kytestore/aliyun-lab.json")
     gpu_actions = gpu.add_mutually_exclusive_group()
     gpu_actions.add_argument("--describe", action="store_true", help="show the template configuration offline (default)")
@@ -221,6 +224,8 @@ def main():
     args = parser.parse_args()
     if args.action == "init":
         initialize(args)
+    elif args.action == "dev":
+        dev_profile.run(args)
     elif args.action == "gpu-mini-cluster":
         gpu_mini_cluster.show(args)
     else:

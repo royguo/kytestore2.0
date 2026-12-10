@@ -109,6 +109,8 @@ Inspect a running service's queues, settings and logs through its management por
 
 For an Alibaba Cloud benchmark, run `python3 deploy/aliyun/lab.py init` once, then `python3 deploy/aliyun/lab.py bench`. Review the mini-cluster price and time limit, and retrieve the Blob I/O results from OSS. [Cloud test lab](docs/design/aliyun-lab.md)
 
+For a custom node count or instance type, use `python3 deploy/aliyun/lab.py dev --preview` to check inventory and cost. Use `rdma-link` to measure the network or `sdk-transport` to compare verified 4 KiB and 1 MiB Blob reads and appends over TCP and native RDMA on the same ECS pair. [Network benchmark](docs/guides/aliyun-dev-lab.md#verify-the-basic-rdma-link-and-tune-send-depth) · [SDK benchmark](docs/guides/aliyun-dev-lab.md#compare-small-and-large-blob-io-on-the-gpu-free-erdma-pair)
+
 Give the SDK, MS and CS the RootServer seeds for one cluster. The SDK accepts C or C++ options or a YAML file. All three servers accept startup flags and per-role YAML files. RS can optionally register itself with a Consul agent after its metastore is ready. The packages include configuration examples under `share/kytestore/examples/`. [Service discovery and startup configuration](docs/design/service-discovery.md)
 
 ```sh

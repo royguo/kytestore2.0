@@ -52,8 +52,11 @@ class AliyunApi:
         if result.returncode:
             # Remote commands contain short-lived, private download links.
             msg = result.stderr.strip()[-1100:]
-            if args[:2] == ["ecs", "RunCommand"]:
-                msg = "Cloud Assistant rejected the command: " + " ".join(re.findall(r"ErrorCode: [\w.]+", msg))
+            if args[0] == "ecs" and args[1] in ("RunCommand", "SendFile"):
+                # The CLI sometimes appends the rejected Base64 content. Keep only a structured provider code.
+                code = re.search(r"""(?im)["']?(?:ErrorCode|Code)["']?\s*[:=]\s*["']?([A-Za-z][A-Za-z0-9_.-]{0,95})""",
+                                 result.stderr)
+                msg = "Cloud Assistant " + (code[1] if code else "request failed")
             raise CloudError(" ".join(args[:2]) + ": " + msg)
         return result.stdout
 
@@ -88,7 +91,13 @@ class Cloud(AliyunApi):
     def __init__(self, plan):
         super().__init__(plan["settings"], plan["profile"])
         self.p = plan
-        self.profile = PROFILES[plan["layout"]["mode"]]
+
+    @property
+    def profile(self):
+        return PROFILES[self.p["layout"]["mode"]]
+
+    def network_template(self):
+        return network_template(self.p["run"], self.s)
 
     def discover(self):
         self.p["account"] = str(self.api("sts", "GetCallerIdentity")["AccountId"])
@@ -141,7 +150,7 @@ class Cloud(AliyunApi):
                 if create:
                     self.p["stack_id"] = self.api("ros", "CreateStack", StackName=self.p["stack"],
                         ClientToken=self.p["run"], ResourceGroupId=self.s["resource_group"],
-                        TemplateBody=json.dumps(network_template(self.p["run"], self.s)), DisableRollback="false",
+                        TemplateBody=json.dumps(self.network_template()), DisableRollback="false",
                         TimeoutInMinutes=10, **{"Tags.1.Key": TAG, "Tags.1.Value": self.p["run"]})["StackId"]
                 return None
             self.p["stack_id"] = rows[0]["StackId"]
@@ -192,8 +201,18 @@ class Cloud(AliyunApi):
         return ids
 
     def instances(self):
-        return self.api("ecs", "DescribeInstances", ResourceGroupId=self.s["resource_group"], PageSize=100,
-                        **{"Tag.1.Key": TAG, "Tag.1.Value": self.p["run"]})["Instances"]["Instance"]
+        result = []
+        page = 1
+        while True:
+            reply = self.api("ecs", "DescribeInstances", ResourceGroupId=self.s["resource_group"], PageSize=100,
+                             PageNumber=page, **{"Tag.1.Key": TAG, "Tag.1.Value": self.p["run"]})
+            rows = reply["Instances"]["Instance"]
+            result.extend(rows)
+            if len(result) >= int(reply.get("TotalCount", len(result))):
+                return result
+            if not rows:
+                raise CloudError("incomplete ECS instance listing")
+            page += 1
 
     @staticmethod
     def check_disks(role, disks):
@@ -288,7 +307,10 @@ class Cloud(AliyunApi):
             lines += [f"echo {encoded} | base64 -d | gzip -d > guest.sh.tmp", "mv guest.sh.tmp guest.sh"]
         lines += [f"echo '{hashlib.sha256(script).hexdigest()}  guest.sh' | sha256sum --status -c -",
                   shlex.join(["bash", "guest.sh", stage, self.p["run"], *map(str, args)])]
-        body = base64.b64encode("\n".join(lines).encode()).decode()
+        return self.run_script(host, stage, "\n".join(lines), seconds)
+
+    def run_script(self, host, stage, script, seconds, cancelled=None):
+        body = base64.b64encode(script.encode()).decode()
         if len(body) > 24 * 1024:
             raise CloudError("guest command exceeds Cloud Assistant size limit")
         # Retries of the same request must share a token. Two PRead windows have different commands.
@@ -297,6 +319,8 @@ class Cloud(AliyunApi):
         result = self.api("ecs", "RunCommand", **{"InstanceId.1": host["id"]}, Type="RunShellScript", Timeout=seconds,
                           Name="kyte-" + stage, ClientToken=nonce, KeepCommand="false", ContentEncoding="Base64", CommandContent=body)
         def poll():
+            if cancelled is not None and cancelled.is_set():
+                raise CloudError("dev step cancelled")
             rows = self.api("ecs", "DescribeInvocationResults", InvokeId=result["InvokeId"], InstanceId=host["id"])["Invocation"]["InvocationResults"]["InvocationResult"]
             for row in rows:
                 if row["InvocationStatus"] in ("Pending", "Scheduled", "Running", "Stopping"):
@@ -329,8 +353,11 @@ class Cloud(AliyunApi):
         wait(empty, 240, "release of run-tagged ECS")
         self.p["disk_ids"] = sorted(seen)
         if seen:
-            wait(lambda: True if not self.api("ecs", "DescribeDisks", DiskIds=json.dumps(sorted(seen)))["TotalCount"] else None,
-                 150, "release of boot disks")
+            disks = sorted(seen)
+            for start in range(0, len(disks), 100):
+                batch = json.dumps(disks[start:start + 100])
+                wait(lambda: True if not self.api("ecs", "DescribeDisks", DiskIds=batch)["TotalCount"] else None,
+                     150, "release of boot disks")
         obj = self.net()
         if obj and obj["Status"] != "DELETE_COMPLETE":
             self.api("ros", "DeleteStack", StackId=obj["StackId"], RetainAllResources="false")
