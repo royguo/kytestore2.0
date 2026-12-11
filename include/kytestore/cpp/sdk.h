@@ -237,6 +237,13 @@ class Sdk {
   Status SoftDeleteNamespace(uint16_t id) const {
     return detail::BlobStatus(kytestore_blob_namespace_soft_delete(client_, id));
   }
+  // Zero selects the default namespace. On failure (including UNSUPPORTED) leave usage unchanged.
+  Status GetNamespaceUsage(uint16_t namespace_id, NamespaceUsage& usage) const {
+    kytestore_namespace_usage_t result{};
+    auto s = detail::BlobStatus(kytestore_blob_namespace_usage(client_, ResolveNamespaceId(namespace_id), &result));
+    if (s.ok()) usage = {result.logical_bytes, result.physical_bytes};
+    return s;
+  }
   Status ListNamespaces(uint16_t after_id, uint32_t limit, NamespacePage& page) const {
     page = {};
     if (!limit || limit > KYTESTORE_NAMESPACE_PAGE_MAX) return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, 0});

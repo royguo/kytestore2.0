@@ -1,0 +1,517 @@
+#include <rocksdb/statistics.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cassert>
+#include <filesystem>
+#include <iostream>
+#include <random>
+
+#include "bucket/files.h"
+
+namespace kytestore::cache {
+struct BucketStoreTest {
+  static engine::DB& Native(BucketStore& store) { return *store.db_; }
+  // Reopen a copy containing only the native files that the remote directory carries.
+  static Status Reopen(BucketStore& from, BucketStore& to) {
+    assert(from.Flush().ok() && to.Prepare().ok());
+    auto& native = Native(from);
+    assert(native.DisableFileDeletions().ok());
+    engine::LiveFilesStorageInfoOptions options;
+    options.wal_size_for_flush = UINT64_MAX;
+    std::vector<engine::LiveFileStorageInfo> live;
+    assert(native.GetLiveFilesStorageInfo(options, &live).ok());
+    for (const auto& file : live) {
+      const auto dest = to.Path() + "/" + file.relative_filename;
+      if (file.file_type == engine::kCurrentFile) {
+        assert(engine::WriteStringToFile(engine::Env::Default(), file.replacement_contents, dest).ok());
+      } else if (file.file_type == engine::kTableFile || file.file_type == engine::kDescriptorFile) {
+        assert(std::filesystem::copy_file(file.directory + "/" + file.relative_filename, dest));
+        std::filesystem::resize_file(dest, file.size);
+      }
+    }
+    assert(native.EnableFileDeletions().ok());
+    return to.Open({}, true);
+  }
+  static engine::ColumnFamilyHandle* PolicyCF(BucketStore& store) { return store.handles_[BucketStore::kPolicy]; }
+  static void CheckFamilies(BucketStore& store, bool flushed) {
+    assert(store.handles_.size() == 2 && store.db_->GetDBOptions().atomic_flush);
+    for (auto* h : store.handles_) {
+      uint64_t entries;
+      assert(store.db_->GetIntProperty(h, engine::DB::Properties::kNumEntriesActiveMemTable, &entries));
+      assert(flushed ? !entries : entries > 0);
+      if (flushed) {
+        engine::ColumnFamilyMetaData meta;
+        store.db_->GetColumnFamilyMetaData(h, &meta);
+        assert(meta.file_count > 0);
+      }
+    }
+  }
+  static void BreakPolicy(BucketStore& store) { assert(store.db_->Delete(store.writes_, PolicyCF(store), "K/c").ok()); }
+  // Verify both directions directly in the native CF, independently of the Cache API.
+  static std::vector<std::string> Order(BucketStore& store) {
+    auto* cf = PolicyCF(store);
+    std::unique_ptr<engine::Iterator> it(store.db_->NewIterator({}, cf));
+    std::vector<std::string> result;
+    size_t keys = 0, expiring = 0, deadlines = 0;
+    for (it->SeekToFirst(); it->Valid(); it->Next()) {
+      const auto row = it->key().ToStringView();
+      if (row.starts_with("K/")) {
+        ++keys;
+        const auto v = it->value().ToStringView();
+        assert(v.size() == 8 || v.size() == 16);
+        if (v.size() == 16) {
+          std::string empty;
+          assert(store.db_->Get({}, cf, std::string("E/").append(v.substr(8)).append(row.substr(2)), &empty).ok());
+          assert(empty.empty());
+          ++expiring;
+        }
+      } else if (row.starts_with("E/")) {
+        ++deadlines;
+      } else {
+        assert(row.starts_with("L/") && row.size() == 10);
+        result.push_back(it->value().ToString());
+        std::string rank;
+        assert(store.db_->Get({}, cf, "K/" + result.back(), &rank).ok());
+        assert(rank.substr(0, 8) == row.substr(2));
+      }
+    }
+    assert(it->status().ok() && keys == result.size() && deadlines == expiring);
+    return result;
+  }
+};
+}  // namespace kytestore::cache
+
+using kytestore::cache::BucketKey;
+using kytestore::cache::BucketStore;
+using kytestore::cache::BucketStoreTest;
+namespace engine = kytestore::cache::engine;
+
+static std::atomic<uint64_t> now_ms;
+static uint64_t NowMs() { return now_ms.load(); }
+
+static void TestFileDirectory() {
+  using kytestore::cache::FileDirectory;
+  FileDirectory dir, decoded;
+  dir.tables = {{"000009.sst", {1, 400}}, {"000011.sst", {2, 500}}};
+  dir.current = "MANIFEST-000004";
+  dir.manifest = std::string("m\0n", 3);
+  std::string bytes;
+  assert(dir.Encode("id/0", bytes).ok());
+  assert(decoded.Decode("id/0", bytes).ok() && decoded.tables == dir.tables && decoded.current == dir.current &&
+         decoded.manifest == dir.manifest);
+  assert(decoded.Decode("id/1", bytes).code == KYTESTORE_CORRUPTION);
+  for (size_t i = 0; i <= bytes.size() - dir.manifest.size(); ++i)
+    assert(decoded.Decode("id/0", std::string_view(bytes).substr(0, i)).code == KYTESTORE_CORRUPTION);
+  for (const auto& part : {"000009.sst", "MANIFEST-000004"}) {
+    auto corrupt = bytes;
+    corrupt[bytes.find(part)] = '/';
+    assert(decoded.Decode("id/0", corrupt).code == KYTESTORE_CORRUPTION);
+  }
+  auto duplicate = bytes;
+  duplicate.replace(bytes.find("000011.sst"), 10, "000009.sst");
+  assert(decoded.Decode("id/0", duplicate).code == KYTESTORE_CORRUPTION);
+  duplicate = bytes;
+  duplicate[bytes.find("000011.sst") + 10 + 7] = 1;
+  assert(decoded.Decode("id/0", duplicate).code == KYTESTORE_CORRUPTION);
+  dir.tables.emplace("../table.sst", FileDirectory::Table{3, 500});
+  assert(dir.Encode("id/0", bytes).code == KYTESTORE_CORRUPTION);
+  dir.tables.clear();
+  assert(dir.Encode("id/0", bytes).ok() && decoded.Decode("id/0", bytes).ok() && decoded.tables.empty());
+}
+
+static bool Exists(BucketStore& db, std::string_view key) {
+  bool found;
+  assert(db.Exist(key, found).ok());
+  return found;
+}
+
+static void TestEvictionAndRecovery() {
+  now_ms = 5;
+  BucketStore db(11, NowMs);
+  assert(db.Open().ok());
+  std::string out = "untouched";
+  assert(db.Put("a", "11", 0).ok() && db.Put("b", "22", 0).ok());
+  assert(db.Get("a", out).ok() && out == "11");
+  assert(db.Put("c", "33", 0).ok());
+  assert(Exists(db, "a") && !Exists(db, "b") && Exists(db, "c"));  // c evicts the coldest key.
+  assert(db.Put("a", "large-value", 0).code == KYTESTORE_NO_SPACE && db.Get("a", out).ok() && out == "11");
+  assert(db.Touch("a", 5).ok());
+  now_ms = 9;
+  assert(db.Get("a", out).ok());
+  now_ms = 10;
+  assert(!Exists(db, "a") && db.Touch("a", 0).code == KYTESTORE_NOT_FOUND);
+  assert(db.Put("d", "44", 0).ok() && Exists(db, "c"));  // Expired MRU reclaimed before a live LRU.
+  assert(db.Touch("c", 91).ok());
+  now_ms = 100;
+  assert(db.Touch("c", 0).ok());
+  now_ms = 102;
+  assert(Exists(db, "c"));
+  assert(db.Delete("c").ok() && db.Delete("c").ok());
+  assert(db.Put("", "", 0).ok() && db.Get("", out).ok() && out.empty());
+  assert(db.Put(std::string_view("b\0", 2), std::string_view("\0x", 2), 0).ok());
+  assert(db.Put("t", "", 999).ok());
+  BucketStore recovered(11, NowMs);
+  assert(BucketStoreTest::Reopen(db, recovered).ok());
+  assert(recovered.Get(std::string_view("b\0", 2), out).ok() && out == std::string("\0x", 2));
+  assert(Exists(recovered, "t") && !Exists(recovered, "c"));
+  now_ms = 1101;
+  assert(!Exists(recovered, "t") && recovered.Put("x", "1", 0).ok() && recovered.Flush().ok());
+
+  BucketStore too_small(1, NowMs);
+  assert(BucketStoreTest::Reopen(db, too_small).ok());
+  assert(too_small.Put("", "", 0).code == KYTESTORE_CORRUPTION);
+  BucketStore empty(1), empty_copy(1);
+  assert(empty.Open().ok() && BucketStoreTest::Reopen(empty, empty_copy).ok() && !Exists(empty_copy, ""));
+}
+
+static void Compact(engine::DB& db) {
+  assert(db.Flush({}).ok());
+  engine::CompactRangeOptions options;
+  options.bottommost_level_compaction = engine::BottommostLevelCompaction::kForce;
+  assert(db.CompactRange(options, nullptr, nullptr).ok());
+}
+
+static void TestTtlCompaction() {
+  now_ms = 100;
+  BucketStore db(4 << 20, NowMs);
+  assert(db.Open().ok());
+  auto& native = BucketStoreTest::Native(db);
+  std::string out;
+  const std::string binary("D\0T\xff", 4), payload(1 << 20, 'x');
+  assert(db.Put("", "", 20).ok());
+  assert(db.Put(binary, payload, 20).ok());
+  assert(db.Put("shorten", "old", 5000).ok());
+  assert(db.Put("replace", "persistent", 0).ok());
+  assert(db.Put("extend", "live", 20).ok());
+  assert(db.Put("clear", "live", 20).ok());
+  assert(db.Put("same", "old", 20).ok());
+  assert(db.Put("del", "old", 5000).ok());
+  assert(db.Put("max", "live", UINT64_MAX).ok());
+  Compact(native);  // Older versions in a different SST.
+  assert(db.Put("replace", "new", 20).ok());
+  assert(db.Put("shorten", "new", 20).ok());
+  assert(db.Put("same", "new", 20).ok());
+  assert(db.Delete("del").ok());
+  assert(db.Touch("clear", 0).ok());
+  assert(db.Touch("extend", 80).ok());
+  assert(native.Flush({}).ok());
+  now_ms = 119;
+  assert(db.Get("shorten", out).ok() && out == "new");
+  assert(db.Get("same", out).ok() && out == "new");
+  assert(db.Get(binary, out).ok() && out == payload);
+  now_ms = 120;
+  assert(native.Get({}, BucketKey::Encode(binary, 120), &out).ok() && out == payload);
+  assert(!Exists(db, binary) && db.Get(binary, out).code == KYTESTORE_NOT_FOUND);
+  assert(db.Touch(binary, 30).code == KYTESTORE_NOT_FOUND);
+  Compact(native);
+  for (const auto& key : {binary, std::string(), std::string("same"), std::string("replace"), std::string("shorten")}) {
+    assert(native.Get({}, BucketKey::Encode(key, 120), &out).IsNotFound());
+    assert(!Exists(db, key) && db.Get(key, out).code == KYTESTORE_NOT_FOUND);
+  }
+  assert(native.Get({}, BucketKey::Encode("replace", 0), &out).IsNotFound());
+  assert(native.Get({}, BucketKey::Encode("shorten", 5100), &out).IsNotFound());
+  assert(native.Get({}, BucketKey::Encode("del", 5100), &out).IsNotFound());
+  assert(db.Get("clear", out).ok() && out == "live");
+  assert(db.Get("extend", out).ok() && out == "live");
+  assert(db.Get("max", out).ok() && out == "live");
+  assert(db.Put(binary, "new", 0).ok() && db.Put("extend", "permanent", 0).ok());
+  now_ms = UINT64_MAX;
+  Compact(native);
+  assert(!Exists(db, "max") && db.Get(binary, out).ok() && out == "new");
+  BucketStore restored(4 << 20, NowMs);
+  assert(BucketStoreTest::Reopen(db, restored).ok());
+  assert(restored.Get("clear", out).ok() && out == "live");
+  assert(restored.Get("extend", out).ok() && out == "permanent");
+  assert(restored.Get(binary, out).ok() && out == "new");
+  assert(!Exists(restored, "del") && !Exists(restored, "shorten") && !Exists(restored, "replace"));
+}
+
+static uint64_t AdvancingClock() { return now_ms.fetch_add(1); }
+
+static void TestExpiryDuringRead() {
+  now_ms = 10;
+  BucketStore db(128, AdvancingClock);
+  assert(db.Open().ok());
+  std::string result = "untouched";
+  // The lookup starts one millisecond before the deadline and finishes exactly at it.
+  assert(db.Put("k", "secret", 2).ok());
+  assert(db.Get("k", result).code == KYTESTORE_NOT_FOUND && result == "untouched");
+  assert(db.Put("k", "other", 2).ok());
+  assert(db.Touch("k", 0).code == KYTESTORE_NOT_FOUND && !Exists(db, "k"));
+}
+
+static void TestSeparatedValues() {
+  // Exercise the public BlobDB callback independently of the bucket's default inline SSTs.
+  auto env = std::unique_ptr<engine::Env>(engine::NewMemEnv(engine::Env::Default()));
+  engine::Options options;
+  options.env = env.get();
+  options.create_if_missing = true;
+  options.enable_blob_files = true;
+  options.min_blob_size = 1;
+  options.disable_auto_compactions = true;
+  options.statistics = engine::CreateDBStatistics();
+  options.compaction_filter_factory = kytestore::cache::MakeTtlFilterFactory(NowMs);
+  std::unique_ptr<engine::DB> db;
+  assert(engine::DB::Open(options, "/separated", &db).ok());
+  now_ms = 99;
+  const std::string value(4096, 'v');
+  for (const auto* key : {"a", "b"}) {
+    assert(db->Put({}, BucketKey::Encode(key, 100), value).ok());
+    assert(db->Put({}, BucketKey::Encode(key, 101), value).ok());
+    assert(db->Flush({}).ok());
+  }
+  uint64_t files = 0;
+  assert(db->GetIntProperty(engine::DB::Properties::kNumBlobFiles, &files) && files > 0);
+  now_ms = 100;
+  assert(options.statistics->Reset().ok());
+  Compact(*db);
+  assert(options.statistics->getTickerCount(engine::COMPACTION_KEY_DROP_USER) == 2);
+  assert(options.statistics->getTickerCount(engine::BLOB_DB_BLOB_FILE_BYTES_READ) == 0);
+  std::string out;
+  for (const auto* key : {"a", "b"}) {
+    assert(db->Get({}, BucketKey::Encode(key, 100), &out).IsNotFound());
+    assert(db->Get({}, BucketKey::Encode(key, 101), &out).ok() && out == value);
+  }
+  assert(options.statistics->getTickerCount(engine::BLOB_DB_BLOB_FILE_BYTES_READ) > 0);
+}
+
+static void TestBinarySeek() {
+  now_ms = 10;
+  BucketStore db(4096, NowMs);
+  assert(db.Open().ok());
+  const std::vector<std::string> keys{"",
+                                      std::string("\0", 1),
+                                      std::string("\0\xff", 2),
+                                      "a",
+                                      std::string("a\0", 2),
+                                      std::string("a\0\0", 3),
+                                      "aa",
+                                      "ab",
+                                      "\xff"};
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const auto& key = keys[i];
+    assert(db.Put(key, std::to_string(i), i % 2 ? 90 : 0).ok());
+  }
+  auto& native = BucketStoreTest::Native(db);
+  std::unique_ptr<engine::Iterator> scan(native.NewIterator({}));
+  std::string out;
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const auto& key = keys[i];
+    assert(Exists(db, key) && db.Get(key, out).ok() && out == std::to_string(i));
+    const auto prefix = BucketKey::Prefix(key);
+    scan->Seek(prefix);
+    for (size_t j = i; j < keys.size() && keys[j].starts_with(key); ++j) {
+      assert(scan->Valid() && scan->key().ToStringView().starts_with(prefix));
+      uint64_t deadline;
+      std::string decoded;
+      assert(BucketKey::Decode(scan->key().ToStringView(), decoded, deadline) && decoded == keys[j]);
+      assert(deadline == (j % 2 ? 100 : 0));
+      scan->Next();
+    }
+    assert(scan->status().ok() && (!scan->Valid() || !scan->key().ToStringView().starts_with(prefix)));
+  }
+  scan.reset();
+  assert(db.Delete("a").ok() && !Exists(db, "a") && db.Get("a", out).code == KYTESTORE_NOT_FOUND);
+  assert(db.Get(keys[4], out).ok() && out == "4");
+  assert(db.Put("a", "fresh", 0).ok() && db.Get("a", out).ok() && out == "fresh");
+  assert(db.Put("a", "latest", 1).ok() && db.Get("a", out).ok() && out == "latest");
+  now_ms = 11;
+  assert(!Exists(db, "a") && Exists(db, "aa"));
+  auto malformed = BucketKey::Encode("x", 0);
+  malformed.back() = 2;
+  uint64_t deadline;
+  assert(!BucketKey::Decode(malformed, out, deadline));
+  assert(!BucketKey::Decode("bad", out, deadline));
+  malformed = BucketKey::Encode(std::string_view("\0", 1), 100);
+  malformed[1] = 'x';
+  assert(!BucketKey::Decode(malformed, out, deadline));
+}
+
+static void TestPolicyRecovery() {
+  BucketStore db(8);
+  assert(db.Open().ok() && db.Put("a", "11", 0).ok() && db.Put("b", "22", 0).ok());
+  BucketStoreTest::CheckFamilies(db, false);
+  assert(db.Changed() && db.Flush().ok());
+  db.Published();
+  assert(!db.Changed());
+  BucketStoreTest::CheckFamilies(db, true);
+  std::string out;
+  assert(db.Get("b", out).ok() && !db.Changed());  // A repeated MRU hit does not update policy.
+  assert(db.Get("a", out).ok() && out == "11" && db.Changed());
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"b", "a"}));
+  BucketStore recovered(8);
+  assert(BucketStoreTest::Reopen(db, recovered).ok() && !recovered.Changed());
+  assert(BucketStoreTest::Order(recovered) == std::vector<std::string>({"b", "a"}));
+  assert(db.Put("c", "33", 0).ok() && Exists(db, "a") && !Exists(db, "b"));
+  assert(recovered.Put("c", "33", 0).ok() && Exists(recovered, "a") && !Exists(recovered, "b"));
+  BucketStoreTest::BreakPolicy(db);
+  BucketStore damaged(8);
+  assert(BucketStoreTest::Reopen(db, damaged).code == KYTESTORE_CORRUPTION);
+  out = "unchanged";
+  assert(db.Get("c", out).code == KYTESTORE_CORRUPTION && out == "unchanged");
+}
+
+static void TestCursorReuse() {
+  now_ms = 10;
+  BucketStore db(64, NowMs);
+  std::string out;
+  assert(db.Open().ok() && db.Put("a", "first", 2).ok() && db.Put("aa", "second", 0).ok());
+  assert(db.Get("a", out).ok() && out == "first");
+  assert(db.Get("a", out).ok() && out == "first");
+  assert(db.Get("aa", out).ok() && out == "second");
+  assert(db.Get("a", out).ok() && out == "first");
+  now_ms = 12;
+  assert(db.Get("a", out).code == KYTESTORE_NOT_FOUND && !Exists(db, "a"));
+  assert(db.Put("a", "fresh", 0).ok() && db.Get("a", out).ok() && out == "fresh");
+  assert(db.Flush().ok() && db.Get("a", out).ok() && out == "fresh");
+  assert(db.Delete("a").ok() && db.Get("a", out).code == KYTESTORE_NOT_FOUND);
+  assert(db.Get("aa", out).ok() && out == "second");
+}
+
+static void TestPolicyFailures() {
+  BucketStore db(8);
+  assert(db.Open().ok() && db.Put("a", "11", 0).ok() && db.Put("b", "22", 0).ok());
+  auto& native = BucketStoreTest::Native(db);
+  auto* policy = BucketStoreTest::PolicyCF(db);
+  assert(native.Put({}, policy, "K/b", "short").ok());
+  // Both a and b would need to be evicted. The error on the second victim must leave the first one intact.
+  assert(db.Put("c", "12345", 0).code == KYTESTORE_CORRUPTION);
+  assert(Exists(db, "a") && Exists(db, "b") && !Exists(db, "c"));
+  std::string value = "sentinel";
+  assert(db.Get("b", value).code == KYTESTORE_CORRUPTION && value == "sentinel");
+  BucketStore damaged(8);
+  assert(BucketStoreTest::Reopen(db, damaged).code == KYTESTORE_CORRUPTION);
+
+  BucketStore high(32), restored(32);
+  assert(high.Open().ok() && high.Put("a", "1", 0).ok());
+  auto& engine_db = BucketStoreTest::Native(high);
+  policy = BucketStoreTest::PolicyCF(high);
+  std::string max_rank(8, '\xff');
+  assert(engine_db.Put({}, policy, "K/a", max_rank).ok());
+  assert(engine_db.Put({}, policy, "L/" + max_rank, "a").ok());
+  assert(BucketStoreTest::Reopen(high, restored).ok());
+  assert(restored.Put("a", "2", 0).code == KYTESTORE_NO_SPACE);
+  assert(restored.Touch("a", 10).code == KYTESTORE_NO_SPACE);
+  assert(restored.Get("a", value).ok() && value == "1");
+}
+
+static void TestFilteredExpiryAndPressure() {
+  now_ms = 10;
+  BucketStore db(12, NowMs);
+  assert(db.Open().ok());
+  assert(db.Put("a", "11", 0).ok() && db.Put("b", "22", 2).ok() && db.Put("c", "33", 2).ok());
+  auto& native = BucketStoreTest::Native(db);
+  assert(db.Flush().ok());
+  now_ms = 12;
+  Compact(native);
+  std::string out;
+  assert(native.Get({}, BucketKey::Encode("b", 12), &out).IsNotFound());
+  assert(db.Put("d", "123456", 0).ok());
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"a", "d"}));
+  // Replacing a cold key must never select that same key again as a victim.
+  assert(db.Put("a", "1234", 0).ok());
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"a"}));
+  assert(db.Put("b", "22", 10).ok() && db.Touch("b", 30).ok());
+  assert(db.Touch("b", 0).ok() && db.Put("b", "33", 0).ok());
+  now_ms = 50;
+  assert(db.Get("b", out).ok() && out == "33");
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"a", "b"}));
+}
+
+static void TestOverwriteHeadroom() {
+  BucketStore db(100);
+  assert(db.Open().ok() && db.Put("hot", "1", 0).ok() && db.Put("cold", "2", 0).ok());
+  for (unsigned i = 0; i < 50; ++i) assert(db.Put("hot", "3", 0).ok());
+  // Historical overwrites can fill the conservative budget. Neither live key should be evicted.
+  assert(db.Put("big", std::string(84, 'v'), 0).ok());
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"cold", "hot", "big"}));
+  assert(db.Put("x", "v", 0).ok());
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"hot", "big", "x"}));
+}
+
+static void TestPolicyModel() {
+  // The reference uses a tiny ordered vector with eager expiry, independent of all RocksDB key encodings.
+  struct Record {
+    std::string key;    // Binary user key.
+    std::string value;  // Current user payload.
+    uint64_t deadline;  // Expiration in milliseconds on the injected clock, zero means permanent.
+    uint64_t Size() const { return 1 + key.size() + value.size(); }
+  };
+  constexpr uint64_t capacity = 96;
+  std::mt19937 random(711);
+  std::vector<Record> model;
+  std::vector<std::string> keys{"", "K/", "L/", "E/", std::string("a\0", 2), "a", std::string("\0", 1)};
+  for (int i = 0; i < 12; ++i) keys.push_back(std::string(1, static_cast<char>(i + 250)));
+  now_ms = 100;
+  auto db = std::make_unique<BucketStore>(capacity, NowMs);
+  assert(db->Open().ok());
+  for (unsigned n = 0; n < 2500; ++n) {
+    now_ms += random() % 3;
+    std::erase_if(model, [](const Record& r) { return r.deadline && r.deadline <= now_ms; });
+    const auto& key = keys[random() % keys.size()];
+    auto pos = std::find_if(model.begin(), model.end(), [&](const Record& r) { return r.key == key; });
+    const uint64_t ttl = random() % 3 == 0 ? 1 + random() % 48 : 0;
+    const uint64_t deadline = ttl ? now_ms + ttl : 0;
+    unsigned op = random() % 6;
+    if (op < 2) {
+      Record next{key, std::string(random() % 35, static_cast<char>(random())), deadline};
+      assert(db->Put(key, next.value, ttl).ok());
+      if (pos != model.end()) model.erase(pos);
+      uint64_t used = next.Size();
+      for (const auto& e : model) used += e.Size();
+      while (used > capacity) {
+        used -= model.front().Size();
+        model.erase(model.begin());
+      }
+      model.push_back(next);
+    } else if (op == 2) {
+      assert(db->Delete(key).ok());
+      if (pos != model.end()) model.erase(pos);
+    } else if (op == 3) {
+      assert(Exists(*db, key) == (pos != model.end()));
+    } else {
+      std::string out = "untouched";
+      const auto s = op == 4 ? db->Touch(key, ttl) : db->Get(key, out);
+      if (pos == model.end()) {
+        assert(s.code == KYTESTORE_NOT_FOUND && out == "untouched");
+      } else {
+        assert(s.ok());
+        if (op == 4)
+          pos->deadline = deadline;
+        else
+          assert(out == pos->value);
+        std::rotate(pos, std::next(pos), model.end());
+      }
+    }
+    if (n % 223 == 0) {
+      Compact(BucketStoreTest::Native(*db));
+      auto reopened = std::make_unique<BucketStore>(capacity, NowMs);
+      assert(BucketStoreTest::Reopen(*db, *reopened).ok());
+      db = std::move(reopened);
+    }
+    if (n % 11 == 0 || n == 2499) {
+      auto order = BucketStoreTest::Order(*db);
+      std::erase_if(order, [&](const std::string& k) { return !Exists(*db, k); });
+      assert(order.size() == model.size());
+      for (size_t i = 0; i < order.size(); ++i) assert(order[i] == model[i].key);
+      for (const auto& k : keys) assert(Exists(*db, k) == (std::find(order.begin(), order.end(), k) != order.end()));
+    }
+  }
+}
+
+int main() {
+  TestFileDirectory();
+  TestEvictionAndRecovery();
+  TestTtlCompaction();
+  TestExpiryDuringRead();
+  TestSeparatedValues();
+  TestBinarySeek();
+  TestPolicyRecovery();
+  TestCursorReuse();
+  TestPolicyFailures();
+  TestFilteredExpiryAndPressure();
+  TestOverwriteHeadroom();
+  TestPolicyModel();
+  std::cout << "PASS atomic two-CF flush, binary Seek, bidirectional policy, TTL compaction and native file recovery\n";
+}

@@ -1,0 +1,74 @@
+#pragma once
+
+#include <rocksdb/db.h>
+#include <rocksdb/env.h>
+
+#include <memory>
+#include <string_view>
+#include <vector>
+
+#include "bucket/ttl.h"
+#include "kytestore/cpp/status.h"
+
+namespace kytestore::cache {
+Status EngineStatus(const engine::Status&);
+
+// One caller serializes this bucket. A grant always starts in a fresh working directory.
+class BucketStore {
+ public:
+  static constexpr size_t kData = 0;
+  static constexpr size_t kPolicy = 1;
+
+  explicit BucketStore(uint64_t capacity, BucketClock clock = BucketNowMs);
+  ~BucketStore();
+  Status Prepare();
+  Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false);
+  Status Flush();
+  bool Changed() const { return changed_; }
+  void Published() { changed_ = false; }
+  Status CheckPut(std::string_view key, std::string_view value) const;
+  Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms);
+  Status Get(std::string_view key, std::string& value);
+  Status Exist(std::string_view key, bool& found);
+  Status Delete(std::string_view key);
+  Status Touch(std::string_view key, uint64_t ttl_ms);
+
+ private:
+  friend class RemoteFiles;
+  friend struct BucketStoreTest;
+  // Transient state for a single operation. Only RocksDB retains per-key metadata.
+  struct Policy {
+    uint64_t rank = 0;      // Zero denotes an absent key.
+    uint64_t deadline = 0;  // Unix milliseconds, zero for permanent keys.
+  };
+  struct Admission {
+    uint64_t bytes = 0;        // Conservative local write budget consumed, including unreclaimed expired entries.
+    bool upper_bound = false;  // Recheck conservative estimates before dropping a live key.
+  };
+  Status RecoverPolicy();
+  Status Lookup(std::string_view key, Policy& p) const;
+  Status StagePolicy(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next);
+  Status Promote(std::string_view key, Policy old);
+  Status Retire(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next, Admission& budget,
+                uint64_t now);
+  Status Evict(engine::WriteBatch& batch, std::string_view replacing, uint64_t limit, uint64_t now, Admission& budget);
+  Status Reconcile(std::string_view replacing, uint64_t now, Admission& budget) const;
+  Status Seek(std::string_view key, uint64_t& deadline);
+  Status ReadValue(std::string_view key, Policy& entry, std::string_view& value);
+  Status Commit(engine::WriteBatch& batch, bool data_changed);
+  std::string Path() const { return directory_ + "/db"; }
+
+  const BucketClock clock_;         // Unix time in milliseconds, also sampled by compactions.
+  const uint64_t capacity_;         // Local admission limit for key and value bytes plus one byte per entry.
+  std::string directory_;           // Private scratch space, never reopened by a later owner.
+  engine::WriteOptions writes_;     // The local WAL is disabled. Recovery reads published native files.
+  engine::Options options_;         // Atomic flush covers the two column families.
+  std::unique_ptr<engine::DB> db_;  // Owns the two column families until their handles are destroyed.
+  std::vector<engine::ColumnFamilyHandle*> handles_;  // Default data CF first, then policy.
+  std::unique_ptr<engine::Iterator> cursor_;          // Valid only until the next data mutation or flush.
+  bool cursor_mru_ = false;  // The pinned data row was promoted by the last successful read at this position.
+  uint64_t latest_ = 0;      // Largest rank allocated in this open DB. Recovered with one ordered seek.
+  Admission admission_;      // One local guard per bucket, independent of remote usage statistics.
+  bool changed_ = false;     // A mutation or LRU promotion might still be in a MemTable.
+};
+}  // namespace kytestore::cache

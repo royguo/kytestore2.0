@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
+from itertools import count
 import selectors
 import subprocess
 import sys
@@ -10,6 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tests/chaos"), str(ROOT / "tests/ut/integration")]
+from bucket_chaos import exercise_data_plane
 from cluster_chaos import Cluster
 from postgres_fixture import private_database
 
@@ -46,27 +48,37 @@ class Child:
 
 def exercise(core, probe, work):
     with private_database() as env, ExitStack() as stack:
-        cluster = Cluster(core, env, work, work, disk_count=3, second_metaserver=False)
+        # Several distinct buckets retain SSTs and directories concurrently while Blob GC catches up.
+        cluster = Cluster(core, env, work, work, disk_count=3, image_mib=256, second_metaserver=False)
         stack.callback(cluster.close)
         cluster.bootstrap()
         log = stack.enter_context((work / "clients.log").open("w"))
-        def start(path="orders", cap=1048576, ns=1, role="writer", mode="open", shards=2, buckets=128):
-            child = Child([probe, cluster.address, path, str(ns), str(cap), role, mode, str(shards), str(buckets)],
-                          env, log)
+
+        def start(cap=1048576, ns=1, role="writer", mode="open", shards=2, buckets=128):
+            child = Child([probe, cluster.address, str(ns), str(cap), role, mode, str(shards), str(buckets)],
+                          {**env, "TMPDIR": str(work)}, log)
             stack.callback(child.close)
             return child
 
+        namespace_ids = count(2)
+
+        def new_namespace():
+            ns = next(namespace_ids)
+            setup = start(ns=ns, mode="namespace")
+            assert setup.p.wait(timeout=8) == 0
+            return ns
+
         assert start(role="reader").line() == ("error", 2)
-        clients = [start() for _ in range(4)]
+        clients = [start(ns=ns) for ns in (0, 1, 1, 0)]
         replies = [client.line() for client in clients]
         assert all(r[0] == "open" for r in replies), replies
         ids = {r[1:3] for r in replies}
         assert len(ids) == 1 and sorted(r[3] for r in replies) == [1, 2, 3, 4], replies
         assert sorted(r[4] for r in replies) == [0, 0, 1, 1]
-        print("PASS four simultaneous cold opens share one descriptor", flush=True)
+        print("PASS namespace IDs 0 and 1 share one descriptor under concurrent opens", flush=True)
         for wrong in ({"cap": 1}, {"shards": 3}, {"buckets": 129}):
             assert start(**wrong).line() == ("error", 4)
-        reader = start(path="/orders/./", role="reader")
+        reader = start(ns=0, role="reader")
         r = reader.line()
         assert r[0] == "open" and r[1:3] in ids
         assert reader.ask("snapshot")[1] == 5
@@ -94,29 +106,34 @@ def exercise(core, probe, work):
         assert start(role="reader").line()[1:3] in ids
         holder.crash()
 
-        setup = start(ns=7, mode="namespace")
-        assert setup.p.wait(timeout=8) == 0
-        isolated = start(ns=7, cap=999)
+        other = new_namespace()
+        isolated = start(ns=other, cap=999)
         iso = isolated.line()
         assert iso[0] == "open" and iso[1:3] not in ids and iso[3:] == (1, 0)
-        print("PASS durable reopen, visible publication with a held lease and namespace isolation", flush=True)
+        renamed = start(ns=other, cap=999, mode="rename")
+        assert renamed.line()[1:3] == iso[1:3]
+        print("PASS durable reopen, held grant, independent topology and stable identity after rename", flush=True)
 
-        malformed = start(path="malformed", mode="incomplete-head")
+        broken = new_namespace()
+        malformed = start(ns=broken, mode="incomplete-head")
         assert malformed.p.wait(timeout=10) == 0
-        assert start(path="malformed").line() == ("error", 6)
-        interrupted = start(path="interrupted", mode="hold-grant")
+        assert start(ns=broken).line() == ("error", 6)
+        interrupted_ns = new_namespace()
+        interrupted = start(ns=interrupted_ns, mode="hold-grant")
         assert interrupted.line() == ("holding", 1)
         interrupted.crash()
-        replacement = start(path="interrupted")
+        replacement = start(ns=interrupted_ns)
         assert replacement.line()[0] == "open"
         assert replacement.ask("candidates") == ("candidates", 1)
-        contestants = [(cap, start(path="contended", cap=cap)) for cap in (11, 12, 11, 12)]
+        contenders = new_namespace()
+        contestants = [(cap, start(ns=contenders, cap=cap)) for cap in (11, 12, 11, 12)]
         outcomes = [(cap, client.line()) for cap, client in contestants]
         winners = {cap for cap, reply in outcomes if reply[0] == "open"}
         assert len(winners) == 1, outcomes
         assert all(reply[0] == "open" if cap in winners else reply == ("error", 4) for cap, reply in outcomes)
         assert len({reply[1:3] for _, reply in outcomes if reply[0] == "open"}) == 1
         print("PASS corrupt descriptor, interrupted initialization, candidate cleanup and incompatible creators", flush=True)
+        exercise_data_plane(start, cluster, new_namespace)
 
 
 if __name__ == "__main__":

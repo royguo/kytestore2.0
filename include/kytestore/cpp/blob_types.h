@@ -24,6 +24,10 @@ struct BlobNamespace {
   std::string description;    // Optional user-supplied text.
   bool soft_deleted = false;  // Administrative marker. Late creates may still use this ID.
 };
+struct NamespaceUsage {
+  uint64_t logical_bytes = 0;   // Estimated retained bytes counted once per Blob, independent of aliases and replicas.
+  uint64_t physical_bytes = 0;  // Estimated occupied storage bytes including replicas, parity and allocation overhead.
+};
 struct NamespacePage {
   std::vector<BlobNamespace> entries;  // All registry states, ordered by ID.
   bool has_more = false;               // Resume strictly after the last entry's ID.

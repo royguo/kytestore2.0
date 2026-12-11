@@ -1,4 +1,4 @@
-#include "directory.h"
+#include "descriptor.h"
 
 #include <unistd.h>
 
@@ -11,42 +11,30 @@
 namespace kytestore::cache {
 static constexpr size_t kDescriptorBytes = 512;
 static constexpr uint32_t kGrantMs = 15000;
-static constexpr std::string_view kMagic = "KyteStoreCache/1\n";
-Status Directory::Scope(const Options& o, TopologyScope& out) {
+static constexpr std::string_view kMagic = "KyteStoreCache/2\n";
+Status Descriptor::Scope(const Options& o, TopologyScope& out) {
   if (!o.capacity_bytes || !o.shard_count || !o.bucket_count || !o.wait_ms || !o.peer.advertise_ipv4)
     return {KYTESTORE_INVALID_ARGUMENT,
             "capacity, shard count, bucket count, wait budget and advertised address are required"};
+  if (o.recovery_policy != RecoveryPolicy::kBestEffort && o.recovery_policy != RecoveryPolicy::kCleanStart)
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid recovery policy"};
+  if (o.recovery_policy == RecoveryPolicy::kCleanStart) {
+    if (o.peer.read_only) return {KYTESTORE_INVALID_ARGUMENT, "a reader cannot clear a cache"};
+    if (o.shard_count != 1 || o.bucket_count != 1) return {KYTESTORE_UNSUPPORTED, "clean start requires one bucket"};
+  }
   auto peer = kytestore_blob_peer_validate_options(o.peer);
   if (peer.code) return {peer.code, "invalid peer options"};
-  std::string_view path = o.directory;
-  if (std::any_of(path.begin(), path.end(), [](unsigned char c) { return c < 32 || c == 127; }))
-    return {KYTESTORE_INVALID_ARGUMENT, "control byte in cache directory"};
-  std::string canonical = "cache";
-  while (!path.empty()) {
-    auto slash = path.find('/');
-    auto part = path.substr(0, slash);
-    if (part == "..") return {KYTESTORE_INVALID_ARGUMENT, "parent component in cache directory"};
-    if (!part.empty() && part != ".") {
-      if (part.size() + 1 > 128 - canonical.size()) return {KYTESTORE_INVALID_ARGUMENT, "cache directory too long"};
-      canonical.push_back('/');
-      canonical.append(part);
-    }
-    if (slash == path.npos) break;
-    path.remove_prefix(slash + 1);
-  }
-  if (canonical == "cache") return {KYTESTORE_INVALID_ARGUMENT, "empty cache directory"};
-  out = {ResolveNamespaceId(o.namespace_id), std::move(canonical), o.shard_count};
+  // MS leases, RS topology and the peer network all scope this fixed group by namespace ID.
+  out = {ResolveNamespaceId(o.namespace_id), "cache", o.shard_count};
   return {};
 }
-Directory::Directory(const Sdk& sdk, const TopologyScope& scope, const Options& options)
+Descriptor::Descriptor(const Sdk& sdk, const TopologyScope& scope, const Options& options)
     : sdk_(sdk), scope_(scope), options_(options) {
-  // Length-prefix the directory so a nested instance cannot fall inside its parent's candidate prefix.
-  prefix_ = "__kytestore_cache/" + std::to_string(scope.group.size()) + "/" + scope.group + "/descriptor/";
-  descriptor_ = std::string(kMagic) + std::to_string(scope.namespace_id) + "\n" + scope.group + "\n" +
+  descriptor_ = std::string(kMagic) + std::to_string(scope.namespace_id) + "\n" +
                 std::to_string(options.capacity_bytes) + "\n" + std::to_string(scope.shard_count) + "\n" +
                 std::to_string(options.bucket_count) + "\n";
 }
-Status Directory::Verify(BlobId id) const {
+Status Descriptor::Verify(BlobId id) const {
   BlobHandle reader;
   auto s = sdk_.OpenBlob(id, BlobOpenMode::ReadOnly, reader);
   if (!s.ok()) return s;
@@ -61,26 +49,26 @@ Status Directory::Verify(BlobId id) const {
   if (read > kDescriptorBytes || bytes.substr(0, kMagic.size()) != kMagic)
     return {KYTESTORE_CORRUPTION, "invalid cache descriptor"};
   bytes.remove_prefix(kMagic.size());
-  std::array<std::string_view, 5> fields{};
+  std::array<std::string_view, 4> fields{};
   for (auto& f : fields) {
     auto end = bytes.find('\n');
     if (!end || end == bytes.npos) return {KYTESTORE_CORRUPTION, "truncated cache descriptor"};
     f = bytes.substr(0, end);
     bytes.remove_prefix(end + 1);
   }
-  if (!bytes.empty() || fields[0] != std::to_string(scope_.namespace_id) || fields[1] != scope_.group)
+  if (!bytes.empty() || fields[0] != std::to_string(scope_.namespace_id))
     return {KYTESTORE_CORRUPTION, "cache descriptor identity mismatch"};
   uint64_t maxima[] = {UINT64_MAX, UINT16_MAX, UINT32_MAX};
   for (size_t i = 0; i < 3; ++i) {
     uint64_t n = 0;
-    auto f = fields[i + 2];
+    auto f = fields[i + 1];
     auto [end, ec] = std::from_chars(f.data(), f.data() + f.size(), n);
     if (ec != std::errc{} || end != f.data() + f.size() || !n || n > maxima[i] || f.front() == '0')
       return {KYTESTORE_CORRUPTION, "malformed cache geometry"};
   }
-  return {KYTESTORE_CONFLICT, "cache capacity, shard count or bucket count differs from its directory"};
+  return {KYTESTORE_CONFLICT, "cache capacity, shard count or bucket count differs from the namespace descriptor"};
 }
-Status Directory::Write(const std::string& name, BlobId& id) const {
+Status Descriptor::Write(const std::string& name, BlobId& id) const {
   BlobCreateOptions create{};
   create.namespace_id = scope_.namespace_id;
   create.capacity_bytes = kDescriptorBytes;
@@ -101,33 +89,33 @@ Status Directory::Write(const std::string& name, BlobId& id) const {
   auto closed = writer.Close();
   return s.ok() ? closed : s;
 }
-void Directory::Collect(uint64_t fence, BlobId head) const {
+void Descriptor::Collect(uint64_t fence, BlobId head) const {
   if (fence <= 1 || options_.peer.read_only) return;
   std::string after;
   for (;;) {
     BlobListPage page;
-    if (!sdk_.ListBlobs(prefix_, after, 64, page, scope_.namespace_id).ok()) return;
+    if (!sdk_.ListBlobs(kPrefix, after, 64, page, scope_.namespace_id).ok()) return;
     for (const auto& item : page.entries) {
       if (item.id.high == head.high && item.id.low == head.low) continue;
-      if (item.name.compare(0, prefix_.size(), prefix_)) continue;
-      auto digits = std::string_view(item.name).substr(prefix_.size());
-      uint64_t generation = 0;
-      auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), generation);
-      if (ec == std::errc{} && end == digits.data() + digits.size() && generation && generation < fence)
+      if (item.name.compare(0, kPrefix.size(), kPrefix)) continue;
+      auto digits = std::string_view(item.name).substr(kPrefix.size());
+      uint64_t candidate_fence = 0;
+      auto [end, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), candidate_fence);
+      if (ec == std::errc{} && end == digits.data() + digits.size() && candidate_fence && candidate_fence < fence)
         sdk_.UnlinkBlob(item.id, item.name);
     }
     if (!page.has_more || page.entries.empty()) return;
     after = page.entries.back().name;
   }
 }
-Status Directory::InitializeGrant(const kytestore_lease_state_t& grant, BlobId& id) const {
+Status Descriptor::InitializeGrant(const kytestore_lease_state_t& grant, BlobId& id) const {
   // The acquire response includes the head in the same transaction as the new fence.
   // A concurrent winner might have published and released between the first inspect and this grant.
   if (grant.head.low) {
     id = grant.head;
     return Verify(id);
   }
-  const auto name = prefix_ + std::to_string(grant.fence);
+  const auto name = std::string(kPrefix) + std::to_string(grant.fence);
   BlobId candidate{};
   auto s = Write(name, candidate);
   if (!s.ok()) {
@@ -148,7 +136,7 @@ Status Directory::InitializeGrant(const kytestore_lease_state_t& grant, BlobId& 
   }
   return s;
 }
-Status Directory::Open(BlobId& id) const {
+Status Descriptor::Open(BlobId& id) const {
   auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(options_.wait_ms);
   uint32_t delay = 5;
   uint64_t owner = 0;
@@ -162,7 +150,7 @@ Status Directory::Open(BlobId& id) const {
       if (verified.ok()) Collect(state.fence, id);
       return verified;
     }
-    if (options_.peer.read_only && !state.owner) return {KYTESTORE_NOT_FOUND, "cache directory does not exist"};
+    if (options_.peer.read_only && !state.owner) return {KYTESTORE_NOT_FOUND, "cache instance does not exist"};
     if (!options_.peer.read_only && (!state.owner || state.owner == owner)) {
       if (!owner && (::getentropy(&owner, sizeof(owner)) || !owner))
         return {KYTESTORE_IO_ERROR, "cannot allocate initializer identity"};
@@ -170,7 +158,7 @@ Status Directory::Open(BlobId& id) const {
       if (!state.owner) s = sdk_.AcquireLease(scope_.namespace_id, scope_.group, owner, kGrantMs, state);
       if (s.ok()) {
         struct Release {
-          const Directory& directory;            // Owning SDK and resource.
+          const Descriptor& directory;           // Owning SDK and resource.
           const kytestore_lease_state_t& grant;  // Fence to release on all exit paths.
           ~Release() { directory.sdk_.ReleaseLease(directory.scope_.namespace_id, directory.scope_.group, grant); }
         } release{*this, state};

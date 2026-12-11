@@ -1,0 +1,255 @@
+"""Observe the value returned by independent Cache SDK processes across real ownership changes."""
+import os
+import signal
+import time
+
+
+def pause(process):
+    process.send_signal(signal.SIGSTOP)
+    # Signal delivery alone can precede the kernel's group stop, especially under CPU contention.
+    event = os.waitid(os.P_PID, process.pid, os.WSTOPPED | os.WEXITED | os.WNOWAIT)
+    assert event.si_code == os.CLD_STOPPED and event.si_status == signal.SIGSTOP, event
+
+
+def exercise_data_plane(start, cluster, new_namespace):
+    primary_ns = new_namespace()
+
+    def client(ns=primary_ns, **kwargs):
+        c = start(ns=ns, shards=1, buckets=1, **kwargs)
+        hello = c.line()
+        assert hello[0] == "open", hello
+        c.descriptor = hello[1:3]
+        return c
+
+    def eventually(c, command, want):
+        deadline = time.monotonic() + 12
+        while True:
+            result = c.ask(command)
+            if result == want:
+                return
+            # Only transient ownership failures are retryable. Never retry a wrong value or a miss.
+            assert result[1] in (4, 8, 11) and time.monotonic() < deadline, (command, result, want)
+            time.sleep(0.04)
+
+    ok = ("status", 0)
+    writer = client()
+    assert writer.ask("put keep 81") == writer.ask("put k 11") == writer.ask("flush") == ok
+    reader = client(role="reader")
+    assert reader.ask("get k") == ("get", 0, 11)
+    assert reader.ask("exist k") == ("exist", 0, 1)
+    assert reader.ask("put k 99") == ("status", 29)
+    writer.crash()
+    owner = client()
+    eventually(owner, "get k", ("get", 0, 11))
+    assert owner.ask("get keep") == ("get", 0, 81)
+    assert owner.ask("put k 22") == ok
+    assert reader.ask("get k") == ("get", 0, 22)
+    owner.crash()
+    owner = client()
+    # The acknowledged overwrite lived only in the previous writer's MemTable.
+    eventually(owner, "get k", ("get", 0, 11))
+    assert owner.ask("get keep") == ("get", 0, 81)
+    assert owner.ask("put k 22") == owner.ask("flush") == ok
+    owner.crash()
+    owner = client()
+    eventually(owner, "get k", ("get", 0, 22))
+    assert owner.ask("del k") == ok
+    assert reader.ask("exist k") == ("exist", 0, 0)
+    owner.crash()  # An unflushed delete can also be lost.
+    owner = client()
+    eventually(owner, "get k", ("get", 0, 22))
+    assert owner.ask("put k 33") == owner.ask("put keep 82") == owner.ask("flush") == ok
+    assert owner.ask("del k") == owner.ask("flush") == ok
+    owner.close()
+    owner = client()
+    assert owner.ask("get k") == ("get", 2, 0) and owner.ask("get keep") == ("get", 0, 82)
+    print("PASS best effort restores older values after unflushed overwrites and deletes, flushed deletes survive",
+          flush=True)
+
+    assert owner.ask("put k 44") == owner.ask("flush") == ok
+    pause(owner.p)
+    try:
+        takeover = client()
+        eventually(takeover, "get k", ("get", 0, 44))
+        assert takeover.ask("put k 55") == takeover.ask("del keep") == takeover.ask("flush") == ok
+    finally:
+        owner.p.send_signal(signal.SIGCONT)
+    stale = owner.ask("get k")
+    assert stale[1] in (4, 8, 11), stale
+    assert owner.ask("flush")[1] in (4, 8, 11)
+    assert reader.ask("get k") == ("get", 0, 55) and reader.ask("get keep") == ("get", 2, 0)
+    owner.close()
+    takeover.crash()
+    another = client()
+    eventually(another, "get k", ("get", 0, 55))
+    assert another.ask("get keep") == ("get", 2, 0)
+    print("PASS paused former owner cannot return stale hits or replace the successor's directory", flush=True)
+
+    assert another.ask("put ttl 7") == another.ask("put swap 8") == another.ask("flush") == ok
+    assert another.ask("touch ttl 50000") == another.ask("put swap 9 50000") == ok
+    assert reader.ask("get swap") == ("get", 0, 9)
+    assert another.ask("put saved 10 50000") == another.ask("touch saved 0") == ok
+    assert another.ask("put short 11 1") == ok
+    time.sleep(0.01)
+    assert reader.ask("get short") == ("get", 2, 0) and reader.ask("exist short") == ("exist", 0, 0)
+    assert another.ask("touch short 50000") == ("status", 2)
+    assert another.ask("flush") == ok
+    another.close()
+    reader.close()
+    reopened = client()
+    assert reopened.ask("get ttl") == ("get", 0, 7) and reopened.ask("get k") == ("get", 0, 55)
+    assert reopened.ask("get swap") == ("get", 0, 9) and reopened.ask("get saved") == ("get", 0, 10)
+    assert reopened.ask("get short") == ("get", 2, 0)
+    assert reopened.ask("put k 66") == reopened.ask("put brief 33 100") == ok
+    reopened.close()  # No explicit flush.
+    time.sleep(0.12)
+    final = client()
+    assert final.ask("get k") == ("get", 0, 66) and final.ask("get brief") == ("get", 2, 0)
+    timings = final.ask("timing")
+    print(f"100 single-client 1 KiB operations per direction, microseconds: "
+          f"Put p50/p99={timings[1:3]}, Get p50/p99={timings[3:5]}, full Flush={timings[5]}", flush=True)
+    print("PASS live TTL reuse, expiration across downtime, Touch and flush on close", flush=True)
+    descriptor = final.descriptor
+    for role, code in (("reader", 1), ("writer", 8)):
+        contender = start(ns=primary_ns, role=role, mode="clean", shards=1, buckets=1)
+        assert contender.line() == ("error", code)
+        contender.close()
+    assert final.ask("get k") == ("get", 0, 66)
+    final.close()
+    other_ns = new_namespace()
+    isolated = client(ns=other_ns)
+    assert isolated.ask("put k 67") == isolated.ask("flush") == ok
+    isolated.close()
+    cleaned = client(mode="clean")
+    assert cleaned.descriptor == descriptor and cleaned.ask("sst-ids") == ("sst",)
+    cleaned.crash()  # Even without a first KV call, Initialize already replaced the remote directory.
+    fresh = client()
+    eventually(fresh, "get k", ("get", 2, 0))
+    assert fresh.ask("put k 68") == fresh.ask("flush") == ok
+    fresh.close()
+    fresh = client(mode="clean")
+    assert fresh.ask("get k") == ("get", 2, 0)
+    assert fresh.ask("put k 69") == ok
+    assert fresh.ask("fault lost") == ("armed", 1) and fresh.ask("flush") == ("status", 12)
+    # Reacquiring within a clean opener must reuse its successful publication.
+    assert fresh.ask("get k") == ("get", 0, 69)
+    fresh.close()
+    fresh = client()
+    published = fresh.ask("head")[3:]
+    assert fresh.ask("fault unavailable") == ("armed", 1) and fresh.ask("get k") == ("get", 11, 0)
+    assert fresh.ask("head")[3:] == published and fresh.ask("get k") == ("get", 0, 69)
+    assert fresh.ask("put k 70") == ok
+    assert fresh.ask("fault full") == ("armed", 1) and fresh.ask("flush") == ("status", 25)
+    assert fresh.ask("head")[3:] == published and fresh.ask("get k") == ("get", 0, 70)
+    assert fresh.ask("flush") == ok
+    fresh.close()
+    fresh = client()
+    assert fresh.ask("get k") == ("get", 0, 70)
+    fresh.close()
+    print("PASS temporary download and upload failures retain the last publication and allow retry", flush=True)
+    isolated = client(ns=other_ns)
+    assert isolated.ask("get k") == ("get", 0, 67)
+    isolated.close()
+    print("PASS clean start is exclusive, immediate, scoped to a namespace and applied once per open", flush=True)
+
+    automatic_ns = new_namespace()
+    automatic = client(ns=automatic_ns, cap=4 << 20)
+    assert automatic.ask("fill") == ok
+    deadline = time.monotonic() + 15
+    while not automatic.ask("head")[4]:
+        assert time.monotonic() < deadline, "native flush did not publish its files"
+        time.sleep(0.02)
+    automatic.crash()
+    warm = client(ns=automatic_ns, cap=4 << 20)
+    eventually(warm, "exist hot", ("exist", 0, 1))
+    warm.close()
+    print("PASS native MemTable flush publishes files without an explicit Flush or Close", flush=True)
+
+    for mode, exit_code, recovered in (("before", 74, ("get", 0, 71)), ("after", 75, ("get", 0, 72))):
+        publish_ns = new_namespace()
+        c = client(ns=publish_ns)
+        assert c.ask("put k 71") == c.ask("flush") == c.ask("put k 72") == ok
+        assert c.ask("fault " + mode) == ("armed", 1)
+        c.p.stdin.write("flush\n")
+        c.p.stdin.flush()
+        assert c.p.wait(timeout=12) == exit_code
+        survivor = client(ns=publish_ns)
+        eventually(survivor, "get k", recovered)
+        assert len(survivor.ask("sst-ids")[1:]) == (4 if mode == "after" else 2)
+        survivor.close()
+    uncertain_ns = new_namespace()
+    c = client(ns=uncertain_ns)
+    assert c.ask("put k 91") == c.ask("flush") == c.ask("del k") == ok
+    assert c.ask("fault lost") == ("armed", 1) and c.ask("flush") == ("status", 12)
+    assert c.ask("get k") == ("get", 2, 0)
+    assert c.ask("bulk-put big") == ("bulk", 0, 1)
+    assert c.ask("fault slow") == ("armed", 1) and c.ask("flush") == ok
+    c.crash()
+    replacement = client(ns=uncertain_ns)
+    eventually(replacement, "bulk-get big", ("bulk", 0, 1))
+    assert replacement.ask("get k") == ("get", 2, 0)
+    replacement.close()
+    print("PASS crash at both sides of head publication, lost reply, multi-fragment SST and renewal during slow IO",
+          flush=True)
+
+    ranked_ns = new_namespace()
+    ranked = client(ns=ranked_ns, cap=8)
+    assert ranked.ask("put a 11") == ranked.ask("put b 22") == ranked.ask("flush") == ok
+    before = ranked.ask("head")[3:]
+    original = set(ranked.ask("sst-ids")[1:])
+    assert len(original) == 2
+    peer = client(ns=ranked_ns, cap=8, role="reader")
+    assert peer.ask("get a") == ("get", 0, 11)  # Only the policy CF changes.
+    assert ranked.ask("flush") == ok and ranked.ask("head")[3:] != before
+    updated = set(ranked.ask("sst-ids")[1:])
+    assert original < updated and len(updated - original) == 1
+    ranked.crash()
+    ranked = client(ns=ranked_ns, cap=8)
+    eventually(ranked, "exist b", ("exist", 0, 1))  # Exist must not change the restored order.
+    assert ranked.ask("put c 33") == ok
+    assert ranked.ask("get b") == ("get", 2, 0) and ranked.ask("get a") == ("get", 0, 11)
+    peer.close()
+    ranked.close()
+    print("PASS policy-only flush uploads just one new SST and preserves the reader's LRU promotion", flush=True)
+
+    tiny_ns = new_namespace()
+    tiny = client(ns=tiny_ns, cap=8)
+    assert tiny.ask("put a 11") == tiny.ask("put b 22") == tiny.ask("flush") == ok
+    assert tiny.ask("put a 12345678") == ("status", 25)
+    assert tiny.ask("touch absent 10") == ("status", 2) and tiny.ask("del absent") == ok
+    tiny.crash()
+    tiny = client(ns=tiny_ns, cap=8)
+    eventually(tiny, "get a", ("get", 0, 11))
+    assert tiny.ask("put c 33") == ok and tiny.ask("get b") == ("get", 2, 0)
+    assert tiny.ask("flush") == ok
+    tiny.crash()
+    tiny = client(ns=tiny_ns, cap=8)
+    eventually(tiny, "get b", ("get", 2, 0))
+    tiny.close()
+    print("PASS eviction persists after a successful flush", flush=True)
+
+    for file in ("directory", "table"):
+        damaged_ns = new_namespace()
+        damaged = client(ns=damaged_ns)
+        assert damaged.ask("put k 51") == damaged.ask("flush") == ok
+        assert damaged.ask("damage-" + file) == ok
+        damaged.crash()
+        recovered = client(ns=damaged_ns)
+        eventually(recovered, "get k", ("get", 2, 0))
+        assert recovered.ask("sst-ids") == ("sst",)
+        recovered.close()
+    recovered = client(ns=damaged_ns)
+    assert recovered.ask("put k 53") == ok
+    ms = cluster.live["ms"]
+    pause(ms)
+    try:
+        unreachable = recovered.ask("get k")
+        assert unreachable[0] == "get" and unreachable[1] not in (0, 2), unreachable
+    finally:
+        ms.send_signal(signal.SIGCONT)
+    recovered.crash()
+    restored = client(ns=damaged_ns)
+    eventually(restored, "get k", ("get", 2, 0))
+    assert restored.ask("put k 54") == restored.ask("flush") == ok
+    restored.close()
+    print("PASS damaged directory or table recovers cold, isolated MS fails closed and the bucket resumes writing", flush=True)
