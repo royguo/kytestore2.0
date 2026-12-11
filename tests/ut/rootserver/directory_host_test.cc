@@ -9,11 +9,15 @@
 #include "rootserver/rootserver.h"
 #include "ut/common/loopback_socket.h"
 #include "ut/common/metaserver_fixture.h"
+#include "ut/common/plugin_topology_store.h"
 
 #ifdef KYTE_HAS_PHOTON
 #include "kytestore/cpp/sdk.h"
 #endif
 
+namespace kytestore::tests::plugin_topology {
+void Run(uint16_t);
+}
 namespace kytestore::tests::directory_host {
 using namespace kyte::root;
 using kyte::protocol::ControlSocket;
@@ -23,6 +27,10 @@ static const std::string node(32, 'c'), first_disk(32, 'a'), next_disk(32, 'b');
 
 class Store final : public RootStore {
  public:
+  TopologyFixture plugin_topology;  // Transactional directory for SDKs reaching this RS over TCP.
+  Result PluginTopology(const topology::Request& r, topology::Reply& reply) override {
+    return plugin_topology.Apply(r, reply, SystemUtil::UnixMicros());
+  }
   explicit Store(uint64_t cluster_id) : RootStore(cluster_id) {}
   Result Schema(SchemaAction action) override {
     assert(action == SchemaAction::Check);
@@ -279,6 +287,7 @@ int Entry(int, char**) {
   meta.SetDashboardRoute("");
   const auto next = store.WaitReport(false, 2);
   assert(next.heartbeat_sn == 2 && next.instance_id == initial.instance_id && next.dashboard.empty());
+  plugin_topology::Run(root.port());
 #ifdef KYTE_HAS_PHOTON
   CatalogContract(root.port());
 #endif

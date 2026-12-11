@@ -106,7 +106,21 @@ Result SqlRootStore::Schema(SchemaAction action) {
     if (status.ok() && !rows.empty()) return {Code::kConflict, "unversioned RS catalog contains data"};
     return status;
   };
-  const SchemaStep steps[] = {{initialize, [&] { return run(false); }}};
+  static constexpr SqlColumn topology_columns[] = {
+      scope, {"record_key", "varbinary(192)"}, {"value_bytes", "mediumblob"}};
+  static constexpr SqlIndex topology_keys[] = {{"PRIMARY", "cluster_id,record_key", true}};
+  static constexpr SqlTable topology{
+      "rs_plugin_topology",
+      "CREATE TABLE IF NOT EXISTS rs_plugin_topology(cluster_id BIGINT UNSIGNED NOT NULL,"
+      "record_key VARBINARY(192) NOT NULL,"
+      "value_bytes MEDIUMBLOB NOT NULL,PRIMARY KEY(cluster_id,record_key)) ENGINE=InnoDB",
+      topology_columns, topology_keys};
+  const SchemaStep steps[] = {{initialize, [&] { return run(false); }},
+                              {[&] { return backend.EnsureTable(topology); },
+                               [&] {
+                                 auto existing = run(false);
+                                 return existing.ok() ? backend.VerifyTable(topology) : existing;
+                               }}};
   const SchemaPlan plan{"rootserver", steps, 6};
   result = action == SchemaAction::Apply ? SchemaManager::Apply(backend, plan) : SchemaManager::Check(backend, plan);
   if (!result.ok()) return result;

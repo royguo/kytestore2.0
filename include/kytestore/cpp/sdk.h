@@ -168,6 +168,7 @@ class Sdk {
   Sdk(const Sdk&) = delete;
   Sdk& operator=(const Sdk&) = delete;
   ~Sdk() { kytestore_blob_client_release(client_); }
+  kytestore_blob_client_t* NativeHandle() const noexcept { return client_; }
 
   // Attempts to reserve the SDK operation-ID range at startup. An unreachable cluster allows offline initialization.
   Status Initialize(const SdkOptions& options) {

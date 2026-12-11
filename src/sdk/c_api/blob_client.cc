@@ -9,12 +9,10 @@
 #include "kytestore/c/io_limits.h"
 #include "metaserver/blob_validation.h"
 #include "rootserver/membership.h"
+#include "sdk/c_api/client_handle.h"
 #include "sdk/core/blob_directory.h"
 #include "sdk/core/blob_handle.h"
 
-struct kytestore_blob_client {
-  std::shared_ptr<kytestore::blob::BlobRuntime> runtime;  // Shared SDK runtime held by the public C client.
-};
 struct kytestore_blob_handle {
   std::shared_ptr<kytestore::blob::BlobHandleState> state;  // Live handle state, cleared after confirmed Close.
 };

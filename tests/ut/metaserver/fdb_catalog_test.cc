@@ -16,6 +16,7 @@
 #include "metastore/fdb/database.h"
 #include "metastore/provider.h"
 #include "rootserver/store.h"
+#include "ut/common/plugin_topology_contract.h"
 #endif
 #include "metaserver/row_codec.h"
 
@@ -225,6 +226,7 @@ static void RenewalContract(NativeProbe& probe, const kyte::metastore::MetaStore
   std::unique_ptr<RootStore> a, b;
   assert(Provider::Open(options, cluster, a).ok() && Provider::Open(options, cluster, b).ok());
   assert(a->Schema(RootStore::SchemaAction::Apply).ok() && b->Schema(RootStore::SchemaAction::Check).ok());
+  kytestore::tests::PluginTopologyContract(*a, *b);
   ChunkServerReport r;
   r.node_id.assign(32, '1');
   r.disk_ids.front().assign(32, '2');

@@ -63,6 +63,11 @@ class Catalog {
       ++publications;
       return {"INSERT 0 1"};
     }
+    if (q.starts_with("UPDATE kyte_schema_versions SET version=")) {
+      assert(p.size() == 3 && version.at(*p[1]) == *p[2]);
+      version[*p[1]] = *p[0];
+      return {"UPDATE 1"};
+    }
     if (q.starts_with("INSERT INTO rs_clusters")) {
       assert((p == Parameters{"42"}));
       return {"INSERT 0 1"};
