@@ -15,8 +15,8 @@ bool Runtime::Configure(Options& o) {
   if (!o.max_inbound) o.max_inbound = 64;
   if (!o.workers) o.workers = std::min<uint32_t>(4, o.max_inbound);
   if (!o.max_message_bytes) o.max_message_bytes = 1u << 20;
-  return o.lease_ms >= 150 && o.lease_ms <= 86400000 && o.timeout_ms <= 60000 && o.idle_ms <= 86400000 &&
-         o.max_outbound <= 4096 && o.max_per_peer <= o.max_outbound && o.max_inbound <= 4096 &&
+  return o.lease_ms >= 150 && o.lease_ms <= kyte::root::topology::kMaxLeaseMs && o.timeout_ms <= 60000 &&
+         o.idle_ms <= 86400000 && o.max_outbound <= 4096 && o.max_per_peer <= o.max_outbound && o.max_inbound <= 4096 &&
          o.workers <= std::min<uint32_t>(32, o.max_inbound) && o.max_message_bytes <= (16u << 20);
 }
 bool Runtime::Live() const { return !stopping_ && SystemUtil::MonotonicMillis() < expires_.load(); }

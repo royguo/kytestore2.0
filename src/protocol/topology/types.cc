@@ -15,7 +15,7 @@ Result Request::Validate() const {
   if (!SystemUtil::ParseStorageId(incarnation, high, low) || !(high || low))
     return {Code::kInvalidArgument, "invalid registration incarnation"};
   if (op == Op::Join) {
-    if (member.sdk_id || !member.ipv4 || !member.port || member.read_only > 1 || !ttl_ms || ttl_ms > 86400000 ||
+    if (member.sdk_id || !member.ipv4 || !member.port || member.read_only > 1 || !ttl_ms || ttl_ms > kMaxLeaseMs ||
         sequence)
       return {Code::kInvalidArgument, "invalid member or TTL"};
   } else if (!member.sdk_id || (op == Op::Renew && !sequence) || (op != Op::Renew && op != Op::Leave)) {

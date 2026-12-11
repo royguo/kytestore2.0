@@ -6,6 +6,7 @@
 
 namespace kyte::root::topology {
 inline constexpr size_t kMaxMembers = UINT16_MAX;
+inline constexpr uint32_t kMaxLeaseMs = 86400000;
 using kytestore::client::Code;
 using kytestore::client::Result;
 using Member = kytestore_topology_member_t;

@@ -6,6 +6,7 @@
 #include "metaserver/metaserver.h"
 #include "protocol/control_socket.h"
 #include "protocol/root_rpc.h"
+#include "protocol/topology/wire.h"
 #include "rootserver/rootserver.h"
 #include "ut/common/loopback_socket.h"
 #include "ut/common/metaserver_fixture.h"
@@ -114,6 +115,36 @@ static void Inventory(uint16_t port, const InventoryPage& q, uint64_t cluster_id
   assert(::recv(fd.value, &extra, 1, 0) == 0);
 }
 
+static void TopologyBeforeReady(uint16_t port) {
+  topology::Request request{};
+  request.op = topology::Op::List;
+  request.cluster = 42;
+  request.ns = request.shards = 1;
+  request.group = "before-ready";
+  auto call = [&](const topology::Wire::Frame& input) {
+    auto fd = LoopbackSocket(port);
+    IoDeadline deadline(1000000);
+    auto frame = input;
+    assert(ControlSocket::Transfer(fd.value, frame, true, deadline));
+    assert(ControlSocket::Transfer(fd.value, frame, false, deadline));
+    Result status;
+    topology::Reply reply;
+    size_t count = 0;
+    assert(topology::Wire::Decode(frame, request.cluster, status, reply, count) && !count);
+    return status;
+  };
+  topology::Wire::Frame frame{};
+  topology::Wire::Encode(request, frame);
+  auto status = call(frame);
+  assert(status.code == Code::kUnavailable && status.control_hint.scope == kyte::control::FailureScope::Endpoint);
+  ++request.cluster;
+  topology::Wire::Encode(request, frame);
+  assert(call(frame).code == Code::kClusterMismatch);
+  request.cluster = 42;
+  frame.fill(0);
+  std::string_view("KPT1\tbad").copy(frame.data(), frame.size());
+  assert(call(frame).code == Code::kProtocolError);
+}
 class Registry {
  public:
   Registry() {
@@ -246,6 +277,7 @@ int Entry(int, char**) {
   assert(root.Start(std::move(owned)).ok());
   Inventory(root.port(), {"cs", "", 0, 2}, 0, Code::kUnavailable);
   assert(!store.queries);
+  TopologyBeforeReady(root.port());
   store.schema_ready = true;
   const auto first = store.WaitReport(true, 1);
   assert(first.heartbeat_sn == 1 && first.endpoint.port == root.port() && first.dashboard.empty());

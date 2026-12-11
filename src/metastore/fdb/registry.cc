@@ -15,10 +15,13 @@ class Registry final : public RootStore {
   Result Schema(SchemaAction a) override { return db_.Schema(a == SchemaAction::Apply); }
   Result PluginTopology(const topology::Request& r, topology::Reply& out) override {
     if (r.cluster != cluster_id_) return {Code::kClusterMismatch};
-    return Run<Result>(r.op != topology::Op::List, LeasePolicy::kRpcTimeoutUs, [&](auto* tx, uint64_t now) {
+    topology::Reply committed;
+    auto status = Run<Result>(r.op != topology::Op::List, LeasePolicy::kRpcTimeoutUs, [&](auto* tx, uint64_t now) {
       TopologyRows rows(tx, Key("plugins-v1", topology::Directory::Prefix(r)));
-      return topology::Directory::Apply(rows, now, r, out);
+      return topology::Directory::Apply(rows, now, r, committed);
     });
+    if (status.ok()) out = std::move(committed);
+    return status;
   }
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t) override;
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override;

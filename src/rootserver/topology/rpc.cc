@@ -11,9 +11,10 @@ void Serve(int fd, const Wire::Frame& frame, RootStore* store, uint64_t cluster,
     s = {Code::kProtocolError, "invalid plugin topology frame"};
   else if (req.cluster != cluster)
     s = {Code::kClusterMismatch};
-  else if (!store)
+  else if (!store) {
     s = {Code::kUnavailable};
-  else if ((s = req.Validate()).ok()) {
+    s.control_hint.scope = control::FailureScope::Endpoint;
+  } else if ((s = req.Validate()).ok()) {
     try {
       s = store->PluginTopology(req, reply);
     } catch (const std::bad_alloc&) {

@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "common/system_util.h"
 #include "protocol/frame_number.h"
 
 namespace kyte::root::topology {
@@ -25,6 +26,10 @@ bool RecordCodec::Load(std::string_view bytes, Record& r) {
       !kyte::protocol::ParseFrameNumber(a[5], r.member.read_only) || r.member.read_only > 1 ||
       !kyte::protocol::ParseFrameNumber(a[7], r.ttl_ms) || !r.ttl_ms ||
       !kyte::protocol::ParseFrameNumber(a[8], r.expires_us) || !kyte::protocol::ParseFrameNumber(a[9], r.sequence))
+    return false;
+  uint64_t high = 0, low = 0;
+  if (r.ttl_ms > kMaxLeaseMs || !r.expires_us || !kytestore::SystemUtil::ParseStorageId(a[6], high, low) ||
+      !(high || low))
     return false;
   r.incarnation = a[6];
   return true;

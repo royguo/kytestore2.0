@@ -6,6 +6,34 @@
 namespace kytestore::tests::plugin_topology {
 namespace topology = kyte::root::topology;
 using client::Code;
+static void InvalidTickets(Sdk& sdk) {
+  const TopologyScope group{1, "invalid-tickets", 1};
+  const auto scope = group.Native();
+  auto* client = sdk.NativeHandle();
+  TopologyTicket ticket{};
+  constexpr auto invalid = KYTESTORE_INVALID_ARGUMENT;
+  assert(kytestore_blob_topology_join(nullptr, scope, 1, 1, 0, 100, &ticket).code == KYTESTORE_CLOSED);
+  assert(kytestore_blob_topology_join(client, scope, 1, 1, 0, 100, nullptr).code == invalid);
+  ticket.sdk_id = 1;
+  assert(kytestore_blob_topology_join(client, scope, 1, 1, 0, 100, &ticket).code == invalid);
+  assert(kytestore_blob_topology_renew(client, scope, &ticket).code == invalid);
+  assert(kytestore_blob_topology_leave(client, scope, &ticket).code == invalid);
+  ticket = {};
+  ticket.incarnation[0] = 'a';
+  assert(kytestore_blob_topology_join(client, scope, 1, 1, 0, 100, &ticket).code == invalid);
+  ticket = {};
+  assert(kytestore_blob_topology_join(client, scope, 1, 1, 2, 100, &ticket).code == invalid);
+  assert(kytestore_blob_topology_join(client, scope, 1, 1, 0, UINT32_MAX, &ticket).code == invalid);
+  ticket.sdk_id = 1;
+  ticket.sequence = UINT64_MAX;
+  assert(kytestore_blob_topology_renew(client, scope, &ticket).code == invalid);
+  kytestore_topology_snapshot_t raw{1, nullptr};
+  assert(kytestore_blob_topology_list(client, scope, &raw).code == invalid);
+  raw = {};
+  assert(kytestore_blob_topology_list(client, scope, &raw).code == KYTESTORE_NOT_FOUND);
+  kytestore_blob_topology_snapshot_free(&raw);
+  kytestore_blob_topology_snapshot_free(nullptr);
+}
 static void TopologyContract(Sdk& sdk) {
   constexpr uint32_t ip = 0x7f000001;
   PluginTopology topology(sdk, {1, "plugin-a", 2}), isolated(sdk, {42, "plugin-a", 2}), other(sdk, {1, "plugin-b", 2});
@@ -61,6 +89,7 @@ void Run(uint16_t root_port) {
   replacement.incarnation.assign(32, 'f');
   assert(clocked.Apply(replacement, topology_reply, 5400).ok() && topology_reply.member.sdk_id == 2);
   assert(clocked.Apply(reg, topology_reply, 5401).code == Code::kClosed);
+  InvalidTickets(sdk);
   TopologyContract(sdk);
 }
 }  // namespace kytestore::tests::plugin_topology

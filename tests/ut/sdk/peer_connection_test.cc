@@ -5,6 +5,7 @@
 #include <mutex>
 
 #include "kytestore/cpp/peer.h"
+#include "protocol/control_listener.h"
 #include "protocol/control_socket.h"
 #include "ut/common/loopback_socket.h"
 namespace kytestore::tests::peer_connection {
@@ -25,6 +26,31 @@ static void Until(Condition done) {
     assert(std::chrono::steady_clock::now() < limit);
     std::this_thread::sleep_for(10ms);
   }
+}
+static void LostReply(PeerConnection& peer, PluginTopology& directory) {
+  // A registered service sends a reply for the wrong RPC, then disappears before the lease expires.
+  kyte::protocol::ControlListener server;
+  std::atomic<unsigned> calls{0};
+  auto wrong_id = [&](int fd, unsigned) {
+    kyte::v2::local::IoDeadline deadline(2000000);
+    kyte::protocol::ControlFrame::Frame frame{};
+    assert(kyte::protocol::ControlSocket::Transfer(fd, frame, false, deadline));
+    ++calls;
+    frame = {};
+    std::string_view("KPA1\t0\t0\t0\t0").copy(frame.data(), frame.size());
+    assert(kyte::protocol::ControlSocket::Transfer(fd, frame, true, deadline));
+  };
+  assert(server.Start("127.0.0.1", 0, 1, wrong_id).ok());
+  TopologyTicket ticket{};
+  assert(directory.Join(0x7f000001, server.port(), false, 30000, ticket).ok());
+  std::string out = "previous";
+  auto lost = peer.Call(ticket.sdk_id, {}, out);
+  assert(lost.code == KYTESTORE_OUTCOME_UNKNOWN && lost.cause_code == KYTESTORE_PROTOCOL_ERROR);
+  assert(calls == 1 && out == "previous");
+  server.Stop();
+  auto unreachable = peer.Call(ticket.sdk_id, {}, out);
+  assert(unreachable.code == KYTESTORE_UNAVAILABLE && calls == 1 && out == "previous");
+  assert(directory.Leave(ticket).ok());
 }
 void Run(uint16_t root, std::function<void()> expire) {
   kytestore_peer_bytes_t invalid{};
@@ -77,6 +103,8 @@ void Run(uint16_t root, std::function<void()> expire) {
               changed.wait(lock, [&] { return release; });
             }
             if (req == "fail") return {KYTESTORE_CONFLICT};
+            if (req == "exhausted") throw std::bad_alloc{};
+            if (req == "unexpected") throw std::runtime_error("plugin handler failed");
             if (req == "large") {
               out.resize((1u << 20) + 1);
               return {};
@@ -89,7 +117,10 @@ void Run(uint16_t root, std::function<void()> expire) {
   std::string value("a\0b", 3), out;
   assert(a.Call(2, value, out).ok() && value == out);
   assert(a.Call(2, "", out).ok() && out.empty() && a.Info().connections_opened == 1);
+  assert(a.Call(0, value, out).code == KYTESTORE_INVALID_ARGUMENT);
   assert(a.Call(2, "fail", out).code == KYTESTORE_CONFLICT);
+  assert(a.Call(2, "exhausted", out).code == KYTESTORE_OUT_OF_MEMORY);
+  assert(a.Call(2, "unexpected", out).code == KYTESTORE_INTERNAL);
   assert(a.Call(2, "large", out).code == KYTESTORE_REQUEST_TOO_LARGE);
   assert(a.Call(2, std::string((1u << 20) + 1, 'x'), out).code == KYTESTORE_REQUEST_TOO_LARGE);
   assert(b.Call(1, "reverse", out).ok() && out == "reverse");
@@ -117,6 +148,7 @@ void Run(uint16_t root, std::function<void()> expire) {
   }
   assert(a.Call(2, "after-timeout", out).ok() && out == "after-timeout");
   Until([&] { return a.Info().pooled_outbound == 0; });
+  LostReply(a, directory);
   const auto opened = a.Info().connections_opened;
   assert(a.Call(2, value, out).ok() && a.Info().connections_opened == opened + 1);
   b.Close();

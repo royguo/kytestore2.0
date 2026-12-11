@@ -1,6 +1,9 @@
 #include "rootserver/sql/store.h"
 #include "ut/common/postgres_peer.h"
 
+namespace kytestore::tests::plugin_topology_sql {
+void Run();
+}
 namespace kytestore::tests::root_directory_contract {
 void Run();
 }
@@ -95,6 +98,7 @@ int Entry(int, char**) {
   DiskPolicyAfterLostCommit();
   RouteFailureLeavesNoNewBinding();
   root_directory_contract::Run();
+  plugin_topology_sql::Run();
   return 0;
 }
 }  // namespace kytestore::tests::root_membership_fault

@@ -237,6 +237,7 @@ if(KYTE_ENABLE_POSTGRES)
     metastore/postgres_catalog_contract.cc
     metastore/schema_response_test.cc
     rootserver/inventory_store_test.cc
+    rootserver/plugin_topology_sql_test.cc
     rootserver/sql_directory_contract.cc
     rootserver/root_membership_fault_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_POSTGRES_DRIVER=1)
