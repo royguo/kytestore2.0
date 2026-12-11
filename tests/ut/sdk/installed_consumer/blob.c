@@ -24,6 +24,11 @@ int main(void) {
                                                     .read_source_cooldown_ms = 2000,
                                                     .max_memory_bytes = 64U << 20};
   assert(kytestore_blob_client_init(sdk_options, &client).code == KYTESTORE_OK);
+  kytestore_namespace_usage_t usage = {11, 33};
+  assert(kytestore_blob_namespace_usage(client, 0, NULL).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_blob_namespace_usage(NULL, 1, &usage).code == KYTESTORE_CLOSED);
+  assert(kytestore_blob_namespace_usage(client, 0, &usage).code == KYTESTORE_UNSUPPORTED);
+  assert(usage.logical_bytes == 11 && usage.physical_bytes == 33);
   const kytestore_blob_string_view_t name = {"logs/current", 12};
   kytestore_blob_create_options_t options = {4096, KYTESTORE_REPLICA, name, {0}, 6, 4096, 0};
   kytestore_blob_id_t id = {3, 4};

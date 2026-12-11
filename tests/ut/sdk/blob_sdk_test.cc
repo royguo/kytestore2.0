@@ -338,6 +338,11 @@ static void NamespaceApiValidation() {
   NamespacePage page{{{7, "leftover", {}, false}}, true};
   assert(sdk.ListNamespaces(0, 0, page).code == KYTESTORE_INVALID_ARGUMENT && page.entries.empty() && !page.has_more);
   assert(sdk.ListNamespaces(0, 1, page).code == KYTESTORE_CLOSED && page.entries.empty());
+  NamespaceUsage usage{31, 97};
+  assert(sdk.GetNamespaceUsage(7, usage).code == KYTESTORE_CLOSED);
+  assert(sdk.Initialize({"127.0.0.1:1", 100}).ok());
+  for (uint16_t ns : {0, 1, 65535}) assert(sdk.GetNamespaceUsage(ns, usage).code == KYTESTORE_UNSUPPORTED);
+  assert(usage.logical_bytes == 31 && usage.physical_bytes == 97);
 }
 int Entry(int, char**) {
   NamespaceApiValidation();

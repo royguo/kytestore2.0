@@ -143,6 +143,12 @@ typedef struct {
   char name[KYTESTORE_NAMESPACE_NAME_MAX + 1];                // Owned, NUL-terminated display identifier.
   char description[KYTESTORE_NAMESPACE_DESCRIPTION_MAX + 1];  // Owned, NUL-terminated user text.
 } kytestore_namespace_t;
+
+// Approximate point-in-time usage of all distinct Blobs in one business namespace.
+typedef struct {
+  uint64_t logical_bytes;   // Retained logical data bytes counted once, regardless of aliases or replication.
+  uint64_t physical_bytes;  // Occupied storage bytes including replicas, parity and allocation overhead.
+} kytestore_namespace_usage_t;
 static inline uint16_t kytestore_blob_namespace_id(kytestore_blob_id_t id) {
   return (uint16_t)(id.low >> KYTESTORE_BLOB_SEQUENCE_BITS);
 }
@@ -198,6 +204,9 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_create(kytes
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_rename(kytestore_blob_client_t*, uint16_t id,
                                                                            kytestore_blob_string_view_t name);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_soft_delete(kytestore_blob_client_t*, uint16_t id);
+// Zero selects the default namespace. Returns UNSUPPORTED until statistics are available. Errors leave usage unchanged.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_usage(kytestore_blob_client_t*, uint16_t id,
+                                                                          kytestore_namespace_usage_t* usage);
 // Return live and soft-deleted entries after the exclusive ID cursor. Supply limit slots (1..64).
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_list(kytestore_blob_client_t*, uint16_t after_id,
                                                                          uint32_t limit, kytestore_namespace_t* entries,

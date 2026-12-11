@@ -29,7 +29,7 @@ set(expected_blob_exports
   client_init_with_io_options client_init_with_rdma_params client_init_with_transport client_release close create
   delete ftruncate handle_release hard_link id_format id_parse inspect_lease list list_in_namespace list_names lookup_id
   lookup_id_in_namespace metrics_text multipread multipread_with_timeout namespace_create namespace_list
-  namespace_rename namespace_soft_delete open peer_bytes_free peer_call peer_close peer_info peer_open
+  namespace_rename namespace_soft_delete namespace_usage open peer_bytes_free peer_call peer_close peer_info peer_open
   peer_reply_set peer_validate_options pread pread_with_timeout probe_and_set_params read_assignments rename rename_with_mode
   resource_snapshot_free
   stat sync topology_join topology_leave topology_list topology_renew topology_snapshot_free truncate unlink)

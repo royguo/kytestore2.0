@@ -29,6 +29,9 @@ fi
 mkdir -p -- "$build"
 exec 9>"$build/.cache-build.lock"
 flock -x 9
+if [[ ! -f "$root/third_party/rocksdb/include/rocksdb/db.h" ]]; then
+    git -C "$root" submodule update --init --depth 1 -- third_party/rocksdb
+fi
 cmake -S "$root" -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON "-DKYTESTORE_SDK_ROOT=$(realpath "$sdk")"
 cmake --build "$build" --parallel "$jobs"
 ctest --test-dir "$build" --output-on-failure --no-tests=error

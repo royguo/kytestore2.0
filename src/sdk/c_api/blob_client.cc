@@ -378,6 +378,13 @@ kytestore_blob_status_t kytestore_blob_namespace_rename(kytestore_blob_client_t*
 kytestore_blob_status_t kytestore_blob_namespace_soft_delete(kytestore_blob_client_t* client, uint16_t id) {
   return BlobClient::NamespaceMutation(client, kyte::protocol::MetaIoWire::Op::SoftDeleteNamespace, id);
 }
+kytestore_blob_status_t kytestore_blob_namespace_usage(kytestore_blob_client_t* client, uint16_t,
+                                                       kytestore_namespace_usage_t* usage) {
+  if (!usage) return BlobClient::Invalid;
+  if (!client) return BlobClient::Closed;
+  // The service has no aggregate yet. Do not scan names or report unknown usage as zero.
+  return {KYTESTORE_UNSUPPORTED, 0};
+}
 kytestore_blob_status_t kytestore_blob_namespace_list(kytestore_blob_client_t* client, uint16_t after, uint32_t limit,
                                                       kytestore_namespace_t* entries, uint32_t* count, uint8_t* more) {
   if (count) *count = 0;
