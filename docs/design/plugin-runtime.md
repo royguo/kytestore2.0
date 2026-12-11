@@ -1,5 +1,15 @@
 # Plugin runtime acceptance
 
+## Blob SDK peer connections
+
+An external plugin explicitly opens [PeerConnection](../../include/kytestore/cpp/peer.h) with its topology scope, advertised IPv4 address, limits and a binary request handler. The [C ABI](../../include/kytestore/c/peer.h) provides the same lifecycle. Opening binds a TCP listener, joins the RS directory and starts renewal. Plain Blob SDK initialization starts none of these. A process can open several isolated instances. Addresses are host-order IPv4 integers. Supply a routable advertised address for a multi-host deployment.
+
+The [peer runtime](../../src/sdk/peer/runtime.cc) checks the physical cluster, business namespace, group, destination and live local grant before dispatch. A short-lived RS snapshot resolves sender and destination IDs. Routes and leases are scoped to the instance. The protocol assumes mutually trusted hosts on a private network. It provides routing isolation and does not authenticate individual applications.
+
+The [outbound pool](../../src/sdk/peer/pool.cc) owns reusable sockets independently of RS, MS and CS connections. Total and per-destination limits bound concurrent calls. Saturation returns BUSY. The [listener](../../src/sdk/peer/listener.cc) uses one-shot epoll readiness, bounded workers and an independent inbound limit. Idle sockets release their slots. Each versioned, length-delimited response matches one request ID. After a possible send, a timeout or broken stream returns OUTCOME_UNKNOWN and closes the socket. A plugin that chooses to retry a mutation needs its own idempotency mechanism.
+
+Handlers can run concurrently. The application quiesces outbound calls before closing a peer and keeps its callback context alive until close returns. The runtime joins its handlers, renewer and best-effort departure. RS expires abandoned members independently. The [SDK test](../../tests/ut/sdk/peer_connection_test.cc) uses real TCP sockets with Cache disabled, checking binary payloads, routing isolation, pool saturation, idle reclamation, lost replies, graceful departure and lease expiry.
+
 ## RootServer plugin topology
 
 A plugin selects a group within a business namespace and supplies the required shard count (1 through 65,535). RS assigns a monotonically increasing SDK ID in that scope and a zero-based shard ID. Join prefers shards without a writable member for a writer, then less populated shards. Readers also count toward membership. On each shard the oldest live writable SDK is the writer. Read-only members never become writers. Losing a lease makes that membership ineligible at the store clock deadline.

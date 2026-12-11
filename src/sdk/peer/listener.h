@@ -1,0 +1,45 @@
+#pragma once
+#include <atomic>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "sdk/peer/wire.h"
+
+namespace kytestore::blob::peer {
+// One-shot readiness lets all idle sockets share a bounded set of handler threads.
+class Listener {
+ public:
+  using Handler = std::function<bool(int)>;
+  ~Listener() { Stop(); }
+  Status Start(const Options&, Handler);
+  void Stop() noexcept;
+  uint16_t Port() const { return port_; }
+
+ private:
+  struct Session {
+    explicit Session(int fd) : socket(fd) {}
+    Socket socket;            // Stable until the final worker reference is released.
+    uint64_t idle_since = 0;  // Local monotonic milliseconds when last armed.
+    bool busy = false;        // One worker exclusively owns the current exchange.
+  };
+  void Serve() noexcept;
+  void Accept();
+  void Ready(uint64_t);
+  void Sweep();
+  bool Arm(int op, int fd, uint64_t key, uint32_t flags);
+  Socket socket_, poller_;                                 // Listening socket and readiness queue.
+  uint16_t port_ = 0;                                      // Actual bound port.
+  Options options_{};                                      // Validated limits.
+  Handler handler_;                                        // Processes one request on a socket.
+  std::atomic<bool> stop_{false};                          // Reject new work during close.
+  std::vector<std::thread> workers_;                       // Fixed number of receive/dispatch workers.
+  std::mutex mutex_;                                       // Protects the session map and sweep schedule.
+  std::map<uint64_t, std::shared_ptr<Session>> sessions_;  // Key survives fd reuse and identifies late readiness.
+  uint64_t next_ = 1;                                      // Zero is reserved for the listening socket.
+  uint64_t sweep_at_ = 0;                                  // Next idle expiry scan in monotonic milliseconds.
+};
+}  // namespace kytestore::blob::peer

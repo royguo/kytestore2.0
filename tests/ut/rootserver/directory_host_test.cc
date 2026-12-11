@@ -15,6 +15,9 @@
 #include "kytestore/cpp/sdk.h"
 #endif
 
+namespace kytestore::tests::peer_connection {
+void Run(uint16_t, std::function<void()>);
+}
 namespace kytestore::tests::plugin_topology {
 void Run(uint16_t);
 }
@@ -27,9 +30,10 @@ static const std::string node(32, 'c'), first_disk(32, 'a'), next_disk(32, 'b');
 
 class Store final : public RootStore {
  public:
-  TopologyFixture plugin_topology;  // Transactional directory for SDKs reaching this RS over TCP.
+  std::atomic<uint64_t> plugin_clock_offset{0};  // Microseconds added to expire membership deterministically.
+  TopologyFixture plugin_topology;               // Transactional directory for SDKs reaching this RS over TCP.
   Result PluginTopology(const topology::Request& r, topology::Reply& reply) override {
-    return plugin_topology.Apply(r, reply, SystemUtil::UnixMicros());
+    return plugin_topology.Apply(r, reply, SystemUtil::UnixMicros() + plugin_clock_offset.load());
   }
   explicit Store(uint64_t cluster_id) : RootStore(cluster_id) {}
   Result Schema(SchemaAction action) override {
@@ -288,6 +292,7 @@ int Entry(int, char**) {
   const auto next = store.WaitReport(false, 2);
   assert(next.heartbeat_sn == 2 && next.instance_id == initial.instance_id && next.dashboard.empty());
   plugin_topology::Run(root.port());
+  peer_connection::Run(root.port(), [&] { store.plugin_clock_offset += 180000000; });
 #ifdef KYTE_HAS_PHOTON
   CatalogContract(root.port());
 #endif
