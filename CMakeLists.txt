@@ -146,7 +146,7 @@ target_link_libraries(kyte_recovery_read_planner PRIVATE kyte_meta_api)
 set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kytestore_sdk SHARED
-  src/sdk/c_api/blob_client.cc src/sdk/c_api/blob_config.cc src/sdk/topology/api.cc
+  src/sdk/c_api/blob_client.cc src/sdk/c_api/blob_config.cc src/sdk/topology/api.cc src/sdk/topology/resource_api.cc
   src/sdk/peer/api.cc src/sdk/peer/runtime.cc src/sdk/peer/pool.cc src/sdk/peer/listener.cc src/sdk/peer/wire.cc
   src/sdk/core/blob_directory.cc src/sdk/core/blob_names.cc src/sdk/core/blob_connections.cc src/sdk/core/blob_sessions.cc
   src/sdk/core/blob_io.cc src/sdk/core/blob_close.cc src/sdk/core/blob_resize.cc src/sdk/core/blob_private_groups.cc
@@ -235,14 +235,17 @@ endif()
 add_library(kyte_membership STATIC src/common/membership.cc src/common/control_frame.cc src/common/root_rpc.cc src/protocol/topology/wire.cc src/protocol/topology/types.cc src/common/control_socket.cc src/common/meta_heartbeat.cc src/common/meta_catalog.cc src/common/meta_io.cc src/common/blob_read_map.cc)
 target_sources(kyte_membership PRIVATE src/common/meta_arguments.cc)
 target_link_libraries(kyte_membership PRIVATE OpenSSL::Crypto)
+target_sources(kyte_membership PRIVATE src/protocol/topology/resources.cc src/protocol/topology/resource_wire.cc)
 target_link_libraries(kyte_membership PUBLIC kyte_internal_headers)
 set_target_properties(kyte_membership PROPERTIES POSITION_INDEPENDENT_CODE ON)
 add_library(kyte_root_client STATIC src/client/root_client.cc src/sdk/topology/client.cc src/client/control_endpoint_pool.cc src/client/native_root_transport.cc)
+target_sources(kyte_root_client PRIVATE src/sdk/topology/resource_client.cc)
 set_target_properties(kyte_root_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(kyte_root_client PUBLIC kyte_membership PRIVATE CURL::libcurl kytestore_util)
 target_sources(kyte_metaserver PRIVATE src/metastore/meta_provider.cc)
 target_sources(kyte_rootserver PRIVATE src/rootserver/topology/directory.cc src/rootserver/topology/record.cc src/rootserver/topology/rpc.cc src/rootserver/store.cc src/metastore/root_provider.cc src/rootserver/consul.cc)
-target_link_libraries(kyte_rootserver PUBLIC kyte_metastore kyte_membership PRIVATE kytestore_util Threads::Threads CURL::libcurl)
+target_sources(kyte_rootserver PRIVATE src/rootserver/topology/assignments.cc src/rootserver/topology/resource_rpc.cc)
+target_link_libraries(kyte_rootserver PUBLIC kyte_metastore kyte_membership PRIVATE kytestore_util Threads::Threads CURL::libcurl OpenSSL::Crypto)
 target_link_libraries(kyte_metaserver PUBLIC kyte_metastore kyte_root_client)
 if(KYTE_ENABLE_FDB OR KYTE_BENCH_FDB_ROOT)
   find_path(KYTE_FDB_INCLUDE foundationdb/fdb_c.h HINTS ${KYTE_FDB_ROOT} ${KYTE_BENCH_FDB_ROOT} PATH_SUFFIXES include REQUIRED)

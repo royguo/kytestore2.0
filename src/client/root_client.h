@@ -5,6 +5,10 @@
 #include "rootserver/membership.h"
 
 namespace kyte::root {
+namespace resources {
+struct Request;
+struct Reply;
+}  // namespace resources
 namespace topology {
 struct Request;
 struct Reply;
@@ -23,6 +27,7 @@ class RootServerClient final : public RootService {
   Result Discover(ServiceDirectory&, uint64_t timeout_us = UINT64_MAX) const override;
   Result Discover(ServiceDirectory&, control::RetryBudget&) const override;
   Result PluginTopology(topology::Request&, topology::Reply&, uint64_t timeout_us) const;
+  Result ResourceTopology(resources::Request&, resources::Reply&, uint64_t timeout_us) const;
   Result PublishMeta(const ControlServiceReport&) override;
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t session) override;
   Result Resolve(std::string_view node, std::string_view disk, ChunkServerEndpoint&, uint64_t timeout_us = UINT64_MAX,

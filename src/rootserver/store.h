@@ -5,6 +5,7 @@
 
 #include "metastore/pool_stats.h"
 #include "rootserver/membership.h"
+#include "rootserver/topology/assignments.h"
 #include "rootserver/topology/directory.h"
 
 namespace kyte::root {
@@ -16,6 +17,9 @@ class RootStore : public Membership {
   virtual Result Schema(SchemaAction) = 0;
   virtual Result PluginTopology(const topology::Request&, topology::Reply&) {
     return {Code::kUnsupported, "topology directory unavailable"};
+  }
+  virtual Result ResourceTopology(const resources::Request&, resources::Reply&) {
+    return {Code::kUnsupported, "resource topology unavailable"};
   }
   virtual metastore::PoolStats PoolStats() const { return {}; }
   Result PublishMeta(const ControlServiceReport& report) { return PublishService("ms", report); }

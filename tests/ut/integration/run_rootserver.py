@@ -17,6 +17,7 @@ import uuid
 from aio_image import FRESH_DISK_START_SECONDS, SDK_CONTRACT_RATES, SDK_LIFECYCLE_SECONDS, create_image, disk_args
 from postgres_fixture import sql
 from rs_directory_fixture import disk_directory_sql
+from rs_resource_topology import ResourceTransfers
 from consul_registration import exercise as exercise_consul
 
 
@@ -559,6 +560,8 @@ def main(rs, *cs):
         all_instances.callback(first.close)
         a = first.enter_context(running(rs))
         b = all_instances.enter_context(running(rs))
+        resources = ResourceTransfers(TEST_CLUSTER_ID)
+        resources.exercise(a, b)
         disk_policy_contract(a, b, token)
         same_attempt_and_fencing(a, b)
         competing(a, b)
@@ -575,6 +578,7 @@ def main(rs, *cs):
             live_cs(*cs, a, b, first.close)
         first.close()
         with running(rs) as restarted:
+            resources.restarted(restarted)
             replay = expect(restarted, persistent.fields())
             assert replay[1] == session and replay[9:] == ("no-allocate", 1)
             cursor = f"{int(persistent.disk,16)-1:032x}"

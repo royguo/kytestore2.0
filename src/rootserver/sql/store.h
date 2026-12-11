@@ -14,6 +14,7 @@ class SqlRootStore final : public RootStore {
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override;
   Result Schema(SchemaAction) override;
   Result PluginTopology(const topology::Request&, topology::Reply&) override;
+  Result ResourceTopology(const resources::Request&, resources::Reply&) override;
   metastore::PoolStats PoolStats() const override { return pool_.Stats(); }
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t session) override;
   Result ListDisks(const DiskPage&, std::vector<LiveDisk>&, uint64_t timeout_us) const override;
@@ -21,7 +22,8 @@ class SqlRootStore final : public RootStore {
                  uint64_t* session = nullptr) const override;
 
  private:
-  Result TopologyTransaction(const topology::Request&, topology::Reply&);
+  template <class Action>
+  Result TopologyTransaction(const std::string& prefix, Action action);
   RootHeartbeatReply ReportTransaction(const ChunkServerReport&, uint64_t session);
   RootHeartbeatReply Register(metastore::SqlSession&, const ChunkServerReport&);
   RootHeartbeatReply Renew(metastore::SqlSession&, const ChunkServerReport&, uint64_t session);

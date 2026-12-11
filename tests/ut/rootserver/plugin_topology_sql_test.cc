@@ -6,6 +6,7 @@
 #include "rootserver/topology/record.h"
 #include "ut/common/plugin_topology_contract.h"
 #include "ut/common/postgres_peer.h"
+#include "ut/common/resource_topology_contract.h"
 
 namespace kytestore::tests::plugin_topology_sql {
 using namespace kyte::root;
@@ -30,6 +31,7 @@ class Catalog {
     assert(sql.find("rs_plugin_topology") != sql.npos && p.size() >= 2 && p[0] == "42");
     const auto& key = *p[1];
     if (sql.starts_with("INSERT")) {
+      if (fail_write_after && --fail_write_after == 0) return {"", {}, "XX000"};
       work_[key] = *p.at(2);
       return {"INSERT 0 1"};
     }
@@ -37,7 +39,7 @@ class Catalog {
       work_.erase(key);
       return {"DELETE 1"};
     }
-    assert(sql.starts_with("SELECT value_bytes"));
+    assert(sql.starts_with("SELECT value_bytes") || sql.starts_with("SELECT record_key,value_bytes"));
     Reply result{"SELECT", {}, "", false, 17, true};
     if (p.size() == 2) {
       auto it = work_.find(key);
@@ -46,7 +48,7 @@ class Catalog {
     } else {
       assert(p.size() == 3);
       for (auto it = work_.lower_bound(key); it != work_.end() && it->first < *p[2]; ++it)
-        result.rows.push_back({it->second});
+        result.rows.push_back({it->first, it->second});
     }
     return result;
   }
@@ -54,18 +56,54 @@ class Catalog {
     std::lock_guard lock(mutex_);
     rows_[key] = value;
   }
-  std::atomic<bool> abort_commit{true};  // Force a serialization abort on the first join.
-  std::atomic<bool> null_cell{false};    // Simulate a corrupt returned record.
-  std::atomic<uint64_t> now{2000};       // Store clock in microseconds.
+  std::atomic<bool> abort_commit{true};       // Force a serialization abort on the first join.
+  std::atomic<bool> null_cell{false};         // Simulate a corrupt returned record.
+  std::atomic<unsigned> fail_write_after{0};  // Reject the Nth INSERT within a batch once.
+  std::atomic<uint64_t> now{2000};            // Store clock in microseconds.
  private:
   std::mutex mutex_;
   std::map<std::string, std::string> work_, rows_;
 };
+static void ResourceFaults(Catalog& db, SqlRootStore& first, SqlRootStore& second) {
+  using namespace kyte::root::resources;
+  Request read{42, 1, "resource-faults"};
+  resources::Reply reply;
+  auto seed = read;
+  seed.id = "seed";
+  seed.changes = {{5, "", "B"}, {6, "", "B"}, {7, "", "B"}};
+  assert(first.ResourceTopology(seed, reply).ok());
+  auto move = read;
+  move.id = "move";
+  move.revision = 1;
+  move.changes = {{5, "B", "A"}, {6, "B", "A"}, {7, "B", "A"}};
+  db.fail_write_after = 3;
+  assert(!first.ResourceTopology(move, reply).ok() && !db.fail_write_after);
+  assert(second.ResourceTopology(read, reply).ok() && reply.revision == 1 &&
+         reply.groups == std::vector<std::string>{"B"});
+  for (const auto& e : reply.entries) assert(e.group == "B");
+  db.abort_commit = true;
+  assert(second.ResourceTopology(move, reply).ok() && reply.revision == 2 && !db.abort_commit);
+  assert(first.ResourceTopology(move, reply).ok() && reply.revision == 2);
+  const auto scope = resources::Directory::Prefix(read);
+  db.Damage(scope + "imove", "damaged");
+  assert(first.ResourceTopology(move, reply).code == Code::kCorruption);
+  db.Damage(scope + ResourceKey(5), "invalid");
+  assert(first.ResourceTopology(read, reply).code == Code::kCorruption);
+  move.id = "damaged-record";
+  move.revision = 2;
+  assert(first.ResourceTopology(move, reply).code == Code::kCorruption);
+  db.Damage(scope + GroupKey("A"), "missing-marker");
+  assert(second.ResourceTopology(read, reply).code == Code::kCorruption);
+  db.Damage(scope + "v", "V1/invalid");
+  assert(first.ResourceTopology(read, reply).code == Code::kCorruption);
+}
 void Run() {
   Catalog db;
   postgres_peer::Peer peer([&](auto q, const auto& p) { return db.Answer(q, p); }, 2);
   SqlRootStore a(peer.Options(), 42), b(peer.Options(), 42);
   PluginTopologyContract(a, b);
+  ResourceTopologyContract(a, b);
+  ResourceFaults(db, a, b);
   topology::Request r{};
   r.op = topology::Op::Join;
   r.cluster = 42;

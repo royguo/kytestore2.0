@@ -33,6 +33,7 @@ add_executable(kytestore_ut
   protocol/inventory_page_fault_test.cc
   protocol/root_wire_test.cc
   rootserver/directory_host_test.cc
+  rootserver/resource_topology_test.cc
   runner/main.cc
   runtime/common_util_test.cc
   runtime/crc32c_test.cc

@@ -12,12 +12,10 @@ class TopologyRows final : public root::topology::Rows {
     Database::Set(tx_, prefix_ + std::string(key), value);
   }
   void Erase(std::string_view key) override { Database::Erase(tx_, prefix_ + std::string(key)); }
-  std::vector<std::string> Members() override {
-    auto rows = Database::Range(tx_, prefix_ + "m", prefix_ + "n", root::topology::kMaxMembers + 1);
-    if (rows.size() > root::topology::kMaxMembers) throw Failure{{Code::kCorruption, "too many member rows"}};
-    std::vector<std::string> values;
-    for (auto& row : rows) values.push_back(std::move(row.second));
-    return values;
+  Records Scan(std::string_view lower, std::string_view upper, size_t limit) override {
+    auto rows = Database::Range(tx_, prefix_ + std::string(lower), prefix_ + std::string(upper), limit);
+    for (auto& [key, value] : rows) key.erase(0, prefix_.size());
+    return rows;
   }
 
  private:

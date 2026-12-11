@@ -18,7 +18,9 @@ class Rows {
   virtual std::optional<std::string> Get(std::string_view key) = 0;
   virtual void Put(std::string_view key, std::string_view value) = 0;
   virtual void Erase(std::string_view key) = 0;
-  virtual std::vector<std::string> Members() = 0;
+  using Records = std::vector<std::pair<std::string, std::string>>;
+  // Relative keys in [lower, upper), ordered by their bytes with at most limit records.
+  virtual Records Scan(std::string_view lower, std::string_view upper, size_t limit) = 0;
 };
 class Directory {
  public:

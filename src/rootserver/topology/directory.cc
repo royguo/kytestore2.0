@@ -66,7 +66,9 @@ Result Directory::Apply(Rows& rows, uint64_t now, const Request& r, Reply& out) 
   // Concurrent first joins serialize on the group high-water mark in both providers.
   std::vector<std::pair<unsigned, unsigned>> counts(r.op == Op::Join ? r.shards : 0);
   size_t live = 0;
-  for (const auto& bytes : rows.Members()) {
+  const auto members = rows.Scan("m", "n", kMaxMembers + 1);
+  if (members.size() > kMaxMembers) return {Code::kCorruption, "too many member rows"};
+  for (const auto& [key, bytes] : members) {
     if (!RecordCodec::Load(bytes, record) || record.member.shard_id >= r.shards || record.member.sdk_id > last)
       return {Code::kCorruption, "invalid topology member"};
     if (record.expires_us <= now) {
