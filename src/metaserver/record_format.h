@@ -30,6 +30,8 @@ class RecordFormat {
       io(v.creation_tag);
     else if constexpr (std::is_same_v<U, StoreKey>)
       io(v.table, v.owner, v.index, v.name);
+    else if constexpr (std::is_same_v<U, kytestore_lease_state_t>)
+      io(v.owner, v.fence, v.expires_us, v.head);
     else if constexpr (std::is_same_v<U, kytestore::BlobNamespace>) {
       io(v.id, v.name, v.description, v.soft_deleted);
       if (!v.id || !BlobValidation::ValidNamespaceName(v.name) ||
@@ -271,6 +273,8 @@ class RecordFormat {
         return 6;
       case Table::Inventory:
         return 8;
+      case Table::NamedLease:
+        return 12;
       case Table::Namespace:
         return 11;
       case Table::OfflineScan:

@@ -1,0 +1,31 @@
+#pragma once
+#include <atomic>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "sdk/peer/wire.h"
+namespace kytestore::blob::peer {
+class Pool {
+ public:
+  explicit Pool(const Options& options) : options_(options) {}
+  Status Call(const Member&, Message, std::string_view, const Deadline&, std::string&);
+  void Sweep();
+  void Inspect(kytestore_peer_info_t&);
+
+ private:
+  struct Channel {
+    Member member{};          // Destination identity and endpoint when dialed.
+    Socket socket;            // Shared by successive requests, exclusively borrowed for a call.
+    bool busy = true;         // Operation in progress (including dialing).
+    uint64_t idle_since = 0;  // Last return to the pool in local monotonic milliseconds.
+  };
+  std::shared_ptr<Channel> Checkout(const Member&);
+  Status Exchange(Channel&, Message, std::string_view, const Deadline&, std::string&, bool& keep);
+  const Options options_;  // Independent peer connection and payload limits.
+  std::mutex mutex_;
+  std::vector<std::shared_ptr<Channel>> channels_;  // All reserved slots, including sockets being opened.
+  std::atomic<uint64_t> opened_{0};                 // Number of successful TCP connects.
+  std::atomic<uint64_t> sequence_{1};               // Request IDs used to match responses.
+};
+}  // namespace kytestore::blob::peer

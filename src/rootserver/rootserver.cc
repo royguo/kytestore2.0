@@ -10,6 +10,7 @@
 #include "metastore/provider.h"
 #include "protocol/control_socket.h"
 #include "protocol/root_rpc.h"
+#include "rootserver/topology/rpc.h"
 
 namespace kyte::v2 {
 RootServer::~RootServer() { Close(); }
@@ -192,6 +193,11 @@ void RootServer::Handle(int fd, unsigned worker) {
   root::RootWire::Frame frame{};
   local::IoDeadline deadline(RootServerOptions::kFrameTimeoutUs);
   if (!protocol::ControlSocket::Transfer(fd, frame, false, deadline)) return;
+  if (root::topology::Wire::Matches(frame)) {
+    root::topology::Serve(fd, frame, ready_.load(std::memory_order_acquire) ? store_.get() : nullptr,
+                          options_.cluster_id, deadline);
+    return;
+  }
   root::RootWire::Request req{};
   root::RootWire::Reply reply{};
   reply.heartbeat.status = root::RootWire::Decode(frame, req);

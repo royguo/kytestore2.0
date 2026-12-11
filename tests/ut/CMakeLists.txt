@@ -16,6 +16,7 @@ add_executable(kytestore_ut
   common/ec_repair_oracle.cc
   common/metaserver_fixture.cc
   metaserver/id_allocator_test.cc
+  metaserver/lease_test.cc
   metaserver/namespace_test.cc
   metaserver/meta_rpc_receipt_test.cc
   metaserver/metadata_gc_test.cc
@@ -44,6 +45,8 @@ add_executable(kytestore_ut
   sdk/blob_read_map_test.cc
   sdk/blob_read_planner_test.cc
   sdk/blob_recovery_read_planner_test.cc
+  sdk/peer_connection_test.cc
+  sdk/plugin_topology_test.cc
   sdk/blob_sdk_test.cc
   sdk/stripe_encoder_test.cc
   service/admission_test.cc
@@ -51,6 +54,9 @@ add_executable(kytestore_ut
   service/startup_settings_test.cc
   transport/control_listener_test.cc
   transport/control_transfer_fault_test.cc)
+if(TARGET kytestore_cache_contract)
+  add_dependencies(kytestore_ut kytestore_cache_contract)
+endif()
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_include_directories(kytestore_ut PRIVATE "${PROJECT_SOURCE_DIR}/tests" "${KYTE_SYSTEMD_INCLUDE_DIR}")
 target_link_libraries(kytestore_ut PRIVATE kyte_stripe_encoder kyte_recovery_read_planner)
@@ -231,6 +237,7 @@ if(KYTE_ENABLE_POSTGRES)
     metastore/postgres_catalog_contract.cc
     metastore/schema_response_test.cc
     rootserver/inventory_store_test.cc
+    rootserver/plugin_topology_sql_test.cc
     rootserver/sql_directory_contract.cc
     rootserver/root_membership_fault_test.cc)
   target_compile_definitions(kytestore_ut PRIVATE KYTE_TEST_POSTGRES_DRIVER=1)

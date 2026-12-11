@@ -44,7 +44,9 @@ class MetaIoWire {
     CreateNamespace,
     RenameNamespace,
     SoftDeleteNamespace,
-    ListNamespaces
+    ListNamespaces,
+    ChangeLease,
+    InspectLease
   };
   struct Header {
     Op op{};                  // Metadata data-path opcode.
@@ -58,12 +60,12 @@ class MetaIoWire {
   // These catalog requests carry no Blob ID. ListBlobs selects one business namespace in its body.
   static bool CatalogWithoutBlobId(Op op) {
     return op == Op::ListBlobs || op == Op::CreateNamespace || op == Op::RenameNamespace ||
-           op == Op::SoftDeleteNamespace || op == Op::ListNamespaces;
+           op == Op::SoftDeleteNamespace || op == Op::ListNamespaces || op == Op::ChangeLease || op == Op::InspectLease;
   }
   static bool Mutation(Op op) {
-    return op != Op::AcquireOperationIssuer && op != Op::ListNamespaces && op != Op::GetTailCutGuard &&
-           op != Op::MaintenanceMetrics && op != Op::RepairTopology && op != Op::Checkin && op != Op::Renew &&
-           op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames &&
+    return op != Op::InspectLease && op != Op::AcquireOperationIssuer && op != Op::ListNamespaces &&
+           op != Op::GetTailCutGuard && op != Op::MaintenanceMetrics && op != Op::RepairTopology && op != Op::Checkin &&
+           op != Op::Renew && op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames &&
            op != Op::QueryOperation && op != Op::ConfirmSync && op != Op::RefreshReadMap && op != Op::ListBlobs;
   }
   static bool Matches(const ControlFrame::Frame& frame);

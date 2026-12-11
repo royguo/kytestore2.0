@@ -4,6 +4,7 @@
 #include "metastore/fdb/provider.h"
 #include "metastore/fdb/registry_record.h"
 #include "rootserver/store.h"
+#include "rootserver/topology/fdb_rows.h"
 
 namespace kyte::metastore::fdb {
 using namespace kyte::root;
@@ -12,6 +13,16 @@ class Registry final : public RootStore {
   Registry(const MetaStoreOptions& o, uint64_t cluster)
       : RootStore(cluster), db_(o.cluster_file, Database::Scope(cluster), "rs", "2", o.io_timeout_seconds) {}
   Result Schema(SchemaAction a) override { return db_.Schema(a == SchemaAction::Apply); }
+  Result PluginTopology(const topology::Request& r, topology::Reply& out) override {
+    if (r.cluster != cluster_id_) return {Code::kClusterMismatch};
+    topology::Reply committed;
+    auto status = Run<Result>(r.op != topology::Op::List, LeasePolicy::kRpcTimeoutUs, [&](auto* tx, uint64_t now) {
+      TopologyRows rows(tx, Key("plugins-v1", topology::Directory::Prefix(r)));
+      return topology::Directory::Apply(rows, now, r, committed);
+    });
+    if (status.ok()) out = std::move(committed);
+    return status;
+  }
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t) override;
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override;
   Result Resolve(std::string_view, std::string_view, ChunkServerEndpoint&, uint64_t, uint64_t*) const override;

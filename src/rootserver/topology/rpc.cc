@@ -1,0 +1,33 @@
+#include "rootserver/topology/rpc.h"
+
+#include "protocol/control_socket.h"
+namespace kyte::root::topology {
+void Serve(int fd, const Wire::Frame& frame, RootStore* store, uint64_t cluster,
+           const v2::local::IoDeadline& deadline) {
+  Request req;
+  Reply reply;
+  Result s;
+  if (!Wire::Decode(frame, req))
+    s = {Code::kProtocolError, "invalid plugin topology frame"};
+  else if (req.cluster != cluster)
+    s = {Code::kClusterMismatch};
+  else if (!store) {
+    s = {Code::kUnavailable};
+    s.control_hint.scope = control::FailureScope::Endpoint;
+  } else if ((s = req.Validate()).ok()) {
+    try {
+      s = store->PluginTopology(req, reply);
+    } catch (const std::bad_alloc&) {
+      s = {Code::kOutOfMemory};
+    }
+  }
+  if (!s.ok()) reply = {};
+  Wire::Frame response;
+  Wire::Encode(s, cluster, reply, response);
+  if (!protocol::ControlSocket::Transfer(fd, response, true, deadline)) return;
+  for (const auto& member : reply.members) {
+    Wire::EncodeMember(member, response);
+    if (!protocol::ControlSocket::Transfer(fd, response, true, deadline)) return;
+  }
+}
+}  // namespace kyte::root::topology

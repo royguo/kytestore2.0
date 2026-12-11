@@ -84,6 +84,10 @@ rs_disks|I|rs_disks_pkey|1|1|cluster_id,disk_id|1|
 rs_nodes|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
 rs_nodes|C|node_id|bytea|1||octet_length(node_id) = 16|1|
 rs_nodes|I|rs_nodes_pkey|1|1|cluster_id,node_id|1|
+rs_plugin_topology|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
+rs_plugin_topology|C|record_key|bytea|1||octet_length(record_key) <= 192|1|
+rs_plugin_topology|C|value_bytes|bytea|1||octet_length(value_bytes) <= 16777215|1|
+rs_plugin_topology|I|rs_plugin_topology_pkey|1|1|cluster_id,record_key|1|
 rs_services|C|cluster_id|numeric(20,0)|1||cluster_id >= 0::numeric AND cluster_id <= '18446744073709551615'::numeric|1|
 rs_services|C|role|bytea|1||octet_length(role) <= 2|1|
 rs_services|C|dashboard|bytea|1||octet_length(dashboard) <= 54|1|

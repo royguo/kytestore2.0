@@ -1,0 +1,110 @@
+#include <atomic>
+#include <map>
+#include <mutex>
+
+#include "rootserver/sql/store.h"
+#include "rootserver/topology/record.h"
+#include "ut/common/plugin_topology_contract.h"
+#include "ut/common/postgres_peer.h"
+
+namespace kytestore::tests::plugin_topology_sql {
+using namespace kyte::root;
+using postgres_peer::Parameters;
+using postgres_peer::Reply;
+class Catalog {
+ public:
+  Reply Answer(std::string_view sql, const Parameters& p) {
+    std::lock_guard guard(mutex_);
+    if (sql.starts_with("BEGIN ")) {
+      work_ = rows_;
+      return {"BEGIN"};
+    }
+    if (sql == "ROLLBACK" || sql == "DISCARD ALL") return {std::string(sql.substr(0, sql.find(' ')))};
+    if (sql == "COMMIT") {
+      if (abort_commit.exchange(false)) return {"", {}, "40001"};
+      rows_ = work_;
+      return {"COMMIT"};
+    }
+    if (sql.starts_with("SELECT CASE")) return {"SELECT 1", {{"primary"}}};
+    if (sql.starts_with("SELECT CAST")) return {"SELECT 1", {{std::to_string(now.load())}}};
+    assert(sql.find("rs_plugin_topology") != sql.npos && p.size() >= 2 && p[0] == "42");
+    const auto& key = *p[1];
+    if (sql.starts_with("INSERT")) {
+      work_[key] = *p.at(2);
+      return {"INSERT 0 1"};
+    }
+    if (sql.starts_with("DELETE")) {
+      work_.erase(key);
+      return {"DELETE 1"};
+    }
+    assert(sql.starts_with("SELECT value_bytes"));
+    Reply result{"SELECT", {}, "", false, 17, true};
+    if (p.size() == 2) {
+      auto it = work_.find(key);
+      if (it != work_.end()) result.rows.push_back({it->second});
+      if (null_cell.exchange(false)) result.rows = {{std::nullopt}};
+    } else {
+      assert(p.size() == 3);
+      for (auto it = work_.lower_bound(key); it != work_.end() && it->first < *p[2]; ++it)
+        result.rows.push_back({it->second});
+    }
+    return result;
+  }
+  void Damage(const std::string& key, const std::string& value) {
+    std::lock_guard lock(mutex_);
+    rows_[key] = value;
+  }
+  std::atomic<bool> abort_commit{true};  // Force a serialization abort on the first join.
+  std::atomic<bool> null_cell{false};    // Simulate a corrupt returned record.
+  std::atomic<uint64_t> now{2000};       // Store clock in microseconds.
+ private:
+  std::mutex mutex_;
+  std::map<std::string, std::string> work_, rows_;
+};
+void Run() {
+  Catalog db;
+  postgres_peer::Peer peer([&](auto q, const auto& p) { return db.Answer(q, p); }, 2);
+  SqlRootStore a(peer.Options(), 42), b(peer.Options(), 42);
+  PluginTopologyContract(a, b);
+  topology::Request r{};
+  r.op = topology::Op::Join;
+  r.cluster = 42;
+  r.ns = 1;
+  r.group = "faults";
+  r.shards = 2;
+  r.incarnation.assign(32, 'a');
+  r.ttl_ms = 2;
+  r.member = {0, 1, 8123, 0, 0};
+  topology::Reply out;
+  assert(a.PluginTopology(r, out).ok() && out.member.sdk_id == 1);
+  auto moved = r;
+  moved.member.port++;
+  assert(b.PluginTopology(moved, out).code == Code::kConflict);
+  moved = r;
+  moved.incarnation.assign(32, 'b');
+  assert(b.PluginTopology(moved, out).code == Code::kAlreadyExists);
+  db.now = 4000;
+  assert(b.PluginTopology(r, out).code == Code::kClosed);
+  assert(b.PluginTopology(moved, out).ok() && out.member.sdk_id == 2);
+  auto list = r;
+  list.op = topology::Op::List;
+  db.null_cell = true;
+  assert(a.PluginTopology(list, out).code == Code::kCorruption);
+  const auto prefix = topology::Directory::Prefix(r);
+  const auto member_key = prefix + "m00000000000000000002";
+  topology::Record malformed{{2, 1, 8123, 0, 0}, "damaged-incarnation", 2, 6000, 0};
+  db.Damage(member_key, topology::RecordCodec::Store(malformed));
+  assert(b.PluginTopology(list, out).code == Code::kCorruption);
+  malformed.incarnation = moved.incarnation;
+  malformed.ttl_ms = UINT32_MAX;
+  db.Damage(member_key, topology::RecordCodec::Store(malformed));
+  assert(b.PluginTopology(list, out).code == Code::kCorruption);
+  db.Damage(member_key, "incomplete");
+  assert(b.PluginTopology(list, out).code == Code::kCorruption);
+  assert(b.PluginTopology(moved, out).code == Code::kCorruption);
+  db.Damage(prefix + "i" + r.incarnation, "3");
+  assert(a.PluginTopology(r, out).code == Code::kCorruption);
+  db.Damage(prefix + "h", "KTG1/65536/4");
+  assert(a.PluginTopology(list, out).code == Code::kCorruption);
+}
+}  // namespace kytestore::tests::plugin_topology_sql

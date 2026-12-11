@@ -94,6 +94,8 @@ void ForegroundRpcMetrics::Metrics(protocol::OpenMetricsCounters& out) const {
                                                                           "rename_namespace",
                                                                           "soft_delete_namespace",
                                                                           "list_namespaces",
+                                                                          "change_lease",
+                                                                          "inspect_lease",
                                                                           "create_blob",
                                                                           "lookup_blob",
                                                                           "resolve_create"};

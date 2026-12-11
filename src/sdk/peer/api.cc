@@ -1,0 +1,75 @@
+#include <cstring>
+
+#include "sdk/peer/runtime.h"
+
+struct kytestore_peer {
+  kytestore::blob::peer::Runtime runtime;  // Owns all peer threads, connections and registration.
+};
+namespace kytestore::blob::peer {
+template <class F>
+static Status Guard(F f) noexcept {
+  try {
+    return f();
+  } catch (const std::bad_alloc&) {
+    return {KYTESTORE_OUT_OF_MEMORY, 0};
+  } catch (const std::system_error&) {
+    return {KYTESTORE_UNAVAILABLE, 0};
+  } catch (...) {
+    return {KYTESTORE_INTERNAL, 0};
+  }
+}
+}  // namespace kytestore::blob::peer
+using namespace kytestore::blob::peer;
+kytestore_blob_status_t kytestore_blob_peer_validate_options(Options options) {
+  return {Runtime::Configure(options) ? KYTESTORE_OK : KYTESTORE_INVALID_ARGUMENT, 0};
+}
+kytestore_blob_status_t kytestore_blob_peer_open(kytestore_blob_client_t* client, kytestore_topology_scope_t scope,
+                                                 Options options, kytestore_peer_handler_t handler, void* context,
+                                                 kytestore_peer_t** out) {
+  if (!client) return {KYTESTORE_CLOSED, 0};
+  if (!handler || !out || *out || !scope.shard_count || !scope.group.data || !scope.group.size ||
+      scope.group.size > 128 || !Runtime::Configure(options))
+    return {KYTESTORE_INVALID_ARGUMENT, 0};
+  return Guard([&]() -> Status {
+    kytestore::TopologyScope group{scope.namespace_id ? scope.namespace_id : uint16_t(KYTESTORE_DEFAULT_NAMESPACE_ID),
+                                   std::string(scope.group.data, scope.group.size), scope.shard_count};
+    std::unique_ptr<kytestore_peer> peer(new kytestore_peer{{*client, std::move(group), options, handler, context}});
+    auto s = peer->runtime.Start();
+    if (!s.code) *out = peer.release();
+    return s;
+  });
+}
+kytestore_blob_status_t kytestore_blob_peer_reply_set(kytestore_peer_reply_t* reply,
+                                                      kytestore_blob_string_view_t bytes) {
+  if (!reply || (!bytes.data && bytes.size)) return {KYTESTORE_INVALID_ARGUMENT, 0};
+  if (bytes.size > reply->limit) return {KYTESTORE_REQUEST_TOO_LARGE, 0};
+  return Guard([&]() -> Status {
+    reply->bytes.assign(bytes.data ? bytes.data : "", bytes.size);
+    return {};
+  });
+}
+kytestore_blob_status_t kytestore_blob_peer_call(kytestore_peer_t* peer, uint64_t id, kytestore_blob_string_view_t req,
+                                                 kytestore_peer_bytes_t* out) {
+  if (!peer) return {KYTESTORE_CLOSED, 0};
+  if (!out || out->data || out->size || (!req.data && req.size)) return {KYTESTORE_INVALID_ARGUMENT, 0};
+  return Guard([&]() -> Status {
+    std::string bytes;
+    auto s = peer->runtime.Call(id, {req.data ? req.data : "", req.size}, bytes);
+    if (!s.code && !bytes.empty()) {
+      auto buffer = std::make_unique<char[]>(bytes.size());
+      std::memcpy(buffer.get(), bytes.data(), bytes.size());
+      *out = {buffer.release(), bytes.size()};
+    }
+    return s;
+  });
+}
+kytestore_peer_info_t kytestore_blob_peer_info(kytestore_peer_t* peer) {
+  return peer ? peer->runtime.Info() : kytestore_peer_info_t{};
+}
+void kytestore_blob_peer_bytes_free(kytestore_peer_bytes_t* bytes) {
+  if (bytes) {
+    delete[] bytes->data;
+    *bytes = {};
+  }
+}
+void kytestore_blob_peer_close(kytestore_peer_t* peer) { delete peer; }

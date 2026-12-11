@@ -128,7 +128,7 @@ else()
 endif()
 target_sources(kyte_metaserver PRIVATE src/metaserver/blob_rpc.cc src/metaserver/foreground_rpc_metrics.cc src/metaserver/control_rpc.cc src/metaserver/service.cc
   src/metaserver/id_allocator.cc src/metaserver/placement.cc src/metaserver/placement_directory.cc
-  src/metaserver/catalog.cc src/metaserver/namespaces.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/private_groups.cc src/metaserver/lifecycle.cc
+  src/metaserver/catalog.cc src/metaserver/namespaces.cc src/metaserver/lease/lease.cc src/metaserver/read_map.cc src/metaserver/groups.cc src/metaserver/private_groups.cc src/metaserver/lifecycle.cc
   src/metaserver/resize.cc
   src/metaserver/lease_closer.cc src/metaserver/frozen_quorum.cc src/metaserver/tail_verification.cc src/metaserver/replica_health.cc src/metaserver/replica_isolation.cc src/metaserver/replicas.cc src/metaserver/maintenance.cc
   src/metaserver/creation_authority.cc src/metaserver/background/disk_reconciliation.cc src/metaserver/background/offline_disk_scan.cc src/metaserver/metadata_gc.cc src/metaserver/metadata_audit.cc src/metaserver/unit_receipts.cc src/metaserver/background/work_claim.cc
@@ -146,7 +146,8 @@ target_link_libraries(kyte_recovery_read_planner PRIVATE kyte_meta_api)
 set_target_properties(kyte_recovery_read_planner PROPERTIES POSITION_INDEPENDENT_CODE ON
   CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
 add_library(kytestore_sdk SHARED
-  src/sdk/c_api/blob_client.cc src/sdk/c_api/blob_config.cc
+  src/sdk/c_api/blob_client.cc src/sdk/c_api/blob_config.cc src/sdk/topology/api.cc
+  src/sdk/peer/api.cc src/sdk/peer/runtime.cc src/sdk/peer/pool.cc src/sdk/peer/listener.cc src/sdk/peer/wire.cc
   src/sdk/core/blob_directory.cc src/sdk/core/blob_names.cc src/sdk/core/blob_connections.cc src/sdk/core/blob_sessions.cc
   src/sdk/core/blob_io.cc src/sdk/core/blob_close.cc src/sdk/core/blob_resize.cc src/sdk/core/blob_private_groups.cc
   src/sdk/core/blob_pread.cc src/sdk/core/blob_multipread.cc src/sdk/core/blob_read_columns.cc src/sdk/core/blob_reader.cc
@@ -170,7 +171,7 @@ install(TARGETS kytestore_sdk EXPORT KyteStoreClientTargets LIBRARY DESTINATION 
 install(FILES LICENSE THIRD_PARTY.md DESTINATION share/licenses/kytestore COMPONENT Runtime)
 install(DIRECTORY include/kytestore DESTINATION ${CMAKE_INSTALL_INCLUDEDIR} COMPONENT SDK FILES_MATCHING PATTERN "*.h")
 install(FILES "${kyte_version_include}/kytestore/version.h" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/kytestore COMPONENT SDK)
-install(FILES docs/design/sdk.md docs/design/sdk-examples.md docs/design/service-discovery.md DESTINATION share/doc/kytestore COMPONENT SDK)
+install(FILES docs/design/sdk.md docs/design/sdk-examples.md docs/design/service-discovery.md docs/design/plugin-runtime.md DESTINATION share/doc/kytestore COMPONENT SDK)
 # Preserve the relative links an operator follows from the architecture and workload guides.
 install(FILES README.md CONTRIBUTING.md LICENSE THIRD_PARTY.md TODO.md DESTINATION . COMPONENT ServerDocs)
 install(DIRECTORY docs releases assets DESTINATION . COMPONENT ServerDocs
@@ -231,16 +232,16 @@ if(KYTE_ENABLE_MYSQL)
   endif()
 endif()
 
-add_library(kyte_membership STATIC src/common/membership.cc src/common/control_frame.cc src/common/root_rpc.cc src/common/control_socket.cc src/common/meta_heartbeat.cc src/common/meta_catalog.cc src/common/meta_io.cc src/common/blob_read_map.cc)
+add_library(kyte_membership STATIC src/common/membership.cc src/common/control_frame.cc src/common/root_rpc.cc src/protocol/topology/wire.cc src/protocol/topology/types.cc src/common/control_socket.cc src/common/meta_heartbeat.cc src/common/meta_catalog.cc src/common/meta_io.cc src/common/blob_read_map.cc)
 target_sources(kyte_membership PRIVATE src/common/meta_arguments.cc)
 target_link_libraries(kyte_membership PRIVATE OpenSSL::Crypto)
 target_link_libraries(kyte_membership PUBLIC kyte_internal_headers)
 set_target_properties(kyte_membership PROPERTIES POSITION_INDEPENDENT_CODE ON)
-add_library(kyte_root_client STATIC src/client/root_client.cc src/client/control_endpoint_pool.cc src/client/native_root_transport.cc)
+add_library(kyte_root_client STATIC src/client/root_client.cc src/sdk/topology/client.cc src/client/control_endpoint_pool.cc src/client/native_root_transport.cc)
 set_target_properties(kyte_root_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(kyte_root_client PUBLIC kyte_membership PRIVATE CURL::libcurl kytestore_util)
 target_sources(kyte_metaserver PRIVATE src/metastore/meta_provider.cc)
-target_sources(kyte_rootserver PRIVATE src/rootserver/store.cc src/metastore/root_provider.cc src/rootserver/consul.cc)
+target_sources(kyte_rootserver PRIVATE src/rootserver/topology/directory.cc src/rootserver/topology/record.cc src/rootserver/topology/rpc.cc src/rootserver/store.cc src/metastore/root_provider.cc src/rootserver/consul.cc)
 target_link_libraries(kyte_rootserver PUBLIC kyte_metastore kyte_membership PRIVATE kytestore_util Threads::Threads CURL::libcurl)
 target_link_libraries(kyte_metaserver PUBLIC kyte_metastore kyte_root_client)
 if(KYTE_ENABLE_FDB OR KYTE_BENCH_FDB_ROOT)
@@ -269,7 +270,7 @@ if(KYTE_ENABLE_POSTGRES OR KYTE_ENABLE_MYSQL)
   target_link_libraries(kyte_metaserver PRIVATE kytestore_util)
   target_compile_definitions(kyte_metaserver PUBLIC KYTE_META_SQL=1)
   target_compile_definitions(kyte_rootserver PRIVATE KYTE_ROOT_SQL=1)
-  target_sources(kyte_rootserver PRIVATE src/rootserver/sql/store.cc src/rootserver/sql/disk_policy.cc src/rootserver/sql/schema.cc src/rootserver/sql/discovery.cc src/rootserver/sql/inventory.cc)
+  target_sources(kyte_rootserver PRIVATE src/rootserver/sql/store.cc src/rootserver/sql/disk_policy.cc src/rootserver/sql/schema.cc src/rootserver/sql/discovery.cc src/rootserver/sql/inventory.cc src/rootserver/topology/sql.cc)
 endif()
 if(KYTE_ENABLE_POSTGRES OR KYTE_ENABLE_MYSQL OR KYTE_ENABLE_FDB)
   add_executable(kytestore_rootserver tools/rootserver.cc)

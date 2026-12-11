@@ -6,14 +6,22 @@
 #include "metaserver/metaserver.h"
 #include "protocol/control_socket.h"
 #include "protocol/root_rpc.h"
+#include "protocol/topology/wire.h"
 #include "rootserver/rootserver.h"
 #include "ut/common/loopback_socket.h"
 #include "ut/common/metaserver_fixture.h"
+#include "ut/common/plugin_topology_store.h"
 
 #ifdef KYTE_HAS_PHOTON
 #include "kytestore/cpp/sdk.h"
 #endif
 
+namespace kytestore::tests::peer_connection {
+void Run(uint16_t, std::function<void()>);
+}
+namespace kytestore::tests::plugin_topology {
+void Run(uint16_t);
+}
 namespace kytestore::tests::directory_host {
 using namespace kyte::root;
 using kyte::protocol::ControlSocket;
@@ -23,6 +31,11 @@ static const std::string node(32, 'c'), first_disk(32, 'a'), next_disk(32, 'b');
 
 class Store final : public RootStore {
  public:
+  std::atomic<uint64_t> plugin_clock_offset{0};  // Microseconds added to expire membership deterministically.
+  TopologyFixture plugin_topology;               // Transactional directory for SDKs reaching this RS over TCP.
+  Result PluginTopology(const topology::Request& r, topology::Reply& reply) override {
+    return plugin_topology.Apply(r, reply, SystemUtil::UnixMicros() + plugin_clock_offset.load());
+  }
   explicit Store(uint64_t cluster_id) : RootStore(cluster_id) {}
   Result Schema(SchemaAction action) override {
     assert(action == SchemaAction::Check);
@@ -102,6 +115,36 @@ static void Inventory(uint16_t port, const InventoryPage& q, uint64_t cluster_id
   assert(::recv(fd.value, &extra, 1, 0) == 0);
 }
 
+static void TopologyBeforeReady(uint16_t port) {
+  topology::Request request{};
+  request.op = topology::Op::List;
+  request.cluster = 42;
+  request.ns = request.shards = 1;
+  request.group = "before-ready";
+  auto call = [&](const topology::Wire::Frame& input) {
+    auto fd = LoopbackSocket(port);
+    IoDeadline deadline(1000000);
+    auto frame = input;
+    assert(ControlSocket::Transfer(fd.value, frame, true, deadline));
+    assert(ControlSocket::Transfer(fd.value, frame, false, deadline));
+    Result status;
+    topology::Reply reply;
+    size_t count = 0;
+    assert(topology::Wire::Decode(frame, request.cluster, status, reply, count) && !count);
+    return status;
+  };
+  topology::Wire::Frame frame{};
+  topology::Wire::Encode(request, frame);
+  auto status = call(frame);
+  assert(status.code == Code::kUnavailable && status.control_hint.scope == kyte::control::FailureScope::Endpoint);
+  ++request.cluster;
+  topology::Wire::Encode(request, frame);
+  assert(call(frame).code == Code::kClusterMismatch);
+  request.cluster = 42;
+  frame.fill(0);
+  std::string_view("KPT1\tbad").copy(frame.data(), frame.size());
+  assert(call(frame).code == Code::kProtocolError);
+}
 class Registry {
  public:
   Registry() {
@@ -158,6 +201,13 @@ static void CatalogContract(uint16_t root_port) {
   const std::string name = "catalog/first", alias = "catalog/link", renamed = "catalog/moved";
   assert(sdk.CreateBlob({4096, ReplicaType::Replica, name, {}, 1}, id).ok());
   assert(id.high == 42 && kytestore_blob_namespace_id(id) == 1);
+  kytestore_lease_state_t lease{}, observed{};
+  assert(sdk.AcquireLease(1, "catalog/head", 92, 30000, lease).ok());
+  assert(sdk.RenewLease(1, "catalog/head", 30000, lease).ok());
+  assert(sdk.PublishLeaseHead(1, "catalog/head", lease, id).ok());
+  assert(sdk.ReleaseLease(1, "catalog/head", lease).ok());
+  assert(sdk.InspectLease(1, "catalog/head", observed).ok() && !observed.owner && observed.head.low == id.low);
+  assert(sdk.PublishLeaseHead(1, "catalog/head", lease, id).code == KYTESTORE_CONFLICT);
   assert(sdk.LookupBlobId(name, found, 81).code == KYTESTORE_NAMESPACE_NOT_FOUND);
   assert(sdk.CreateNamespace(81, "retail", "order history").ok());
   assert(sdk.CreateNamespace(81, "name-collision").code == KYTESTORE_ALREADY_EXISTS);
@@ -227,6 +277,7 @@ int Entry(int, char**) {
   assert(root.Start(std::move(owned)).ok());
   Inventory(root.port(), {"cs", "", 0, 2}, 0, Code::kUnavailable);
   assert(!store.queries);
+  TopologyBeforeReady(root.port());
   store.schema_ready = true;
   const auto first = store.WaitReport(true, 1);
   assert(first.heartbeat_sn == 1 && first.endpoint.port == root.port() && first.dashboard.empty());
@@ -272,6 +323,8 @@ int Entry(int, char**) {
   meta.SetDashboardRoute("");
   const auto next = store.WaitReport(false, 2);
   assert(next.heartbeat_sn == 2 && next.instance_id == initial.instance_id && next.dashboard.empty());
+  plugin_topology::Run(root.port());
+  peer_connection::Run(root.port(), [&] { store.plugin_clock_offset += 180000000; });
 #ifdef KYTE_HAS_PHOTON
   CatalogContract(root.port());
 #endif

@@ -5,6 +5,7 @@
 
 #include "metastore/pool_stats.h"
 #include "rootserver/membership.h"
+#include "rootserver/topology/directory.h"
 
 namespace kyte::root {
 // The service owns the membership contract. Each adapter owns its physical schema.
@@ -13,6 +14,9 @@ class RootStore : public Membership {
   enum class SchemaAction { Check, Apply };
   virtual RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) = 0;
   virtual Result Schema(SchemaAction) = 0;
+  virtual Result PluginTopology(const topology::Request&, topology::Reply&) {
+    return {Code::kUnsupported, "topology directory unavailable"};
+  }
   virtual metastore::PoolStats PoolStats() const { return {}; }
   Result PublishMeta(const ControlServiceReport& report) { return PublishService("ms", report); }
   virtual Result PublishService(std::string_view role, const ControlServiceReport&) = 0;

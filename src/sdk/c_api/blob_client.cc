@@ -9,12 +9,10 @@
 #include "kytestore/c/io_limits.h"
 #include "metaserver/blob_validation.h"
 #include "rootserver/membership.h"
+#include "sdk/c_api/client_handle.h"
 #include "sdk/core/blob_directory.h"
 #include "sdk/core/blob_handle.h"
 
-struct kytestore_blob_client {
-  std::shared_ptr<kytestore::blob::BlobRuntime> runtime;  // Shared SDK runtime held by the public C client.
-};
 struct kytestore_blob_handle {
   std::shared_ptr<kytestore::blob::BlobHandleState> state;  // Live handle state, cleared after confirmed Close.
 };
@@ -71,6 +69,35 @@ class BlobClient {
 
 using kyte::meta::BlobValidation;
 using kytestore::blob::BlobClient;
+
+kytestore_blob_status_t kytestore_blob_change_lease(kytestore_blob_client_t* client, uint16_t ns,
+                                                    kytestore_blob_string_view_t resource,
+                                                    kytestore_lease_action_t action, uint64_t owner, uint64_t fence,
+                                                    uint32_t ttl_ms, kytestore_blob_id_t head,
+                                                    kytestore_lease_state_t* out) {
+  if (!out) return BlobClient::Invalid;
+  *out = {};
+  if (!client) return BlobClient::Closed;
+  if (!BlobValidation::ValidName(resource)) return BlobClient::Invalid;
+  return BlobClient::Guard([&] {
+    return BlobClient::Public(client->runtime->directory.Request(
+        kyte::protocol::MetaIoWire::Op::ChangeLease, {}, *out, kytestore::ResolveNamespaceId(ns),
+        std::string_view(resource.data, resource.size), uint32_t(action), owner, fence, ttl_ms, head));
+  });
+}
+kytestore_blob_status_t kytestore_blob_inspect_lease(kytestore_blob_client_t* client, uint16_t ns,
+                                                     kytestore_blob_string_view_t resource,
+                                                     kytestore_lease_state_t* out) {
+  if (!out) return BlobClient::Invalid;
+  *out = {};
+  if (!client) return BlobClient::Closed;
+  if (!BlobValidation::ValidName(resource)) return BlobClient::Invalid;
+  return BlobClient::Guard([&] {
+    return BlobClient::Public(client->runtime->directory.Request(kyte::protocol::MetaIoWire::Op::InspectLease, {}, *out,
+                                                                 kytestore::ResolveNamespaceId(ns),
+                                                                 std::string_view(resource.data, resource.size)));
+  });
+}
 
 kytestore_blob_status_t kytestore_blob_id_format(kytestore_blob_id_t id, char* text) {
   if (!text) return BlobClient::Invalid;
