@@ -16,6 +16,7 @@ add_executable(kytestore_ut
   common/ec_repair_oracle.cc
   common/metaserver_fixture.cc
   metaserver/id_allocator_test.cc
+  metaserver/lease_test.cc
   metaserver/namespace_test.cc
   metaserver/meta_rpc_receipt_test.cc
   metaserver/metadata_gc_test.cc

@@ -1,5 +1,4 @@
 #pragma once
-
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -8,6 +7,7 @@
 #include <string_view>
 #include <utility>
 
+#include "kytestore/c/lease.h"
 #include "kytestore/cpp/blob_types.h"
 #include "kytestore/cpp/status.h"
 
@@ -200,6 +200,31 @@ class Sdk {
       }
     }
     return status;
+  }
+  Status AcquireLease(uint16_t ns, std::string_view name, uint64_t owner, uint32_t ttl_ms,
+                      kytestore_lease_state_t& state) const {
+    return detail::BlobStatus(kytestore_blob_change_lease(client_, ns, detail::BlobView(name), KYTESTORE_LEASE_ACQUIRE,
+                                                          owner, 0, ttl_ms, {}, &state));
+  }
+  Status RenewLease(uint16_t ns, std::string_view name, uint32_t ttl_ms, kytestore_lease_state_t& state) const {
+    kytestore_lease_state_t next{};
+    auto s = detail::BlobStatus(kytestore_blob_change_lease(client_, ns, detail::BlobView(name), KYTESTORE_LEASE_RENEW,
+                                                            state.owner, state.fence, ttl_ms, {}, &next));
+    if (s.ok()) state = next;
+    return s;
+  }
+  Status ReleaseLease(uint16_t ns, std::string_view name, const kytestore_lease_state_t& state) const {
+    kytestore_lease_state_t out{};
+    return detail::BlobStatus(kytestore_blob_change_lease(client_, ns, detail::BlobView(name), KYTESTORE_LEASE_RELEASE,
+                                                          state.owner, state.fence, 0, {}, &out));
+  }
+  Status PublishLeaseHead(uint16_t ns, std::string_view name, const kytestore_lease_state_t& state, BlobId head) const {
+    kytestore_lease_state_t out{};
+    return detail::BlobStatus(kytestore_blob_change_lease(client_, ns, detail::BlobView(name), KYTESTORE_LEASE_PUBLISH,
+                                                          state.owner, state.fence, 0, head, &out));
+  }
+  Status InspectLease(uint16_t ns, std::string_view name, kytestore_lease_state_t& state) const {
+    return detail::BlobStatus(kytestore_blob_inspect_lease(client_, ns, detail::BlobView(name), &state));
   }
   Status CreateNamespace(uint16_t id, std::string_view name, std::string_view description = {}) const {
     return detail::BlobStatus(

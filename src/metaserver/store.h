@@ -43,7 +43,8 @@ enum class Table : uint8_t {
   OfflineScan = 22,    // Cluster-wide bounded Group walk for administratively offline disks.
   Namespace = 23,      // Permanent business namespace record keyed by numeric ID.
   NamespaceName = 24,  // Unique human-readable name to namespace ID.
-  Last = NamespaceName  // Highest durable catalog table tag.
+  NamedLease = 25,     // Named resource lease and fenced pointer, scoped by business namespace.
+  Last = NamedLease    // Highest durable catalog table tag.
 };
 struct StoreKey {
   Table table;         // Logical MS table determining key interpretation.
@@ -260,9 +261,9 @@ class MetadataRemovalLog {
   std::vector<Entry> entries_;
   size_t dropped_ = 0;
 };
-using StoreRow =
-    std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, OperationRecord, TaskRecord, DiskRecord,
-                 GcStateRecord, DiskInventoryRecord, CreationKeyRecord, OfflineScanRecord, kytestore::BlobNamespace>;
+using StoreRow = std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, OperationRecord, TaskRecord, DiskRecord,
+                              GcStateRecord, DiskInventoryRecord, CreationKeyRecord, OfflineScanRecord,
+                              kytestore::BlobNamespace, kytestore_lease_state_t>;
 using StorePage = std::vector<std::pair<StoreKey, StoreRow>>;
 
 struct BlobCreateRows {

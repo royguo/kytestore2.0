@@ -72,6 +72,35 @@ class BlobClient {
 using kyte::meta::BlobValidation;
 using kytestore::blob::BlobClient;
 
+kytestore_blob_status_t kytestore_blob_change_lease(kytestore_blob_client_t* client, uint16_t ns,
+                                                    kytestore_blob_string_view_t resource,
+                                                    kytestore_lease_action_t action, uint64_t owner, uint64_t fence,
+                                                    uint32_t ttl_ms, kytestore_blob_id_t head,
+                                                    kytestore_lease_state_t* out) {
+  if (!out) return BlobClient::Invalid;
+  *out = {};
+  if (!client) return BlobClient::Closed;
+  if (!BlobValidation::ValidName(resource)) return BlobClient::Invalid;
+  return BlobClient::Guard([&] {
+    return BlobClient::Public(client->runtime->directory.Request(
+        kyte::protocol::MetaIoWire::Op::ChangeLease, {}, *out, kytestore::ResolveNamespaceId(ns),
+        std::string_view(resource.data, resource.size), uint32_t(action), owner, fence, ttl_ms, head));
+  });
+}
+kytestore_blob_status_t kytestore_blob_inspect_lease(kytestore_blob_client_t* client, uint16_t ns,
+                                                     kytestore_blob_string_view_t resource,
+                                                     kytestore_lease_state_t* out) {
+  if (!out) return BlobClient::Invalid;
+  *out = {};
+  if (!client) return BlobClient::Closed;
+  if (!BlobValidation::ValidName(resource)) return BlobClient::Invalid;
+  return BlobClient::Guard([&] {
+    return BlobClient::Public(client->runtime->directory.Request(kyte::protocol::MetaIoWire::Op::InspectLease, {}, *out,
+                                                                 kytestore::ResolveNamespaceId(ns),
+                                                                 std::string_view(resource.data, resource.size)));
+  });
+}
+
 kytestore_blob_status_t kytestore_blob_id_format(kytestore_blob_id_t id, char* text) {
   if (!text) return BlobClient::Invalid;
   if (!BlobValidation::ValidId(id)) {

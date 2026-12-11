@@ -158,6 +158,13 @@ static void CatalogContract(uint16_t root_port) {
   const std::string name = "catalog/first", alias = "catalog/link", renamed = "catalog/moved";
   assert(sdk.CreateBlob({4096, ReplicaType::Replica, name, {}, 1}, id).ok());
   assert(id.high == 42 && kytestore_blob_namespace_id(id) == 1);
+  kytestore_lease_state_t lease{}, observed{};
+  assert(sdk.AcquireLease(1, "catalog/head", 92, 30000, lease).ok());
+  assert(sdk.RenewLease(1, "catalog/head", 30000, lease).ok());
+  assert(sdk.PublishLeaseHead(1, "catalog/head", lease, id).ok());
+  assert(sdk.ReleaseLease(1, "catalog/head", lease).ok());
+  assert(sdk.InspectLease(1, "catalog/head", observed).ok() && !observed.owner && observed.head.low == id.low);
+  assert(sdk.PublishLeaseHead(1, "catalog/head", lease, id).code == KYTESTORE_CONFLICT);
   assert(sdk.LookupBlobId(name, found, 81).code == KYTESTORE_NAMESPACE_NOT_FOUND);
   assert(sdk.CreateNamespace(81, "retail", "order history").ok());
   assert(sdk.CreateNamespace(81, "name-collision").code == KYTESTORE_ALREADY_EXISTS);

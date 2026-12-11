@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "client/control_hint.h"
+#include "kytestore/c/lease.h"
 #include "kytestore/chunk_options.h"
 #include "kytestore/cpp/blob_types.h"
 #include "kytestore/cpp/status.h"
@@ -470,7 +471,8 @@ enum class MutationMethod {
   RefillGroups,
   CreateNamespace,
   RenameNamespace,
-  SoftDeleteNamespace
+  SoftDeleteNamespace,
+  ChangeLease
 };
 
 struct OperationQuery {
@@ -483,7 +485,7 @@ struct OperationQuery {
 struct CompletedOperation {
   Status status;  // The original business status, even when QueryOperation itself succeeds.
   std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd, PublishedEnd, RetainedStart, TrimDecision,
-               PreparedChunkGroup, CommittedChunkGroup, GroupGrant>
+               PreparedChunkGroup, CommittedChunkGroup, GroupGrant, kytestore_lease_state_t>
       value;  // Typed result of the completed mutation.
 };
 using OperationValue = decltype(CompletedOperation::value);

@@ -50,6 +50,9 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
   Status CreateNamespace(const Mutation&, uint16_t id, std::string_view name, std::string_view description) override;
   Status RenameNamespace(const Mutation&, uint16_t id, std::string_view name) override;
   Status SoftDeleteNamespace(const Mutation&, uint16_t id) override;
+  Status ChangeLease(const Mutation&, uint16_t ns, std::string_view name, uint32_t action, uint64_t owner,
+                     uint64_t fence, uint32_t ttl_ms, BlobId head, kytestore_lease_state_t&);
+  Status InspectLease(const Call&, uint16_t ns, std::string_view name, kytestore_lease_state_t&);
   Status ListNamespaces(const Call&, uint16_t after_id, uint32_t limit, kytestore::NamespacePage&) override;
   Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) override;
   Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name, RenameMode,

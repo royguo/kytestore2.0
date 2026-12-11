@@ -89,6 +89,8 @@ Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.m
 
 ## Build plugins
 
+Plugins can coordinate named resources through the installed Blob SDK. [Plugin runtime and acceptance tests](docs/design/plugin-runtime.md)
+
 After `./build.sh` has produced the SDK, build RocksDB from the repository root with one command.
 
 ```sh

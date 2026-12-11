@@ -1772,6 +1772,7 @@ int Entry(int, char**) {
   Fixture namespaces;
   NamespaceContract(namespaces);
   NamespaceFaultContract();
+  NamedLeaseContract();
   Fixture decisions;
   GroupDecisionContract(decisions, decisions.store);
   SealWorkerContract();

@@ -1695,6 +1695,7 @@ int Entry(int, char**) {
     Fixture registry(writer, peer, scope);
     metaserver_service::NamespaceContract(registry);
     NamespaceExchangeContract(registry);
+    metaserver_service::ConcurrentNamedLeaseContract(registry);
   }
   ReplaceBindingContract(config);
   RemovalLogContract(config);

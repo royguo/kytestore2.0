@@ -157,6 +157,8 @@ struct Fixture {
 namespace kytestore::tests::metaserver_service {
 void IdAllocatorContract();
 void NamespaceContract(meta_fixture::Fixture&);
+void NamedLeaseContract();
+void ConcurrentNamedLeaseContract(meta_fixture::Fixture&);
 void NamespaceFaultContract();
 void SealWorkerContract();
 void DeleteReceiptContract(meta_fixture::Fixture&, kyte::meta::MetadataStore&,
