@@ -1,0 +1,134 @@
+"""Exercise independent Cache SDK processes on a disposable RS, MS and three real ChunkServers."""
+import argparse
+from contextlib import ExitStack
+from pathlib import Path
+import selectors
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "tests/chaos"), str(ROOT / "tests/ut/integration")]
+from cluster_chaos import Cluster
+from postgres_fixture import private_database
+
+
+class Child:
+    def __init__(self, command, environment, log):
+        self.p = subprocess.Popen(command, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=log, text=True)
+
+    def line(self):
+        with selectors.DefaultSelector() as selector:
+            selector.register(self.p.stdout, selectors.EVENT_READ)
+            if not selector.select(40):
+                raise TimeoutError(f"Cache client {self.p.pid} timed out")
+        text = self.p.stdout.readline().split()
+        assert text, (self.p.pid, self.p.poll())
+        return (text[0], *map(int, text[1:]))
+
+    def ask(self, command):
+        self.p.stdin.write(command + "\n")
+        self.p.stdin.flush()
+        return self.line()
+
+    def close(self):
+        if self.p.poll() is None:
+            self.p.stdin.close()
+            self.p.wait(timeout=10)
+        self.p.stdout.close()
+
+    def crash(self):
+        self.p.kill()
+        self.p.wait(timeout=5)
+
+
+def exercise(core, probe, work):
+    with private_database() as env, ExitStack() as stack:
+        cluster = Cluster(core, env, work, work, disk_count=3, second_metaserver=False)
+        stack.callback(cluster.close)
+        cluster.bootstrap()
+        log = stack.enter_context((work / "clients.log").open("w"))
+        def start(path="orders", cap=1048576, ns=1, role="writer", mode="open", shards=2, buckets=128):
+            child = Child([probe, cluster.address, path, str(ns), str(cap), role, mode, str(shards), str(buckets)],
+                          env, log)
+            stack.callback(child.close)
+            return child
+
+        assert start(role="reader").line() == ("error", 2)
+        clients = [start() for _ in range(4)]
+        replies = [client.line() for client in clients]
+        assert all(r[0] == "open" for r in replies), replies
+        ids = {r[1:3] for r in replies}
+        assert len(ids) == 1 and sorted(r[3] for r in replies) == [1, 2, 3, 4], replies
+        assert sorted(r[4] for r in replies) == [0, 0, 1, 1]
+        print("PASS four simultaneous cold opens share one descriptor", flush=True)
+        for wrong in ({"cap": 1}, {"shards": 3}, {"buckets": 129}):
+            assert start(**wrong).line() == ("error", 4)
+        reader = start(path="/orders/./", role="reader")
+        r = reader.line()
+        assert r[0] == "open" and r[1:3] in ids
+        assert reader.ask("snapshot")[1] == 5
+
+        for client, reply in zip(clients, replies):
+            if reply[4] == 0:
+                client.crash()
+        writer = min(r[3] for r in replies if r[4] == 1)
+        until = time.monotonic() + 10
+        while reader.ask("snapshot") != ("members", 3, writer, writer):
+            assert time.monotonic() < until
+            time.sleep(0.05)
+        new = start()
+        r = new.line()
+        assert r[0] == "open" and r[1:3] in ids and r[4] == 0
+        assert reader.ask("snapshot") == ("members", 4, r[3], writer)
+        print("PASS SIGKILL, lease expiry, bucket takeover and shard refill", flush=True)
+
+        for client in clients + [reader, new]:
+            client.close()
+        reopened = start()
+        assert reopened.line()[1:3] in ids
+        holder = start(mode="hold-published")
+        assert holder.line()[0] == "holding"
+        assert start(role="reader").line()[1:3] in ids
+        holder.crash()
+
+        setup = start(ns=7, mode="namespace")
+        assert setup.p.wait(timeout=8) == 0
+        isolated = start(ns=7, cap=999)
+        iso = isolated.line()
+        assert iso[0] == "open" and iso[1:3] not in ids and iso[3:] == (1, 0)
+        print("PASS durable reopen, visible publication with a held lease and namespace isolation", flush=True)
+
+        malformed = start(path="malformed", mode="incomplete-head")
+        assert malformed.p.wait(timeout=10) == 0
+        assert start(path="malformed").line() == ("error", 6)
+        interrupted = start(path="interrupted", mode="hold-grant")
+        assert interrupted.line() == ("holding", 1)
+        interrupted.crash()
+        replacement = start(path="interrupted")
+        assert replacement.line()[0] == "open"
+        assert replacement.ask("candidates") == ("candidates", 1)
+        contestants = [(cap, start(path="contended", cap=cap)) for cap in (11, 12, 11, 12)]
+        outcomes = [(cap, client.line()) for cap, client in contestants]
+        winners = {cap for cap, reply in outcomes if reply[0] == "open"}
+        assert len(winners) == 1, outcomes
+        assert all(reply[0] == "open" if cap in winners else reply == ("error", 4) for cap, reply in outcomes)
+        assert len({reply[1:3] for _, reply in outcomes if reply[0] == "open"}) == 1
+        print("PASS corrupt descriptor, interrupted initialization, candidate cleanup and incompatible creators", flush=True)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--core", type=Path, required=True, help="Directory containing the core server binaries")
+    parser.add_argument("--probe", type=Path, required=True, help="Built kytestore_cache_contract executable")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="kyte-cache-chaos-") as tmp:
+        work = Path(tmp)
+        try:
+            exercise(args.core.resolve(), args.probe.resolve(), work)
+        except Exception:
+            for log in sorted(work.glob("*.log")):
+                print(f"{log.name}\n{log.read_text(errors='replace')[-2500:]}", file=sys.stderr)
+            raise

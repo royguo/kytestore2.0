@@ -36,7 +36,7 @@ class SqlTopologyRows final : public topology::Rows {
         db_.QueryBytes("SELECT value_bytes FROM rs_plugin_topology WHERE cluster_id=? AND record_key>=? "
                        "AND record_key<? ORDER BY record_key LIMIT 65536",
                        {cluster_, SqlBytes{lower}, SqlBytes{upper}}, rows));
-    if (rows.size() > topology::Directory::kMaxMembers) throw Result{Code::kCorruption, "too many member rows"};
+    if (rows.size() > topology::kMaxMembers) throw Result{Code::kCorruption, "too many member rows"};
     std::vector<std::string> values;
     for (auto& row : rows) values.push_back(Value(row));
     return values;

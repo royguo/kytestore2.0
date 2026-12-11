@@ -13,9 +13,8 @@ class TopologyRows final : public root::topology::Rows {
   }
   void Erase(std::string_view key) override { Database::Erase(tx_, prefix_ + std::string(key)); }
   std::vector<std::string> Members() override {
-    auto rows = Database::Range(tx_, prefix_ + "m", prefix_ + "n", root::topology::Directory::kMaxMembers + 1);
-    if (rows.size() > root::topology::Directory::kMaxMembers)
-      throw Failure{{Code::kCorruption, "too many member rows"}};
+    auto rows = Database::Range(tx_, prefix_ + "m", prefix_ + "n", root::topology::kMaxMembers + 1);
+    if (rows.size() > root::topology::kMaxMembers) throw Failure{{Code::kCorruption, "too many member rows"}};
     std::vector<std::string> values;
     for (auto& row : rows) values.push_back(std::move(row.second));
     return values;

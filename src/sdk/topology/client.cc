@@ -1,7 +1,7 @@
 #include "client/root_client.h"
 #include "protocol/control_socket.h"
 #include "protocol/native_control.h"
-#include "rootserver/topology/wire.h"
+#include "protocol/topology/wire.h"
 
 namespace kyte::root {
 Result RootServerClient::PluginTopology(topology::Request& r, topology::Reply& out, uint64_t timeout) const {
@@ -12,7 +12,7 @@ Result RootServerClient::PluginTopology(topology::Request& r, topology::Reply& o
     if (auto s = Discover(view, budget); !s.ok()) return s;
   }
   r.cluster = cluster_id();
-  if (auto s = topology::Directory::Validate(r); !s.ok()) return s;
+  if (auto s = r.Validate(); !s.ok()) return s;
   topology::Wire::Frame request;
   topology::Wire::Encode(r, request);
   return peers_.Call(

@@ -1,7 +1,7 @@
 #include <algorithm>
 
 #include "common/system_util.h"
-#include "rootserver/topology/wire.h"
+#include "rootserver/topology/record.h"
 
 namespace kyte::root::topology {
 using kytestore::SystemUtil;
@@ -10,27 +10,9 @@ static std::string MemberKey(uint64_t id) {
   return "m" + std::string(20 - digits.size(), '0') + digits;
 }
 std::string Directory::Prefix(const Request& r) { return std::to_string(r.ns) + "/" + r.group + char{0}; }
-Result Directory::Validate(const Request& r) {
-  if (!r.cluster || !r.ns || !r.shards || r.group.empty() || r.group.size() > 128 ||
-      std::any_of(r.group.begin(), r.group.end(), [](unsigned char c) { return c < 32 || c == 127; }))
-    return {Code::kInvalidArgument, "invalid topology scope"};
-  if (r.op == Op::List) return {};
-  uint64_t high, low;
-  if (!SystemUtil::ParseStorageId(r.incarnation, high, low) || !(high || low))
-    return {Code::kInvalidArgument, "invalid registration incarnation"};
-  if (r.op == Op::Join) {
-    if (r.member.sdk_id || !r.member.ipv4 || !r.member.port || r.member.read_only > 1 || !r.ttl_ms ||
-        r.ttl_ms > 86400000 || r.sequence)
-      return {Code::kInvalidArgument, "invalid member or TTL"};
-  } else if (!r.member.sdk_id || (r.op == Op::Renew && !r.sequence) || (r.op != Op::Renew && r.op != Op::Leave)) {
-    return {Code::kInvalidArgument, "invalid membership ticket"};
-  }
-  return {};
-}
-
 Result Directory::Apply(Rows& rows, uint64_t now, const Request& r, Reply& out) {
   out = {};
-  if (auto valid = Validate(r); !valid.ok()) return valid;
+  if (auto valid = r.Validate(); !valid.ok()) return valid;
   uint64_t last = 0, shards = 0;
   if (auto header = rows.Get("h")) {
     auto split = header->find('/', 5);
@@ -55,7 +37,7 @@ Result Directory::Apply(Rows& rows, uint64_t now, const Request& r, Reply& out) 
       const auto key = MemberKey(id);
       const auto bytes = rows.Get(key);
       if (!bytes) return r.op == Op::Leave ? Result{} : Result{Code::kClosed, "membership has ended"};
-      if (!Wire::Load(*bytes, record) || record.member.sdk_id != id || record.incarnation != r.incarnation ||
+      if (!RecordCodec::Load(*bytes, record) || record.member.sdk_id != id || record.incarnation != r.incarnation ||
           record.member.shard_id >= r.shards)
         return {Code::kCorruption, "invalid member record"};
       if (r.op == Op::Leave) {
@@ -71,7 +53,7 @@ Result Directory::Apply(Rows& rows, uint64_t now, const Request& r, Reply& out) 
           return {Code::kConflict, "stale renewal sequence"};
         record.sequence = r.sequence;
         record.expires_us = SystemUtil::DeadlineAfter(now, uint64_t(record.ttl_ms) * 1000);
-        rows.Put(key, Wire::Store(record));
+        rows.Put(key, RecordCodec::Store(record));
       }
       out.member = record.member;
       out.remaining_ms = static_cast<uint32_t>((record.expires_us - now) / 1000);
@@ -85,7 +67,7 @@ Result Directory::Apply(Rows& rows, uint64_t now, const Request& r, Reply& out) 
   std::vector<std::pair<unsigned, unsigned>> counts(r.op == Op::Join ? r.shards : 0);
   size_t live = 0;
   for (const auto& bytes : rows.Members()) {
-    if (!Wire::Load(bytes, record) || record.member.shard_id >= r.shards || record.member.sdk_id > last)
+    if (!RecordCodec::Load(bytes, record) || record.member.shard_id >= r.shards || record.member.sdk_id > last)
       return {Code::kCorruption, "invalid topology member"};
     if (record.expires_us <= now) {
       if (r.op == Op::Join) rows.Erase(MemberKey(record.member.sdk_id));
@@ -109,7 +91,7 @@ Result Directory::Apply(Rows& rows, uint64_t now, const Request& r, Reply& out) 
   record.member.shard_id = static_cast<uint16_t>(std::min_element(counts.begin(), counts.end()) - counts.begin());
   rows.Put("h", "KTG1/" + std::to_string(r.shards) + "/" + std::to_string(last));
   rows.Put(attempt, std::to_string(last));
-  rows.Put(MemberKey(last), Wire::Store(record));
+  rows.Put(MemberKey(last), RecordCodec::Store(record));
   out.member = record.member;
   out.remaining_ms = r.ttl_ms;
   return {};

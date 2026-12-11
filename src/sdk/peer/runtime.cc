@@ -1,6 +1,6 @@
 #include "sdk/peer/runtime.h"
 
-#include "rootserver/topology/directory.h"
+#include "protocol/topology/types.h"
 #include "sdk/core/blob_runtime.h"
 namespace kytestore::blob::peer {
 bool Runtime::Configure(Options& o) {

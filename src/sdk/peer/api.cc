@@ -20,6 +20,9 @@ static Status Guard(F f) noexcept {
 }
 }  // namespace kytestore::blob::peer
 using namespace kytestore::blob::peer;
+kytestore_blob_status_t kytestore_blob_peer_validate_options(Options options) {
+  return {Runtime::Configure(options) ? KYTESTORE_OK : KYTESTORE_INVALID_ARGUMENT, 0};
+}
 kytestore_blob_status_t kytestore_blob_peer_open(kytestore_blob_client_t* client, kytestore_topology_scope_t scope,
                                                  Options options, kytestore_peer_handler_t handler, void* context,
                                                  kytestore_peer_t** out) {

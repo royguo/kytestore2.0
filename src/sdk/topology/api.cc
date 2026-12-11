@@ -1,7 +1,7 @@
 #include <cstring>
 
 #include "common/system_util.h"
-#include "rootserver/topology/directory.h"
+#include "protocol/topology/types.h"
 #include "sdk/c_api/client_handle.h"
 #include "sdk/core/blob_runtime.h"
 

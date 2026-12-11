@@ -39,6 +39,8 @@ typedef kytestore_blob_status_t (*kytestore_peer_handler_t)(void* context, uint6
                                                             kytestore_peer_reply_t* reply);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_reply_set(kytestore_peer_reply_t*,
                                                                          kytestore_blob_string_view_t);
+// Validate local settings before committing a plugin's durable configuration.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_validate_options(kytestore_peer_options_t);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_open(kytestore_blob_client_t*,
                                                                     kytestore_topology_scope_t,
                                                                     kytestore_peer_options_t, kytestore_peer_handler_t,

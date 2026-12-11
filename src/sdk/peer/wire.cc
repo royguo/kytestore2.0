@@ -5,22 +5,19 @@
 #include <poll.h>
 #include <unistd.h>
 
-#include <charconv>
+#include "protocol/frame_number.h"
 
 namespace kytestore::blob::peer {
-template <typename T>
-static bool Number(std::string_view text, T& n) {
-  auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), n);
-  return err == std::errc{} && end == text.data() + text.size();
-}
 void Wire::EncodeRequest(Frame& frame, const Message& m) {
   EncodeFields(frame, "KPP1", {m.cluster, uint64_t(m.ns), m.group, m.source, m.destination, m.id, uint64_t(m.size)});
 }
 bool Wire::DecodeRequest(const Frame& frame, Message& m) {
   Fields f;
-  if (Split(frame, f) != 8 || f[0] != "KPP1" || !Number(f[1], m.cluster) || !Number(f[2], m.ns) || f[3].empty() ||
-      !Number(f[4], m.source) || !m.source || !Number(f[5], m.destination) || !m.destination || !Number(f[6], m.id) ||
-      !m.id || !Number(f[7], m.size))
+  if (Split(frame, f) != 8 || f[0] != "KPP1" || !kyte::protocol::ParseFrameNumber(f[1], m.cluster) ||
+      !kyte::protocol::ParseFrameNumber(f[2], m.ns) || f[3].empty() ||
+      !kyte::protocol::ParseFrameNumber(f[4], m.source) || !m.source ||
+      !kyte::protocol::ParseFrameNumber(f[5], m.destination) || !m.destination ||
+      !kyte::protocol::ParseFrameNumber(f[6], m.id) || !m.id || !kyte::protocol::ParseFrameNumber(f[7], m.size))
     return false;
   m.group = f[3];
   return true;
@@ -31,9 +28,10 @@ void Wire::EncodeResponse(Frame& f, uint64_t id, Status s, size_t bytes) {
 bool Wire::DecodeResponse(const Frame& f, uint64_t expected, Status& s, uint32_t& bytes) {
   Fields fields;
   uint64_t id;
-  return Split(f, fields) == 5 && fields[0] == "KPA1" && Number(fields[1], id) && id == expected &&
-         Number(fields[2], s.code) && client::IsValidCode(s.code) && Number(fields[3], s.cause_code) &&
-         client::IsValidCode(s.cause_code) && Number(fields[4], bytes) && (!s.code || !bytes);
+  return Split(f, fields) == 5 && fields[0] == "KPA1" && kyte::protocol::ParseFrameNumber(fields[1], id) &&
+         id == expected && kyte::protocol::ParseFrameNumber(fields[2], s.code) && client::IsValidCode(s.code) &&
+         kyte::protocol::ParseFrameNumber(fields[3], s.cause_code) && client::IsValidCode(s.cause_code) &&
+         kyte::protocol::ParseFrameNumber(fields[4], bytes) && (!s.code || !bytes);
 }
 Socket::~Socket() {
   if (fd >= 0) ::close(fd);

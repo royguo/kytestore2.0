@@ -13,7 +13,7 @@ void Serve(int fd, const Wire::Frame& frame, RootStore* store, uint64_t cluster,
     s = {Code::kClusterMismatch};
   else if (!store)
     s = {Code::kUnavailable};
-  else if ((s = Directory::Validate(req)).ok()) {
+  else if ((s = req.Validate()).ok()) {
     try {
       s = store->PluginTopology(req, reply);
     } catch (const std::bad_alloc&) {

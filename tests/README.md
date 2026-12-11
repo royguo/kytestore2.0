@@ -6,6 +6,7 @@ Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AI
 
 | Directory | Purpose | Entry point |
 |---|---|---|
+| [Cache plugin chaos](../plugin/cache/tests/chaos.py) | Concurrent initialization, crash takeover and read-only membership on local storage | `./plugin/cache/test-chaos.sh CORE_BUILD_DIR CACHE_BUILD_DIR` |
 | [ut/](ut/README.md) | Deterministic unit and integration tests | `kytestore_ut` |
 | `chaos/` | Injected faults, process crashes and recovery | The five independent targets below |
 | [../tools/bench_tool/](../tools/bench_tool/README.md) | Independent performance drivers | `chunk_bench`, `ms_bench`, `rs_bench`, `blob_bench` |

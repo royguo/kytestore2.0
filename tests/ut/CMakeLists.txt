@@ -54,6 +54,9 @@ add_executable(kytestore_ut
   service/startup_settings_test.cc
   transport/control_listener_test.cc
   transport/control_transfer_fault_test.cc)
+if(TARGET kytestore_cache_contract)
+  add_dependencies(kytestore_ut kytestore_cache_contract)
+endif()
 set_target_properties(kytestore_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
 target_include_directories(kytestore_ut PRIVATE "${PROJECT_SOURCE_DIR}/tests" "${KYTE_SYSTEMD_INCLUDE_DIR}")
 target_link_libraries(kytestore_ut PRIVATE kyte_stripe_encoder kyte_recovery_read_planner)
