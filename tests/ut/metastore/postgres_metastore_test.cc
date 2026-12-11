@@ -20,6 +20,7 @@
 #include "ut/common/metaserver_fixture.h"
 #include "ut/common/plugin_topology_contract.h"
 #include "ut/common/postgres_test_hooks.h"
+#include "ut/common/resource_topology_contract.h"
 #include "ut/common/sql_transactions.h"
 #include "ut/common/stderr_capture.h"
 
@@ -1560,6 +1561,7 @@ static void MembershipContract(const MetaStoreOptions& config, uint64_t scope) {
   Ok(kyte::metastore::Provider::Open(config, scope, second));
   Ok(second->Schema(RootStore::SchemaAction::Check));
   kytestore::tests::PluginTopologyContract(*first, *second);
+  kytestore::tests::ResourceTopologyContract(*first, *second);
   ChunkServerReport report{std::string(32, '1'), {"127.0.0.1", 6001}, {std::string(32, '2')}, 60, std::string(32, '3')};
   std::barrier start(2);
   RootHeartbeatReply a, b;

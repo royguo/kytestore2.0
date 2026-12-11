@@ -4,6 +4,7 @@
 |---|---|---|---|
 | MetaServer named lease | Exclusive grant, monotonic fence and atomic head publication | Blob SDK lease calls | [MS lease](../../src/metaserver/lease/lease.cc) |
 | RootServer topology | Namespace-local registration, lease expiry, member IDs and shard assignment | PluginTopology and its C ABI | [RS directory](../../src/rootserver/topology/directory.cc) |
+| RootServer resource groups | Versioned, atomic ownership changes and durable retry decisions | ResourceTopology and its C ABI | [RS transactions](../../src/rootserver/topology/assignments.cc) |
 | Blob SDK peer connections | Optional TCP listener, bounded pool and opaque payload dispatch | PeerConnection and its C ABI | [Peer runtime](../../src/sdk/peer/runtime.cc) |
 | Cache plugin | Canonical instance directory, immutable capacity and geometry, explicit network startup | Cache::Initialize | [Cache entry point](../../plugin/cache/src/cache.cc) · [Cache directory](../../plugin/cache/src/directory.cc) |
 
@@ -63,6 +64,28 @@ The [public topology facade](../../include/kytestore/cpp/topology.h) exposes Joi
 The [SQL fault test](../../tests/ut/rootserver/plugin_topology_sql_test.cc) forces a serialization failure during commit and exercises receipt, lease and member corruption. A damaged row fails the snapshot with `CORRUPTION`. An RS still checking its schema reports an endpoint-scoped error so another ready RS can be tried.
 
 The [two-provider contract](../../tests/ut/common/plugin_topology_contract.h) reads and writes through two independent RS store handles. The [socket test](../../tests/ut/sdk/plugin_topology_test.cc) exercises the public SDK with Cache disabled, namespace isolation, empty-shard takeover and renewal replay.
+
+## Resource ownership and atomic transfers
+
+A resource group is a stable logical owner in a physical cluster, business namespace and optional named directory. An empty directory selects the namespace's default map. Each 64-bit resource ID, including zero, belongs to at most one group. A successful first assignment establishes the destination group. Transferring or releasing its last resource leaves an existing group visible with an empty set. Group names and holdings survive SDK departures and RS restarts.
+
+External plugins can use the installed C or C++ Blob SDK with RS alone. `ResourceTopology::ReadAssignments` returns a single revision. `snapshot.ResourcesOf("B")` returns B's sorted holdings, an empty vector for a known empty B, or a null pointer for an unknown group. `snapshot.OwnerOf(5)` returns the current owner or an empty view. Plugins choose how group names relate to their own execution roles. [Public C++ API](../../include/kytestore/cpp/resource_topology.h) · [C ABI](../../include/kytestore/c/resource_topology.h)
+
+For example, given A holding 1–4 and B holding 5–7 at revision 1, the following single operation leaves A holding 1–7 and B holding an empty set at revision 2.
+
+```cpp
+kytestore::ResourceTopology topology(sdk, 42, "orders");
+uint64_t committed = 0;
+auto status = topology.TransferResources(1, "transfer-17", "B", "A", {5, 6, 7}, committed);
+```
+
+An empty source claims an unassigned resource. An empty destination releases it. The source must differ from the destination. `ApplyAssignments` can mix multiple source and destination groups in one batch. Each resource can appear once. The current limit is 1,024 resources per atomic request. Directory and group names accept up to 128 bytes. Request IDs accept 1–32 bytes and must be unique per logical operation in that map. All identifiers are byte-exact and exclude ASCII control characters.
+
+RS verifies the expected revision and all expected source groups, then persists the owner roles, changed holdings, new revision and request receipt in one serializable transaction. A version or source conflict records the rejection and preserves every group's holdings. After a lost reply, retry the same request ID, expected revision and changes in any order. Even after further transfers, the original success returns its original revision and the original conflict stays a conflict. Reusing the ID for a different operation returns `CONFLICT`. Receipts and known groups are retained for the lifetime of the map.
+
+SQL and FoundationDB use the existing RS topology storage. An owner group and a resource each have their own record. RS streams groups and resource IDs in bounded pages. The Blob SDK pins later pages to the first revision and returns `CONFLICT` if it changes during the read. The caller's previous snapshot stays intact. Resource ownership describes routing. A plugin protecting persistent side effects can fence them at publication.
+
+The independently runnable `kytestore_ut --case resource_topology` exercises two RS instances and two public Blob SDK clients with a mock transactional store. The backend contract and the two-RS process test cover persistent decisions, simultaneous moves, dropped replies, empty groups and restart. [SDK and RS test](../../tests/ut/rootserver/resource_topology_test.cc) · [Process test](../../tests/ut/integration/rs_resource_topology.py)
 
 ## Named resource leases
 

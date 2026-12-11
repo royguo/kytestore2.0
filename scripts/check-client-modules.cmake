@@ -25,18 +25,19 @@ foreach(line IN LISTS blob_lines)
 endforeach()
 list(SORT blob_exports)
 set(expected_blob_exports
-  append append_with_timeout change_lease client_init client_init_from_file client_init_with_cache_options
+  append append_with_timeout apply_assignments change_lease client_init client_init_from_file client_init_with_cache_options
   client_init_with_io_options client_init_with_rdma_params client_init_with_transport client_release close create
   delete ftruncate handle_release hard_link id_format id_parse inspect_lease list list_in_namespace list_names lookup_id
   lookup_id_in_namespace metrics_text multipread multipread_with_timeout namespace_create namespace_list
   namespace_rename namespace_soft_delete open peer_bytes_free peer_call peer_close peer_info peer_open
-  peer_reply_set peer_validate_options pread pread_with_timeout probe_and_set_params rename rename_with_mode
+  peer_reply_set peer_validate_options pread pread_with_timeout probe_and_set_params read_assignments rename rename_with_mode
+  resource_snapshot_free
   stat sync topology_join topology_leave topology_list topology_renew topology_snapshot_free truncate unlink)
 if(NOT blob_exports STREQUAL expected_blob_exports)
   message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
 endif()
 execute_process(COMMAND "${NM}" -C --defined-only "${BLOB_SDK}" RESULT_VARIABLE code OUTPUT_VARIABLE internals)
-if(NOT code EQUAL 0 OR internals MATCHES "kyte::root::topology::(Directory::Apply|RecordCodec::Store)")
+if(NOT code EQUAL 0 OR internals MATCHES "kyte::root::(topology|resources)::(Directory::Apply|RecordCodec::Store)")
   message(FATAL_ERROR "The Blob SDK must only link the client side of the RS plugin topology protocol")
 endif()
 execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"

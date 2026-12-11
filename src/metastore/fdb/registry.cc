@@ -23,6 +23,19 @@ class Registry final : public RootStore {
     if (status.ok()) out = std::move(committed);
     return status;
   }
+  Result ResourceTopology(const resources::Request& r, resources::Reply& out) override {
+    if (r.cluster != cluster_id_) return {Code::kClusterMismatch};
+    resources::Reply decided;
+    auto s = Run<Result>(!r.id.empty(), LeasePolicy::kRpcTimeoutUs, [&](auto* tx, uint64_t) {
+      TopologyRows rows(tx, Key("plugins-v1", resources::Directory::Prefix(r)));
+      return resources::Directory::Apply(rows, r, decided);
+    });
+    if (s.ok()) {
+      out = std::move(decided);
+      return out.Outcome();
+    }
+    return s;
+  }
   RootHeartbeatReply Report(const ChunkServerReport&, uint64_t) override;
   RootHeartbeatReply ManageDisk(const DiskPolicyRequest&) override;
   Result Resolve(std::string_view, std::string_view, ChunkServerEndpoint&, uint64_t, uint64_t*) const override;

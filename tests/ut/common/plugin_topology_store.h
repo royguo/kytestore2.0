@@ -2,13 +2,22 @@
 #include <map>
 #include <mutex>
 
-#include "rootserver/topology/directory.h"
+#include "rootserver/topology/assignments.h"
 
 namespace kytestore::tests {
 class TopologyFixture {
  public:
   using Request = kyte::root::topology::Request;
   using Reply = kyte::root::topology::Reply;
+  client::Result Apply(const kyte::root::resources::Request& req, kyte::root::resources::Reply& reply) {
+    std::lock_guard lock(mutex_);
+    auto& table = tables_[kyte::root::resources::Directory::Prefix(req)];
+    Transaction rows(table);
+    auto status = kyte::root::resources::Directory::Apply(rows, req, reply);
+    if (!status.ok()) return status;
+    table = std::move(rows.records);
+    return reply.Outcome();
+  }
   client::Result Apply(const Request& req, Reply& reply, uint64_t now) {
     std::lock_guard lock(mutex_);
     auto key = kyte::root::topology::Directory::Prefix(req);
@@ -30,9 +39,10 @@ class TopologyFixture {
     }
     void Put(std::string_view key, std::string_view value) override { records[std::string(key)] = value; }
     void Erase(std::string_view key) override { records.erase(std::string(key)); }
-    std::vector<std::string> Members() override {
-      std::vector<std::string> out;
-      for (auto i = records.lower_bound("m"); i != records.lower_bound("n"); ++i) out.push_back(i->second);
+    Records Scan(std::string_view lower, std::string_view upper, size_t limit) override {
+      Records out;
+      for (auto i = records.lower_bound(lower); i != records.end() && i->first < upper && out.size() < limit; ++i)
+        out.emplace_back(i->first, i->second);
       return out;
     }
     Table records;  // Writable snapshot, committed only on a successful decision.

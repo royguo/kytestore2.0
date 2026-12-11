@@ -29,17 +29,20 @@ class SqlTopologyRows final : public topology::Rows {
     Require(
         db_.Write("DELETE FROM rs_plugin_topology WHERE cluster_id=? AND record_key=?", {cluster_, SqlBytes{encoded}}));
   }
-  std::vector<std::string> Members() override {
-    const auto lower = prefix_ + "m", upper = prefix_ + "n";
+  Records Scan(std::string_view lower, std::string_view upper, size_t limit) override {
+    const auto start = prefix_ + std::string(lower), end = prefix_ + std::string(upper);
     SqlRows rows;
     Require(
-        db_.QueryBytes("SELECT value_bytes FROM rs_plugin_topology WHERE cluster_id=? AND record_key>=? "
-                       "AND record_key<? ORDER BY record_key LIMIT 65536",
-                       {cluster_, SqlBytes{lower}, SqlBytes{upper}}, rows));
-    if (rows.size() > topology::kMaxMembers) throw Result{Code::kCorruption, "too many member rows"};
-    std::vector<std::string> values;
-    for (auto& row : rows) values.push_back(Value(row));
-    return values;
+        db_.QueryBytes("SELECT record_key,value_bytes FROM rs_plugin_topology WHERE cluster_id=? AND record_key>=? "
+                       "AND record_key<? ORDER BY record_key LIMIT " +
+                           std::to_string(limit),
+                       {cluster_, SqlBytes{start}, SqlBytes{end}}, rows));
+    Records result;
+    for (auto& row : rows) {
+      if (row.size() != 2 || !row[0] || !row[1] || !row[0]->starts_with(prefix_)) throw Result{Code::kCorruption};
+      result.emplace_back(row[0]->substr(prefix_.size()), std::move(*row[1]));
+    }
+    return result;
   }
 
  private:
@@ -54,31 +57,46 @@ class SqlTopologyRows final : public topology::Rows {
   uint64_t cluster_;    // Physical cluster owning these records.
   std::string prefix_;  // Namespace and group prefix in the primary key.
 };
-Result SqlRootStore::PluginTopology(const topology::Request& r, topology::Reply& out) {
-  if (r.cluster != cluster_id_) return {Code::kClusterMismatch};
+template <class Action>
+Result SqlRootStore::TopologyTransaction(const std::string& prefix, Action action) {
   for (unsigned attempt = 1;; ++attempt) {
-    auto s = TopologyTransaction(r, out);
+    std::unique_ptr<SqlSession> db;
+    auto s = pool_.Acquire(db);
+    if (s.ok()) s = db->Begin(SqlSession::Isolation::Serializable);
+    if (s.ok()) s = db->CheckAuthority();
+    if (s.ok()) {
+      SqlTopologyRows rows(*db, cluster_id_, prefix);
+      try {
+        s = action(*db, rows);
+        if (!s.ok()) return s;
+        s = db->Commit();
+      } catch (const Result& error) {
+        s = error;
+      }
+    }
+    s = StorageStatus(std::move(s));
     if (attempt >= 4 || s.code != Code::kBusy || s.cause != Code::kConflict) return s;
   }
 }
-Result SqlRootStore::TopologyTransaction(const topology::Request& r, topology::Reply& out) {
-  std::unique_ptr<SqlSession> db;
-  auto s = pool_.Acquire(db);
-  if (s.ok()) s = db->Begin(SqlSession::Isolation::Serializable);
-  if (s.ok()) s = db->CheckAuthority();
-  uint64_t now = 0;
-  if (s.ok()) s = ReadClock(*db, now);
-  if (!s.ok()) return StorageStatus(std::move(s));
-  SqlTopologyRows rows(*db, cluster_id_, topology::Directory::Prefix(r));
+Result SqlRootStore::PluginTopology(const topology::Request& r, topology::Reply& out) {
+  if (r.cluster != cluster_id_) return {Code::kClusterMismatch};
   topology::Reply reply;
-  try {
-    s = topology::Directory::Apply(rows, now, r, reply);
-  } catch (const Result& e) {
-    return StorageStatus(e);
-  }
-  if (!s.ok()) return s;
-  s = db->Commit();
+  auto s = TopologyTransaction(topology::Directory::Prefix(r), [&](SqlSession& db, topology::Rows& rows) {
+    uint64_t now = 0;
+    auto clock = ReadClock(db, now);
+    return clock.ok() ? topology::Directory::Apply(rows, now, r, reply) : clock;
+  });
   if (s.ok()) out = std::move(reply);
-  return StorageStatus(std::move(s));
+  return s;
+}
+Result SqlRootStore::ResourceTopology(const resources::Request& r, resources::Reply& out) {
+  if (r.cluster != cluster_id_) return {Code::kClusterMismatch};
+  resources::Reply reply;
+  auto s = TopologyTransaction(resources::Directory::Prefix(r), [&](SqlSession&, topology::Rows& rows) {
+    return resources::Directory::Apply(rows, r, reply);
+  });
+  if (!s.ok()) return s;
+  out = std::move(reply);
+  return out.Outcome();
 }
 }  // namespace kyte::root

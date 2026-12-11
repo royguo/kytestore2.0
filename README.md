@@ -89,7 +89,7 @@ Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.m
 
 ## Build plugins
 
-Plugins can use named MS leases, register SDK topology with RS and explicitly open a TCP peer network through the installed Blob SDK. The Cache plugin opens a namespace-local instance with durable capacity, shard and bucket counts. [Plugin runtime and acceptance tests](docs/design/plugin-runtime.md) · [Cache initialization guide](docs/guides/plugin-cache.md)
+Plugins can use named MS leases, register SDK topology with RS, atomically transfer resources between owner groups in a business namespace, and explicitly open a TCP peer network through the installed Blob SDK. The Cache plugin opens a namespace-local instance with durable capacity, shard and bucket counts. [Plugin runtime and acceptance tests](docs/design/plugin-runtime.md) · [Cache initialization guide](docs/guides/plugin-cache.md)
 
 After `./build.sh` has produced the SDK, build RocksDB from the repository root with one command.
 

@@ -29,6 +29,7 @@ UT_BASIC_CASE(root_membership_fault, Basic)
 UT_BASIC_CASE(inventory_store, Basic)
 #endif
 UT_BASIC_CASE(root_wire, Basic)
+UT_BASIC_CASE(resource_topology, Basic)
 UT_BASIC_CASE(inventory_page_fault, Basic)
 UT_BASIC_CASE(directory_host, Basic)
 UT_BASIC_CASE(dashboard_instance, Basic)
