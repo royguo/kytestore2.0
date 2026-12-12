@@ -23,7 +23,7 @@ Install the [build prerequisites](../design/build.md) including the Snappy devel
 ```sh
 ./build.sh
 ./build.sh --plugin kitecache
-./plugin/kitecache/examples/run.sh 127.0.0.1:9000 7
+./plugin/kitecache/examples/run.sh 127.0.0.1:9700 7
 ```
 
 Replace the last two arguments with the RS endpoint and test namespace ID. The [example](../../plugin/kitecache/examples/example.cc) links against the installed packages, inserts a key with a 60-second TTL, reads it, extends its lifetime, flushes, inspects usage, deletes it and flushes again. Look for `value=hello` and `exists_after_delete=false`. Run the same command again to reopen the instance. Its descriptor and empty bucket directory can outlive the process.

@@ -35,10 +35,16 @@ void RecoveryTests() {
                        KYTESTORE_IO_ERROR}) {
       assert(RetryRestore({cause}));
       assert(!ConfirmedFileLoss({code, "", cause}));
+      // A failed map refresh leaves the source error first. Retry only this bucket on activation.
+      assert(RetryRestore({code, "", cause}));
       assert(!FileStatus({code, "", cause}).IsCorruption());
     }
   }
   assert(!RetryRestore({KYTESTORE_CONFLICT}) && !RetryRestore({KYTESTORE_OUTCOME_UNKNOWN}));
+  assert(!RetryRestore({KYTESTORE_CONFLICT, "", KYTESTORE_BUSY}));
+  assert(!RetryRestore({KYTESTORE_OUTCOME_UNKNOWN, "", KYTESTORE_DEADLINE_EXCEEDED}));
+  assert(RetryRestore({KYTESTORE_NOT_FOUND, "", KYTESTORE_UNAVAILABLE}));
+  assert(!ConfirmedFileLoss({KYTESTORE_NOT_FOUND, "", KYTESTORE_UNAVAILABLE}));
   assert(ConfirmedFileLoss({KYTESTORE_NOT_FOUND}));
   assert(!ConfirmedFileLoss({KYTESTORE_UNAVAILABLE, "", KYTESTORE_NOT_FOUND}));
   for (auto code : {KYTESTORE_BUSY, KYTESTORE_UNAVAILABLE, KYTESTORE_IO_TIMEOUT, KYTESTORE_IO_ERROR, KYTESTORE_NO_SPACE,
