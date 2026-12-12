@@ -26,7 +26,11 @@ static IOStatus ReadRange(const NativeFile& file, uint64_t offset, size_t length
       const auto s = file.reader.PRead(offset + done, scratch + done, part, read);
       if (s.ok() && read == part) break;
       if (!s.ok() && !ConfirmedFileLoss(s)) return FileStatus(s);
-      if (attempt) return IOStatus::Corruption("lost or truncated immutable KiteCache input");
+      if (attempt) {
+        std::lock_guard lock(file.pins->mutex);
+        if (!file.pins->failed.length) file.pins->failed = {file.id, offset + done, part};
+        return IOStatus::Corruption("lost or truncated immutable KiteCache input");
+      }
     }
     done += read;
   }

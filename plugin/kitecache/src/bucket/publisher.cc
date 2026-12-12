@@ -25,9 +25,9 @@ class Publisher::Events final : public engine::EventListener {
 
   void OnBackgroundError(engine::BackgroundErrorReason reason, engine::Status* error) override {
     // Never destroy the engine from a RocksDB callback. The shard controller joins its background
-    // jobs before replacing a corrupt input set. Transfer failures of new outputs remain retryable.
+    // jobs before checking the last published head. Compaction may have failed on a private output.
     if (reason == engine::BackgroundErrorReason::kCompaction && error) {
-      if (error->IsCorruption()) damaged_ = true;
+      if (error->IsCorruption()) recovery.CompactionFailed();
       // Multiple CF paths disable RocksDB's local free-space monitor. An unpublished output can
       // run out of remote space without losing its inputs. Leave only this soft error off the
       // DB-wide stop flag so the native picker can requeue the failed job with its normal backoff.
@@ -39,19 +39,16 @@ class Publisher::Events final : public engine::EventListener {
     RequestFlush();
   }
 
-  bool Damaged() const { return damaged_; }
-  void Quarantine() { damaged_ = true; }
-  void Restored() { damaged_ = false; }
+  BucketRecovery recovery;  // Shared by the listener, foreground operations and shard controller.
 
   void RequestFlush() { flush_ = true; }
   void Schedule() { changed_ = true; }
-  bool Pending() const { return changed_ || flush_ || damaged_; }
+  bool Pending() const { return changed_ || flush_ || recovery.Pending(); }
   bool TakeChange() { return changed_.exchange(false); }
   bool TakeFlush() { return flush_.exchange(false); }
 
  private:
   const std::shared_ptr<std::atomic<uint64_t>> compactions_;  // Shared across this writer's grants.
-  std::atomic<bool> damaged_{false};  // Stop admission until a replacement head has been fenced and installed.
   std::atomic<bool> changed_{false};  // Native file changes, independent of the logical KV revision.
   std::atomic<bool> flush_{false};    // An idle delete batch or failed native job needs a flush or recovery.
 };
@@ -66,9 +63,25 @@ Publisher::Publisher(const Sdk& sdk, const KiteCacheOptions& o, const std::strin
 void Publisher::RequestFlush() { events_->RequestFlush(); }
 
 bool Publisher::Pending() { return events_->Pending(); }
-bool Publisher::Damaged() const { return events_->Damaged(); }
-void Publisher::Quarantine() { events_->Quarantine(); }
-void Publisher::Restored() { events_->Restored(); }
+bool Publisher::RecoveryPending() const { return events_->recovery.Pending(); }
+void Publisher::Quarantine() { events_->recovery.Quarantine(); }
+
+bool Publisher::BeginRecovery() {
+  // The old DB is gone. Discard only its notifications, before any new jobs can run.
+  events_->TakeChange();
+  events_->TakeFlush();
+  if (events_->recovery.BeginRecheck()) {
+    check_ = files_.LastFailure();
+    // Even a bucket without its first head can have abandoned native output files.
+    collect_ = true;
+  }
+  return events_->recovery.Replacing();
+}
+
+void Publisher::Restored() {
+  check_ = {};
+  events_->recovery.Restored();
+}
 
 Status Publisher::Open(const KiteCacheOptions& options, const BucketResources& resources, bool clean,
                        std::unique_ptr<BucketStore>& out) {
@@ -78,14 +91,18 @@ Status Publisher::Open(const KiteCacheOptions& options, const BucketResources& r
   bool restore = !clean && head.low;
   Status s;
   if (restore) {
-    s = files_.Prepare(*fresh, head);
-    if (s.ok()) s = fresh->Open(events_, true, options, &resources);
+    const bool verify_inputs = events_->recovery.Rechecking() && !check_.length;
+    auto reopen = [&] {
+      auto status = files_.Prepare(*fresh, head, check_);
+      if (!status.ok()) return status;
+      return fresh->Open(events_, true, options, &resources, verify_inputs);
+    };
+    s = reopen();
     if (ConfirmedFileLoss(s)) {
       // Reopen the head and resolve immutable objects again. A single bad placement response or
       // short read during recovery is insufficient evidence to replace a published directory.
       fresh = std::make_unique<BucketStore>(options.capacity_bytes);
-      s = files_.Prepare(*fresh, head);
-      if (s.ok()) s = fresh->Open(events_, true, options, &resources);
+      s = reopen();
     }
     if (ConfirmedFileLoss(s)) {
       // A transient IO failure must never erase a remote DB.
@@ -133,7 +150,7 @@ Status Publisher::Publish(BucketStore& store, std::mutex& local, bool manual) {
       return s;
     }
   }
-  if (Damaged()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending"};
+  if (RecoveryPending()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending"};
   auto s = files_.Publish(store, ownership_);
   if (!ownership_.Live()) return s.ok() ? Status{KYTESTORE_CONFLICT} : s;
   if (!s.ok()) events_->Schedule();

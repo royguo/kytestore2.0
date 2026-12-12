@@ -7,7 +7,33 @@
 #include "suites.h"
 
 namespace kytestore::kitecache::tests {
+static void TestRecoverySignals() {
+  BucketRecovery state;
+  assert(!state.Pending() && !state.Replacing());
+  state.CompactionFailed();
+  // A foreground write may repeat RocksDB's sticky background corruption.
+  state.Quarantine();
+  assert(state.Pending() && state.BeginRecheck());
+  assert(state.Rechecking() && state.Pending() && !state.Replacing());
+  // A timeout while opening the published head must preserve the original recovery decision.
+  assert(!state.BeginRecheck() && state.Rechecking() && state.Pending());
+  // The newly opened DB may start compaction before its handle has been installed.
+  state.CompactionFailed();
+  state.Restored();
+  assert(state.Pending() && state.BeginRecheck() && state.Rechecking());
+  state.Restored();
+  assert(!state.Pending() && !state.Rechecking());
+
+  state.Quarantine();
+  assert(state.Pending() && !state.BeginRecheck() && state.Replacing());
+  // Failure to publish an empty replacement keeps the affected bucket quarantined.
+  assert(!state.BeginRecheck() && state.Pending() && state.Replacing());
+  state.Restored();
+  assert(!state.Pending());
+}
+
 void RecoveryTests() {
+  TestRecoverySignals();
   static_assert(kControlReplicas == 3 && kDefaultDataReplicas == 1);
   Sdk sdk;
   for (auto type : {ReplicaType::Replica, ReplicaType::EcAw, ReplicaType::EcUaw}) {

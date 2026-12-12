@@ -112,7 +112,9 @@ Status RemoteFiles::WriteDirectory(std::string_view bytes, BlobId& next) const {
   return Unpublished(s);
 }
 
-Status RemoteFiles::Prepare(BucketStore& store, BlobId head) {
+FailedRead RemoteFiles::LastFailure() const { return fs_ ? fs_->LastFailure() : FailedRead{}; }
+
+Status RemoteFiles::Prepare(BucketStore& store, BlobId head, const FailedRead& check) {
   fs_ = std::make_shared<BlobFileSystem>(sdk_, native_, prefix_);
   auto s = store.Prepare(fs_);
   if (!s.ok() || !head.low) return s;
@@ -121,7 +123,7 @@ Status RemoteFiles::Prepare(BucketStore& store, BlobId head) {
   s = ReadDirectory(head, files, directory_bytes);
   if (!s.ok()) return s;
   for (const auto& [name, table] : files.entries) {
-    s = fs_->Restore(name, table);
+    s = fs_->Restore(name, table, check);
     if (!s.ok()) return s;
   }
   // Recreate only the small control files in memory. Native input blocks stay on the ChunkServers.

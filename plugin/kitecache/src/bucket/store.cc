@@ -59,7 +59,7 @@ BucketResources::BucketResources(uint64_t bytes, uint32_t compaction_threads)
 }
 
 Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored, const KiteCacheOptions& local,
-                         const BucketResources* shared) {
+                         const BucketResources* shared, bool verify_inputs) {
   auto ready = Prepare();
   if (!ready.ok()) return ready;
   if (listener) options_.listeners.push_back(std::move(listener));
@@ -129,9 +129,33 @@ Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool r
   auto s = engine::DB::Open(options_, Path(), columns, &handles_, &db_);
   if (!s.ok()) return EngineStatus(s);
   if (!restored) return {};
+  // Keep compaction disabled until the last published inputs have passed any required checks.
+  if (verify_inputs) {
+    auto checked = VerifyInputs();
+    if (!checked.ok()) return checked;
+  }
   auto recovered = RecoverPolicy();
   if (!recovered.ok()) return recovered;
   return EngineStatus(db_->EnableAutoCompaction(handles_));
+}
+
+Status BucketStore::VerifyInputs() const {
+  // Only used after a native compaction error with no failed Blob read to pinpoint its source.
+  // VerifyChecksum covers SSTs in both CFs. BlobDB record checksums require reading live values.
+  engine::ReadOptions read;
+  read.fill_cache = false;
+  read.verify_checksums = true;
+  auto s = db_->VerifyChecksum(read);
+  if (!s.ok()) return EngineStatus(s);
+  engine::ColumnFamilyMetaData data;
+  db_->GetColumnFamilyMetaData(handles_[kData], &data);
+  if (!data.blob_file_count) return {};
+  read.allow_unprepared_value = false;
+  std::unique_ptr<engine::Iterator> it(db_->NewIterator(read, handles_[kData]));
+  for (it->SeekToFirst(); it->Valid(); it->Next()) {
+    // The iterator materializes the referenced value before reporting a valid position.
+  }
+  return EngineStatus(it->status());
 }
 
 Status BucketStore::Flush() {

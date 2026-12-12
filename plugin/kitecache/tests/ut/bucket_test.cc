@@ -23,8 +23,10 @@ namespace kytestore::kitecache {
 struct BucketStoreTest {
   static engine::DB& Native(BucketStore& store) { return *store.db_; }
   // Reopen a copy containing only the native files that the remote directory carries.
-  static Status Reopen(BucketStore& from, BucketStore& to, const KiteCacheOptions& local = {}) {
+  static Status Reopen(BucketStore& from, BucketStore& to, const KiteCacheOptions& local = {},
+                       bool verify_inputs = false, std::string_view corrupt_value = {}) {
     assert(from.Flush().ok() && to.Prepare().ok());
+    bool injected = false;
     auto& native = Native(from);
     assert(native.DisableFileDeletions().ok());
     engine::LiveFilesStorageInfoOptions options;
@@ -42,11 +44,21 @@ struct BucketStoreTest {
             engine::ReadFileToString(from.env_.get(), file.directory + "/" + file.relative_filename, &contents).ok());
         assert(contents.size() >= file.size);
         contents.resize(file.size);
+        // Damage only payload bytes. File lengths, footer and directory must stay valid.
+        if (!corrupt_value.empty()) {
+          auto at = contents.find(corrupt_value);
+          if (at != std::string::npos) {
+            assert(!injected);
+            contents[at] ^= 1;
+            injected = true;
+          }
+        }
         assert(engine::WriteStringToFile(to.env_.get(), contents, dest).ok());
       }
     }
     assert(native.EnableFileDeletions().ok());
-    return to.Open({}, true, local);
+    assert(injected == !corrupt_value.empty());
+    return to.Open({}, true, local, nullptr, verify_inputs);
   }
   static engine::ColumnFamilyHandle* PolicyCF(BucketStore& store) { return store.handles_[BucketStore::kPolicy]; }
   static void CheckFamilies(BucketStore& store, bool flushed) {
@@ -293,6 +305,23 @@ static void TestSeparatedValues() {
     assert(db->Get({}, BucketKey::Encode(key, 101), &out).ok() && out == value);
   }
   assert(options.statistics->getTickerCount(engine::BLOB_DB_BLOB_FILE_BYTES_READ) > 0);
+}
+
+static void TestCompactionInputChecks() {
+  const std::string value(8192, 'z');
+  for (auto threshold : {0u, 4096u}) {
+    kytestore::kitecache::KiteCacheOptions options;
+    options.compression = kytestore::kitecache::Compression::kNone;
+    options.blob_threshold_bytes = threshold;
+    BucketStore source(1 << 20), healthy(1 << 20), damaged(1 << 20);
+    assert(source.Open({}, false, options).ok());
+    assert(source.Put("key", value, 0).ok());
+    assert(BucketStoreTest::Reopen(source, healthy, options, true).ok());
+    std::string result;
+    assert(healthy.Get("key", result).ok() && result == value);
+    // The same bad value can live inside a data SST or in a separate BlobDB record.
+    assert(BucketStoreTest::Reopen(source, damaged, options, true, value).code == KYTESTORE_CORRUPTION);
+  }
 }
 
 static void TestBucketEngineOptions() {
@@ -922,6 +951,7 @@ void kytestore::kitecache::tests::BucketTests() {
   TestPolicyModel(0);
   TestPolicyModel(1);
   TestBucketEngineOptions();
+  TestCompactionInputChecks();
   TestUserBytes();
   TestWriteBufferPressure();
   TestBlobBudgetAndExpiry();

@@ -23,6 +23,7 @@ add_executable(kitecache_chaos_client chaos/client.cc chaos/file_faults.cc)
 target_link_options(kitecache_chaos_client PRIVATE
     -Wl,--wrap=kytestore_blob_change_lease -Wl,--wrap=kytestore_blob_change_lease_heads
     -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat
+    -Wl,--wrap=kytestore_blob_open -Wl,--wrap=kytestore_blob_handle_release
     -Wl,--wrap=kytestore_blob_inspect_lease -Wl,--wrap=kytestore_blob_append_with_timeout
     -Wl,--wrap=kytestore_blob_pread_with_timeout -Wl,--wrap=kytestore_blob_topology_list
     -Wl,--wrap=kytestore_blob_read_assignments

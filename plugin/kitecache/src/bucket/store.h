@@ -44,7 +44,7 @@ class BucketStore {
   ~BucketStore();
   Status Prepare(std::shared_ptr<engine::FileSystem> fs = {});
   Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false,
-              const KiteCacheOptions& local = {}, const BucketResources* shared = nullptr);
+              const KiteCacheOptions& local = {}, const BucketResources* shared = nullptr, bool verify_inputs = false);
   Status Flush();
   bool Changed() const { return revision_ != published_; }
   // Sample under the local KV mutex. DB::Flush and native file capture may then run alongside new KV calls.
@@ -83,6 +83,7 @@ class BucketStore {
   Status RecoverCharge(uint32_t minimum);
   static void ConfigureCompaction(const KiteCacheOptions&, const BucketResources&, engine::ColumnFamilyOptions& data,
                                   engine::ColumnFamilyOptions& policy);
+  Status VerifyInputs() const;
   Status RecoverPolicy();
   Status Lookup(std::string_view key, Policy& p) const;
   Status StagePolicy(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next);

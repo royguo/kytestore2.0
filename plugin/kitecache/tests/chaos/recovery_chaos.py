@@ -28,7 +28,95 @@ def delete_sole_chunk(cluster, client):
         lib.kytestore_client_close(handle)
 
 
+def exercise_failed_output(start, ns, fault):
+    def writer(trigger=8, mode="open"):
+        client = start(ns=ns, mode=mode, cap=1 << 20, shards=1, buckets=1,
+                       eviction=(60000, 1, 1, 95, 90, trigger, 30000))
+        reply = client.line()
+        assert reply[0] == "open", reply
+        state(client, 0, 0, (0,))
+        return client
+
+    # Two promotions produce three overlapping Policy SSTs while Data still has one. Lowering
+    # the trigger on reopen then starts exactly one compaction against an already published head.
+    ok = ("status", 0)
+    c = writer()
+    assert c.ask("put a 11") == c.ask("put b 22") == c.ask("flush") == ok
+    for key, value in (("a", 11), ("b", 22)):
+        assert c.ask(f"get {key}") == ("get", 0, value)
+        assert c.ask("flush") == ok
+    inputs = set(c.ask("sst-ids")[1:])
+    assert len(inputs) == 4, inputs
+    head = c.ask("head")[3:]
+    c.close()
+
+    c = writer(trigger=3, mode="block-native")
+    assert c.ask("wait-sync") == ("blocked",)
+    try:
+        live = set(c.ask("sst-ids")[1:])
+        assert inputs <= live and len(live - inputs) == 1, (inputs, live)
+        [output] = live - inputs
+        assert c.ask("head")[3:] == head and c.ask("get b") == ("get", 0, 22)
+        assert c.ask(f"{fault} {output}") == ("errors", 0)
+    finally:
+        assert c.ask("resume-sync") == ("resumed",)
+
+    # The SDK error is retried once. RocksDB detects a malformed footer itself on a successful read.
+    # Require a new publication so an early Get against the original DB cannot pass the regression.
+    wait_for(c, "sst-errors", lambda v: v[1] >= (2 if fault == "output-crc" else 1))
+    wait_for(c, "head", lambda v: v[1] == 0 and v[3:] != head)
+    latest = wait_for(c, "get b", lambda v: v[1] != 11)
+    assert c.ask("rebuilds") == ("rebuilds", 0) and latest == ("get", 0, 22), latest
+    assert c.ask("eviction")[6] >= 1
+    compacted = set(wait_for(c, "sst-ids", lambda v: len(v) == 3)[1:])
+    assert output not in compacted and len(inputs & compacted) == 1, compacted
+    assert c.ask("get a") == ("get", 0, 11)
+    c.crash()
+
+    c = writer()
+    assert c.ask("get a") == ("get", 0, 11) and c.ask("get b") == ("get", 0, 22)
+    assert c.ask("rebuilds") == ("rebuilds", 0)
+    c.close()
+    print(f"PASS {fault} preserves both keys through compaction retry and cold reopen", flush=True)
+
+
+def exercise_failed_input(start, ns):
+    def writer(trigger=8, mode="open"):
+        client = start(ns=ns, mode=mode, cap=16 << 20, shards=1, buckets=1, threshold=0,
+                       eviction=(60000, 1, 1, 95, 90, trigger, 30000))
+        reply = client.line()
+        assert reply[0] == "open", reply
+        state(client, 0, 0, (0,))
+        return client
+
+    # Only compaction reads the cold data blocks before the first Get. Their sizes distinguish the
+    # large inline value from metadata reads. Keep the Blob binding and file length intact.
+    c = writer()
+    ok = ("status", 0)
+    for version in range(3):
+        assert c.ask(f"bulk-put key {(1 << 20) + version}") == ("bulk", 0, 1)
+        assert c.ask("flush") == ok
+        if not version:
+            _, _, damaged = c.ask("file-id 0 sst")
+    c.close()
+
+    c = writer(trigger=3, mode=f"input-crc-{damaged}")
+    wait_for(c, "rebuilds", lambda v: v == ("rebuilds", 1))
+    # Two failing compaction reads, one inconclusive probe and two confirmations on fresh handles.
+    assert c.ask("sst-errors") == ("errors", 5)
+    assert c.ask("get key") == ("get", 2, 0)
+    assert c.ask("put key 77") == c.ask("flush") == ok
+    c.crash()
+    c = writer()
+    assert c.ask("get key") == ("get", 0, 77) and c.ask("rebuilds") == ("rebuilds", 0)
+    c.close()
+    print("PASS confirmed compaction input loss rebuilds once after a transient probe failure", flush=True)
+
+
 def exercise_recovery(start, new_namespace, cluster):
+    for fault in ("output-crc", "output-bytes"):
+        exercise_failed_output(start, new_namespace(), fault)
+    exercise_failed_input(start, new_namespace())
     ok = ("status", 0)
     target, survivor = [key_for(i, 2) for i in range(2)]
     size = 192 * 1024

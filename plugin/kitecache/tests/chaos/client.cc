@@ -96,6 +96,7 @@ int main(int argc, char** argv) {
   if (mode == "rename") assert(sdk.RenameNamespace(o.namespace_id, "renamed-kitecache").ok());
   if (mode == "stale-map") assert(ArmFileFault("stale-map"));
   if (mode == "lose-second") assert(ArmFileFault("lose-second"));
+  if (mode.starts_with("input-crc-")) FailSstReads(std::stoull(mode.substr(10)), SstFault::kInputCrc);
   if (mode == "block-native") assert(ArmFileFault("block"));
   if (mode == "fail-restore") assert(ArmFileFault("unavailable"));
   if (mode == "fail-refresh") assert(ArmFileFault("directory-refresh-timeout"));
@@ -174,6 +175,12 @@ int main(int argc, char** argv) {
       EvictionStats stats;
       assert(cache.GetEvictionStats(stats).ok());
       std::cout << "rebuilds " << stats.bucket_rebuilds << std::endl;
+      continue;
+    }
+    if (verb == "sst-errors" || verb == "output-crc" || verb == "output-bytes") {
+      if (verb != "sst-errors")
+        FailSstReads(std::stoull(key), verb == "output-crc" ? SstFault::kOutputCrc : SstFault::kOutputBytes);
+      std::cout << "errors " << SstReadErrors() << std::endl;
       continue;
     }
     if (verb == "unlink-file" || verb == "file-id") {
