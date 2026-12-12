@@ -44,7 +44,73 @@ class ReservationGate final : public MetadataStore {
   unsigned attempts_ = 0, allowed_ = 1;
 };
 
+static void ExhaustedSessionReplay() {
+  Fixture f;
+  IdRange padding;
+  assert(f.store.ReserveIds(f.call, IdKind::Session, UINT64_MAX - 1, padding).ok());
+  const auto create = f.Mut();
+  SessionLease lease;
+  assert(f.a->CreateSession(create, "writer", lease).ok());
+  assert(lease.session_id == UINT64_MAX && f.store.receipt_fetches == 0);
+  const auto expires = f.store.now + lease.remaining_lease_us;
+
+  // A failed receipt read supplies no evidence that the original operation was rejected.
+  f.faults.Once("ms.store.read", KYTESTORE_UNAVAILABLE);
+  assert(f.b->CreateSession(create, "writer", lease).code == KYTESTORE_UNAVAILABLE && !lease.session_id);
+  f.store.now = expires - 1;
+  assert(f.b->CreateSession(create, "writer", lease).ok());
+  assert(lease.session_id == UINT64_MAX && lease.remaining_lease_us == 1);
+  f.store.now = expires;
+  assert(f.b->CreateSession(create, "writer", lease).ok());
+  assert(lease.session_id == UINT64_MAX && !lease.remaining_lease_us);
+
+  // Unrelated transaction failures must not be mistaken for allocator exhaustion.
+  const auto reads = f.store.receipt_fetches.load();
+  for (const auto code : {KYTESTORE_METADATA_LIMIT_EXCEEDED, KYTESTORE_OUTCOME_UNKNOWN}) {
+    f.faults.Once("ms.store.begin", code);
+    assert(f.b->CreateSession(create, "writer", lease).code == code && !lease.session_id);
+  }
+  assert(f.store.receipt_fetches == reads);
+
+  const auto fresh = f.Mut();
+  assert(f.b->CreateSession(fresh, "writer", lease).code == KYTESTORE_METADATA_LIMIT_EXCEEDED);
+  assert(!lease.session_id && !lease.remaining_lease_us);
+  RequireCatalogSuccess(f.store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Find(StoreKey::Operation(0, fresh.operation_id)));
+    assert(tx.Required<SessionRecord>({Table::Session, UINT64_MAX}).expires == expires);
+    assert(tx.Find({Table::SessionExpiry, expires, UINT64_MAX}));
+    assert(tx.Keys({Table::Session}, {Table::Session, UINT64_MAX}, 2).size() == 1);
+    return {};
+  }));
+}
+
+static void InvalidSessionReceipts() {
+  Fixture f;
+  IdRange exhausted;
+  assert(f.store.ReserveIds(f.call, IdKind::Session, UINT64_MAX, exhausted).ok());
+  const auto create = f.Mut();
+  constexpr std::string_view instance = "writer";
+  const auto replay = [&](OperationState state) {
+    OperationRecord record{MutationMethod::CreateSession, Arguments().Add(instance).Hash(), std::move(state)};
+    RequireCatalogSuccess(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+      tx.Put(StoreKey::Operation(0, create.operation_id), record);
+      return {};
+    }));
+    SessionLease lease;
+    const auto status = f.b->CreateSession(create, instance, lease);
+    assert(!lease.session_id && !lease.remaining_lease_us);
+    return status.code;
+  };
+  assert(replay(Pending{1}) == KYTESTORE_CORRUPTION);
+  assert(replay(CompletedOperation{{}, BlobId{f.call.cluster_id, 1}}) == KYTESTORE_CORRUPTION);
+  assert(replay(CompletedOperation{{}, SessionLease{f.call.cluster_id + 1, 1}}) == KYTESTORE_CORRUPTION);
+  assert(replay(CompletedOperation{{}, SessionLease{f.call.cluster_id, 0}}) == KYTESTORE_CORRUPTION);
+  assert(replay(CompletedOperation{{KYTESTORE_INVALID_ARGUMENT, "rejected"}, {}}) == KYTESTORE_INVALID_ARGUMENT);
+}
+
 void IdAllocatorContract() {
+  ExhaustedSessionReplay();
+  InvalidSessionReceipts();
   using namespace std::chrono_literals;
   Fixture f;
   assert(StoreKey::Operation(0, {7, 9}) < StoreKey::Operation(0, {7, 10}));
