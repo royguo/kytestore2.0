@@ -15,23 +15,55 @@ from package_install import check_installer
 
 def check_plugin_launcher(root, scratch):
     checkout = scratch / "plugin checkout"
-    plugin = checkout / "plugin/rocksdb"
-    plugin.mkdir(parents=True)
+    checkout.mkdir()
+    build = shutil.copy2(root / "build.sh", checkout)
     launcher = shutil.copy2(root / "build_plugins.sh", checkout)
-    driver = plugin / "build.sh"
-    driver.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
-    driver.chmod(0o755)
-    # Invoke from a different directory. The root SDK and output must stay anchored to the checkout.
+    # This checkout has no core sources or CMake project. Discovery must work with a future driver.
+    for name in ("rocksdb", "cache", "example_v2-beta", "reserved", "invalid.name"):
+        driver = checkout / "plugin" / name / "build.sh"
+        driver.parent.mkdir(parents=True)
+        driver.write_text(f'#!/bin/sh\necho "{name}"\nprintf "%s\\n" "$@"\nexit "${{DRIVER_RESULT:-0}}"\n')
+        if name != "reserved":
+            driver.chmod(0o755)
+
+    def run(*args, code=0, result=0):
+        proc = subprocess.run(args, cwd=scratch, text=True, capture_output=True,
+                              env={**os.environ, "DRIVER_RESULT": str(result)})
+        assert proc.returncode == code, (args, proc)
+        return proc.stdout.splitlines()
+
+    # Help and discovery work before an SDK exists. A build cannot start without one.
+    for script in (build, launcher):
+        assert sorted(run(script, "--list-plugins")) == ["cache", "example_v2-beta", "rocksdb"]
+        assert run(script, "--plugin=cache", "--help") == ["cache", "--help"]
+        assert not run(script, "--plugin", "cache", code=2)
+
+    output = checkout / "output"
     for profile in ("debug", "release"):
-        sdk = checkout / "output" / profile / "sdk"
+        sdk = output / profile / "sdk"
         sdk.mkdir(parents=True)
         (sdk / "manifest.json").write_text("{}\n")
-        args = ["--build-dir", "build with spaces"]
-        actual = subprocess.check_output([launcher, "--plugin", "rocksdb", *args], cwd=scratch, text=True)
-        assert actual.splitlines() == ["--sdk", str(sdk), "--output", str(checkout / "output/rocksdb"), *args]
-    for args in ([], ["--plugin"], ["--plugin", ""], ["--plugin", "object"], ["--plugin", "../rocksdb"]):
-        result = subprocess.run([launcher, *args], cwd=scratch, capture_output=True)
-        assert result.returncode == 2, (args, result)
+        args = ["--build-dir", "build with spaces", "--jobs", "3", "--build-only"]
+        for script in (build, launcher):
+            assert run(script, "--plugin", "rocksdb", *args) == [
+                "rocksdb", "--sdk", str(sdk), "--output", str(output / "rocksdb"), *args]
+    assert run(build, "--debug", "--plugin=cache") == [
+        "cache", "--sdk", str(output / "debug/sdk"), "--output", str(output / "cache")]
+    custom = scratch / "installed sdk"
+    header = custom / "include/kytestore/c/blob.h"
+    header.parent.mkdir(parents=True)
+    header.touch()
+    assert run(build, "--jobs", "2", "--plugin", "example_v2-beta", "--sdk", custom, "--output", "my prefix",
+               "--special", "one argument", result=13, code=13) == [
+        "example_v2-beta", "--sdk", str(custom), "--output", "my prefix", "--jobs", "2", "--special", "one argument"]
+    assert not list(checkout.glob("build-*/"))
+    assert not run(launcher, code=2)
+    for args in (["--plugin"], ["--plugin", ""], ["--plugin="], ["--plugin", "object"], ["--plugin", "reserved"],
+                 ["--plugin", "../rocksdb"], ["--plugin=invalid.name"], ["--plugin=cache", "--plugin=rocksdb"],
+                 ["--plugin=cache", "--sdk", "missing"], ["--plugin=cache", "--sdk", custom, "--debug"],
+                 ["--release", "--plugin=cache", "--debug"], ["--plugin=cache", "--output"]):
+        for script in (build, launcher):
+            assert not run(script, *args, code=2)
 
 
 def check(build, scratch):
@@ -117,6 +149,10 @@ def check(build, scratch):
     for component in ("Runtime", "SDK"):
         subprocess.run(["cmake", "--install", build, "--prefix", prefix, "--component", component], check=True)
     assert not (prefix / "bin").exists() and not list(prefix.rglob("chunk_sdk.h"))
+    for header in ("lease", "peer", "topology", "resource_topology"):
+        assert (prefix / f"include/kytestore/c/{header}.h").is_file()
+    assert not (prefix / "include/kytestore/cache").exists() and not (prefix / "include/kytestore_rocksdb").exists()
+    assert not list(prefix.rglob("libkytestore_cache*")) and not list(prefix.rglob("libkytestore_rocksdb*"))
     assert not (prefix / "docs").exists() and not (prefix / "aiops").exists()
     assert f'#define KYTESTORE_VERSION_STRING "{version}"' in (prefix / "include/kytestore/version.h").read_text()
     if "java" in cache.get("KYTE_BINDINGS", "").split(";"):
