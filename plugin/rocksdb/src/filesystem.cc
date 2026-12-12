@@ -62,15 +62,20 @@ class Directory final : public FSDirectory {
 
 class FileSystem final : public rocksdb::FileSystem {
  public:
-  FileSystem(std::shared_ptr<Catalog> catalog, Mode mode) : catalog_(std::move(catalog)), mode_(mode) {}
+  FileSystem(std::shared_ptr<Catalog> catalog, Mode mode, std::shared_ptr<SecondaryWal> wal)
+      : catalog_(std::move(catalog)), mode_(mode), wal_(std::move(wal)) {}
   const char* Name() const override { return "KyteStore"; }
 
   IOStatus NewSequentialFile(const std::string& path, const FileOptions&, std::unique_ptr<FSSequentialFile>* out,
                              IODebugContext*) override {
     out->reset();
     BlobId id{};
-    auto s = ReadId(path, &id);
-    return s.ok() ? OpenSequential(*catalog_, id, out) : s;
+    std::string key;
+    auto s = Relative(path, &key);
+    if (s.ok()) s = FindFile(key, &id);
+    if (!s.ok()) return s;
+    const bool replay = wal_ && key.ends_with(".log") && Numbered(key) && wal_->Replaying();
+    return OpenSequential(*catalog_, id, out, replay ? wal_ : nullptr);
   }
   IOStatus NewRandomAccessFile(const std::string& path, const FileOptions&, std::unique_ptr<FSRandomAccessFile>* out,
                                IODebugContext*) override {
@@ -349,13 +354,15 @@ class FileSystem final : public rocksdb::FileSystem {
     return s.ok() ? OpenWriter(*catalog_, id, opts, out) : s;
   }
 
-  std::shared_ptr<Catalog> catalog_;  // Keeps the installed SDK alive while RocksDB owns file handles.
-  Mode mode_;                         // Only Primary may mutate the shared database directory.
+  std::shared_ptr<Catalog> catalog_;   // Keeps the installed SDK alive while RocksDB owns file handles.
+  Mode mode_;                          // Only Primary may mutate the shared database directory.
+  std::shared_ptr<SecondaryWal> wal_;  // Only a database opened as Secondary tracks WAL replay.
   std::mutex mutations_;  // Serializes namespace replacements among Primary foreground and background threads.
   std::unique_ptr<FileLock> db_lock_;  // Inner RocksDB lock under the outer catalog registration.
 };
 
-std::shared_ptr<rocksdb::FileSystem> NewFileSystem(std::shared_ptr<Catalog> c, Mode mode) {
-  return std::make_shared<FileSystem>(std::move(c), mode);
+std::shared_ptr<rocksdb::FileSystem> NewFileSystem(std::shared_ptr<Catalog> c, Mode mode,
+                                                   std::shared_ptr<SecondaryWal> wal) {
+  return std::make_shared<FileSystem>(std::move(c), mode, std::move(wal));
 }
 }  // namespace kytestore_rocksdb

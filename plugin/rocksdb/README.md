@@ -73,6 +73,8 @@ The stable-storage prerequisite for a Primary applies to WAL, MANIFEST and SST f
 
 A long-lived Primary calls `db().Put`, `Write`, `Flush` and `CompactRange` normally. A Secondary calls `db().TryCatchUpWithPrimary()` before reading a newer published view. Catch-up replays the MANIFEST and WAL independently on each Secondary. For read-after-write across clients, put a commit marker in the same WriteBatch as the data and wait for that marker on the reader. Manual WAL buffering delays visibility until the writer flushes the WAL. Writes with WAL disabled become visible after memtable flush and MANIFEST publication. [Upstream Secondary semantics](https://github.com/meta/rocksdb/blob/v11.14.0/include/rocksdb/db.h#L319-L364)
 
+During catch-up the plugin retries a zero-byte WAL timeout once at the same offset if the read deadline allows. If the read still fails, `db().TryCatchUpWithPrimary()` reports the error. Later calls still process the MANIFEST and can recover after a Primary flush retires the affected WAL reader. Keep checking the return status. The plugin leaves the DB open so existing iterators retain their view. If the application deadline expires, read from the Primary or release iterators and reopen the Secondary.
+
 ## File lifetime and recovery
 
 Each database has its own encoded Blob prefix. Files use byte-granular replicated Append, with a 128 GiB limit per file. WAL Flush publishes the contiguous acknowledged tail while the writer stays open. A lost append receipt latches the file error, including for later Sync and Close. Reopen and let RocksDB recover its valid log prefix. Atomic replacement publishes CURRENT only after its temporary file is ready.
@@ -95,7 +97,7 @@ Schedule an offline window to reclaim retired generations. Close the Primary and
 
 ## Tests and upstream upgrades
 
-To run the multi-process suite from the repository root, supply the seeds of a writable test cluster with three independent ChunkServer nodes. The suite uses the default namespace and test namespace 65495 (`kytestore-rocksdb-integration`). Each run creates unique database directories. It verifies namespace isolation, active WAL catch-up, a lagging iterator after compaction, competing Primary opens, Primary and Secondary process crashes, restart and offline collection.
+To run the multi-process suite from the repository root, supply the seeds of a writable test cluster with three independent ChunkServer nodes. The suite uses the default namespace and test namespace 65495 (`kytestore-rocksdb-integration`). Each run creates unique database directories. It verifies namespace isolation, active WAL catch-up, transient and repeated WAL timeouts, recovery after a flush, a lagging iterator after compaction, competing Primary opens, Primary and Secondary process crashes, restart and offline collection.
 
 ```sh
 ./build_plugins.sh --plugin rocksdb --rs "$TEST_RS_SEEDS"

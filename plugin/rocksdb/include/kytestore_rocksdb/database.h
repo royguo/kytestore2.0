@@ -32,6 +32,8 @@ class Database {
  public:
   static rocksdb::Status Open(const OpenOptions& options, std::unique_ptr<Database>* result);
   ~Database();
+  // Call TryCatchUpWithPrimary() on this reference. A failed WAL reader reports an error until
+  // MANIFEST replay retires it or the caller reopens the Secondary. Existing iterators retain their view.
   rocksdb::DB& db() const;
   // Aborted leaves the DB open. For other results, stop using db() even if releasing the
   // registration failed. A subsequent Close can retry that release.

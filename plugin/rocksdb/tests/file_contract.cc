@@ -1,10 +1,13 @@
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <stdexcept>
+#include <thread>
 
 #include "files.h"
 
 namespace kytestore_rocksdb::test {
-// Link-time C ABI stubs exercise the production file classes without a disk or a timing-dependent retry.
+// Link-time C ABI stubs control file responses, byte counts and timeout consumption without a disk.
 struct Trace {
   kytestore_status_t append_status = KYTESTORE_OK;  // Inject a rejected or unconfirmed append.
   bool wrong_offset = false;                        // Return a malformed successful receipt.
@@ -12,6 +15,11 @@ struct Trace {
   int appends = 0;                                  // Actual append calls reaching the ABI.
   int syncs = 0;                                    // Includes the authoritative EOF lookup on writer open.
   int closes = 0;                                   // Count confirmed writer closes.
+  bool exhaust_budget = false;                      // Spend the entire requested timeout before returning an error.
+  unsigned timeouts = 0;                            // Number of upcoming PReads to fail.
+  size_t partial = 0;                               // Bytes returned alongside a simulated timeout.
+  std::vector<uint64_t> offsets;                    // Byte offset of every PRead attempt.
+  std::vector<uint32_t> budgets;                    // Per-attempt SDK timeouts in milliseconds.
   std::vector<size_t> batches;                      // Descriptor counts submitted in order.
 };
 static Trace trace;
@@ -49,7 +57,16 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_stat(kytestore_blob_cli
 }
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_pread_with_timeout(kytestore_blob_handle_t*, uint64_t offset,
                                                                             void* buffer, size_t len, size_t* done,
-                                                                            uint32_t, kytestore_blob_completion_t) {
+                                                                            uint32_t timeout,
+                                                                            kytestore_blob_completion_t) {
+  trace.offsets.push_back(offset);
+  trace.budgets.push_back(timeout);
+  if (trace.timeouts) {
+    --trace.timeouts;
+    if (trace.exhaust_budget) std::this_thread::sleep_for(std::chrono::milliseconds(timeout));
+    *done = std::min(len, trace.partial);
+    return {KYTESTORE_IO_TIMEOUT, {}};
+  }
   *done = 0;
   if (offset > 256) return {KYTESTORE_OUT_OF_RANGE, {}};
   if (offset == 13) return {KYTESTORE_CRC_FAILED, {}};
@@ -127,9 +144,113 @@ static void ReaderBoundaries() {
   rocksdb::Slice result;
   Require(sequence->Read(1, {}, &result, data.data(), nullptr).ok() && result.empty(), "skip stops at EOF");
 }
+static void SecondaryWalReplay() {
+  trace = {};
+  Catalog catalog;
+  auto wal = std::make_shared<SecondaryWal>();
+  std::unique_ptr<rocksdb::FSSequentialFile> first, second;
+  std::array<char, 16> data{};
+  rocksdb::Slice bytes;
+  rocksdb::IOOptions options;
+  options.timeout = std::chrono::milliseconds(200);
+  auto read = [&](auto& file) { return file->Read(data.size(), options, &bytes, data.data(), nullptr); };
+  {
+    SecondaryWal::Replay open(*wal, SecondaryWal::Phase::Open);
+    Require(wal->Replaying() && !wal->CanRetry(), "opening phase");
+    Require(OpenSequential(catalog, {1, 1}, &first, wal).ok(), "open WAL");
+    Require(read(first).ok() && bytes.size() == data.size() && trace.offsets.size() == 1, "healthy WAL read");
+    Require(open.Result({}).ok(), "healthy open failed");
+  }
+  Require(!wal->Replaying(), "replay outlived open");
+  {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::CatchUp);
+    std::thread observer([&] { Require(!wal->Replaying() && !wal->CanRetry(), "unrelated inspector joined replay"); });
+    observer.join();
+    trace.timeouts = 1;
+    Require(read(first).ok() && bytes.size() == data.size(), "one timeout should recover");
+    Require(trace.offsets == std::vector<uint64_t>{0, 16, 16}, "WAL retry moved the offset");
+    Require(trace.budgets[1] == 200 && trace.budgets[2] > 0 && trace.budgets[2] <= 200, "retry reset the budget");
+    Require(replay.Result({}).ok(), "transient failure latched");
+  }
+  {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::CatchUp);
+    trace.timeouts = 3;
+    Require(read(first).IsIOError() && bytes.empty() && trace.timeouts == 1, "more than one retry");
+    Require(trace.offsets[3] == 32 && trace.offsets[4] == 32, "retried at another offset");
+    Require(replay.Result({}).IsIOError(), "hidden terminal failure");
+    Require(replay.Result(rocksdb::Status::Corruption("MANIFEST")).IsCorruption(), "lost native error");
+  }
+  {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::CatchUp);
+    Require(replay.Result({}).IsIOError(), "old reader still failed");
+    Require(OpenSequential(catalog, {1, 2}, &second, wal).ok(), "open second WAL");
+    trace.partial = 1;
+    const auto attempts = trace.offsets.size();
+    Require(read(second).IsIOError() && trace.offsets.size() == attempts + 1, "retried a partial result");
+    first.reset();
+  }
+  {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::CatchUp);
+    Require(replay.Result({}).IsIOError(), "retiring one reader cleared the other");
+    second.reset();
+    Require(replay.Result({}).ok(), "obsolete reader blocked recovery");
+  }
+}
+
+static void SecondaryWalBoundaries() {
+  trace = {};
+  Catalog catalog;
+  auto wal = std::make_shared<SecondaryWal>();
+  std::unique_ptr<rocksdb::FSSequentialFile> file;
+  std::array<char, 8> data{};
+  rocksdb::Slice bytes;
+  auto read = [&](const rocksdb::IOOptions& options = {}) {
+    return file->Read(data.size(), options, &bytes, data.data(), nullptr);
+  };
+  {
+    SecondaryWal::Replay open(*wal, SecondaryWal::Phase::Open);
+    Require(OpenSequential(catalog, {1, 1}, &file, wal).ok(), "open WAL");
+    trace.timeouts = 1;
+    Require(read().IsIOError() && trace.offsets.size() == 1, "initial read was retried");
+    file.reset();
+    Require(open.Result({}).IsIOError(), "reader destruction masked an error during open");
+  }
+  {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::CatchUp);
+    Require(OpenSequential(catalog, {1, 2}, &file, wal).ok(), "open next WAL");
+    rocksdb::IOOptions short_read;
+    short_read.timeout = std::chrono::microseconds(999);
+    Require(read(short_read).IsIOError() && trace.offsets.size() == 1, "zero budget selected SDK default");
+    file.reset();
+  }
+  {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::CatchUp);
+    Require(OpenSequential(catalog, {1, 6}, &file, wal).ok(), "open slow WAL");
+    trace.exhaust_budget = true;
+    trace.timeouts = 1;
+    rocksdb::IOOptions slow;
+    slow.timeout = std::chrono::milliseconds(2);
+    Require(read(slow).IsIOError() && trace.offsets.size() == 2 && trace.budgets.back() == 2, "retry after deadline");
+    file.reset();
+    trace = {};
+  }
+  {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::CatchUp);
+    Require(OpenSequential(catalog, {1, 3}, &file, wal).ok(), "open clean WAL");
+    Require(file->Skip(256).ok() && read().ok() && bytes.empty(), "normal EOF failed");
+    Require(replay.Result({}).ok() && trace.offsets.size() == 1, "retried or latched normal EOF");
+    Require(OpenSequential(catalog, {1, 4}, &file).ok(), "open ordinary file");
+    trace.timeouts = 1;
+    Require(read().IsIOError() && trace.offsets.size() == 2 && replay.Result({}).ok(), "ordinary file affected WAL");
+    Require(OpenSequential(catalog, {1, 5}, &file, wal).ok() && file->Skip(13).ok(), "position WAL");
+    Require(read().IsCorruption() && trace.offsets.size() == 3 && replay.Result({}).IsCorruption(), "CRC was retried");
+  }
+}
 }  // namespace kytestore_rocksdb::test
 
 int main() {
   kytestore_rocksdb::test::WriterFailures();
   kytestore_rocksdb::test::ReaderBoundaries();
+  kytestore_rocksdb::test::SecondaryWalReplay();
+  kytestore_rocksdb::test::SecondaryWalBoundaries();
 }
