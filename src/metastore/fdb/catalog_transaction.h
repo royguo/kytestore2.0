@@ -555,7 +555,7 @@ class FdbBatch final : public Transaction {
     }
     fdb_transaction_set(tx_, Bytes(key), key.size(), Bytes(value), value.size());
   }
-  Future decision_probe_{nullptr, fdb_future_destroy};  // Snapshot key selector, owned until commit or rollback.
+  Future decision_probe_{nullptr, fdb_future_destroy};  // Non-snapshot receipt lookup, consumed by InsertDecision.
   FDBTransaction* tx_;                                  // Native serializable transaction owned by the caller.
   uint64_t cluster_id_;                                 // Physical cluster included in each catalog checksum.
   const std::string& prefix_;                           // Unique keyspace owned by this trial.
