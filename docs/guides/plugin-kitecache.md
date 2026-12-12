@@ -23,7 +23,7 @@ Install the [build prerequisites](../design/build.md) including the Snappy devel
 ```sh
 ./build.sh
 ./build.sh --plugin kitecache
-./plugin/kitecache/examples/run.sh 127.0.0.1:9000 7
+./plugin/kitecache/examples/run.sh 127.0.0.1:9700 7
 ```
 
 Replace the last two arguments with the RS endpoint and test namespace ID. The [example](../../plugin/kitecache/examples/example.cc) links against the installed packages, inserts a key with a 60-second TTL, reads it, extends its lifetime, flushes, inspects usage, deletes it and flushes again. Look for `value=hello` and `exists_after_delete=false`. Run the same command again to reopen the instance. Its descriptor and empty bucket directory can outlive the process.
@@ -159,7 +159,7 @@ sequenceDiagram
     alt Temporary failure
         CS-->>W: Busy, unavailable or timeout
         W-->>R: Retryable error, preserve published head
-    else Confirmed permanent loss or corruption
+    else Writer classifies the failure as permanent
         W-->>R: Affected bucket unavailable
         W->>W: Stop that bucket and drain native jobs
         W->>CS: Write and sync a new empty directory
@@ -174,6 +174,8 @@ sequenceDiagram
 ```
 
 A missing key alone never triggers recovery. Losing a required file can invalidate the pairing of Data and Policy. KiteCache resets the entire affected bucket, including any of its otherwise readable keys. It keeps healthy sibling buckets available under the same live grant. A failed directory write leaves the damaged bucket closed until a successful retry. The three-copy control files still require enough healthy placements to publish. A missing or invalid instance descriptor fails initialization and requires operator attention.
+
+A directory read can report a checksum failure even when another replica timed out. If that result persists through both restore attempts, the writer can replace the bucket before all replicas are reachable. A checksum error while verifying a new compaction output can also trigger replacement even if the previously published files remain readable. Keep an authoritative copy of the data outside KiteCache and monitor the bucket rebuild count during a storage outage.
 
 During handoff or recovery, back off on `BUSY`, `CONFLICT` or `UNAVAILABLE` and refresh application state if necessary. A lost mutation reply returns `OUTCOME_UNKNOWN`. The operation may already have run. Check the current key against the source of truth before issuing another mutation.
 

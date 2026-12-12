@@ -225,6 +225,40 @@ static void AlignedErasureAppendReceipts() {
   }
 }
 
+static void CheckRetiredWriterReads(BlobHandle& writer, const BlobPeers& peers) {
+  // A retired writer still holds the old physical plan. Neither side of the cut may use it, even in a batch.
+  const auto reads = peers.DiskReads();
+  const auto maps = peers.ReadMapRequests();
+  char prefix = '#', suffix = '#';
+  size_t got = 99;
+  assert(writer.PRead(6, &suffix, 1, got).code == KYTESTORE_CLOSED && !got);
+  for (bool async : {false, true}) {
+    BlobReadRange ranges[] = {{0, &prefix, 1, 99, {}}, {6, &suffix, 1, 99, {}}};
+    if (async) {
+      Callback done;
+      assert(writer.MultiPReadAsync(ranges, 2, done).ok());
+      assert(done.Wait().code == KYTESTORE_CLOSED && done.calls == 1);
+    } else {
+      assert(writer.MultiPRead(ranges, 2).code == KYTESTORE_CLOSED);
+    }
+    for (const auto& r : ranges) assert(r.status.code == KYTESTORE_CLOSED && !r.bytes_read);
+    assert(prefix == '#' && suffix == '#' && peers.DiskReads() == reads && peers.ReadMapRequests() == maps);
+  }
+}
+
+static void ConfirmedCutRetiresWriter() {
+  const std::string payload(8192, 'm');
+  BlobPeers peers(Fault::ResizeReplyLost, payload);
+  peers.Recover();  // Return the first Truncate decision without dropping its reply.
+  Sdk sdk;
+  auto writer = Open(sdk, peers, BlobOpenMode::Append);
+  BlobAppendResult range{};
+  assert(writer.Append(payload, range).ok() && range.length == payload.size());
+  assert(sdk.TruncateBlob(BlobPeers::kId, 5).ok());
+  CheckRetiredWriterReads(writer, peers);
+  assert(writer.Close().ok() && !peers.OperationChanged());
+}
+
 static void RetryMetadataReceipt() {
   const std::string payload(8192, 'm');
   for (const auto fault : {Fault::SyncReply, Fault::ResizeReplyLost}) {
@@ -245,6 +279,7 @@ static void RetryMetadataReceipt() {
       BlobAppendResult range{};
       assert(writer.Append(payload, range).ok() && range.length == payload.size());
       assert(sdk.TruncateBlob(BlobPeers::kId, 5).code == KYTESTORE_OUTCOME_UNKNOWN);
+      CheckRetiredWriterReads(writer, peers);
       const auto transmissions = peers.Hits();
       assert(sdk.TruncateBlob(BlobPeers::kId, 4).code == KYTESTORE_BUSY && peers.Hits() == transmissions);
       assert(!writer.Append("stale", range).ok() && range.offset == UINT64_MAX && !range.length);
@@ -437,6 +472,7 @@ int Entry(int, char**) {
   ScatterReadAcrossMapRefresh();
   ErasureReadAtAndBelowQuorum();
   AlignedErasureAppendReceipts();
+  ConfirmedCutRetiresWriter();
   RetryMetadataReceipt();
   InstanceBudgetIsolation();
   ExhaustedReadRoutes();

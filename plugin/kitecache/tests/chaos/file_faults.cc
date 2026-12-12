@@ -42,6 +42,8 @@ enum class Fault {
   StalePlan,
   Full,
   Unavailable,
+  ArmDirectoryRead,
+  DirectoryRefreshTimeout,
   Busy,
   RepeatedBusy,
   LostAppend,
@@ -126,6 +128,8 @@ bool ArmFileFault(std::string_view name) {
     fault = Fault::LostSecondAppend;
   else if (name == "lost-append")
     fault = Fault::LostAppend;
+  else if (name == "directory-refresh-timeout")
+    fault = Fault::ArmDirectoryRead;
   else if (name == "unavailable")
     fault = Fault::Unavailable;
   else
@@ -232,8 +236,11 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_pread_with_timeout(kyte
                                                                             kytestore_blob_completion_t done) {
   ++io.reads;
   read_bytes += length;
-  // Fail the physical input below RocksDB, after the directory and both CFs have been opened.
-  Fault mode = Fault::ReadTimeout;
+  // The directory's first read fails on a source, then the attempt to refresh its map times out.
+  Fault mode = Fault::DirectoryRefreshTimeout;
+  if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_CHUNK_BROKEN, KYTESTORE_DEADLINE_EXCEEDED};
+  // Other read faults target a physical input after the directory and both CFs have been opened.
+  mode = Fault::ReadTimeout;
   if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
   mode = Fault::ReadUnavailable;
   if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_UNAVAILABLE, 0};
@@ -322,5 +329,8 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_stat(kytestore_blob_cli
                                                               kytestore_blob_stat_t* stat) {
   Fault mode = Fault::Unavailable;
   if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_UNAVAILABLE, 0};
-  return __real_kytestore_blob_stat(client, id, stat);
+  auto result = __real_kytestore_blob_stat(client, id, stat);
+  mode = Fault::ArmDirectoryRead;
+  if (result.code == KYTESTORE_OK) fault.compare_exchange_strong(mode, Fault::DirectoryRefreshTimeout);
+  return result;
 }

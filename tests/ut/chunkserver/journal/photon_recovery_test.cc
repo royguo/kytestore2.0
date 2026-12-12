@@ -1,5 +1,6 @@
 #include <fcntl.h>
 #include <photon/photon.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -8,6 +9,7 @@
 #include <iostream>
 
 #include "chunkserver/file_chunk_fs.h"
+#include "common/fault_injection.h"
 #include "protocol/chunk_header.h"
 #include "transport/photon_chunk.h"
 #include "ut/common/chunk_instance.h"
@@ -318,10 +320,58 @@ void Test(const std::string& directory) {
     assert(!fs.Create(7).ok());
   }
 }
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+void TestRecheckWithDamagedTail(const std::string& parent) {
+  const auto path = parent + "/damaged-tail";
+  assert(::mkdir(path.c_str(), 0700) == 0);
+  {
+    PhotonFileChunkFS fs(path);
+    Check(fs.Ready());
+    PhotonChunkJournal journal(path, fs.disk_id());
+    Check(journal.Ready());
+    MemoryLocalKV kv;
+    LocalChunkStore store(kv, fs);
+    store.SetLifecycle(&journal);
+    Check(store.Create(1));
+    Check(store.Append(1, ObservedUid(store, 1), 0, std::string(kPayloadBytes + 1, 'a')));
+  }
+  // The first startup times out before validating any bytes. The retry can read the first page
+  // but finds a real checksum error on the second, so it cannot lift the journaled read bound.
+  Mutate(path + "/1.chunk", 2 * kPageBytes + kHeaderBytes);
+  for (int boot = 0; boot < 2; ++boot) {
+    PhotonFileChunkFS fs(path);
+    Check(fs.Ready());
+    PhotonChunkJournal journal(path, fs.disk_id());
+    MemoryLocalKV kv;
+    RecoveryStats stats;
+    uint64_t generation = 0;
+    if (!boot) fault::Configure(1, {{"file.recovery_read", 1000000, 0, 3, Code::kIoTimeout}});
+    Check(RecoverChunks(path, fs, journal, kv, stats, generation));
+    fault::Reset();
+    LocalChunkStore store(kv, fs);
+    store.SetLifecycle(&journal);
+    ChunkState state;
+    if (!boot) {
+      Check(kv.Get(1, state));
+      assert(stats.deferred_chunks == 1 && state.recheck_pending && state.read_limit == 0);
+      Check(store.RetryRecovery(1));
+    }
+    Check(kv.Get(1, state));
+    assert(state.status == ChunkStatus::BrokenReadOnly && !state.recheck_pending);
+    assert(state.damage && (state.damage->reasons & PageChecksum) && state.damage->pages[0].first == 1);
+    assert(state.read_limit == 0 && state.ReadableEnd() == 0 && journal.LastChunkJournalSn() == 3);
+    std::string bytes;
+    assert(store.Read(1, 0, 1, bytes).code == Code::kReadPastEnd && bytes.empty());
+  }
+}
+#endif
 int Entry(int argc, char** argv) {
   assert(argc == 2);
   assert(photon::init(photon::INIT_EVENT_EPOLL, kytestore::tests::file_io_mock::Engine()) == 0);
   Test(argv[1]);
+#ifdef KYTE_ENABLE_FAULT_INJECTION
+  TestRecheckWithDamagedTail(argv[1]);
+#endif
   photon::fini();
   std::cout << "PASS volatile state, tail eviction, CRC fail-stop, owner thread, disk ownership, fenced recovery "
                "candidates\n";

@@ -8,7 +8,7 @@ namespace kytestore_rocksdb::test {
 struct Trace {
   kytestore_status_t append_status = KYTESTORE_OK;  // Inject a rejected or unconfirmed append.
   bool wrong_offset = false;                        // Return a malformed successful receipt.
-  bool reject_batch = false;                        // Reject at admission, leaving every descriptor untouched.
+  size_t reject_batch = 0;                          // One-based batch to reject before admission. Zero accepts all.
   int appends = 0;                                  // Actual append calls reaching the ABI.
   int syncs = 0;                                    // Includes the authoritative EOF lookup on writer open.
   int closes = 0;                                   // Count confirmed writer closes.
@@ -62,7 +62,7 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_multipread_with_timeout
                                                                                  size_t count, uint32_t timeout,
                                                                                  kytestore_blob_completion_t cb) {
   trace.batches.push_back(count);
-  if (trace.reject_batch) return {KYTESTORE_INVALID_ARGUMENT, {}};
+  if (trace.batches.size() == trace.reject_batch) return {KYTESTORE_INVALID_ARGUMENT, {}};
   kytestore_blob_status_t overall{};
   for (size_t i = 0; i < count; ++i) {
     auto& r = ranges[i];
@@ -107,7 +107,18 @@ static void ReaderBoundaries() {
   Require(req[13].status.IsCorruption() && req[13].result.empty(), "failed range");
   Require(req[129].status.ok() && req[129].result.empty(), "read beyond EOF");
   Require(req[128].status.ok() && req[128].result.ToString() == "R", "successful neighbouring range");
-  trace.reject_batch = true;
+  trace.batches.clear();
+  trace.reject_batch = 2;
+  std::fill(data.begin(), data.end(), 'X');
+  Require(reader->MultiRead(req.data(), req.size(), {}, nullptr).ok(), "late rejection hid completed reads");
+  Require(trace.batches == std::vector<size_t>{128, 2}, "unexpected retry of rejected batch");
+  Require(req[13].status.IsCorruption() && req[13].result.empty(), "lost earlier checksum error");
+  Require(req[127].status.ok() && req[127].result.ToString() == "R", "lost earlier successful read");
+  for (size_t i : {128, 129}) {
+    Require(req[i].status.IsInvalidArgument() && req[i].result.empty() && data[i] == 'X', "stale rejected range");
+  }
+  trace.batches.clear();
+  trace.reject_batch = 1;
   Require(reader->MultiRead(req.data(), 1, {}, nullptr).IsInvalidArgument(), "admission failure");
 
   std::unique_ptr<rocksdb::FSSequentialFile> sequence;

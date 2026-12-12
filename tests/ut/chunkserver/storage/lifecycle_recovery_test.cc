@@ -341,6 +341,11 @@ void TestFileSealRecoveryBarrier(const std::string& parent) {
       Check(kv.Get(1, state));
       assert(state.status == ChunkStatus::BrokenReadOnly && state.recheck_pending &&
              state.status.HealthyStatus() == ChunkStatus::Writable && state.chunk_journal_sn == 3);
+      // A delayed seal decision must not journal a second pending recheck before the existing one finishes.
+      uint64_t observed = 0;
+      assert(store.FinalizeSeal(1, state.unique_id, {1, 7, 123}, observed).code == Code::kBusy);
+      Check(kv.Get(1, state));
+      assert(state.recheck_pending && !state.target.revision && journal.LastChunkJournalSn() == 3);
       assert(store.Seal(1, kytestore::tests::ObservedUid(store, 1), 123).code == Code::kChunkBroken &&
              store.Read(1, 0, 7, bytes).code == Code::kReadPastEnd);
       Check(store.Read(2, 0, 7, bytes));

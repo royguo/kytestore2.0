@@ -101,7 +101,7 @@ sequenceDiagram
 
 A healthy successor requires two foreground catalog transactions from reservation to publication. Prepare validates the writer against the authoritative Blob and session, selects from the immutable live directory and reserves the private group in one transaction. After the SDK creates the units, Commit binds their actual instance IDs, adopts the predecessor EOF, publishes the map and queues Seal work in the other transaction. A concurrent Prepare can reuse the existing private candidate. A replay returns its stored group and creation tag even when RS is unavailable. [Group registration](../../src/metaserver/groups.cc)
 
-When placement needs discovery, a blocking ID refill or a search for replacement disks, Prepare rolls back its provisional claim before waiting. The subsequent transaction checks the operation, writer and predecessor again. A failed refresh leaves the prior private candidate intact. IDs consumed by an aborted registration can leave gaps in the allocator. First-group OpenWrite has a separate placement-input read and candidate write, followed by Commit. These counts exclude writer session creation and background ID range reservations. [Transaction measurements](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#optimistic-successor-prepare)
+When placement needs discovery, a blocking ID refill or a search for replacement disks, Prepare rolls back its provisional claim before waiting. The subsequent transaction checks the operation, writer and predecessor again. A failed refresh leaves the prior private candidate intact. IDs consumed by an aborted registration can leave gaps in the allocator. First-group OpenWrite has a separate placement-input read and candidate write, followed by Commit. These counts exclude writer session creation and background ID range reservations. Transaction measurements (historical, `v2.0.2:docs/benchmarks/metaserver.md#optimistic-successor-prepare`)
 
 Readers observe published placements. A prepared successor becomes visible when MS commits the transition. The writer tracks acknowledged bytes locally and checks in its progress for independent readers. A repair in a sealed predecessor can advance the read-map version independently. Writer operations validate the live session and epoch, current group or transition predecessor, placement revision and sealed prefix.
 
@@ -179,7 +179,7 @@ sequenceDiagram
 
 A private unit accepts one local UID. Replaying that authorization is safe if its reply is lost. If an authorized staging object disappears before its local journal commits, MS retires that assignment and allocates a new unit ID. A full spare disk triggers reselection immediately. An unreachable spare stays under observation for the grace period. [Inspection and publication](../../src/metaserver/replica_isolation.cc)
 
-Both OpenRead and GetChunks derive eligibility from the same group body. OpenRead fetches up to 128 group bodies per SQL batch. GetChunks issues one batch for the requested page and uses the extra mapping key only as a cursor. Neither read path queries maintenance tickets. [Catalog](../../src/metaserver/catalog.cc) · [Group batch measurements](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#metaserver-group-fetch)
+Both OpenRead and GetChunks derive eligibility from the same group body. OpenRead fetches up to 128 group bodies per SQL batch. GetChunks issues one batch for the requested page and uses the extra mapping key only as a cursor. Neither read path queries maintenance tickets. [Catalog](../../src/metaserver/catalog.cc) · Group batch measurements (historical, `v2.0.2:docs/benchmarks/metaserver.md#metaserver-group-fetch`)
 
 ### Interrupted physical creation
 
@@ -328,7 +328,7 @@ the effective count. Size this using both Close latency and the physical backlog
 
 Start with the default and compare `kytestore_metaserver_physical_inflight_packets` with `kytestore_metaserver_physical_inflight_limit` while tracking the age of pending tickets and foreground Close p99. If depth stays full and the backlog grows, check CS and PostgreSQL latency before raising it. If foreground Close latency rises under shared database load, lower the depth. At depth one a stalled packet occupies the only slot until its deadline. A depth above two leaves room for other disks when one disk stalls.
 
-An initial estimate is `target Seals/s ÷ mean Seals per packet × mean packet latency in seconds`. For example, 4,000 Seals/s at eight Seals per packet and 20 ms per reply require about ten packets in flight across at least five disks. The startup log and the effective-depth gauge report the selected limit. [Physical worker](../../src/metaserver/background/physical_worker.cc) · [Benchmark history](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md)
+An initial estimate is `target Seals/s ÷ mean Seals per packet × mean packet latency in seconds`. For example, 4,000 Seals/s at eight Seals per packet and 20 ms per reply require about ten packets in flight across at least five disks. The startup log and the effective-depth gauge report the selected limit. [Physical worker](../../src/metaserver/background/physical_worker.cc) · Benchmark history (historical, `v2.0.2:docs/benchmarks/metaserver.md`)
 
 ### Sizing a single MS
 
@@ -350,7 +350,7 @@ eligible physical, Session-expiry and GC tasks return to their baseline across t
 The `last_due_page_age_microseconds` metric samples a scanned page. For the oldest outstanding
 task, use the first due row in the queue's indexed order. An unexpired lease or a future GC deadline
 can legitimately leave a row in the table.
-[Measured rates and the 100-host sizing model](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#single-ms-disk-budget)
+Measured rates and the 100-host sizing model (historical, `v2.0.2:docs/benchmarks/metaserver.md#single-ms-disk-budget`)
 
 For example, set the psql variable `cluster_id` to the deployed cluster and sample this
 query at a low frequency. It returns the age in seconds of the oldest eligible Session-expiry job,
@@ -619,4 +619,4 @@ After a confirmed commit and release of the database connection, MS writes each 
 
 A rollback, a discarded savepoint or an absent key emits no removal. Loss of the commit acknowledgement or a crash between commit and logging can leave a gap. The database stores replay decisions, physical work and Seal evidence. Log retention and collection use the normal MS process log pipeline. [Commit boundary](../../src/metaserver/sql/store.cc) · [Log format](../../src/metaserver/metadata_audit.cc)
 
-The `kytestore_metaserver metrics` command reports candidate outcomes, GC errors, elapsed time and the oldest sampled due age. The collector also emits rate-limited progress summaries. [Collector](../../src/metaserver/metadata_gc.cc) · [Historical GC measurements](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#schema11-gc)
+The `kytestore_metaserver metrics` command reports candidate outcomes, GC errors, elapsed time and the oldest sampled due age. The collector also emits rate-limited progress summaries. [Collector](../../src/metaserver/metadata_gc.cc) · Historical GC measurements (historical, `v2.0.2:docs/benchmarks/metaserver.md#schema11-gc`)

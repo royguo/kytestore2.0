@@ -50,6 +50,7 @@ class Reader {
   IOStatus MultiRead(rocksdb::FSReadRequest* requests, size_t count) const {
     std::array<kytestore::BlobReadRange, KYTESTORE_BLOB_MAX_READ_RANGES> ranges;
     constexpr auto untouched = std::numeric_limits<size_t>::max();
+    const auto* first = requests;
     while (count) {
       size_t batch = 0, bytes = 0;
       while (batch < count && batch < ranges.size() && requests[batch].len <= kMaxIo - bytes) {
@@ -64,11 +65,17 @@ class Reader {
         batch = 1;
       } else {
         auto overall = handle_.MultiPRead(ranges.data(), batch);
-        if (!overall.ok() && ranges[0].bytes_read == untouched) return ToIO(overall, "MultiPRead admission");
+        // A global error makes RocksDB discard every result, including those from completed batches.
+        const bool rejected = !overall.ok() && ranges[0].bytes_read == untouched;
+        if (rejected && requests == first) return ToIO(overall, "MultiPRead admission");
         for (size_t i = 0; i < batch; ++i) {
           auto& r = requests[i];
           const auto& range = ranges[i];
           r.result = {};
+          if (rejected) {
+            r.status = ToIO(overall, "MultiPRead admission");
+            continue;
+          }
           r.status = ToIO({range.status.code, {}, range.status.cause_code}, "MultiPRead range");
           if (r.status.ok())
             r.result = Slice(r.scratch, range.bytes_read);

@@ -16,7 +16,7 @@ Logical data page 0 starts at physical page 1. Each data page holds up to 4,082 
 ```text
 page_index       = user_offset / 4082
 blob_byte_offset = (1 + page_index) * 4096 + 14 + user_offset % 4082
-page_crc32c      = CRC32C(LE64(7) || LE64(chunk_id) || LE64(unique_id)
+page_crc32c      = CRC32C(LE64(8) || LE64(chunk_id) || LE64(unique_id)
                           || LE64(page_index) || page[4:4096])
 ```
 

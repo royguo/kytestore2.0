@@ -38,7 +38,7 @@ class Catalog {
   IOStatus CollectPrefix(const std::string& prefix);
   kytestore::Sdk sdk_;     // Independent public SDK instance for this DB or maintenance session.
   std::string root_;       // Versioned Blob name prefix ending in a slash.
-  uint16_t replicas_ = 0;  // Number of data copies for newly created files.
+  uint16_t replicas_ = 0;  // Copies for new file, directory and registration Blobs.
   uint16_t namespace_id_ = KYTESTORE_DEFAULT_NAMESPACE_ID;  // Resolved ID for this DB and its registrations.
   std::string registration_;                                // Relative binding owned until Leave.
   kytestore::BlobId identity_{};       // Prevents a late cleanup from removing another owner's binding.
