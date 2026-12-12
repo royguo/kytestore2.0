@@ -102,6 +102,10 @@ bin/kyte-rocksdb-admin "$RS_SEEDS" "$DB_DIRECTORY" inspect ldb get order-42
 
 For a local RocksDB directory, the standalone `bin/ldb`, `bin/sst_dump` and `bin/db_bench` accept their upstream options. Use a dedicated scratch directory for local write benchmarks such as `fillseq`, which can recreate the selected database. [Operator commands](../../plugin/rocksdb/README.md#operator-tools)
 
+## Check recovery after a storage error
+
+The Primary uses RocksDB's default point-in-time WAL recovery. A checksum error during recovery can stop replay at an earlier sequence even when open succeeds. If storage reports WAL corruption, fence writers, preserve the original files and investigate before reopening the Primary. Do not run the offline collector while diagnosing a suspected rollback. Compare the recovered data with a commit marker kept outside this database before resuming writes.
+
 ## Handle a busy directory and reclaim retired files
 
 Run `bin/kyte-rocksdb-admin "$RS_SEEDS" "$DB_DIRECTORY" owners` to list registration names and their exact Blob IDs. After the example and all inspections close, an empty listing is expected. If a new Primary receives `Busy`, check for an existing Primary or an offline collector. A crashed process can leave its registration behind. Stop or fence the original process before using `release-fenced` with the recorded name and ID. [Fenced recovery procedure](../../plugin/rocksdb/README.md#file-lifetime-and-recovery)

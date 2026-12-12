@@ -20,6 +20,8 @@ RS and MS use a committed clock per cluster for lease and task expiry. A publish
 
 A sequenced disk heartbeat reads the disk record, role marker and cluster clock in parallel at one fresh FDB snapshot. A new heartbeat updates one disk key and waits for commit. An identical replay returns the remaining lease without extending it. The disk read fences concurrent changes to ownership, policy and heartbeat sequence. First registration also maintains the node and endpoint indexes. [FDB disk registry](../../src/metastore/fdb/registry.cc)
 
+Restore the FoundationDB catalog and its ID allocator counters from the same consistent backup. The fast Create path relies on reserved Blob IDs being unique. Restoring an older counter alongside newer Blob records can reuse an ID and overwrite an existing record. Keep writers stopped until the allocator state has been verified.
+
 A Blob name belongs to one business namespace. MS can reuse an observed empty name interval only for that namespace at the observed FDB read version. A concurrent insertion by another MS invalidates the exact-key conflict check. Outside the interval, MS reads the requested key. Operation IDs and their receipts span all namespaces in the physical cluster.
 
 Size Blob creation by successful acknowledgements per second from one SDK with concurrent callers. Measure fresh ordered names and randomly scattered names in a populated namespace, then verify every accepted binding. [Single-SDK benchmark](../../tools/bench_tool/README.md#single-sdk-blob-creation-throughput)
