@@ -243,8 +243,8 @@ class LocalChunkStore {
   LocalChunkStore& operator=(const LocalChunkStore&) = delete;
   LocalChunkStore(LocalChunkStore&&) = delete;
   LocalChunkStore& operator=(LocalChunkStore&&) = delete;
-  // Called only by a writer waiting for pre-existing disk tail reads.
-  // Must yield the owner coroutine without migrating it or blocking the OS thread.
+  // Tail and reader drains, journal waits, checksum work and repair throttling share these callbacks.
+  // Suspend the calling coroutine without migrating it or blocking the owner OS thread.
   void SetCooperativeYield(void (*yield)(), void (*sleep)(uint64_t) = nullptr) noexcept {
     cooperative_yield_ = yield;
     bandwidth_.SetWait(sleep, yield);
@@ -309,12 +309,12 @@ class LocalChunkStore {
   friend class ChunkScrubber;
   ChunkRepairOptions repair_options_;
   RepairBandwidth bandwidth_;
-  // Intrusive owner-local list. Normal writes allocate nothing; only repair admission scans it.
+  // Intrusive owner-local list. Lifecycle and repair operations check for active mutations across yields.
   struct Mutation {
     LocalChunkStore& store;        // Catalog receiving this mutation.
     uint64_t id;                   // Logical Chunk whose record is changing.
-    Mutation* next;                // Proposed record state.
-    Mutation* previous = nullptr;  // Previously installed record state.
+    Mutation* next;                // Next older active mutation on this owner.
+    Mutation* previous = nullptr;  // Next newer active mutation, or null at the head.
     Mutation(LocalChunkStore& store, uint64_t id) : store(store), id(id), next(store.mutations_) {
       if (next) next->previous = this;
       store.mutations_ = this;

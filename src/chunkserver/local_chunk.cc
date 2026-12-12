@@ -891,6 +891,7 @@ Result LocalChunkStore::RetryRecovery(uint64_t id) try {
     ~Guard() { id.reset(); }
   } guard{recovering_id_};
   // Keep the published Broken state throughout physical inspection and journal sync.
+  const auto prior_read_limit = state.read_limit;
   const auto target = state.status.HealthyStatus();
   state.SetStatus(target);
   state.recheck_pending = false;
@@ -900,7 +901,10 @@ Result LocalChunkStore::RetryRecovery(uint64_t id) try {
       id, state, stats, retryable_io,
       state.pending_write || state.NeedsSeal() ? ChunkInspection::Scrub : ChunkInspection::Recover);
   if (!result.ok()) return result;
-  if (!IsBroken(state.status)) {
+  if (IsBroken(state.status)) {
+    // Replay only allows a wider read range after a successful recheck restores a healthy replica.
+    state.LimitReads(prior_read_limit);
+  } else {
     // A previous attempt may have cleared a torn suffix but failed its flush.
     // Even a clean re-read must pass a storage barrier before we reopen the object.
     result = fs_.SyncCreated(state.Object(id));
@@ -1285,6 +1289,8 @@ Result LocalChunkStore::FinalizeSeal(uint64_t id, uint64_t uid, SealTarget targe
   if (state.target == target && IsBroken(state.status))
     return {Code::kSealNeedsRepair, "seal decision retained for repair"};
   if (!state.target.revision) {
+    // A second pending recheck is not a valid journal transition. Retry new decisions after inspection.
+    if (state.recheck_pending) return {Code::kBusy, "local IO inspection pending"};
     result = lifecycle_->AdmitChange();
     if (!result.ok()) return result;
     if (state.status.health == ReplicaHealth::Healthy && state.pending_write && state.pending_end &&
