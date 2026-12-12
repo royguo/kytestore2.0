@@ -170,7 +170,34 @@ static void CheckSerialWindow(EcLayout ec, size_t expected_snapshots) {
   if (ec.data_units == 8) assert(sent == 2326811);
 }
 
+static void AppendAdmission() {
+  using Planner = blob::BlobWritePlanner;
+  kytestore_append_info_t info{};
+  info.observed_eof = info.assigned_offset = UINT64_MAX;
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 0));  // Local overload, no verified receipt.
+  info.server_replied = 1;
+  assert(Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 0) == 1000);
+  assert(Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 4) == 16000);
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 5));
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, UINT32_MAX));
+  for (auto code : {KYTESTORE_OK, KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_IO_TIMEOUT, KYTESTORE_NO_SPACE})
+    assert(!Planner::AdmissionBackoffUs(code, info, 0));
+  info.cause_code = KYTESTORE_BUSY;
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_OUTCOME_UNKNOWN, info, 0));
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 0));
+  info.cause_code = 0;
+  info.unique_id = 42;
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 0));
+  info.unique_id = 0;
+  info.observed_eof = 0;
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 0));
+  info.observed_eof = UINT64_MAX;
+  info.assigned_offset = 0;
+  assert(!Planner::AdmissionBackoffUs(KYTESTORE_BUSY, info, 0));
+}
+
 int Entry(int, char**) {
+  AppendAdmission();
   CheckOutstandingStripes();
   // Inputs are bytes ready inside the current group, including any final partial stripe.
   using Planner = blob::BlobWritePlanner;
