@@ -21,7 +21,7 @@ The [peer runtime](../../src/sdk/peer/runtime.cc) checks the physical cluster, b
 
 The [outbound pool](../../src/sdk/peer/pool.cc) owns reusable sockets independently of RS, MS and CS connections. Total and per-destination limits bound concurrent calls. Saturation returns BUSY. The [listener](../../src/sdk/peer/listener.cc) uses one-shot epoll readiness, bounded workers and an independent inbound limit. Idle sockets release their slots. Each versioned, length-delimited response matches one request ID. After a possible send, a timeout or broken stream returns OUTCOME_UNKNOWN and closes the socket. A plugin that chooses to retry a mutation needs its own idempotency mechanism.
 
-Handlers can run concurrently. The application quiesces outbound calls before closing a peer and keeps its callback context alive until close returns. The runtime joins its handlers, renewer and best-effort departure. RS expires abandoned members independently. The [SDK test](../../tests/ut/sdk/peer_connection_test.cc) uses real TCP sockets with Cache disabled, checking binary payloads, routing isolation, pool saturation, idle reclamation, lost replies, graceful departure and lease expiry.
+Handlers can run concurrently. The application quiesces outbound calls before closing a peer and keeps its callback context alive until close returns. The runtime joins its handlers, renewer and best-effort departure. RS expires abandoned members independently. The [SDK test](../../tests/ut/sdk/peer_connection_test.cc) uses real TCP sockets with plugins disabled, checking binary payloads, routing isolation, pool saturation, idle reclamation, lost replies, graceful departure and lease expiry.
 
 ## RootServer plugin topology
 
@@ -35,7 +35,7 @@ The [public topology facade](../../include/kytestore/cpp/topology.h) exposes Joi
 
 The [SQL fault test](../../tests/ut/rootserver/plugin_topology_sql_test.cc) forces a serialization failure during commit and exercises receipt, lease and member corruption. A damaged row fails the snapshot with `CORRUPTION`. An RS still checking its schema reports an endpoint-scoped error so another ready RS can be tried.
 
-The [two-provider contract](../../tests/ut/common/plugin_topology_contract.h) reads and writes through two independent RS store handles. The [socket test](../../tests/ut/sdk/plugin_topology_test.cc) exercises the public SDK with Cache disabled, namespace isolation, writer succession, shard vacancies and renewal replay.
+The [two-provider contract](../../tests/ut/common/plugin_topology_contract.h) reads and writes through two independent RS store handles. The [socket test](../../tests/ut/sdk/plugin_topology_test.cc) exercises the public SDK with plugins disabled, namespace isolation, writer succession, shard vacancies and renewal replay.
 
 ## Resource ownership and atomic transfers
 

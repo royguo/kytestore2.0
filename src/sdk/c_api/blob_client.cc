@@ -7,7 +7,7 @@
 #include "common/system_util.h"
 #include "kytestore/c/blob.h"
 #include "kytestore/c/io_limits.h"
-#include "metaserver/blob_validation.h"
+#include "metaserver/blob_usage.h"
 #include "rootserver/membership.h"
 #include "sdk/c_api/client_handle.h"
 #include "sdk/core/blob_directory.h"
@@ -399,12 +399,43 @@ kytestore_blob_status_t kytestore_blob_namespace_rename(kytestore_blob_client_t*
 kytestore_blob_status_t kytestore_blob_namespace_soft_delete(kytestore_blob_client_t* client, uint16_t id) {
   return BlobClient::NamespaceMutation(client, kyte::protocol::MetaIoWire::Op::SoftDeleteNamespace, id);
 }
-kytestore_blob_status_t kytestore_blob_namespace_usage(kytestore_blob_client_t* client, uint16_t,
+kytestore_blob_status_t kytestore_blob_estimate_usage(const kytestore_blob_stat_t* stat,
+                                                      kytestore_namespace_usage_t* usage) {
+  if (!stat || !usage) return BlobClient::Invalid;
+  kytestore::NamespaceUsage estimate;
+  if (!kyte::meta::BlobUsage::Estimate(stat->first_valid_offset, stat->used_size_bytes,
+                                       static_cast<kytestore::ReplicaType>(stat->replica_type), stat->replica_count,
+                                       stat->ec, estimate))
+    return BlobClient::Invalid;
+  *usage = {estimate.logical_bytes, estimate.physical_bytes};
+  return BlobClient::Ok;
+}
+
+kytestore_blob_status_t kytestore_blob_namespace_usage(kytestore_blob_client_t* client, uint16_t id,
                                                        kytestore_namespace_usage_t* usage) {
   if (!usage) return BlobClient::Invalid;
   if (!client) return BlobClient::Closed;
-  // The service has no aggregate yet. Do not scan names or report unknown usage as zero.
-  return {KYTESTORE_UNSUPPORTED, 0};
+  return BlobClient::Guard([&]() -> kytestore_blob_status_t {
+    using namespace kytestore::blob;
+    auto& directory = client->runtime->directory;
+    BlobDeadline scope(BlobDeadline::Current().Capped(directory.TimeoutUs()));
+    const auto ns = kytestore::ResolveNamespaceId(id);
+    kytestore::NamespaceUsage total;
+    uint64_t after = 0;
+    do {
+      kyte::meta::NamespaceUsagePage page;
+      auto s = directory.Request(kyte::protocol::MetaIoWire::Op::NamespaceUsage, {}, page, ns, after);
+      if (!s.ok()) return BlobClient::Public(s);
+      if ((page.next && (page.next <= after || page.next >= kytestore::kMaxBlobSequence)) ||
+          page.usage.physical_bytes < page.usage.logical_bytes)
+        return {KYTESTORE_PROTOCOL_ERROR, 0};
+      if (!kyte::meta::BlobUsage::Add(total, page.usage)) return {KYTESTORE_OUT_OF_RANGE, 0};
+      after = page.next;
+    } while (after);
+    // Never expose a partial result after a failed or malformed continuation.
+    *usage = {total.logical_bytes, total.physical_bytes};
+    return BlobClient::Ok;
+  });
 }
 kytestore_blob_status_t kytestore_blob_namespace_list(kytestore_blob_client_t* client, uint16_t after, uint32_t limit,
                                                       kytestore_namespace_t* entries, uint32_t* count, uint8_t* more) {

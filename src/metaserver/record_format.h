@@ -42,6 +42,8 @@ class RecordFormat {
         Invalid();
     } else if constexpr (std::is_same_v<U, kytestore::NamespacePage>)
       io(v.entries, v.has_more);
+    else if constexpr (std::is_same_v<U, NamespaceUsagePage>)
+      io(v.usage.logical_bytes, v.usage.physical_bytes, v.next);
     else if constexpr (std::is_same_v<U, OfflineScanRecord>)
       io(v.generation, v.after, v.blob, v.disk_batch, v.writers, v.ceiling, v.ceiling_blob, v.due_us);
     else if constexpr (std::is_same_v<U, CreationKeyRecord>)

@@ -1,0 +1,60 @@
+#pragma once
+
+#include <map>
+#include <mutex>
+
+#include "bucket/store.h"
+#include "kytestore/cpp/sdk.h"
+
+namespace kytestore::kitecache {
+class Ownership;
+class BlobFileSystem;
+// CURRENT identifies a single native RocksDB MANIFEST shared by both column families.
+// Each live SST or BlobDB value file has one immutable Blob binding. The MANIFEST bytes are stored inline.
+struct FileDirectory {
+  struct Entry {
+    bool operator==(const Entry&) const = default;
+    uint64_t token = 0;   // Random immutable object name within this bucket, unrelated to the access order.
+    uint64_t bytes = 0;   // Native file size before any EC stripe padding.
+    bool policy = false;  // Policy CF table on the fixed three-replica layout. Never set on a value file.
+  };
+  std::map<std::string, Entry> entries;  // Native .sst or .blob basename to its remote file.
+  std::string current;                   // Native MANIFEST basename without the newline in CURRENT.
+  std::string manifest;                  // Complete committed prefix at the size reported by RocksDB.
+
+  static constexpr size_t kMaxBytes = 64u << 20;
+  Status Encode(std::string_view identity, std::string& bytes) const;
+  Status Decode(std::string_view identity, std::string_view bytes);
+};
+
+// Only the shard controller reads or replaces the published directory. The filesystem serves engine threads.
+class RemoteFiles {
+ public:
+  RemoteFiles(const Sdk& sdk, const KiteCacheOptions& options, std::string identity, uint32_t bucket);
+  Status Prepare(BucketStore& store, BlobId head = {});
+  Status Publish(BucketStore& store, Ownership& ownership, bool replace = false);
+  NamespaceUsage Usage() const;
+  bool Retired() const;
+  bool Collect(const Ownership& ownership) const;
+
+ private:
+  Status ReadDirectory(BlobId head, FileDirectory& files, uint64_t& bytes) const;
+  Status Measure(const FileDirectory&, uint64_t directory_bytes, NamespaceUsage&) const;
+  void Install(FileDirectory&, NamespaceUsage);
+  Status WriteDirectory(std::string_view bytes, BlobId& next) const;
+  Status Capture(BucketStore& store, FileDirectory& files) const;
+
+  const Sdk& sdk_;                      // Borrowed from the KiteCache instance.
+  const BlobCreateOptions native_;      // Protection for data SST and BlobDB files, independent of the current writer.
+  const std::string identity_;          // Immutable cache descriptor ID and bucket number.
+  const uint32_t bucket_;               // Slot within the shared shard grant.
+  const std::string prefix_;            // Private prefix with a trailing slash, shared by this bucket's files.
+  std::shared_ptr<BlobFileSystem> fs_;  // Private native file bindings for this open DB.
+  mutable std::mutex usage_mutex_;      // Protects the two published counters, never held across Blob calls.
+  NamespaceUsage usage_;                // Only immutable files reachable from the last confirmed bucket head.
+  std::map<std::string, FileDirectory::Entry>
+      entries_;               // Last confirmed directory, protected even after native unlink.
+  std::string manifest_;      // Last confirmed MANIFEST basename. New versions append or roll to a new name.
+  size_t manifest_size_ = 0;  // Committed prefix length, including edits that only move files between levels.
+};
+}  // namespace kytestore::kitecache

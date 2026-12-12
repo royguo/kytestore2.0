@@ -162,6 +162,14 @@ class Cluster:
                     if ("127.0.0.1", self.ports[role]) not in call(self.ports["rs"], ["DISCOVER", "", 0, 64])[7]:
                         time.sleep(.05)
                         continue
+                    # Discovery can still list the previous process at this address. The new MS binds
+                    # before its first store health check. Probe that specific listener before resuming IO.
+                    ready = subprocess.run([self.build / "kytestore_metaserver", "metrics", self.seeds,
+                                            f"--endpoint=127.0.0.1:{self.ports[role]}"],
+                                           env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+                    if ready.returncode:
+                        time.sleep(.05)
+                        continue
                 else:
                     identity = match.groups()
                     if self.ids.setdefault(role, identity) != identity:

@@ -47,7 +47,8 @@ class MetaIoWire {
     ListNamespaces,
     ChangeLease,
     InspectLease,
-    ChangeLeaseHeads  // Bind an ordered batch of slots or publish one under a named lease.
+    ChangeLeaseHeads,  // Bind an ordered batch of slots or publish one under a named lease.
+    NamespaceUsage     // Namespace ID and exclusive sequence cursor. Read-only aggregate over a bounded ID range.
   };
   struct Header {
     Op op{};                  // Metadata data-path opcode.
@@ -62,13 +63,14 @@ class MetaIoWire {
   static bool CatalogWithoutBlobId(Op op) {
     return op == Op::ListBlobs || op == Op::CreateNamespace || op == Op::RenameNamespace ||
            op == Op::SoftDeleteNamespace || op == Op::ListNamespaces || op == Op::ChangeLease ||
-           op == Op::InspectLease || op == Op::ChangeLeaseHeads;
+           op == Op::InspectLease || op == Op::ChangeLeaseHeads || op == Op::NamespaceUsage;
   }
   static bool Mutation(Op op) {
-    return op != Op::InspectLease && op != Op::AcquireOperationIssuer && op != Op::ListNamespaces &&
-           op != Op::GetTailCutGuard && op != Op::MaintenanceMetrics && op != Op::RepairTopology && op != Op::Checkin &&
-           op != Op::Renew && op != Op::OpenRead && op != Op::GetChunks && op != Op::Stat && op != Op::ListNames &&
-           op != Op::QueryOperation && op != Op::ConfirmSync && op != Op::RefreshReadMap && op != Op::ListBlobs;
+    return op != Op::NamespaceUsage && op != Op::InspectLease && op != Op::AcquireOperationIssuer &&
+           op != Op::ListNamespaces && op != Op::GetTailCutGuard && op != Op::MaintenanceMetrics &&
+           op != Op::RepairTopology && op != Op::Checkin && op != Op::Renew && op != Op::OpenRead &&
+           op != Op::GetChunks && op != Op::Stat && op != Op::ListNames && op != Op::QueryOperation &&
+           op != Op::ConfirmSync && op != Op::RefreshReadMap && op != Op::ListBlobs;
   }
   static bool Matches(const ControlFrame::Frame& frame);
   static void Encode(Header, std::string_view, ControlFrame::Frame&);

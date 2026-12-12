@@ -6,6 +6,7 @@
 #include <array>
 #include <cstring>
 
+#include "blob_backoff.h"
 #include "blob_write_planner.h"
 #include "common/append_dispatch_probe.h"
 #include "common/log.h"
@@ -413,6 +414,13 @@ Status BlobIo::WritePart(std::string_view& bytes, unsigned stripes, bool& redo_f
     KYTE_APPEND_PROBE(ec, Issue, slot.unit_chunk_id, offset, plan_.key.chunk_id, t.confirmed_length, i,
                       physical_length);
     auto r = AppendColumn(i, offset, data[i], subsequent);
+    // A single CS can refuse admission while the other replicas already have their receipts.
+    // Retry only that unit at its original offset, before the wave can become ambiguous.
+    for (unsigned attempt = 0; r.code == KYTESTORE_BUSY; ++attempt) {
+      auto delay = BlobWritePlanner::AdmissionBackoffUs(r.code, r.info, attempt);
+      if (!WaitForBlobRetry(delay) || !CheckLease().ok()) break;
+      r = AppendColumn(i, offset, data[i], subsequent);
+    }
     KYTE_APPEND_PROBE(ec, Returned, slot.unit_chunk_id, offset, r.code, 0, 0, 0);
     if (!r.ok()) {
       // A local deadline, explicit server refusal or media error cannot establish a transport outage.

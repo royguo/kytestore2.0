@@ -29,7 +29,7 @@ list(SORT blob_exports)
 set(expected_blob_exports
   append append_with_timeout apply_assignments change_lease change_lease_heads client_init client_init_from_file client_init_with_cache_options
   client_init_with_io_options client_init_with_rdma_params client_init_with_transport client_release close create
-  delete ftruncate handle_release hard_link id_format id_parse inspect_lease list list_in_namespace list_names lookup_id
+  delete estimate_usage ftruncate handle_release hard_link id_format id_parse inspect_lease list list_in_namespace list_names lookup_id
   lookup_id_in_namespace metrics_text multipread multipread_with_timeout namespace_create namespace_list
   namespace_rename namespace_soft_delete namespace_usage open peer_bytes_free peer_cached_writers peer_call peer_close
   peer_info peer_open peer_open_background peer_reply_set peer_validate_options pread pread_with_timeout
@@ -45,7 +45,7 @@ foreach(binary IN ITEMS BLOB_SDK METASERVER ROOTSERVER)
     continue()
   endif()
   execute_process(COMMAND "${NM}" -C --defined-only "${${binary}}" RESULT_VARIABLE code OUTPUT_VARIABLE internals)
-  if(NOT code EQUAL 0 OR internals MATCHES "kytestore::cache::|kytestore_cache_engine::|kytestore_rocksdb::")
+  if(NOT code EQUAL 0 OR internals MATCHES "kytestore::kitecache::|kitecache_engine::|kytestore_rocksdb::")
     message(FATAL_ERROR "${binary} contains a plugin implementation or cannot be inspected")
   endif()
   if(binary STREQUAL "BLOB_SDK" AND internals MATCHES "kyte::root::(topology|resources)::(Directory::Apply|RecordCodec::Store)")

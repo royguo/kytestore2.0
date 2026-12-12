@@ -26,6 +26,13 @@ struct Call {
   control::ReplyHint* reply_hint = nullptr;  // Optional evidence for the current control RPC only.
 };
 
+// One bounded, read-only range of Blob IDs. Progress counts retired rows too.
+struct NamespaceUsagePage {
+  static constexpr size_t kRows = 256;
+  kytestore::NamespaceUsage usage;  // Live, distinct Blob totals for this page.
+  uint64_t next = 0;                // Exclusive sequence cursor within the namespace, zero on the final page.
+};
+
 struct OperationId {
   // The all-zero value is invalid. The SDK generates one ID per control mutation.
   uint64_t high = 0;  // Cluster-local issuer reserved by this SDK instance at startup.

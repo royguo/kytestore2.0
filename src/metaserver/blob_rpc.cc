@@ -200,6 +200,11 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
           s = InvokeBlobMethod<std::monostate, uint16_t>(
               r, output, [&](auto id, auto&) { return service->SoftDeleteNamespace(m, id); });
           break;
+        case Wire::Op::NamespaceUsage:
+          s = InvokeBlobMethod<NamespaceUsagePage, uint16_t, uint64_t>(r, output, [&](auto ns, auto after, auto& page) {
+            return service->ReadNamespaceUsage(call, ns, after, page);
+          });
+          break;
         case Wire::Op::ListNamespaces:
           s = InvokeBlobMethod<kytestore::NamespacePage, uint16_t, uint32_t>(
               r, output,

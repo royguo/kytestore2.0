@@ -1,0 +1,34 @@
+#pragma once
+#include <cstdint>
+#include <string_view>
+
+// Per-caller API counts exclude renewal and publication on other threads.
+struct ForegroundIo {
+  uint64_t inspections = 0;  // InspectLease calls made by the current thread.
+  uint64_t reads = 0;        // Blob PRead calls, before any internal splitting.
+  uint64_t appends = 0;      // Blob Append calls, before replica fan-out.
+  uint64_t syncs = 0;        // Explicit Blob Sync calls.
+  uint64_t mutations = 0;    // MS lease grant, renewal, release or publication.
+  uint64_t lists = 0;        // RS membership and assignment queries from this thread.
+};
+ForegroundIo TakeForegroundIo();
+struct Transfers {
+  uint64_t read_bytes;  // PRead request bytes across all threads, including recovery and engine jobs.
+  uint64_t appends;     // Append calls across all threads.
+  uint64_t syncs;       // Sync calls across all threads.
+};
+Transfers TransferCounters();
+struct ShardIo {
+  uint64_t grants;    // Named shard acquisitions since process start.
+  uint64_t renewals;  // Background renewals, independent of the number of local buckets.
+  uint64_t bindings;  // Calls to bind a batch of persistent slots.
+  uint64_t releases;  // Shard releases, including aborted handoffs.
+};
+ShardIo ShardCounters();
+
+// Count outbound attempts, including failed calls, independently of TCP connection reuse.
+uint64_t PeerCalls();
+// Arms one fault in a file transfer, publication or forwarded call from this test process.
+bool ArmFileFault(std::string_view name);
+bool WaitForBlockedSync();
+void ResumeSync();

@@ -19,7 +19,7 @@ def check_plugin_launcher(root, scratch):
     build = shutil.copy2(root / "build.sh", checkout)
     launcher = shutil.copy2(root / "build_plugins.sh", checkout)
     # This checkout has no core sources or CMake project. Discovery must work with a future driver.
-    for name in ("rocksdb", "cache", "example_v2-beta", "reserved", "invalid.name"):
+    for name in ("rocksdb", "kitecache", "example_v2-beta", "reserved", "invalid.name"):
         driver = checkout / "plugin" / name / "build.sh"
         driver.parent.mkdir(parents=True)
         driver.write_text(f'#!/bin/sh\necho "{name}"\nprintf "%s\\n" "$@"\nexit "${{DRIVER_RESULT:-0}}"\n')
@@ -34,9 +34,9 @@ def check_plugin_launcher(root, scratch):
 
     # Help and discovery work before an SDK exists. A build cannot start without one.
     for script in (build, launcher):
-        assert sorted(run(script, "--list-plugins")) == ["cache", "example_v2-beta", "rocksdb"]
-        assert run(script, "--plugin=cache", "--help") == ["cache", "--help"]
-        assert not run(script, "--plugin", "cache", code=2)
+        assert sorted(run(script, "--list-plugins")) == ["example_v2-beta", "kitecache", "rocksdb"]
+        assert run(script, "--plugin=kitecache", "--help") == ["kitecache", "--help"]
+        assert not run(script, "--plugin", "kitecache", code=2)
 
     output = checkout / "output"
     for profile in ("debug", "release"):
@@ -47,8 +47,8 @@ def check_plugin_launcher(root, scratch):
         for script in (build, launcher):
             assert run(script, "--plugin", "rocksdb", *args) == [
                 "rocksdb", "--sdk", str(sdk), "--output", str(output / "rocksdb"), *args]
-    assert run(build, "--debug", "--plugin=cache") == [
-        "cache", "--sdk", str(output / "debug/sdk"), "--output", str(output / "cache")]
+    assert run(build, "--debug", "--plugin=kitecache") == [
+        "kitecache", "--sdk", str(output / "debug/sdk"), "--output", str(output / "kitecache")]
     custom = scratch / "installed sdk"
     header = custom / "include/kytestore/c/blob.h"
     header.parent.mkdir(parents=True)
@@ -59,9 +59,9 @@ def check_plugin_launcher(root, scratch):
     assert not list(checkout.glob("build-*/"))
     assert not run(launcher, code=2)
     for args in (["--plugin"], ["--plugin", ""], ["--plugin="], ["--plugin", "object"], ["--plugin", "reserved"],
-                 ["--plugin", "../rocksdb"], ["--plugin=invalid.name"], ["--plugin=cache", "--plugin=rocksdb"],
-                 ["--plugin=cache", "--sdk", "missing"], ["--plugin=cache", "--sdk", custom, "--debug"],
-                 ["--release", "--plugin=cache", "--debug"], ["--plugin=cache", "--output"]):
+                 ["--plugin", "../rocksdb"], ["--plugin=invalid.name"], ["--plugin=kitecache", "--plugin=rocksdb"],
+                 ["--plugin=kitecache", "--sdk", "missing"], ["--plugin=kitecache", "--sdk", custom, "--debug"],
+                 ["--release", "--plugin=kitecache", "--debug"], ["--plugin=kitecache", "--output"]):
         for script in (build, launcher):
             assert not run(script, *args, code=2)
 
@@ -151,8 +151,8 @@ def check(build, scratch):
     assert not (prefix / "bin").exists() and not list(prefix.rglob("chunk_sdk.h"))
     for header in ("lease", "peer", "topology", "resource_topology"):
         assert (prefix / f"include/kytestore/c/{header}.h").is_file()
-    assert not (prefix / "include/kytestore/cache").exists() and not (prefix / "include/kytestore_rocksdb").exists()
-    assert not list(prefix.rglob("libkytestore_cache*")) and not list(prefix.rglob("libkytestore_rocksdb*"))
+    assert not (prefix / "include/kytestore/kitecache").exists() and not (prefix / "include/kytestore_rocksdb").exists()
+    assert not list(prefix.rglob("libkitecache*")) and not list(prefix.rglob("libkytestore_rocksdb*"))
     assert not (prefix / "docs").exists() and not (prefix / "aiops").exists()
     assert f'#define KYTESTORE_VERSION_STRING "{version}"' in (prefix / "include/kytestore/version.h").read_text()
     if "java" in cache.get("KYTE_BINDINGS", "").split(";"):

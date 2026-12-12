@@ -1,6 +1,4 @@
-#include <chrono>
-#include <thread>
-
+#include "blob_backoff.h"
 #include "blob_directory.h"
 #include "metaserver/arguments.h"
 
@@ -80,17 +78,9 @@ Status BlobDirectory::Sync(const kyte::meta::WriterProgress& writer, uint64_t en
 }
 
 bool BlobDirectory::WaitForDecision(uint64_t& backoff, uint64_t hint) {
-  const auto remaining = BlobDeadline::Current().Remaining();
-  if (!remaining) return false;
-  const auto delay = std::min(remaining, std::max(backoff, hint));
+  const auto delay = std::max(backoff, hint);
   backoff = std::min<uint64_t>(backoff * 2, 250'000);
-#ifdef KYTE_BLOB_DATA_CLIENT
-  if (auto* task = kytestore_io_current())
-    kytestore_io_park(task, delay);
-  else
-#endif
-    std::this_thread::sleep_for(std::chrono::microseconds(delay));
-  return !BlobDeadline::Current().Expired();
+  return WaitForBlobRetry(delay);
 }
 
 Status BlobDirectory::Await(const kyte::meta::OperationQuery& query, kyte::meta::Pending pending,

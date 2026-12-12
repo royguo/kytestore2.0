@@ -1,0 +1,5 @@
+include(CMakeFindDependencyMacro)
+find_dependency(KyteStoreClient CONFIG)
+find_dependency(Threads)
+find_dependency(Snappy CONFIG)
+include("${CMAKE_CURRENT_LIST_DIR}/KiteCacheTargets.cmake")

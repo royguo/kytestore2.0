@@ -1,4 +1,4 @@
-#include "metaserver/blob_validation.h"
+#include "metaserver/blob_usage.h"
 #include "metaserver/service.h"
 
 namespace kyte::meta {
@@ -137,6 +137,39 @@ Status Service::ListNamespaces(const Call& c, uint16_t after_id, uint32_t limit,
     return {};
   });
   if (s.ok()) out = std::move(page);
+  return s;
+}
+
+Status Service::ReadNamespaceUsage(const Call& c, uint16_t ns, uint64_t after, NamespaceUsagePage& out) {
+  ns = kytestore::ResolveNamespaceId(ns);
+  if (after >= kytestore::kMaxBlobSequence) return {KYTESTORE_INVALID_ARGUMENT, "invalid usage cursor"};
+  auto call = c;
+  if (auto s = RequireNamespace(call, ns); !s.ok()) return s;
+  // IDs are ordered within each namespace. Scan the Blob table once, independent of aliases.
+  // Never hold a transaction between pages or update counters in Create, Sync or Unlink.
+  const uint64_t base = uint64_t{ns} << KYTESTORE_BLOB_SEQUENCE_BITS;
+  const StoreKey first{Table::Blob, base | (after + 1)}, last{Table::Blob, base | kytestore::kMaxBlobSequence};
+  NamespaceUsagePage page;
+  auto s = Transact(call, Access::ReadMap, [&](Transaction& tx) -> Status {
+    page = {};
+    auto rows = tx.Range(first, last, NamespaceUsagePage::kRows + 1);
+    if (rows.size() > NamespaceUsagePage::kRows) {
+      rows.pop_back();
+      page.next = rows.back().first.owner & kytestore::kMaxBlobSequence;
+    }
+    for (const auto& [key, row] : rows) {
+      const auto& blob = std::get<BlobRecord>(row);
+      if (blob.deleted) continue;
+      const auto& v = blob.state;
+      kytestore::NamespaceUsage part;
+      if (v.blob.low != key.owner || v.blob.high != cluster_id_ ||
+          !BlobUsage::Estimate(v.first_valid_offset, v.published_end, v.replica_type, v.replica_count, v.ec, part))
+        return {KYTESTORE_CORRUPTION, "invalid Blob usage record"};
+      if (!BlobUsage::Add(page.usage, part)) return {KYTESTORE_OUT_OF_RANGE};
+    }
+    return {};
+  });
+  if (s.ok()) out = page;
   return s;
 }
 }  // namespace kyte::meta

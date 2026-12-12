@@ -5,7 +5,7 @@ SDK plugins adapt application storage interfaces to KyteStore's public Blob API.
 | Plugin name | Integration |
 | --- | --- |
 | [`rocksdb`](rocksdb/README.md) | Independently built RocksDB distribution for one Primary and multiple Secondary instances |
-| [`cache`](cache/README.md) | Namespace-isolated key-value cache with per-bucket eviction, shard leases and peer reads |
+| [`kitecache`](kitecache/README.md) | [KiteCache Plugin](../docs/guides/plugin-kitecache.md) with namespace isolation, per-bucket eviction, shard leases and transparent KV forwarding |
 | [`object`](object/README.md) | Reserved in-process object SDK for applications that address data by key |
 
 ## Build one plugin
@@ -14,12 +14,12 @@ After building the SDK with `./build.sh`, use `./build.sh --list-plugins` to lis
 
 ```sh
 ./build.sh --plugin rocksdb
-./build.sh --plugin cache
+./build.sh --plugin kitecache
 ```
 
 The launcher prefers `output/release/sdk/` and uses `output/debug/sdk/` when only debug is available. Select a profile with `--release` or `--debug`, or supply `--sdk PREFIX`. The default destination is `output/<name>/`. Use `--output DIR` for an exact destination and `--build-dir DIR` for a separate build tree. Run `./build.sh --plugin NAME --help` for driver-specific flags. `./build_plugins.sh --plugin NAME` remains available.
 
-RocksDB packages a distribution. Cache installs its library, header and CMake package. [Primary and Secondary example](rocksdb/examples/README.md)
+RocksDB packages a distribution. KiteCache installs its library, header and CMake package. [Primary and Secondary example](rocksdb/examples/README.md) · [KiteCache example](../docs/guides/plugin-kitecache.md#run-the-example)
 
 ## Add an independent driver
 

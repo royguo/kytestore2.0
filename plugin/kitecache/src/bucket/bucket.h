@@ -1,0 +1,45 @@
+#pragma once
+#include <atomic>
+#include <chrono>
+
+#include "bucket/publisher.h"
+#include "operation.h"
+
+namespace kytestore::kitecache {
+
+struct EvictionVisit {
+  Reclaimed removed;     // Committed expiry and LRU victims for this visit.
+  bool visited = false;  // True only when the local RocksDB is open.
+};
+
+// Private RocksDB and eviction budget for a single member of the active shard snapshot.
+// One shard controller owns the grant, file lifecycle and maintenance thread for all its buckets.
+class Bucket {
+ public:
+  Bucket(const Sdk&, const KiteCacheOptions&, const std::string& identity, uint32_t id, Ownership&,
+         const BucketResources&);
+  Status Prepare(bool clean);
+  // A foreground Put returns BUSY internally when it needs admission by the worker. Only the
+  // worker supplies a victim counter and may commit a pressure Put with its required removals.
+  Status Apply(Operation, std::string_view key, std::string_view value, uint64_t ttl_ms, std::string& result,
+               Reclaimed* victims = nullptr);
+  Status Maintain(std::atomic<bool>& canceled, EvictionVisit& visit);
+  Status Flush(bool manual);
+  Status Usage(BucketUsage&);
+  void Collect();
+
+ private:
+  Status CheckData(Status);
+  Status Reopen(bool replace);
+  using Clock = std::chrono::steady_clock;
+  Clock::time_point next_delete_flush_{};  // Coalesce requests to persist cold deletes on the shard thread.
+  KiteCacheOptions options_;          // This bucket's share of total capacity and the common local engine settings.
+  Ownership& ownership_;              // One shard grant covers the entire lifetime of this bucket.
+  const BucketResources& resources_;  // Shard-wide RocksDB budget, shared across private stores.
+  Publisher publisher_;               // Bound to this bucket's persistent slot.
+  std::atomic<bool> retry_restore_{false};  // Keep an unreachable head closed while the controller retries it.
+  std::mutex local_;  // Serializes KV operations and protects lazy creation and revision sampling.
+  std::unique_ptr<BucketStore>
+      store_;  // Pinned by local_ during KV calls. Only the shard controller may replace a damaged DB.
+};
+}  // namespace kytestore::kitecache

@@ -56,6 +56,7 @@ class Service final : public BlobMetadataClient, public MaintenanceClient, publi
                           std::string_view directory, std::span<const uint64_t> ids, BlobId next, std::vector<BlobId>&);
   Status InspectLease(const Call&, uint16_t ns, std::string_view name, kytestore_lease_state_t&);
   Status ListNamespaces(const Call&, uint16_t after_id, uint32_t limit, kytestore::NamespacePage&) override;
+  Status ReadNamespaceUsage(const Call&, uint16_t ns, uint64_t after, NamespaceUsagePage&) override;
   Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) override;
   Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name, RenameMode,
                     Decision<std::monostate>&) override;

@@ -97,6 +97,7 @@ void ForegroundRpcMetrics::Metrics(protocol::OpenMetricsCounters& out) const {
                                                                           "change_lease",
                                                                           "inspect_lease",
                                                                           "change_lease_heads",
+                                                                          "namespace_usage",
                                                                           "create_blob",
                                                                           "lookup_blob",
                                                                           "resolve_create"};

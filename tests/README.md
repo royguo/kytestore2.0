@@ -6,7 +6,11 @@ Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AI
 
 | Directory | Purpose | Entry point |
 |---|---|---|
-| [Cache plugin chaos](../plugin/cache/tests/chaos.py) | Concurrent initialization, crash takeover and read-only membership on local storage | `./plugin/cache/test-chaos.sh CORE_BUILD_DIR CACHE_BUILD_DIR` |
+| [KiteCache unit tests](../plugin/kitecache/tests/ut/) | Independent `kitecache_ut` binary with six CTest suites. The plugin driver builds and runs it. | `./build.sh --plugin kitecache` |
+| [KiteCache recovery](../plugin/kitecache/tests/chaos/recovery_chaos.py) | Delete a real single-replica Chunk on a private disk, lose referenced files and interrupt publication while a sibling serves | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR --recovery` |
+| [KiteCache plugin chaos](../plugin/kitecache/tests/chaos/chaos.py) | Concurrent initialization, takeover, eviction, remote compaction and occupancy against four ChunkServers | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR` |
+| [KiteCache writer forwarding](../plugin/kitecache/tests/chaos/forwarding_chaos.py) | Multi-writer KV routing, delayed handoff, lost replies, TTL, LRU and namespace isolation | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR --forwarding` |
+| [KiteCache large files](../plugin/kitecache/tests/chaos/usage_chaos.py) | Automatic flush of 160 MiB and cold reopen, inline and separated values. Uses four 2 GiB CS images. | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR --large-files` |
 | [ut/](ut/README.md) | Deterministic unit and integration tests | `kytestore_ut` |
 | `chaos/` | Injected faults, process crashes and recovery | The five independent targets below |
 | [../tools/bench_tool/](../tools/bench_tool/README.md) | Independent performance drivers | `chunk_bench`, `ms_bench`, `rs_bench`, `blob_bench` |

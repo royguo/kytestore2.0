@@ -21,6 +21,7 @@ class BlobCatalog {
   virtual Status RenameNamespace(const Mutation&, uint16_t id, std::string_view name) = 0;
   virtual Status SoftDeleteNamespace(const Mutation&, uint16_t id) = 0;
   virtual Status ListNamespaces(const Call&, uint16_t after_id, uint32_t limit, kytestore::NamespacePage&) = 0;
+  virtual Status ReadNamespaceUsage(const Call&, uint16_t ns, uint64_t after, NamespaceUsagePage&) = 0;
   virtual Status HardLinkBlob(const Mutation&, BlobId, std::string_view new_name) = 0;
   virtual Status RenameBlob(const Mutation&, BlobId, std::string_view old_name, std::string_view new_name, RenameMode,
                             Decision<std::monostate>&) = 0;

@@ -232,10 +232,15 @@ static void CatalogContract(uint16_t root_port) {
   assert(sdk.InspectLease(1, "catalog/head", observed).ok() && !observed.owner && observed.head.low == id.low);
   assert(sdk.PublishLeaseHead(1, "catalog/head", lease, id).code == KYTESTORE_CONFLICT);
   assert(sdk.LookupBlobId(name, found, 81).code == KYTESTORE_NAMESPACE_NOT_FOUND);
+  NamespaceUsage estimate{11, 12};
+  assert(sdk.GetNamespaceUsage(81, estimate).code == KYTESTORE_NAMESPACE_NOT_FOUND);
+  assert(estimate.logical_bytes == 11 && estimate.physical_bytes == 12);
+  assert(sdk.GetNamespaceUsage(0, estimate).ok() && !estimate.logical_bytes && !estimate.physical_bytes);
   assert(sdk.CreateNamespace(81, "retail", "order history").ok());
   assert(sdk.CreateNamespace(81, "name-collision").code == KYTESTORE_ALREADY_EXISTS);
   assert(sdk.RenameNamespace(81, "sales").ok());
   assert(sdk.SoftDeleteNamespace(81).ok());
+  assert(sdk.GetNamespaceUsage(81, estimate).ok() && !estimate.logical_bytes && !estimate.physical_bytes);
   NamespacePage registry;
   assert(sdk.ListNamespaces(0, 1, registry).ok() && registry.entries.size() == 1 && registry.has_more);
   assert(sdk.ListNamespaces(1, 1, registry).ok() && registry.entries.size() == 1 && !registry.has_more);

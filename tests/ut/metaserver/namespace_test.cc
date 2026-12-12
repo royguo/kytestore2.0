@@ -8,7 +8,52 @@
 namespace kytestore::tests::metaserver_service {
 using namespace meta_fixture;
 
+static void UsagePages() {
+  Fixture f;
+  NamespaceUsagePage page;
+  assert(f.a->ReadNamespaceUsage(f.call, 99, 0, page).code == KYTESTORE_NAMESPACE_NOT_FOUND);
+  assert(f.a->ReadNamespaceUsage(f.call, 1, kMaxBlobSequence, page).code == KYTESTORE_INVALID_ARGUMENT);
+  RequireCatalogSuccess(f.a->ReadNamespaceUsage(f.call, 0, 0, page));
+  assert(!page.next && !page.usage.logical_bytes && !page.usage.physical_bytes);
+  // The last namespace's range ends at UINT64_MAX. A retired row still advances pagination,
+  // while a Blob with multiple names appears exactly once.
+  constexpr auto ns = UINT16_MAX;
+  constexpr uint64_t base = uint64_t{ns} << KYTESTORE_BLOB_SEQUENCE_BITS;
+  RequireCatalogSuccess(f.a->CreateNamespace(f.Mut(), ns, "usage", {}));
+  RequireCatalogSuccess(f.a->SoftDeleteNamespace(f.Mut(), ns));
+  RequireCatalogSuccess(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    for (uint64_t i = 1; i <= NamespaceUsagePage::kRows + 1; ++i) {
+      BlobRecord b;
+      b.state.blob = {f.call.cluster_id, base | (i <= NamespaceUsagePage::kRows ? i : kMaxBlobSequence)};
+      b.state.replica_count = 3;
+      b.state.capacity_bytes = 1u << 30;
+      b.state.published_end = 4090;
+      b.state.first_valid_offset = 89;
+      b.deleted = i == NamespaceUsagePage::kRows;
+      b.state.link_count = b.deleted ? 0 : 2;
+      tx.Put({Table::Blob, b.state.blob.low}, b);
+    }
+    return {};
+  }));
+  RequireCatalogSuccess(f.b->ReadNamespaceUsage(f.call, ns, 0, page));
+  assert(page.next == NamespaceUsagePage::kRows);
+  assert(page.usage.logical_bytes == (NamespaceUsagePage::kRows - 1) * 4001);
+  assert(page.usage.physical_bytes == (NamespaceUsagePage::kRows - 1) * 3 * 4096);
+  RequireCatalogSuccess(f.b->ReadNamespaceUsage(f.call, ns, page.next, page));
+  assert(!page.next && page.usage.logical_bytes == 4001 && page.usage.physical_bytes == 3 * 4096);
+  RequireCatalogSuccess(f.b->ReadNamespaceUsage(f.call, 1, 0, page));
+  assert(!page.next && !page.usage.logical_bytes);
+  RequireCatalogSuccess(f.store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    auto row = tx.Required<BlobRecord>({Table::Blob, base | 1});
+    row.state.first_valid_offset = 5000;
+    tx.Put({Table::Blob, base | 1}, row);
+    return {};
+  }));
+  assert(f.b->ReadNamespaceUsage(f.call, ns, 0, page).code == KYTESTORE_CORRUPTION);
+}
+
 void NamespaceContract(Fixture& f) {
+  UsagePages();
   NamespacePage page;
   auto list = [&](uint16_t after, uint32_t limit) {
     RequireCatalogSuccess(f.b->ListNamespaces(f.call, after, limit, page));
