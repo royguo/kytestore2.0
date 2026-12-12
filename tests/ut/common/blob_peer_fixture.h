@@ -40,7 +40,8 @@ enum class Fault {
   NameCollision,
   UnknownCreateCommit,
   BadMapRefresh,
-  MissingDiskRoute
+  MissingDiskRoute,
+  UnlinkRace
 };
 // Independently scripted disk endpoints and one serialized metadata peer.
 // The optional hook runs after the peer has received and validated the entire append payload.

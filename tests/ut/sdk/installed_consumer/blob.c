@@ -58,6 +58,15 @@ int main(void) {
   assert(!stat.link_count && !stat.first_valid_offset);
   assert(kytestore_blob_hard_link(client, object, name).code == KYTESTORE_UNAVAILABLE);
   assert(kytestore_blob_unlink(client, object, name).code == KYTESTORE_UNAVAILABLE);
+  kytestore_blob_unlink_result_t removed = {.unlinked = 1};
+  assert(kytestore_blob_unlink_by_prefix(client, 1, name, NULL, NULL).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_blob_unlink_by_prefix(NULL, 1, name, NULL, &removed).code == KYTESTORE_CLOSED);
+  assert(!removed.unlinked && !removed.has_more);
+  assert(kytestore_blob_unlink_by_prefix(client, 1, name, NULL, &removed).code == KYTESTORE_UNAVAILABLE);
+  assert(removed.has_more && !removed.next_after.size);
+  kytestore_blob_unlink_options_t cleanup = {.after_name = {NULL, 1}};
+  assert(kytestore_blob_unlink_by_prefix(client, 1, name, &cleanup, &removed).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(!removed.has_more);
   kytestore_blob_name_entry_t slots[1];
   uint32_t names = 8;
   uint8_t more = 1;

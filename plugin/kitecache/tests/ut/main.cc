@@ -15,6 +15,7 @@ int main(int argc, char** argv) {
     ran = true;
   };
   run("entry", EntryTests);
+  run("house_cleaner", HouseCleanerTests);
   run("wire", WireTests);
   run("placement", PlacementTests);
   run("encoding", EncodingTests);

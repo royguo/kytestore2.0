@@ -2,6 +2,8 @@
 
 #include <map>
 #include <mutex>
+#include <optional>
+#include <unordered_set>
 
 #include "bucket/store.h"
 #include "kytestore/cpp/sdk.h"
@@ -44,7 +46,10 @@ class RemoteFiles {
   Status Publish(BucketStore& store, Ownership& ownership, bool replace = false);
   NamespaceUsage Usage() const;
   bool Retired() const;
-  bool Collect(const Ownership& ownership) const;
+  static std::string RootPrefix(const std::string& descriptor) { return "__kitecache/bucket/" + descriptor + "/"; }
+  bool MayHaveFiles(const BlobListPage& initial) const;
+  Status CollectPage(const Ownership&, bool unopened, const UnlinkOptions&, UnlinkResult&);
+  Status ConfirmEmpty() const;
 
  private:
   Status ReadDirectory(BlobId head, FileDirectory& files, uint64_t& bytes) const;
@@ -62,7 +67,9 @@ class RemoteFiles {
   mutable std::mutex usage_mutex_;      // Protects the two published counters, never held across Blob calls.
   NamespaceUsage usage_;                // Only immutable files reachable from the last confirmed bucket head.
   std::map<std::string, FileDirectory::Entry>
-      entries_;               // Last confirmed directory, protected even after native unlink.
+      entries_;  // Last confirmed directory, protected even after native unlink.
+  // Build once on the first scan after each directory install. No allocation between committing and installing a head.
+  std::optional<std::unordered_set<std::string>> retained_;  // Published paths, even after RocksDB retires a file.
   std::string manifest_;      // Last confirmed MANIFEST basename. New versions append or roll to a new name.
   size_t manifest_size_ = 0;  // Committed prefix length, including edits that only move files between levels.
 };

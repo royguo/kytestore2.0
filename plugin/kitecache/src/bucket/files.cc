@@ -17,7 +17,7 @@ RemoteFiles::RemoteFiles(const Sdk& sdk, const KiteCacheOptions& options, std::s
               .namespace_id = ResolveNamespaceId(options.namespace_id)},
       identity_(std::move(identity)),
       bucket_(bucket),
-      prefix_("__kitecache/bucket/" + identity_ + "/") {}
+      prefix_(RootPrefix(identity_)) {}
 
 NamespaceUsage RemoteFiles::Usage() const {
   std::lock_guard lock(usage_mutex_);
@@ -52,6 +52,7 @@ Status RemoteFiles::Measure(const FileDirectory& files, uint64_t directory_bytes
 }
 
 void RemoteFiles::Install(FileDirectory& files, NamespaceUsage usage) {
+  retained_.reset();
   entries_ = std::move(files.entries);
   manifest_ = std::move(files.current);
   manifest_size_ = files.manifest.size();
@@ -205,25 +206,59 @@ Status RemoteFiles::Publish(BucketStore& store, Ownership& ownership, bool repla
 
 bool RemoteFiles::Retired() const { return fs_ && fs_->Retired(); }
 
-bool RemoteFiles::Collect(const Ownership& ownership) const {
+bool RemoteFiles::MayHaveFiles(const BlobListPage& initial) const {
+  // The first ordered page can rule out all absent slots in a sparse descriptor with one List.
+  // A prefix after the page's high key still requires a private listing if there are further pages.
+  auto it = std::lower_bound(initial.entries.begin(), initial.entries.end(), prefix_,
+                             [](const BlobBinding& entry, const auto& prefix) { return entry.name < prefix; });
+  return it == initial.entries.end() ? initial.has_more : it->name.starts_with(prefix_);
+}
+
+Status RemoteFiles::ConfirmEmpty() const {
+  BlobListPage page;
+  auto s = sdk_.ListBlobs(prefix_, {}, 1, page, native_.namespace_id);
+  if (!s.ok()) return s;
+  return page.entries.empty() ? Status{} : Status{KYTESTORE_BUSY, "late file during bucket takeover"};
+}
+
+Status RemoteFiles::CollectPage(const Ownership& ownership, bool unopened, const UnlinkOptions& options,
+                                UnlinkResult& result) {
   const auto head = ownership.Head(bucket_);
-  std::unordered_set<std::string> keep;
-  for (const auto& [name, table] : entries_) keep.insert(fs_->ObjectPath(name, table));
-  std::string after;
-  for (;;) {
-    BlobListPage page;
-    if (!sdk_.ListBlobs(prefix_, after, 64, page, native_.namespace_id).ok()) return false;
-    // Validate after listing. Only unlink exact IDs observed under the current fence. Check pins
-    // after the list too, since RocksDB can start new remote outputs concurrently with GC.
-    if (!ownership.Current()) return false;
-    for (const auto& entry : page.entries) {
-      if (entry.id.low == head.low && entry.id.high == head.high) continue;
-      if (!entry.name.starts_with(prefix_) || keep.contains(entry.name) || fs_->Pinned(entry.name)) continue;
-      auto s = sdk_.UnlinkBlob(entry.id, entry.name);
-      if (!s.ok() && s.code != KYTESTORE_NOT_FOUND) return false;
-    }
-    if (!page.has_more || page.entries.empty()) return true;
-    after = page.entries.back().name;
+  if (unopened) {
+    // Admission stays closed until this call returns. An empty head alone does not exclude a live MemTable or SST.
+    if (head.low) return {KYTESTORE_CONFLICT, "cannot purge a published bucket"};
+    return sdk_.UnlinkBlobsByPrefix(native_.namespace_id, prefix_, options, result);
   }
+  if (!fs_) return {KYTESTORE_UNAVAILABLE};
+  BlobListPage page;
+  auto s = sdk_.ListBlobs(prefix_, options.after_name, options.page_size, page, native_.namespace_id);
+  if (!s.ok() || page.entries.empty()) return s;
+  if (!retained_) {
+    std::unordered_set<std::string> keep;
+    for (const auto& [name, table] : entries_) keep.insert(fs_->ObjectPath(name, table));
+    retained_.emplace(std::move(keep));
+  }
+  // The controller excludes publication. A native background job can still create a new output.
+  // Check the pins after listing and validate the grant before the first destructive operation.
+  bool checked = false;
+  for (const auto& entry : page.entries) {
+    if ((entry.id.low == head.low && entry.id.high == head.high) || retained_->contains(entry.name) ||
+        fs_->Pinned(entry.name))
+      continue;
+    if (!checked) {
+      s = options.check_page();
+      if (!s.ok()) return s;
+      checked = true;
+    }
+    if (!ownership.Live()) return {KYTESTORE_CONFLICT};
+    s = sdk_.UnlinkBlob(entry.id, entry.name);
+    if (s.ok())
+      ++result.unlinked;
+    else if (s.code != KYTESTORE_NOT_FOUND)
+      return s;
+  }
+  result.has_more = page.has_more;
+  if (page.has_more) result.next_after = std::move(page.entries.back().name);
+  return {};
 }
 }  // namespace kytestore::kitecache

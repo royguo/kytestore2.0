@@ -12,13 +12,34 @@
 namespace kytestore::chaos {
 using tests::blob_peer::DiskContract;
 using tests::blob_peer::Fault;
-constexpr std::array kFaultNames{
-    "drop_discovery",           "drop_create_ack",         "drop_read_map",         "bad_replica_crc",
-    "all_replica_crc",          "handle_budget",           "drop_append_ack",       "crc_and_busy",
-    "slow_disk_isolation",      "pending_removal",         "invalid_name_page",     "drop_sync_ack",
-    "multipread_range_crc",     "multipread_new_map",      "late_write_receipt",    "partial_write_receipt",
-    "definite_write_rejection", "single_disk_retry_storm", "corrupt_write_receipt", "partial_write_rejection",
-    "drop_resize_ack"};
+// Bind each replay label to the actual injection. UT-only faults can be added in any enum position.
+struct FaultSite {
+  const char* name;  // Stable spelling in the replay log and coverage report.
+  Fault fault;       // Scenario selected by the scripted peers.
+};
+constexpr std::array kSites{
+    FaultSite{"drop_discovery", Fault::Discovery},
+    FaultSite{"drop_create_ack", Fault::CreateReply},
+    FaultSite{"drop_read_map", Fault::MapReply},
+    FaultSite{"bad_replica_crc", Fault::ReadCrc},
+    FaultSite{"all_replica_crc", Fault::AllReadCrc},
+    FaultSite{"handle_budget", Fault::HandleBudget},
+    FaultSite{"drop_append_ack", Fault::AppendReply},
+    FaultSite{"crc_and_busy", Fault::CrcAndBusy},
+    FaultSite{"slow_disk_isolation", Fault::SlowDisk},
+    FaultSite{"pending_removal", Fault::PendingRemoval},
+    FaultSite{"invalid_name_page", Fault::NamePage},
+    FaultSite{"drop_sync_ack", Fault::SyncReply},
+    FaultSite{"multipread_range_crc", Fault::MultiReadCrc},
+    FaultSite{"multipread_new_map", Fault::MultiReadNewMap},
+    FaultSite{"late_write_receipt", Fault::LateWriteReceipt},
+    FaultSite{"partial_write_receipt", Fault::PartialWriteReceipt},
+    FaultSite{"definite_write_rejection", Fault::RejectedWrite},
+    FaultSite{"single_disk_retry_storm", Fault::DiskRetryStorm},
+    FaultSite{"corrupt_write_receipt", Fault::CorruptWriteReceipt},
+    FaultSite{"partial_write_rejection", Fault::MixedWriteRejection},
+    FaultSite{"drop_resize_ack", Fault::ResizeReplyLost},
+};
 
 class Peers final : public DiskContract {
  public:
@@ -325,20 +346,20 @@ class Peers final : public DiskContract {
 
 int Run(uint64_t seed, unsigned trials) {
   std::mt19937_64 random(seed);
-  std::array<unsigned, kFaultNames.size()> order{}, hits{};
+  std::array<unsigned, kSites.size()> order{}, hits{};
   std::iota(order.begin(), order.end(), 0);
   for (unsigned i = 0; i < trials; ++i) {
     if (i % order.size() == 0) std::shuffle(order.begin(), order.end(), random);
     auto index = order[i % order.size()];
     auto trial_seed = random();
-    std::cerr << "trial=" << i << " seed=" << trial_seed << " fault=" << kFaultNames[index] << '\n';
-    Peers peers(static_cast<Fault>(index), trial_seed);
+    std::cerr << "trial=" << i << " seed=" << trial_seed << " fault=" << kSites[index].name << '\n';
+    Peers peers(kSites[index].fault, trial_seed);
     peers.Trial(trial_seed);
     hits[index] += peers.Hits();
   }
   std::cout << "{\"trials\":" << trials << ",\"sites\":{";
   for (size_t i = 0; i < hits.size(); ++i)
-    std::cout << (i ? "," : "") << '"' << kFaultNames[i] << "\":{\"hits\":" << hits[i] << '}';
+    std::cout << (i ? "," : "") << '"' << kSites[i].name << "\":{\"hits\":" << hits[i] << '}';
   std::cout << "}}\n";
   return 0;
 }

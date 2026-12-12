@@ -58,6 +58,7 @@ add_library(kitecache STATIC
   src/bucket/blob_fs/writer.cc
   src/bucket/compaction.cc
   src/eviction/worker.cc
+  src/house_cleaner/worker.cc
   src/bucket/file_directory.cc
   src/bucket/files.cc
   src/shard/forwarding.cc

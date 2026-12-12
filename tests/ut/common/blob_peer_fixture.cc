@@ -111,6 +111,14 @@ void BlobPeers::Meta(int fd) {
     auto id = std::pair{req.operation_high, req.operation_low};
     if (req.blob.namespace_id != kytestore_blob_namespace_id(blob_id_)) {
       reply.status.code = client::Code::kNamespaceNotFound;
+    } else if (fault_ == Fault::UnlinkRace && req.op == Catalog::Op::Lookup) {
+      ++hits_;
+      if (req.blob.blob_name == "batch/c")
+        ++reply.id.low;
+      else {
+        if (req.blob.blob_name != "batch/a" && req.blob.blob_name != "batch/b") operation_changed_ = true;
+        reply.status.code = client::Code::kNotFound;
+      }
     } else if (req.op == Catalog::Op::Create) {
       {
         std::lock_guard lock(observation_mutex_);
@@ -156,7 +164,7 @@ void BlobPeers::Meta(int fd) {
     if (Socket::Transfer(fd, frame, true, deadline)) Socket::Transfer(fd, reply.data, true, deadline);
     return;
   }
-  if (fault_ == Fault::NamePage || fault_ == Fault::PendingRemoval) {
+  if (fault_ == Fault::NamePage || fault_ == Fault::PendingRemoval || fault_ == Fault::UnlinkRace) {
     NamespaceReply(fd, request, body, deadline);
     return;
   }
@@ -252,11 +260,42 @@ void BlobPeers::NamespaceReply(int fd, const MapWire::Header& h, std::string_vie
         reply(BlobNamePage{{"c", "d"}, false});
         break;
     }
+  } else if (fault_ == Fault::UnlinkRace && h.op == Op::ListBlobs) {
+    RowReader request(input);
+    std::string_view prefix, after;
+    uint32_t limit;
+    uint16_t ns;
+    request(prefix, after, limit, ns);
+    if (!request.bytes.empty() || ns != kytestore_blob_namespace_id(blob_id_) || prefix != "batch/" || limit != 4 ||
+        after != (enabled_ ? "" : "batch/b"))
+      operation_changed_ = true;
+    if (enabled_)
+      reply(BlobListPage{{{"batch/a", blob_id_}, {"batch/b", blob_id_}, {"batch/c", blob_id_}, {"batch/d", blob_id_}},
+                         true});
+    else
+      reply(BlobListPage{{{"batch/c", {blob_id_.high, blob_id_.low + 1}}, {"batch/e", blob_id_}}, false});
+  } else if (fault_ == Fault::UnlinkRace && h.op == Op::Unlink) {
+    ++removals_;
+    RowReader request(input);
+    BlobId id;
+    std::string_view name;
+    request(id, name);
+    // Only the resumed listing authorizes removing the replacement binding.
+    const bool replacement = !enabled_ && name == "batch/c";
+    if (!request.bytes.empty() || id.high != blob_id_.high || id.low != blob_id_.low + replacement)
+      operation_changed_ = true;
+    if (enabled_ && (name == "batch/a" || name == "batch/b" || name == "batch/c")) {
+      reply.data.clear();
+      reply(Status{name == "batch/b" ? KYTESTORE_CONFLICT : KYTESTORE_NOT_FOUND, "binding changed"}, uint32_t{0});
+    } else {
+      if (!replacement && name != (enabled_ ? "batch/d" : "batch/e")) operation_changed_ = true;
+      reply(Decision<std::monostate>{std::monostate{}});
+    }
   } else if (h.op == Op::ListBlobs) {
-    BlobListPage page{{{"a", blob_id_}}, false};
+    BlobListPage page{{{"a/1", blob_id_}}, false};
     if (enabled_) {
       ++hits_;
-      page.entries.push_back({"b", kId});  // A binding from the default namespace in the tenant's page.
+      page.entries.push_back({"a/2", kId});  // A binding from the default namespace in the tenant's page.
     }
     reply(page);
   } else if (h.op == Op::HardLink) {

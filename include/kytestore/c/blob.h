@@ -40,6 +40,8 @@ enum {
   KYTESTORE_NAMESPACE_PAGE_MAX = 64,           // Maximum registry entries in one response.
   KYTESTORE_BLOB_NAME_MAX_BYTES = 1024,        // Bytes in the full name, excluding the terminating NUL.
   KYTESTORE_BLOB_NAME_PAGE_MAX = 256,
+  KYTESTORE_BLOB_DEFAULT_UNLINK_CONCURRENCY = 8,
+  KYTESTORE_BLOB_MAX_UNLINK_CONCURRENCY = 64,
   KYTESTORE_BLOB_ID_TEXT_SIZE = 32,
   KYTESTORE_BLOB_DEFAULT_TIMEOUT_MS = 30000,
   KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS = 300,
@@ -113,6 +115,27 @@ typedef struct {
   uint16_t size;                                 // Name length in bytes excluding the terminator.
   char data[KYTESTORE_BLOB_NAME_MAX_BYTES + 1];  // Owned bytes followed by NUL.
 } kytestore_blob_name_entry_t;
+// Zero-initialize for a full scan using the default page size and concurrency.
+typedef struct {
+  uint32_t page_size;                       // Names per List, 1..256. Zero selects 256.
+  uint32_t concurrency;                     // Maximum parallel unlinks, 1..64. Zero selects 8.
+  uint32_t max_pages;                       // Stop after this many pages. Zero scans until completion or an error.
+  kytestore_blob_string_view_t after_name;  // Exclusive cursor under the same prefix. Empty starts at its beginning.
+  // Optional synchronous admission check after each nonempty List and before its first unlink.
+  // A non-OK result stops the scan without unlinking that page. This check is not atomic with removal.
+  kytestore_blob_status_t (*check_page)(void* context);
+  void* context;  // Borrowed by check_page until the call returns.
+} kytestore_blob_unlink_options_t;
+
+typedef struct {
+  uint64_t unlinked;  // Bindings successfully removed by this call, including aliases.
+  uint64_t missing;   // Listed bindings confirmed absent after a concurrent removal.
+  uint64_t failed;    // Bindings for which removal failed or could not be confirmed.
+  kytestore_blob_name_entry_t
+      next_after;    // Last contiguous success before a failure or page limit. Empty on completion.
+  uint8_t has_more;  // Nonzero when the scan stopped early. Revalidate ownership before resuming.
+} kytestore_blob_unlink_result_t;
+
 typedef struct {
   kytestore_blob_name_entry_t name;  // Owned Blob name in byte order.
   kytestore_blob_id_t id;            // Blob bound to this name in the page snapshot.
@@ -253,6 +276,14 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_list_names(kytestore_b
                                                                      kytestore_blob_string_view_t after_name,
                                                                      uint32_t limit, kytestore_blob_name_entry_t* names,
                                                                      uint32_t* count, uint8_t* has_more);
+// Unlink exact (ID, name) pairs under a nonempty byte prefix in an explicit, nonzero namespace.
+// NULL options select defaults. Result is required and reports partial progress even on failure.
+// Each page has its own snapshot. This operation is not atomic. Keep writers quiescent for a full purge.
+// On an unlink failure the current page can complete out of order. No subsequent page is started.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_unlink_by_prefix(
+    kytestore_blob_client_t* client, uint16_t namespace_id, kytestore_blob_string_view_t prefix,
+    const kytestore_blob_unlink_options_t* options, kytestore_blob_unlink_result_t* result);
+
 // List live name bindings in the default business namespace. Empty prefix matches all names. An optional
 // exclusive cursor must share the prefix. Caller supplies limit slots (1..256). Each page reads its own snapshot.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_list(kytestore_blob_client_t*,

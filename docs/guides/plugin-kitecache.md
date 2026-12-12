@@ -131,6 +131,26 @@ One eviction worker starts automatically on each active writer. It visits up to 
 
 `GetBucketUsage` queries the owner. `user_written_bytes` includes live unflushed user bytes. `logical_bytes` and `physical_bytes` estimate the latest published directory and its files, excluding temporary outputs and pending deletions. `Sdk::GetNamespaceUsage` includes other Blobs in the namespace. Physical usage can exceed user capacity. `GetEvictionStats` returns process-local counters including expired keys, evictions, compactions and bucket rebuilds.
 
+### House Cleaner
+
+Eviction removes keys from the cache. RocksDB compaction rewrites files to discard obsolete versions. The House Cleaner unlinks remote files that are no longer in use. It runs automatically on the active writer's shard controller thread and shares that thread with directory publication.
+
+On takeover, the writer checks the committed directory pointer (head) for each bucket. Before opening a bucket with no head, it can clear abandoned files under that bucket's private prefix. Once the bucket is open, even a bucket awaiting its first publication can have live files. The cleaner protects the published directory, all files it references and files pinned by the running engine, including uploads. It checks the lease after listing and unlinks by exact Blob ID and name. An uncertain publication suspends cleanup until the writer reacquires ownership and resolves the head.
+
+A paused former writer can finish creating a file after the first scan. The cleaner checks again after takeover and periodically revisits buckets, including idle buckets with no open database. It also responds to publication and file retirement. Failed scans are retried. The interval is a target. A slow page can delay publication and other shard control work. An interrupted takeover must recheck ownership before it can retry. Physical space returns asynchronously after the last name is unlinked.
+
+Set these positive fields on `options.house_cleaner` before `Initialize`. Each writer can tune them independently.
+
+| Field | Default | Effect |
+|---|---|---|
+| `interval_ms` | 300,000 | Target interval between periodic checks of a bucket, in milliseconds. |
+| `takeover_delay_ms` | 10,000 | Delay in milliseconds before the follow-up check after takeover. |
+| `buckets_per_round` | 4 | Maximum buckets visited per background round. |
+| `page_size` | 64 | Names per listing, up to 256. |
+| `unlink_concurrency` | 8 | Maximum concurrent unlinks when clearing an unopened bucket, up to 64. |
+
+Call `GetHouseCleanerStats(stats)` with a `HouseCleanerStats` object. The counters accumulate across local writer grants until the cache closes. Compare `scans` started, listing `pages` processed, names `unlinked` and `failures` over time. A scan with zero unlinks is normal when all files are still in use.
+
 ### Writer tuning
 
 These settings can change at reopen. All sizes are bytes in the [public options](../../plugin/kitecache/include/kytestore/kitecache/kitecache.h).
@@ -190,4 +210,4 @@ The plugin driver builds and runs `kitecache_ut` separately from core UT. With t
 ./plugin/kitecache/test-chaos.sh --large-files
 ```
 
-The first command starts a private cluster and exercises forwarding, reassignments, eviction and recovery. The second uses four 2 GiB disk images for 160 MiB flush and reopen cases. Select `--forwarding` or `--recovery` for a focused run. With custom directories, pass the core UT build and KiteCache build as the first two arguments. See the [test catalog](../../tests/README.md) and [shared SDK, RS and MS interfaces](../design/plugin-runtime.md).
+The first command starts a private cluster and exercises forwarding, reassignments, eviction, file cleanup and recovery. The second uses four 2 GiB disk images for 160 MiB flush and reopen cases. Select `--forwarding`, `--house-cleaner` or `--recovery` for a focused run. With custom directories, pass the core UT build and KiteCache build as the first two arguments. See the [test catalog](../../tests/README.md) and [shared SDK, RS and MS interfaces](../design/plugin-runtime.md).

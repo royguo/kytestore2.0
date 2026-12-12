@@ -48,6 +48,13 @@ int main(int argc, char** argv) {
   o.peer.lease_ms = 600;
   o.peer.read_only = std::string_view(argv[4]) == "reader";
   const std::string mode = argv[5];
+  if (mode == "lost-cleanup") assert(ArmFileFault(mode));
+  if (mode == "house-cleaner" || mode == "lost-cleanup") {
+    o.house_cleaner.interval_ms = 300;
+    o.house_cleaner.takeover_delay_ms = 300;
+    o.house_cleaner.page_size = 1;  // A single Flush spans several listing pages.
+    o.house_cleaner.buckets_per_round = 1;
+  }
   if (mode == "wide-peer") o.peer.max_message_bytes = 2U << 20;
   if (mode == "clean") o.recovery_policy = RecoveryPolicy::kCleanStart;
   const std::string group = "kitecache";
@@ -203,6 +210,24 @@ int main(int argc, char** argv) {
         continue;
       }
       std::cout << "status " << sdk.UnlinkBlob(object.id, object.name).code << std::endl;
+      continue;
+    }
+    if (verb == "cleaner") {
+      HouseCleanerStats stats;
+      assert(cache.GetHouseCleanerStats(stats).ok());
+      std::cout << "cleaner " << stats.scans << " " << stats.pages << " " << stats.unlinked << " " << stats.failures
+                << std::endl;
+      continue;
+    }
+    if (verb == "orphan") {
+      // A stale writer can still create a Blob after the new owner has completed its first sweep.
+      // Use the public SDK to leave one unreferenced output without generating a local RocksDB event.
+      std::string text;
+      assert(FormatBlobId(id, text).ok());
+      const auto name = "__kitecache/bucket/" + text + "/0/sst/data/" + std::to_string(id.low);
+      BlobId orphan{};
+      assert(sdk.CreateBlob({4096, ReplicaType::Replica, name, {}, 1, 0, o.namespace_id}, orphan).ok());
+      std::cout << "orphan " << orphan.low << std::endl;
       continue;
     }
     if (verb == "eviction") {

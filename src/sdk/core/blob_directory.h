@@ -35,6 +35,8 @@ class BlobDirectory {
   Status OpenRead(BlobId id, kyte::meta::BlobReadMap& map, Lease& retained);
   Status RefreshReadMap(const kyte::meta::ReadMapStamp&, kyte::meta::BlobReadMap&, Lease&, bool& unchanged);
   Status Rename(BlobId, std::string_view from, std::string_view to, RenameMode);
+  Status ListBindings(uint16_t ns, std::string_view prefix, std::string_view after, uint32_t limit, BlobListPage& page,
+                      Lease& retained);
   Status Remove(BlobId, std::optional<std::string_view> name);
   struct TruncateAttempt {
     kyte::meta::OperationId id{};      // Stable decision identity across retries of this cut.

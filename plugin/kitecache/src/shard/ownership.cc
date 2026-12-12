@@ -111,10 +111,19 @@ void Ownership::Heartbeat(kytestore_lease_state_t token) {
   }
 }
 
-bool Ownership::Current() const {
+Status Ownership::CheckGrant() const {
+  if (!Live()) return {KYTESTORE_CONFLICT};
+  // All slots were bound before activation. MS cannot rebind them while this parent fence is live.
+  // The controller serializes changes to heads_ and revokes the grant on an ambiguous publication.
   kytestore_lease_state_t state{};
-  return sdk_.InspectLease(ns_, resource_, state).ok() && state.owner == grant_.owner && state.fence == grant_.fence &&
-         state.head.high == grant_.head.high && state.head.low == grant_.head.low;
+  auto s = sdk_.InspectLease(ns_, resource_, state);
+  if (!s.ok() && s.code != KYTESTORE_NOT_FOUND) return s;
+  if (!s.ok() || !Live() || state.owner != grant_.owner || state.fence != grant_.fence ||
+      state.head.high != grant_.head.high || state.head.low != grant_.head.low) {
+    window_.Revoke();  // Stop foreground admission as soon as MS disproves local authority.
+    return {KYTESTORE_CONFLICT, "bucket cleanup lost its grant"};
+  }
+  return {};
 }
 
 Status Ownership::Publish(uint32_t bucket, BlobId next) {

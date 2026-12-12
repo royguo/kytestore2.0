@@ -32,6 +32,10 @@ Use the same `peer.max_message_bytes` on all members. The default is 1 MiB and t
 
 Only use KiteCache for data you can regenerate. A confirmed loss of an immutable input can reset its entire bucket. Unpublished changes can disappear on a crash. Check `EvictionStats::bucket_rebuilds` through `GetEvictionStats` to monitor automatic recovery.
 
+## Background maintenance
+
+Active writers start both maintenance workers automatically. The Eviction Worker removes expired keys and evicts least recently used keys under capacity pressure. RocksDB compacts the resulting versions and deletions. The [House Cleaner](../../docs/guides/plugin-kitecache.md#house-cleaner) runs on the shard controller thread and unlinks obsolete remote files, including abandoned uploads from former writers. Tune it through `KiteCacheOptions::house_cleaner` and monitor it with `GetHouseCleanerStats`.
+
 ## Source map
 
 | Directory | Responsibility |
@@ -41,6 +45,7 @@ Only use KiteCache for data you can regenerate. A confirmed loss of an immutable
 | [Bucket](src/bucket/) | Data and Policy column families, capacity, publication and bucket recovery |
 | [Blob filesystem](src/bucket/blob_fs/) | Remote readers, streamed writers, per-file layout and lifetime tracking |
 | [Eviction](src/eviction/) | Rotating TTL and LRU sweeps and pressure admission. RocksDB selects compactions. |
+| [House Cleaner](src/house_cleaner/) | Grant-scoped takeover, event-driven and periodic recovery of unreferenced remote files |
 | [Unit tests](tests/ut/) and [Chaos tests](tests/chaos/) | Standalone `kitecache_ut` and `kitecache_chaos_client` binaries |
 
 [Run the example](../../docs/guides/plugin-kitecache.md#run-the-example) · [Run the tests](../../docs/guides/plugin-kitecache.md#verify-a-build) · [Shared SDK protocol](../../docs/design/plugin-runtime.md)

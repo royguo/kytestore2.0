@@ -15,8 +15,9 @@ Bucket::Bucket(const Sdk& sdk, const KiteCacheOptions& o, const std::string& ide
   options_.capacity_bytes = o.capacity_bytes / o.bucket_count + (id < o.capacity_bytes % o.bucket_count);
 }
 
-Status Bucket::Prepare(bool clean) {
+Status Bucket::Prepare(bool clean, HouseCleaner& cleaner) {
   auto s = publisher_.Open(options_, resources_, clean, store_);
+  if (s.ok()) Drain(cleaner);
   // An unavailable input during multi-bucket activation must not prevent unrelated buckets from
   // serving. Keep this slot bound and retry the authoritative head without bootstrapping a new DB.
   if (!clean && options_.bucket_count > 1 && RetryRestore(s) && ownership_.Live()) {
@@ -117,13 +118,14 @@ Status Bucket::Usage(BucketUsage& result) {
   return {};
 }
 
-void Bucket::Collect() {
-  {
-    // The control thread serializes collection and replacement. Lazy creation takes local_.
-    std::lock_guard lock(local_);
-    if (!store_ || publisher_.RecoveryPending()) return;
-  }
-  publisher_.Collect();
+bool Bucket::Collect(HouseCleaner& cleaner, HouseCleaner::Time now) {
+  std::unique_lock lock(local_);
+  if (retry_restore_ || publisher_.RecoveryPending()) return false;
+  // An unopened slot may be swept only while the first Put is excluded. Once open, even a
+  // zero head can have live private outputs. The controller pins the DB while filtering those.
+  const bool unopened = !store_;
+  if (!unopened) lock.unlock();
+  return publisher_.Collect(cleaner, now, unopened);
 }
 
 Status Bucket::Reopen() {

@@ -24,6 +24,7 @@ class Shard {
     }
     return stats;
   }
+  HouseCleanerStats CleaningStats() const { return cleaner_.Stats(); }
   Status Move(uint64_t, std::string_view, const std::vector<BucketMove>&, uint64_t&);
   Status Apply(const Request&, std::string& result);
   Status Handle(uint64_t source, std::string_view request, std::string& result);
@@ -59,6 +60,7 @@ class Shard {
   mutable std::shared_mutex gate_;     // Pins the installed set until a foreground call completes. No RPC during swaps.
   Plan routes_;                        // Last installed logical assignment for local inspection and peer routing.
   Buckets buckets_;                    // Local stores visible together under gate_.
+  HouseCleaner cleaner_;               // Runs on the controller, serialized with head publication and grant changes.
   EvictionWorker eviction_;            // Joins before any bucket from the current serving set is released.
   std::vector<uint32_t> installed_;    // Sorted IDs of the complete admitted set.
   std::vector<uint32_t> pending_;      // Candidate reassignment awaiting a second observation.

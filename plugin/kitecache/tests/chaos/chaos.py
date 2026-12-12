@@ -15,6 +15,7 @@ from bucket_chaos import exercise_data_plane
 from shard_chaos import exercise_shards
 from eviction_chaos import exercise_eviction
 from forwarding_chaos import exercise_forwarding
+from house_cleaner_chaos import exercise_house_cleaner
 from recovery_chaos import exercise_recovery
 from usage_chaos import exercise_large_files, exercise_usage
 from cluster_chaos import Cluster
@@ -51,7 +52,7 @@ class Child:
         self.p.wait(timeout=5)
 
 
-def exercise(core, probe, work, large_files, forwarding, recovery):
+def exercise(core, probe, work, large_files, forwarding, recovery, house_cleaner=False):
     with private_database() as env, ExitStack() as stack:
         # A 2+1 unaligned EC writer needs four placements, including the redo unit.
         cluster = Cluster(core, env, work, work, disk_count=4, second_metaserver=False,
@@ -81,6 +82,10 @@ def exercise(core, probe, work, large_files, forwarding, recovery):
             exercise_large_files(start, new_namespace)
             return
 
+        if not forwarding and not recovery:
+            exercise_house_cleaner(start, new_namespace)
+        if house_cleaner:
+            return
         if not recovery:
             exercise_forwarding(start, new_namespace, cluster)
         if not forwarding:
@@ -167,6 +172,7 @@ if __name__ == "__main__":
     parser.add_argument("--core", type=Path, required=True, help="Directory containing the core server binaries")
     parser.add_argument("--probe", type=Path, required=True, help="Built kitecache_chaos_client executable")
     suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--house-cleaner", action="store_true", help="Run only takeover and orphan cleanup tests")
     suite.add_argument("--recovery", action="store_true", help="Run only fault classification and recovery tests")
     suite.add_argument("--forwarding", action="store_true", help="Run only multi-writer forwarding regressions")
     suite.add_argument("--large-files", action="store_true",
@@ -175,7 +181,8 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="kitecache-chaos-") as tmp:
         work = Path(tmp)
         try:
-            exercise(args.core.resolve(), args.probe.resolve(), work, args.large_files, args.forwarding, args.recovery)
+            exercise(args.core.resolve(), args.probe.resolve(), work, args.large_files, args.forwarding,
+                     args.recovery, args.house_cleaner)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 contents = log.read_text(errors="replace")

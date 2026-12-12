@@ -29,6 +29,25 @@ var id = client.create(name, BlobClient.CreateOptions.replicated(1 << 20, 1), 42
 var same = client.lookup(name, 42);
 ```
 
+## Unlink names by prefix
+
+`unlinkByPrefix` requires an explicit namespace ID (1 through 65535) and a nonempty byte prefix. It unlinks each listed name from its observed Blob ID. Names outside the prefix stay bound to the same Blob. Removing the last name retires the Blob. Each page reads a separate snapshot, so pause writers and other name changes when you need to remove every match.
+
+This example scans at most one page of 100 names with up to four concurrent unlinks.
+
+```java
+var prefix = BlobName.of("events/expired/");
+var options = new BlobClient.UnlinkOptions(100, 4, 1, BlobName.EMPTY);
+var result = client.unlinkByPrefix(42, prefix, options);
+System.out.println(result);
+```
+
+Inspect `result.status().code()` and `causeCode()` even when `failed()` is zero. Native failures return a result with partial progress. The counts cover names removed by this call (`unlinked`), names already gone after listing (`missing`) and failed or unconfirmed removals (`failed`). An error stops further pages. Concurrent unlinks on the same page can succeed beyond the first failure.
+
+When `hasMore()` is true, verify that the prefix still belongs to the intended workload before resuming. Reuse the same namespace and prefix and pass `result.nextAfter()` as the fourth option. This exclusive cursor stops before the first failure. Keep it as a `BlobName` to preserve the bytes. A completed scan returns an empty cursor.
+
+The two-argument call `client.unlinkByPrefix(42, prefix)` uses the native defaults of 256 names per page, eight concurrent unlinks and unlimited pages. All pages share one control request timeout. Set a numeric option to zero to use its default. A page can contain up to 256 names and the concurrency limit is 64.
+
 ## Run the installed example
 
 Build from the source checkout and point `sdk` at the unpacked SDK, or at the prefix where you installed its archive.
@@ -60,7 +79,7 @@ mvn install:install-file -Dfile="$sdk/bindings/java/kytestore-blob-$version.jar"
 | Operation | Java interface |
 | --- | --- |
 | Initialize | `BlobClient.connect(endpoints)`, optionally with `BlobClient.Options`, or `BlobClient.fromFile(Path)` for an SDK YAML file |
-| Names and IDs | `create`, `lookup`, `hardLink`, `rename`, `unlink`, `listNames`, `list`, `delete`. Use `BlobName.of(String)` for UTF-8 and `BlobName.ofBytes(byte[])` for a byte-exact cursor or name. `BlobId.parse` and `toString` preserve both unsigned words. |
+| Names and IDs | `create`, `lookup`, `hardLink`, `rename`, `unlink`, `unlinkByPrefix`, `listNames`, `list`, `delete`. Use `BlobName.of(String)` for UTF-8 and `BlobName.ofBytes(byte[])` for a byte-exact cursor or name. `BlobId.parse` and `toString` preserve both unsigned words. |
 | Layout and metadata | `CreateOptions` supports replication, EC_AW and EC_UAW. `stat` returns the published absolute EOF and first retained offset. `truncate` cuts the tail and `ftruncate` returns the retained start after releasing whole chunks. `metrics` returns OpenMetrics text. |
 | Data | `open(id, Mode.APPEND)` or `open(id, Mode.READ_ONLY)`. A successful `append` returns the absolute offset and acknowledged length. `pread` returns the available prefix and an empty array at EOF. `multiPread` returns the overall status and a result for each input range, including successful ranges in a partially failed batch. |
 | Publication | `sync()` publishes confirmed writes and returns the absolute EOF. A successful writer `close()` confirms final publication and releases its lease. |

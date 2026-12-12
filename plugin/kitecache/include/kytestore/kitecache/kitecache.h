@@ -33,6 +33,22 @@ struct EvictionStats {
   uint64_t failures = 0;         // Failed maintenance visits and storage errors on pressure writes.
 };
 
+// Local writer settings. The shard controller runs the House Cleaner independently of KV eviction.
+struct HouseCleanerOptions {
+  uint32_t interval_ms = 300000;       // Target delay between periodic file scans of a bucket, in ms. At least one.
+  uint32_t takeover_delay_ms = 10000;  // First follow-up after activation, in ms. At least one.
+  uint32_t buckets_per_round = 4;      // Maximum background bucket pages per controller round. At least one.
+  uint32_t page_size = 64;             // Name bindings per page, 1..256.
+  uint32_t unlink_concurrency = KYTESTORE_BLOB_DEFAULT_UNLINK_CONCURRENCY;  // Unopened bucket unlinks, 1..64.
+};
+
+struct HouseCleanerStats {
+  uint64_t scans = 0;     // Bucket scans started, including takeover scans and retries from the beginning.
+  uint64_t pages = 0;     // Successfully processed pages, including empty checks.
+  uint64_t unlinked = 0;  // Confirmed name removals, even on partially failed pages. Physical GC is asynchronous.
+  uint64_t failures = 0;  // Interrupted bucket scans. A retry never reuses the failed page's snapshot.
+};
+
 struct KiteCacheOptions {
   uint64_t capacity_bytes = 0;  // Maximum live key + value bytes. Split evenly, remainder to lowest bucket IDs.
   uint16_t shard_count = 0;     // Required immutable shard count, 1 through 65,535.
@@ -58,9 +74,10 @@ struct KiteCacheOptions {
   uint64_t blob_threshold_bytes = 16ULL << 10;
   // Only the active writer runs RocksDB. Compaction uses the writer's CPU and streams directly
   // between Blobs without a local database directory. Deletion-heavy SSTs can trigger earlier.
-  uint32_t l0_file_trigger = 8;     // RocksDB L0 compaction threshold per column family, 1..65535 files.
-  uint32_t compaction_threads = 2;  // Concurrent compaction jobs across all buckets on this writer, 1..128.
-  EvictionOptions eviction{};       // Local writer maintenance, independent of the namespace descriptor.
+  uint32_t l0_file_trigger = 8;         // RocksDB L0 compaction threshold per column family, 1..65535 files.
+  uint32_t compaction_threads = 2;      // Concurrent compaction jobs across all buckets on this writer, 1..128.
+  EvictionOptions eviction{};           // Local writer maintenance, independent of the namespace descriptor.
+  HouseCleanerOptions house_cleaner{};  // Reclaim unreachable remote files, independent of TTL and capacity.
 };
 // Estimated current occupancy of a single bucket. All sizes are in bytes.
 struct BucketUsage {
@@ -113,6 +130,7 @@ class KiteCache {
                          const std::vector<BucketMove>& changes, uint64_t& committed_revision) const;
   // Process-local counters. Readers and standbys that have never owned a bucket report zero.
   Status GetEvictionStats(EvictionStats& stats) const;
+  Status GetHouseCleanerStats(HouseCleanerStats& stats) const;
   // Zero-based ID. Queries the active owner, forwarding once for a nonlocal bucket. Errors preserve usage.
   // User bytes include unflushed writes and exclude expired entries. Storage estimates cover the last
   // published directory and its live files, excluding temporary outputs and objects awaiting reclamation.

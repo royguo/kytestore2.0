@@ -1,6 +1,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <new>
 #include <string>
@@ -48,6 +49,23 @@ struct SdkOptions {
   ChunkCachePolicy chunk_cache_policy = ChunkCachePolicy::Lru;     // Eviction order shared by the SDK handles.
   TransportProtocol transport_protocol = TransportProtocol::kTCP;  // First protocol to try for a CS data connection.
   RdmaParams rdma_params{};  // Per-instance requests. Each zero field selects automatic sizing.
+};
+
+struct UnlinkOptions {
+  uint32_t page_size = KYTESTORE_BLOB_NAME_PAGE_MAX;                 // Bindings per page, up to 256. Zero selects 256.
+  uint32_t concurrency = KYTESTORE_BLOB_DEFAULT_UNLINK_CONCURRENCY;  // Parallel unlinks, up to 64. Zero selects 8.
+  uint32_t max_pages = 0;         // Maximum pages in this call. Zero scans all pages.
+  std::string_view after_name{};  // Exclusive cursor under the same prefix, borrowed during this call.
+  std::function<Status()>
+      check_page{};  // Optional synchronous check after listing, before unlinking each nonempty page.
+};
+
+struct UnlinkResult {
+  uint64_t unlinked = 0;   // Removed name bindings in this call.
+  uint64_t missing = 0;    // Listed bindings confirmed absent during removal.
+  uint64_t failed = 0;     // Failed or unconfirmed bindings, excluding listing and admission errors.
+  std::string next_after;  // Exclusive resume cursor before the first unresolved name. Empty on completion.
+  bool has_more = false;   // True on a page limit or interrupted scan, even if the resume cursor is empty.
 };
 
 struct BlobStat {
@@ -324,6 +342,39 @@ class Sdk {
   }
   Status UnlinkBlob(BlobId id, std::string_view name) const {
     return detail::BlobStatus(kytestore_blob_unlink(client_, id, detail::BlobView(name)));
+  }
+  // Each unlink checks the listed Blob ID and name. Pages are independent snapshots. A full purge
+  // requires the caller to exclude writers. Check the status and partial result before resuming.
+  Status UnlinkBlobsByPrefix(uint16_t namespace_id, std::string_view prefix, const UnlinkOptions& options,
+                             UnlinkResult& result) const {
+    kytestore_blob_unlink_options_t request{options.page_size, options.concurrency,
+                                            options.max_pages, detail::BlobView(options.after_name),
+                                            nullptr,           nullptr};
+    auto check = [&] { return options.check_page(); };
+    if (options.check_page) {
+      request.context = &check;
+      request.check_page = [](void* context) -> kytestore_blob_status_t {
+        const auto status = (*static_cast<decltype(check)*>(context))();
+        return {status.code, status.cause_code};
+      };
+    }
+    // Reserve before any mutation. The input cursor can borrow the previous result's storage.
+    UnlinkResult next;
+    try {
+      next.next_after.reserve(KYTESTORE_BLOB_NAME_MAX_BYTES);
+    } catch (const std::bad_alloc&) {
+      result = {};
+      return detail::BlobStatus({KYTESTORE_OUT_OF_MEMORY, 0});
+    }
+    kytestore_blob_unlink_result_t raw{};
+    auto status = kytestore_blob_unlink_by_prefix(client_, namespace_id, detail::BlobView(prefix), &request, &raw);
+    next.unlinked = raw.unlinked;
+    next.missing = raw.missing;
+    next.failed = raw.failed;
+    next.next_after.assign(raw.next_after.data, raw.next_after.size);
+    next.has_more = raw.has_more;
+    result = std::move(next);
+    return detail::BlobStatus(status);
   }
   Status ListBlobNames(BlobId id, std::string_view after_name, uint32_t limit, BlobNamePage& page) const {
     if (!limit || limit > KYTESTORE_BLOB_NAME_PAGE_MAX) {

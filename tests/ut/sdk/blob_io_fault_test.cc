@@ -1,6 +1,9 @@
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <future>
+#include <stdexcept>
+#include <thread>
 
 #include "ut/common/blob_disk_contract.h"
 #include "ut/common/blob_namespace_contract.h"
@@ -534,15 +537,87 @@ static void MixedNamespacePage() {
   BlobListPage page{{{"stale", BlobPeers::kId}}, true};
   assert(sdk.ListBlobs({}, {}, 2, page, tenant).code == KYTESTORE_PROTOCOL_ERROR);
   assert(page.entries.empty() && !page.has_more && peers.Hits() == 1);
-  peers.Recover();
+
+  const auto caller = std::this_thread::get_id();
+  for (const auto expected :
+       {KYTESTORE_PROTOCOL_ERROR, KYTESTORE_CANCELLED, KYTESTORE_OUT_OF_MEMORY, KYTESTORE_INTERNAL}) {
+    unsigned checks = 0;
+    UnlinkOptions options;
+    options.page_size = 2;
+    options.after_name = "a/0";
+    options.check_page = [&]() -> Status {
+      assert(std::this_thread::get_id() == caller);
+      ++checks;
+      if (expected == KYTESTORE_OUT_OF_MEMORY) throw std::bad_alloc{};
+      if (expected == KYTESTORE_INTERNAL) throw std::runtime_error("lease check failed");
+      return {KYTESTORE_CANCELLED, "lease expired", KYTESTORE_DEADLINE_EXCEEDED};
+    };
+    UnlinkResult result{1, 2, 3, "stale", false};
+    const auto status = sdk.UnlinkBlobsByPrefix(tenant, "a/", options, result);
+    assert(status.code == expected);
+    if (expected == KYTESTORE_CANCELLED) assert(status.cause_code == KYTESTORE_DEADLINE_EXCEEDED);
+    assert(checks == (expected != KYTESTORE_PROTOCOL_ERROR) && !peers.RemovalCalls());
+    assert(!result.unlinked && !result.missing && !result.failed && result.has_more && result.next_after == "a/0");
+    peers.Recover();
+  }
   assert(sdk.ListBlobs({}, {}, 2, page, tenant).ok());
-  assert(page.entries.size() == 1 && page.entries[0].name == "a" &&
+  assert(page.entries.size() == 1 && page.entries[0].name == "a/1" &&
          kytestore_blob_namespace_id(page.entries[0].id) == tenant && !page.has_more);
+}
+
+static void PrefixUnlinkDeadline() {
+  constexpr uint16_t tenant = 42;
+  BlobPeers peers(Fault::NamePage, {}, {}, {}, {}, tenant);
+  peers.Recover();
+  Sdk sdk;
+  const auto roots = peers.RootAddress();
+  constexpr uint32_t timeout_ms = 250;
+  assert(sdk.Initialize({roots, timeout_ms}).ok());
+  UnlinkOptions options;
+  options.page_size = 2;
+  bool admitted = false;
+  options.check_page = [&]() -> Status {
+    admitted = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms + 1));
+    return {};
+  };
+  UnlinkResult result;
+  assert(sdk.UnlinkBlobsByPrefix(tenant, "a/", options, result).code == KYTESTORE_DEADLINE_EXCEEDED);
+  assert(admitted && !peers.RemovalCalls() && result.has_more && result.next_after.empty());
+  assert(!result.failed && !result.unlinked && !result.missing);
+}
+
+static void PrefixUnlinkRace() {
+  constexpr uint16_t tenant = 42;
+  BlobPeers peers(Fault::UnlinkRace, {}, {}, {}, {}, tenant);
+  Sdk sdk;
+  const auto roots = peers.RootAddress();
+  assert(sdk.Initialize({roots}).ok());
+  UnlinkOptions options;
+  options.page_size = 4;
+  options.concurrency = 2;
+  UnlinkResult result;
+  // The first two aliases disappear. A new Blob takes the third name. The fourth unlink still completes.
+  const auto before = peers.MetaRequests();
+  assert(sdk.UnlinkBlobsByPrefix(tenant, "batch/", options, result).code == KYTESTORE_CONFLICT);
+  assert(result.unlinked == 1 && result.missing == 2 && result.failed == 1);
+  assert(result.has_more && result.next_after == "batch/b");
+  assert(peers.RemovalCalls() == 4 && peers.Hits() == 3 && !peers.OperationChanged());
+  assert(peers.MetaRequests() == before + 8);  // One list, four unlinks, three lookups. No second page.
+
+  // Explicitly resume with a new snapshot and let the cursor borrow the output object.
+  peers.Recover();
+  options.after_name = result.next_after;
+  assert(sdk.UnlinkBlobsByPrefix(tenant, "batch/", options, result).ok());
+  assert(result.unlinked == 2 && !result.missing && !result.failed && !result.has_more && result.next_after.empty());
+  assert(peers.RemovalCalls() == 6 && peers.Hits() == 3 && !peers.OperationChanged());
 }
 int Entry(int, char**) {
   StartupIssuersAndCreateReplay();
   CatalogIdentity();
   MixedNamespacePage();
+  PrefixUnlinkDeadline();
+  PrefixUnlinkRace();
   LostReceiptCancelsQueuedAppends();
   ExplicitRejectionAndPartialSuccess();
   ScatterReadAcrossMapRefresh();
