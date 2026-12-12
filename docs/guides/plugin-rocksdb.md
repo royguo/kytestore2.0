@@ -64,7 +64,7 @@ The diagram shows the default three replicas on distinct storage nodes. A health
 | A long-lived Secondary calls `TryCatchUpWithPrimary()`. | RocksDB advances that process's view using the MANIFEST and WAL. After a successful catch-up, `Get` reads the refreshed view. Each Secondary advances independently. |
 | RocksDB flushes a memtable or compacts tables. | It writes SSTs and publishes the live file set in the MANIFEST. Writes made with the WAL disabled become visible after a memtable flush and MANIFEST publication. The adapter retains old file generations so a lagging reader can finish reading them. |
 
-For read-after-write across clients, put a commit marker and the associated changes in one `WriteBatch`. Have the reader catch up and check for the marker before consuming the changes.
+For read-after-write across clients, put a commit marker and the associated changes in one `WriteBatch`. Have the reader catch up and check for the marker before consuming the changes. A successful catch-up alone does not prove that a particular write is visible. If the marker is still missing at the application deadline, reopen the Secondary or read from the Primary.
 
 In a C++ application, link the CMake target `KyteStoreRocksDB::kytestore_rocksdb` and include `<kytestore_rocksdb/database.h>`. Set `OpenOptions::connection`, `mode` and a private `log_directory`, then call `Database::Open`. A Primary sets `stable_writes` and can set `create_if_missing` for a new directory. Use the returned `db()` for ordinary RocksDB operations. Destroy iterators before calling `Close()` and check its status. [Application example](../../plugin/rocksdb/examples/README.md#use-the-adapter-in-an-application)
 

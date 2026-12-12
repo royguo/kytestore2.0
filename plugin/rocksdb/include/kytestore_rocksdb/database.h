@@ -33,6 +33,8 @@ class Database {
   static rocksdb::Status Open(const OpenOptions& options, std::unique_ptr<Database>* result);
   ~Database();
   rocksdb::DB& db() const;
+  // Aborted leaves the DB open. For other results, stop using db() even if releasing the
+  // registration failed. A subsequent Close can retry that release.
   rocksdb::Status Close();
 
  private:
