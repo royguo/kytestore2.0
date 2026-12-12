@@ -17,7 +17,7 @@
 #endif
 
 namespace kytestore::tests::peer_connection {
-void Run(uint16_t, std::function<void()>, std::atomic<bool>&);
+void Run(uint16_t, std::function<void()>, std::atomic<bool>&, std::atomic<unsigned>&);
 }
 namespace kytestore::tests::plugin_topology {
 void Run(uint16_t);
@@ -33,9 +33,15 @@ class Store final : public RootStore {
  public:
   std::atomic<uint64_t> plugin_clock_offset{0};  // Microseconds added to expire membership deterministically.
   std::atomic<bool> fail_list{false};            // Make only membership discovery unavailable, leaving renewals live.
+  std::atomic<unsigned> collisions{0};           // Number of upcoming joins rejected for a still-registered endpoint.
   TopologyFixture plugin_topology;               // Transactional directory for SDKs reaching this RS over TCP.
   Result PluginTopology(const topology::Request& r, topology::Reply& reply) override {
     if (fail_list && r.op == topology::Op::List) return {Code::kUnavailable, "simulated list outage"};
+    if (r.op == topology::Op::Join) {
+      auto left = collisions.load();
+      while (left)
+        if (collisions.compare_exchange_weak(left, left - 1)) return {Code::kAlreadyExists, "endpoint still leased"};
+    }
     return plugin_topology.Apply(r, reply, SystemUtil::UnixMicros() + plugin_clock_offset.load());
   }
   explicit Store(uint64_t cluster_id) : RootStore(cluster_id) {}
@@ -342,7 +348,7 @@ int Entry(int, char**) {
   assert(next.heartbeat_sn == 2 && next.instance_id == initial.instance_id && next.dashboard.empty());
   plugin_topology::Run(root.port());
   peer_connection::Run(
-      root.port(), [&] { store.plugin_clock_offset += 180000000; }, store.fail_list);
+      root.port(), [&] { store.plugin_clock_offset += 180000000; }, store.fail_list, store.collisions);
 #ifdef KYTE_HAS_PHOTON
   CatalogContract(root.port());
 #endif

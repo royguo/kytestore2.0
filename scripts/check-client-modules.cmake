@@ -1,3 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+
 # CMake consumers select the product release while the shared library keeps its independent ABI version.
 load_cache("${PACKAGE_BUILD}" READ_WITH_PREFIX product_ CMAKE_PROJECT_VERSION CMAKE_PROJECT_VERSION_MAJOR)
 set(PACKAGE_FIND_VERSION "${product_CMAKE_PROJECT_VERSION}")
@@ -15,10 +17,10 @@ endif()
 string(REPLACE "\n" ";" blob_lines "${blob_symbols}")
 set(blob_exports "")
 foreach(line IN LISTS blob_lines)
-  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_BLOB_15(@@KYTESTORE_BLOB_15)?$")
+  if(line STREQUAL "" OR line MATCHES " A KYTESTORE_BLOB_16(@@KYTESTORE_BLOB_16)?$")
     continue()
   endif()
-  if(NOT line MATCHES " T kytestore_blob_([a-z_]+)@@KYTESTORE_BLOB_15$")
+  if(NOT line MATCHES " T kytestore_blob_([a-z_]+)@@KYTESTORE_BLOB_16$")
     message(FATAL_ERROR "Unexpected Blob SDK export: ${line}")
   endif()
   list(APPEND blob_exports "${CMAKE_MATCH_1}")
@@ -29,7 +31,7 @@ set(expected_blob_exports
   client_init_with_io_options client_init_with_rdma_params client_init_with_transport client_release close create
   delete ftruncate handle_release hard_link id_format id_parse inspect_lease list list_in_namespace list_names lookup_id
   lookup_id_in_namespace metrics_text multipread multipread_with_timeout namespace_create namespace_list
-  namespace_rename namespace_soft_delete namespace_usage open peer_bytes_free peer_cached_owner peer_call peer_close
+  namespace_rename namespace_soft_delete namespace_usage open peer_bytes_free peer_cached_writers peer_call peer_close
   peer_info peer_open peer_open_background peer_reply_set peer_validate_options pread pread_with_timeout
   probe_and_set_params read_assignments rename rename_with_mode
   resource_snapshot_free
@@ -37,10 +39,19 @@ set(expected_blob_exports
 if(NOT blob_exports STREQUAL expected_blob_exports)
   message(FATAL_ERROR "Unexpected Blob C ABI: ${blob_exports}")
 endif()
-execute_process(COMMAND "${NM}" -C --defined-only "${BLOB_SDK}" RESULT_VARIABLE code OUTPUT_VARIABLE internals)
-if(NOT code EQUAL 0 OR internals MATCHES "kyte::root::(topology|resources)::(Directory::Apply|RecordCodec::Store)")
-  message(FATAL_ERROR "The Blob SDK must only link the client side of the RS plugin topology protocol")
-endif()
+# Optional plugin libraries remain downstream consumers even when enabled in the same build.
+foreach(binary IN ITEMS BLOB_SDK METASERVER ROOTSERVER)
+  if(NOT DEFINED ${binary})
+    continue()
+  endif()
+  execute_process(COMMAND "${NM}" -C --defined-only "${${binary}}" RESULT_VARIABLE code OUTPUT_VARIABLE internals)
+  if(NOT code EQUAL 0 OR internals MATCHES "kytestore::cache::|kytestore_cache_engine::|kytestore_rocksdb::")
+    message(FATAL_ERROR "${binary} contains a plugin implementation or cannot be inspected")
+  endif()
+  if(binary STREQUAL "BLOB_SDK" AND internals MATCHES "kyte::root::(topology|resources)::(Directory::Apply|RecordCodec::Store)")
+    message(FATAL_ERROR "The Blob SDK must only link the client side of the RS plugin topology protocol")
+  endif()
+endforeach()
 execute_process(COMMAND "${NM}" -D --defined-only "${CLIENT}"
   RESULT_VARIABLE code OUTPUT_VARIABLE symbols ERROR_VARIABLE error)
 if(NOT code EQUAL 0)

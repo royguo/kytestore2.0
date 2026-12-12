@@ -92,7 +92,8 @@ def exercise(core, probe, work):
                 client.crash()
         writer = min(r[3] for r in replies if r[4] == 1)
         until = time.monotonic() + 10
-        while reader.ask("snapshot") != ("members", 3, writer, writer):
+        # The SDK reports the vacant shard even after the plugin has reassigned its work.
+        while reader.ask("snapshot") != ("members", 3, 0, writer):
             assert time.monotonic() < until
             time.sleep(0.05)
         new = start()
@@ -155,5 +156,10 @@ if __name__ == "__main__":
             exercise(args.core.resolve(), args.probe.resolve(), work)
         except Exception:
             for log in sorted(work.glob("*.log")):
-                print(f"{log.name}\n{log.read_text(errors='replace')[-2500:]}", file=sys.stderr)
+                contents = log.read_text(errors="replace")
+                print(f"{log.name}\n{contents[-2500:]}", file=sys.stderr)
+                if log.name == "clients.log":
+                    # Worker teardown can push the failing operation out of the tail.
+                    issues = [line for line in contents.splitlines() if " status=" in line]
+                    print("\n".join(issues[-12:]), file=sys.stderr)
             raise

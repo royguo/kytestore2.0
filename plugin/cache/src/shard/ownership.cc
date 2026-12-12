@@ -28,7 +28,8 @@ Status Ownership::Acquire(PeerInfo self, const std::vector<uint32_t>& buckets) {
   shard_ = self.shard_id;
   resource_ = directory_ + "/" + std::to_string(shard_);
   uint64_t owner = 0;
-  auto s = peer_.CachedOwner(shard_, owner);
+  auto s = peer_.CachedWriter(shard_, owner);
+  if (s.code == KYTESTORE_NOT_FOUND) return {KYTESTORE_BUSY, "shard election is pending"};
   if (!s.ok()) return s;
   if (id != owner) return {KYTESTORE_BUSY, "another SDK owns this shard"};
   const auto sent = Now();
@@ -90,8 +91,8 @@ void Ownership::Heartbeat(kytestore_lease_state_t token) {
     }
     if (!Live()) return;
     uint64_t owner = 0;
-    auto s = peer_.CachedOwner(shard_, owner);
-    if ((s.ok() && owner != token.owner) || s.code == KYTESTORE_CLOSED) {
+    auto s = peer_.CachedWriter(shard_, owner);
+    if ((s.ok() && owner != token.owner) || s.code == KYTESTORE_CLOSED || s.code == KYTESTORE_NOT_FOUND) {
       Revoke();
       return;
     }

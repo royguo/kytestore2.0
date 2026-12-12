@@ -52,10 +52,11 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_open_background(k
                                                                                kytestore_peer_options_t,
                                                                                kytestore_peer_handler_t, void* context,
                                                                                kytestore_peer_t**);
-// Look up the elected writer of a zero-based bucket in the local background snapshot. No RPC.
-// On-demand peers return UNSUPPORTED. An unavailable writer leaves the output unchanged.
-KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_cached_owner(kytestore_peer_t*, uint64_t bucket,
-                                                                            uint64_t* sdk_id);
+// Read a nonempty range of shard writers from one local background snapshot without an RPC.
+// sdk_ids[i] receives the writer of first_shard + i, or zero for a vacant shard. No failover is implied.
+// On-demand peers return UNSUPPORTED. Errors, including expired snapshots, leave all outputs unchanged.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_cached_writers(kytestore_peer_t*, uint16_t first_shard,
+                                                                              uint64_t* sdk_ids, size_t count);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_call(kytestore_peer_t*, uint64_t destination_sdk_id,
                                                                     kytestore_blob_string_view_t request,
                                                                     kytestore_peer_bytes_t* response);

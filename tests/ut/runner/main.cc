@@ -203,6 +203,9 @@ int Entry(int, char**) {
 #ifdef KYTE_TEST_METASERVER
   args.emplace_back("-DMETASERVER=" KYTE_TEST_METASERVER);
 #endif
+#ifdef KYTE_TEST_ROOTSERVER
+  args.emplace_back("-DROOTSERVER=" KYTE_TEST_ROOTSERVER);
+#endif
   args.insert(args.end(), {"-P", std::string(KYTE_TEST_SOURCE_DIR) + "/scripts/check-client-modules.cmake"});
   return Command(std::move(args));
 }

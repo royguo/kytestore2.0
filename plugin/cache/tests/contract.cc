@@ -30,6 +30,8 @@ static void EntryContract() {
   bool found = true;
   TopologySnapshot snapshot;
   assert(cache.Topology(snapshot).code == KYTESTORE_CLOSED && !cache.DescriptorId().low);
+  uint64_t route = 71;
+  assert(cache.BucketOwner(0, route).code == KYTESTORE_CLOSED && route == 71);
   assert(cache.Get("k", bytes).code == KYTESTORE_CLOSED && bytes == "keep");
   assert(cache.Exist("k", found).code == KYTESTORE_CLOSED && found);
   assert(cache.Delete("k").code == KYTESTORE_CLOSED && cache.Touch("k", 50).code == KYTESTORE_CLOSED);
@@ -226,12 +228,16 @@ int main(int argc, char** argv) {
   if (mode == "fail-restore") assert(ArmFileFault("unavailable"));
   auto s = cache.Initialize(sdk, o);
   if (!s.ok()) {
+    std::cerr << "initialize ns=" << o.namespace_id << " status=" << s.code << " cause=" << s.cause_code << " "
+              << s.message << "\n";
     std::cout << "error " << s.code << std::endl;
     return 0;
   }
   BucketUsage usage{11, 22, 66};
   assert(cache.GetBucketUsage(o.bucket_count - 1, usage).code == KYTESTORE_UNSUPPORTED);
   assert(cache.GetBucketUsage(o.bucket_count, usage).code == KYTESTORE_OUT_OF_RANGE);
+  uint64_t route = 29;
+  assert(cache.BucketOwner(o.bucket_count, route).code == KYTESTORE_OUT_OF_RANGE && route == 29);
   assert(usage.user_written_bytes == 11 && usage.logical_bytes == 22 && usage.physical_bytes == 66);
   auto info = cache.Info();
   auto id = cache.DescriptorId();
@@ -288,6 +294,13 @@ int main(int argc, char** argv) {
                 << std::endl;
       continue;
     }
+    if (verb == "owner") {
+      uint64_t owner = UINT64_MAX;
+      auto status = cache.BucketOwner(std::stoul(key), owner);
+      assert(status.ok() || owner == UINT64_MAX);
+      std::cout << "owner " << status.code << " " << owner << std::endl;
+      continue;
+    }
     if (verb == "local") {
       ShardSnapshot snapshot;
       assert(cache.LocalShard(snapshot).ok());
@@ -328,7 +341,9 @@ int main(int argc, char** argv) {
         s = cache.Touch(key, ttl);
       } else
         s = cache.Flush();
-      if (!s.ok()) std::cerr << command << " " << s.message << "\n";
+      if (!s.ok())
+        std::cerr << verb << " ns=" << o.namespace_id << " status=" << s.code << " cause=" << s.cause_code << " "
+                  << s.message << "\n";
       std::cout << "status " << s.code << std::endl;
       continue;
     }
@@ -487,7 +502,7 @@ int main(int argc, char** argv) {
       assert(cache.Topology(snap).ok());
       std::cout << "members " << snap.Members().size();
       for (unsigned i = 0; i < 2; ++i) {
-        auto* m = snap.BucketOwner(i);
+        auto* m = snap.Writer(i);
         std::cout << " " << (m ? m->sdk_id : 0);
       }
       std::cout << std::endl;

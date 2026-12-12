@@ -12,6 +12,7 @@
 
 #include "bucket/files.h"
 #include "shard/ownership.h"
+#include "shard/plan.h"
 
 namespace kytestore::cache {
 struct BucketStoreTest {
@@ -595,6 +596,30 @@ static void TestPolicyModel(uint64_t threshold) {
   }
 }
 
+static void TestBucketPlacement() {
+  using kytestore::cache::Options;
+  using kytestore::cache::Plan;
+  Options options;
+  options.bucket_count = 15;
+  options.shard_count = 5;
+  Plan plan;
+  plan.Place({0, 0, 0, 0, 0});
+  assert(plan.Select(options, 0).empty());
+  // Shards 1 and 4 independently serve their own buckets. Vacant shards 0, 2 and 3 are striped
+  // across them in bucket order. This is a Cache policy and must also work for a missing shard 0.
+  plan.Place({0, 17, 0, 0, 9});
+  assert(plan.Select(options, 0).empty());
+  assert(plan.Select(options, 1) == std::vector<uint32_t>({0, 1, 3, 6, 7, 10, 11, 13}));
+  assert(plan.Select(options, 4) == std::vector<uint32_t>({2, 4, 5, 8, 9, 12, 14}));
+  plan.Place({33, 17, 20, 21, 9});
+  for (uint32_t i = 0; i < options.bucket_count; ++i) assert(plan.Route(i, 5) == i % 5);
+  // The highest valid shard ID must stay distinct from the vacant-rank sentinel.
+  std::vector<uint64_t> writers(UINT16_MAX);
+  writers.back() = 42;
+  plan.Place(writers);
+  assert(plan.Route(0, UINT16_MAX) == UINT16_MAX - 1 && plan.Route(UINT32_MAX, UINT16_MAX) == UINT16_MAX - 1);
+}
+
 static void TestEvictionBatches() {
   using kytestore::cache::EvictionOptions;
   using kytestore::cache::Reclaimed;
@@ -731,6 +756,7 @@ static void TestConcurrentBarrier() {
 
 int main() {
   TestLeaseWindow();
+  TestBucketPlacement();
   TestEvictionBatches();
   TestManualCompaction();
   TestConcurrentBarrier();

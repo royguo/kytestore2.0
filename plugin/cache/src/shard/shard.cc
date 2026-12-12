@@ -68,7 +68,8 @@ Status Shard::Observe(Target& next) const {
   if (options_.shard_count == 1) {
     if (options_.peer.read_only) return {};
     uint64_t owner = 0;
-    auto s = peer_.CachedOwner(0, owner);
+    auto s = peer_.CachedWriter(0, owner);
+    if (s.code == KYTESTORE_NOT_FOUND) return {};
     if (!s.ok()) return s;
     next.elected = owner == self_.sdk_id;
     if (next.elected)
@@ -76,14 +77,24 @@ Status Shard::Observe(Target& next) const {
     return {};
   }
   auto s = next.plan.Load(options_, assignments_);
-  if (!s.ok() || options_.peer.read_only) return s;
-  // A single membership snapshot decides all fallbacks. Never combine lookups from different refreshes.
-  TopologySnapshot members;
-  s = topology_.List(members);
   if (!s.ok()) return s;
-  const auto* writer = members.Writer(self_.shard_id);
-  next.elected = writer && writer->sdk_id == self_.sdk_id;
-  if (next.elected) next.ids = next.plan.Select(options_, members, self_.sdk_id);
+  std::vector<uint64_t> writers(options_.shard_count);
+  if (options_.peer.read_only) {
+    // A reader only needs routing hints. Reuse the peer snapshot without another RS round trip.
+    s = peer_.CachedWriters(0, writers.data(), writers.size());
+    if (!s.ok()) return s;
+  } else {
+    // A writer needs a fresh, single snapshot before admitting a new grant after recovery.
+    TopologySnapshot members;
+    s = topology_.List(members);
+    if (!s.ok()) return s;
+    for (size_t i = 0; i < writers.size(); ++i) {
+      if (const auto* member = members.Writer(static_cast<uint16_t>(i))) writers[i] = member->sdk_id;
+    }
+    next.elected = writers[self_.shard_id] == self_.sdk_id;
+  }
+  next.plan.Place(writers);
+  if (next.elected) next.ids = next.plan.Select(options_, self_.shard_id);
   return {};
 }
 
@@ -259,16 +270,22 @@ Status Shard::Handle(std::string_view request, std::string& result) {
   return {KYTESTORE_PROTOCOL_ERROR};
 }
 
-Status Shard::Read(Operation op, std::string_view key, std::string& result) try {
-  if (!options_.peer.read_only) return Apply(op, key, {}, 0, result);
-  const auto id = Cache::BucketForKey(key, options_.bucket_count);
-  uint64_t route;
+Status Shard::BucketOwner(uint32_t bucket, uint64_t& sdk_id) const {
+  if (bucket >= options_.bucket_count) return {KYTESTORE_OUT_OF_RANGE};
+  uint16_t route;
   {
     std::shared_lock lock(gate_);
-    route = routes_.Route(id, options_.shard_count);
+    route = routes_.Route(bucket, options_.shard_count);
   }
+  auto s = peer_.CachedWriter(route, sdk_id);
+  // A vacant writer is a routing failure. Only the owner's KV reply may report a missing key.
+  return s.code == KYTESTORE_NOT_FOUND ? Status{KYTESTORE_UNAVAILABLE} : s;
+}
+
+Status Shard::Read(Operation op, std::string_view key, std::string& result) try {
+  if (!options_.peer.read_only) return Apply(op, key, {}, 0, result);
   uint64_t owner = 0;
-  auto s = peer_.CachedOwner(route, owner);
+  auto s = BucketOwner(Cache::BucketForKey(key, options_.bucket_count), owner);
   if (!s.ok()) return s;
   std::string request(op == Operation::Get ? kPeerGet : kPeerExist);
   s = peer_.Call(owner, request.append(key), result);

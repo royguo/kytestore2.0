@@ -14,6 +14,7 @@ class Shard {
   Status Start(PeerInfo);
   void Stop();
   Status Snapshot(ShardSnapshot&) const;
+  Status BucketOwner(uint32_t bucket, uint64_t& sdk_id) const;
   EvictionStats Stats() const { return eviction_.Stats(); }
   Status Move(uint64_t, std::string_view, const std::vector<BucketMove>&, uint64_t&);
   Status Apply(Operation, std::string_view key, std::string_view value, uint64_t ttl, std::string& result);

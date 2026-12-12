@@ -25,7 +25,7 @@ class Runtime {
   ~Runtime() { Stop(); }
   static bool Configure(Options&);
   Status Start(bool background);
-  Status CachedOwner(uint64_t bucket, uint64_t& owner);
+  Status CachedWriters(uint16_t first, uint64_t* ids, size_t count);
   Status Call(uint64_t destination, std::string_view request, std::string& reply);
   kytestore_peer_info_t Info();
 

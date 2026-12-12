@@ -22,6 +22,9 @@ BlobId Cache::DescriptorId() const { return instance_ ? instance_->descriptor : 
 Status Cache::Topology(TopologySnapshot& snapshot) const {
   return instance_ ? instance_->topology.List(snapshot) : Status{KYTESTORE_CLOSED};
 }
+Status Cache::BucketOwner(uint32_t id, uint64_t& sdk_id) const {
+  return instance_ ? instance_->shard->BucketOwner(id, sdk_id) : Status{KYTESTORE_CLOSED};
+}
 Status Cache::GetEvictionStats(EvictionStats& stats) const {
   if (!instance_) return {KYTESTORE_CLOSED};
   stats = instance_->shard->Stats();

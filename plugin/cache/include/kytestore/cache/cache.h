@@ -89,9 +89,12 @@ class Cache {
   void Close();
   PeerInfo Info() const;
   BlobId DescriptorId() const;
-  // Explicit membership query to RS. Its modulo routing omits Cache assignment overrides.
+  // Explicit membership query to RS. Reports shard writers independently of Cache placement.
   // Use LocalShard for the effective set on this SDK. Normal reads use the background snapshot.
   Status Topology(TopologySnapshot&) const;
+  // Local routing hint including placement overrides and temporary takeover. It grants no write access.
+  // A missing route returns UNAVAILABLE. Errors preserve sdk_id. No synchronous RS or MS lookup.
+  Status BucketOwner(uint32_t bucket_id, uint64_t& sdk_id) const;
   // Stable FNV-1a over binary key bytes, modulo bucket_count. Zero count returns UINT32_MAX.
   static uint32_t BucketForKey(std::string_view key, uint32_t bucket_count);
   // Local snapshot only. The same grant protects every listed bucket.

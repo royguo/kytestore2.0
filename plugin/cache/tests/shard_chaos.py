@@ -53,7 +53,18 @@ def exercise_shards(start, new_namespace):
         c = start(ns=ns, cap=16 << 20, shards=shards, buckets=buckets, role="reader" if reader else "writer")
         reply = c.line()
         assert reply[0] == "open", reply
+        c.sdk_id = reply[3]
         return c
+
+    def route(reader, bucket, expected):
+        deadline = time.monotonic() + 10
+        while True:
+            seen = reader.ask(f"owner {bucket}")
+            assert reader.ask("io") == local
+            if seen == ("owner", 0, expected.sdk_id):
+                return
+            assert seen[1] in (0, 11) and time.monotonic() < deadline, (seen, expected.sdk_id)
+            time.sleep(0.02)
 
     # More slots than one MS batch. The two binding calls must still produce one local set and one renewal stream.
     large = new_namespace()
@@ -158,13 +169,22 @@ def exercise_shards(start, new_namespace):
     assert one.ask("put single 57") == ok
     assert one.ask("move 0 vacant 0 0 1") == ("move", 0, 1)
     assert state(one, 0, 1, (0,), (0, (0,))) == saved
+    observer = member(sparse, 2, 1, reader=True)
+    route(observer, 0, one)
+    read(observer, "single", 57)
+    assert observer.ask("io") == local
     two = member(sparse, 2, 1)
     state(one, 0, 1, (), (1, (0,)))
     state(two, 1, 1, (0,))
     read(two, "single", 57)
+    route(observer, 0, two)
+    read(observer, "single", 57)
     two.crash()
     state(one, 0, 1, (0,), (1, ()))
     read(one, "single", 57)
+    route(observer, 0, one)
+    read(observer, "single", 57)
+    observer.close()
     one.close()
     print("PASS more shards than buckets, assignment to an empty role and fallback without a revision change", flush=True)
 
@@ -260,6 +280,7 @@ def exercise_shards(start, new_namespace):
     read(reader, keys[0], 102)
     b.crash()
     state(standby, 0, 6, ids, (6, even))
+    route(reader, 1, standby)
     for i, key in enumerate(keys):
         read(standby, key, 102 if not i else i + 10)
     replacement = member(ns)

@@ -63,18 +63,34 @@ Status Plan::Load(const Options& o, const ResourceTopology& map) {
   return {};
 }
 
-uint64_t Plan::Route(uint32_t bucket, uint16_t shards) const {
-  auto found = overrides_.find(bucket);
-  // Replace only the role part. The quotient still stripes a vacant role across the active writers.
-  return found == overrides_.end() ? bucket : uint64_t(bucket / shards) * shards + found->second;
+void Plan::Place(const std::vector<uint64_t>& writers) {
+  active_.clear();
+  vacant_.assign(writers.size(), UINT16_MAX);
+  uint16_t rank = 0;
+  for (size_t i = 0; i < writers.size(); ++i) {
+    if (writers[i])
+      active_.push_back(static_cast<uint16_t>(i));
+    else
+      vacant_[i] = rank++;
+  }
 }
 
-std::vector<uint32_t> Plan::Select(const Options& o, const TopologySnapshot& membership, uint64_t sdk_id) const {
+uint16_t Plan::Route(uint32_t bucket, uint16_t shards) const {
+  const auto found = overrides_.find(bucket);
+  const auto assigned = found == overrides_.end() ? static_cast<uint16_t>(bucket % shards) : found->second;
+  // The single-shard path needs no table. If all writers have left, a direct lookup reports unavailable.
+  if (active_.empty() || vacant_[assigned] == UINT16_MAX) return assigned;
+  // Stripe only the vacant positions in each modulo cycle. An override changes the assigned role,
+  // never the original bucket's cycle. Every reader and writer uses this same policy.
+  const uint64_t rank = uint64_t(bucket / shards) * (shards - active_.size()) + vacant_[assigned];
+  return active_[rank % active_.size()];
+}
+
+std::vector<uint32_t> Plan::Select(const Options& o, uint16_t shard) const {
   std::vector<uint32_t> ids;
-  for (uint32_t i = 0; i < o.bucket_count; ++i) {
-    const auto* target = membership.BucketOwner(Route(i, o.shard_count));
-    if (target && target->sdk_id == sdk_id) ids.push_back(i);
-  }
+  if (shard >= vacant_.size() || vacant_[shard] != UINT16_MAX) return ids;
+  for (uint32_t i = 0; i < o.bucket_count; ++i)
+    if (Route(i, o.shard_count) == shard) ids.push_back(i);
   return ids;
 }
 }  // namespace kytestore::cache
