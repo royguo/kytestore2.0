@@ -111,23 +111,7 @@ The Primary and each Secondary open the same directory in the same business name
 
 [KiteCache](docs/guides/plugin-kitecache.md) is a distributed key-value cache for data that applications can regenerate. Each business namespace has its own cache. Any active writer accepts `Put`, `Get`, `Delete`, `Exist` and `Touch`. It routes a remote key directly to the SDK that owns the bucket. That writer enforces TTL, LRU and the bucket's share of the user byte limit.
 
-```mermaid
-flowchart LR
-    A["Application A"] --> W0["KiteCache SDK A · shard 0"]
-    B["Application B"] --> W1["KiteCache SDK B · shard 1"]
-    W0 <-->|"One TCP hop for remote keys"| W1
-    W0 --> D0["Buckets 0, 2, …<br/>RocksDB per bucket"]
-    W1 --> D1["Buckets 1, 3, …<br/>RocksDB per bucket"]
-    D0 --> S0["Blob SDK A"]
-    D1 --> S1["Blob SDK B"]
-    subgraph K["KyteStore cluster"]
-        RS["RootServer<br/>Members and assignments"]
-        MS["MetaServer<br/>Shard leases and bucket heads"]
-        CS["ChunkServers<br/>Data, policy and directories"]
-    end
-    S0 & S1 -.-> RS & MS
-    S0 & S1 --> CS
-```
+![KiteCache writers forward remote keys over TCP. RootServer tracks assignments, MetaServer fences bucket heads, and ChunkServers store user data and three-copy policy files.](docs/guides/images/kitecache-plugin-architecture.png)
 
 RocksDB compaction runs on the writer and streams files directly between KyteStore Blobs. The default is one replica for user data. Policy indexes, directories and the instance descriptor always use three replicas. Confirmed file loss resets the affected bucket. Other healthy buckets keep serving. [Run the C++ example](docs/guides/plugin-kitecache.md#run-the-example) · [Recovery and retries](docs/guides/plugin-kitecache.md#recovery-and-retries)
 

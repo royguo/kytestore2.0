@@ -4,6 +4,12 @@ KiteCache is a distributed key-value cache for data that an application can rege
 
 A successful `Put` makes the value visible at the owner. With WAL disabled, a crash can lose recent changes or expose a previously published value. Keep an authoritative copy in the source application.
 
+## Architecture
+
+![Two KiteCache writers own alternating buckets and use the Blob SDK for control RPCs and direct ChunkServer I/O.](images/kitecache-plugin-architecture.png)
+
+With two active shards and the default placement, SDK A owns even buckets and SDK B owns odd buckets. For example, a Get on SDK A for bucket 3 makes one TCP hop to SDK B. The owner can answer from memory or fetch a cold block directly from a ChunkServer. Blue lines show metadata RPCs and green lines show Blob I/O. The three storage nodes illustrate available placements. A user data file has just one copy by default.
+
 ## Run the example
 
 Use a KyteStore cluster with RootServer (RS), MetaServer (MS) and at least three writable ChunkServer placements. Create a dedicated [business namespace](../../README.md#blob-namespaces) first. The example below assumes that its ID is 7. It creates a persistent cache configuration with 1 GiB of user capacity, one shard and eight buckets. The peer endpoint uses loopback for this single-host example.
