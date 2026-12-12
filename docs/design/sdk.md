@@ -11,7 +11,7 @@ The SDK archive includes the public headers, shared runtime libraries, CMake tar
 
 For a deployed application the loader must find `libkytestore_sdk.so.16`. Set the application's install RUNPATH to the SDK's `libs/` directory, or add that directory to the application's `LD_LIBRARY_PATH`. The bundled libraries resolve their own dependencies relative to that directory.
 
-The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/cpp/sdk.h>` against the same library. A C application can build with only a C compiler. The CMake package version and the macros in `<kytestore/version.h>` follow the server product version. SDK SONAME 14 carries an optional size estimate in the by-value Create options. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/cpp/sdk.h)
+The public ABI is C. Include `<kytestore/c/blob.h>` and link `KyteStore::sdk` (`-lkytestore_sdk`). C++17 applications can use the header-only wrapper in `<kytestore/cpp/sdk.h>` against the same library. A C application can build with only a C compiler. The CMake package version and the macros in `<kytestore/version.h>` follow the server product version. The C ABI passes Create options, including the optional size estimate, by value. Rebuild C and C++ applications with the matching headers and library. Deploy the matching MS catalog protocol for Create and Lookup. The SDK initializes Photon internally. [C ABI](../../include/kytestore/c/blob.h) · [C++ interface](../../include/kytestore/cpp/sdk.h)
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -32,7 +32,7 @@ The public SDK implements Blob creation, lookup, stat, name management, deletion
 | `sdk.CreateNamespace(id, name, description)` | Registers a unique ID and name. Description defaults to empty. |
 | `sdk.RenameNamespace(id, name)`, `sdk.SoftDeleteNamespace(id)` | Rename an active namespace or mark it deleted. ID 1 is permanent. |
 | `sdk.ListNamespaces(after_id, limit, page)` | Returns every state in ascending ID order, including soft-deleted records and descriptions. Use 1–64 slots. |
-| `sdk.GetNamespaceUsage(id, usage)` | MS sums the published ranges of live Blobs in ID order, counting hard links once. ID 0 selects the default namespace. Changes between pages may affect the estimate. A failed page leaves the caller's result unchanged. |
+| `sdk.GetNamespaceUsage(id, usage)` | MS counts retained data through the later of the sealed prefix and published EOF, once per live Blob regardless of hard links. ID 0 selects the default namespace. Changes between pages may affect the estimate. A failed page leaves the caller's result unchanged. |
 | `Sdk::EstimateBlobUsage(stat, usage)` | Uses the resolved layout and retained range from `StatBlob` locally. Both usage APIs report `logical_bytes` before redundancy and `physical_bytes` estimated from page allocation and replica or EC geometry. Estimates exclude temporary repair copies and pending reclamation. |
 | `sdk.LookupBlobId(name, id, namespace_id = 1)` | Resolves the current byte-exact name. Subsequent operations use the ID. Failure clears it. |
 | `sdk.OpenBlob(id, mode, handle)` | Opens into an empty output handle. `ReadOnly` acquires all published group routes in one MS request. `Append` also acquires exclusive write ownership. |

@@ -379,6 +379,12 @@ class BlobIo::MultiReadPass {
 #endif
 
 Status BlobIo::MultiRead(std::span<kytestore_blob_read_range_t> ranges, bool speculative) {
+  // A tail cut retires the writer before the application releases its handle. Reject the entire batch
+  // before either the scatter planner or a speculative FIFO batch can read the pre-cut mapping.
+  if (closed_) {
+    FailReadRanges(ranges, KYTESTORE_CLOSED);
+    return {KYTESTORE_CLOSED, {}};
+  }
   if (ranges.empty()) return {};
   if (ranges.size() == 1) {
     auto& r = ranges.front();

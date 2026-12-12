@@ -169,7 +169,10 @@ class BlobIo {
   BlobReadMaps::View read_map_;
   kyte::meta::ReadView view_;  // Writer progress and the first page supplied by OpenWrite.
   std::shared_ptr<BlobWriterLease> lease_ = std::make_shared<BlobWriterLease>();
-  uint64_t end_ = 0, acknowledged_ = 0, window_ = 0, request_sn_ = 0;
+  uint64_t end_ = 0;           // Next byte after completed write steps, including steps of an unfinished Append.
+  uint64_t acknowledged_ = 0;  // Writer-visible EOF. Advances only after the entire public Append succeeds.
+  uint64_t window_ = 0;        // Start of the current unaligned EC redo window.
+  uint64_t request_sn_ = 0;    // Sequence reserved for physical write requests, advanced by stripe count.
   kyte::meta::WriterProgress& progress_;
   kyte::meta::ChunkPlan plan_;
   std::vector<std::shared_ptr<ChunkSdk>> active_;
