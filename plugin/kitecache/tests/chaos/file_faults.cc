@@ -230,22 +230,22 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_append_with_timeout(kyt
   return s;
 }
 
-// Arm before opening the DB for input faults or while Sync is blocked for output faults. Match the
-// selected SST on every fresh open, leaving the directory and the replacement SST readable.
-static std::atomic<uint64_t> failed_sst{0}, sst_errors{0};
-static std::atomic<kytestore_blob_handle_t*> sst_reader{nullptr};
-static std::atomic<SstFault> sst_fault{SstFault::kOutputCrc};
-void FailSstReads(uint64_t blob_low, SstFault mode) {
-  sst_fault = mode;
-  failed_sst = blob_low;
+// Arm before opening the DB for input faults or while Sync is blocked for output faults. Match
+// only the selected Blob on each fresh open, so other buckets and replacement files stay readable.
+static std::atomic<uint64_t> failed_blob{0}, read_errors{0};
+static std::atomic<kytestore_blob_handle_t*> fault_reader{nullptr};
+static std::atomic<BlobReadFault> read_fault{BlobReadFault::kOutputCrc};
+void FailBlobReads(uint64_t blob_low, BlobReadFault mode) {
+  read_fault = mode;
+  failed_blob = blob_low;
 }
-uint64_t SstReadErrors() { return sst_errors.load(); }
+uint64_t BlobReadErrors() { return read_errors.load(); }
 
 extern "C" decltype(kytestore_blob_open) __real_kytestore_blob_open;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_open(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                                               uint32_t mode, kytestore_blob_handle_t** out) {
   auto s = __real_kytestore_blob_open(client, id, mode, out);
-  if (!s.code && mode == KYTESTORE_BLOB_READ_ONLY && id.low == failed_sst) sst_reader = *out;
+  if (!s.code && mode == KYTESTORE_BLOB_READ_ONLY && id.low == failed_blob) fault_reader = *out;
   return s;
 }
 
@@ -253,7 +253,7 @@ extern "C" decltype(kytestore_blob_handle_release) __real_kytestore_blob_handle_
 extern "C" void __wrap_kytestore_blob_handle_release(kytestore_blob_handle_t* handle) {
   // Clear the fault before a new reader can reuse this address.
   auto* expected = handle;
-  if (handle) sst_reader.compare_exchange_strong(expected, nullptr);
+  if (handle) fault_reader.compare_exchange_strong(expected, nullptr);
   __real_kytestore_blob_handle_release(handle);
 }
 
@@ -264,20 +264,33 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_pread_with_timeout(kyte
                                                                             kytestore_blob_completion_t done) {
   ++io.reads;
   read_bytes += length;
-  if (handle && handle == sst_reader && !done.done) {
-    if (sst_fault == SstFault::kOutputBytes) {
+  if (handle && handle == fault_reader && !done.done) {
+    if (read_fault == BlobReadFault::kMixedDirectory) {
+      // One replica is damaged and another timed out. Pause the third attempt before the
+      // successful read so the driver can check isolation while the original head is unavailable.
+      if (read_errors < 2) {
+        ++read_errors;
+        *bytes = 0;
+        return {KYTESTORE_UNAVAILABLE, KYTESTORE_IO_TIMEOUT};
+      }
+      failed_blob = 0;
+      fault_reader = nullptr;
+      if (!WaitForResume()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+      return __real_kytestore_blob_pread_with_timeout(handle, offset, buf, length, bytes, timeout, done);
+    }
+    if (read_fault == BlobReadFault::kOutputBytes) {
       auto status = __real_kytestore_blob_pread_with_timeout(handle, offset, buf, length, bytes, timeout, done);
       if (!status.code && *bytes) {
         static_cast<char*>(buf)[*bytes - 1] ^= 1;  // RocksDB detects the malformed footer itself.
-        ++sst_errors;
+        ++read_errors;
       }
       return status;
     }
-    if (sst_fault == SstFault::kOutputCrc || length >= (128u << 10)) {
+    if (read_fault == BlobReadFault::kOutputCrc || length >= (128u << 10)) {
       *bytes = 0;
       // Leave metadata reads alone on cold open. Fail both compaction reads, then time out the
       // first probe of the published input. Only the next two independent probes confirm damage.
-      if (++sst_errors == 3 && sst_fault == SstFault::kInputCrc) return {KYTESTORE_IO_TIMEOUT, 0};
+      if (++read_errors == 3 && read_fault == BlobReadFault::kInputCrc) return {KYTESTORE_IO_TIMEOUT, 0};
       return {KYTESTORE_CRC_FAILED, 0};
     }
   }

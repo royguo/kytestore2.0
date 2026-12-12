@@ -310,9 +310,9 @@ class Peers final : public DiskContract {
         std::string out(length, '?');
         size_t got = 123;
         auto s = h.PRead(at, out.data(), length, got);
-        Require(
-            (s.code == KYTESTORE_CRC_FAILED || s.code == KYTESTORE_BUSY) && !got && hits_ >= 2 && map_reads_ == before,
-            "admission on a remaining route triggered a map lookup");
+        Require(s.code == KYTESTORE_UNAVAILABLE && s.cause_code == KYTESTORE_BUSY && !got && hits_ >= 2 &&
+                    map_reads_ == before,
+                "mixed CRC and admission failures must remain retryable without a map lookup");
       } else {
         ReadExactly(h, at, expected, true);
         ReadExactly(h, at + 1, expected.substr(1), false);

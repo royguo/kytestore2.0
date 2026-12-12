@@ -2,6 +2,7 @@
 #include "blob_executor.h"
 #include "blob_read_planner.h"
 #include "blob_recovery_read_planner.h"
+#include "blob_replica_read.h"
 #include "blob_runtime.h"
 #include "protocol/read_sources.h"
 #include "stripe_encoder.h"
@@ -55,12 +56,12 @@ class BlobIo {
 
   struct ReadAttempt {
     struct Fault {
-      ChunkServerTarget disk;                         // Disk identity affected by the error.
-      uint64_t chunk;                                 // Physical Chunk ID affected.
-      uint64_t uid;                                   // Chunk incarnation observed.
-      uint64_t offset;                                // First byte of the failed range.
-      uint64_t length;                                // Length of the failed range in bytes.
-      kyte::protocol::ReadSources::FaultScope scope;  // Scope at which this failure applies.
+      ChunkServerTarget disk;   // Disk identity affected by the error.
+      uint64_t chunk;           // Physical Chunk ID affected.
+      uint64_t uid;             // Chunk incarnation observed.
+      uint64_t offset;          // First byte of the failed range.
+      uint64_t length;          // Length of the failed range in bytes.
+      kytestore_status_t code;  // Source status determines both the exclusion scope and the retry result.
     };
     ReadAttempt() = default;
     explicit ReadAttempt(memory::InstanceBudget& memory) : charge(memory) {}
@@ -87,7 +88,7 @@ class BlobIo {
       refresh_reason.reset();
       return {KYTESTORE_CORRUPTION, message};
     }
-    uint64_t Eligible(const kyte::meta::ReadSlice&, unsigned count, EcLayout) const;
+    uint64_t Eligible(const kyte::meta::ReadSlice&, unsigned count, EcLayout, ReplicaReadErrors* = nullptr) const;
     void Observe(const kyte::meta::ReadSlice::Unit&, uint64_t offset, uint64_t length, const Status&, bool cooling);
   };
   struct VerifiedRead {
@@ -136,7 +137,7 @@ class BlobIo {
   Status ReadSliceData(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, size_t slots, uint64_t local,
                        char*, const VerifiedRead*);
   Status RunRecoveryRead(ReadAttempt&, const kyte::meta::ReadSlice&, ReplicaType, EcLayout, uint64_t local,
-                         uint64_t alternatives, char*, const VerifiedRead*);
+                         uint64_t alternatives, char*, const VerifiedRead*, ReplicaReadErrors&);
   Status ReadEcSources(ReadAttempt&, const kyte::meta::ReadSlice&, const BlobRecoveryReadPlanner::Plan&, uint64_t local,
                        char*, std::span<const char* const> borrowed);
 

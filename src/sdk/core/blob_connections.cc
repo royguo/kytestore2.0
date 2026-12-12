@@ -381,7 +381,11 @@ Status BlobConnections::ReadRemote(BlobId blob, const ReadSlice::Unit& source, u
     std::shared_ptr<ChunkSdk> disk;
     bool dialed = false;
     auto status = Get(source.target, source.endpoint, blob, disk, &dialed);
-    if (status.ok()) {
+    // A missing route or corrupt control reply prevented the read. Neither proves that a Chunk
+    // is absent or corrupt. Only a completed data request can supply that evidence.
+    if (status.code == KYTESTORE_NOT_FOUND || kyte::protocol::ReadSources::IntegrityError(status.code)) {
+      status = {KYTESTORE_UNAVAILABLE, std::move(status.message)};
+    } else if (status.ok()) {
       if (output.size() == 1) {
         uint64_t got = 0;
         status = disk->ReadUnitInto(source.id, source.uid, offset, output.front().iov_base, length, got);

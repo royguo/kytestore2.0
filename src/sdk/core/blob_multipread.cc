@@ -76,8 +76,13 @@ class BlobIo::MultiReadPass {
       attempt_.refreshed = true;
       const auto refresh = io_.runtime_->read_maps.Refresh(io_.id_, *reason, io_.read_map_);
       if (!refresh.ok()) {
-        for (size_t i = 0; i < ranges_.size(); ++i)
-          if (cursors_[i].reason) ranges_[i].status.cause_code = refresh.code;
+        for (size_t i = 0; i < ranges_.size(); ++i) {
+          if (!cursors_[i].reason) continue;
+          auto& s = ranges_[i].status;
+          s.cause_code = type_ == ReplicaType::Replica
+                             ? ReplicaReadErrors::RefreshCause(s.code, s.cause_code, refresh.code)
+                             : refresh.code;
+        }
       } else if (BlobReadMaps::RetryAfterRefresh(*reason, old, io_.read_map_)) {
         ReadView({});
       }
@@ -285,6 +290,9 @@ class BlobIo::MultiReadPass {
     const auto& group = groups_[first.group];
     const Status direct{rpc.result.code, {}, rpc.result.cause_code};
     const bool source_fault = ReadSources::SourceFailure(direct.code) && direct.cause_code != KYTESTORE_BUSY;
+    // BUSY applies only to this call. A copy on another disk can still serve a replicated range.
+    const bool busy = type_ == ReplicaType::Replica && direct.code == KYTESTORE_BUSY &&
+                      (group.slice.eligible_slots & ReadSources::Mask(group.slots) & ~ReadSources::Bit(first.slot));
     // A merged CRC/short read identifies no individual bad fragment. Retry the narrow reads independently so
     // healthy neighbors remain readable. Disk and incarnation failures apply to all fragments in the RPC.
     if (rpc.tried && source_fault &&
@@ -293,7 +301,7 @@ class BlobIo::MultiReadPass {
     VerifiedRead verified{nullptr, 0, 0, 0, parts_.first(part_count_), ranges_, first.group};
     for (auto& p : parts_.subspan(rpc.first, rpc.count)) {
       if (ranges_[p.range].status.code) continue;
-      if (!source_fault || BlobDeadline::Current().Expired()) {
+      if ((!source_fault && !busy) || BlobDeadline::Current().Expired()) {
         Fail(p.range,
              BlobDeadline::Current().Expired() ? kytestore_blob_status_t{KYTESTORE_DEADLINE_EXCEEDED, 0} : rpc.result);
         continue;
@@ -301,13 +309,24 @@ class BlobIo::MultiReadPass {
       auto slice = group.slice;
       const uint64_t local = ranges_[p.range].offset + p.output - slice.group_start;
       slice.slot = slice.Position(ec_, local, p.length);
+      if (busy) slice.eligible_slots &= ~ReadSources::Bit(first.slot);
       auto status = io_.ReadExtent(attempt_, slice, type_, ec_, group.slots, local,
                                    static_cast<char*>(ranges_[p.range].buffer) + p.output, &verified);
       if (status.ok() && BlobDeadline::Current().Expired()) status = {KYTESTORE_DEADLINE_EXCEEDED, {}};
       if (status.ok()) {
         p.verified = true;
       } else {
-        if (status.code == KYTESTORE_UNAVAILABLE && !status.cause_code && rpc.tried) {
+        if (busy) {
+          // Preserve an already aggregated UNAVAILABLE and its underlying timeout.
+          if (ReplicaReadErrors::Damaged(status.code)) {
+            ReplicaReadErrors errors;
+            errors.Observe(KYTESTORE_BUSY);
+            errors.Observe(status.code);
+            status = errors.Finish(std::move(status));
+          }
+          attempt_.refresh_reason.reset();
+        } else if (type_ != ReplicaType::Replica && status.code == KYTESTORE_UNAVAILABLE && !status.cause_code &&
+                   rpc.tried) {
           if (rpc.count == 1 && !rpc.cooling)
             status = direct;
           else

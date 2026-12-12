@@ -36,7 +36,8 @@ void BlobIo::ReadAttempt::Merge(ReadAttempt& child) {
   faults.insert(faults.end(), std::make_move_iterator(start), std::make_move_iterator(start + count));
 }
 
-uint64_t BlobIo::ReadAttempt::Eligible(const ReadSlice& slice, unsigned count, EcLayout ec) const {
+uint64_t BlobIo::ReadAttempt::Eligible(const ReadSlice& slice, unsigned count, EcLayout ec,
+                                       ReplicaReadErrors* errors) const {
   auto mask = slice.eligible_slots & ReadSources::Mask(count);
   if (faults.empty()) return mask;
   for (auto bits = mask; bits; bits &= bits - 1) {
@@ -49,9 +50,13 @@ uint64_t BlobIo::ReadAttempt::Eligible(const ReadSlice& slice, unsigned count, E
       if (f.disk != source.target) continue;
       const bool same_unit = f.chunk == source.id && f.uid == source.uid;
       const bool overlaps = start < f.offset + f.length && f.offset < end;
-      if (f.scope == ReadSources::FaultScope::Disk
+      const auto scope = ReadSources::Scope(f.code);
+      if (scope == ReadSources::FaultScope::Disk
               ? (!refreshed || same_unit)
-              : same_unit && (f.scope == ReadSources::FaultScope::Instance || overlaps)) {
+              : same_unit && (scope == ReadSources::FaultScope::Instance || overlaps)) {
+        // Include a failed direct MultiPRead or earlier probe only while it excludes this copy.
+        // A new physical binding after a refresh must get an independent decision.
+        if (errors) errors->Observe(f.code);
         mask &= ~ReadSources::Bit(slot);
         break;
       }
@@ -72,16 +77,17 @@ void BlobIo::ReadAttempt::Observe(const ReadSlice::Unit& unit, uint64_t offset, 
     skipped = true;
     return;
   }
-  const auto scope = ReadSources::Scope(s.code);
   if (faults.size() < ReadMapInfo::kMaxSlots && ReserveFaults())
-    faults.push_back({unit.target, unit.id, unit.uid, offset, length, scope});
+    faults.push_back({unit.target, unit.id, unit.uid, offset, length, s.code});
 }
 
 Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, ReplicaType type, EcLayout ec, size_t count,
                              uint64_t local, char* out, const VerifiedRead* verified) {
   const auto deadline = BlobDeadline::Current();
-  const uint64_t eligible_slots = request.Eligible(slice, count, ec);
-  if (!eligible_slots) return {KYTESTORE_UNAVAILABLE, "no eligible source for the requested extent"};
+  ReplicaReadErrors errors;
+  const bool replica = type == ReplicaType::Replica;
+  const uint64_t eligible_slots = request.Eligible(slice, count, ec, replica ? &errors : nullptr);
+  if (!eligible_slots) return errors.Finish({KYTESTORE_UNAVAILABLE, "no eligible source for the requested extent"});
   const unsigned primary = !BlobValidation::IsEc(type) ? disks_.Prefer(slice, eligible_slots) : slice.slot;
   const uint64_t alternatives = eligible_slots & ~ReadSources::Bit(primary);
   Status first;
@@ -100,11 +106,17 @@ Status BlobIo::ReadSliceData(ReadAttempt& request, const ReadSlice& slice, Repli
       return {};
     }
     request.Observe(source, slice.offset, slice.length, first, cooling);
-    if (!alternatives || deadline.Expired()) return first;
+    if (replica) errors.Observe(first.code, cooling);
+    if (!alternatives || deadline.Expired()) {
+      if (!replica) return first;
+      if (alternatives) errors.Observe(KYTESTORE_DEADLINE_EXCEEDED);
+      return errors.Finish(std::move(first));
+    }
   } else if (deadline.Expired()) {
     return {KYTESTORE_UNAVAILABLE, "primary does not cover the adopted extent"};
   }
-  auto result = RunRecoveryRead(request, slice, type, ec, local, alternatives, out, verified);
+  auto result = RunRecoveryRead(request, slice, type, ec, local, alternatives, out, verified, errors);
+  if (replica && !result.ok()) return errors.Finish(std::move(result));
   // An exhausted source set adds no diagnostic information to a real primary error.
   if (result.code == KYTESTORE_UNAVAILABLE && tried_primary) return first;
   return result;

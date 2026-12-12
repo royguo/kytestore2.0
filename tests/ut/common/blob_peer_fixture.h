@@ -38,7 +38,9 @@ enum class Fault {
   CreateAndReceiptUnavailable,
   IssuerReplyLost,
   NameCollision,
-  UnknownCreateCommit
+  UnknownCreateCommit,
+  BadMapRefresh,
+  MissingDiskRoute
 };
 // Independently scripted disk endpoints and one serialized metadata peer.
 // The optional hook runs after the peer has received and validated the entire append payload.
@@ -69,6 +71,12 @@ class BlobPeers {
             std::optional<PrivateGroups> groups = {}, uint16_t namespace_id = KYTESTORE_DEFAULT_NAMESPACE_ID);
   unsigned DiskReads() const { return disk_reads_.load(); }
   uint64_t ReadSlots() const { return read_slots_.load(); }
+  // Configure before opening the reader. Bind the pair to the SDK's actual affinity order, including retries.
+  void SetReplicaReplies(uint64_t offset, kytestore_status_t first, kytestore_status_t alternate) {
+    first_reply_ = first;
+    alternate_reply_ = alternate;
+    reply_offset_ = offset;
+  }
   std::string RootAddress() const { return "127.0.0.1:" + std::to_string(root_.port()); }
   // Direct the mock read map to an external single-replica CS and independently control RS enumeration.
   void SetReadDisk(kyte::root::LiveDisk disk, uint64_t uid) {
@@ -110,6 +118,10 @@ class BlobPeers {
   const std::optional<PrivateGroups> groups_;
   std::atomic<unsigned> creates_{0};
   std::atomic<uint64_t> read_slots_{0};
+  std::atomic<uint64_t> reply_offset_{UINT64_MAX};             // Byte covered by scripted reads, disabled by default.
+  std::atomic<int> first_slot_{-1};                            // First replica asked for that byte, -1 before arrival.
+  std::atomic<kytestore_status_t> first_reply_{KYTESTORE_OK};  // Response on the first selected replica.
+  std::atomic<kytestore_status_t> alternate_reply_{KYTESTORE_OK};  // Response on its sibling.
 
  protected:
   std::mutex gate_mutex_;

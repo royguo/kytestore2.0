@@ -344,7 +344,7 @@ static void ExhaustedReadRoutes() {
     if (fault == Fault::AllReadCrc) {
       assert(result.code == KYTESTORE_CRC_FAILED && peers.ReadMapRequests() == before + 1);
     } else {
-      assert((result.code == KYTESTORE_CRC_FAILED || result.code == KYTESTORE_BUSY) &&
+      assert(result.code == KYTESTORE_UNAVAILABLE && result.cause_code == KYTESTORE_BUSY &&
              peers.ReadMapRequests() == before);
     }
     assert(reader.Close().ok());
@@ -354,6 +354,82 @@ static void ExhaustedReadRoutes() {
     assert(clean.PRead(4, data.data(), data.size(), count).ok() && count == data.size());
     assert(std::string_view(data.data(), count) == std::string_view(image).substr(4, count));
     assert(clean.Close().ok());
+  }
+}
+
+static void ReplicaReadPair(kytestore_status_t first, kytestore_status_t alternate, Fault fault = Fault::Healthy) {
+  const std::string image = "0123456789abcdef";
+  const auto temporary = first == KYTESTORE_CRC_FAILED ? alternate : first;
+  // Fresh SDKs keep a previous range failure or disk cooldown from changing the order under test.
+  for (bool scatter : {false, true}) {
+    for (bool async : {false, true}) {
+      BlobPeers peers(fault, image);
+      peers.SetReplicaReplies(4, first, alternate);
+      Sdk sdk;
+      auto reader = Open(sdk, peers, BlobOpenMode::ReadOnly);
+      const auto before = peers.ReadMapRequests();
+      Callback done;
+      char data[3]{}, sibling[2]{};
+      BlobReadRange ranges[] = {{4, data, sizeof(data)}, {12, sibling, sizeof(sibling)}};
+      size_t count = 99;
+      Status result;
+      if (scatter)
+        result = async ? reader.MultiPReadAsync(ranges, 2, done) : reader.MultiPRead(ranges, 2);
+      else
+        result =
+            async ? reader.PReadAsync(4, data, sizeof(data), count, done) : reader.PRead(4, data, sizeof(data), count);
+      if (async) {
+        assert(result.ok());
+        result = done.Wait();
+        assert(done.calls == 1);
+      }
+      if (scatter) {
+        assert(ranges[0].status.code == result.code && ranges[0].status.cause_code == result.cause_code);
+        count = ranges[0].bytes_read;
+        assert(ranges[1].status.code == KYTESTORE_OK && ranges[1].status.cause_code == KYTESTORE_OK);
+        assert(ranges[1].bytes_read == sizeof(sibling) && std::string_view(sibling, sizeof(sibling)) == "cd");
+      }
+      assert(peers.ReadSlots() == 3);
+      if (alternate == KYTESTORE_OK) {
+        assert(result.ok() && count == sizeof(data) && std::string_view(data, sizeof(data)) == "456");
+        assert(peers.ReadMapRequests() == before);
+      } else {
+        assert(result.code == KYTESTORE_UNAVAILABLE && result.cause_code == temporary && count == 0);
+        // Admission pressure needs no lookup. A stalled route may refresh once, even for a scatter read.
+        assert(peers.ReadMapRequests() == before + (temporary != KYTESTORE_BUSY));
+      }
+      assert(reader.Close().ok());
+    }
+  }
+}
+
+static void ReplicaBindingFailures() {
+  const std::string image = "abcdefgh";
+  for (bool scatter : {false, true}) {
+    for (auto fault : {Fault::MissingDiskRoute, Fault::MultiReadNewMap}) {
+      BlobPeers peers(fault, image);
+      const bool replaced = fault == Fault::MultiReadNewMap;
+      peers.SetReplicaReplies(0, KYTESTORE_CRC_FAILED, replaced ? KYTESTORE_IO_TIMEOUT : KYTESTORE_CRC_FAILED);
+      Sdk sdk;
+      auto reader = Open(sdk, peers, BlobOpenMode::ReadOnly);
+      const auto before = peers.ReadMapRequests();
+      char byte = 0;
+      size_t count = 1;
+      const uint64_t start = replaced ? KYTESTORE_BLOB_MAX_CAPACITY_BYTES : 0;
+      BlobReadRange range{start, &byte, 1};
+      const auto s = scatter ? reader.MultiPRead(&range, 1) : reader.PRead(start, &byte, 1, count);
+      if (scatter) count = range.bytes_read;
+      assert(peers.ReadMapRequests() == before + 1);
+      if (replaced) {
+        // The new UIDs on both disks are independent of the old CRC error and timeout.
+        assert(s.ok() && count == 1 && byte == (image[0] ^ 0x55));
+      } else {
+        // The missing RS entry says nothing about the bytes on the first disk.
+        assert(peers.Hits() && peers.ReadSlots() == 2 && !count);
+        assert(s.code == KYTESTORE_UNAVAILABLE && s.cause_code == KYTESTORE_UNAVAILABLE);
+      }
+      assert(reader.Close().ok());
+    }
   }
 }
 
@@ -476,6 +552,14 @@ int Entry(int, char**) {
   RetryMetadataReceipt();
   InstanceBudgetIsolation();
   ExhaustedReadRoutes();
+  for (const auto temporary : {KYTESTORE_BUSY, KYTESTORE_IO_TIMEOUT, KYTESTORE_CONFLICT}) {
+    ReplicaReadPair(KYTESTORE_CRC_FAILED, temporary);
+    ReplicaReadPair(temporary, KYTESTORE_CRC_FAILED);
+  }
+  ReplicaReadPair(KYTESTORE_CRC_FAILED, KYTESTORE_OK);
+  ReplicaReadPair(KYTESTORE_BUSY, KYTESTORE_OK);
+  ReplicaReadPair(KYTESTORE_CRC_FAILED, KYTESTORE_IO_TIMEOUT, Fault::BadMapRefresh);
+  ReplicaBindingFailures();
   DiskFaultIsolation();
   for (auto fault : {Fault::PendingRemoval, Fault::NamePage}) {
     BlobPeers peers(fault, "payload");

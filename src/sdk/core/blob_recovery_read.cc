@@ -12,7 +12,8 @@ using kyte::meta::ReadSlice;
 using kyte::protocol::ReadSources;
 
 Status BlobIo::RunRecoveryRead(ReadAttempt& request, const ReadSlice& slice, ReplicaType type, EcLayout ec,
-                               uint64_t local, uint64_t alternatives, char* out, const VerifiedRead* verified) {
+                               uint64_t local, uint64_t alternatives, char* out, const VerifiedRead* verified,
+                               ReplicaReadErrors& errors) {
   using Planner = BlobRecoveryReadPlanner;
   std::array<const char*, ReadMapInfo::kMaxSlots> borrowed{};
   uint64_t verified_rows = 0;
@@ -33,11 +34,17 @@ Status BlobIo::RunRecoveryRead(ReadAttempt& request, const ReadSlice& slice, Rep
   const auto deadline = BlobDeadline::Current();
   if (plan.mode == Planner::Mode::Replica) {
     // Try equivalent copies serially in current connection-affinity order. Reserve time for a map refresh.
-    Status failure{KYTESTORE_UNAVAILABLE, "no alternate copy served the extent"};
+    Status failure;
     Planner::Progress progress{plan.candidates};
     for (;;) {
       const auto next = Planner::Next(plan, progress, 1, false, deadline.Expired());
-      if (next.action != Planner::Action::Issue) return failure;
+      if (next.action != Planner::Action::Issue) {
+        if (progress.unissued) {
+          errors.Observe(KYTESTORE_DEADLINE_EXCEEDED);
+          return {KYTESTORE_DEADLINE_EXCEEDED, "replica read deadline before all attempts"};
+        }
+        return failure;
+      }
       const auto slot = disks_.Prefer(slice, next.choices);
       const auto remaining = deadline.Remaining();
       BlobDeadline attempt(deadline.Capped((remaining - remaining / 8) / std::popcount(progress.unissued)));
@@ -52,7 +59,8 @@ Status BlobIo::RunRecoveryRead(ReadAttempt& request, const ReadSlice& slice, Rep
         return {};
       }
       request.Observe(source, range.offset, range.length, s, cooling);
-      if (ReadSources::Stale(s.code) || ReadSources::IntegrityError(s.code)) failure = std::move(s);
+      errors.Observe(s.code, cooling);
+      failure = std::move(s);
     }
   }
   const auto remaining = deadline.Remaining();
