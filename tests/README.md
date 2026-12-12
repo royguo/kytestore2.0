@@ -42,7 +42,7 @@ The `process_dashboard` case builds and tests the independent Go AdminServer. It
 
 ## Independent chaos suites
 
-The acceptance records identify the seeds, binaries and byte-level checks for each campaign. [Writer takeover at target directory scale](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-26-writer-takeover/acceptance.json) · [November 25 campaign](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-25-sdk-and-cluster/acceptance.json)
+References marked historical identify earlier results outside this checkout. Use the commands below to generate new evidence with the current binaries. Writer takeover at target directory scale (historical, `02ffad2:tests/chaos/results/2026-11-26-writer-takeover/acceptance.json`) · November 25 campaign (historical, `02ffad2:tests/chaos/results/2026-11-25-sdk-and-cluster/acceptance.json`)
 
 Build any target by name with `KYTE_ENABLE_FAULT_INJECTION=ON`. All five can be built with `BUILD_TESTING=OFF`. Use Clang and libc++. Enable Photon, SPDK and PostgreSQL for the complete set. Each invocation takes a fresh evidence directory.
 
@@ -125,7 +125,7 @@ build-chaos/rootserver_chaos --output /tmp/kyte-rs-run --seed 17001 --rounds 8
 
 The runner disables connections to its test database, terminates its sessions and checks visibility of an uncommitted disk edit. With its own PG instance it also exercises a read-only database, stops the primary in immediate mode, restarts it and verifies acknowledged registrations. When pointed at an existing test primary with `KYTE_TEST_PG_USER`, it confines faults to its randomly named database.
 
-The runner snapshots its executables and checks operation histories against real-time precedence, reordered heartbeats, unique endpoint ownership and durable receipts. A native Client probe reports read and renewal counts per RS. Each run writes `summary.json`, `operations.jsonl` and per-process logs. The seed reproduces the generated inputs and fault choices. Thread interleavings may vary. [RootServer contract](../docs/design/rootserver.md) · [Multi-instance acceptance record](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-23-rootserver-membership/acceptance.json)
+The runner snapshots its executables and checks operation histories against real-time precedence, reordered heartbeats, unique endpoint ownership and durable receipts. A native Client probe reports read and renewal counts per RS. Each run writes `summary.json`, `operations.jsonl` and per-process logs. The seed reproduces the generated inputs and fault choices. Thread interleavings may vary. [RootServer contract](../docs/design/rootserver.md) · Multi-instance acceptance record (historical, `02ffad2:tests/chaos/results/2026-11-23-rootserver-membership/acceptance.json`)
 
 ## MetaServer chaos
 
@@ -137,16 +137,16 @@ build-chaos/kytestore_ut --case metaserver_service
 build-chaos/metaserver_chaos --output /tmp/kyte-ms-chaos --seed 17001 --rounds 4 --trials 30 --fault-ppm 50000
 ```
 
-Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-coverage` to require at least one observed failure at every registered site across the entire campaign. This suite runs without a database daemon, physical CS, SPDK or Photon. [MetaServer contract](../docs/design/metaserver.md) · [Standalone acceptance record](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-24-metaserver-control/acceptance.json)
+Configure the build with `KYTE_ENABLE_FAULT_INJECTION=ON`. Add `--require-fault-coverage` to require at least one observed failure at every registered site across the entire campaign. This suite runs without a database daemon, physical CS, SPDK or Photon. [MetaServer contract](../docs/design/metaserver.md) · Standalone acceptance record (historical, `02ffad2:tests/chaos/results/2026-11-24-metaserver-control/acceptance.json`)
 
 ## Other test suites
 
 Build `metastore_bench` or run `python3 tools/bench_tool/metastore_bench.py --help` to compare durable catalog
-transactions. PostgreSQL is the default. Explicit engine selection remains available for comparative experiments. Every measured trial verifies its catalog, replay receipts, transactional rollback and read snapshots. [Setup, commands and results](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metastore.md)
+transactions. PostgreSQL is the default. Explicit engine selection remains available for comparative experiments. Every measured trial verifies its catalog, replay receipts, transactional rollback and read snapshots. Setup, commands and results (historical, `v2.0.2:docs/benchmarks/metastore.md`)
 
 Run `python3 tests/ut/with_postgres.py build/kytestore_ut --filter metastore` to exercise schema verification, serialization and connection reuse. The PostgreSQL integration also exercises ambiguous commits and the network Blob path. [Schema tests](ut/metastore/metastore_test.cc) · [PostgreSQL tests](ut/metastore/postgres_metastore_test.cc)
 
-开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。[实验方法与结果](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/storage-engines.md#chunk-io-engines)
+开启 `KYTE_ENABLE_IO_ENGINE_EXPERIMENTS=ON` 后，单机 SDK 可通过独立 ChunkServer 进程对照三种存储引擎。每轮核对 Append 回执和 Read 数据，最后重启并再次读回。独立驱动支持指定绑核以及持续 4 KiB 场景。实验方法与结果 (historical, `v2.0.2:docs/benchmarks/storage-engines.md#chunk-io-engines`)
 
 ```sh
 python3 tools/bench_tool/run.py chunkserver --mode io-engines --trials 6 \
@@ -334,7 +334,7 @@ callback 和 DMA 因而保持在途。`aio.flush_delay` 在原 owner 上扣住�
 | 复用刚删除的 ID，Create 的 journal 写入或同步失败 | 重启前对旧墓碑、健康 Chunk 和缺失 ID 的 Delete 均返回 JournalUnavailable。重启后只按已落下的 Create 选择物理对象，再次强杀后核对写入内容及旁路数据。 |
 | EC(6,3) 重建途中一个源分片读超时 | 七个独立分片中先取六个。只隔离报错分片，失败的安装保持不可见。重试使用剩余六片，在正常运行和重启后按独立编码结果核对目标数据或校验分片。 |
 
-另有一个校验上层拓扑契约的 Release 实验。如果给出的六份输入混入不同代的数据，程序会把任何“返回成功但字节错误”报告为失败并保留镜像。[EC 数据版本实验](experiments/ec_repair_authority.py)
+The [repair contract](../docs/design/replica-repair.md) requires every donor to belong to the authorized generation. The [source selection tests](ut/chunkserver/storage/chunk_repair_test.cc) cover donor selection and retries. The historical mixed-generation experiment is unavailable in this checkout.
 
 容量与定位写场景同时创建厚、薄 spdk blob，核对跨容量后覆盖、逐字节间隙、已占用的旧 footer 位置和更改默认配置后的重启结果。独立字节模型检查未触及区域、损坏边界页及并发读。故障场景包含真实耗尽设备空间、释放后重试，以及 spdk blob 扩容同步失败后立即 Seal。
 独立数据 oracle 比对每次成功
@@ -346,7 +346,7 @@ Read 和重启后的可读前缀；健康的 Sealed 见证 Chunk 必须保持可
 停止测试使用仓库的 pidfd 停止命令，分别核对挂起请求与另一条连接的断开、迟到回调正常排空、超期强杀及旧进程退出状态，随后重开原盘并追加。
 慢 flush 分别覆盖 Seal 和首次写标记，检查冷 Chunk 非尾页读取、管理请求、目标状态可见性、响应时机及重启。
 写锁和 IO 槽各自覆盖排队超时、断连和原 offset 重试。追加错误覆盖真实提交拒绝和写完成后报错两种情形。
-逐轮证据包括停机耗时、进程退出状态、重启读回，以及较早的写失败隔离对照。[统一断连与有界停机](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-18-shutdown/summary.json) [原生异步 flush 与写失败隔离](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/chaos/results/2026-11-18-native-flush/README.md)
+逐轮证据包括停机耗时、进程退出状态、重启读回，以及较早的写失败隔离对照。统一断连与有界停机 (historical, `02ffad2:tests/chaos/results/2026-11-18-shutdown/summary.json`) 原生异步 flush 与写失败隔离 (historical, `02ffad2:tests/chaos/results/2026-11-18-native-flush/README.md`)
 
 随机错误驱动每轮重新加载 `chunk_meta_checkpoint`、journal 和物理文件，检查返回码、预算归还、Broken/Deleted
 状态和可读取的已尝试数据前缀。`crash.py` 随机在请求头、部分 body、发送后、ACK 后 SIGKILL，
@@ -362,7 +362,7 @@ Client 计时与队列回归：`kytestore_ut --filter client_metrics` 验证排�
 服务端 HTTP OpenMetrics 与 SDK 通过应用 exporter 暴露的 OpenMetrics 能被真实 Prometheus 查询。
 `chunkserver_bench --client-sample-every 0|1|64` 与服务端 `--sample-every` 独立控制；
 `--metrics-output` 包含 Client 请求/组阶段和队列高水位。
-多轮证据和复现方法见 [Client 性能报告](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/observability.md#client-metrics-performance)。
+多轮证据和复现方法见 Client 性能报告 (historical, `v2.0.2:docs/benchmarks/observability.md#client-metrics-performance`)。
 
 ### MetaServer placement
 
@@ -370,7 +370,7 @@ Run `kytestore_ut --filter metaserver_placement` to test selection independently
 
 ### Local MetaServer performance
 
-Use a dedicated disk-backed PostgreSQL primary and set `KYTE_TEST_PG_USER` and its connection parameters. Each trial creates its own database. Two MS instances have separate connection pools and use fixture RS and CS Clients. Choose `create`, `open_read`, `work`, `poll` or `mixed`. The runner records PostgreSQL settings, logical operation latency, throughput, retries, range starts and the run-wide WAL bytes across the primary. Use the two-revision RPC benchmark for comparisons through the public SDK. [MS measurements](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md)
+Use a dedicated disk-backed PostgreSQL primary and set `KYTE_TEST_PG_USER` and its connection parameters. Each trial creates its own database. Two MS instances have separate connection pools and use fixture RS and CS Clients. Choose `create`, `open_read`, `work`, `poll` or `mixed`. The runner records PostgreSQL settings, logical operation latency, throughput, retries, range starts and the run-wide WAL bytes across the primary. Use the two-revision RPC benchmark for comparisons through the public SDK. MS measurements (historical, `v2.0.2:docs/benchmarks/metaserver.md`)
 
 ```sh
 cmake --build build --target metaserver_postgres_bench
@@ -391,7 +391,7 @@ python3 tests/ut/with_postgres.py python3 tools/bench_tool/run.py metaserver \
   --build-dir build --output "$RESULT_DIR" --workload seal_receipts --threads 1 --iterations 192 --trials 5
 ```
 
-The native PostgreSQL test also forces a serialization failure during predecessor Seal. It verifies complete rollback, same-ID publication on the peer and exactly one set of work indexes. The group benchmark reproduces the contention under load. [Group benchmark](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#postgres-group-operations)
+The native PostgreSQL test also forces a serialization failure during predecessor Seal. It verifies complete rollback, same-ID publication on the peer and exactly one set of work indexes. The group benchmark reproduces the contention under load. Group benchmark (historical, `v2.0.2:docs/benchmarks/metaserver.md#postgres-group-operations`)
 
 The PostgreSQL metastore case checks concurrent catalog operations across two MS instances, the exact command count of a fresh CreateBlob, one-connection pool reuse and the caller-visible outcome when the acknowledgement is lost. It also counts foreground SQL exchanges for namespace-scoped lookups, listings, Stat and reader opens with warm and cold MS caches. The SDK wire test counts discovery and every MS frame during catalog calls and cached reads. The mock MS unit suite checks that concurrent cold callers share one complete registry scan, a failed page publishes no partial cache, and a slow scan cannot start a name query past the caller's deadline. The separate RS chaos suite covers actual database process recovery. [Metastore cases](ut/metastore/postgres_metastore_test.cc) · [RootServer chaos](#rootserver-chaos)
 

@@ -14,7 +14,7 @@ CC=gcc CXX=g++ cmake -S . -B build-gcc
 CC=clang-16 CXX=clang++-16 cmake -S . -B build-clang-gnu -DKYTE_CXX_STDLIB=libstdcxx
 ```
 
-Build Photon, protobuf and Snappy with the same C++ standard library as every KyteStore component. Applications can select their own standard library through the installed Client's C ABI. GCC 12 with libstdc++, Clang 16 with libstdc++, and Clang 16 with libc++ passed the 50-case SPDK suite. The libc++ fault-injection build passed 53 cases. [Build and ABI verification](https://github.com/royguo/kytestore2.0/blob/02ffad2431f4a4ec7e44169ccdf2b915c328748d/tests/benchmarks/results/2026-11-22-append-latency/toolchains.json)
+Build Photon, protobuf and Snappy with the same C++ standard library as every KyteStore component. Applications can select their own standard library through the installed Client's C ABI. GCC 12 with libstdc++, Clang 16 with libstdc++, and Clang 16 with libc++ passed the 50-case SPDK suite. The libc++ fault-injection build passed 53 cases. Build and ABI verification (historical, `02ffad2:tests/benchmarks/results/2026-11-22-append-latency/toolchains.json`)
 
 ## Prepare a Linux build
 
@@ -207,7 +207,7 @@ export KYTE_NODE_CONFIG_DIR="$disk_dir/node"
 ./build-spdk/kytestore_chunkserver 19000
 ```
 
-The disk owner polls outstanding SPDK operations by default. Once idle, it sleeps for up to `idle-poll-us` (50 µs by default), and a new submission wakes it immediately. On Linux SPDK AIO, the startup option `--spdk-aio-interrupts` selects completion events to reduce CPU consumption. With that option and a positive idle interval, the owner waits on SPDK's completion descriptor instead of repeatedly checking a pending IO. Setting `idle-poll-us=0` requests continuous polling. Both paths submit and complete on the same owner. [Disk owner implementation](../../src/chunkserver/spdk_chunk.cc) · [Measured latency and CPU](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/chunkserver-io.md#foreground-io)
+The disk owner polls outstanding SPDK operations by default. Once idle, it sleeps for up to `idle-poll-us` (50 µs by default), and a new submission wakes it immediately. On Linux SPDK AIO, the startup option `--spdk-aio-interrupts` selects completion events to reduce CPU consumption. With that option and a positive idle interval, the owner waits on SPDK's completion descriptor instead of repeatedly checking a pending IO. Setting `idle-poll-us=0` requests continuous polling. Both paths submit and complete on the same owner. [Disk owner implementation](../../src/chunkserver/spdk_chunk.cc) · Measured latency and CPU (historical, `v2.0.2:docs/benchmarks/chunkserver-io.md#foreground-io`)
 
 ## Experimental storage engines
 
@@ -222,6 +222,6 @@ Configure Photon with `PHOTON_ENABLE_URING=ON` and install the liburing headers 
 
 For the experimental Photon file engine, supply an empty data directory on first format. It stores a disk identity and a `chunks/` subdirectory there. The journal and checkpoint use the configured disk metadata directory. Reopen both directories together. The two SPDK image drivers can reopen the same image and metadata without formatting. The Photon file engine uses individual Chunk files.
 
-The SDK benchmark runs an independent ChunkServer for each engine, compares payloads and reopens each store. Use `--owner-cpu`, `--helper-cpus` and `--sdk-cpus` to match the CPU placement of the test machine. [Measurement and reproduction](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/storage-engines.md#chunk-io-engines)
+The SDK benchmark runs an independent ChunkServer for each engine, compares payloads and reopens each store. Use `--owner-cpu`, `--helper-cpus` and `--sdk-cpus` to match the CPU placement of the test machine. Measurement and reproduction (historical, `v2.0.2:docs/benchmarks/storage-engines.md#chunk-io-engines`)
 
 The release also installs `blob_tool`, `admin_tool`, and, on Linux, the matched `chunk_fio` and `blob_fio` engines and runner. Set `-DKYTE_FIO_SOURCE_DIR` to a configured fio 3.33 tree for an offline build. [Operator tool guide](../../tools/README.md)

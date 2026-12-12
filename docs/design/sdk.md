@@ -380,7 +380,7 @@ sequenceDiagram
 
 A successful writer `Sync` publishes bytes through `published_end`. A successful writer `Close` publishes the final EOF. A subsequent `PRead` on an existing read handle can read across its old EOF in the same call. Reads fully covered by the cached map go directly to CS. The SDK installs a refreshed snapshot after validating the last frame. A failed EOF lookup returns its error and zero valid bytes. The previous map can still serve later in-range reads.
 
-Cache size follows the number of readable groups and their shard counts. A group stores its 64-bit start and group ID. Each slot stores a 64-bit physical Chunk ID and a 16-bit index into a per-block target dictionary. Slots are ordered by role, and up to 128 groups share disk identities and addresses in one block. At the same Blob size, many short sealed groups take more space than a few full groups. During refresh, the old and incoming snapshots coexist until the swap. [Read map structures](../../src/metaserver/types.h) · [128 GiB measurement](https://github.com/royguo/kytestore2.0/blob/v2.0.2/docs/benchmarks/metaserver.md#blob-read-map)
+Cache size follows the number of readable groups and their shard counts. A group stores its 64-bit start and group ID. Each slot stores a 64-bit physical Chunk ID and a 16-bit index into a per-block target dictionary. Slots are ordered by role, and up to 128 groups share disk identities and addresses in one block. At the same Blob size, many short sealed groups take more space than a few full groups. During refresh, the old and incoming snapshots coexist until the swap. [Read map structures](../../src/metaserver/types.h) · 128 GiB measurement (historical, `v2.0.2:docs/benchmarks/metaserver.md#blob-read-map`)
 
 ## SDK plugins
 
