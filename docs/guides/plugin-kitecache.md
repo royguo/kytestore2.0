@@ -6,9 +6,13 @@ A successful `Put` makes the value visible at the owner. With WAL disabled, a cr
 
 ## Architecture
 
-![Two KiteCache writers own alternating buckets and use the Blob SDK for control RPCs and direct ChunkServer I/O.](images/kitecache-plugin-architecture.png)
+![SDK A serves Shard 0 and buckets 0, 2, 4 and so on. SDK B serves Shard 1 and buckets 1, 3, 5 and so on. The purple arrows show a read from A to B and the reply from B to A.](images/kitecache-plugin-architecture.png)
 
-With two active shards and the default placement, SDK A owns even buckets and SDK B owns odd buckets. For example, a Get on SDK A for bucket 3 makes one TCP hop to SDK B. The owner can answer from memory or fetch a cold block directly from a ChunkServer. Blue lines show metadata RPCs and green lines show Blob I/O. The three storage nodes illustrate available placements. A user data file has just one copy by default.
+The diagram shows the first six of 128 buckets. With two active shards and default placement, SDK A is the writer for Shard 0 and serves the 64 even-numbered buckets. SDK B is the writer for Shard 1 and serves the 64 odd-numbered buckets. Each bucket has its own RocksDB instance. [Reassignment or failover](#routing-and-ownership) can change which writer serves a bucket.
+
+For `Get("user:225")`, SDK A hashes the key to Bucket 3. Its local routing table maps Bucket 3 to Shard 1 and identifies SDK B as the active writer. A sends the request directly to B over TCP. B checks its lease, reads from memory or fetches a cold block from a ChunkServer, then returns the value or status to A. A handles reads for its own buckets locally.
+
+Below the Blob SDK, blue lines show metadata RPCs and green lines show Blob I/O. The three storage nodes illustrate available placements. A user data file has just one copy by default.
 
 ## Run the example
 
