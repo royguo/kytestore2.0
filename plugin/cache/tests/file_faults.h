@@ -1,5 +1,15 @@
 #pragma once
+#include <cstdint>
 #include <string_view>
+
+// Per-caller API counts exclude renewal and publication on other threads.
+struct ForegroundIo {
+  uint64_t inspections = 0;  // InspectLease calls made by the current thread.
+  uint64_t reads = 0;        // Blob PRead calls, before any internal splitting.
+  uint64_t appends = 0;      // Blob Append calls, before replica fan-out.
+  uint64_t syncs = 0;        // Explicit Blob Sync calls.
+};
+ForegroundIo TakeForegroundIo();
 
 // Arms one fault in a file transfer or publication from this test process.
 bool ArmFileFault(std::string_view name);

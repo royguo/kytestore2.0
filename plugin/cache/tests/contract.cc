@@ -51,6 +51,56 @@ static void EntryContract() {
   assert(cache.Initialize(blob, options).code == KYTESTORE_INVALID_ARGUMENT);
   options.peer.read_only = false;
   assert(cache.Initialize(blob, options).code == KYTESTORE_CLOSED);
+  assert(options.replica_type == ReplicaType::Replica && !options.replica_count);
+  assert(options.memtable_bytes == (16u << 20) && options.max_memory_bytes == (128u << 20));
+  assert(options.blob_threshold_bytes == (16u << 10) && options.upload_mib_per_second == 400);
+  // A closed Blob SDK distinguishes local validation errors from configurations that reach descriptor lookup.
+  auto invalid = [&](const Options& candidate) {
+    assert(cache.Initialize(blob, candidate).code == KYTESTORE_INVALID_ARGUMENT && !cache.DescriptorId().low);
+  };
+  Options local = options;
+  local.memtable_bytes = (64u << 10) - 1;
+  invalid(local);
+  local.memtable_bytes = 64u << 10;
+  local.max_memory_bytes = (4u << 20) - 1;
+  invalid(local);
+  local.max_memory_bytes = 4u << 20;
+  local.blob_threshold_bytes = 0;
+  local.upload_mib_per_second = 0;
+  assert(cache.Initialize(blob, local).code == KYTESTORE_CLOSED);
+  local.memtable_bytes = local.max_memory_bytes / 2 + 1;
+  invalid(local);
+  local = options;
+  local.max_memory_bytes = UINT64_MAX;
+  invalid(local);
+  local = options;
+  local.blob_threshold_bytes = UINT64_MAX;
+  invalid(local);
+  local = options;
+  for (uint16_t copies : {1, 2, 3, 10, 64}) {
+    local.replica_count = copies;
+    assert(cache.Initialize(blob, local).code == KYTESTORE_CLOSED);
+  }
+  local.replica_count = 65;
+  invalid(local);
+  local.replica_count = 1;
+  local.ec = {2, 1, 0};
+  invalid(local);
+  local.replica_type = ReplicaType::EcAw;
+  invalid(local);
+  local.replica_count = 0;
+  for (const auto type : {ReplicaType::EcAw, ReplicaType::EcUaw}) {
+    local.replica_type = type;
+    for (const auto ec : {EcLayout{1, 1, 0}, EcLayout{2, 0, 0}, EcLayout{2, 3, 0}, EcLayout{63, 2, 0},
+                          EcLayout{2, 1, 3}, EcLayout{2, 1, 32u << 20}}) {
+      local.ec = ec;
+      invalid(local);
+    }
+    local.ec = {};
+    assert(cache.Initialize(blob, local).code == KYTESTORE_CLOSED);
+  }
+  local.replica_type = static_cast<ReplicaType>(2);
+  invalid(local);
   cache.Close();
   cache.Close();
 }
@@ -59,7 +109,7 @@ int main(int argc, char** argv) {
     EntryContract();
     return 0;
   }
-  if (argc != 8) return 2;
+  if (argc != 8 && argc != 13) return 2;
   Sdk sdk;
   Cache cache;
   Options o;
@@ -68,6 +118,18 @@ int main(int argc, char** argv) {
   o.capacity_bytes = std::stoull(argv[3]);
   o.shard_count = std::stoul(argv[6]);
   o.bucket_count = std::stoul(argv[7]);
+  if (argc == 13) {
+    o.replica_count = std::stoul(argv[8]);
+    const std::string layout(argv[9]);
+    if (layout == "aw" || layout == "uaw") {
+      o.replica_type = layout == "aw" ? ReplicaType::EcAw : ReplicaType::EcUaw;
+      o.ec = {2, 1, 0};
+    } else if (layout != "replica")
+      return 2;
+    o.memtable_bytes = std::stoull(argv[10]);
+    o.max_memory_bytes = std::stoull(argv[11]);
+    o.blob_threshold_bytes = std::stoull(argv[12]);
+  }
   o.peer.bind_ipv4 = o.peer.advertise_ipv4 = 0x7f000001;
   o.peer.lease_ms = 600;
   o.peer.read_only = std::string_view(argv[4]) == "reader";
@@ -75,7 +137,8 @@ int main(int argc, char** argv) {
   if (mode == "clean") o.recovery_policy = RecoveryPolicy::kCleanStart;
   const std::string group = "cache";
   const std::string prefix = "__kytestore_cache/descriptor/";
-  if (mode == "hold-grant" || mode == "hold-published" || mode == "incomplete-head") {
+  const bool bad_head = mode == "incomplete-head" || mode == "legacy-head" || mode == "invalid-layout";
+  if (mode == "hold-grant" || mode == "hold-published" || bad_head) {
     kytestore_lease_state_t grant{};
     assert(sdk.AcquireLease(o.namespace_id, group, 5701, mode == "hold-published" ? 15000 : 900, grant).ok());
     if (mode != "hold-published") {
@@ -86,7 +149,19 @@ int main(int argc, char** argv) {
       opts.capacity_bytes = 512;
       opts.namespace_id = o.namespace_id;
       assert(sdk.CreateBlob(opts, partial).ok());
-      if (mode == "incomplete-head") {
+      if (bad_head) {
+        if (mode != "incomplete-head") {
+          // A v3 descriptor must persist an explicit copy count, even if the creator requested defaults.
+          std::string bytes = mode == "legacy-head" ? "KyteStoreCache/2\n" : "KyteStoreCache/3\n";
+          bytes += std::to_string(o.namespace_id) + "\n1048576\n2\n128\n";
+          if (mode == "invalid-layout") bytes += "1\n0\n0\n0\n0\n";
+          BlobHandle writer;
+          BlobAppendResult result;
+          uint64_t end = 0;
+          assert(sdk.OpenBlob(partial, BlobOpenMode::Append, writer).ok());
+          assert(writer.Append(bytes, result).ok() && writer.Sync(end).ok() && end == bytes.size());
+          assert(writer.Close().ok());
+        }
         assert(sdk.PublishLeaseHead(o.namespace_id, group, grant, partial).ok());
         assert(sdk.ReleaseLease(o.namespace_id, group, grant).ok());
         return 0;
@@ -130,6 +205,11 @@ int main(int argc, char** argv) {
     std::string verb, key, value;
     uint64_t ttl = 0;
     args >> verb >> key;
+    auto io = TakeForegroundIo();
+    if (verb == "io") {
+      std::cout << "io " << io.inspections << " " << io.reads << " " << io.appends << " " << io.syncs << std::endl;
+      continue;
+    }
     if (verb == "put" || verb == "del" || verb == "touch" || verb == "flush") {
       if (verb == "put") {
         args >> value >> ttl;
@@ -163,6 +243,46 @@ int main(int argc, char** argv) {
         if (!s.ok()) break;
       }
       std::cout << "status " << s.code << std::endl;
+      continue;
+    }
+    if (verb == "files" || verb == "damage-blob") {
+      std::string text;
+      assert(FormatBlobId(id, text).ok());
+      const auto prefix = "__kytestore_cache/bucket/" + text + "/0/";
+      BlobListPage page;
+      assert(sdk.ListBlobs(prefix, "", 64, page, o.namespace_id).ok() && !page.has_more);
+      unsigned tables = 0, blobs = 0, heads = 0;
+      BlobId blob{};
+      const auto copies = o.replica_count ? o.replica_count : KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT;
+      BlobStat stat;
+      assert(sdk.StatBlob(id, stat).ok() && stat.replica_type == ReplicaType::Replica && stat.replica_count == copies);
+      for (const auto& e : page.entries) {
+        assert(sdk.StatBlob(e.id, stat).ok());
+        if (e.name.starts_with(prefix + "directory/")) {
+          assert(stat.replica_type == ReplicaType::Replica && stat.replica_count == copies);
+          ++heads;
+          continue;
+        }
+        if (e.name.starts_with(prefix + "blob/")) {
+          ++blobs;
+          blob = e.id;
+        } else {
+          assert(e.name.starts_with(prefix + "sst/"));
+          ++tables;
+        }
+        assert(stat.replica_type == o.replica_type);
+        if (o.replica_type == ReplicaType::Replica) {
+          assert(stat.replica_count == copies);
+        } else {
+          assert(stat.replica_count == 0 && stat.ec.data_units == 2 && stat.ec.parity_units == 1);
+          if (o.replica_type == ReplicaType::EcAw) assert(stat.used_size_bytes % stat.ec.stripe_size_bytes == 0);
+        }
+      }
+      if (verb == "damage-blob") {
+        assert(blob.low);
+        std::cout << "status " << sdk.TruncateBlob(blob, 0).code << std::endl;
+      } else
+        std::cout << "files " << tables << " " << blobs << " " << heads << std::endl;
       continue;
     }
     if (verb == "sst-ids" || verb == "damage-table") {
@@ -201,7 +321,9 @@ int main(int argc, char** argv) {
       continue;
     }
     if (verb == "bulk-put" || verb == "bulk-get") {
-      std::string expected(768 * 1024, 'x');
+      size_t length = 768 * 1024;
+      if (args >> length) assert(length <= (16u << 20));
+      std::string expected(length, 'x');
       for (size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<char>(i * 37);
       s = verb == "bulk-put" ? cache.Put(key, expected) : cache.Get(key, bytes);
       std::cout << "bulk " << s.code << " " << (s.ok() && (verb == "bulk-put" || bytes == expected)) << std::endl;

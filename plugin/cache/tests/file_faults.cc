@@ -4,11 +4,23 @@
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include <utility>
 
 #include "kytestore/c/blob.h"
 #include "kytestore/c/lease.h"
 
-enum class Fault { None, CrashBefore, CrashAfter, LoseReply, SlowSync, Full, Unavailable };
+enum class Fault {
+  None,
+  CrashBefore,
+  CrashAfter,
+  LoseReply,
+  SlowSync,
+  Full,
+  Unavailable,
+  Busy,
+  RepeatedBusy,
+  LostAppend
+};
 static std::atomic<Fault> fault{Fault::None};
 
 bool ArmFileFault(std::string_view name) {
@@ -22,6 +34,12 @@ bool ArmFileFault(std::string_view name) {
     fault = Fault::SlowSync;
   else if (name == "full")
     fault = Fault::Full;
+  else if (name == "busy")
+    fault = Fault::Busy;
+  else if (name == "busy-twice")
+    fault = Fault::RepeatedBusy;
+  else if (name == "lost-append")
+    fault = Fault::LostAppend;
   else if (name == "unavailable")
     fault = Fault::Unavailable;
   else
@@ -29,6 +47,43 @@ bool ArmFileFault(std::string_view name) {
   return true;
 }
 // Only the test executable wraps the installed public ABI. The real MS and Blob IO remain on the path.
+static thread_local ForegroundIo io;
+ForegroundIo TakeForegroundIo() { return std::exchange(io, {}); }
+
+extern "C" decltype(kytestore_blob_inspect_lease) __real_kytestore_blob_inspect_lease;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_inspect_lease(kytestore_blob_client_t* client, uint16_t ns,
+                                                                       kytestore_blob_string_view_t resource,
+                                                                       kytestore_lease_state_t* result) {
+  ++io.inspections;
+  return __real_kytestore_blob_inspect_lease(client, ns, resource, result);
+}
+extern "C" decltype(kytestore_blob_append_with_timeout) __real_kytestore_blob_append_with_timeout;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_append_with_timeout(kytestore_blob_handle_t* handle,
+                                                                             const void* data, size_t length,
+                                                                             kytestore_blob_append_result_t* result,
+                                                                             uint32_t timeout,
+                                                                             kytestore_blob_completion_t done) {
+  ++io.appends;
+  // Lose a successful Append response, so replay on the original handle would duplicate real data.
+  auto s = __real_kytestore_blob_append_with_timeout(handle, data, length, result, timeout, done);
+  if (!s.code) {
+    Fault mode = Fault::RepeatedBusy;
+    if (fault.compare_exchange_strong(mode, Fault::Busy)) return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_BUSY};
+    mode = Fault::Busy;
+    if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_BUSY};
+    mode = Fault::LostAppend;
+    if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_IO_ERROR};
+  }
+  return s;
+}
+extern "C" decltype(kytestore_blob_pread_with_timeout) __real_kytestore_blob_pread_with_timeout;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_pread_with_timeout(kytestore_blob_handle_t* handle,
+                                                                            uint64_t offset, void* buf, size_t length,
+                                                                            size_t* bytes, uint32_t timeout,
+                                                                            kytestore_blob_completion_t done) {
+  ++io.reads;
+  return __real_kytestore_blob_pread_with_timeout(handle, offset, buf, length, bytes, timeout, done);
+}
 extern "C" decltype(kytestore_blob_change_lease) __real_kytestore_blob_change_lease;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease(kytestore_blob_client_t* client, uint16_t ns,
                                                                       kytestore_blob_string_view_t resource,
@@ -47,6 +102,7 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease(kytestore_
 }
 extern "C" decltype(kytestore_blob_sync) __real_kytestore_blob_sync;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_sync(kytestore_blob_handle_t* handle, uint64_t* end) {
+  ++io.syncs;
   Fault mode = Fault::Full;
   if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_NO_SPACE, 0};
   mode = Fault::SlowSync;

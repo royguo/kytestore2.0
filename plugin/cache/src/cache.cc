@@ -27,10 +27,11 @@ Status Cache::GetBucketUsage(uint32_t bucket_id, BucketUsage&) const {
   if (bucket_id >= instance_->bucket_count) return {KYTESTORE_OUT_OF_RANGE};
   return {KYTESTORE_UNSUPPORTED};
 }
-Status Cache::Initialize(const Sdk& sdk, const Options& o) try {
+Status Cache::Initialize(const Sdk& sdk, const Options& requested) try {
   if (instance_) return {KYTESTORE_ALREADY_EXISTS, "cache handle is already open"};
+  Options o = requested;
   TopologyScope scope{};
-  auto s = Descriptor::Scope(o, scope);
+  auto s = Descriptor::Prepare(o, scope);
   if (!s.ok()) return s;
   auto next = std::make_unique<Instance>(sdk, scope);
   s = Descriptor(sdk, scope, o).Open(next->descriptor);

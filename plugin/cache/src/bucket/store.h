@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "bucket/ttl.h"
-#include "kytestore/cpp/status.h"
+#include "kytestore/cache/cache.h"
 
 namespace kytestore::cache {
 Status EngineStatus(const engine::Status&);
@@ -22,7 +22,7 @@ class BucketStore {
   explicit BucketStore(uint64_t capacity, BucketClock clock = BucketNowMs);
   ~BucketStore();
   Status Prepare();
-  Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false);
+  Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false, const Options& local = {});
   Status Flush();
   bool Changed() const { return changed_; }
   void Published() { changed_ = false; }

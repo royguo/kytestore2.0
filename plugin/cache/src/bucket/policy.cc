@@ -49,12 +49,24 @@ Status BucketStore::RecoverPolicy() {
   auto s = Lookup(it->value().ToStringView(), entry);
   if (!s.ok()) return s;
   if (!latest_ || entry.rank != latest_) return {KYTESTORE_CORRUPTION, "cache rank has no matching key"};
-  // Raw table lengths include RocksDB trailers, tombstones and superseded versions. This upper bound
-  // avoids scanning the bucket on reopen and usually leaves enough room to resume writing immediately.
+  // A separated value only contributes an index to SST raw_value_size. Include all live BlobDB files
+  // (even their garbage) to get an upper bound without fetching every value on reopen.
+  auto version = [&](uint64_t& v) {
+    return db_->GetIntProperty(handles_[kData], engine::DB::Properties::kCurrentSuperVersionNumber, &v);
+  };
+  uint64_t before, after, blob_bytes;
+  if (!version(before) || !db_->GetIntProperty(handles_[kData], engine::DB::Properties::kLiveBlobFileSize, &blob_bytes))
+    return {KYTESTORE_IO_ERROR, "cannot read live BlobDB file sizes"};
   engine::TablePropertiesCollection tables;
   auto status = db_->GetPropertiesOfAllTables(handles_[kData], &tables);
   if (!status.ok()) return EngineStatus(status);
-  admission_ = {0, true};
+  // Compaction can move inline values into a new blob between samples. Reconcile on the first write
+  // under pressure if they came from different versions.
+  if (!version(after) || before != after) {
+    admission_ = {capacity_, true};
+    return {};
+  }
+  admission_ = {blob_bytes, true};
   for (const auto& t : tables) {
     for (auto size : {t.second->raw_key_size, t.second->raw_value_size})
       admission_.bytes += std::min(UINT64_MAX - admission_.bytes, size);

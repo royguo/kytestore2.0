@@ -11,8 +11,30 @@
 namespace kytestore::cache {
 static constexpr size_t kDescriptorBytes = 512;
 static constexpr uint32_t kGrantMs = 15000;
-static constexpr std::string_view kMagic = "KyteStoreCache/2\n";
-Status Descriptor::Scope(const Options& o, TopologyScope& out) {
+static constexpr std::string_view kMagic = "KyteStoreCache/3\n";
+
+// Normalize omitted SDK defaults before comparing configurations or competing for an initialization grant.
+static bool NormalizeProtection(Options& o) {
+  auto& ec = o.ec;
+  if (o.replica_type == ReplicaType::Replica) {
+    if (!o.replica_count) o.replica_count = KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT;
+    return o.replica_count <= KYTESTORE_BLOB_MAX_GROUP_UNITS && !ec.data_units && !ec.parity_units &&
+           !ec.stripe_size_bytes;
+  }
+  if (o.replica_count || (o.replica_type != ReplicaType::EcAw && o.replica_type != ReplicaType::EcUaw)) return false;
+  if (!ec.data_units && !ec.parity_units) {
+    ec.data_units = 8;
+    ec.parity_units = 3;
+  }
+  const unsigned slots = ec.data_units + ec.parity_units * (o.replica_type == ReplicaType::EcAw ? 1U : 2U);
+  if (ec.data_units < 2 || !ec.parity_units || ec.parity_units > ec.data_units ||
+      slots > KYTESTORE_BLOB_MAX_GROUP_UNITS)
+    return false;
+  if (!ec.stripe_size_bytes) ec.stripe_size_bytes = ec.data_units * 65536U;
+  return ec.stripe_size_bytes <= (16U << 20) && ec.stripe_size_bytes % ec.data_units == 0;
+}
+
+Status Descriptor::Prepare(Options& o, TopologyScope& out) {
   if (!o.capacity_bytes || !o.shard_count || !o.bucket_count || !o.wait_ms || !o.peer.advertise_ipv4)
     return {KYTESTORE_INVALID_ARGUMENT,
             "capacity, shard count, bucket count, wait budget and advertised address are required"};
@@ -22,6 +44,11 @@ Status Descriptor::Scope(const Options& o, TopologyScope& out) {
     if (o.peer.read_only) return {KYTESTORE_INVALID_ARGUMENT, "a reader cannot clear a cache"};
     if (o.shard_count != 1 || o.bucket_count != 1) return {KYTESTORE_UNSUPPORTED, "clean start requires one bucket"};
   }
+  if (!NormalizeProtection(o)) return {KYTESTORE_INVALID_ARGUMENT, "invalid cache redundancy policy"};
+  if (o.memtable_bytes < (64U << 10) || o.memtable_bytes > (64ULL << 30) || o.max_memory_bytes < (4U << 20) ||
+      o.max_memory_bytes > SIZE_MAX / 4 || o.memtable_bytes > o.max_memory_bytes / 2 ||
+      o.blob_threshold_bytes > UINT32_MAX)
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid cache memory or value separation settings"};
   auto peer = kytestore_blob_peer_validate_options(o.peer);
   if (peer.code) return {peer.code, "invalid peer options"};
   // MS leases, RS topology and the peer network all scope this fixed group by namespace ID.
@@ -32,8 +59,23 @@ Descriptor::Descriptor(const Sdk& sdk, const TopologyScope& scope, const Options
     : sdk_(sdk), scope_(scope), options_(options) {
   descriptor_ = std::string(kMagic) + std::to_string(scope.namespace_id) + "\n" +
                 std::to_string(options.capacity_bytes) + "\n" + std::to_string(scope.shard_count) + "\n" +
-                std::to_string(options.bucket_count) + "\n";
+                std::to_string(options.bucket_count) + "\n" +
+                std::to_string(static_cast<uint16_t>(options.replica_type)) + "\n" +
+                std::to_string(options.replica_count) + "\n" + std::to_string(options.ec.data_units) + "\n" +
+                std::to_string(options.ec.parity_units) + "\n" + std::to_string(options.ec.stripe_size_bytes) + "\n";
 }
+
+template <class T>
+static bool ReadField(std::string_view& bytes, T& value) {
+  const auto end = bytes.find('\n');
+  if (!end || end == bytes.npos || (end > 1 && bytes.front() == '0')) return false;
+  const auto* limit = bytes.data() + end;
+  const auto [last, ec] = std::from_chars(bytes.data(), limit, value);
+  if (ec != std::errc{} || last != limit) return false;
+  bytes.remove_prefix(end + 1);
+  return true;
+}
+
 Status Descriptor::Verify(BlobId id) const {
   BlobHandle reader;
   auto s = sdk_.OpenBlob(id, BlobOpenMode::ReadOnly, reader);
@@ -46,31 +88,30 @@ Status Descriptor::Verify(BlobId id) const {
   if (!closed.ok()) return closed;
   std::string_view bytes(buffer.data(), read);
   if (bytes == descriptor_) return {};
-  if (read > kDescriptorBytes || bytes.substr(0, kMagic.size()) != kMagic)
-    return {KYTESTORE_CORRUPTION, "invalid cache descriptor"};
+  if (bytes.starts_with("KyteStoreCache/2\n"))
+    return {KYTESTORE_UNSUPPORTED, "cache descriptor v2 lacks storage protection settings, use a new namespace"};
+  if (read > kDescriptorBytes || !bytes.starts_with(kMagic)) return {KYTESTORE_CORRUPTION, "invalid cache descriptor"};
   bytes.remove_prefix(kMagic.size());
-  std::array<std::string_view, 4> fields{};
-  for (auto& f : fields) {
-    auto end = bytes.find('\n');
-    if (!end || end == bytes.npos) return {KYTESTORE_CORRUPTION, "truncated cache descriptor"};
-    f = bytes.substr(0, end);
-    bytes.remove_prefix(end + 1);
-  }
-  if (!bytes.empty() || fields[0] != std::to_string(scope_.namespace_id))
-    return {KYTESTORE_CORRUPTION, "cache descriptor identity mismatch"};
-  uint64_t maxima[] = {UINT64_MAX, UINT16_MAX, UINT32_MAX};
-  for (size_t i = 0; i < 3; ++i) {
-    uint64_t n = 0;
-    auto f = fields[i + 1];
-    auto [end, ec] = std::from_chars(f.data(), f.data() + f.size(), n);
-    if (ec != std::errc{} || end != f.data() + f.size() || !n || n > maxima[i] || f.front() == '0')
-      return {KYTESTORE_CORRUPTION, "malformed cache geometry"};
-  }
-  return {KYTESTORE_CONFLICT, "cache capacity, shard count or bucket count differs from the namespace descriptor"};
+  Options stored;
+  uint16_t type;
+  if (!ReadField(bytes, stored.namespace_id) || stored.namespace_id != scope_.namespace_id ||
+      !ReadField(bytes, stored.capacity_bytes) || !stored.capacity_bytes || !ReadField(bytes, stored.shard_count) ||
+      !stored.shard_count || !ReadField(bytes, stored.bucket_count) || !stored.bucket_count ||
+      !ReadField(bytes, type) || !ReadField(bytes, stored.replica_count) || !ReadField(bytes, stored.ec.data_units) ||
+      !ReadField(bytes, stored.ec.parity_units) || !ReadField(bytes, stored.ec.stripe_size_bytes) || !bytes.empty())
+    return {KYTESTORE_CORRUPTION, "malformed cache descriptor"};
+  // Stored protection must be explicit. Only the caller may request defaults.
+  stored.replica_type = static_cast<ReplicaType>(type);
+  const bool explicit_layout = stored.replica_type == ReplicaType::Replica
+                                   ? stored.replica_count != 0
+                                   : stored.ec.data_units && stored.ec.stripe_size_bytes;
+  if (!explicit_layout || !NormalizeProtection(stored)) return {KYTESTORE_CORRUPTION, "malformed cache protection"};
+  return {KYTESTORE_CONFLICT, "cache capacity, shards, buckets or protection differ from the namespace descriptor"};
 }
 Status Descriptor::Write(const std::string& name, BlobId& id) const {
   BlobCreateOptions create{};
   create.namespace_id = scope_.namespace_id;
+  create.replica_count = options_.replica_count;
   create.capacity_bytes = kDescriptorBytes;
   create.blob_name = name;
   create.expected_blob_size_bytes = kDescriptorBytes;

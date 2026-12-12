@@ -81,7 +81,9 @@ endif()
 if(BUILD_TESTING)
   add_executable(kytestore_cache_contract tests/contract.cc tests/file_faults.cc)
   target_link_options(kytestore_cache_contract PRIVATE
-    -Wl,--wrap=kytestore_blob_change_lease -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat)
+    -Wl,--wrap=kytestore_blob_change_lease -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat
+    -Wl,--wrap=kytestore_blob_inspect_lease -Wl,--wrap=kytestore_blob_append_with_timeout
+    -Wl,--wrap=kytestore_blob_pread_with_timeout)
   target_compile_features(kytestore_cache_contract PRIVATE cxx_std_20)
   target_link_libraries(kytestore_cache_contract PRIVATE KyteStore::cache)
   target_compile_options(kytestore_cache_contract PRIVATE -UNDEBUG)
@@ -93,4 +95,5 @@ if(BUILD_TESTING)
   target_compile_features(kytestore_cache_bucket_test PRIVATE cxx_std_20)
   target_compile_options(kytestore_cache_bucket_test PRIVATE -UNDEBUG)
   add_test(NAME cache_bucket_rocksdb COMMAND kytestore_cache_bucket_test)
+  set_tests_properties(cache_bucket_rocksdb PROPERTIES TIMEOUT 60)
 endif()

@@ -64,17 +64,16 @@ Bucket::Bucket(const Sdk& sdk, const PluginTopology& topology, const Options& o,
     : sdk_(sdk),
       topology_(topology),
       ns_(ResolveNamespaceId(o.namespace_id)),
-      capacity_(o.capacity_bytes),
-      read_only_(o.peer.read_only),
+      options_(o),
       lease_ms_(o.peer.lease_ms ? o.peer.lease_ms : 9000),
       resource_("cache-bucket/" + identity + "/0"),
-      files_(sdk, ns_, identity + "/0"),
+      files_(sdk, o, identity + "/0"),
       events_(std::make_shared<FlushEvents>()) {}
 
 Status Bucket::Start(uint64_t id, RecoveryPolicy policy) {
   std::lock_guard lock(mutex_);
   sdk_id_ = id;
-  if (read_only_) return {};
+  if (options_.peer.read_only) return {};
   worker_ = std::thread(&Bucket::PublishFlushes, this);
   // Clean start is an explicit, one-time action. Reacquiring a lease later must not clear the cache again.
   if (policy == RecoveryPolicy::kBestEffort) return {};
@@ -114,7 +113,7 @@ void Bucket::ReleaseLocked() {
   store_.reset();
 }
 Status Bucket::OpenLocked(bool clean) {
-  if (read_only_) return {KYTESTORE_UNSUPPORTED, "read-only cache instance"};
+  if (options_.peer.read_only) return {KYTESTORE_UNSUPPORTED, "read-only cache instance"};
   if (!sdk_id_ || stopping_) return {KYTESTORE_UNAVAILABLE};
   if (store_) return {};
   uint64_t owner = 0;
@@ -132,21 +131,21 @@ Status Bucket::OpenLocked(bool clean) {
     return {KYTESTORE_UNAVAILABLE, "cannot start bucket lease renewal"};
   }
   // The descriptor and membership survive a clean start. Only the exclusive writer can replace bucket files.
-  auto fresh = std::make_unique<BucketStore>(capacity_);
+  auto fresh = std::make_unique<BucketStore>(options_.capacity_bytes);
   bool restore = !clean && next.head.low;
   if (restore) {
     s = files_.Restore(*fresh, next.head);
-    if (s.ok()) s = fresh->Open(events_, true);
+    if (s.ok()) s = fresh->Open(events_, true, options_);
     if (s.code == KYTESTORE_CORRUPTION || s.code == KYTESTORE_NOT_FOUND || s.code == KYTESTORE_CRC_FAILED) {
       // Lost cache data can be replaced. Transient I/O or control-plane failures must never erase a remote DB.
       std::fprintf(stderr, "kytestore-cache bucket=%s unusable remote files, opening empty: %s\n", resource_.c_str(),
                    s.message.c_str());
-      fresh = std::make_unique<BucketStore>(capacity_);
+      fresh = std::make_unique<BucketStore>(options_.capacity_bytes);
       restore = false;
     }
   }
   if (!restore) {
-    s = fresh->Open(events_);
+    s = fresh->Open(events_, false, options_);
     if (s.ok() && (clean || next.head.low)) s = files_.Publish(*fresh, resource_, grant_);
   }
   if (!s.ok()) {
@@ -203,7 +202,7 @@ Status Bucket::Apply(Operation op, std::string_view key, std::string_view value,
     if (s.ok() && read) result.swap(output);
     return s;
   } catch (const std::bad_alloc&) {
-    ReleaseLocked();  // An allocation can fail while rebuilding the in-memory projection of an atomic WriteBatch.
+    ReleaseLocked();  // Discard the private DB if local accounting could be out of sync with a WriteBatch.
     return {KYTESTORE_OUT_OF_MEMORY};
   }
 }
@@ -213,7 +212,7 @@ Status Bucket::Handle(std::string_view request, std::string& result) {
   return {KYTESTORE_PROTOCOL_ERROR};
 }
 Status Bucket::Read(const PeerConnection& peer, Operation op, std::string_view key, std::string& result) try {
-  if (!read_only_) return Apply(op, key, {}, 0, result);
+  if (!options_.peer.read_only) return Apply(op, key, {}, 0, result);
   uint64_t owner = 0;
   auto s = Owner(owner);
   if (!s.ok()) return s;

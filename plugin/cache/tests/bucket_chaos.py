@@ -32,6 +32,81 @@ def exercise_data_plane(start, cluster, new_namespace):
             time.sleep(0.04)
 
     ok = ("status", 0)
+    io_ns = new_namespace()
+    probe = client(ns=io_ns)
+    assert probe.ask("exist warm") == ("exist", 0, 0)
+    for command, expected in (("put a 1", ok), ("put b 2", ok), ("get a", ("get", 0, 1)),
+                              ("get absent", ("get", 2, 0)), ("exist a", ("exist", 0, 1)),
+                              ("touch a 60000", ok), ("del b", ok)):
+        assert probe.ask(command) == expected
+        counts = probe.ask("io")
+        assert counts == ("io", 1, 0, 0, 0), (command, counts)
+    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 1, 0, 3, 3)
+    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 1, 0, 0, 0)
+    assert probe.ask("bulk-put big") == ("bulk", 0, 1)
+    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 1, 0, 4, 4)
+    assert probe.ask("files") == ("files", 4, 1, 1)
+    assert probe.ask("get a") == ("get", 0, 1)
+    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 1, 0, 2, 2)
+    probe.close()
+    probe = client(ns=io_ns, threshold=0, memtable=1 << 20, memory=8 << 20)
+    assert probe.ask("bulk-get big") == ("bulk", 0, 1)
+    assert probe.ask("io") == ("io", 3, 7, 0, 0)
+    assert probe.ask("bulk-get big") == ("bulk", 0, 1) and probe.ask("io") == ("io", 1, 0, 0, 0)
+    probe.close()
+    print("PASS foreground API I/O counts, native value files, policy-only upload and cold recovery", flush=True)
+
+    # A 3 MiB value produces four fragments including the BlobDB header and footer. The AW tail must
+    # regain its native size on restore. Only the two SSTs, one value file and directory need a Sync.
+    parts = dict(ns=new_namespace(), cap=4 << 20, layout="aw")
+    size = (3 << 20) + 7
+    multi = client(**parts)
+    assert multi.ask(f"bulk-put large {size}") == ("bulk", 0, 1)
+    assert multi.ask("flush") == ok and multi.ask("io") == ("io", 1, 0, 7, 4)
+    multi.close()
+    multi = client(**parts)
+    assert multi.ask(f"bulk-get large {size}") == ("bulk", 0, 1)
+    assert multi.ask("io") == ("io", 3, 7, 0, 0)
+    multi.close()
+    print("PASS multi-fragment aligned EC value round trip and exact transfer counts", flush=True)
+
+    for layout, copies in (("replica", 1), ("replica", 2), ("aw", 0), ("uaw", 0)):
+        ns = new_namespace()
+        protection = dict(layout=layout, copies=copies)
+        c = client(ns=ns, **protection)
+        assert c.ask("bulk-put big") == ("bulk", 0, 1)
+        assert c.ask("put x 22") == ok and c.ask("flush") == ok
+        assert c.ask("files") == ("files", 2, 1, 1)
+        c.close()
+        mismatch = start(ns=ns, shards=1, buckets=1)
+        assert mismatch.line() == ("error", 4)
+        mismatch.close()
+        c = client(ns=ns, **protection)
+        assert c.ask("bulk-get big") == ("bulk", 0, 1) and c.ask("get x") == ("get", 0, 22)
+        assert c.ask("files") == ("files", 2, 1, 1)
+        c.close()
+        c = client(ns=ns, mode="clean", **protection)
+        assert c.ask("files") == ("files", 0, 0, 1) and c.ask("exist big") == ("exist", 0, 0)
+        c.close()
+    print("PASS replica and EC file protection, conflict detection, restoration and BlobDB file cleanup", flush=True)
+
+    busy_ns = new_namespace()
+    busy = client(ns=busy_ns)
+    assert busy.ask("put buffered 1") == ok
+    empty_head = busy.ask("head")
+    for fault, code in (("busy-twice", 8), ("lost-append", 11)):
+        assert busy.ask("fault " + fault) == ("armed", 1)
+        assert busy.ask("flush") == ("status", code)
+        assert busy.ask("head") == empty_head and busy.ask("get buffered") == ("get", 0, 1)
+    assert busy.ask("fault busy") == ("armed", 1) and busy.ask("flush") == ok
+    assert busy.ask("io") == ("io", 1, 0, 4, 3)
+    assert busy.ask("files") == ("files", 2, 0, 1)
+    busy.close()
+    busy = client(ns=busy_ns)
+    assert busy.ask("get buffered") == ("get", 0, 1)
+    busy.close()
+    print("PASS private upload retries use a fresh Blob and leave local writes intact on persistent failure", flush=True)
+
     writer = client()
     assert writer.ask("put keep 81") == writer.ask("put k 11") == writer.ask("flush") == ok
     reader = client(role="reader")
@@ -228,9 +303,11 @@ def exercise_data_plane(start, cluster, new_namespace):
     tiny.close()
     print("PASS eviction persists after a successful flush", flush=True)
 
-    for file in ("directory", "table"):
+    for file in ("directory", "table", "blob"):
         damaged_ns = new_namespace()
         damaged = client(ns=damaged_ns)
+        if file == "blob":
+            assert damaged.ask("bulk-put big") == ("bulk", 0, 1)
         assert damaged.ask("put k 51") == damaged.ask("flush") == ok
         assert damaged.ask("damage-" + file) == ok
         damaged.crash()
@@ -252,4 +329,4 @@ def exercise_data_plane(start, cluster, new_namespace):
     eventually(restored, "get k", ("get", 2, 0))
     assert restored.ask("put k 54") == restored.ask("flush") == ok
     restored.close()
-    print("PASS damaged directory or table recovers cold, isolated MS fails closed and the bucket resumes writing", flush=True)
+    print("PASS damaged directory, SST or value file recovers cold, isolated MS fails closed and the bucket resumes writing", flush=True)

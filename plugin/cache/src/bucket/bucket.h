@@ -34,11 +34,10 @@ class Bucket {
   const Sdk& sdk_;                        // Blob client for the lifetime of this instance.
   const PluginTopology& topology_;        // Supplies the currently elected writer for bucket zero.
   uint16_t ns_;                           // Business namespace of the lease and data.
-  uint64_t capacity_;                     // Logical byte budget for this bucket.
-  bool read_only_;                        // Read-only members forward reads to the elected writer.
+  const Options options_;                 // Normalized storage policy and local engine settings for this opener.
   uint32_t lease_ms_;                     // Lifetime of each MS grant, in milliseconds.
   std::string resource_;                  // Namespace-local MS writer lease for this bucket.
-  RemoteFiles files_;                     // Reuses immutable SSTs reachable from the active directory.
+  RemoteFiles files_;                     // Reuses immutable SST and value files reachable from the active directory.
   std::mutex mutex_;                      // Serializes local access, directory publication and ownership changes.
   std::shared_ptr<FlushEvents> events_;   // A native MemTable flush wakes the publisher.
   std::thread worker_;                    // Sleeps until a native flush or shutdown.

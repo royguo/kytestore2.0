@@ -16,6 +16,20 @@ struct Options {
   PeerOptions peer{};        // Reachable address, read-only role and local peer-network limits.
   uint32_t wait_ms = 30000;  // Budget for waiting for a concurrent initializer, in milliseconds.
   RecoveryPolicy recovery_policy = RecoveryPolicy::kBestEffort;  // Per opener, independent of the shared geometry.
+  // All members agree on protection for native SST and BlobDB files. EC uses three replicas for small control files.
+  ReplicaType replica_type = ReplicaType::Replica;  // Replica, EcAw (aligned) or EcUaw (unaligned).
+  uint16_t replica_count = 0;  // 1..64 copies, zero selects three for Replica and is required for EC.
+  EcLayout ec{};               // EC stripe geometry, zero selects the Blob SDK defaults. Leave empty for Replica.
+  // Local writer settings can change on reopen. They do not change the namespace's capacity.
+  uint64_t memtable_bytes = 16ULL << 20;  // Per-CF write buffer target, 64 KiB through 64 GiB.
+  // Soft budget shared by MemTables, blocks, indexes and values. At least 4 MiB and twice memtable_bytes.
+  // Pinned entries and in-flight writes can exceed the budget. Process and transport overhead are separate.
+  uint64_t max_memory_bytes = 128ULL << 20;
+  // Separate values at or above this size in bytes on flush. Zero keeps new values inline.
+  uint64_t blob_threshold_bytes = 16ULL << 10;
+  // Target MiB/s for the gap after an acknowledged file fragment. Zero disables initial pacing.
+  // Single-fragment files have no gap. A retry after a busy response uses a slower rate.
+  uint32_t upload_mib_per_second = 400;
 };
 // Estimated current occupancy of a single bucket. All sizes are in bytes.
 struct BucketUsage {

@@ -1,4 +1,7 @@
+#include <rocksdb/advanced_cache.h>
 #include <rocksdb/statistics.h>
+#include <rocksdb/table.h>
+#include <rocksdb/write_buffer_manager.h>
 
 #include <algorithm>
 #include <atomic>
@@ -13,7 +16,7 @@ namespace kytestore::cache {
 struct BucketStoreTest {
   static engine::DB& Native(BucketStore& store) { return *store.db_; }
   // Reopen a copy containing only the native files that the remote directory carries.
-  static Status Reopen(BucketStore& from, BucketStore& to) {
+  static Status Reopen(BucketStore& from, BucketStore& to, const Options& local = {}) {
     assert(from.Flush().ok() && to.Prepare().ok());
     auto& native = Native(from);
     assert(native.DisableFileDeletions().ok());
@@ -25,13 +28,14 @@ struct BucketStoreTest {
       const auto dest = to.Path() + "/" + file.relative_filename;
       if (file.file_type == engine::kCurrentFile) {
         assert(engine::WriteStringToFile(engine::Env::Default(), file.replacement_contents, dest).ok());
-      } else if (file.file_type == engine::kTableFile || file.file_type == engine::kDescriptorFile) {
+      } else if (file.file_type == engine::kTableFile || file.file_type == engine::kBlobFile ||
+                 file.file_type == engine::kDescriptorFile) {
         assert(std::filesystem::copy_file(file.directory + "/" + file.relative_filename, dest));
         std::filesystem::resize_file(dest, file.size);
       }
     }
     assert(native.EnableFileDeletions().ok());
-    return to.Open({}, true);
+    return to.Open({}, true, local);
   }
   static engine::ColumnFamilyHandle* PolicyCF(BucketStore& store) { return store.handles_[BucketStore::kPolicy]; }
   static void CheckFamilies(BucketStore& store, bool flushed) {
@@ -93,17 +97,17 @@ static uint64_t NowMs() { return now_ms.load(); }
 static void TestFileDirectory() {
   using kytestore::cache::FileDirectory;
   FileDirectory dir, decoded;
-  dir.tables = {{"000009.sst", {1, 400}}, {"000011.sst", {2, 500}}};
+  dir.entries = {{"000009.sst", {1, 400}}, {"000011.sst", {2, 500}}, {"000012.blob", {3, 8192}}};
   dir.current = "MANIFEST-000004";
   dir.manifest = std::string("m\0n", 3);
   std::string bytes;
   assert(dir.Encode("id/0", bytes).ok());
-  assert(decoded.Decode("id/0", bytes).ok() && decoded.tables == dir.tables && decoded.current == dir.current &&
+  assert(decoded.Decode("id/0", bytes).ok() && decoded.entries == dir.entries && decoded.current == dir.current &&
          decoded.manifest == dir.manifest);
   assert(decoded.Decode("id/1", bytes).code == KYTESTORE_CORRUPTION);
   for (size_t i = 0; i <= bytes.size() - dir.manifest.size(); ++i)
     assert(decoded.Decode("id/0", std::string_view(bytes).substr(0, i)).code == KYTESTORE_CORRUPTION);
-  for (const auto& part : {"000009.sst", "MANIFEST-000004"}) {
+  for (const auto& part : {"000009.sst", "000012.blob", "MANIFEST-000004"}) {
     auto corrupt = bytes;
     corrupt[bytes.find(part)] = '/';
     assert(decoded.Decode("id/0", corrupt).code == KYTESTORE_CORRUPTION);
@@ -114,10 +118,13 @@ static void TestFileDirectory() {
   duplicate = bytes;
   duplicate[bytes.find("000011.sst") + 10 + 7] = 1;
   assert(decoded.Decode("id/0", duplicate).code == KYTESTORE_CORRUPTION);
-  dir.tables.emplace("../table.sst", FileDirectory::Table{3, 500});
-  assert(dir.Encode("id/0", bytes).code == KYTESTORE_CORRUPTION);
-  dir.tables.clear();
-  assert(dir.Encode("id/0", bytes).ok() && decoded.Decode("id/0", bytes).ok() && decoded.tables.empty());
+  for (const auto* file : {"../table.sst", "../1.blob", ".blob", "1.blob.sst", "123.db", "00.blob/"}) {
+    dir.entries.emplace(file, FileDirectory::Entry{4, 500});
+    assert(dir.Encode("id/0", bytes).code == KYTESTORE_CORRUPTION);
+    dir.entries.erase(file);
+  }
+  dir.entries.clear();
+  assert(dir.Encode("id/0", bytes).ok() && decoded.Decode("id/0", bytes).ok() && decoded.entries.empty());
 }
 
 static bool Exists(BucketStore& db, std::string_view key) {
@@ -242,7 +249,7 @@ static void TestExpiryDuringRead() {
 }
 
 static void TestSeparatedValues() {
-  // Exercise the public BlobDB callback independently of the bucket's default inline SSTs.
+  // Exercise the public BlobDB callback independently of the bucket configuration.
   auto env = std::unique_ptr<engine::Env>(engine::NewMemEnv(engine::Env::Default()));
   engine::Options options;
   options.env = env.get();
@@ -274,6 +281,87 @@ static void TestSeparatedValues() {
     assert(db->Get({}, BucketKey::Encode(key, 101), &out).ok() && out == value);
   }
   assert(options.statistics->getTickerCount(engine::BLOB_DB_BLOB_FILE_BYTES_READ) > 0);
+}
+
+static void TestBucketEngineOptions() {
+  kytestore::cache::Options local;
+  local.memtable_bytes = 128u << 10;
+  local.max_memory_bytes = 8u << 20;
+  local.blob_threshold_bytes = 4096;
+  BucketStore db(32u << 20, NowMs);
+  assert(db.Open({}, false, local).ok());
+  auto& native = BucketStoreTest::Native(db);
+  const auto data = native.GetOptions();
+  const auto policy = native.GetOptions(BucketStoreTest::PolicyCF(db));
+  assert(data.enable_blob_files && data.enable_blob_garbage_collection &&
+         data.min_blob_size == local.blob_threshold_bytes);
+  assert(!policy.enable_blob_files && data.write_buffer_size == local.memtable_bytes &&
+         policy.write_buffer_size == local.memtable_bytes);
+  assert(data.write_buffer_manager && data.write_buffer_manager == policy.write_buffer_manager);
+  assert(data.write_buffer_manager->buffer_size() == local.max_memory_bytes / 2 &&
+         data.write_buffer_manager->cost_to_cache());
+  const auto* data_table = data.table_factory->GetOptions<engine::BlockBasedTableOptions>();
+  const auto* policy_table = policy.table_factory->GetOptions<engine::BlockBasedTableOptions>();
+  assert(data_table && policy_table && policy_table->filter_policy);
+  assert(data_table->block_cache == data.blob_cache && policy_table->block_cache == data.blob_cache &&
+         data.blob_cache->GetCapacity() == local.max_memory_bytes);
+  const std::string small(4095, 's'), edge(4096, 'e'), large(4097, 'l');
+  assert(db.Put("s", small, 0).ok() && db.Put("e", edge, 0).ok() && db.Put("l", large, 0).ok());
+  assert(db.Flush().ok());
+  engine::ColumnFamilyMetaData meta;
+  native.GetColumnFamilyMetaData(&meta);
+  assert(meta.blob_files.size() == 1 && meta.blob_files[0].total_blob_count == 2);
+  native.GetColumnFamilyMetaData(BucketStoreTest::PolicyCF(db), &meta);
+  assert(meta.blob_file_count == 0);
+  local.blob_threshold_bytes = 0;
+  BucketStore inline_only(32u << 20, NowMs);
+  assert(BucketStoreTest::Reopen(db, inline_only, local).ok());
+  assert(!BucketStoreTest::Native(inline_only).GetOptions().enable_blob_files);
+  std::string out;
+  for (auto* value : {&small, &edge, &large}) {
+    assert(inline_only.Get(value->substr(0, 1), out).ok() && out == *value);
+  }
+  assert(inline_only.Put("new", large, 0).ok() && inline_only.Flush().ok());
+  BucketStoreTest::Native(inline_only).GetColumnFamilyMetaData(&meta);
+  assert(meta.blob_files.size() == 1 && meta.blob_files[0].total_blob_count == 2);
+}
+
+static void TestWriteBufferPressure() {
+  kytestore::cache::Options local;
+  local.memtable_bytes = 2u << 20;
+  local.max_memory_bytes = 4u << 20;
+  BucketStore db(16u << 20);
+  assert(db.Open({}, false, local).ok());
+  std::string large((3u << 20) + 7, 'z'), out;
+  for (unsigned i = 0; i < 3; ++i) {
+    assert(db.Put("s", "value", 0).ok() && db.Put("big", large, 0).ok());
+    // A single oversized MemTable must not stall a policy-only write that pins that table.
+    if (i % 2) assert(db.Touch("s", 0).ok());
+    assert(db.Get("s", out).ok() && out == "value");
+    assert(db.Get("big", out).ok() && out == large);
+  }
+  assert(db.Flush().ok() && db.Get("big", out).ok() && out == large);
+}
+
+static void TestBlobBudgetAndExpiry() {
+  now_ms = 10;
+  const std::string value(32768, 'x');
+  const size_t capacity = 2 * (value.size() + 2);
+  BucketStore db(capacity, NowMs), restored(capacity, NowMs), again(capacity, NowMs);
+  assert(db.Open().ok() && db.Put("a", value, 0).ok() && db.Put("b", value, 0).ok());
+  assert(BucketStoreTest::Reopen(db, restored).ok());
+  // The tiny SST alone fits easily. Accounting for live .blob files must force eviction on the first new Put.
+  std::string out;
+  assert(restored.Get("a", out).ok() && out == value);
+  assert(restored.Put("c", value, 10).ok());
+  assert(!Exists(restored, "b") && Exists(restored, "a") && Exists(restored, "c"));
+  assert(restored.Touch("a", 100).ok() && restored.Flush().ok());
+  now_ms = 21;
+  Compact(BucketStoreTest::Native(restored));
+  assert(BucketStoreTest::Reopen(restored, again).ok());
+  assert(again.Get("a", out).ok() && out == value && !Exists(again, "c"));
+  assert(again.Put("d", value, 0).ok() && Exists(again, "a"));
+  assert(again.Delete("a").ok() && !Exists(again, "a") && Exists(again, "d"));
 }
 
 static void TestBinarySeek() {
@@ -430,7 +518,9 @@ static void TestOverwriteHeadroom() {
   assert(BucketStoreTest::Order(db) == std::vector<std::string>({"hot", "big", "x"}));
 }
 
-static void TestPolicyModel() {
+static void TestPolicyModel(uint64_t threshold) {
+  kytestore::cache::Options local;
+  local.blob_threshold_bytes = threshold;
   // The reference uses a tiny ordered vector with eager expiry, independent of all RocksDB key encodings.
   struct Record {
     std::string key;    // Binary user key.
@@ -445,7 +535,7 @@ static void TestPolicyModel() {
   for (int i = 0; i < 12; ++i) keys.push_back(std::string(1, static_cast<char>(i + 250)));
   now_ms = 100;
   auto db = std::make_unique<BucketStore>(capacity, NowMs);
-  assert(db->Open().ok());
+  assert(db->Open({}, false, local).ok());
   for (unsigned n = 0; n < 2500; ++n) {
     now_ms += random() % 3;
     std::erase_if(model, [](const Record& r) { return r.deadline && r.deadline <= now_ms; });
@@ -487,7 +577,7 @@ static void TestPolicyModel() {
     if (n % 223 == 0) {
       Compact(BucketStoreTest::Native(*db));
       auto reopened = std::make_unique<BucketStore>(capacity, NowMs);
-      assert(BucketStoreTest::Reopen(*db, *reopened).ok());
+      assert(BucketStoreTest::Reopen(*db, *reopened, local).ok());
       db = std::move(reopened);
     }
     if (n % 11 == 0 || n == 2499) {
@@ -512,6 +602,10 @@ int main() {
   TestPolicyFailures();
   TestFilteredExpiryAndPressure();
   TestOverwriteHeadroom();
-  TestPolicyModel();
+  TestPolicyModel(0);
+  TestPolicyModel(1);
+  TestBucketEngineOptions();
+  TestWriteBufferPressure();
+  TestBlobBudgetAndExpiry();
   std::cout << "PASS atomic two-CF flush, binary Seek, bidirectional policy, TTL compaction and native file recovery\n";
 }
