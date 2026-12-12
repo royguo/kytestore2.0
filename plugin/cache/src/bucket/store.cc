@@ -45,12 +45,24 @@ Status BucketStore::Prepare() {
   return EngineStatus(options_.env->CreateDir(Path()));
 }
 
-Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored, const Options& local) {
+BucketMemory::BucketMemory(uint64_t bytes) {
+  engine::LRUCacheOptions options;
+  options.capacity = bytes;
+  blocks = options.MakeSharedCache();
+  buffers = std::make_shared<engine::WriteBufferManager>(bytes / 2, blocks);
+}
+
+Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored, const Options& local,
+                         const BucketMemory* shared) {
   auto ready = Prepare();
   if (!ready.ok()) return ready;
   if (listener) options_.listeners.push_back(std::move(listener));
   writes_.disableWAL = true;
   options_.atomic_flush = true;
+  // Both CFs keep automatic MemTable flushing. Only the shard eviction worker may select compactions.
+  options_.disable_auto_compactions = true;
+  options_.periodic_compaction_seconds = 0;
+  options_.ttl = 0;
   options_.create_if_missing = options_.create_missing_column_families = !restored;
   options_.max_manifest_file_size = 4u << 20;
   options_.compression = engine::kNoCompression;
@@ -61,13 +73,16 @@ Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool r
 
   // Reserve MemTable memory against the same LRU as blocks, indexes and separated values. Start flushing
   // at half the budget, leaving room for hot reads. Pinned data and in-flight writes can exceed the target.
-  engine::LRUCacheOptions cache_options;
-  cache_options.capacity = local.max_memory_bytes;
-  auto cache = cache_options.MakeSharedCache();
+  std::unique_ptr<BucketMemory> single;
+  if (!shared) {
+    single = std::make_unique<BucketMemory>(local.max_memory_bytes);
+    shared = single.get();
+  }
+  const auto& cache = shared->blocks;
   // Backpressure comes from the per-CF buffer limit. Waiting here for all pinned MemTables to be freed
   // can deadlock a policy promotion while its data iterator still owns the row being returned.
   options_.max_write_buffer_number = 2;
-  options_.write_buffer_manager = std::make_shared<engine::WriteBufferManager>(local.max_memory_bytes / 2, cache);
+  options_.write_buffer_manager = shared->buffers;
   engine::BlockBasedTableOptions table;
   table.block_cache = cache;
   table.cache_index_and_filter_blocks = true;
@@ -117,7 +132,13 @@ Status BucketStore::Commit(engine::WriteBatch& batch, bool data_changed) {
   return EngineStatus(s);
 }
 
-Status BucketStore::Put(std::string_view key, std::string_view value, uint64_t ttl_ms) {
+bool BucketStore::NeedsSpace(std::string_view key, std::string_view value) const {
+  // An upper bound is enough for the common path. Only the worker may reconcile it or walk the LRU.
+  return admission_.bytes >= capacity_ || key.size() >= capacity_ - admission_.bytes ||
+         value.size() >= capacity_ - admission_.bytes - key.size();
+}
+
+Status BucketStore::Put(std::string_view key, std::string_view value, uint64_t ttl_ms, Reclaimed* removed) {
   auto s = CheckPut(key, value);
   if (!s.ok()) return s;
   Policy old;
@@ -136,14 +157,17 @@ Status BucketStore::Put(std::string_view key, std::string_view value, uint64_t t
     s = StagePolicy(batch, key, {}, next);
   }
   if (!s.ok()) return s;
+  Reclaimed victims;
   if (budget.bytes > capacity_ - cost) {
-    s = Evict(batch, key, capacity_ - cost, now, budget);
+    s = Evict(batch, {key, capacity_ - cost, capacity_ - cost, UINT64_MAX}, now, budget, victims);
     if (!s.ok()) return s;
   }
   auto put = batch.Put(handles_[kData], BucketKey::Encode(key, next.deadline), value);
   if (!put.ok()) return EngineStatus(put);
   s = Commit(batch, true);
   if (s.ok()) {
+    if (removed) *removed = victims;
+    if (victims.Count()) deleted_ = true;
     latest_ = next.rank;
     budget.bytes += cost;
     admission_ = budget;
@@ -224,7 +248,10 @@ Status BucketStore::Delete(std::string_view key) {
   auto budget = admission_;
   s = Retire(batch, key, old, {}, budget, clock_());
   if (s.ok()) s = Commit(batch, true);
-  if (s.ok()) admission_ = budget;
+  if (s.ok()) {
+    admission_ = budget;
+    deleted_ = true;
+  }
   return s;
 }
 

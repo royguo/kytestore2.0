@@ -2,7 +2,7 @@
 
 #include <rocksdb/listener.h>
 
-#include <chrono>
+#include <atomic>
 #include <cstdio>
 
 namespace kytestore::cache {
@@ -10,43 +10,36 @@ class Publisher::Events final : public engine::EventListener {
  public:
   void OnFlushCompleted(engine::DB*, const engine::FlushJobInfo& info) override {
     if (info.flush_reason != engine::FlushReason::kManualFlush && info.flush_reason != engine::FlushReason::kShutDown)
-      Signal(true);
+      flushed_ = true;
   }
-  void Signal(bool flushed = false) {
-    std::lock_guard lock(mutex_);
-    flushed_ |= flushed;
-    pending_ = true;
-    wake_.notify_one();
-  }
-  bool Wait(uint32_t timeout_ms) {
-    std::unique_lock lock(mutex_);
-    wake_.wait_for(lock, std::chrono::milliseconds(timeout_ms), [&] { return pending_; });
-    pending_ = false;
-    return std::exchange(flushed_, false);
-  }
+  void Schedule() { flushed_ = true; }
+  bool Pending() { return flushed_.exchange(false); }
 
  private:
-  std::mutex mutex_;              // Independent of the publisher and local store locks.
-  std::condition_variable wake_;  // Wakes on native flush, shutdown or retirement.
-  bool flushed_ = false;          // A native flush requires capture. A GC-only wake must not trigger publication.
-  bool pending_ = false;          // Multiple notifications can share one native file capture.
+  std::atomic<bool> flushed_{false};  // Native events coalesce until the shard worker captures sealed files.
 };
 
-Publisher::Publisher(const Sdk& sdk, const Options& o, const std::string& identity, Ownership& ownership)
-    : events_(std::make_shared<Events>()), ownership_(ownership), files_(sdk, o, identity) {}
+Publisher::Publisher(const Sdk& sdk, const Options& o, const std::string& identity, uint32_t bucket,
+                     Ownership& ownership)
+    : events_(std::make_shared<Events>()),
+      bucket_(bucket),
+      ownership_(ownership),
+      files_(sdk, o, identity + "/" + std::to_string(bucket), bucket) {}
 
-void Publisher::Wake() { events_->Signal(); }
-bool Publisher::Wait(uint32_t timeout_ms) { return events_->Wait(timeout_ms); }
+void Publisher::Schedule() { events_->Schedule(); }
 
-Status Publisher::Open(const Options& options, bool clean, std::unique_ptr<BucketStore>& out) {
-  collect_ = false;
-  const auto head = ownership_.Grant().head;
+bool Publisher::Pending() { return events_->Pending(); }
+
+Status Publisher::Open(const Options& options, const BucketMemory& memory, bool clean,
+                       std::unique_ptr<BucketStore>& out) {
+  const auto head = ownership_.Head(bucket_);
+  // With no committed head a first Put only creates the local DB. It performs no control-plane IO.
   auto fresh = std::make_unique<BucketStore>(options.capacity_bytes);
   bool restore = !clean && head.low;
   Status s;
   if (restore) {
     s = files_.Restore(*fresh, head);
-    if (s.ok()) s = fresh->Open(events_, true, options);
+    if (s.ok()) s = fresh->Open(events_, true, options, &memory);
     if (s.code == KYTESTORE_CORRUPTION || s.code == KYTESTORE_NOT_FOUND || s.code == KYTESTORE_CRC_FAILED) {
       // A transient IO failure must never erase a remote DB.
       std::fprintf(stderr, "kytestore-cache bucket=%s unusable remote files, opening empty: %s\n",
@@ -56,12 +49,12 @@ Status Publisher::Open(const Options& options, bool clean, std::unique_ptr<Bucke
     }
   }
   if (!restore) {
-    s = fresh->Open(events_, false, options);
+    s = fresh->Open(events_, false, options, &memory);
     if (s.ok() && (clean || head.low)) s = files_.Publish(*fresh, ownership_);
   }
   if (!s.ok()) return s;
   if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
-  files_.Collect(ownership_.Resource(), ownership_.Grant());
+  if (head.low || clean) files_.Collect(ownership_);
   if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
   out = std::move(fresh);
   return {};
@@ -87,13 +80,13 @@ Status Publisher::Publish(BucketStore& store, std::mutex& local, bool manual) {
   }
   auto s = files_.Publish(store, ownership_);
   if (!ownership_.Live()) return s.ok() ? Status{KYTESTORE_CONFLICT} : s;
+  if (!s.ok() && !manual) Schedule();  // Retry an unpublished compacted directory on the live grant.
   if (s.ok() && manual) {
     std::lock_guard lock(local);
     store.Published(barrier);  // A newer Put, Delete or promotion still needs its own barrier.
   }
   // The barrier ends at publication. Cleanup runs in the maintenance worker, outside the caller's wait.
   collect_ = true;
-  if (manual) Wake();
   return s;
 }
 
@@ -101,7 +94,7 @@ void Publisher::Collect() noexcept {
   if (!collect_ || !ownership_.Live()) return;
   try {
     // The control mutex excludes uploads on this grant. Revalidate the head and fence on every listed page.
-    files_.Collect(ownership_.Resource(), ownership_.Grant());
+    files_.Collect(ownership_);
     collect_ = false;
   } catch (const std::bad_alloc&) {
     // Cleanup is best effort. It cannot invalidate an acknowledged publication.

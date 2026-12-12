@@ -9,9 +9,16 @@ struct ForegroundIo {
   uint64_t appends = 0;      // Blob Append calls, before replica fan-out.
   uint64_t syncs = 0;        // Explicit Blob Sync calls.
   uint64_t mutations = 0;    // MS lease grant, renewal, release or publication.
-  uint64_t lists = 0;        // Explicit RS membership queries from this thread.
+  uint64_t lists = 0;        // RS membership and assignment queries from this thread.
 };
 ForegroundIo TakeForegroundIo();
+struct ShardIo {
+  uint64_t grants;    // Named shard acquisitions since process start.
+  uint64_t renewals;  // Background renewals, independent of the number of local buckets.
+  uint64_t bindings;  // Calls to bind a batch of persistent slots.
+  uint64_t releases;  // Shard releases, including aborted handoffs.
+};
+ShardIo ShardCounters();
 
 // Arms one fault in a file transfer or publication from this test process.
 bool ArmFileFault(std::string_view name);

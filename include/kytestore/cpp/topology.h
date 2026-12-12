@@ -28,14 +28,6 @@ class TopologySnapshot {
   const TopologyMember* Writer(uint16_t shard) const {
     return shard < writers_.size() && writers_[shard] ? &members_[writers_[shard] - 1] : nullptr;
   }
-  const TopologyMember* BucketOwner(uint64_t bucket) const {
-    if (active_.empty()) return nullptr;
-    const auto shard = static_cast<uint16_t>(bucket % writers_.size());
-    if (auto* owner = Writer(shard)) return owner;
-    const auto n = active_.size();
-    const auto rank = (bucket / writers_.size() % n) * (writers_.size() - n) + missing_[shard];
-    return Writer(active_[rank % n]);
-  }
 
  private:
   friend class PluginTopology;
@@ -43,23 +35,13 @@ class TopologySnapshot {
   void Assign(uint16_t shards, const kytestore_topology_snapshot_t& raw) {
     if (raw.count) members_.assign(raw.members, raw.members + raw.count);
     writers_.resize(shards);
-    missing_.resize(shards);
     for (size_t i = 0; i < members_.size(); ++i) {
       const auto& m = members_[i];
       if (!m.read_only && !writers_[m.shard_id]) writers_[m.shard_id] = i + 1;
     }
-    uint16_t empty = 0;
-    for (size_t i = 0; i < shards; ++i) {
-      if (writers_[i])
-        active_.push_back(static_cast<uint16_t>(i));
-      else
-        missing_[i] = empty++;
-    }
   }
   std::vector<TopologyMember> members_;  // Immutable, in ascending registration order.
   std::vector<size_t> writers_;          // First live writable member position plus one per shard.
-  std::vector<uint16_t> active_;         // Shards with an eligible writer.
-  std::vector<uint16_t> missing_;        // Rank of each unowned shard for balanced takeover.
 };
 class PluginTopology {
  public:

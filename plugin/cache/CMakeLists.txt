@@ -21,7 +21,10 @@ if(KYTE_CACHE_STANDALONE AND EXISTS "${KYTESTORE_SDK_ROOT}/manifest.json")
   endif()
   if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     string(REPLACE "xx" "++" stdlib "${runtime}")
-    string(APPEND CMAKE_CXX_FLAGS " -stdlib=${stdlib}")
+    string(FIND " ${CMAKE_CXX_FLAGS} " " -stdlib=${stdlib} " sdk_stdlib_flag)
+    if(sdk_stdlib_flag EQUAL -1)
+      string(APPEND CMAKE_CXX_FLAGS " -stdlib=${stdlib}")
+    endif()
   endif()
 endif()
 set(CMAKE_POLICY_DEFAULT_CMP0077 NEW)
@@ -43,9 +46,13 @@ add_library(kytestore_cache STATIC
   src/descriptor.cc
   src/bucket/admission.cc
   src/bucket/bucket.cc
+  src/bucket/compaction.cc
+  src/eviction/worker.cc
   src/bucket/file_directory.cc
   src/bucket/files.cc
-  src/bucket/ownership.cc
+  src/shard/ownership.cc
+  src/shard/shard.cc
+  src/shard/plan.cc
   src/bucket/publisher.cc
   src/bucket/policy.cc
   src/bucket/store.cc
@@ -83,9 +90,11 @@ endif()
 if(BUILD_TESTING)
   add_executable(kytestore_cache_contract tests/contract.cc tests/file_faults.cc)
   target_link_options(kytestore_cache_contract PRIVATE
-    -Wl,--wrap=kytestore_blob_change_lease -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat
+    -Wl,--wrap=kytestore_blob_change_lease -Wl,--wrap=kytestore_blob_change_lease_heads
+    -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat
     -Wl,--wrap=kytestore_blob_inspect_lease -Wl,--wrap=kytestore_blob_append_with_timeout
-    -Wl,--wrap=kytestore_blob_pread_with_timeout -Wl,--wrap=kytestore_blob_topology_list)
+    -Wl,--wrap=kytestore_blob_pread_with_timeout -Wl,--wrap=kytestore_blob_topology_list
+    -Wl,--wrap=kytestore_blob_read_assignments)
   target_compile_features(kytestore_cache_contract PRIVATE cxx_std_20)
   target_link_libraries(kytestore_cache_contract PRIVATE KyteStore::cache)
   target_compile_options(kytestore_cache_contract PRIVATE -UNDEBUG)

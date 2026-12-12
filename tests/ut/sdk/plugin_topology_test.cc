@@ -47,7 +47,7 @@ static void TopologyContract(Sdk& sdk) {
   assert(topology.Join(ip, 8013, true, 30000, reader).ok() && reader.shard_id == 1);
   assert(topology.List(snapshot).ok() && snapshot.Members().size() == 4);
   assert(snapshot.Find(4)->read_only && !snapshot.Find(5) && !snapshot.Writer(2));
-  for (unsigned i = 0; i < 128; ++i) assert(snapshot.BucketOwner(i)->sdk_id == (i % 2 ? second.sdk_id : first.sdk_id));
+  assert(snapshot.Writer(0)->sdk_id == first.sdk_id && snapshot.Writer(1)->sdk_id == second.sdk_id);
   assert(topology.Renew(first).ok() && first.sequence == 1);
   auto replay = first;
   replay.sequence = 0;
@@ -57,12 +57,12 @@ static void TopologyContract(Sdk& sdk) {
   assert(topology.List(snapshot).ok() && snapshot.Writer(0)->sdk_id == standby.sdk_id);
   assert(topology.Leave(second).ok());
   assert(topology.List(snapshot).ok() && !snapshot.Writer(1));
-  for (unsigned i = 0; i < 128; ++i) assert(snapshot.BucketOwner(i)->sdk_id == standby.sdk_id);
+  assert(snapshot.Writer(0)->sdk_id == standby.sdk_id && snapshot.Find(reader.sdk_id)->shard_id == 1);
   assert(isolated.Join(ip, 8010, false, 30000, foreign).ok() && foreign.sdk_id == 1);
   assert(other.Join(ip, 8010, false, 30000, independent).ok() && independent.sdk_id == 1);
   assert(isolated.Leave(standby).code == KYTESTORE_CONFLICT);
   assert(PluginTopology(sdk, {1, "plugin-a", 3}).List(snapshot).code == KYTESTORE_CONFLICT);
-  assert(topology.Leave(standby).ok() && topology.List(snapshot).ok() && !snapshot.BucketOwner(0));
+  assert(topology.Leave(standby).ok() && topology.List(snapshot).ok() && !snapshot.Writer(0) && !snapshot.Writer(1));
   assert(topology.Leave(reader).ok() && isolated.Leave(foreign).ok() && other.Leave(independent).ok());
   assert(PluginTopology(sdk, {1, "", 2}).List(snapshot).code == KYTESTORE_INVALID_ARGUMENT);
   assert(PluginTopology(sdk, {1, "unused", 0}).List(snapshot).code == KYTESTORE_INVALID_ARGUMENT);

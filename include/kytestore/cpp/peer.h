@@ -21,9 +21,19 @@ class PeerConnection {
   Status OpenWithBackgroundRoutes(const Sdk& sdk, const TopologyScope& scope, PeerOptions options, Handler handler) {
     return Start(kytestore_blob_peer_open_background, sdk, scope, options, std::move(handler));
   }
-  // Same election as TopologySnapshot::BucketOwner. A missing or expired route returns UNAVAILABLE.
-  Status CachedOwner(uint64_t bucket, uint64_t& sdk_id) const {
-    return detail::BlobStatus(kytestore_blob_peer_cached_owner(peer_, bucket, &sdk_id));
+  // Exact, zero-based shard lookup. A fresh snapshot with no writer returns NOT_FOUND. Errors
+  // preserve the caller's ID. Neither this method nor CachedWriters waits for RS.
+  Status CachedWriter(uint16_t shard, uint64_t& sdk_id) const {
+    uint64_t id = 0;
+    auto s = detail::BlobStatus(kytestore_blob_peer_cached_writers(peer_, shard, &id, 1));
+    if (!s.ok()) return s;
+    if (!id) return {KYTESTORE_NOT_FOUND};
+    sdk_id = id;
+    return {};
+  }
+  // Copy a contiguous range from one snapshot. A zero SDK ID denotes a vacant shard.
+  Status CachedWriters(uint16_t first_shard, uint64_t* sdk_ids, size_t count) const {
+    return detail::BlobStatus(kytestore_blob_peer_cached_writers(peer_, first_shard, sdk_ids, count));
   }
   PeerInfo Info() const { return kytestore_blob_peer_info(peer_); }
   Status Call(uint64_t sdk_id, std::string_view request, std::string& response) const {

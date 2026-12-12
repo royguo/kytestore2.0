@@ -89,15 +89,16 @@ Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.m
 
 ## Build plugins
 
-Plugins can use named MS leases, register SDK topology with RS, atomically transfer resources between owner groups in a business namespace, and explicitly open a TCP peer network through the installed Blob SDK. The Cache plugin opens a namespace-local instance with durable capacity, shard and bucket counts. [Plugin runtime and acceptance tests](docs/design/plugin-runtime.md) · [Cache initialization guide](docs/guides/plugin-cache.md)
-
-After `./build.sh` has produced the SDK, build RocksDB from the repository root with one command.
+Build the SDK once with `./build.sh`. Use `--list-plugins` to discover independent drivers, then select one with `--plugin NAME`. Each invocation runs that plugin's build and tests against the installed SDK and writes to `output/NAME/`. It skips the core build and other plugins.
 
 ```sh
-./build_plugins.sh --plugin rocksdb
+./build.sh --list-plugins
+./build.sh --plugin rocksdb
 ```
 
-The script uses `output/release/sdk/`, or `output/debug/sdk/` when only a debug SDK is present. It initializes the pinned plugin dependencies on first use, runs the plugin tests and writes the versioned archive and its SHA-256 file to `output/rocksdb/`. The package includes `db_bench`, `ldb` and `sst_dump`. Use `kyte-rocksdb-admin` to run read-only inspections against a live logical database. Pass `--sdk PREFIX` to select another SDK. Use `./build_plugins.sh --plugin rocksdb --help` for the remaining options. [Operator commands](plugin/rocksdb/README.md#operator-tools) · [Run the Primary and Secondary example](plugin/rocksdb/examples/README.md)
+The same command accepts `--plugin cache`. The original `./build_plugins.sh --plugin NAME` entry point uses the same driver. The launcher prefers `output/release/sdk/` and falls back to `output/debug/sdk/`. Select one explicitly with `--release` or `--debug`, or use `--sdk PREFIX` for another installation. `--output DIR` selects the final plugin directory. Run `./build.sh --plugin NAME --help` for driver options. [Shared SDK, MS and RS capabilities](docs/design/plugin-runtime.md)
+
+RocksDB produces a versioned archive and SHA-256 file in `output/rocksdb/`. Its package includes `db_bench`, `ldb` and `sst_dump`. Use `kyte-rocksdb-admin` for read-only inspection of a live logical database. [Operator commands](plugin/rocksdb/README.md#operator-tools) · [Run the Primary and Secondary example](plugin/rocksdb/examples/README.md)
 
 The Primary and each Secondary open the same directory in the same business namespace. An open can register a missing namespace from its numeric ID and display name. Omitting the namespace selects `default` (ID 1). The SDKs resolve file locations through the control plane and read or write file bytes directly on the ChunkServers. [Open a database in a business namespace](docs/guides/plugin-rocksdb.md#choose-a-business-namespace)
 

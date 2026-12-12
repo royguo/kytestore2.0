@@ -12,6 +12,8 @@ import time
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tests/chaos"), str(ROOT / "tests/ut/integration")]
 from bucket_chaos import exercise_data_plane
+from shard_chaos import exercise_shards
+from eviction_chaos import exercise_eviction
 from cluster_chaos import Cluster
 from postgres_fixture import private_database
 
@@ -55,9 +57,9 @@ def exercise(core, probe, work):
         log = stack.enter_context((work / "clients.log").open("w"))
 
         def start(cap=1048576, ns=1, role="writer", mode="open", shards=2, buckets=128,
-                  copies=0, layout="replica", memtable=16 << 20, memory=128 << 20, threshold=16 << 10):
+                  copies=0, layout="replica", memtable=16 << 20, memory=128 << 20, threshold=16 << 10, eviction=()):
             child = Child([probe, cluster.address, str(ns), str(cap), role, mode, str(shards), str(buckets),
-                           str(copies), layout, str(memtable), str(memory), str(threshold)],
+                           str(copies), layout, str(memtable), str(memory), str(threshold), *map(str, eviction)],
                           {**env, "TMPDIR": str(work)}, log)
             stack.callback(child.close)
             return child
@@ -90,7 +92,8 @@ def exercise(core, probe, work):
                 client.crash()
         writer = min(r[3] for r in replies if r[4] == 1)
         until = time.monotonic() + 10
-        while reader.ask("snapshot") != ("members", 3, writer, writer):
+        # The SDK reports the vacant shard even after the plugin has reassigned its work.
+        while reader.ask("snapshot") != ("members", 3, 0, writer):
             assert time.monotonic() < until
             time.sleep(0.05)
         new = start()
@@ -137,6 +140,8 @@ def exercise(core, probe, work):
         assert all(reply[0] == "open" if cap in winners else reply == ("error", 4) for cap, reply in outcomes)
         assert len({reply[1:3] for _, reply in outcomes if reply[0] == "open"}) == 1
         print("PASS corrupt descriptor, interrupted initialization, candidate cleanup and incompatible creators", flush=True)
+        exercise_shards(start, new_namespace)
+        exercise_eviction(start, new_namespace)
         exercise_data_plane(start, cluster, new_namespace)
 
 
@@ -151,5 +156,10 @@ if __name__ == "__main__":
             exercise(args.core.resolve(), args.probe.resolve(), work)
         except Exception:
             for log in sorted(work.glob("*.log")):
-                print(f"{log.name}\n{log.read_text(errors='replace')[-2500:]}", file=sys.stderr)
+                contents = log.read_text(errors="replace")
+                print(f"{log.name}\n{contents[-2500:]}", file=sys.stderr)
+                if log.name == "clients.log":
+                    # Worker teardown can push the failing operation out of the tail.
+                    issues = [line for line in contents.splitlines() if " status=" in line]
+                    print("\n".join(issues[-12:]), file=sys.stderr)
             raise

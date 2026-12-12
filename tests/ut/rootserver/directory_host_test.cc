@@ -17,7 +17,7 @@
 #endif
 
 namespace kytestore::tests::peer_connection {
-void Run(uint16_t, std::function<void()>, std::atomic<bool>&);
+void Run(uint16_t, std::function<void()>, std::atomic<bool>&, std::atomic<unsigned>&);
 }
 namespace kytestore::tests::plugin_topology {
 void Run(uint16_t);
@@ -33,9 +33,15 @@ class Store final : public RootStore {
  public:
   std::atomic<uint64_t> plugin_clock_offset{0};  // Microseconds added to expire membership deterministically.
   std::atomic<bool> fail_list{false};            // Make only membership discovery unavailable, leaving renewals live.
+  std::atomic<unsigned> collisions{0};           // Number of upcoming joins rejected for a still-registered endpoint.
   TopologyFixture plugin_topology;               // Transactional directory for SDKs reaching this RS over TCP.
   Result PluginTopology(const topology::Request& r, topology::Reply& reply) override {
     if (fail_list && r.op == topology::Op::List) return {Code::kUnavailable, "simulated list outage"};
+    if (r.op == topology::Op::Join) {
+      auto left = collisions.load();
+      while (left)
+        if (collisions.compare_exchange_weak(left, left - 1)) return {Code::kAlreadyExists, "endpoint still leased"};
+    }
     return plugin_topology.Apply(r, reply, SystemUtil::UnixMicros() + plugin_clock_offset.load());
   }
   explicit Store(uint64_t cluster_id) : RootStore(cluster_id) {}
@@ -207,7 +213,22 @@ static void CatalogContract(uint16_t root_port) {
   assert(sdk.AcquireLease(1, "catalog/head", 92, 30000, lease).ok());
   assert(sdk.RenewLease(1, "catalog/head", 30000, lease).ok());
   assert(sdk.PublishLeaseHead(1, "catalog/head", lease, id).ok());
+  std::vector<BlobId> heads{id};
+  assert(sdk.BindLeaseHeads(1, "catalog/head", lease, "records", {}, heads).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(sdk.BindLeaseHeads(1, "catalog/head", lease, "", {0}, heads).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(sdk.BindLeaseHeads(1, "catalog/head", lease, "records", {3, 3}, heads).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(heads.size() == 1 && heads.front().low == id.low);
+  assert(sdk.BindLeaseHeads(0, "catalog/head", lease, "records", {0, UINT64_MAX}, heads).ok());
+  assert(heads.size() == 2 && !heads.front().low && !heads.back().low);
+  assert(sdk.PublishBoundHead(1, "catalog/head", lease, "records", 0, {}).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(sdk.PublishBoundHead(1, "catalog/head", lease, "records", UINT64_MAX, id).ok());
   assert(sdk.ReleaseLease(1, "catalog/head", lease).ok());
+  assert(sdk.PublishBoundHead(1, "catalog/head", lease, "records", 0, id).code == KYTESTORE_CONFLICT);
+  kytestore_lease_state_t successor{};
+  assert(sdk.AcquireLease(1, "next", 93, 30000, successor).ok());
+  assert(sdk.BindLeaseHeads(1, "next", successor, "records", {0, UINT64_MAX}, heads).ok());
+  assert(heads.size() == 2 && !heads.front().low && heads.back().low == id.low);
+  assert(sdk.ReleaseLease(1, "next", successor).ok());
   assert(sdk.InspectLease(1, "catalog/head", observed).ok() && !observed.owner && observed.head.low == id.low);
   assert(sdk.PublishLeaseHead(1, "catalog/head", lease, id).code == KYTESTORE_CONFLICT);
   assert(sdk.LookupBlobId(name, found, 81).code == KYTESTORE_NAMESPACE_NOT_FOUND);
@@ -327,7 +348,7 @@ int Entry(int, char**) {
   assert(next.heartbeat_sn == 2 && next.instance_id == initial.instance_id && next.dashboard.empty());
   plugin_topology::Run(root.port());
   peer_connection::Run(
-      root.port(), [&] { store.plugin_clock_offset += 180000000; }, store.fail_list);
+      root.port(), [&] { store.plugin_clock_offset += 180000000; }, store.fail_list, store.collisions);
 #ifdef KYTE_HAS_PHOTON
   CatalogContract(root.port());
 #endif

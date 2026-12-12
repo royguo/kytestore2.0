@@ -1,4 +1,4 @@
-KYTESTORE_BLOB_15 {
+KYTESTORE_BLOB_16 {
   global: kytestore_blob_*;
   local: *;
 };

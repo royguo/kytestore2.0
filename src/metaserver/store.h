@@ -44,7 +44,8 @@ enum class Table : uint8_t {
   Namespace = 23,      // Permanent business namespace record keyed by numeric ID.
   NamespaceName = 24,  // Unique human-readable name to namespace ID.
   NamedLease = 25,     // Named resource lease and fenced pointer, scoped by business namespace.
-  Last = NamedLease    // Highest durable catalog table tag.
+  LeaseHead = 26,      // (namespace, slot ID, directory) -> parent grant and persistent pointer.
+  Last = LeaseHead     // Highest durable catalog table tag.
 };
 struct StoreKey {
   Table table;         // Logical MS table determining key interpretation.
@@ -261,9 +262,14 @@ class MetadataRemovalLog {
   std::vector<Entry> entries_;
   size_t dropped_ = 0;
 };
+struct LeaseHeadRecord {
+  std::string parent;  // Namespace-local named lease protecting this slot.
+  uint64_t fence = 0;  // Exact parent generation. A new grant must explicitly bind the slot.
+  BlobId head{};       // Independent durable pointer, zero until the first successful publication.
+};
 using StoreRow = std::variant<uint64_t, SessionRecord, BlobRecord, GroupRecord, OperationRecord, TaskRecord, DiskRecord,
                               GcStateRecord, DiskInventoryRecord, CreationKeyRecord, OfflineScanRecord,
-                              kytestore::BlobNamespace, kytestore_lease_state_t>;
+                              kytestore::BlobNamespace, kytestore_lease_state_t, LeaseHeadRecord>;
 using StorePage = std::vector<std::pair<StoreKey, StoreRow>>;
 
 struct BlobCreateRows {
@@ -330,6 +336,14 @@ class Transaction {
     groups.reserve(ids.size());
     for (auto id : ids) groups.push_back(Required<GroupRecord>({Table::Group, id}));
     return groups;
+  }
+  // Bind operations access independent slots in increasing order under the same parent grant.
+  // An unseen row may race a different parent. It must be inserted exclusively, never overwritten.
+  virtual void PrefetchLeaseHeads(std::span<const StoreKey>) const {}
+  virtual void SaveLeaseHeads(StorePage fresh, StorePage existing) {
+    for (const auto& [key, row] : fresh)
+      if (!InsertIfAbsent(key, row)) throw StoreFailure{{KYTESTORE_BUSY, "concurrent lease head claim"}};
+    for (auto& [key, row] : existing) Put(std::move(key), std::move(row));
   }
   virtual void Put(StoreKey, StoreRow) = 0;
   // The caller holds the Session row. Close it and move its expiry ticket to GC only if no Blob still

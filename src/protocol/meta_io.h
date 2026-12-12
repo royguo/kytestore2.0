@@ -46,7 +46,8 @@ class MetaIoWire {
     SoftDeleteNamespace,
     ListNamespaces,
     ChangeLease,
-    InspectLease
+    InspectLease,
+    ChangeLeaseHeads  // Bind an ordered batch of slots or publish one under a named lease.
   };
   struct Header {
     Op op{};                  // Metadata data-path opcode.
@@ -60,7 +61,8 @@ class MetaIoWire {
   // These catalog requests carry no Blob ID. ListBlobs selects one business namespace in its body.
   static bool CatalogWithoutBlobId(Op op) {
     return op == Op::ListBlobs || op == Op::CreateNamespace || op == Op::RenameNamespace ||
-           op == Op::SoftDeleteNamespace || op == Op::ListNamespaces || op == Op::ChangeLease || op == Op::InspectLease;
+           op == Op::SoftDeleteNamespace || op == Op::ListNamespaces || op == Op::ChangeLease ||
+           op == Op::InspectLease || op == Op::ChangeLeaseHeads;
   }
   static bool Mutation(Op op) {
     return op != Op::InspectLease && op != Op::AcquireOperationIssuer && op != Op::ListNamespaces &&

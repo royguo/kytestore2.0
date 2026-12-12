@@ -56,16 +56,19 @@ void Runtime::WatchRoutes() noexcept {
   }
 }
 
-Status Runtime::CachedOwner(uint64_t bucket, uint64_t& owner) {
+Status Runtime::CachedWriters(uint16_t first, uint64_t* ids, size_t count) {
   if (!background_) return {KYTESTORE_UNSUPPORTED, 0};
   if (!Live()) return {KYTESTORE_CLOSED, 0};
+  if (first >= scope_.shard_count || count > size_t(scope_.shard_count - first)) return {KYTESTORE_OUT_OF_RANGE, 0};
   {
     std::lock_guard lock(mutex_);
     if (SystemUtil::MonotonicMillis() < cached_until_) {
-      if (auto* member = routes_.BucketOwner(bucket)) {
-        owner = member->sdk_id;
-        return {};
+      // Preserve holes and a single election view across the range. Placement belongs to the caller.
+      for (size_t i = 0; i < count; ++i) {
+        const auto* writer = routes_.Writer(static_cast<uint16_t>(first + i));
+        ids[i] = writer ? writer->sdk_id : 0;
       }
+      return {};
     }
   }
   RequestRefresh();

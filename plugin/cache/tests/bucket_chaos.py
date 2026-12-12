@@ -384,7 +384,8 @@ def exercise_data_plane(start, cluster, new_namespace):
     tiny = client(ns=tiny_ns, cap=8)
     eventually(tiny, "get a", ("get", 0, 11))
     assert tiny.ask("put c 33") == ok and tiny.ask("get b") == ("get", 2, 0)
-    assert tiny.ask("flush") == ok
+    flushed = tiny.ask("flush")
+    assert flushed == ok, (flushed, tiny.ask("local"), tiny.ask("io"), tiny.ask("counters"), tiny.ask("eviction"))
     tiny.crash()
     tiny = client(ns=tiny_ns, cap=8)
     eventually(tiny, "get b", ("get", 2, 0))

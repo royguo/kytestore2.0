@@ -32,10 +32,17 @@ static Status OpenPeer(bool background, kytestore_blob_client_t* client, kytesto
   return Guard([&]() -> Status {
     kytestore::TopologyScope group{scope.namespace_id ? scope.namespace_id : uint16_t(KYTESTORE_DEFAULT_NAMESPACE_ID),
                                    std::string(scope.group.data, scope.group.size), scope.shard_count};
-    std::unique_ptr<kytestore_peer> peer(new kytestore_peer{{*client, std::move(group), options, handler, context}});
-    auto s = peer->runtime.Start(background);
-    if (!s.code) *out = peer.release();
-    return s;
+    // After a crash the OS may recycle a port while its old RS ticket is still live. Retry only
+    // an explicit rejection of an automatically selected endpoint, never an ambiguous registration.
+    for (unsigned attempt = 1;; ++attempt) {
+      std::unique_ptr<kytestore_peer> peer(new kytestore_peer{{*client, group, options, handler, context}});
+      auto s = peer->runtime.Start(background);
+      if (!s.code) {
+        *out = peer.release();
+        return s;
+      }
+      if (s.code != KYTESTORE_ALREADY_EXISTS || options.port || attempt == 3 || peer->runtime.Info().sdk_id) return s;
+    }
   });
 }
 Status kytestore_blob_peer_open(kytestore_blob_client_t* client, kytestore_topology_scope_t scope, Options options,
@@ -47,10 +54,10 @@ Status kytestore_blob_peer_open_background(kytestore_blob_client_t* client, kyte
                                            kytestore_peer_t** out) {
   return OpenPeer(true, client, scope, options, handler, context, out);
 }
-Status kytestore_blob_peer_cached_owner(kytestore_peer_t* peer, uint64_t bucket, uint64_t* sdk_id) {
+Status kytestore_blob_peer_cached_writers(kytestore_peer_t* peer, uint16_t first, uint64_t* ids, size_t count) {
   if (!peer) return {KYTESTORE_CLOSED, 0};
-  if (!sdk_id) return {KYTESTORE_INVALID_ARGUMENT, 0};
-  return peer->runtime.CachedOwner(bucket, *sdk_id);
+  if (!ids || !count) return {KYTESTORE_INVALID_ARGUMENT, 0};
+  return peer->runtime.CachedWriters(first, ids, count);
 }
 kytestore_blob_status_t kytestore_blob_peer_reply_set(kytestore_peer_reply_t* reply,
                                                       kytestore_blob_string_view_t bytes) {

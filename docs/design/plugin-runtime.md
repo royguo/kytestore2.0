@@ -6,46 +6,16 @@
 | RootServer topology | Namespace-local registration, lease expiry, member IDs and shard assignment | PluginTopology and its C ABI | [RS directory](../../src/rootserver/topology/directory.cc) |
 | RootServer resource groups | Versioned, atomic ownership changes and durable retry decisions | ResourceTopology and its C ABI | [RS transactions](../../src/rootserver/topology/assignments.cc) |
 | Blob SDK peer connections | Optional TCP listener, bounded pool and opaque payload dispatch | PeerConnection and its C ABI | [Peer runtime](../../src/sdk/peer/runtime.cc) |
-| Cache plugin | Canonical instance directory, immutable capacity and geometry, explicit network startup | Cache::Initialize | [Cache entry point](../../plugin/cache/src/cache.cc) · [Cache directory](../../plugin/cache/src/directory.cc) |
 
-## Cache instance initialization
-
-The MS resource name and RS group share the canonical `cache/<directory>` name inside the business namespace. On a cold writable open, the SDK acquires a 15-second fenced lease and rechecks the head returned with the grant. The initializer creates a private candidate Blob for that generation, writes its versioned descriptor, syncs it and closes the writer. The MS transaction that accepts the matching grant and publishes the Blob ID makes the instance visible.
-
-```mermaid
-sequenceDiagram
-    participant A as Writable Cache SDK
-    participant B as Concurrent Cache SDK
-    participant M as MS lease
-    participant C as Blob storage
-    participant R as RS topology
-    A->>M: Inspect, then acquire a generation
-    B->>M: Inspect the same namespace and directory
-    M-->>B: Active initializer, head empty
-    A->>C: Write descriptor, sync and close
-    A->>M: Publish descriptor ID with owner and fence
-    M-->>A: Publication committed
-    A->>M: Release grant
-    B->>M: Inspect again
-    M-->>B: Published descriptor ID
-    B->>C: Read descriptor and compare geometry
-    A->>R: Join and obtain SDK ID and shard
-    B->>R: Join after successful verification
-```
-
-An opener can read the committed head while the previous grant is still held. Unconfirmed publication triggers a head lookup. A stale initializer cannot publish after takeover. Writable opens can unlink older, unpublished candidates by both generation and Blob ID. Interruption can leave a private candidate until another writable opener runs. Read-only opens leave candidates untouched. The descriptor uses the Blob SDK's default three replicas. The directory wait budget covers waiting for another opener. Individual storage calls use the Blob SDK's own deadlines. Configuration and peer leases have separate lifetimes.
-
-The [public Cache contract](../../plugin/cache/include/kytestore/cache/cache.h) requires capacity, shard count and bucket count. Only matching clients register. An application can inspect its descriptor ID, member identity and topology. KV operations are reserved and return `UNSUPPORTED` on an open handle.
+A client may use any of these capabilities independently through the installed Blob SDK. MS validates leases and published Blob IDs. RS stores registration and resource ownership in separate scopes. An application chooses its mapping between resources, owner groups and shard IDs. Neither server needs the application's key format, placement rules, storage engine or request protocol.
 
 ## Reproduce acceptance
 
-1. Run the repository unit suite with Cache disabled. `metaserver_service` covers lease transitions. `directory_host` covers public topology and peer networking over TCP. `schema_response` checks the SQL schema against a recorded PostgreSQL catalog. `postgres_metastore` exercises independent store instances on a private PostgreSQL server. [Unit test instructions](../../tests/README.md)
-2. With an installed SDK, run `./build_plugins.sh --plugin cache`. Its standalone build uses public headers and runs the Cache entry contract. In-tree builds can explicitly select `-DKYTE_SDK_PLUGINS=cache`.
-3. From the repository root, run `./plugin/cache/test-chaos.sh CORE_BUILD_DIR CACHE_BUILD_DIR` with built core service binaries, a built Cache test client, PostgreSQL tools and a local direct-I/O filesystem. The script runs RS, MS, three CS processes and independent Cache SDK processes in a disposable cluster. It tests concurrent creation, mismatched geometry, namespace isolation, read-only opening, abrupt member loss, shard refill, a crash with an unpublished candidate and publication surviving a held grant. [Fault scenarios](../../plugin/cache/tests/chaos.py)
+Run the [unit suite](../../tests/README.md) with the default empty `KYTE_SDK_PLUGINS` selection. The `metaserver_service` case checks leases and persistent heads. `directory_host` exercises C and C++ SDK requests and peer traffic over TCP. `resource_topology` verifies durable, idempotent transfers. `postgres_metastore` checks independent store handles against a private PostgreSQL instance. All of these run independently of any plugin build.
 
 ## Blob SDK peer connections
 
-An external plugin explicitly opens [PeerConnection](../../include/kytestore/cpp/peer.h) with its topology scope, advertised IPv4 address, limits and a binary request handler. The [C ABI](../../include/kytestore/c/peer.h) provides the same lifecycle. Opening binds a TCP listener, joins the RS directory and starts renewal. Plain Blob SDK initialization starts none of these. A process can open several isolated instances. Addresses are host-order IPv4 integers. Supply a routable advertised address for a multi-host deployment.
+An external plugin explicitly opens [PeerConnection](../../include/kytestore/cpp/peer.h) with its topology scope, advertised IPv4 address, limits and a binary request handler. The [C ABI](../../include/kytestore/c/peer.h) provides the same lifecycle. Opening binds a TCP listener, joins the RS directory and starts renewal. A crashed process can leave a port registered at RS after the OS has freed it. On an explicit endpoint collision the SDK tries up to three automatically assigned ports in total. A fixed port fails on the first collision. An ambiguous registration never triggers a new identity. Plain Blob SDK initialization starts none of these. A process can open several isolated instances. Addresses are host-order IPv4 integers. Supply a routable advertised address for a multi-host deployment.
 
 The [peer runtime](../../src/sdk/peer/runtime.cc) checks the physical cluster, business namespace, group, destination and live local grant before dispatch. A short-lived RS snapshot resolves sender and destination IDs. Routes and leases are scoped to the instance. The protocol assumes mutually trusted hosts on a private network. Application authentication is outside this trusted-network protocol.
 
@@ -59,11 +29,13 @@ A plugin selects a group within a business namespace and supplies the required s
 
 The SDK and RS share [versioned protocol types](../../src/protocol/topology/types.h). The RS alone links the durable member codec and placement decisions. Its [directory](../../src/rootserver/topology/directory.cc) applies one serializable transaction against SQL or FoundationDB. Both store the scope configuration, registration receipts and individual member rows. The permanent high-water mark prevents reusing an SDK ID after all members have left. Join retries reuse a private incarnation, and retrying a renewal sequence never extends a lease twice. Renew and leave access only that member. Join and list scan the group. The limit is 65,535 live members per group, and registration receipts consume storage for the lifetime of the group.
 
-The [public topology facade](../../include/kytestore/cpp/topology.h) exposes Join, Renew, Leave and List. A snapshot provides lookup by SDK ID, shard writer and bucket owner. A bucket's home shard is its zero-based number modulo the configured shard count. Unowned home shards share their buckets across active writers in round-robin order. A fresh snapshot restores home ownership as shards return. A snapshot conveys routing information. A plugin requiring exclusive durable publication uses a fenced MS lease at the point of publication.
+The [public topology facade](../../include/kytestore/cpp/topology.h) exposes Join, Renew, Leave and List. A snapshot provides lookup by SDK ID and exact shard writer. `snapshot.Writer(shard)` returns a null pointer for a vacancy. Only the caller decides how to redistribute work. Use a fenced MS lease at publication when exclusive durable writes are required.
+
+`OpenWithBackgroundRoutes` primes the directory and refreshes it on a separate thread. `CachedWriter(shard, id)` returns `NOT_FOUND` for a known vacancy and preserves the caller's ID. `CachedWriters(first, ids, count)` copies a contiguous range from one snapshot in shard order. A zero slot means no eligible writer. Both calls avoid synchronous RS traffic, reject out-of-range requests and return `UNAVAILABLE` if the snapshot expires. On-demand peers return `UNSUPPORTED`. The C equivalent is `kytestore_blob_peer_cached_writers`. SDK ABI 16 replaces the previous implicit placement lookup. Rebuild applications and plugins against the matching SDK.
 
 The [SQL fault test](../../tests/ut/rootserver/plugin_topology_sql_test.cc) forces a serialization failure during commit and exercises receipt, lease and member corruption. A damaged row fails the snapshot with `CORRUPTION`. An RS still checking its schema reports an endpoint-scoped error so another ready RS can be tried.
 
-The [two-provider contract](../../tests/ut/common/plugin_topology_contract.h) reads and writes through two independent RS store handles. The [socket test](../../tests/ut/sdk/plugin_topology_test.cc) exercises the public SDK with Cache disabled, namespace isolation, empty-shard takeover and renewal replay.
+The [two-provider contract](../../tests/ut/common/plugin_topology_contract.h) reads and writes through two independent RS store handles. The [socket test](../../tests/ut/sdk/plugin_topology_test.cc) exercises the public SDK with Cache disabled, namespace isolation, writer succession, shard vacancies and renewal replay.
 
 ## Resource ownership and atomic transfers
 
@@ -93,4 +65,10 @@ The MS names a resource by business namespace and an opaque resource name. A suc
 
 [Lease decisions](../../src/metaserver/lease/lease.cc) use the existing serializable MS catalog transaction. Its operation receipt and resource row commit together, so retrying the same RPC returns the original decision. A receipt describes a historical grant. The guarded publication validates the current grant in the same transaction that changes the pointer. A caller can finish an immutable Blob before publishing it and inspect the head after losing a reply. Releasing the same grant again succeeds until another acquisition. A failed release after publishing leaves the head intact. Other Blob writes have their usual writer semantics.
 
-External consumers use the [public C ABI](../../include/kytestore/c/lease.h) or the lease methods on the [C++ SDK](../../include/kytestore/cpp/sdk.h). The [service contract](../../tests/ut/metaserver/lease_test.cc) exercises expiry, replay, takeover, stale publication and restart. The [host contract](../../tests/ut/rootserver/directory_host_test.cc) exercises all five public operations through the SDK, RS discovery and MS TCP protocol.
+External consumers use the [public C ABI](../../include/kytestore/c/lease.h) or the lease methods on the [C++ SDK](../../include/kytestore/cpp/sdk.h). The [service contract](../../tests/ut/metaserver/lease_test.cc) exercises expiry, replay, takeover, stale publication and restart. The [host contract](../../tests/ut/rootserver/directory_host_test.cc) exercises the public operations through the SDK, RS discovery and MS TCP protocol.
+
+### Multiple independent heads on one lease
+
+`BindLeaseHeads` binds a sorted set of 1 to 1,024 distinct 64-bit IDs in a named directory to one live parent grant. Directory scope includes cluster and business namespace. A competing live binding rejects the entire batch with `BUSY`. Results follow input order and contain zero for a never-published slot. A lease renewal covers all its bound IDs. The plugin determines how to handle work spanning several batches.
+
+`PublishBoundHead` switches one previously bound pointer in a transaction that checks the parent name, owner, fence and deadline. A new grant must bind the slot again even for the same parent. The last published ID survives grant expiry and rebinding. The caller finishes the referenced Blob before publication. The protocol does not inspect Blob contents. The public C entry point for both operations is `kytestore_blob_change_lease_heads`.
