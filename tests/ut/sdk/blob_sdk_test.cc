@@ -319,7 +319,38 @@ static void ConflictedTailCut() {
   assert(observe(KYTESTORE_CONFLICT, 77, 1) == KYTESTORE_CORRUPTION);
 }
 
+static void UsageEstimates() {
+  NamespaceUsage usage{5, 7};
+  BlobStat stat;
+  stat.replica_type = ReplicaType::Replica;
+  stat.replica_count = 10;
+  stat.capacity_bytes = 1ull << 32;
+  stat.first_valid_offset = 9;
+  stat.used_size_bytes = 8;
+  assert(Sdk::EstimateBlobUsage(stat, usage).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(usage.logical_bytes == 5 && usage.physical_bytes == 7);
+  stat.used_size_bytes = 9;
+  assert(Sdk::EstimateBlobUsage(stat, usage).ok() && !usage.logical_bytes && !usage.physical_bytes);
+  stat.used_size_bytes = 9 + 4082;
+  assert(Sdk::EstimateBlobUsage(stat, usage).ok() && usage.logical_bytes == 4082 && usage.physical_bytes == 40960);
+  ++stat.used_size_bytes;
+  assert(Sdk::EstimateBlobUsage(stat, usage).ok() && usage.physical_bytes == 81920);
+  stat.replica_count = 0;
+  assert(Sdk::EstimateBlobUsage(stat, usage).code == KYTESTORE_INVALID_ARGUMENT);
+  stat.replica_type = ReplicaType::EcAw;
+  stat.ec = {2, 1, 8192};
+  stat.used_size_bytes = 9 + 8192;
+  assert(Sdk::EstimateBlobUsage(stat, usage).ok() && usage.logical_bytes == 8192 && usage.physical_bytes == 24576);
+  stat.replica_type = ReplicaType::EcUaw;
+  stat.used_size_bytes = 10;
+  assert(Sdk::EstimateBlobUsage(stat, usage).ok() && usage.logical_bytes == 1 && usage.physical_bytes == 8192);
+  stat.ec.stripe_size_bytes = 0;
+  assert(Sdk::EstimateBlobUsage(stat, usage).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(usage.logical_bytes == 1 && usage.physical_bytes == 8192);
+}
+
 static void NamespaceApiValidation() {
+  UsageEstimates();
   kytestore_blob_string_view_t name{"orders", 6}, malformed{nullptr, 1};
   assert(kytestore_blob_namespace_create(nullptr, 7, name, {}).code == KYTESTORE_CLOSED);
   assert(kytestore_blob_namespace_create(nullptr, 7, name, malformed).code == KYTESTORE_INVALID_ARGUMENT);
@@ -341,7 +372,7 @@ static void NamespaceApiValidation() {
   NamespaceUsage usage{31, 97};
   assert(sdk.GetNamespaceUsage(7, usage).code == KYTESTORE_CLOSED);
   assert(sdk.Initialize({"127.0.0.1:1", 100}).ok());
-  for (uint16_t ns : {0, 1, 65535}) assert(sdk.GetNamespaceUsage(ns, usage).code == KYTESTORE_UNSUPPORTED);
+  for (uint16_t ns : {0, 1, 65535}) assert(sdk.GetNamespaceUsage(ns, usage).code == KYTESTORE_UNAVAILABLE);
   assert(usage.logical_bytes == 31 && usage.physical_bytes == 97);
 }
 int Entry(int, char**) {

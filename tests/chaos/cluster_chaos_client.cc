@@ -590,6 +590,8 @@ class ClusterClient {
         // Repeated trials in this private database also exercise creation in an existing tombstone.
         Require(registration.code == KYTESTORE_ALREADY_EXISTS, "register business namespace");
       }
+      NamespaceUsage before, after;
+      Check(sdk_.GetNamespaceUsage(ns, before), "read business usage before creating blobs");
       Check(sdk_.CreateBlob(options_, id_), "create same name in business namespace");
       const auto scoped = id_;
       auto writer = Writer();
@@ -608,6 +610,10 @@ class ClusterClient {
       Require(Write(active, step_, true) == base_.size(), "append to active group during MS outage");
       Signal("DATA_OK");
       Check(active.Close(), "publish late writer after both MS restart");
+      Check(sdk_.GetNamespaceUsage(ns, after), "measure both published blobs after MS restart");
+      Require(after.logical_bytes == before.logical_bytes + base_.size() + 2 * step_.size() &&
+                  after.physical_bytes >= after.logical_bytes,
+              "business namespace usage changed across MS takeover");
       Check(reader.Close(), "close business reader");
       const auto after_name = name_ + "-after-restart";
       late.blob_name = after_name;

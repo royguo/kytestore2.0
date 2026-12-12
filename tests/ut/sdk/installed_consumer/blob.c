@@ -27,8 +27,15 @@ int main(void) {
   kytestore_namespace_usage_t usage = {11, 33};
   assert(kytestore_blob_namespace_usage(client, 0, NULL).code == KYTESTORE_INVALID_ARGUMENT);
   assert(kytestore_blob_namespace_usage(NULL, 1, &usage).code == KYTESTORE_CLOSED);
-  assert(kytestore_blob_namespace_usage(client, 0, &usage).code == KYTESTORE_UNSUPPORTED);
+  assert(kytestore_blob_namespace_usage(client, 0, &usage).code == KYTESTORE_UNAVAILABLE);
+  assert(kytestore_blob_estimate_usage(NULL, &usage).code == KYTESTORE_INVALID_ARGUMENT);
+  assert(kytestore_blob_estimate_usage(&stat, NULL).code == KYTESTORE_INVALID_ARGUMENT);
   assert(usage.logical_bytes == 11 && usage.physical_bytes == 33);
+  stat.replica_type = KYTESTORE_REPLICA;
+  stat.replica_count = 3;
+  stat.used_size_bytes = 19;
+  assert(kytestore_blob_estimate_usage(&stat, &usage).code == KYTESTORE_OK);
+  assert(usage.logical_bytes == 19 && usage.physical_bytes == 3 * 4096);
   const kytestore_blob_string_view_t name = {"logs/current", 12};
   kytestore_blob_create_options_t options = {4096, KYTESTORE_REPLICA, name, {0}, 6, 4096, 0};
   kytestore_blob_id_t id = {3, 4};

@@ -260,7 +260,22 @@ class Sdk {
   Status SoftDeleteNamespace(uint16_t id) const {
     return detail::BlobStatus(kytestore_blob_namespace_soft_delete(client_, id));
   }
-  // Zero selects the default namespace. On failure (including UNSUPPORTED) leave usage unchanged.
+  // Estimate retained bytes and page-rounded storage from a resolved Blob layout without a service call.
+  static Status EstimateBlobUsage(const BlobStat& stat, NamespaceUsage& usage) {
+    kytestore_blob_stat_t in{stat.capacity_bytes,
+                             stat.used_size_bytes,
+                             stat.first_valid_offset,
+                             stat.link_count,
+                             static_cast<uint16_t>(stat.replica_type),
+                             stat.ec,
+                             stat.replica_count};
+    kytestore_namespace_usage_t result{};
+    auto s = detail::BlobStatus(kytestore_blob_estimate_usage(&in, &result));
+    if (s.ok()) usage = {result.logical_bytes, result.physical_bytes};
+    return s;
+  }
+  // Zero selects the default namespace. An explicit paged catalog query counts each live Blob once.
+  // Concurrent changes can span pages. On failure leave usage unchanged.
   Status GetNamespaceUsage(uint16_t namespace_id, NamespaceUsage& usage) const {
     kytestore_namespace_usage_t result{};
     auto s = detail::BlobStatus(kytestore_blob_namespace_usage(client_, ResolveNamespaceId(namespace_id), &result));

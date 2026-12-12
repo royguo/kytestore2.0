@@ -32,6 +32,8 @@ The public SDK implements Blob creation, lookup, stat, name management, deletion
 | `sdk.CreateNamespace(id, name, description)` | Registers a unique ID and name. Description defaults to empty. |
 | `sdk.RenameNamespace(id, name)`, `sdk.SoftDeleteNamespace(id)` | Rename an active namespace or mark it deleted. ID 1 is permanent. |
 | `sdk.ListNamespaces(after_id, limit, page)` | Returns every state in ascending ID order, including soft-deleted records and descriptions. Use 1–64 slots. |
+| `sdk.GetNamespaceUsage(id, usage)` | MS sums the published ranges of live Blobs in ID order, counting hard links once. ID 0 selects the default namespace. Changes between pages may affect the estimate. A failed page leaves the caller's result unchanged. |
+| `Sdk::EstimateBlobUsage(stat, usage)` | Uses the resolved layout and retained range from `StatBlob` locally. Both usage APIs report `logical_bytes` before redundancy and `physical_bytes` estimated from page allocation and replica or EC geometry. Estimates exclude temporary repair copies and pending reclamation. |
 | `sdk.LookupBlobId(name, id, namespace_id = 1)` | Resolves the current byte-exact name. Subsequent operations use the ID. Failure clears it. |
 | `sdk.OpenBlob(id, mode, handle)` | Opens into an empty output handle. `ReadOnly` acquires all published group routes in one MS request. `Append` also acquires exclusive write ownership. |
 | `sdk.StatBlob(id, stat)` | Returns capacity, absolute EOF in `used_size_bytes`, `first_valid_offset`, redundancy type, resolved `replica_count` (zero for EC), EC geometry and `link_count`. The readable range is `[first_valid_offset, used_size_bytes)`. Failure clears the result. |

@@ -204,7 +204,12 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_create(kytes
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_rename(kytestore_blob_client_t*, uint16_t id,
                                                                            kytestore_blob_string_view_t name);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_soft_delete(kytestore_blob_client_t*, uint16_t id);
-// Zero selects the default namespace. Returns UNSUPPORTED until statistics are available. Errors leave usage unchanged.
+// Local estimate from a published extent and resolved redundancy settings. No RPC. Errors preserve usage.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_estimate_usage(const kytestore_blob_stat_t* stat,
+                                                                         kytestore_namespace_usage_t* usage);
+// Zero selects the default namespace. Aggregates successive catalog pages under one deadline.
+// Concurrent changes may cross page boundaries. Excludes uncommitted bytes and unlinked objects pending GC.
+// Physical bytes include estimated page rounding and redundancy, excluding repairs. Errors preserve usage.
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_namespace_usage(kytestore_blob_client_t*, uint16_t id,
                                                                           kytestore_namespace_usage_t* usage);
 // Return live and soft-deleted entries after the exclusive ID cursor. Supply limit slots (1..64).
