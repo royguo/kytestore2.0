@@ -100,7 +100,16 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     const auto* record = tx.Get<OperationRecord>(key);
     if (!record) return {};
     if (auto check = record->CheckReplay(method, digest); !check.ok()) return check;
-    if (const auto* result = std::get_if<CompletedOperation>(&record->state)) {
+    const auto* result = std::get_if<CompletedOperation>(&record->state);
+    if (method == MutationMethod::CreateSession) {
+      if (!result) return {KYTESTORE_CORRUPTION, "unfinished CreateSession receipt"};
+      if (result->status.ok()) {
+        const auto* lease = std::get_if<SessionLease>(&result->value);
+        if (!lease || lease->cluster_id != cluster_id_ || !lease->session_id)
+          return {KYTESTORE_CORRUPTION, "invalid lease in CreateSession receipt"};
+      }
+    }
+    if (result) {
       replayed = true;
       decision = result->status;
       out.value = result->value;
@@ -123,6 +132,19 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     return blob && guard(tx, *blob);
   };
   const v2::local::IoDeadline deadline(m.call.timeout_us);
+  // Once the failed attempt has released its transaction, resolve only a committed
+  // decision. A miss preserves the original failure without retrying the action.
+  const auto replay_after_failure = [&](Status failure) {
+    auto lookup = m.call;
+    lookup.timeout_us = deadline.Remaining();
+    replayed = false;
+    out = {};
+    auto checked = Transact(lookup, Access::Read, replay);
+    if (!checked.ok()) return checked;
+    if (!replayed) return failure;
+    if (lookup.reply_hint) *lookup.reply_hint = {control::FailureScope::Request, control::Execution::OperationDecided};
+    return decision;
+  };
   auto call = m.call;
   if (before) {
     // Placement is advisory. A dependency failure must not hide a previously committed result.
@@ -140,14 +162,7 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
       return decision;
     }
     if (s.ok()) s = before();
-    if (!s.ok()) {
-      call.timeout_us = deadline.Remaining();
-      auto checked = Transact(call, Access::Read, replay);
-      if (!checked.ok()) return checked;
-      if (!replayed) return s;
-      if (m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
-      return decision;
-    }
+    if (!s.ok()) return replay_after_failure(std::move(s));
   }
   const bool publication = guard || method == MutationMethod::CreateSession || method == MutationMethod::CloseSession;
   bool fallback = false;
@@ -187,6 +202,10 @@ Status Service::ChangeState(const Mutation& m, MutationMethod method, uint64_t s
     if (fast.ok() && m.call.reply_hint) m.call.reply_hint->execution = control::Execution::OperationDecided;
     return StoreResult(m.call, std::move(fast));
   }
+  // Only an exhausted Session allocation returned by the action takes this path.
+  // A storage failure or uncertain commit has already escaped above.
+  if (method == MutationMethod::CreateSession && decision.code == KYTESTORE_METADATA_LIMIT_EXCEEDED)
+    return replay_after_failure(std::move(decision));
   auto apply = [&](Transaction& tx) -> Status {
     out = {};  // Discard unpublished outputs, including Close hints, on a transaction retry.
     replayed = false;
@@ -255,7 +274,14 @@ Status Service::CreateSession(const Mutation& m, std::string_view instance, Sess
   return Decide(m, MutationMethod::CreateSession, 0, Arguments().Add(instance), out,
                 [&](Transaction& tx, Change& change) -> Status {
                   if (instance.empty()) return {KYTESTORE_INVALID_ARGUMENT, "empty client instance"};
-                  const auto session = ids_.TakeInTransaction(tx, IdKind::Session);
+                  uint64_t session;
+                  try {
+                    session = ids_.TakeInTransaction(tx, IdKind::Session);
+                  } catch (const StoreFailure& failure) {
+                    // A peer may have committed this operation with the final Session ID.
+                    if (failure.status.code != KYTESTORE_METADATA_LIMIT_EXCEEDED) throw;
+                    return failure.status;
+                  }
                   if (options_.session_lease_us > UINT64_MAX - tx.NowMicros())
                     return {KYTESTORE_INVALID_ARGUMENT, "lease overflow"};
                   const auto expires = tx.NowMicros() + options_.session_lease_us;

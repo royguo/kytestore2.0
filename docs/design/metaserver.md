@@ -500,6 +500,12 @@ Storage failures abort the transaction. A lost commit acknowledgement returns `O
 
 ## Retrying an operation
 
+If `CreateSession` runs out of Session IDs, MS rolls back the attempt and checks the operation
+receipt in a read-only transaction. A matching success returns the original Session ID and the
+remaining lease at store time. A closed or expired session has zero time left. Replaying the
+receipt never extends the lease. Reusing the operation ID with a different client instance
+returns `Conflict`. If no receipt exists, MS returns `MetadataLimitExceeded`.
+
 For PostgreSQL `CreateBlob`, `Busy` with cause `Conflict` means the database rejected that
 transaction. Its operation receipt, Blob row, name and reverse name binding all roll back.
 The public SDK returns a Blob ID only on success. Its internal control retries reuse the same

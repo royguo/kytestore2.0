@@ -3,6 +3,7 @@
 #include <cassert>
 
 #include "chunkserver/io_util.h"
+#include "client/control_hint.h"
 #include "metaserver/blob_rpc.h"
 #include "metaserver/foreground_rpc_metrics.h"
 #include "ut/common/metaserver_fixture.h"
@@ -14,8 +15,9 @@ using Socket = kyte::protocol::ControlSocket;
 using kyte::v2::local::IoDeadline;
 
 struct Reply {
-  kyte::meta::Status status;  // Decoded domain result.
-  std::string body;           // Remaining result bytes, empty on rejection.
+  kyte::meta::Status status;      // Decoded domain result.
+  kyte::control::ReplyHint hint;  // Execution evidence returned to the SDK.
+  std::string body;               // Remaining result bytes, empty on rejection.
 };
 static Reply Dispatch(Service* service, ForegroundRpcMetrics& metrics, Wire::Op op, OperationId id, std::string body,
                       uint64_t scope = 7) {
@@ -36,6 +38,7 @@ static Reply Dispatch(Service* service, ForegroundRpcMetrics& metrics, Wire::Op 
   RowReader read(response);
   uint32_t hint = 0;
   read(reply.status, hint);
+  assert(kyte::control::ReplyHint::Decode(hint, reply.hint));
   reply.body = read.bytes;
   if (!reply.status.ok()) assert(reply.body.empty());
   return reply;
@@ -161,7 +164,7 @@ static void RejectedRequests(Fixture& f, BlobId blob) {
   const auto total = metrics.Totals();
   assert(total.requests == 27 && total.failures == total.requests);
 }
-int Entry(int, char**) {
+static void SessionReplay(bool last) {
   Fixture f;
   ForegroundRpcMetrics metrics;
   BlobId blob{};
@@ -172,12 +175,25 @@ int Entry(int, char**) {
   assert(Dispatch(nullptr, metrics, open, id, start).status.code == KYTESTORE_UNAVAILABLE);
   assert(Dispatch(f.a.get(), metrics, open, id, start, 8).status.code == KYTESTORE_CLUSTER_MISMATCH);
   assert(Dispatch(f.a.get(), metrics, open, id, start + "!").status.code == KYTESTORE_CORRUPTION);
+  // The last Session ID commits on A. After restart B can only recover the original receipt.
+  if (last) {
+    IdRange padding;
+    assert(f.store.ReserveIds(f.call, IdKind::Session, UINT64_MAX - 1, padding).ok());
+  }
   f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
   assert(Dispatch(f.a.get(), metrics, open, id, start).status.code == KYTESTORE_OUTCOME_UNKNOWN);
   f.Restart();
-  auto session = Lease(Dispatch(f.b.get(), metrics, open, id, start));
+  f.store.now += 10;
+  const auto replay = [&](Service* service) {
+    const auto reply = Dispatch(service, metrics, open, id, start);
+    assert(reply.hint.execution == kyte::control::Execution::OperationDecided);
+    const auto lease = Lease(reply);
+    assert(lease.session_id == (last ? UINT64_MAX : 1));
+    return lease;
+  };
+  const auto session = replay(f.b.get());
+  assert(session.remaining_lease_us + 10 == f.options.session_lease_us);
   assert(Dispatch(f.a.get(), metrics, open, id, Body(std::string("another-writer"))).status.code == KYTESTORE_CONFLICT);
-  assert(Lease(Dispatch(f.a.get(), metrics, open, id, start)).session_id == session.session_id);
   const auto renewal = [&](Service* service, uint64_t seq) {
     return Dispatch(service, metrics, Wire::Op::Renew, {}, Body(blob, session.session_id, seq));
   };
@@ -187,6 +203,7 @@ int Entry(int, char**) {
   const auto same = Lease(renewal(f.b.get(), 5));
   assert(same.session_id == fresh.session_id && same.accepted_renew_sn == 5);
   assert(same.remaining_lease_us + 20 == fresh.remaining_lease_us);
+  assert(replay(f.a.get()).remaining_lease_us == same.remaining_lease_us);
   const auto closed = f.Mut().operation_id;
   f.faults.Once("ms.store.after_commit", KYTESTORE_OUTCOME_UNKNOWN);
   auto close = [&](Service* service) {
@@ -194,10 +211,16 @@ int Entry(int, char**) {
   };
   assert(close(f.a.get()).status.code == KYTESTORE_OUTCOME_UNKNOWN);
   assert(close(f.b.get()).status.ok());
+  assert(!replay(f.b.get()).remaining_lease_us);
   assert(renewal(f.a.get(), 6).status.code == KYTESTORE_NOT_FOUND);
   const auto totals = metrics.Totals();
-  assert(totals.requests == 13 && totals.failures == 8);
-  RejectedRequests(f, blob);
+  assert(totals.requests == 14 && totals.failures == 8);
+  if (!last) RejectedRequests(f, blob);
+}
+
+int Entry(int, char**) {
+  SessionReplay(false);
+  SessionReplay(true);
   NamespaceListing();
   return 0;
 }
