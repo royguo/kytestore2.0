@@ -5,11 +5,13 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <utility>
 
 #include "kytestore/c/blob.h"
 #include "kytestore/c/lease.h"
+#include "kytestore/c/peer.h"
 #include "kytestore/c/resource_topology.h"
 #include "kytestore/c/topology.h"
 
@@ -20,6 +22,10 @@ enum class Fault {
   LoseReply,
   SlowSync,
   BlockSync,
+  BlockPeer,
+  BlockPeerReply,
+  ReaderDelete,
+  LostPeer,
   FailRenew,
   BlockBind,
   LoseBind,
@@ -49,6 +55,13 @@ void ResumeSync() {
   changed.notify_all();
 }
 
+static bool WaitForResume() {
+  std::unique_lock lock(gate);
+  blocked = true;
+  changed.notify_all();
+  return changed.wait_for(lock, std::chrono::seconds(8), [] { return !blocked; });
+}
+
 bool ArmFileFault(std::string_view name) {
   if (name == "before")
     fault = Fault::CrashBefore;
@@ -58,6 +71,14 @@ bool ArmFileFault(std::string_view name) {
     fault = Fault::LoseReply;
   else if (name == "slow")
     fault = Fault::SlowSync;
+  else if (name == "block-peer")
+    fault = Fault::BlockPeer;
+  else if (name == "block-peer-reply")
+    fault = Fault::BlockPeerReply;
+  else if (name == "reader-delete")
+    fault = Fault::ReaderDelete;
+  else if (name == "lost-peer")
+    fault = Fault::LostPeer;
   else if (name == "block-bind")
     fault = Fault::BlockBind;
   else if (name == "stale-map")
@@ -91,6 +112,42 @@ static std::atomic<uint64_t> read_bytes{0}, appends{0}, syncs{0};
 Transfers TransferCounters() { return {read_bytes.load(), appends.load(), syncs.load()}; }
 static thread_local ForegroundIo io;
 ForegroundIo TakeForegroundIo() { return std::exchange(io, {}); }
+
+static std::atomic<uint64_t> peer_calls{0};
+uint64_t PeerCalls() { return peer_calls.load(); }
+
+extern "C" decltype(kytestore_blob_peer_call) __real_kytestore_blob_peer_call;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_peer_call(kytestore_peer_t* client, uint64_t dest,
+                                                                   kytestore_blob_string_view_t req,
+                                                                   kytestore_peer_bytes_t* reply) {
+  ++peer_calls;
+  Fault mode = Fault::BlockPeer;
+  if (fault.compare_exchange_strong(mode, Fault::None) && !WaitForResume()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+  std::string changed;
+  mode = Fault::ReaderDelete;
+  if (fault.compare_exchange_strong(mode, Fault::None)) {
+    // Send a structurally valid KCV1 Delete from a reader. The owner must check the source election.
+    changed.assign(req.data, req.size);
+    if (!changed.starts_with("KCV1") || changed.size() < 37 || changed[4] != 2) return {KYTESTORE_PROTOCOL_ERROR, 0};
+    changed[4] = 3;
+    req = {changed.data(), changed.size()};
+  }
+  auto s = __real_kytestore_blob_peer_call(client, dest, req, reply);
+  mode = Fault::LostPeer;
+  if (!s.code && fault.compare_exchange_strong(mode, Fault::None)) {
+    kytestore_blob_peer_bytes_free(reply);
+    return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_DEADLINE_EXCEEDED};
+  }
+  return s;
+}
+
+extern "C" decltype(kytestore_blob_peer_reply_set) __real_kytestore_blob_peer_reply_set;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_peer_reply_set(kytestore_peer_reply_t* reply,
+                                                                        kytestore_blob_string_view_t bytes) {
+  Fault mode = Fault::BlockPeerReply;
+  if (fault.compare_exchange_strong(mode, Fault::None) && !WaitForResume()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+  return __real_kytestore_blob_peer_reply_set(reply, bytes);
+}
 
 extern "C" decltype(kytestore_blob_read_assignments) __real_kytestore_blob_read_assignments;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_read_assignments(kytestore_blob_client_t* client,
@@ -171,11 +228,7 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease_heads(
   if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_OUTCOME_UNKNOWN, 0};
   mode = Fault::BlockBind;
   if (fault.compare_exchange_strong(mode, Fault::None)) {
-    std::unique_lock lock(gate);
-    blocked = true;
-    changed.notify_all();
-    if (!changed.wait_for(lock, std::chrono::seconds(8), [] { return !blocked; }))
-      return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+    if (!WaitForResume()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
   }
   return s;
 }
@@ -211,11 +264,7 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_sync(kytestore_blob_han
   ++syncs;
   Fault mode = Fault::BlockSync;
   if (fault.compare_exchange_strong(mode, Fault::None)) {
-    std::unique_lock lock(gate);
-    blocked = true;
-    changed.notify_all();
-    if (!changed.wait_for(lock, std::chrono::seconds(8), [] { return !blocked; }))
-      return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+    if (!WaitForResume()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
   }
   // A paused native job can fail this exact Sync after the test inspects its private output.
   mode = Fault::Full;

@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT / "tests/chaos"), str(ROOT / "tests/ut/integration")]
 from bucket_chaos import exercise_data_plane
 from shard_chaos import exercise_shards
 from eviction_chaos import exercise_eviction
+from forwarding_chaos import exercise_forwarding
 from usage_chaos import exercise_large_files, exercise_usage
 from cluster_chaos import Cluster
 from postgres_fixture import private_database
@@ -49,7 +50,7 @@ class Child:
         self.p.wait(timeout=5)
 
 
-def exercise(core, probe, work, large_files):
+def exercise(core, probe, work, large_files, forwarding):
     with private_database() as env, ExitStack() as stack:
         # A 2+1 unaligned EC writer needs four placements, including the redo unit.
         cluster = Cluster(core, env, work, work, disk_count=4, second_metaserver=False,
@@ -77,6 +78,10 @@ def exercise(core, probe, work, large_files):
 
         if large_files:
             exercise_large_files(start, new_namespace)
+            return
+
+        exercise_forwarding(start, new_namespace, cluster)
+        if forwarding:
             return
 
         assert start(role="reader").line() == ("error", 2)
@@ -157,13 +162,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", type=Path, required=True, help="Directory containing the core server binaries")
     parser.add_argument("--probe", type=Path, required=True, help="Built kytestore_cache_contract executable")
-    parser.add_argument("--large-files", action="store_true",
-                        help="Run the 160 MiB default buffer regression with four 2 GiB CS disks")
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument("--forwarding", action="store_true", help="Run only multi-writer forwarding regressions")
+    suite.add_argument("--large-files", action="store_true",
+                       help="Run the 160 MiB default buffer regression with four 2 GiB CS disks")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kyte-cache-chaos-") as tmp:
         work = Path(tmp)
         try:
-            exercise(args.core.resolve(), args.probe.resolve(), work, args.large_files)
+            exercise(args.core.resolve(), args.probe.resolve(), work, args.large_files, args.forwarding)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 contents = log.read_text(errors="replace")

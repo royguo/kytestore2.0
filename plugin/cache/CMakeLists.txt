@@ -60,6 +60,8 @@ add_library(kytestore_cache STATIC
   src/eviction/worker.cc
   src/bucket/file_directory.cc
   src/bucket/files.cc
+  src/shard/forwarding.cc
+  src/shard/wire.cc
   src/shard/ownership.cc
   src/shard/shard.cc
   src/shard/plan.cc
@@ -107,11 +109,18 @@ if(BUILD_TESTING)
     -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat
     -Wl,--wrap=kytestore_blob_inspect_lease -Wl,--wrap=kytestore_blob_append_with_timeout
     -Wl,--wrap=kytestore_blob_pread_with_timeout -Wl,--wrap=kytestore_blob_topology_list
-    -Wl,--wrap=kytestore_blob_read_assignments)
+    -Wl,--wrap=kytestore_blob_read_assignments
+    -Wl,--wrap=kytestore_blob_peer_call -Wl,--wrap=kytestore_blob_peer_reply_set)
   target_compile_features(kytestore_cache_contract PRIVATE cxx_std_20)
   target_link_libraries(kytestore_cache_contract PRIVATE KyteStore::cache)
   target_compile_options(kytestore_cache_contract PRIVATE -UNDEBUG)
   add_test(NAME cache_entry_contract COMMAND kytestore_cache_contract)
+  add_executable(kytestore_cache_wire_test tests/wire_test.cc)
+  target_link_libraries(kytestore_cache_wire_test PRIVATE KyteStore::cache)
+  target_include_directories(kytestore_cache_wire_test PRIVATE src)
+  target_compile_features(kytestore_cache_wire_test PRIVATE cxx_std_20)
+  target_compile_options(kytestore_cache_wire_test PRIVATE -UNDEBUG)
+  add_test(NAME cache_peer_wire COMMAND kytestore_cache_wire_test)
   add_executable(kytestore_cache_bucket_test tests/bucket_test.cc)
   target_link_libraries(kytestore_cache_bucket_test PRIVATE KyteStore::cache)
   target_include_directories(kytestore_cache_bucket_test PRIVATE src third_party/rocksdb/include)

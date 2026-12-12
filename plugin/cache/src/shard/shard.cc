@@ -4,13 +4,7 @@
 #include <chrono>
 #include <cstdio>
 
-#include "bucket/encoding.h"
-
 namespace kytestore::cache {
-static constexpr std::string_view kPeerGet = "KCG1";
-static constexpr std::string_view kPeerExist = "KCE1";
-static constexpr std::string_view kPeerUsage = "KCU1";  // Big-endian bucket ID, reply is three uint64 byte counts.
-
 Shard::Shard(const Sdk& sdk, const PeerConnection& peer, const PluginTopology& topology, const Options& options,
              std::string identity)
     : sdk_(sdk),
@@ -64,7 +58,10 @@ Status Shard::Snapshot(ShardSnapshot& result) const try {
 
 Status Shard::Move(uint64_t expected, std::string_view id, const std::vector<BucketMove>& changes, uint64_t& revision) {
   auto s = Plan::Move(options_, assignments_, expected, id, changes, revision);
-  if (s.ok()) Wake();
+  if (s.ok()) {
+    stale_ = true;
+    Wake();
+  }
   return s;
 }
 
@@ -218,7 +215,8 @@ Status Shard::Flush() {
 void Shard::Maintain() {
   const auto stable = std::chrono::milliseconds(ownership_.RenewalPeriodMs());
   const auto tick = std::min(std::chrono::milliseconds(250), stable);
-  auto due = std::chrono::steady_clock::now() + tick;
+  auto earliest = std::chrono::steady_clock::now() + tick;
+  auto due = earliest;
   while (!stopping_) {
     {
       std::unique_lock lock(wake_mutex_);
@@ -229,7 +227,10 @@ void Shard::Maintain() {
     if (stopping_) return;
     try {
       const auto now = std::chrono::steady_clock::now();
-      if (now >= due || (active_ && !ownership_.Live())) {
+      // Route rejections only set a hint. Even sustained peer traffic cannot force an RS query per call.
+      if (now >= due || (stale_ && now >= earliest) || (active_ && !ownership_.Live())) {
+        stale_ = false;
+        earliest = now + tick;
         auto s = Reconcile(false);
         if (!s.ok() && s.code != KYTESTORE_BUSY && s.code != KYTESTORE_CLOSED && s.code != KYTESTORE_UNAVAILABLE)
           std::fprintf(stderr, "kytestore-cache acquire shard=%u status=%d %s\n", self_.shard_id, s.code,
@@ -249,95 +250,4 @@ void Shard::Maintain() {
   }
 }
 
-Status Shard::Apply(Operation op, std::string_view key, std::string_view value, uint64_t ttl, std::string& result) {
-  if (options_.peer.read_only) return {KYTESTORE_UNSUPPORTED};
-  const auto id = Cache::BucketForKey(key, options_.bucket_count);
-  std::shared_lock lock(gate_);
-  if (stopping_) return {KYTESTORE_UNAVAILABLE};
-  if (!active_) return {KYTESTORE_BUSY};
-  auto found = buckets_.find(id);
-  if (found == buckets_.end()) return {KYTESTORE_BUSY};
-  std::string output;
-  auto s = found->second->Apply(op, key, value, ttl, output);
-  if (op == Operation::Put && s.code == KYTESTORE_BUSY) s = eviction_.Admit(*found->second, key, value, ttl);
-  if (!ownership_.Live()) {
-    Wake();
-    // A pause can invalidate either a hit or a miss. Preserve a storage error that revoked the grant.
-    if (s.ok() || s.code == KYTESTORE_NOT_FOUND) return {KYTESTORE_CONFLICT};
-  }
-  if (s.ok() && (op == Operation::Get || op == Operation::Exist)) result.swap(output);
-  return s;
-}
-
-Status Shard::LocalUsage(uint32_t bucket, BucketUsage& result) const {
-  if (bucket >= options_.bucket_count) return {KYTESTORE_OUT_OF_RANGE};
-  std::shared_lock lock(gate_);
-  auto it = buckets_.find(bucket);
-  if (stopping_ || !active_ || it == buckets_.end()) return {KYTESTORE_BUSY};
-  return it->second->Usage(result);
-}
-
-Status Shard::Usage(uint32_t bucket, BucketUsage& result) const try {
-  auto s = LocalUsage(bucket, result);
-  if (s.code != KYTESTORE_BUSY) return s;
-  // Consult the local routing snapshot only. A peer never forwards again on a stale route.
-  uint64_t owner = 0;
-  s = BucketOwner(bucket, owner);
-  if (!s.ok()) return s;
-  if (owner == self_.sdk_id) return {KYTESTORE_BUSY};
-  std::string request(kPeerUsage), reply;
-  encoding::Append(request, bucket, 4);
-  s = peer_.Call(owner, request, reply);
-  if (s.code == KYTESTORE_OUTCOME_UNKNOWN) return {KYTESTORE_UNAVAILABLE, "peer usage interrupted", s.cause_code};
-  if (!s.ok()) return s;
-  if (reply.size() != 24) return {KYTESTORE_PROTOCOL_ERROR};
-  std::string_view bytes(reply);
-  result = {encoding::Read(bytes.substr(0, 8)), encoding::Read(bytes.substr(8, 8)), encoding::Read(bytes.substr(16))};
-  return {};
-} catch (const std::bad_alloc&) {
-  return {KYTESTORE_OUT_OF_MEMORY};
-}
-
-Status Shard::Handle(std::string_view request, std::string& result) {
-  if (request.starts_with(kPeerUsage)) {
-    request.remove_prefix(kPeerUsage.size());
-    if (request.size() != 4) return {KYTESTORE_PROTOCOL_ERROR};
-    BucketUsage usage;
-    auto s = LocalUsage(static_cast<uint32_t>(encoding::Read(request)), usage);
-    if (!s.ok()) return s;
-    result.clear();
-    encoding::Append(result, usage.user_written_bytes, 8);
-    encoding::Append(result, usage.logical_bytes, 8);
-    encoding::Append(result, usage.physical_bytes, 8);
-    return {};
-  }
-  if (request.starts_with(kPeerGet)) return Apply(Operation::Get, request.substr(kPeerGet.size()), {}, 0, result);
-  if (request.starts_with(kPeerExist)) return Apply(Operation::Exist, request.substr(kPeerExist.size()), {}, 0, result);
-  return {KYTESTORE_PROTOCOL_ERROR};
-}
-
-Status Shard::BucketOwner(uint32_t bucket, uint64_t& sdk_id) const {
-  if (bucket >= options_.bucket_count) return {KYTESTORE_OUT_OF_RANGE};
-  uint16_t route;
-  {
-    std::shared_lock lock(gate_);
-    route = routes_.Route(bucket, options_.shard_count);
-  }
-  auto s = peer_.CachedWriter(route, sdk_id);
-  // A vacant writer is a routing failure. Only the owner's KV reply may report a missing key.
-  return s.code == KYTESTORE_NOT_FOUND ? Status{KYTESTORE_UNAVAILABLE} : s;
-}
-
-Status Shard::Read(Operation op, std::string_view key, std::string& result) try {
-  if (!options_.peer.read_only) return Apply(op, key, {}, 0, result);
-  uint64_t owner = 0;
-  auto s = BucketOwner(Cache::BucketForKey(key, options_.bucket_count), owner);
-  if (!s.ok()) return s;
-  std::string request(op == Operation::Get ? kPeerGet : kPeerExist);
-  s = peer_.Call(owner, request.append(key), result);
-  if (s.code == KYTESTORE_OUTCOME_UNKNOWN) return {KYTESTORE_UNAVAILABLE, "peer read interrupted", s.cause_code};
-  return s;
-} catch (const std::bad_alloc&) {
-  return {KYTESTORE_OUT_OF_MEMORY};
-}
 }  // namespace kytestore::cache

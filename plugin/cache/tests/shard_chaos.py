@@ -206,7 +206,10 @@ def exercise_shards(start, new_namespace):
     assert standby.ask("local") == ("local", 0, 0, 0)
     assert reader.ask("local")[3:] == (0,)
     assert reader.ask("move 0 read-only 0 0 1") == ("move", 29, 0)
-    assert b.ask(f"put {keys[0]} 99") == ("status", 8)
+    read(b, keys[0], 10)
+    assert b.ask(f"put {keys[0]} 99") == ok
+    read(a, keys[0], 99)
+    assert b.ask(f"put {keys[0]} 10") == ok
     for i, key in enumerate(keys):
         read(b if i % 2 else a, key, i + 10)
         read(reader, key, i + 10)
@@ -232,7 +235,7 @@ def exercise_shards(start, new_namespace):
     for i, key in enumerate(keys):
         read(a if i in left else b, key, i + 10)
         read(reader, key, i + 10)
-        assert (b if i in left else a).ask(f"get {key}")[1] == 8
+        read(b if i in left else a, key, i + 10)
     assert b.ask(f"put {keys[0]} 100") == ok and b.ask("flush") == ok
     print("PASS atomic two-way assignment, exact replay, stale source, duplicate and invalid IDs", flush=True)
 
@@ -258,7 +261,9 @@ def exercise_shards(start, new_namespace):
     assert b.ask("move 4 empty 0 0 1 2 0 1 4 0 1 6 0 1") == ("move", 0, 5)
     state(a, 0, 5, (), (4, even))
     state(b, 1, 5, ids, (4, odd))
-    assert a.ask("flush") == ok and a.ask(f"put {keys[4]} 66")[1] == 8
+    assert a.ask("flush") == ok and a.ask(f"put {keys[4]} 66") == ok
+    read(b, keys[4], 66)
+    assert a.ask(f"put {keys[4]} 14") == ok
     assert b.ask("move 5 undo-empty 0 1 0 2 1 0 4 1 0 6 1 0") == ("move", 0, 6)
     old = state(a, 0, 6, even, (5, ()))
     state(b, 1, 6, odd, (5, ids))

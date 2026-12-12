@@ -116,20 +116,23 @@ class Cache {
   // User bytes include unflushed writes and exclude expired entries. Storage estimates cover the last
   // published directory and its live files, excluding temporary outputs and objects awaiting reclamation.
   Status GetBucketUsage(uint32_t bucket_id, BucketUsage& usage) const;
-  // Each writable SDK serves its active local buckets. Other buckets return BUSY. Keys and values are binary.
-  // TTL is in milliseconds, zero means no expiration. Get returns NOT_FOUND on miss.
+  // An active writer accepts any binary key. Local calls run directly. Other calls go one peer hop
+  // to the bucket owner. Each remote request uses 37 bytes plus the key and Put value. The Get
+  // reply is the raw value. Configure peer.max_message_bytes consistently across the instance.
+  // TTL starts at the owner in milliseconds, zero means no expiration. Get returns NOT_FOUND on miss.
   // Output arguments change only on success.
-  // A Put that may exceed capacity waits for the local worker to reclaim space before committing.
+  // A Put that may exceed capacity waits for the owner's worker to reclaim space before committing.
   // Owner calls check the local grant. Cold reads fetch remote blocks. A successful mutation can be lost before Flush.
   // Read-only Get and Exist forward to the elected owner. A stale route can return UNAVAILABLE.
-  // Ownership changes may return BUSY or CONFLICT, including when a call outlives its local grant.
+  // A route rejection before execution permits one retry on a changed route. Handoffs may still
+  // return BUSY or CONFLICT. A lost mutation reply returns OUTCOME_UNKNOWN and is never replayed.
   Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms = 0) const;
   Status Get(std::string_view key, std::string& value) const;
   Status Delete(std::string_view key) const;
   Status Exist(std::string_view key, bool& found) const;
   Status Touch(std::string_view key, uint64_t ttl_ms) const;
   // Wait for remote publication of preceding local batches across all owned buckets. Each head commits
-  // independently. RocksDB streams SST and value files directly to Blobs. Close attempts a final flush
+  // independently. Forwarded writes must be flushed on their owner. Close attempts a final local flush
   // without reporting errors.
   Status Flush() const;
 

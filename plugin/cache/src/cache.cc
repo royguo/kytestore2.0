@@ -6,7 +6,7 @@ namespace kytestore::cache {
 struct Cache::Instance {
   Instance(const Sdk& sdk, const TopologyScope& scope) : topology(sdk, scope) {}
   ~Instance() {
-    if (shard) shard->Stop();  // Reject new peer reads and flush before leaving the RS membership.
+    if (shard) shard->Stop();  // Reject new peer requests and flush before leaving the RS membership.
   }
   PluginTopology topology;       // Provides namespace- and instance-scoped snapshots to the owner.
   std::unique_ptr<Shard> shard;  // Owns the local serving set and lease.
@@ -47,8 +47,8 @@ Status Cache::Initialize(const Sdk& sdk, const Options& requested) try {
   if (!s.ok()) return s;
   next->shard = std::make_unique<Shard>(sdk, next->peer, next->topology, o, std::move(identity));
   s = next->peer.OpenWithBackgroundRoutes(
-      sdk, scope, o.peer, [shard = next->shard.get()](uint64_t, std::string_view req, std::string& out) {
-        return shard->Handle(req, out);
+      sdk, scope, o.peer, [shard = next->shard.get()](uint64_t source, std::string_view req, std::string& out) {
+        return shard->Handle(source, req, out);
       });
   if (s.ok()) s = next->shard->Start(next->peer.Info());
   if (s.ok()) instance_ = std::move(next);
@@ -68,21 +68,21 @@ Status Cache::ReassignBuckets(uint64_t expected, std::string_view id, const std:
 Status Cache::Put(std::string_view key, std::string_view value, uint64_t ttl) const {
   if (!instance_) return {KYTESTORE_CLOSED};
   std::string unused;
-  return instance_->shard->Apply(Operation::Put, key, value, ttl, unused);
+  return instance_->shard->Apply({Operation::Put, key, value, ttl}, unused);
 }
 Status Cache::Get(std::string_view key, std::string& value) const {
   if (!instance_) return {KYTESTORE_CLOSED};
-  return instance_->shard->Read(Operation::Get, key, value);
+  return instance_->shard->Apply({Operation::Get, key}, value);
 }
 Status Cache::Delete(std::string_view key) const {
   if (!instance_) return {KYTESTORE_CLOSED};
   std::string unused;
-  return instance_->shard->Apply(Operation::Delete, key, {}, 0, unused);
+  return instance_->shard->Apply({Operation::Delete, key}, unused);
 }
 Status Cache::Exist(std::string_view key, bool& found) const {
   if (!instance_) return {KYTESTORE_CLOSED};
   std::string result;
-  auto s = instance_->shard->Read(Operation::Exist, key, result);
+  auto s = instance_->shard->Apply({Operation::Exist, key}, result);
   if (s.ok()) {
     if (result != "0" && result != "1") return {KYTESTORE_PROTOCOL_ERROR};
     found = result == "1";
@@ -92,7 +92,7 @@ Status Cache::Exist(std::string_view key, bool& found) const {
 Status Cache::Touch(std::string_view key, uint64_t ttl) const {
   if (!instance_) return {KYTESTORE_CLOSED};
   std::string unused;
-  return instance_->shard->Apply(Operation::Touch, key, {}, ttl, unused);
+  return instance_->shard->Apply({Operation::Touch, key, {}, ttl}, unused);
 }
 Status Cache::Flush() const { return instance_ ? instance_->shard->Flush() : Status{KYTESTORE_CLOSED}; }
 }  // namespace kytestore::cache

@@ -26,7 +26,9 @@ struct ShardIo {
 };
 ShardIo ShardCounters();
 
-// Arms one fault in a file transfer or publication from this test process.
+// Count outbound attempts, including failed calls, independently of TCP connection reuse.
+uint64_t PeerCalls();
+// Arms one fault in a file transfer, publication or forwarded call from this test process.
 bool ArmFileFault(std::string_view name);
 bool WaitForBlockedSync();
 void ResumeSync();

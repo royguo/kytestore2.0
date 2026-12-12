@@ -2,9 +2,9 @@
 #include <chrono>
 
 #include "bucket/publisher.h"
+#include "operation.h"
 
 namespace kytestore::cache {
-enum class Operation { Put, Get, Delete, Exist, Touch };
 
 struct EvictionVisit {
   Reclaimed removed;     // Committed expiry and LRU victims for this visit.

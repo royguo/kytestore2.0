@@ -207,6 +207,7 @@ int main(int argc, char** argv) {
   o.peer.lease_ms = 600;
   o.peer.read_only = std::string_view(argv[4]) == "reader";
   const std::string mode = argv[5];
+  if (mode == "wide-peer") o.peer.max_message_bytes = 2U << 20;
   if (mode == "clean") o.recovery_policy = RecoveryPolicy::kCleanStart;
   const std::string group = "cache";
   const std::string prefix = "__kytestore_cache/descriptor/";
@@ -335,6 +336,33 @@ int main(int argc, char** argv) {
                 << std::endl;
       continue;
     }
+    if (verb == "peer-calls") {
+      std::cout << "calls " << PeerCalls() << std::endl;
+      continue;
+    }
+    if (verb == "block-put") {
+      args >> value;
+      assert(!pending.valid() && ArmFileFault("block-peer"));
+      pending = std::async(std::launch::async, [&, key, value] { return cache.Put(key, value); });
+      assert(WaitForBlockedSync());
+      std::cout << "blocked" << std::endl;
+      continue;
+    }
+    if (verb == "resume-put") {
+      ResumeSync();
+      std::cout << "status " << pending.get().code << std::endl;
+      continue;
+    }
+    if (verb == "binary") {
+      key.append("\0x", 2);
+      const std::string payload("a\0b\xff", 4);
+      assert(cache.Put(key, payload).ok());
+      assert(cache.Get(key, bytes).ok() && bytes == payload);
+      assert(cache.Put(key, {}).ok() && cache.Get(key, bytes).ok() && bytes.empty());
+      assert(cache.Delete(key).ok());
+      std::cout << "binary " << Cache::BucketForKey(key, o.bucket_count) << std::endl;
+      continue;
+    }
     if (verb == "owner") {
       uint64_t owner = UINT64_MAX;
       auto status = cache.BucketOwner(std::stoul(key), owner);
@@ -395,10 +423,14 @@ int main(int argc, char** argv) {
     }
     if (verb == "get" || verb == "exist") {
       if (verb == "get") {
+        bytes = "unchanged";
         s = cache.Get(key, bytes);
+        assert(s.ok() || bytes == "unchanged");
         std::cout << "get " << s.code << " " << (s.ok() ? bytes : "0") << std::endl;
       } else {
+        found = true;
         s = cache.Exist(key, found);
+        assert(s.ok() || found);
         std::cout << "exist " << s.code << " " << (s.ok() && found) << std::endl;
       }
       continue;

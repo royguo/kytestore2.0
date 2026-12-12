@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
-if [[ $# != 2 && ( $# != 3 || ${3:-} != "--large-files" ) ]]; then
-    echo "Usage: $0 CORE_BUILD_DIR CACHE_BUILD_DIR [--large-files]" >&2
+if [[ $# != 2 && ( $# != 3 || ${3:-} != "--large-files" && ${3:-} != "--forwarding" ) ]]; then
+    echo "Usage: $0 CORE_BUILD_DIR CACHE_BUILD_DIR [--large-files|--forwarding]" >&2
     exit 2
 fi
 probe="$2/kytestore_cache_contract"

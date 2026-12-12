@@ -22,9 +22,8 @@ class Shard {
     return stats;
   }
   Status Move(uint64_t, std::string_view, const std::vector<BucketMove>&, uint64_t&);
-  Status Apply(Operation, std::string_view key, std::string_view value, uint64_t ttl, std::string& result);
-  Status Read(Operation, std::string_view key, std::string& result);
-  Status Handle(std::string_view request, std::string& result);
+  Status Apply(const Request&, std::string& result);
+  Status Handle(uint64_t source, std::string_view request, std::string& result);
   Status Flush();
 
  private:
@@ -34,6 +33,8 @@ class Shard {
     std::vector<uint32_t> ids;  // All effective buckets for this member, including temporary takeover.
   };
   using Buckets = std::map<uint32_t, std::unique_ptr<Bucket>>;
+  Status Execute(Bucket&, const Request&, std::string& result);
+  Status ResolveWriter(uint16_t shard, uint64_t& sdk_id) const;
   Status LocalUsage(uint32_t bucket, BucketUsage&) const;
   Status Observe(Target&) const;
   Status Reconcile(bool initial);
@@ -60,6 +61,7 @@ class Shard {
   std::vector<uint32_t> pending_;      // Candidate reassignment awaiting a second observation.
   bool pending_valid_ = false;         // Empty is a valid target, distinct from no pending change.
   bool active_ = false;                // A writer may hold an empty set and still have a valid grant.
+  std::atomic<bool> stale_{false};     // Coalesced route recheck on the next maintenance tick.
   std::atomic<bool> stopping_{false};  // Reject peers before the final barrier.
   std::mutex wake_mutex_;              // Protects wakeups independent of remote I/O.
   std::condition_variable wake_;       // Periodic maintenance, explicit invalidation and shutdown.

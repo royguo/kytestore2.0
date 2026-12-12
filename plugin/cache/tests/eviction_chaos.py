@@ -222,8 +222,10 @@ def exercise_eviction(start, new_namespace):
     state(left, 0, 1, (), (0, (0,)))
     state(right, 1, 1, (0, 1), (0, (1,)))
     assert left.ask("pressure-stop")[1] > 0 and left.ask("eviction")[7] == 0
-    assert left.ask("put item-1 7") == ("status", 8)
-    assert right.ask("put item-1 7") == ok and right.ask("get item-1") == ("get", 0, 7)
+    # The empty writer must route to the new owner without restarting its own eviction worker.
+    stopped = left.ask("eviction")
+    assert left.ask("put item-1 7") == ok and right.ask("get item-1") == ("get", 0, 7)
+    assert left.ask("eviction") == stopped
     assert right.ask("move 1 return 0 1 0") == ("move", 0, 2)
     state(left, 0, 2, (0,), (1, ()))
     assert left.ask("get item-1") == ("get", 0, 7)
