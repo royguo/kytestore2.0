@@ -15,6 +15,12 @@ static void EntryContract() {
   Sdk blob;
   Cache cache;
   Options options;
+  ShardSnapshot state;
+  uint64_t revision = 7;
+  assert(cache.LocalShard(state).code == KYTESTORE_CLOSED);
+  assert(cache.ReassignBuckets(0, "move", {{0, 0, 1}}, revision).code == KYTESTORE_CLOSED && revision == 7);
+  assert(Cache::BucketForKey("", 0) == UINT32_MAX && Cache::BucketForKey("hello", 128) == 11);
+  assert(Cache::BucketForKey(std::string_view("a\0b", 3), 128) != Cache::BucketForKey("a", 128));
   assert(options.recovery_policy == RecoveryPolicy::kBestEffort);
   std::string bytes = "keep";
   bool found = true;
@@ -180,6 +186,8 @@ int main(int argc, char** argv) {
     return s.ok() ? 0 : 1;
   }
   if (mode == "rename") assert(sdk.RenameNamespace(o.namespace_id, "renamed-cache").ok());
+  if (mode == "stale-map") assert(ArmFileFault("stale-map"));
+  if (mode == "lose-second") assert(ArmFileFault("lose-second"));
   if (mode == "fail-restore") assert(ArmFileFault("unavailable"));
   auto s = cache.Initialize(sdk, o);
   if (!s.ok()) {
@@ -196,12 +204,8 @@ int main(int argc, char** argv) {
   assert(cache.Initialize(sdk, o).code == KYTESTORE_ALREADY_EXISTS);
   std::string bytes = "untouched";
   bool found = false;
-  if (o.shard_count != 1 || o.bucket_count != 1) {
-    assert(cache.Get("x", bytes).code == KYTESTORE_UNSUPPORTED && bytes == "untouched");
-    assert(cache.Put("x", "v").code == KYTESTORE_UNSUPPORTED && cache.Delete("x").code == KYTESTORE_UNSUPPORTED);
-    assert(cache.Touch("x", 9).code == KYTESTORE_UNSUPPORTED && cache.Exist("x", found).code == KYTESTORE_UNSUPPORTED &&
-           !found);
-  }
+  ShardSnapshot initial;
+  assert(cache.LocalShard(initial).ok() && initial.sdk_id == info.sdk_id && initial.shard_id == info.shard_id);
   std::future<Status> pending;
   for (std::string command; std::getline(std::cin, command);) {
     std::istringstream args(command);
@@ -209,6 +213,30 @@ int main(int argc, char** argv) {
     uint64_t ttl = 0;
     args >> verb >> key;
     auto io = TakeForegroundIo();
+    if (verb == "local") {
+      ShardSnapshot snapshot;
+      assert(cache.LocalShard(snapshot).ok());
+      std::cout << "local " << snapshot.shard_id << " " << snapshot.revision << " " << snapshot.fence;
+      for (auto b : snapshot.buckets) std::cout << " " << b;
+      std::cout << std::endl;
+      continue;
+    }
+    if (verb == "counters") {
+      auto c = ShardCounters();
+      std::cout << "counters " << c.grants << " " << c.renewals << " " << c.bindings << " " << c.releases << std::endl;
+      continue;
+    }
+    if (verb == "move") {
+      uint64_t expected = std::stoull(key), revision = UINT64_MAX;
+      args >> value;
+      std::vector<BucketMove> moves;
+      BucketMove move{};
+      while (args >> move.bucket_id >> move.from_shard >> move.to_shard) moves.push_back(move);
+      s = cache.ReassignBuckets(expected, value, moves, revision);
+      if (!s.ok()) assert(revision == UINT64_MAX);
+      std::cout << "move " << s.code << " " << (s.ok() ? revision : 0) << std::endl;
+      continue;
+    }
     if (verb == "io") {
       std::cout << "io " << io.inspections << " " << io.reads << " " << io.appends << " " << io.syncs << " "
                 << io.mutations << " " << io.lists << std::endl;

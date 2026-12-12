@@ -25,7 +25,7 @@ foreach(line IN LISTS blob_lines)
 endforeach()
 list(SORT blob_exports)
 set(expected_blob_exports
-  append append_with_timeout apply_assignments change_lease client_init client_init_from_file client_init_with_cache_options
+  append append_with_timeout apply_assignments change_lease change_lease_heads client_init client_init_from_file client_init_with_cache_options
   client_init_with_io_options client_init_with_rdma_params client_init_with_transport client_release close create
   delete ftruncate handle_release hard_link id_format id_parse inspect_lease list list_in_namespace list_names lookup_id
   lookup_id_in_namespace metrics_text multipread multipread_with_timeout namespace_create namespace_list

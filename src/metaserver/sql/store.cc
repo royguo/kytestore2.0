@@ -247,6 +247,31 @@ class SqlTransaction final : public Transaction {
     for (const auto& key : encoded) found.push_back(present.contains(key));
     return found;
   }
+  void PrefetchLeaseHeads(std::span<const StoreKey> keys) const override {
+    if (keys.size() < 2) return;
+    std::vector<std::string> encoded;
+    std::vector<metastore::SqlParam> params;
+    auto sql = "SELECT record_key,body FROM ms_records WHERE " + KeyList(Table::LeaseHead, keys, encoded, params) +
+               " ORDER BY record_key";
+    sql += RowLock();
+    SqlRows rows;
+    Require(db_.QueryBytesBound(sql, params, rows));
+    // Merge the two ordered lists, including negative results. A duplicate or foreign row must
+    // never cause us to mistake a live binding for an empty slot.
+    size_t i = 0;
+    for (const auto& row : rows) {
+      if (row.size() != 2 || !row[0] || !row[1]) RecordFormat::Invalid();
+      while (i < keys.size() && encoded[i] != *row[0]) cache_.insert_or_assign(keys[i++], std::nullopt);
+      if (i == keys.size()) RecordFormat::Invalid();
+      cache_.insert_or_assign(keys[i], Decode(keys[i], *row[0], *row[1]));
+      ++i;
+    }
+    while (i < keys.size()) cache_.insert_or_assign(keys[i++], std::nullopt);
+  }
+  void SaveLeaseHeads(StorePage fresh, StorePage existing) override {
+    WriteRows(std::move(fresh), false, true);
+    WriteRows(std::move(existing), true);
+  }
   std::vector<GroupRecord> ReadGroups(std::span<const uint64_t> ids) const override {
     if (ids.empty()) return {};
     std::string sql = "SELECT record_key,body FROM ms_records WHERE cluster_id=? AND record_key IN (";
@@ -510,7 +535,7 @@ class SqlTransaction final : public Transaction {
     predicate.back() = ')';
     return predicate;
   }
-  void WriteRows(StorePage rows, bool replace) {
+  void WriteRows(StorePage rows, bool replace, bool competing_claim = false) {
     if (rows.empty()) return;
     if (db_.Postgres()) {
       const auto typed = [](const auto& entry) {
@@ -554,6 +579,8 @@ class SqlTransaction final : public Transaction {
       body = RowCodec::Encode(cluster_id_, encoded, row);
     }
     auto result = db_.WriteKeyValues(replace ? upsert : insert, cluster_id_, bytes);
+    if (result.code == metastore::Code::kAlreadyExists && competing_claim)
+      throw StoreFailure{{KYTESTORE_BUSY, "concurrent lease head claim"}};
     if (result.code == metastore::Code::kAlreadyExists)
       throw StoreFailure{{KYTESTORE_CORRUPTION, "new catalog key already exists"}};
     Require(std::move(result));

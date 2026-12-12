@@ -11,7 +11,7 @@
 #include <random>
 
 #include "bucket/files.h"
-#include "bucket/ownership.h"
+#include "shard/ownership.h"
 
 namespace kytestore::cache {
 struct BucketStoreTest {

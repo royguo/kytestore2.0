@@ -1,4 +1,4 @@
-#include "bucket/ownership.h"
+#include "shard/ownership.h"
 
 #include <time.h>
 
@@ -13,19 +13,24 @@ uint64_t Ownership::Now() {
   return uint64_t(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
 }
 
-Ownership::Ownership(const Sdk& sdk, const PeerConnection& peer, const Options& options, std::string resource)
+Ownership::Ownership(const Sdk& sdk, const PeerConnection& peer, const Options& options, std::string identity)
     : sdk_(sdk),
       peer_(peer),
       ns_(ResolveNamespaceId(options.namespace_id)),
-      resource_(std::move(resource)),
+      direct_(options.shard_count == 1 && options.bucket_count == 1),
+      // Keep the singleton's existing published pointer and fence on its original resource.
+      directory_((direct_ ? "cache-bucket/" : "cache-shard/") + identity),
       ttl_ms_(options.peer.lease_ms ? options.peer.lease_ms : 9000),
       window_(ttl_ms_) {}
 
-Status Ownership::Acquire(uint64_t id) {
+Status Ownership::Acquire(PeerInfo self, const std::vector<uint32_t>& buckets) {
+  const auto id = self.sdk_id;
+  shard_ = self.shard_id;
+  resource_ = directory_ + "/" + std::to_string(shard_);
   uint64_t owner = 0;
-  auto s = peer_.CachedOwner(0, owner);
+  auto s = peer_.CachedOwner(shard_, owner);
   if (!s.ok()) return s;
-  if (id != owner) return {KYTESTORE_BUSY, "another SDK owns this bucket"};
+  if (id != owner) return {KYTESTORE_BUSY, "another SDK owns this shard"};
   const auto sent = Now();
   if (sent == UINT64_MAX) return {KYTESTORE_UNAVAILABLE};
   s = sdk_.AcquireLease(ns_, resource_, id, ttl_ms_, grant_);
@@ -33,11 +38,25 @@ Status Ownership::Acquire(uint64_t id) {
   window_.Begin(sent);
   if (!Live()) {
     Release();
-    return {KYTESTORE_UNAVAILABLE, "bucket grant expired during acquisition"};
+    return {KYTESTORE_UNAVAILABLE, "shard grant expired during acquisition"};
   }
   stop_ = false;
   try {
     heartbeat_ = std::thread(&Ownership::Heartbeat, this, grant_);
+    // No bucket is admitted until every batch is bound. Releasing the parent rolls back any partial
+    // reservation, including a committed batch whose reply was lost. The persisted pointers survive.
+    if (!direct_)
+      for (size_t i = 0; i < buckets.size(); i += KYTESTORE_LEASE_HEAD_BATCH_MAX) {
+        const auto end = std::min(buckets.size(), i + KYTESTORE_LEASE_HEAD_BATCH_MAX);
+        std::vector<uint64_t> ids(buckets.begin() + i, buckets.begin() + end);
+        std::vector<BlobId> heads;
+        s = sdk_.BindLeaseHeads(ns_, resource_, grant_, directory_, ids, heads);
+        if (!s.ok() || !Live()) {
+          Release();
+          return s.ok() ? Status{KYTESTORE_CONFLICT} : s;
+        }
+        for (size_t j = 0; j < heads.size(); ++j) heads_.emplace(buckets[i + j], heads[j]);
+      }
   } catch (...) {
     Release();
     throw;
@@ -57,10 +76,11 @@ void Ownership::Release() {
   }
   if (grant_.owner) sdk_.ReleaseLease(ns_, resource_, grant_);
   grant_ = {};
+  heads_.clear();
 }
 
 void Ownership::Heartbeat(kytestore_lease_state_t token) {
-  const auto period = ttl_ms_ / 3;
+  const auto period = RenewalPeriodMs();
   const auto retry = std::min(250u, period / 2);
   auto delay = period;
   for (;;) {
@@ -70,7 +90,7 @@ void Ownership::Heartbeat(kytestore_lease_state_t token) {
     }
     if (!Live()) return;
     uint64_t owner = 0;
-    auto s = peer_.CachedOwner(0, owner);
+    auto s = peer_.CachedOwner(shard_, owner);
     if ((s.ok() && owner != token.owner) || s.code == KYTESTORE_CLOSED) {
       Revoke();
       return;
@@ -90,13 +110,23 @@ void Ownership::Heartbeat(kytestore_lease_state_t token) {
   }
 }
 
-Status Ownership::Publish(BlobId next) {
+bool Ownership::Current() const {
+  kytestore_lease_state_t state{};
+  return sdk_.InspectLease(ns_, resource_, state).ok() && state.owner == grant_.owner && state.fence == grant_.fence &&
+         state.head.high == grant_.head.high && state.head.low == grant_.head.low;
+}
+
+Status Ownership::Publish(uint32_t bucket, BlobId next) {
   // Only MS can switch the reachable head. No publication may follow an ambiguous switch on the same fence.
   if (!Live()) return {KYTESTORE_CONFLICT, "bucket ownership expired during upload"};
-  auto s = sdk_.PublishLeaseHead(ns_, resource_, grant_, next);
-  if (s.ok())
-    grant_.head = next;
-  else if (s.code == KYTESTORE_OUTCOME_UNKNOWN || s.code == KYTESTORE_CONFLICT)
+  auto s = direct_ ? sdk_.PublishLeaseHead(ns_, resource_, grant_, next)
+                   : sdk_.PublishBoundHead(ns_, resource_, grant_, directory_, bucket, next);
+  if (s.ok()) {
+    if (direct_)
+      grant_.head = next;
+    else
+      heads_.at(bucket) = next;
+  } else if (s.code == KYTESTORE_OUTCOME_UNKNOWN || s.code == KYTESTORE_CONFLICT)
     Revoke();
   return s;
 }

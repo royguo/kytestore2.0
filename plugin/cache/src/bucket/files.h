@@ -28,10 +28,10 @@ struct FileDirectory {
 // One private set of immutable files per bucket. The MS writer lease guards the only reachable directory.
 class RemoteFiles {
  public:
-  RemoteFiles(const Sdk& sdk, const Options& options, std::string identity);
+  RemoteFiles(const Sdk& sdk, const Options& options, std::string identity, uint32_t bucket);
   Status Restore(BucketStore& store, BlobId head);
   Status Publish(BucketStore& store, Ownership& ownership);
-  void Collect(std::string_view resource, const kytestore_lease_state_t& grant) const;
+  void Collect(const Ownership& ownership) const;
 
  private:
   Status Upload(const std::string& name, uint64_t bytes, std::istream& source, BlobCreateOptions options, BlobId& id,
@@ -44,6 +44,7 @@ class RemoteFiles {
   const BlobCreateOptions native_;  // Resolved protection for SST and BlobDB files, independent of the local writer.
   const uint32_t upload_mib_per_second_;  // Target logical throughput in MiB/s for a multi-part upload.
   const std::string identity_;            // Immutable cache descriptor ID and bucket number.
+  const uint32_t bucket_;                 // Slot within the shared shard grant.
   const std::string prefix_;              // Private prefix with a trailing slash, shared by this bucket's files.
   std::map<std::string, FileDirectory::Entry> entries_;  // Bindings in the published directory.
 };

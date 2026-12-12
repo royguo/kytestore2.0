@@ -12,6 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "tests/chaos"), str(ROOT / "tests/ut/integration")]
 from bucket_chaos import exercise_data_plane
+from shard_chaos import exercise_shards
 from cluster_chaos import Cluster
 from postgres_fixture import private_database
 
@@ -137,6 +138,7 @@ def exercise(core, probe, work):
         assert all(reply[0] == "open" if cap in winners else reply == ("error", 4) for cap, reply in outcomes)
         assert len({reply[1:3] for _, reply in outcomes if reply[0] == "open"}) == 1
         print("PASS corrupt descriptor, interrupted initialization, candidate cleanup and incompatible creators", flush=True)
+        exercise_shards(start, new_namespace)
         exercise_data_plane(start, cluster, new_namespace)
 
 

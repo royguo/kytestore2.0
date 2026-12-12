@@ -45,7 +45,15 @@ Status BucketStore::Prepare() {
   return EngineStatus(options_.env->CreateDir(Path()));
 }
 
-Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored, const Options& local) {
+BucketMemory::BucketMemory(uint64_t bytes) {
+  engine::LRUCacheOptions options;
+  options.capacity = bytes;
+  blocks = options.MakeSharedCache();
+  buffers = std::make_shared<engine::WriteBufferManager>(bytes / 2, blocks);
+}
+
+Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored, const Options& local,
+                         const BucketMemory* shared) {
   auto ready = Prepare();
   if (!ready.ok()) return ready;
   if (listener) options_.listeners.push_back(std::move(listener));
@@ -61,13 +69,16 @@ Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool r
 
   // Reserve MemTable memory against the same LRU as blocks, indexes and separated values. Start flushing
   // at half the budget, leaving room for hot reads. Pinned data and in-flight writes can exceed the target.
-  engine::LRUCacheOptions cache_options;
-  cache_options.capacity = local.max_memory_bytes;
-  auto cache = cache_options.MakeSharedCache();
+  std::unique_ptr<BucketMemory> single;
+  if (!shared) {
+    single = std::make_unique<BucketMemory>(local.max_memory_bytes);
+    shared = single.get();
+  }
+  const auto& cache = shared->blocks;
   // Backpressure comes from the per-CF buffer limit. Waiting here for all pinned MemTables to be freed
   // can deadlock a policy promotion while its data iterator still owns the row being returned.
   options_.max_write_buffer_number = 2;
-  options_.write_buffer_manager = std::make_shared<engine::WriteBufferManager>(local.max_memory_bytes / 2, cache);
+  options_.write_buffer_manager = shared->buffers;
   engine::BlockBasedTableOptions table;
   table.block_cache = cache;
   table.cache_index_and_filter_blocks = true;

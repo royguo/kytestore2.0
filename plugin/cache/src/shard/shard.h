@@ -1,0 +1,59 @@
+#pragma once
+#include <shared_mutex>
+
+#include "bucket/bucket.h"
+#include "shard/plan.h"
+
+namespace kytestore::cache {
+// One local writer role, one MS renewal stream and one maintenance worker, independent of bucket count.
+class Shard {
+ public:
+  Shard(const Sdk&, const PeerConnection&, const PluginTopology&, const Options&, std::string identity);
+  ~Shard() { Stop(); }
+  Status Start(PeerInfo);
+  void Stop();
+  Status Snapshot(ShardSnapshot&) const;
+  Status Move(uint64_t, std::string_view, const std::vector<BucketMove>&, uint64_t&);
+  Status Apply(Operation, std::string_view key, std::string_view value, uint64_t ttl, std::string& result);
+  Status Read(Operation, std::string_view key, std::string& result);
+  Status Handle(std::string_view request, std::string& result);
+  Status Flush();
+
+ private:
+  struct Target {
+    Plan plan;                  // Complete RS override snapshot.
+    bool elected = false;       // The first live writable member of this shard.
+    std::vector<uint32_t> ids;  // All effective buckets for this member, including temporary takeover.
+  };
+  using Buckets = std::map<uint32_t, std::unique_ptr<Bucket>>;
+  Status Observe(Target&) const;
+  Status Reconcile(bool initial);
+  Status Activate(Target&, bool clean);
+  void Retire(bool drain);
+  void Maintain();
+  void Wake();
+  Status Publish(Buckets&, bool manual);
+  const Sdk& sdk_;                        // Borrowed through final release.
+  const PeerConnection& peer_;            // Peer registration and route snapshots outlive Stop.
+  const PluginTopology& topology_;        // RS membership scoped to this cache namespace.
+  const Options options_;                 // Immutable geometry and local engine settings.
+  const std::string identity_;            // Formatted descriptor ID, fixed across shard changes.
+  ResourceTopology assignments_;          // Sparse bucket overrides scoped by the descriptor.
+  Ownership ownership_;                   // Sole writer grant for the installed set.
+  std::unique_ptr<BucketMemory> memory_;  // Shared across the SDK's local RocksDB instances.
+  PeerInfo self_{};                       // Stable RS member and role after registration.
+  std::mutex control_;                 // Serializes acquire, release, publication and GC. Never acquired by KV calls.
+  mutable std::shared_mutex gate_;     // Pins the installed set until a foreground call completes. No RPC during swaps.
+  Plan routes_;                        // Last installed logical assignment for local inspection and peer routing.
+  Buckets buckets_;                    // Local stores visible together under gate_.
+  std::vector<uint32_t> installed_;    // Sorted IDs of the complete admitted set.
+  std::vector<uint32_t> pending_;      // Candidate reassignment awaiting a second observation.
+  bool pending_valid_ = false;         // Empty is a valid target, distinct from no pending change.
+  bool active_ = false;                // A writer may hold an empty set and still have a valid grant.
+  std::atomic<bool> stopping_{false};  // Reject peers before the final barrier.
+  std::mutex wake_mutex_;              // Protects wakeups independent of remote I/O.
+  std::condition_variable wake_;       // Periodic maintenance, explicit invalidation and shutdown.
+  bool signaled_ = false;              // A pending wake is retained across a concurrent wait.
+  std::thread worker_;                 // Reconciles topology, handles native flush and retires old objects.
+};
+}  // namespace kytestore::cache

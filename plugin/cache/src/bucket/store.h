@@ -13,6 +13,12 @@
 namespace kytestore::cache {
 Status EngineStatus(const engine::Status&);
 
+struct BucketMemory {
+  explicit BucketMemory(uint64_t bytes);
+  std::shared_ptr<engine::Cache> blocks;                // Shared LRU for blocks, pinned values and MemTable charges.
+  std::shared_ptr<engine::WriteBufferManager> buffers;  // One soft write budget across all local DBs.
+};
+
 // One caller serializes this bucket. A grant always starts in a fresh working directory.
 class BucketStore {
  public:
@@ -22,7 +28,8 @@ class BucketStore {
   explicit BucketStore(uint64_t capacity, BucketClock clock = BucketNowMs);
   ~BucketStore();
   Status Prepare();
-  Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false, const Options& local = {});
+  Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false, const Options& local = {},
+              const BucketMemory* shared = nullptr);
   Status Flush();
   bool Changed() const { return revision_ != published_; }
   // Sample under the local KV mutex. DB::Flush and native file capture may then run alongside new KV calls.

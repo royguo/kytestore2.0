@@ -472,7 +472,8 @@ enum class MutationMethod {
   CreateNamespace,
   RenameNamespace,
   SoftDeleteNamespace,
-  ChangeLease
+  ChangeLease,
+  ChangeLeaseHeads
 };
 
 struct OperationQuery {
@@ -485,7 +486,7 @@ struct OperationQuery {
 struct CompletedOperation {
   Status status;  // The original business status, even when QueryOperation itself succeeds.
   std::variant<std::monostate, BlobId, SessionLease, WriteView, AdoptedEnd, PublishedEnd, RetainedStart, TrimDecision,
-               PreparedChunkGroup, CommittedChunkGroup, GroupGrant, kytestore_lease_state_t>
+               PreparedChunkGroup, CommittedChunkGroup, GroupGrant, kytestore_lease_state_t, std::vector<BlobId>>
       value;  // Typed result of the completed mutation.
 };
 using OperationValue = decltype(CompletedOperation::value);

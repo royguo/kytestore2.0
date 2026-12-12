@@ -10,6 +10,7 @@
 
 #include "kytestore/c/blob.h"
 #include "kytestore/c/lease.h"
+#include "kytestore/c/resource_topology.h"
 #include "kytestore/c/topology.h"
 
 enum class Fault {
@@ -20,6 +21,10 @@ enum class Fault {
   SlowSync,
   BlockSync,
   FailRenew,
+  BlockBind,
+  LoseBind,
+  LoseSecond,
+  StalePlan,
   Full,
   Unavailable,
   Busy,
@@ -52,6 +57,14 @@ bool ArmFileFault(std::string_view name) {
     fault = Fault::LoseReply;
   else if (name == "slow")
     fault = Fault::SlowSync;
+  else if (name == "block-bind")
+    fault = Fault::BlockBind;
+  else if (name == "stale-map")
+    fault = Fault::StalePlan;
+  else if (name == "lose-second")
+    fault = Fault::LoseSecond;
+  else if (name == "lost-bind")
+    fault = Fault::LoseBind;
   else if (name == "fail-renew")
     fault = Fault::FailRenew;
   else if (name == "block")
@@ -74,6 +87,19 @@ bool ArmFileFault(std::string_view name) {
 static thread_local ForegroundIo io;
 ForegroundIo TakeForegroundIo() { return std::exchange(io, {}); }
 
+extern "C" decltype(kytestore_blob_read_assignments) __real_kytestore_blob_read_assignments;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_read_assignments(kytestore_blob_client_t* client,
+                                                                          kytestore_resource_scope_t scope,
+                                                                          kytestore_resource_snapshot_t* snapshot) {
+  ++io.lists;
+  auto s = __real_kytestore_blob_read_assignments(client, scope, snapshot);
+  Fault mode = Fault::StalePlan;
+  if (!s.code && fault.compare_exchange_strong(mode, Fault::None)) {
+    kytestore_blob_resource_snapshot_free(snapshot);
+    return {KYTESTORE_CONFLICT, 0};
+  }
+  return s;
+}
 extern "C" decltype(kytestore_blob_topology_list) __real_kytestore_blob_topology_list;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_topology_list(kytestore_blob_client_t* client,
                                                                        kytestore_topology_scope_t scope,
@@ -116,6 +142,33 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_pread_with_timeout(kyte
   ++io.reads;
   return __real_kytestore_blob_pread_with_timeout(handle, offset, buf, length, bytes, timeout, done);
 }
+static std::atomic<uint64_t> grants{0}, renewals{0}, bindings{0}, releases{0};
+ShardIo ShardCounters() { return {grants.load(), renewals.load(), bindings.load(), releases.load()}; }
+
+extern "C" decltype(kytestore_blob_change_lease_heads) __real_kytestore_blob_change_lease_heads;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease_heads(
+    kytestore_blob_client_t* client, uint16_t ns, kytestore_blob_string_view_t parent, uint64_t owner, uint64_t fence,
+    kytestore_blob_string_view_t directory, const uint64_t* ids, size_t count, kytestore_blob_id_t head,
+    kytestore_blob_id_t* results) {
+  ++io.mutations;
+  if (!head.low) ++bindings;
+  auto s =
+      __real_kytestore_blob_change_lease_heads(client, ns, parent, owner, fence, directory, ids, count, head, results);
+  if (s.code || head.low) return s;
+  Fault mode = Fault::LoseSecond;
+  if (bindings.load() == 2 && fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_OUTCOME_UNKNOWN, 0};
+  mode = Fault::LoseBind;
+  if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_OUTCOME_UNKNOWN, 0};
+  mode = Fault::BlockBind;
+  if (fault.compare_exchange_strong(mode, Fault::None)) {
+    std::unique_lock lock(gate);
+    blocked = true;
+    changed.notify_all();
+    if (!changed.wait_for(lock, std::chrono::seconds(8), [] { return !blocked; }))
+      return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+  }
+  return s;
+}
 extern "C" decltype(kytestore_blob_change_lease) __real_kytestore_blob_change_lease;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease(kytestore_blob_client_t* client, uint16_t ns,
                                                                       kytestore_blob_string_view_t resource,
@@ -124,12 +177,18 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease(kytestore_
                                                                       kytestore_blob_id_t head,
                                                                       kytestore_lease_state_t* out) {
   ++io.mutations;
+  const auto name = std::string_view(resource.data, resource.size);
+  const bool shard = name.starts_with("cache-shard/") || name.starts_with("cache-bucket/");
+  if (shard) {
+    if (action == KYTESTORE_LEASE_ACQUIRE) ++grants;
+    if (action == KYTESTORE_LEASE_RENEW) ++renewals;
+    if (action == KYTESTORE_LEASE_RELEASE) ++releases;
+  }
   Fault mode = Fault::FailRenew;
   if (action == KYTESTORE_LEASE_RENEW && fault.compare_exchange_strong(mode, Fault::None))
     return {KYTESTORE_UNAVAILABLE, 0};
   mode = Fault::None;
-  if (action == KYTESTORE_LEASE_PUBLISH && std::string_view(resource.data, resource.size).starts_with("cache-bucket/"))
-    mode = fault.exchange(Fault::None);
+  if (action == KYTESTORE_LEASE_PUBLISH && shard) mode = fault.exchange(Fault::None);
   if (mode == Fault::CrashBefore) std::_Exit(74);
   auto s = __real_kytestore_blob_change_lease(client, ns, resource, action, owner, fence, ttl, head, out);
   if (s.code == KYTESTORE_OK && mode == Fault::CrashAfter) std::_Exit(75);

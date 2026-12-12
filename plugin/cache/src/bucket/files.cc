@@ -9,7 +9,7 @@
 #include <thread>
 #include <unordered_set>
 
-#include "bucket/ownership.h"
+#include "shard/ownership.h"
 
 namespace kytestore::cache {
 static constexpr size_t kTransferBytes = 1U << 20;
@@ -35,7 +35,7 @@ static Status ObjectName(uint64_t& token) {
   return {};
 }
 
-RemoteFiles::RemoteFiles(const Sdk& sdk, const Options& options, std::string identity)
+RemoteFiles::RemoteFiles(const Sdk& sdk, const Options& options, std::string identity, uint32_t bucket)
     : sdk_(sdk),
       native_{.replica_type = options.replica_type,
               .ec = options.ec,
@@ -43,6 +43,7 @@ RemoteFiles::RemoteFiles(const Sdk& sdk, const Options& options, std::string ide
               .namespace_id = ResolveNamespaceId(options.namespace_id)},
       upload_mib_per_second_(options.upload_mib_per_second),
       identity_(std::move(identity)),
+      bucket_(bucket),
       prefix_("__kytestore_cache/bucket/" + identity_ + "/") {}
 
 std::string RemoteFiles::ObjectPath(std::string_view file, uint64_t token) const {
@@ -227,13 +228,14 @@ Status RemoteFiles::Publish(BucketStore& store, Ownership& ownership) {
   s = Unpublished(Upload(prefix_ + "directory/" + std::to_string(token), length, source, control, next));
   if (!s.ok()) return s;
   // An owner that lost its lease cannot replace the directory. An uncertain reply must leave the files alone.
-  s = ownership.Publish(next);
+  s = ownership.Publish(bucket_, next);
   if (!s.ok()) return s;
   entries_ = std::move(files.entries);
   return {};
 }
 
-void RemoteFiles::Collect(std::string_view resource, const kytestore_lease_state_t& grant) const {
+void RemoteFiles::Collect(const Ownership& ownership) const {
+  const auto head = ownership.Head(bucket_);
   std::unordered_set<std::string> keep;
   for (const auto& [name, table] : entries_) keep.insert(ObjectPath(name, table.token));
   std::string after;
@@ -242,12 +244,11 @@ void RemoteFiles::Collect(std::string_view resource, const kytestore_lease_state
     if (!sdk_.ListBlobs(prefix_, after, 64, page, native_.namespace_id).ok()) return;
     // Validate after listing. A paused owner may unlink only these exact old IDs. Future owners reuse only
     // referenced immutable files and always allocate new names for new files.
-    kytestore_lease_state_t state{};
-    if (!sdk_.InspectLease(native_.namespace_id, resource, state).ok() || state.owner != grant.owner ||
-        state.fence != grant.fence || state.head.low != grant.head.low || state.head.high != grant.head.high)
-      return;
+    // Bound slots cannot move while their parent fence is live. The shard control lock also
+    // prevents another publication under the same fence between this check and deletion.
+    if (!ownership.Current()) return;
     for (const auto& entry : page.entries) {
-      if (entry.id.low == grant.head.low && entry.id.high == grant.head.high) continue;
+      if (entry.id.low == head.low && entry.id.high == head.high) continue;
       if (entry.name.starts_with(prefix_) && !keep.contains(entry.name)) sdk_.UnlinkBlob(entry.id, entry.name);
     }
     if (!page.has_more || page.entries.empty()) return;

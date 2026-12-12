@@ -174,6 +174,15 @@ void BlobRpc::Serve(int fd, const protocol::ControlFrame::Frame& request, Servic
                 return service->ChangeLease(m, ns, name, action, owner, fence, ttl, head, state);
               });
           break;
+        case Wire::Op::ChangeLeaseHeads:
+          s = InvokeBlobMethod<std::vector<BlobId>, uint16_t, std::string_view, uint64_t, uint64_t, std::string_view,
+                               std::vector<uint64_t>, BlobId>(
+              r, output,
+              [&](auto ns, auto name, auto owner, auto fence, auto directory, const auto& ids, auto head,
+                  auto& result) {
+                return service->ChangeLeaseHeads(m, ns, name, owner, fence, directory, ids, head, result);
+              });
+          break;
         case Wire::Op::InspectLease:
           s = InvokeBlobMethod<kytestore_lease_state_t, uint16_t, std::string_view>(
               r, output, [&](auto ns, auto name, auto& state) { return service->InspectLease(call, ns, name, state); });
