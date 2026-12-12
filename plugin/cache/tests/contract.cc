@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <future>
@@ -15,6 +16,9 @@ static void EntryContract() {
   Sdk blob;
   Cache cache;
   Options options;
+  EvictionStats stats;
+  stats.rounds = 73;
+  assert(cache.GetEvictionStats(stats).code == KYTESTORE_CLOSED && stats.rounds == 73);
   ShardSnapshot state;
   uint64_t revision = 7;
   assert(cache.LocalShard(state).code == KYTESTORE_CLOSED);
@@ -66,6 +70,27 @@ static void EntryContract() {
     assert(cache.Initialize(blob, candidate).code == KYTESTORE_INVALID_ARGUMENT && !cache.DescriptorId().low);
   };
   Options local = options;
+  for (auto field :
+       {&EvictionOptions::interval_ms, &EvictionOptions::buckets_per_round, &EvictionOptions::keys_per_batch,
+        &EvictionOptions::low_watermark_percent, &EvictionOptions::l0_file_trigger}) {
+    local.eviction = {};
+    local.eviction.*field = 0;
+    invalid(local);
+  }
+  local.eviction = {};
+  local.eviction.keys_per_batch = 65537;
+  invalid(local);
+  local.eviction.keys_per_batch = 65536;
+  local.eviction.high_watermark_percent = 101;
+  invalid(local);
+  local.eviction.high_watermark_percent = local.eviction.low_watermark_percent;
+  invalid(local);
+  --local.eviction.high_watermark_percent;
+  invalid(local);
+  local.eviction.high_watermark_percent = 100;
+  local.eviction.min_compaction_interval_ms = 0;
+  assert(cache.Initialize(blob, local).code == KYTESTORE_CLOSED);
+  local = options;
   local.memtable_bytes = (64u << 10) - 1;
   invalid(local);
   local.memtable_bytes = 64u << 10;
@@ -116,7 +141,7 @@ int main(int argc, char** argv) {
     EntryContract();
     return 0;
   }
-  if (argc != 8 && argc != 13) return 2;
+  if (argc != 8 && argc != 13 && argc != 20) return 2;
   Sdk sdk;
   Cache cache;
   Options o;
@@ -125,7 +150,7 @@ int main(int argc, char** argv) {
   o.capacity_bytes = std::stoull(argv[3]);
   o.shard_count = std::stoul(argv[6]);
   o.bucket_count = std::stoul(argv[7]);
-  if (argc == 13) {
+  if (argc >= 13) {
     o.replica_count = std::stoul(argv[8]);
     const std::string layout(argv[9]);
     if (layout == "aw" || layout == "uaw") {
@@ -136,6 +161,16 @@ int main(int argc, char** argv) {
     o.memtable_bytes = std::stoull(argv[10]);
     o.max_memory_bytes = std::stoull(argv[11]);
     o.blob_threshold_bytes = std::stoull(argv[12]);
+  }
+  if (argc == 20) {
+    auto& e = o.eviction;
+    e.interval_ms = std::stoul(argv[13]);
+    e.buckets_per_round = std::stoul(argv[14]);
+    e.keys_per_batch = std::stoul(argv[15]);
+    e.high_watermark_percent = std::stoul(argv[16]);
+    e.low_watermark_percent = std::stoul(argv[17]);
+    e.l0_file_trigger = std::stoul(argv[18]);
+    e.min_compaction_interval_ms = std::stoul(argv[19]);
   }
   o.peer.bind_ipv4 = o.peer.advertise_ipv4 = 0x7f000001;
   o.peer.lease_ms = 600;
@@ -207,12 +242,52 @@ int main(int argc, char** argv) {
   ShardSnapshot initial;
   assert(cache.LocalShard(initial).ok() && initial.sdk_id == info.sdk_id && initial.shard_id == info.shard_id);
   std::future<Status> pending;
+  std::atomic<bool> writing{false};
+  std::vector<std::future<uint64_t>> writers;
+  const auto stop_writers = [&] {
+    writing = false;
+    uint64_t successes = 0;
+    for (auto& writer : writers) successes += writer.get();
+    writers.clear();
+    return successes;
+  };
   for (std::string command; std::getline(std::cin, command);) {
     std::istringstream args(command);
     std::string verb, key, value;
     uint64_t ttl = 0;
     args >> verb >> key;
     auto io = TakeForegroundIo();
+    if (verb == "pressure-start") {
+      assert(!writing.exchange(true));
+      for (unsigned i = 0; i < 6; ++i) {
+        writers.push_back(std::async(std::launch::async, [&, i] {
+          uint64_t written = 0;
+          for (unsigned n = i; writing; ++n) {
+            auto k = "k" + std::to_string(10 + n % 90);
+            if (Cache::BucketForKey(k, o.bucket_count) != 0) continue;
+            auto result = cache.Put(k, "9");
+            if (result.code == KYTESTORE_BUSY || result.code == KYTESTORE_CONFLICT) break;
+            assert(result.ok());
+            ++written;
+          }
+          return written;
+        }));
+      }
+      std::cout << "started" << std::endl;
+      continue;
+    }
+    if (verb == "pressure-stop") {
+      std::cout << "writes " << stop_writers() << std::endl;
+      continue;
+    }
+    if (verb == "eviction") {
+      EvictionStats stats;
+      assert(cache.GetEvictionStats(stats).ok());
+      std::cout << "eviction " << stats.rounds << " " << stats.buckets_visited << " " << stats.expired_keys << " "
+                << stats.evicted_keys << " " << stats.pressure_puts << " " << stats.compactions << " " << stats.failures
+                << std::endl;
+      continue;
+    }
     if (verb == "local") {
       ShardSnapshot snapshot;
       assert(cache.LocalShard(snapshot).ok());
@@ -423,6 +498,7 @@ int main(int argc, char** argv) {
     } else
       break;
   }
+  stop_writers();
   cache.Close();
   return 0;
 }

@@ -12,6 +12,7 @@ class Publisher {
   Status Publish(BucketStore&, std::mutex& local, bool manual);
   void Collect() noexcept;
   bool Pending();
+  void Schedule();
 
  private:
   class Events;

@@ -10,7 +10,8 @@ Bucket::Bucket(const Sdk& sdk, const Options& o, const std::string& identity, ui
 
 Status Bucket::Prepare(bool clean) { return publisher_.Open(options_, memory_, clean, store_); }
 
-Status Bucket::Apply(Operation op, std::string_view key, std::string_view value, uint64_t ttl, std::string& result) {
+Status Bucket::Apply(Operation op, std::string_view key, std::string_view value, uint64_t ttl, std::string& result,
+                     Reclaimed* victims) {
   std::lock_guard lock(local_);
   if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
   try {
@@ -28,7 +29,11 @@ Status Bucket::Apply(Operation op, std::string_view key, std::string_view value,
     // The shard owns the temporary result until it rechecks the grant after this call.
     switch (op) {
       case Operation::Put:
-        s = store_->Put(key, value, ttl);
+        if (!victims && store_->NeedsSpace(key, value)) {
+          s = store_->CheckPut(key, value);
+          return s.ok() ? Status{KYTESTORE_BUSY} : s;
+        }
+        s = store_->Put(key, value, ttl, victims);
         break;
       case Operation::Get:
         s = store_->Get(key, result);
@@ -52,6 +57,42 @@ Status Bucket::Apply(Operation op, std::string_view key, std::string_view value,
     ownership_.Revoke();
     return {KYTESTORE_OUT_OF_MEMORY};
   }
+}
+
+Status Bucket::Maintain(std::atomic<bool>& canceled, EvictionVisit& visit) try {
+  CompactionPlan plan;
+  BucketStore* db;
+  {
+    std::lock_guard lock(local_);
+    if (!store_ || canceled || !ownership_.Live()) return {};
+    visit.visited = true;
+    db = store_.get();
+    auto s = db->Sweep(options_.eviction, visit.removed);
+    if (s.ok() && Clock::now() >= next_compaction_) s = db->PlanCompaction(options_.eviction.l0_file_trigger, plan);
+    if (!s.ok()) {
+      ownership_.Revoke();
+      return s;
+    }
+  }
+  if (!plan.Needed() || canceled || !ownership_.Live()) return {};
+  // Retirement joins the worker before releasing the store. KV and lease renewal can progress
+  // during CompactRange, and the publisher pins any files that it is already uploading.
+  auto s = db->Compact(plan, canceled);
+  if (!s.ok()) {
+    ownership_.Revoke();
+    return s;
+  }
+  next_compaction_ = Clock::now() + std::chrono::milliseconds(options_.eviction.min_compaction_interval_ms);
+  std::lock_guard lock(local_);
+  if (ownership_.Live()) {
+    db->Compacted();
+    publisher_.Schedule();
+    visit.compacted = !canceled;
+  }
+  return {};
+} catch (const std::bad_alloc&) {
+  ownership_.Revoke();
+  return {KYTESTORE_OUT_OF_MEMORY};
 }
 
 Status Bucket::Flush(bool manual) try {

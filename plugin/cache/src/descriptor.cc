@@ -49,6 +49,11 @@ Status Descriptor::Prepare(Options& o, TopologyScope& out) {
       o.max_memory_bytes > SIZE_MAX / 4 || o.memtable_bytes > o.max_memory_bytes / 2 ||
       o.blob_threshold_bytes > UINT32_MAX)
     return {KYTESTORE_INVALID_ARGUMENT, "invalid cache memory or value separation settings"};
+  const auto& e = o.eviction;
+  if (!e.interval_ms || !e.buckets_per_round || !e.keys_per_batch || e.keys_per_batch > 65536 ||
+      !e.low_watermark_percent || e.low_watermark_percent >= e.high_watermark_percent ||
+      e.high_watermark_percent > 100 || !e.l0_file_trigger)
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid cache eviction settings"};
   auto peer = kytestore_blob_peer_validate_options(o.peer);
   if (peer.code) return {peer.code, "invalid peer options"};
   // MS leases, RS topology and the peer network all scope this fixed group by namespace ID.

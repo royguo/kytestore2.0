@@ -294,6 +294,9 @@ static void TestBucketEngineOptions() {
   auto& native = BucketStoreTest::Native(db);
   const auto data = native.GetOptions();
   const auto policy = native.GetOptions(BucketStoreTest::PolicyCF(db));
+  for (const auto* cf : {&data, &policy}) {
+    assert(cf->disable_auto_compactions && !cf->periodic_compaction_seconds && !cf->ttl);
+  }
   assert(data.enable_blob_files && data.enable_blob_garbage_collection &&
          data.min_blob_size == local.blob_threshold_bytes);
   assert(!policy.enable_blob_files && data.write_buffer_size == local.memtable_bytes &&
@@ -592,6 +595,109 @@ static void TestPolicyModel(uint64_t threshold) {
   }
 }
 
+static void TestEvictionBatches() {
+  using kytestore::cache::EvictionOptions;
+  using kytestore::cache::Reclaimed;
+  now_ms = 10;
+  EvictionOptions config;
+  config.keys_per_batch = 1;
+  config.high_watermark_percent = 80;
+  config.low_watermark_percent = 40;
+  BucketStore db(20, NowMs);
+  Reclaimed result;
+  assert(db.Open().ok() && db.Sweep(config, result).ok() && !result.Count());
+  for (auto key : {"a", "b", "c", "d"}) assert(db.Put(key, "12", 0).ok());
+  std::string value;
+  assert(db.Get("a", value).ok());
+  assert(db.Put("", "123", 5).ok());  // The empty user key is distinct from no pending Put.
+  now_ms = 15;
+  assert(db.Sweep(config, result).ok() && result.expired == 1 && !result.lru);
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"b", "c", "d", "a"}));
+  assert(db.Sweep(config, result).ok() && result.lru == 1 && !Exists(db, "b"));
+  // Occupancy is now below the high watermark. Continue toward low and honor a new promotion.
+  assert(db.Get("c", value).ok());
+  assert(db.Sweep(config, result).ok() && result.lru == 1 && !Exists(db, "d"));
+  assert(db.Sweep(config, result).ok() && !result.Count());
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"a", "c"}));
+  assert(db.Put("b", "12", 4).ok() && db.Touch("b", 10).ok());
+  now_ms = 19;
+  assert(db.Sweep(config, result).ok() && !result.Count() && Exists(db, "b"));
+  now_ms = 25;
+  assert(db.Flush().ok());
+  Compact(BucketStoreTest::Native(db));  // Expiry may already have removed data from an SST.
+  assert(db.Sweep(config, result).ok() && result.expired == 1 && !result.lru);
+  assert(BucketStoreTest::Order(db) == std::vector<std::string>({"a", "c"}));
+
+  // A damaged second deadline must not leave a committed prefix or incorrect counters.
+  BucketStore broken(100, NowMs);
+  assert(broken.Open().ok() && broken.Put("a", "x", 1).ok() && broken.Put("b", "y", 2).ok());
+  auto* policy = BucketStoreTest::PolicyCF(broken);
+  auto& native = BucketStoreTest::Native(broken);
+  std::string saved;
+  assert(native.Get({}, policy, "K/b", &saved).ok() && native.Put({}, policy, "K/b", "bad").ok());
+  now_ms = 27;
+  config.keys_per_batch = 8;
+  assert(broken.Sweep(config, result).code == KYTESTORE_CORRUPTION && !result.Count());
+  assert(native.Get({}, BucketKey::Encode("a", 26), &value).ok() && value == "x");
+  assert(native.Put({}, policy, "K/b", saved).ok());
+  assert(broken.Sweep(config, result).ok() && result.expired == 2 && BucketStoreTest::Order(broken).empty());
+
+  // Crossing the high watermark with a conservative estimate must not evict a live entry.
+  BucketStore hot(100, NowMs);
+  assert(hot.Open().ok() && hot.Put("", "v", 0).ok());
+  for (int i = 0; i < 30; ++i) assert(hot.Put("hot", "v", 0).ok());
+  config.high_watermark_percent = 50;
+  assert(hot.Sweep(config, result).ok() && !result.Count() && Exists(hot, "") && Exists(hot, "hot"));
+  BucketStore huge(UINT64_MAX, NowMs);
+  assert(huge.Open().ok() && huge.Put("a", "y", 0).ok() && huge.Sweep(config, result).ok() && !result.Count());
+}
+
+static void TestManualCompaction() {
+  using kytestore::cache::CompactionPlan;
+  now_ms = 100;
+  BucketStore db(1 << 20, NowMs);
+  assert(db.Open().ok());
+  auto& native = BucketStoreTest::Native(db);
+  auto* policy = BucketStoreTest::PolicyCF(db);
+  const auto files = [&](auto* cf) {
+    engine::ColumnFamilyMetaData meta;
+    native.GetColumnFamilyMetaData(cf, &meta);
+    return meta.levels.at(0).files.size();
+  };
+  // More files than the built-in L0 trigger in both CFs. Native flush must never start compaction.
+  for (int n = 0; n < 10; ++n) {
+    assert(db.Put("a", std::to_string(n), 0).ok() && db.Put("b", "b", 0).ok());
+    assert(db.Flush().ok());
+  }
+  assert(files(native.DefaultColumnFamily()) == 10 && files(policy) == 10);
+  CompactionPlan plan;
+  assert(db.PlanCompaction(11, plan).ok() && !plan.Needed());
+  assert(db.PlanCompaction(10, plan).ok() && plan.data && plan.policy);
+  std::atomic<bool> canceled{true};
+  assert(db.Compact(plan, canceled).ok() && files(policy) == 10);
+  canceled = false;
+  assert(db.Compact(plan, canceled).ok() && !files(native.DefaultColumnFamily()) && !files(policy));
+  std::string value;
+  for (const auto* key : {"a", "b", "a"}) assert(db.Get(key, value).ok() && db.Flush().ok());
+  assert(value == "9" && db.PlanCompaction(3, plan).ok() && !plan.data && plan.policy);
+  assert(db.Compact(plan, canceled).ok() && !files(policy));
+  assert(db.Delete("a").ok() && db.PlanCompaction(100, plan).ok() && plan.data && plan.policy);
+  assert(db.Compact(plan, canceled).ok() && !Exists(db, "a") && Exists(db, "b"));
+  assert(db.PlanCompaction(100, plan).ok() && !plan.Needed());
+  BucketStore restored(1 << 20, NowMs);
+  assert(BucketStoreTest::Reopen(db, restored).ok() && !Exists(restored, "a") && Exists(restored, "b"));
+
+  // Handoff can publish a deletion before the worker's first visit or during cooldown. A restored
+  // empty bucket must still reclaim files containing the last user's obsolete payload.
+  assert(restored.Delete("b").ok());
+  BucketStore transferred(1 << 20, NowMs);
+  assert(BucketStoreTest::Reopen(restored, transferred).ok() && !Exists(transferred, "b"));
+  assert(transferred.PlanCompaction(100, plan).ok() && plan.data && plan.policy);
+  assert(transferred.Compact(plan, canceled).ok());
+  BucketStore empty(1 << 20, NowMs);
+  assert(BucketStoreTest::Reopen(transferred, empty).ok() && empty.PlanCompaction(100, plan).ok() && !plan.Needed());
+}
+
 static void TestLeaseWindow() {
   kytestore::cache::LeaseWindow lease(9000);
   assert(!lease.Live(0));
@@ -625,6 +731,8 @@ static void TestConcurrentBarrier() {
 
 int main() {
   TestLeaseWindow();
+  TestEvictionBatches();
+  TestManualCompaction();
   TestConcurrentBarrier();
   TestFileDirectory();
   TestEvictionAndRecovery();

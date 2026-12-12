@@ -16,7 +16,8 @@ Shard::Shard(const Sdk& sdk, const PeerConnection& peer, const PluginTopology& t
       options_(options),
       identity_(std::move(identity)),
       assignments_(sdk, ResolveNamespaceId(options.namespace_id), "cache-buckets/" + identity_),
-      ownership_(sdk, peer, options, identity_) {}
+      ownership_(sdk, peer, options, identity_),
+      eviction_(options.eviction) {}
 
 Status Shard::Start(PeerInfo self) {
   self_ = self;
@@ -128,6 +129,8 @@ Status Shard::Activate(Target& next, bool clean) {
     }
   } rollback{ownership_};
   Buckets ready;
+  std::vector<Bucket*> rotation;
+  rotation.reserve(next.ids.size());
   for (auto id : next.ids) {
     if (!ownership_.Live() || stopping_) return {KYTESTORE_CONFLICT};
     auto b = std::make_unique<Bucket>(sdk_, options_, identity_, id, ownership_, *memory_);
@@ -135,6 +138,7 @@ Status Shard::Activate(Target& next, bool clean) {
       s = b->Prepare(clean);
       if (!s.ok()) return s;
     }
+    rotation.push_back(b.get());
     ready.emplace(id, std::move(b));
   }
   // Recovery can span several refresh periods. Discard a superseded target before admitting a caller.
@@ -148,6 +152,7 @@ Status Shard::Activate(Target& next, bool clean) {
   }
   std::unique_lock lock(gate_);
   if (stopping_ || !ownership_.Live()) return {KYTESTORE_CONFLICT};
+  eviction_.Start(std::move(rotation));
   routes_ = std::move(next.plan);
   installed_ = std::move(next.ids);
   buckets_.swap(ready);
@@ -159,6 +164,7 @@ Status Shard::Activate(Target& next, bool clean) {
 void Shard::Retire(bool drain) {
   if (!active_) return;
   Buckets old;
+  eviction_.Cancel();  // Wake queued Puts before waiting on their shared gate.
   {
     // Drain in-flight calls before the last barrier. New calls see BUSY throughout the transfer.
     std::unique_lock lock(gate_);
@@ -166,6 +172,7 @@ void Shard::Retire(bool drain) {
     installed_.clear();
     old.swap(buckets_);
   }
+  eviction_.Stop();  // No old DB may be compacted during the final barrier or the next grant.
   if (drain && ownership_.Live()) {
     auto s = Publish(old, true);
     if (!s.ok()) std::fprintf(stderr, "kytestore-cache drain shard=%u status=%d\n", self_.shard_id, s.code);
@@ -236,6 +243,7 @@ Status Shard::Apply(Operation op, std::string_view key, std::string_view value, 
   if (found == buckets_.end()) return {KYTESTORE_BUSY};
   std::string output;
   auto s = found->second->Apply(op, key, value, ttl, output);
+  if (op == Operation::Put && s.code == KYTESTORE_BUSY) s = eviction_.Admit(*found->second, key, value, ttl);
   if (!ownership_.Live()) {
     Wake();
     // A pause can invalidate either a hit or a miss. Preserve a storage error that revoked the grant.

@@ -3,7 +3,9 @@
 #include <rocksdb/db.h>
 #include <rocksdb/env.h>
 
+#include <atomic>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -17,6 +19,18 @@ struct BucketMemory {
   explicit BucketMemory(uint64_t bytes);
   std::shared_ptr<engine::Cache> blocks;                // Shared LRU for blocks, pinned values and MemTable charges.
   std::shared_ptr<engine::WriteBufferManager> buffers;  // One soft write budget across all local DBs.
+};
+
+struct Reclaimed {
+  uint64_t expired = 0;  // Removed expiry index entries, including data already discarded by the filter.
+  uint64_t lru = 0;      // Removed live entries in increasing rank order.
+  uint64_t Count() const { return expired + lru; }
+};
+
+struct CompactionPlan {
+  bool data = false;    // Rewrite the data CF and reclaim obsolete BlobDB references.
+  bool policy = false;  // Rewrite the policy CF to collapse old ranks and tombstones.
+  bool Needed() const { return data || policy; }
 };
 
 // One caller serializes this bucket. A grant always starts in a fresh working directory.
@@ -39,7 +53,12 @@ class BucketStore {
   }
   void Published(uint64_t revision) { published_ = revision; }
   Status CheckPut(std::string_view key, std::string_view value) const;
-  Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms);
+  bool NeedsSpace(std::string_view key, std::string_view value) const;
+  Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms, Reclaimed* removed = nullptr);
+  Status Sweep(const EvictionOptions&, Reclaimed& removed);
+  Status PlanCompaction(uint32_t l0_trigger, CompactionPlan&);
+  Status Compact(const CompactionPlan&, std::atomic<bool>& canceled);
+  void Compacted() { ++revision_; }  // A physical file replacement also requires a new published directory.
   Status Get(std::string_view key, std::string& value);
   Status Exist(std::string_view key, bool& found);
   Status Delete(std::string_view key);
@@ -63,8 +82,14 @@ class BucketStore {
   Status Promote(std::string_view key, Policy old);
   Status Retire(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next, Admission& budget,
                 uint64_t now);
-  Status Evict(engine::WriteBatch& batch, std::string_view replacing, uint64_t limit, uint64_t now, Admission& budget);
-  Status Reconcile(std::string_view replacing, uint64_t now, Admission& budget) const;
+  struct ReclaimGoal {
+    std::optional<std::string_view> replacing;  // Exclude the exact pending Put key, which can itself be empty.
+    uint64_t trigger;   // Start LRU reclamation above this many bytes after expiry and reconciliation.
+    uint64_t target;    // Desired remaining bytes, including any headroom for a pending Put.
+    uint64_t max_keys;  // Periodic batch budget. A pending Put needs a single atomic decision.
+  };
+  Status Evict(engine::WriteBatch&, const ReclaimGoal&, uint64_t now, Admission&, Reclaimed&);
+  Status Reconcile(std::optional<std::string_view> replacing, uint64_t now, Admission& budget) const;
   Status Seek(std::string_view key, uint64_t& deadline);
   Status ReadValue(std::string_view key, Policy& entry, std::string_view& value);
   Status Commit(engine::WriteBatch& batch, bool data_changed);
@@ -81,7 +106,9 @@ class BucketStore {
   bool cursor_mru_ = false;  // The pinned data row was promoted by the last successful read at this position.
   uint64_t latest_ = 0;      // Largest rank allocated in this open DB. Recovered with one ordered seek.
   Admission admission_;      // One local guard per bucket, independent of remote usage statistics.
-  uint64_t revision_ = 0;    // Number of committed data or policy batches in this local store.
+  bool trimming_ = false;    // A periodic batch reached its limit before reaching the low watermark.
+  bool deleted_ = false;     // A deletion since the last compaction plan needs both column families rewritten.
+  uint64_t revision_ = 0;    // Local data, policy and file changes awaiting publication.
   uint64_t published_ = 0;   // Last local revision covered by a confirmed explicit publication.
 };
 }  // namespace kytestore::cache

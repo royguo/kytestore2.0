@@ -9,6 +9,27 @@ enum class RecoveryPolicy {
   kCleanStart,  // Start empty once, at writer initialization. Requires exclusive ownership of the bucket.
 };
 
+// Local settings for the single eviction worker of an active writer. They can change on reopen.
+struct EvictionOptions {
+  uint32_t interval_ms = 1000;      // Delay between background rounds in milliseconds, at least one.
+  uint32_t buckets_per_round = 64;  // Maximum holdings visited per round in rotating order, at least one.
+  uint32_t keys_per_batch = 256;    // Max removals per periodic bucket visit, 1..65536. Pressure writes are atomic.
+  uint32_t high_watermark_percent = 95;  // Start trimming at this percentage of each bucket's capacity, at most 100.
+  uint32_t low_watermark_percent = 90;   // Stop trimming at or below this percentage, 1..high_watermark_percent-1.
+  uint32_t l0_file_trigger = 8;          // Compact a column family with this many L0 files, at least one.
+  uint32_t min_compaction_interval_ms = 30000;  // Minimum gap between compactions per bucket, zero for no cooldown.
+};
+
+struct EvictionStats {
+  uint64_t rounds = 0;           // Background rounds started since this Cache opened, across all grants.
+  uint64_t buckets_visited = 0;  // Visits to open local databases, including visits finding no work.
+  uint64_t expired_keys = 0;     // Expired entries removed from the policy index.
+  uint64_t evicted_keys = 0;     // Live keys evicted in LRU order across local buckets.
+  uint64_t pressure_puts = 0;    // Puts sent to the worker for capacity checks and possible reclamation.
+  uint64_t compactions = 0;      // Completed manual compaction passes, each covering one or both column families.
+  uint64_t failures = 0;         // Failed maintenance visits and storage errors on pressure writes.
+};
+
 struct Options {
   uint64_t capacity_bytes = 0;  // Required total cache capacity across all buckets, in bytes.
   uint16_t shard_count = 0;     // Required immutable shard count, 1 through 65,535.
@@ -32,6 +53,7 @@ struct Options {
   // Target MiB/s for the gap after an acknowledged file fragment. Zero disables initial pacing.
   // Single-fragment files have no gap. A retry after a busy response uses a slower rate.
   uint32_t upload_mib_per_second = 400;
+  EvictionOptions eviction{};  // Local writer maintenance, independent of the namespace descriptor.
 };
 // Estimated current occupancy of a single bucket. All sizes are in bytes.
 struct BucketUsage {
@@ -79,11 +101,14 @@ class Cache {
   // submission advances the desired RS revision. SDKs converge asynchronously and may return BUSY.
   Status ReassignBuckets(uint64_t expected_revision, std::string_view request_id,
                          const std::vector<BucketMove>& changes, uint64_t& committed_revision) const;
+  // Process-local counters. Readers and standbys that have never owned a bucket report zero.
+  Status GetEvictionStats(EvictionStats& stats) const;
   // Zero-based bucket ID. Returns UNSUPPORTED until statistics are available. Errors leave usage unchanged.
   Status GetBucketUsage(uint32_t bucket_id, BucketUsage& usage) const;
   // Each writable SDK serves its active local buckets. Other buckets return BUSY. Keys and values are binary.
   // TTL is in milliseconds, zero means no expiration. Get returns NOT_FOUND on miss.
   // Output arguments change only on success.
+  // A Put that may exceed capacity waits for the local worker to reclaim space before committing.
   // Owner calls use the local lease window and RocksDB. A successful mutation can be lost before Flush.
   // Read-only Get and Exist forward to the elected owner. A stale route can return UNAVAILABLE.
   // Ownership changes may return BUSY or CONFLICT, including when a call outlives its local grant.

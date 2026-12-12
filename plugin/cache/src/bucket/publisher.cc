@@ -12,6 +12,7 @@ class Publisher::Events final : public engine::EventListener {
     if (info.flush_reason != engine::FlushReason::kManualFlush && info.flush_reason != engine::FlushReason::kShutDown)
       flushed_ = true;
   }
+  void Schedule() { flushed_ = true; }
   bool Pending() { return flushed_.exchange(false); }
 
  private:
@@ -24,6 +25,8 @@ Publisher::Publisher(const Sdk& sdk, const Options& o, const std::string& identi
       bucket_(bucket),
       ownership_(ownership),
       files_(sdk, o, identity + "/" + std::to_string(bucket), bucket) {}
+
+void Publisher::Schedule() { events_->Schedule(); }
 
 bool Publisher::Pending() { return events_->Pending(); }
 
@@ -77,6 +80,7 @@ Status Publisher::Publish(BucketStore& store, std::mutex& local, bool manual) {
   }
   auto s = files_.Publish(store, ownership_);
   if (!ownership_.Live()) return s.ok() ? Status{KYTESTORE_CONFLICT} : s;
+  if (!s.ok() && !manual) Schedule();  // Retry an unpublished compacted directory on the live grant.
   if (s.ok() && manual) {
     std::lock_guard lock(local);
     store.Published(barrier);  // A newer Put, Delete or promotion still needs its own barrier.

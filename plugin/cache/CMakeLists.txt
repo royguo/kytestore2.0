@@ -43,6 +43,8 @@ add_library(kytestore_cache STATIC
   src/descriptor.cc
   src/bucket/admission.cc
   src/bucket/bucket.cc
+  src/bucket/compaction.cc
+  src/eviction/worker.cc
   src/bucket/file_directory.cc
   src/bucket/files.cc
   src/shard/ownership.cc

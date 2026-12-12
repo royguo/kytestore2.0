@@ -2,10 +2,11 @@
 #include <shared_mutex>
 
 #include "bucket/bucket.h"
+#include "eviction/worker.h"
 #include "shard/plan.h"
 
 namespace kytestore::cache {
-// One local writer role, one MS renewal stream and one maintenance worker, independent of bucket count.
+// Each active shard has one renewal stream, one publisher and one local eviction worker.
 class Shard {
  public:
   Shard(const Sdk&, const PeerConnection&, const PluginTopology&, const Options&, std::string identity);
@@ -13,6 +14,7 @@ class Shard {
   Status Start(PeerInfo);
   void Stop();
   Status Snapshot(ShardSnapshot&) const;
+  EvictionStats Stats() const { return eviction_.Stats(); }
   Status Move(uint64_t, std::string_view, const std::vector<BucketMove>&, uint64_t&);
   Status Apply(Operation, std::string_view key, std::string_view value, uint64_t ttl, std::string& result);
   Status Read(Operation, std::string_view key, std::string& result);
@@ -46,6 +48,7 @@ class Shard {
   mutable std::shared_mutex gate_;     // Pins the installed set until a foreground call completes. No RPC during swaps.
   Plan routes_;                        // Last installed logical assignment for local inspection and peer routing.
   Buckets buckets_;                    // Local stores visible together under gate_.
+  EvictionWorker eviction_;            // Joins before any bucket from the current serving set is released.
   std::vector<uint32_t> installed_;    // Sorted IDs of the complete admitted set.
   std::vector<uint32_t> pending_;      // Candidate reassignment awaiting a second observation.
   bool pending_valid_ = false;         // Empty is a valid target, distinct from no pending change.
