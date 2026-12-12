@@ -349,10 +349,14 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
     }
   } else {
     if (b.active) Seal(tx, b, end - b.state.sealed_prefix_end);
-    if (b.requested_end > end)
-      done.status = {KYTESTORE_OUT_OF_RANGE, "truncate exceeds verified EOF"};
-    else if (op.method != MutationMethod::CloseWriter)
-      Cut(tx, b, b.requested_end);
+    // Only a pending Truncate owns a target. A Close adopts the verified EOF even if an
+    // earlier epoch left a rejected cut in this Blob record.
+    if (op.method == MutationMethod::TruncateBlob) {
+      if (b.requested_end > end)
+        done.status = {KYTESTORE_OUT_OF_RANGE, "truncate exceeds verified EOF"};
+      else
+        Cut(tx, b, b.requested_end);
+    }
     ++b.state.map_version;
     if (done.status.ok()) done.value = AdoptedEnd{b.state.sealed_prefix_end, b.state.map_version};
   }
@@ -361,6 +365,7 @@ void Service::FinishPending(Transaction& tx, BlobRecord& b) {
   op.state = std::move(done);
   tx.Put(*b.pending, std::move(op));
   b.pending.reset();
+  b.requested_end = 0;
   Save(tx, b);
 }
 bool Service::CanPublishPrivateGroups(Transaction& tx, const BlobRecord& b) {

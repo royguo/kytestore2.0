@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include "metaserver/blob_usage.h"
 #include "metaserver/service.h"
 
@@ -162,8 +164,11 @@ Status Service::ReadNamespaceUsage(const Call& c, uint16_t ns, uint64_t after, N
       if (blob.deleted) continue;
       const auto& v = blob.state;
       kytestore::NamespaceUsage part;
-      if (v.blob.low != key.owner || v.blob.high != cluster_id_ ||
-          !BlobUsage::Estimate(v.first_valid_offset, v.published_end, v.replica_type, v.replica_count, v.ec, part))
+      // Group rotation can publish a sealed prefix and front truncation can release part of it
+      // before the next Sync. Count that retained prefix without probing the active Group.
+      const auto end = std::max(v.sealed_prefix_end, v.published_end);
+      if (v.blob.low != key.owner || v.blob.high != cluster_id_ || end > v.CapacityEnd() ||
+          !BlobUsage::Estimate(v.first_valid_offset, end, v.replica_type, v.replica_count, v.ec, part))
         return {KYTESTORE_CORRUPTION, "invalid Blob usage record"};
       if (!BlobUsage::Add(page.usage, part)) return {KYTESTORE_OUT_OF_RANGE};
     }

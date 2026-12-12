@@ -403,6 +403,11 @@ struct Cases {
     Ok(f.b->FTruncate(f.Mut(), id, 8, head));
     assert(std::get<RetainedStart>(head.decision).first_valid_offset == 4);
     assert(head.release.units.size() == groups.front().replicas.size());
+    // Rotation published three groups before any Sync. Front truncation released the first one.
+    // The namespace estimate includes the two retained groups and excludes the unconfirmed tail.
+    NamespaceUsagePage usage;
+    Ok(f.b->ReadNamespaceUsage(f.call, KYTESTORE_DEFAULT_NAMESPACE_ID, 0, usage));
+    assert(!usage.next && usage.usage.logical_bytes == 8);
     ResizeReply<AdoptedEnd> tail;
     auto wrong = p;
     ++wrong.position.owner.epoch;

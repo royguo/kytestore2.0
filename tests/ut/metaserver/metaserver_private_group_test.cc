@@ -467,7 +467,7 @@ static void FrozenPrivateCleanup() {
              .ok());
 }
 
-static void UncertainClosePublishesConfirmedPredecessors() {
+static void UncertainClosePublishesConfirmedPredecessors(bool prior_cut) {
   Fixture f;
   f.options.writer_group_window = 2;
   f.Restart();
@@ -475,6 +475,21 @@ static void UncertainClosePublishesConfirmedPredecessors() {
   assert(f.a->CreateBlob(f.Mut(), {1U << 20, ReplicaType::Replica, "uncertain-private-tail", {}, 3}, id).ok());
   SessionLease lease;
   Decision<WriteView> opened;
+  if (prior_cut) {
+    // A foreign Truncate must fence a private writer before rejecting a target beyond its actual EOF.
+    // That target belongs to the rejected operation, even when a later Close also needs fencing.
+    assert(f.a->CreateSession(f.Mut(), "previous", lease).ok());
+    assert(f.a->OpenWrite(f.Mut(), id, lease.session_id, opened).ok());
+    f.chunks.CreateUnits(std::get<WriteView>(opened).grant->groups.front());
+    const auto cut = f.Mut();
+    const auto guard = f.Guard(id);
+    Decision<AdoptedEnd> result;
+    assert(f.b->TruncateBlob(cut, id, 10, guard, result).ok() && std::holds_alternative<Pending>(result));
+    f.store.now += f.options.session_lease_us + 1;
+    assert(f.Pump().ok());
+    f.Restart();
+    assert(f.a->TruncateBlob(cut, id, 10, guard, result).code == KYTESTORE_OUT_OF_RANGE);
+  }
   assert(f.a->CreateSession(f.Mut(), "writer", lease).ok());
   assert(f.a->OpenWrite(f.Mut(), id, lease.session_id, opened).ok());
   const auto& view = std::get<WriteView>(opened);
@@ -511,6 +526,7 @@ static void UncertainClosePublishesConfirmedPredecessors() {
     assert(f.b->CloseWriter(close, w, result).ok());
   }
   assert(std::get<AdoptedEnd>(result).adopted_end == 4);
+  assert(f.a->CloseWriter(close, w, result).ok() && std::get<AdoptedEnd>(result).adopted_end == 4);
   BlobReadMap map;
   assert(f.a->OpenRead(f.call, id, map).ok() && map.Valid(id) && map.info.eof == 4);
 }
@@ -696,7 +712,8 @@ void PrivateGroupContract() {
   OpenWithoutSparePlacement();
   PrivateTakeover();
   FrozenPrivateCleanup();
-  UncertainClosePublishesConfirmedPredecessors();
+  UncertainClosePublishesConfirmedPredecessors(false);
+  UncertainClosePublishesConfirmedPredecessors(true);
   Fixture f;
   f.options.writer_group_window = 4;
   f.Restart();

@@ -38,7 +38,7 @@ void Service::ExpireSessions(Transaction& tx, uint32_t limit) {
     auto owners = tx.Range({Table::OwnerBlob, id, after + 1}, {Table::OwnerBlob, id, UINT64_MAX}, per_session);
     for (const auto& [owner, value] : owners) {
       auto blob = tx.Required<BlobRecord>({Table::Blob, owner.index});
-      // A pending Sync rechecks its owner's lease when it finishes.
+      // A pending close, truncate or final removal already owns the fence and completion receipt.
       if (blob.owner == id && !blob.pending) BeginFence(tx, blob);
     }
     if (owners.size() == per_session) {
