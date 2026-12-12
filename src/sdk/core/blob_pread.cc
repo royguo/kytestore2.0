@@ -101,11 +101,16 @@ Status BlobIo::Read(uint64_t offset, char* data, size_t length, size_t& read, bo
     attempt.refreshed = true;
     auto refresh = runtime_->read_maps.Refresh(id_, reason, read_map_);
     if (!refresh.ok()) {
-      s.cause_code = refresh.code;
+      s.cause_code = previous.replica_type == ReplicaType::Replica
+                         ? ReplicaReadErrors::RefreshCause(s.code, s.cause_code, refresh.code)
+                         : refresh.code;
     } else if (BlobReadMaps::RetryAfterRefresh(reason, previous, read_map_)) {
       // A writer still owns its local active tail. Identical exhausted routes cannot add a source.
       auto retried = ReadMapped(attempt, offset, data, length, read);
-      if (retried.code == KYTESTORE_UNAVAILABLE && !retried.cause_code) retried.cause_code = s.code;
+      // Replica failures have already been reduced over the new placement. An old CRC error
+      // cannot establish anything about a newly assigned copy that did not answer.
+      if (previous.replica_type != ReplicaType::Replica && retried.code == KYTESTORE_UNAVAILABLE && !retried.cause_code)
+        retried.cause_code = s.code;
       s = std::move(retried);
     }
   }

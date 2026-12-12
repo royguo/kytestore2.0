@@ -73,6 +73,10 @@ void BlobPeers::Discover(int fd) {
       reply.cluster_id = kId.high;
       reply.heartbeat.session = 1;
       reply.endpoint = {"127.0.0.1", disks_[i].port()};
+      if (fault_ == Fault::MissingDiskRoute && i == 0) {
+        ++hits_;
+        reply.heartbeat.status = {kyte::root::Code::kNotFound, "missing disk route"};
+      }
       Root::Encode(reply, frame);
       Socket::Transfer(fd, frame, true, deadline);
       break;
@@ -161,6 +165,13 @@ void BlobPeers::Meta(int fd) {
     return;
   }
   ++map_reads_;
+  if (fault_ == Fault::BadMapRefresh && map_reads_ > 1) {
+    kyte::meta::RowWriter reply;
+    reply(kyte::meta::Status{KYTESTORE_CORRUPTION, "damaged map"}, uint32_t{0});
+    MapWire::Encode(request, reply.data, frame);
+    if (Socket::Transfer(fd, frame, true, deadline)) Socket::Transfer(fd, reply.data, true, deadline);
+    return;
+  }
   if (enabled_ && fault_ == Fault::MapReply) {
     ++hits_;
     kyte::meta::RowWriter reply;
@@ -186,6 +197,7 @@ void BlobPeers::Meta(int fd) {
   if (fault_ == Fault::MultiReadCrc) block.groups.back().eligible_slots = 1;
   for (size_t i = 0; i < disks_.size(); ++i) {
     block.targets.push_back({Target(i), {"127.0.0.1", disks_[i].port()}});
+    if (fault_ == Fault::MissingDiskRoute && i == 0) block.targets.back().endpoint = {};
     block.chunk_ids.push_back(1);
     block.unique_ids.push_back(i + 1 + (replaced ? 10 : 0));
     block.target_indices.push_back(i);
@@ -564,7 +576,19 @@ void BlobPeers::Disk(int fd, size_t i) {
       if (fault_ == Fault::ReadCrc) bad_disk_.compare_exchange_strong(unset, static_cast<int>(i));
       int no_short = -1;
       if (short_end_ && at + len == short_end_) short_disk_.compare_exchange_strong(no_short, static_cast<int>(i));
-      if (short_end_ && (short_all_ || short_disk_ == static_cast<int>(i))) {
+      const auto scripted = reply_offset_.load();
+      if (enabled_ && !replaced && at <= scripted && scripted < at + len) {
+        read_slots_.fetch_or(uint64_t{1} << i);
+        int first = -1;
+        first_slot_.compare_exchange_strong(first, static_cast<int>(i));
+        const auto code = first_slot_ == static_cast<int>(i) ? first_reply_.load() : alternate_reply_.load();
+        if (code == KYTESTORE_CRC_FAILED) {
+          corrupt = true;
+        } else if (code != KYTESTORE_OK) {
+          Codec::Encode(reply, Slot::OperationOrStatus, code);
+          body.clear();
+        }
+      } else if (short_end_ && (short_all_ || short_disk_ == static_cast<int>(i))) {
         Codec::Encode(reply, Slot::OperationOrStatus, KYTESTORE_READ_PAST_END);
         body.clear();
       } else if (fault_ == Fault::MultiReadCrc && at <= 4096 && 4096 < at + len) {

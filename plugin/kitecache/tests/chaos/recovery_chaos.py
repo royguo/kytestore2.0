@@ -227,6 +227,33 @@ def exercise_recovery(start, new_namespace, cluster):
         c.close()
         print(f"PASS {mode} retries the original directory while its sibling serves", flush=True)
 
+    # Replay the SDK's mixed replica result twice on the same three-copy directory. The next
+    # open is paused before the real PRead so a fast recovery cannot mask a shard-wide outage.
+    ns = new_namespace()
+    c = populate(ns)
+    directory = c.ask("file-id 0 directory")
+    c.close()
+    c = member(ns, mode=f"mixed-directory-{directory[2]}")
+    before = c.ask("local")
+    assert c.ask("wait-sync") == ("blocked",)
+    try:
+        assert c.ask(f"bulk-get {target} {size}") == ("bulk", 11, 0)
+        assert c.ask(f"get {survivor}") == ("get", 0, 77)
+        assert c.ask(f"put {survivor} 88") == ok and c.ask(f"get {survivor}") == ("get", 0, 88)
+        assert c.ask("rebuilds") == ("rebuilds", 0)
+    finally:
+        assert c.ask("resume-sync") == ("resumed",)
+    wait_for(c, "usage 0", lambda v: v[1] == 0)
+    assert c.ask("local") == before and c.ask("file-id 0 directory") == directory
+    assert c.ask(f"bulk-get {target} {size}") == ("bulk", 0, 1)
+    assert c.ask("rebuilds") == ("rebuilds", 0) and c.ask("flush") == ok
+    c.crash()
+    c = member(ns)
+    assert c.ask(f"bulk-get {target} {size}") == ("bulk", 0, 1)
+    assert c.ask(f"get {survivor}") == ("get", 0, 88) and c.ask("rebuilds") == ("rebuilds", 0)
+    c.close()
+    print("PASS mixed replica errors preserve the original directory, sibling writes and cold reopen", flush=True)
+
     ns = new_namespace()
     populate(ns).close()
     c = member(ns)

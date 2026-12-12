@@ -4,6 +4,7 @@
 
 #include "protocol/read_sources.h"
 #include "protocol/uaw_redo.h"
+#include "sdk/core/blob_replica_read.h"
 
 namespace kytestore::tests::blob_recovery_read_planner {
 using kyte::meta::ReadSlice;
@@ -12,6 +13,44 @@ using Planner = blob::BlobRecoveryReadPlanner;
 using Mode = Planner::Mode;
 using Action = Planner::Action;
 static constexpr size_t kKiB = 1024;
+
+static void CheckReplicaFailures() {
+  using blob::ReplicaReadErrors;
+  // Exactly one bad copy and two unreachable ones. Physical order is an affinity decision.
+  for (size_t bad : {0, 1, 2}) {
+    ReplicaReadErrors errors;
+    Status last;
+    for (size_t i = 0; i != 3; ++i) {
+      last = {i == bad ? KYTESTORE_CRC_FAILED : KYTESTORE_IO_TIMEOUT};
+      errors.Observe(last.code);
+    }
+    auto mixed = errors.Finish(last);
+    assert(mixed.code == KYTESTORE_UNAVAILABLE && mixed.cause_code == KYTESTORE_IO_TIMEOUT);
+  }
+  for (auto hard : {KYTESTORE_CHUNK_DELETED, KYTESTORE_CHUNK_BROKEN, KYTESTORE_INVALID_PAGE, KYTESTORE_CORRUPTION,
+                    KYTESTORE_READ_PAST_END, KYTESTORE_NOT_FOUND, KYTESTORE_CRC_FAILED}) {
+    ReplicaReadErrors errors;
+    errors.Observe(hard);
+    assert(errors.Finish({hard}).code == hard);
+    errors.Observe(hard, true);  // The cooling copy never answered this request.
+    auto skipped = errors.Finish({hard});
+    assert(skipped.code == KYTESTORE_UNAVAILABLE && skipped.cause_code == KYTESTORE_UNAVAILABLE);
+    assert(!ReplicaReadErrors::RefreshCause(KYTESTORE_UNAVAILABLE, KYTESTORE_OK, hard));
+    assert(ReplicaReadErrors::RefreshCause(hard, KYTESTORE_OK, KYTESTORE_IO_TIMEOUT) == KYTESTORE_IO_TIMEOUT);
+  }
+  ReplicaReadErrors stalled;
+  stalled.Observe(KYTESTORE_IO_TIMEOUT);
+  stalled.Observe(KYTESTORE_IO_TIMEOUT);
+  assert(stalled.Finish({KYTESTORE_IO_TIMEOUT}).code == KYTESTORE_IO_TIMEOUT);
+  ReplicaReadErrors cold;
+  cold.Observe(KYTESTORE_CRC_FAILED, true);
+  assert(cold.Finish({KYTESTORE_CRC_FAILED}).code == KYTESTORE_UNAVAILABLE);
+  assert(!cold.Finish({KYTESTORE_UNAVAILABLE, {}, KYTESTORE_CRC_FAILED}).cause_code);
+  cold.Observe(KYTESTORE_CRC_FAILED);
+  cold.Observe(KYTESTORE_DEADLINE_EXCEEDED);
+  auto pending = cold.Finish({KYTESTORE_DEADLINE_EXCEEDED});
+  assert(pending.code == KYTESTORE_UNAVAILABLE && pending.cause_code == KYTESTORE_DEADLINE_EXCEEDED);
+}
 
 static void CheckReplicaAndFormal() {
   Planner::Plan plan;
@@ -118,6 +157,7 @@ static void CheckDispatch() {
 }
 
 int Entry(int, char**) {
+  CheckReplicaFailures();
   CheckReplicaAndFormal();
   CheckTail();
   CheckDispatch();

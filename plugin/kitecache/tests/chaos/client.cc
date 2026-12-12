@@ -96,7 +96,8 @@ int main(int argc, char** argv) {
   if (mode == "rename") assert(sdk.RenameNamespace(o.namespace_id, "renamed-kitecache").ok());
   if (mode == "stale-map") assert(ArmFileFault("stale-map"));
   if (mode == "lose-second") assert(ArmFileFault("lose-second"));
-  if (mode.starts_with("input-crc-")) FailSstReads(std::stoull(mode.substr(10)), SstFault::kInputCrc);
+  if (mode.starts_with("input-crc-")) FailBlobReads(std::stoull(mode.substr(10)), BlobReadFault::kInputCrc);
+  if (mode.starts_with("mixed-directory-")) FailBlobReads(std::stoull(mode.substr(16)), BlobReadFault::kMixedDirectory);
   if (mode == "block-native") assert(ArmFileFault("block"));
   if (mode == "fail-restore") assert(ArmFileFault("unavailable"));
   if (mode == "fail-refresh") assert(ArmFileFault("directory-refresh-timeout"));
@@ -179,8 +180,8 @@ int main(int argc, char** argv) {
     }
     if (verb == "sst-errors" || verb == "output-crc" || verb == "output-bytes") {
       if (verb != "sst-errors")
-        FailSstReads(std::stoull(key), verb == "output-crc" ? SstFault::kOutputCrc : SstFault::kOutputBytes);
-      std::cout << "errors " << SstReadErrors() << std::endl;
+        FailBlobReads(std::stoull(key), verb == "output-crc" ? BlobReadFault::kOutputCrc : BlobReadFault::kOutputBytes);
+      std::cout << "errors " << BlobReadErrors() << std::endl;
       continue;
     }
     if (verb == "unlink-file" || verb == "file-id") {
@@ -193,14 +194,14 @@ int main(int argc, char** argv) {
       assert(sdk.ListBlobs(prefix, "", 64, page, o.namespace_id).ok());
       assert(!page.entries.empty());
       auto& object = page.entries.front();
+      BlobStat info;
+      assert(sdk.StatBlob(object.id, info).ok() &&
+             info.replica_count == (value == "directory" || value == "policy" ? 3 : 1));
       if (verb == "file-id") {
         assert(page.entries.size() == 1);
         std::cout << "file " << object.id.high << " " << object.id.low << std::endl;
         continue;
       }
-      BlobStat info;
-      assert(sdk.StatBlob(object.id, info).ok() &&
-             info.replica_count == (value == "directory" || value == "policy" ? 3 : 1));
       std::cout << "status " << sdk.UnlinkBlob(object.id, object.name).code << std::endl;
       continue;
     }
