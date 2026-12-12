@@ -52,7 +52,44 @@ static void LostReply(PeerConnection& peer, PluginTopology& directory) {
   assert(unreachable.code == KYTESTORE_UNAVAILABLE && calls == 1 && out == "previous");
   assert(directory.Leave(ticket).ok());
 }
-void Run(uint16_t root, std::function<void()> expire) {
+static void BackgroundRoutes(Sdk& sdk, PeerOptions o, std::atomic<bool>& fail_list) {
+  TopologyScope scope{1, "background-routes", 1};
+  PeerConnection writer, reader, successor;
+  uint64_t owner = 999;
+  assert(reader.CachedOwner(0, owner).code == KYTESTORE_CLOSED);
+  std::atomic<unsigned> handled{0};
+  auto echo = [&](uint64_t, std::string_view req, std::string& reply) -> Status {
+    ++handled;
+    reply.assign(req);
+    return {};
+  };
+  o.read_only = 1;
+  o.route_cache_ms = 100;
+  assert(reader.OpenWithBackgroundRoutes(sdk, scope, o, echo).ok());
+  assert(reader.CachedOwner(0, owner).code == KYTESTORE_UNAVAILABLE && owner == 999);
+  o.read_only = 0;
+  assert(writer.OpenWithBackgroundRoutes(sdk, scope, o, echo).ok());
+  const auto id = writer.Info().sdk_id;
+  assert(writer.CachedOwner(17, owner).ok() && owner == id);
+  Until([&] { return reader.CachedOwner(0, owner).ok() && owner == id; });
+  std::string out = "untouched";
+  assert(reader.Call(999, "missing", out).code == KYTESTORE_UNAVAILABLE && out == "untouched");
+  assert(reader.Call(id, "active", out).ok() && out == "active" && handled == 1);
+
+  fail_list = true;
+  Until([&] { return reader.CachedOwner(0, owner).code == KYTESTORE_UNAVAILABLE; });
+  assert(reader.Call(id, "expired", out).code == KYTESTORE_UNAVAILABLE && handled == 1 && out == "active");
+  fail_list = false;
+  Until([&] { return reader.CachedOwner(0, owner).ok() && writer.CachedOwner(0, owner).ok(); });
+  assert(reader.Call(id, "resumed", out).ok() && out == "resumed" && handled == 2);
+
+  assert(successor.OpenWithBackgroundRoutes(sdk, scope, o, echo).ok());
+  assert(successor.CachedOwner(0, owner).ok() && owner == id);
+  writer.Close();
+  Until([&] { return reader.CachedOwner(0, owner).ok() && owner == successor.Info().sdk_id; });
+  assert(reader.Call(owner, "moved", out).ok() && out == "moved" && handled == 3);
+}
+void Run(uint16_t root, std::function<void()> expire, std::atomic<bool>& fail_list) {
   kytestore_peer_bytes_t invalid{};
   assert(kytestore_blob_peer_call(nullptr, 0, {}, &invalid).code == KYTESTORE_CLOSED);
   assert(kytestore_blob_peer_reply_set(nullptr, {}).code == KYTESTORE_INVALID_ARGUMENT);
@@ -89,6 +126,9 @@ void Run(uint16_t root, std::function<void()> expire) {
   assert(a.Open(first, scope, invalid_options, echo).code == KYTESTORE_INVALID_ARGUMENT);
   assert(a.Open(first, {1, "bad\tname", 2}, o, echo).code == KYTESTORE_INVALID_ARGUMENT);
   assert(a.Open(first, scope, o, echo).ok() && a.Info().sdk_id == 1);
+  uint64_t owner = 9;
+  assert(a.CachedOwner(0, owner).code == KYTESTORE_UNSUPPORTED && owner == 9);
+  BackgroundRoutes(first, o, fail_list);
   std::atomic<unsigned> calls{0};
   std::mutex mutex;
   std::condition_variable changed;

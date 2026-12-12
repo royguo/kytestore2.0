@@ -14,6 +14,9 @@ struct TopologyScope {
   uint16_t shard_count;   // Required, immutable for the lifetime of the directory.
   kytestore_topology_scope_t Native() const { return {namespace_id, detail::BlobView(group), shard_count}; }
 };
+namespace blob::peer {
+class Runtime;
+}
 class TopologySnapshot {
  public:
   const std::vector<TopologyMember>& Members() const { return members_; }
@@ -36,6 +39,7 @@ class TopologySnapshot {
 
  private:
   friend class PluginTopology;
+  friend class blob::peer::Runtime;
   void Assign(uint16_t shards, const kytestore_topology_snapshot_t& raw) {
     if (raw.count) members_.assign(raw.members, raw.members + raw.count);
     writers_.resize(shards);

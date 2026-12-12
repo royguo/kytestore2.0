@@ -20,7 +20,8 @@ bool Runtime::Configure(Options& o) {
          o.workers <= std::min<uint32_t>(32, o.max_inbound) && o.max_message_bytes <= (16u << 20);
 }
 bool Runtime::Live() const { return !stopping_ && SystemUtil::MonotonicMillis() < expires_.load(); }
-Status Runtime::Start() {
+Status Runtime::Start(bool background) {
+  background_ = background;
   // Bind before publishing an address. Workers refuse traffic until the grant is visible locally.
   if (auto s = listener_.Start(options_, [this](int fd) { return Receive(fd); }); s.code) return s;
   auto start = SystemUtil::MonotonicMillis();
@@ -30,13 +31,22 @@ Status Runtime::Start() {
   expires_ = start + ticket_.remaining_ms;
   if (!Live()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
   heartbeat_ = std::thread(&Runtime::Heartbeat, this);
+  if (background_) {
+    Deadline d(uint64_t(options_.timeout_ms) * 1000);
+    if (auto s = LoadRoutes(d); s.code) return s;
+    watcher_ = std::thread(&Runtime::WatchRoutes, this);
+  }
   return {};
 }
 void Runtime::Stop() noexcept {
-  stopping_ = true;
+  {
+    std::lock_guard lock(mutex_);
+    stopping_ = true;
+  }
   changed_.notify_all();
   listener_.Stop();
   if (heartbeat_.joinable()) heartbeat_.join();
+  if (watcher_.joinable()) watcher_.join();
   if (ticket_.sdk_id) kytestore_blob_topology_leave(&client_, scope_.Native(), &ticket_);
 }
 void Runtime::Heartbeat() noexcept {
@@ -61,49 +71,6 @@ void Runtime::Heartbeat() noexcept {
     next = start + (s.code ? std::min(period, uint32_t(250)) : period);
   }
 }
-Status Runtime::Resolve(uint64_t id, const Deadline& d, Member& result) {
-  const auto cached = [&]() -> Status {
-    auto now = SystemUtil::MonotonicMillis();
-    std::lock_guard lock(mutex_);
-    if (now < cached_until_) {
-      auto it = std::lower_bound(members_.begin(), members_.end(), id,
-                                 [](const auto& m, uint64_t n) { return m.sdk_id < n; });
-      if (it != members_.end() && it->sdk_id == id) {
-        result = *it;
-        return {};
-      }
-      if (now < negative_until_) return {KYTESTORE_NOT_FOUND, 0};
-    }
-    return {KYTESTORE_BUSY, 0};
-  };
-  if (auto hit = cached(); hit.code != KYTESTORE_BUSY) return hit;
-  std::unique_lock refresh(refresh_, std::defer_lock);
-  if (!refresh.try_lock_for(std::chrono::microseconds(d.Remaining()))) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
-  if (auto hit = cached(); hit.code != KYTESTORE_BUSY) return hit;
-  if (d.Expired()) return {KYTESTORE_DEADLINE_EXCEEDED, 0};
-  auto& roots = client_.runtime->directory.Roots();
-  kyte::root::topology::Request request{};
-  request.op = kyte::root::topology::Op::List;
-  request.ns = scope_.namespace_id;
-  request.shards = scope_.shard_count;
-  request.group = scope_.group;
-  kyte::root::topology::Reply reply;
-  const auto start = SystemUtil::MonotonicMillis();
-  auto s = roots.PluginTopology(request, reply, d.Remaining());
-  if (!s.ok()) return {static_cast<kytestore_status_t>(s.code), static_cast<kytestore_status_t>(s.cause)};
-  std::lock_guard lock(mutex_);
-  members_ = std::move(reply.members);
-  cached_until_ = start + options_.route_cache_ms;
-  auto it =
-      std::lower_bound(members_.begin(), members_.end(), id, [](const auto& m, uint64_t n) { return m.sdk_id < n; });
-  if (it == members_.end() || it->sdk_id != id) {
-    negative_until_ = start + std::min(options_.route_cache_ms, uint32_t(25));
-    return {KYTESTORE_NOT_FOUND, 0};
-  }
-  negative_until_ = 0;
-  result = *it;
-  return {};
-}
 kytestore_peer_info_t Runtime::Info() {
   kytestore_peer_info_t info{ticket_.sdk_id, ticket_.shard_id, listener_.Port()};
   pool_.Inspect(info);
@@ -124,7 +91,11 @@ Status Runtime::Call(uint64_t dest, std::string_view req, std::string& out) {
               dest,
               0,
               static_cast<uint32_t>(req.size())};
-  return pool_.Call(m, msg, req, deadline, out);
+  auto s = pool_.Call(m, msg, req, deadline, out);
+  if (background_ && (s.code == KYTESTORE_UNAVAILABLE || s.code == KYTESTORE_OUTCOME_UNKNOWN ||
+                      s.code == KYTESTORE_CONFLICT || s.code == KYTESTORE_BUSY))
+    RequestRefresh();
+  return s;
 }
 bool Runtime::Receive(int fd) {
   // Reject mismatched routing identity before allocating a body or entering plugin code.
@@ -136,11 +107,13 @@ bool Runtime::Receive(int fd) {
       msg.group != scope_.group || msg.destination != ticket_.sdk_id || msg.size > options_.max_message_bytes)
     return false;
   Member sender{};
-  if (Resolve(msg.source, d, sender).code) return false;
+  auto route = Resolve(msg.source, d, sender);
+  if (route.code && (!background_ || route.code != KYTESTORE_UNAVAILABLE)) return false;
   std::string data(msg.size, '\0');
   if (!Transfer::Transfer(fd, data, false, d) || d.Expired() || !Live()) return false;
   kytestore_peer_reply_t reply{{}, options_.max_message_bytes};
-  auto status = handler_(context_, msg.source, {data.data(), data.size()}, &reply);
+  // A newly registered sender may outrun the local snapshot. Reject explicitly without dispatching.
+  auto status = route.code ? route : handler_(context_, msg.source, {data.data(), data.size()}, &reply);
   if (!client::IsValidCode(status.code) || !client::IsValidCode(status.cause_code)) status = {KYTESTORE_INTERNAL, 0};
   if (status.code) reply.bytes.clear();
   Wire::EncodeResponse(header, msg.id, status, reply.bytes.size());
