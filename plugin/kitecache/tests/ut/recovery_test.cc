@@ -1,0 +1,60 @@
+#include "bucket/recovery.h"
+
+#include <cassert>
+
+#include "bucket/blob_fs/filesystem.h"
+#include "protection.h"
+#include "suites.h"
+
+namespace kytestore::kitecache::tests {
+void RecoveryTests() {
+  static_assert(kControlReplicas == 3 && kDefaultDataReplicas == 1);
+  Sdk sdk;
+  for (auto type : {ReplicaType::Replica, ReplicaType::EcAw, ReplicaType::EcUaw}) {
+    auto data = ControlOptions(7);
+    data.replica_type = type;
+    data.replica_count = type == ReplicaType::Replica ? 2 : 0;
+    if (type != ReplicaType::Replica) data.ec = {2, 1, 131072};
+    BlobFileSystem fs(sdk, data, "bucket/");
+    const auto policy = fs.Layout(true);
+    assert(policy.namespace_id == 7 && policy.replica_type == ReplicaType::Replica && policy.replica_count == 3);
+    assert(!policy.ec.data_units && !policy.ec.parity_units && !policy.ec.stripe_size_bytes);
+    assert(fs.Layout(false).replica_type == type && fs.Layout(false).replica_count == data.replica_count);
+    assert(fs.StoredLength(85, true) == 85);
+    assert(fs.StoredLength(85, false) == (type == ReplicaType::EcAw ? 131072 : 85));
+    assert(fs.ObjectPath("7.sst", {86, 85, true}) == "bucket/sst/policy/86");
+    assert(fs.ObjectPath("7.sst", {86, 85, false}) == "bucket/sst/data/86");
+    assert(fs.ObjectPath("7.blob", {86, 85, false}) == "bucket/blob/86");
+  }
+  for (auto code : {KYTESTORE_CHUNK_DELETED, KYTESTORE_CHUNK_BROKEN, KYTESTORE_CRC_FAILED, KYTESTORE_INVALID_PAGE,
+                    KYTESTORE_READ_PAST_END, KYTESTORE_CORRUPTION}) {
+    assert(ConfirmedFileLoss({code}));
+    assert(!RetryRestore({code}));
+    assert(ConfirmedFileLoss({KYTESTORE_UNAVAILABLE, "", code}));
+    for (auto cause : {KYTESTORE_UNAVAILABLE, KYTESTORE_IO_TIMEOUT, KYTESTORE_DEADLINE_EXCEEDED, KYTESTORE_BUSY,
+                       KYTESTORE_IO_ERROR}) {
+      assert(RetryRestore({cause}));
+      assert(!ConfirmedFileLoss({code, "", cause}));
+      assert(!FileStatus({code, "", cause}).IsCorruption());
+    }
+  }
+  assert(!RetryRestore({KYTESTORE_CONFLICT}) && !RetryRestore({KYTESTORE_OUTCOME_UNKNOWN}));
+  assert(ConfirmedFileLoss({KYTESTORE_NOT_FOUND}));
+  assert(!ConfirmedFileLoss({KYTESTORE_UNAVAILABLE, "", KYTESTORE_NOT_FOUND}));
+  for (auto code : {KYTESTORE_BUSY, KYTESTORE_UNAVAILABLE, KYTESTORE_IO_TIMEOUT, KYTESTORE_IO_ERROR, KYTESTORE_NO_SPACE,
+                    KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_CONFLICT, KYTESTORE_CLOSED, KYTESTORE_OUT_OF_MEMORY,
+                    KYTESTORE_DEADLINE_EXCEEDED}) {
+    assert(!ConfirmedFileLoss({code}));
+    auto error = FileStatus({code});
+    assert(!error.ok() && !error.IsCorruption());
+    auto pending = Unpublished({KYTESTORE_OUTCOME_UNKNOWN, "", code});
+    assert(!pending.ok() && !ConfirmedFileLoss(pending));
+  }
+  assert(FileStatus({KYTESTORE_BUSY}).IsBusy());
+  assert(FileStatus({KYTESTORE_NO_SPACE}).IsNoSpace());
+  assert(FileStatus({KYTESTORE_UNAVAILABLE}).IsTimedOut());
+  assert(FileStatus({KYTESTORE_DEADLINE_EXCEEDED}).IsTimedOut());
+  for (auto code : {KYTESTORE_CHUNK_BROKEN, KYTESTORE_CRC_FAILED, KYTESTORE_NOT_FOUND})
+    assert(!FileStatus(Unpublished({code})).IsCorruption());
+}
+}  // namespace kytestore::kitecache::tests

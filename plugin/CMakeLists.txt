@@ -1,5 +1,5 @@
 set(KYTE_SDK_PLUGINS "" CACHE STRING "Semicolon-separated list of SDK plugins to build")
-set(kyte_sdk_plugin_names cache object)
+set(kyte_sdk_plugin_names kitecache object)
 
 set(kyte_selected_plugins "${KYTE_SDK_PLUGINS}")
 list(REMOVE_DUPLICATES kyte_selected_plugins)

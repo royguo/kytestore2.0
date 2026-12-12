@@ -12,7 +12,7 @@ The build links external libraries according to the enabled targets. The version
 | zlib | system package (test: 1.3.1) | Copyright Jean-loup Gailly and Mark Adler; zlib license. |
 | jemalloc | 5.3.0, built with its C allocation interface for the pinned distribution | BSD-2-Clause, subject to upstream per-file notices. [Upstream license](https://github.com/jemalloc/jemalloc/blob/5.3.0/COPYING) |
 | Protocol Buffers | Metrics serialization, tested with 3.21.12 | BSD-3-Clause for protobuf, with separate notices for bundled components. [Upstream license](https://github.com/protocolbuffers/protobuf/blob/v3.21.12/LICENSE) |
-| Snappy | Metrics compression and Cache SST and value file compression, tested with 1.1.9 | BSD-3-Clause for Snappy, with separate notices for bundled components. [Upstream license](https://github.com/google/snappy/blob/1.1.9/COPYING) |
+| Snappy | Metrics compression and KiteCache SST and value file compression, tested with 1.1.9 | BSD-3-Clause for Snappy, with separate notices for bundled components. [Upstream license](https://github.com/google/snappy/blob/1.1.9/COPYING) |
 | LibYAML | Startup configuration in the SDK, RS, MS and CS | MIT. [Upstream license](https://github.com/yaml/libyaml/blob/master/License) |
 | libcurl | Control transport, optional Consul publication and metrics transport, version 7.85 or newer | curl license. [Upstream license](https://curl.se/docs/copyright.html) |
 | libsystemd | Native systemd journal reader for the process dashboard | LGPL-2.1-or-later. See the installed systemd copyright notice. |
@@ -27,6 +27,10 @@ library's redistribution/linking requirements, particularly LGPL for static liba
 This document is attribution, not a replacement for upstream license text.
 
 The optional [Photon build patch](cmake/photon-optional-file-cache.patch) adds a CMake switch for its filesystem cache in the pinned revision. The Linux libc++ build disables that module. The patch follows Photon's Apache-2.0 license. [Build instructions](docs/design/build.md#clang-with-libc-on-linux)
+
+## KiteCache Plugin
+
+[KiteCache](plugin/kitecache/README.md) pins a separate, unmodified [RocksDB submodule](plugin/kitecache/third_party/rocksdb) and builds it under a private C++ namespace. Its installation includes RocksDB, LevelDB and range-tree license notices under `share/licenses/kitecache/rocksdb/`. Consumers also link the Snappy package listed above.
 
 ## RocksDB distribution
 
