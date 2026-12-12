@@ -63,6 +63,13 @@ public class JavaBlobContract {
             Files.writeString(config, "rootserver-endpoints:\n  - \"127.0.0.1:1\"\n");
             var client = BlobClient.fromFile(config);
             check(client.metrics().contains("# TYPE"));
+            var invalid = client.unlinkByPrefix(BlobClient.DEFAULT_NAMESPACE_ID, BlobName.EMPTY);
+            check(invalid.status().equals(new BlobStatus(BlobStatus.INVALID_ARGUMENT, BlobStatus.OK)));
+            check(invalid.unlinked() == 0 && invalid.missing() == 0 && invalid.failed() == 0);
+            try {
+                client.unlinkByPrefix(65537, BlobName.of("j/"));
+                throw new AssertionError("Namespace ID narrowed to the default namespace");
+            } catch (IllegalArgumentException expected) { }
             try {
                 client.probeAndSetParams();
                 throw new AssertionError("TCP-only SDK accepted an RDMA probe");
@@ -73,6 +80,7 @@ public class JavaBlobContract {
             client.close();
             fails(BlobStatus.CLOSED, client::metrics);
             fails(BlobStatus.CLOSED, client::probeAndSetParams);
+            fails(BlobStatus.CLOSED, () -> client.unlinkByPrefix(1, BlobName.of("j/")));
         } finally { Files.delete(config); }
         fails(BlobStatus.NOT_FOUND, () -> BlobClient.fromFile(config));
     }
@@ -93,6 +101,25 @@ public class JavaBlobContract {
             var defaultPage = client.list(source, BlobName.EMPTY, 1);
             check(!tenantPage.hasMore() && tenantPage.entries().equals(List.of(new BlobClient.Binding(source, scoped))));
             check(!defaultPage.hasMore() && defaultPage.entries().equals(List.of(new BlobClient.Binding(source, id))));
+
+            client.hardLink(id, binary);
+            client.hardLink(scoped, binary);
+            var sibling = BlobName.ofBytes(new byte[]{'j','/',(byte)0xff,'x'});
+            client.hardLink(scoped, sibling);
+            var prefix = BlobName.of("j/");
+            var firstUnlink = client.unlinkByPrefix(ns, prefix, new BlobClient.UnlinkOptions(1, 1, 1, BlobName.EMPTY));
+            check(firstUnlink.status().code() == BlobStatus.OK && firstUnlink.unlinked() == 1 && firstUnlink.hasMore());
+            check(firstUnlink.nextAfter().equals(binary) && client.lookup(binary).equals(id));
+            fails(BlobStatus.NOT_FOUND, () -> client.lookup(binary, ns));
+            // Rebinding the cursor name must leave it outside the resumed scan.
+            client.hardLink(scoped, binary);
+            var tail = client.unlinkByPrefix(ns, prefix, new BlobClient.UnlinkOptions(0, 0, 0, firstUnlink.nextAfter()));
+            check(tail.status().code() == BlobStatus.OK && tail.unlinked() == 1 && !tail.hasMore());
+            check(tail.nextAfter().equals(BlobName.EMPTY));
+            check(client.lookup(binary, ns).equals(scoped) && client.lookup(source, ns).equals(scoped));
+            fails(BlobStatus.NOT_FOUND, () -> client.lookup(sibling, ns));
+            client.unlink(scoped, binary);
+
             client.renameNamespace(ns, "java-sales");
             client.softDeleteNamespace(ns);
             var registry = client.listNamespaces(ns - 1, 1);
@@ -103,7 +130,6 @@ public class JavaBlobContract {
             check(id.namespaceId() == BlobClient.DEFAULT_NAMESPACE_ID);
             check(client.lookup(source).equals(id));
             fails(BlobStatus.ALREADY_EXISTS, () -> client.create(source, options));
-            client.hardLink(id, binary);
             var page = client.listNames(id, BlobName.EMPTY, 1);
             check(page.hasMore() && page.entries().equals(List.of(binary)));
             check(client.listNames(id, binary, 1).entries().equals(List.of(source)));

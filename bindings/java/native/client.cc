@@ -148,6 +148,28 @@ JNIEXPORT void JNICALL Java_io_kytestore_Native_unlink(JNIEnv* env, jclass, jlon
   Bytes bytes(env, name);
   if (bytes) Check(env, kytestore_blob_unlink(Client(peer), Id(high, low), bytes.view()));
 }
+JNIEXPORT jboolean JNICALL Java_io_kytestore_Native_unlinkByPrefix(JNIEnv* env, jclass, jlong peer, jint namespace_id,
+                                                                   jbyteArray prefix, jint page_size, jint concurrency,
+                                                                   jint max_pages, jbyteArray after, jlongArray fields,
+                                                                   jobjectArray next) {
+  Bytes filter(env, prefix);
+  if (!filter) return false;
+  Bytes cursor(env, after);
+  if (!cursor) return false;
+  kytestore_blob_unlink_options_t options{};
+  options.page_size = page_size;
+  options.concurrency = concurrency;
+  options.max_pages = max_pages;
+  options.after_name = cursor.view();
+  kytestore_blob_unlink_result_t result{};
+  auto status = kytestore_blob_unlink_by_prefix(Client(peer), namespace_id, filter.view(), &options, &result);
+  // Preserve progress and the resume cursor even if a page fails.
+  const jlong values[] = {status.code, status.cause_code, static_cast<jlong>(result.unlinked),
+                          static_cast<jlong>(result.missing), static_cast<jlong>(result.failed)};
+  env->SetLongArrayRegion(fields, 0, 5, values);
+  if (env->ExceptionCheck() || !SetBytes(env, next, 0, result.next_after.data, result.next_after.size)) return false;
+  return result.has_more;
+}
 JNIEXPORT void JNICALL Java_io_kytestore_Native_rename(JNIEnv* env, jclass, jlong peer, jlong high, jlong low,
                                                        jbyteArray old_name, jbyteArray new_name, jboolean replace) {
   Bytes old_bytes(env, old_name);

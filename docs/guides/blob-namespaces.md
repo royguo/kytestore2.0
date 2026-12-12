@@ -54,6 +54,28 @@ A Blob's aliases, renames and replacement destinations belong to its namespace. 
 
 IDs 1–65535 are valid. Creation requires a unique ID and name. Names occupy 1–255 bytes and descriptions 0–1024 bytes. Both support text without embedded NUL bytes. The SDK sends the selected ID to MS. A known ID costs an in-memory check. On a miss, MS reads the committed registry and retries membership. An ID still missing returns `NAMESPACE_NOT_FOUND`. An unavailable MetaStore returns its storage error so the caller can retry. Each restarted MS can rebuild its own cache this way. The built-in default requires no registry read, including after restart. A non-default ID miss scans the committed registry in pages of 256 IDs. Concurrent callers on the same MS share a successful refresh for registered IDs. Repeated requests for an unregistered ID each refresh the registry so that new registrations on another MS are visible. Operations by full Blob ID, including opening a reader or writer, skip this membership check. A cached read or an append within an established writable group can continue directly against CS during an MS outage. Opening handles, allocating a new group and publishing a new EOF still require MS.
 
+## Unlink names by prefix
+
+Use this operation to remove a retired set of names. Pause writers, renames and link creation for that prefix first. Pass the namespace ID explicitly, including ID 1 for the default namespace. The SDK rejects ID 0 and an empty prefix. Matching is byte by byte. Include the trailing slash in `jobs/1/` to keep `jobs/10/` outside the scan.
+
+With an initialized C++ `sdk`, this call processes up to 64 names. Inspect both the status and the progress before continuing.
+
+```cpp
+kytestore::UnlinkOptions options;
+options.page_size = 64;
+options.max_pages = 1;
+kytestore::UnlinkResult progress;
+auto status = sdk.UnlinkBlobsByPrefix(42, "jobs/1/", options, progress);
+```
+
+Each page is a separate listing. The SDK unlinks each exact pair of Blob ID and name. A different Blob that took over a listed name survives the stale request and causes a conflict. Other aliases remain valid. Removing the last name retires the Blob through the usual deletion path. Physical space is reclaimed separately.
+
+- `unlinked`, `missing` and `failed` count successful removals, confirmed absences and unresolved bindings in this call. A listing or admission error can return a failure status with `failed == 0`.
+- On error, later pages stop. Other removals on the current page can finish. The exclusive cursor `next_after` advances only through the contiguous confirmed names. If `has_more` is true, recheck ownership and the reason for any failure before setting `options.after_name = progress.next_after` and calling again. A new listing can see replacements. Restart from the beginning after a change of owner.
+- One call shares the SDK control request timeout across pages. Defaults are 256 names per page, eight concurrent unlinks and no page limit. A C or C++ `check_page` callback can reject a nonempty page after listing and before any removals on it. The callback runs synchronously and must return promptly. The check and the removals are separate operations. Keep exclusive access until a final listing confirms the prefix is empty.
+
+C applications use `kytestore_blob_unlink_by_prefix` with an optional options pointer and a required result pointer. See also the [Java binding](java-sdk.md#unlink-names-by-prefix).
+
 ## Rename, soft delete and enumerate
 
 ```sh

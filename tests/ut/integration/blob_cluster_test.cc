@@ -447,6 +447,7 @@ class Cluster {
            stat.ec.stripe_size_bytes == (512U << 10));
     BlobHandle follower;
     Ok(sdk_.OpenBlob(id, BlobOpenMode::ReadOnly, follower));
+    VerifyPrefixUnlink();
     Pause("EMPTY");
     const auto mirror = VerifyReplicaCounts();
     VerifyRelocation(ReplicaType::Replica, "move-mirror", 7965);
@@ -908,6 +909,75 @@ class Cluster {
   }
 
  private:
+  void VerifyPrefixUnlink() {
+    constexpr uint16_t ns = 42;
+    constexpr std::string_view prefix = "jobs/1/";
+    Ok(sdk_.CreateNamespace(ns, "jobs"));
+    BlobId shared{}, sibling{}, last{}, other{}, found{};
+    Ok(sdk_.CreateBlob({4096, ReplicaType::Replica, "jobs/1/a", {}, 1, 0, ns}, shared));
+    Ok(sdk_.HardLinkBlob(shared, "archive/a"));
+    Ok(sdk_.CreateBlob({4096, ReplicaType::Replica, "jobs/10/a", {}, 1, 0, ns}, sibling));
+    Ok(sdk_.HardLinkBlob(sibling, "jobs/1/b"));
+    Ok(sdk_.CreateBlob({4096, ReplicaType::Replica, "jobs/1/c", {}, 1, 0, ns}, last));
+    Ok(sdk_.CreateBlob({4096, ReplicaType::Replica, "jobs/1/a", {}, 1, 0, KYTESTORE_DEFAULT_NAMESPACE_ID}, other));
+
+    UnlinkOptions options;
+    options.page_size = 2;
+    options.max_pages = 1;
+    options.check_page = [] { return Status{KYTESTORE_CANCELLED, "lost lease"}; };
+    UnlinkResult first;
+    assert(sdk_.UnlinkBlobsByPrefix(ns, prefix, options, first).code == KYTESTORE_CANCELLED);
+    assert(!first.unlinked && !first.missing && !first.failed && first.next_after.empty());
+    options.check_page = {};
+    Ok(sdk_.UnlinkBlobsByPrefix(ns, prefix, options, first));
+    assert(first.unlinked == 2 && !first.missing && !first.failed && first.has_more && first.next_after == "jobs/1/b");
+
+    // A new binding at the exclusive cursor belongs to the next full scan.
+    Ok(sdk_.HardLinkBlob(shared, "jobs/1/b"));
+    options.after_name = first.next_after;
+    UnlinkResult result;
+    Ok(sdk_.UnlinkBlobsByPrefix(ns, prefix, options, result));
+    assert(result.unlinked == 1 && !result.missing && !result.failed && !result.has_more);
+    BlobStat stat;
+    assert(sdk_.StatBlob(last, stat).code == KYTESTORE_NOT_FOUND);
+
+    // Change the owner after listing. The stale unlink must leave the new binding intact.
+    options.after_name = {};
+    options.check_page = [&] {
+      Ok(sdk_.UnlinkBlob(shared, "jobs/1/b"));
+      return sdk_.HardLinkBlob(sibling, "jobs/1/b");
+    };
+    assert(sdk_.UnlinkBlobsByPrefix(ns, prefix, options, result).code == KYTESTORE_CONFLICT);
+    assert(!result.unlinked && !result.missing && result.failed == 1);
+    Ok(sdk_.LookupBlobId("jobs/1/b", found, ns));
+    assert(found.low == sibling.low);
+    options.check_page = [&] { return sdk_.UnlinkBlob(sibling, "jobs/1/b"); };
+    Ok(sdk_.UnlinkBlobsByPrefix(ns, prefix, options, result));
+    assert(!result.unlinked && result.missing == 1 && !result.failed);
+    Ok(sdk_.UnlinkBlobsByPrefix(ns, prefix, {}, result));
+    assert(!result.unlinked && !result.missing && !result.failed && !result.has_more);
+    // The callback owns the original string. A second page must still target the original prefix.
+    Ok(sdk_.HardLinkBlob(shared, "jobs/1/d"));
+    Ok(sdk_.HardLinkBlob(shared, "jobs/1/e"));
+    std::string changing(prefix);
+    options.page_size = 1;
+    options.max_pages = 0;
+    unsigned checks = 0;
+    options.check_page = [&]() -> Status {
+      changing[5] = '2';
+      ++checks;
+      return {};
+    };
+    Ok(sdk_.UnlinkBlobsByPrefix(ns, changing, options, result));
+    assert(checks == 2 && result.unlinked == 2 && !result.has_more);
+    Ok(sdk_.LookupBlobId("archive/a", found, ns));
+    assert(found.low == shared.low);
+    Ok(sdk_.LookupBlobId("jobs/10/a", found, ns));
+    assert(found.low == sibling.low);
+    Ok(sdk_.LookupBlobId("jobs/1/a", found, KYTESTORE_DEFAULT_NAMESPACE_ID));
+    assert(found.low == other.low);
+  }
+
   BlobId VerifyReplicaCounts() {
     BlobId mirror;
     BlobStat stat;

@@ -153,6 +153,38 @@ void CompletionSemantics() {
   assert(CompletionWait::Run(callback, reject).code == KYTESTORE_BUSY && observed.calls == 2);
 }
 
+void PrefixUnlinkValidation(Sdk& sdk, std::string_view longest, std::string_view oversized, std::string_view binary) {
+  UnlinkOptions opts;
+  UnlinkResult result;
+  const auto invalid = [&](uint16_t ns, std::string_view prefix) {
+    result = {1, 2, 3, "old", true};
+    assert(sdk.UnlinkBlobsByPrefix(ns, prefix, opts, result).code == KYTESTORE_INVALID_ARGUMENT);
+    assert(!result.unlinked && !result.missing && !result.failed && result.next_after.empty() && !result.has_more);
+  };
+  invalid(0, "p/");
+  for (auto name : {std::string_view{}, oversized, binary}) invalid(1, name);
+  for (auto cursor : {oversized, binary, std::string_view("ab")}) {
+    opts.after_name = cursor;
+    invalid(1, "a/");
+  }
+  opts = {};
+  opts.page_size = KYTESTORE_BLOB_NAME_PAGE_MAX + 1;
+  invalid(1, "p/");
+  opts.page_size = 0;
+  opts.concurrency = KYTESTORE_BLOB_MAX_UNLINK_CONCURRENCY + 1;
+  invalid(1, "p/");
+
+  opts.concurrency = KYTESTORE_BLOB_MAX_UNLINK_CONCURRENCY;
+  opts.check_page = []() -> Status {
+    assert(false && "list failure must not admit a page");
+    return {};
+  };
+  result.next_after = longest;
+  opts.after_name = result.next_after;
+  assert(sdk.UnlinkBlobsByPrefix(UINT16_MAX, longest, opts, result).code == KYTESTORE_UNAVAILABLE);
+  assert(result.has_more && result.next_after == longest && !result.failed && !result.unlinked && !result.missing);
+}
+
 void BlobNames() {
   Sdk sdk;
   const BlobId original{1, 2};
@@ -165,6 +197,7 @@ void BlobNames() {
   const std::string long_name(KYTESTORE_BLOB_NAME_MAX_BYTES + 1, 'x');
   const std::string_view longest(long_name.data(), KYTESTORE_BLOB_NAME_MAX_BYTES);
   const std::string_view with_nul("a\0b", 3);
+  PrefixUnlinkValidation(sdk, longest, long_name, with_nul);
   BlobCreateOptions options{4096, ReplicaType::Replica, longest};
   assert(sdk.CreateBlob(options, found).code == KYTESTORE_UNAVAILABLE);
   assert(sdk.LookupBlobId(longest, found).code == KYTESTORE_UNAVAILABLE);

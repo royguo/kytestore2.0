@@ -92,6 +92,24 @@ public final class BlobClient implements AutoCloseable {
     public record Page<T>(List<T> entries, boolean hasMore) {
         public Page { entries = List.copyOf(entries); }
     }
+    /**
+     * Up to 256 names per page and 64 concurrent unlinks. Zero selects 256 names, 8 concurrent unlinks
+     * or unlimited pages. The exclusive afterName must share the prefix or be BlobName.EMPTY to start.
+     */
+    public record UnlinkOptions(int pageSize, int concurrency, int maxPages, BlobName afterName) {
+        public static final UnlinkOptions DEFAULT = new UnlinkOptions(0, 0, 0, BlobName.EMPTY);
+        public UnlinkOptions {
+            Objects.requireNonNull(afterName);
+            if (pageSize < 0 || concurrency < 0 || maxPages < 0)
+                throw new IllegalArgumentException("Negative unlink option");
+        }
+    }
+    /**
+     * Per-call counts include completed unlinks, names already gone and failed unlinks. Check status even when
+     * failed is zero. On error, nextAfter stops before the first failure even if later unlinks succeeded.
+     */
+    public record UnlinkResult(BlobStatus status, long unlinked, long missing, long failed,
+                               BlobName nextAfter, boolean hasMore) {}
     public enum Mode { READ_ONLY, APPEND }
     public enum RenameMode { NO_REPLACE, REPLACE_EXISTING }
 
@@ -197,6 +215,22 @@ public final class BlobClient implements AutoCloseable {
     }
     public void unlink(BlobId id, BlobName name) {
         use(p -> { Native.unlink(p, id.high(), id.low(), name.nativeBytes()); return null; });
+    }
+    /** Unlink names matching a nonempty byte prefix in one explicit namespace, without a page limit. */
+    public UnlinkResult unlinkByPrefix(int namespaceId, BlobName prefix) {
+        return unlinkByPrefix(namespaceId, prefix, UnlinkOptions.DEFAULT);
+    }
+    /**
+     * Unlink matching names page by page. The last unlink retires the Blob. Native errors return partial
+     * progress in the result. To resume, pass nextAfter as afterName with the same namespace and prefix.
+     */
+    public UnlinkResult unlinkByPrefix(int namespaceId, BlobName prefix, UnlinkOptions options) {
+        long[] fields = new long[5];
+        byte[][] next = new byte[1][];
+        boolean more = use(p -> Native.unlinkByPrefix(p, namespaceId(namespaceId), prefix.nativeBytes(),
+            options.pageSize, options.concurrency, options.maxPages, options.afterName.nativeBytes(), fields, next));
+        return new UnlinkResult(new BlobStatus((int)fields[0], (int)fields[1]), fields[2], fields[3], fields[4],
+                                BlobName.ofBytes(next[0]), more);
     }
     public void delete(BlobId id) {
         use(p -> { Native.delete(p, id.high(), id.low()); return null; });

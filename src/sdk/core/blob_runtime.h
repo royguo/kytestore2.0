@@ -31,6 +31,8 @@ struct BlobRuntime : std::enable_shared_from_this<BlobRuntime> {
         sessions(directory, memory) {
     base.Grow(sizeof(BlobRuntime) + 1024 + 8 * options.rootserver_endpoints.size);
   }
+  Status UnlinkByPrefix(uint16_t ns, std::string_view prefix, const kytestore_blob_unlink_options_t& options,
+                        kytestore_blob_unlink_result_t& result);
   Status Truncate(BlobId, uint64_t end);
   Status FTruncate(BlobId, uint64_t before, uint64_t& first);
   void DeliverReleased(BlobId, kyte::meta::RangeRelease, BlobDirectory::Lease) noexcept;

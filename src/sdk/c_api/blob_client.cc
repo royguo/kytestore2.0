@@ -305,6 +305,30 @@ kytestore_blob_status_t kytestore_blob_unlink(kytestore_blob_client_t* client, k
       client, id, [&](auto& directory) { return directory.Remove(id, std::string_view(name.data, name.size)); });
 }
 
+kytestore_blob_status_t kytestore_blob_unlink_by_prefix(kytestore_blob_client_t* client, uint16_t ns,
+                                                        kytestore_blob_string_view_t prefix,
+                                                        const kytestore_blob_unlink_options_t* options,
+                                                        kytestore_blob_unlink_result_t* result) {
+  if (!result) return BlobClient::Invalid;
+  // The input cursor can point into the previous result. Publish progress only after all borrowed views expire.
+  kytestore_blob_unlink_result_t progress{};
+  const auto status = BlobClient::Guard([&]() -> kytestore_blob_status_t {
+    auto opts = options ? *options : kytestore_blob_unlink_options_t{};
+    if (!opts.page_size) opts.page_size = KYTESTORE_BLOB_NAME_PAGE_MAX;
+    if (!opts.concurrency) opts.concurrency = KYTESTORE_BLOB_DEFAULT_UNLINK_CONCURRENCY;
+    if (!ns || !BlobValidation::ValidName(prefix) || opts.concurrency > KYTESTORE_BLOB_MAX_UNLINK_CONCURRENCY ||
+        (opts.after_name.size && !BlobValidation::ValidName(opts.after_name)))
+      return BlobClient::Invalid;
+    const std::string_view p(prefix.data, prefix.size);
+    const std::string_view after(opts.after_name.data ? opts.after_name.data : "", opts.after_name.size);
+    if (!BlobValidation::ValidListing(p, after, opts.page_size)) return BlobClient::Invalid;
+    if (!client) return BlobClient::Closed;
+    return BlobClient::Public(client->runtime->UnlinkByPrefix(ns, p, opts, progress));
+  });
+  *result = progress;
+  return status;
+}
+
 kytestore_blob_status_t kytestore_blob_list_names(kytestore_blob_client_t* client, kytestore_blob_id_t id,
                                                   kytestore_blob_string_view_t after_name, uint32_t limit,
                                                   kytestore_blob_name_entry_t* names, uint32_t* count,
@@ -359,15 +383,8 @@ kytestore_blob_status_t kytestore_blob_list_in_namespace(kytestore_blob_client_t
     kytestore::memory::InstanceBudget::Lease retained(client->runtime->memory);
     auto& directory = client->runtime->directory;
     const auto ns = kytestore::ResolveNamespaceId(namespace_id);
-    auto s =
-        directory.RequestRetained(retained, kyte::protocol::MetaIoWire::Op::ListBlobs, {}, page, p, cursor, limit, ns);
+    auto s = directory.ListBindings(ns, p, cursor, limit, page, retained);
     if (!s.ok()) return BlobClient::Public(s);
-    if (page.entries.size() > limit || (page.has_more && page.entries.size() != limit))
-      return {KYTESTORE_PROTOCOL_ERROR, 0};
-    for (const auto& e : page.entries)
-      if (!e.name.starts_with(p) || e.name <= cursor || !directory.Matches(e.id) ||
-          !BlobValidation::InNamespace(e.id, ns))
-        return {KYTESTORE_PROTOCOL_ERROR, 0};
     for (size_t i = 0; i < page.entries.size(); ++i) {
       const auto& e = page.entries[i];
       entries[i].id = e.id;

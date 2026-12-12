@@ -51,6 +51,8 @@ blob_tool namespace-list
 
 The first `list` reads namespace 42. The second reads only `default`. An empty prefix lists every live binding in the selected namespace. `namespace-list` shows the ID, current name, soft-deletion flag and description. Renaming preserves the ID. Soft deletion preserves the namespace, its existing Blobs and the ability to create a late Blob using its ID. [Namespace usage and cluster topology](docs/guides/blob-namespaces.md)
 
+To [unlink names by prefix](docs/guides/blob-namespaces.md#unlink-names-by-prefix), pause writers and supply an explicit namespace ID and a nonempty prefix. The Blob SDK preserves aliases outside that prefix and reports partial progress.
+
 ## Benchmarks
 
 The local MetaStore comparison runs the same MetaServer operations on PostgreSQL and FoundationDB. The measurements include Blob creation, map reads, writer publication and Seal processing. [Single-host measurements](docs/benchmarks/single/2026-12-06-metastore.md)

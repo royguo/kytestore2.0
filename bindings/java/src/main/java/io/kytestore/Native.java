@@ -19,6 +19,8 @@ final class Native {
     static native void link(long client, long high, long low, byte[] name);
     static native void rename(long client, long high, long low, byte[] oldName, byte[] newName, boolean replace);
     static native void unlink(long client, long high, long low, byte[] name);
+    static native boolean unlinkByPrefix(long client, int namespaceId, byte[] prefix, int pageSize, int concurrency,
+                                         int maxPages, byte[] afterName, long[] fields, byte[][] nextAfter);
     static native boolean list(long client, int namespaceId, long high, long low, byte[] prefix, byte[] after, byte[][] names, long[] ids);
     static native void createNamespace(long client, int id, byte[] name, byte[] description);
     static native void renameNamespace(long client, int id, byte[] name);
