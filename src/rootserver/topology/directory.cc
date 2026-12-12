@@ -69,10 +69,11 @@ Result Directory::Apply(Rows& rows, uint64_t now, const Request& r, Reply& out) 
   const auto members = rows.Scan("m", "n", kMaxMembers + 1);
   if (members.size() > kMaxMembers) return {Code::kCorruption, "too many member rows"};
   for (const auto& [key, bytes] : members) {
-    if (!RecordCodec::Load(bytes, record) || record.member.shard_id >= r.shards || record.member.sdk_id > last)
+    if (!RecordCodec::Load(bytes, record) || key != MemberKey(record.member.sdk_id) ||
+        record.member.shard_id >= r.shards || record.member.sdk_id > last)
       return {Code::kCorruption, "invalid topology member"};
     if (record.expires_us <= now) {
-      if (r.op == Op::Join) rows.Erase(MemberKey(record.member.sdk_id));
+      if (r.op == Op::Join) rows.Erase(key);
       continue;
     }
     ++live;

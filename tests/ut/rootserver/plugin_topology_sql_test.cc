@@ -64,6 +64,28 @@ class Catalog {
   std::mutex mutex_;
   std::map<std::string, std::string> work_, rows_;
 };
+static void MisplacedMember(Catalog& db, SqlRootStore& first, SqlRootStore& second) {
+  using namespace kyte::root::topology;
+  Request member{Op::Join, 42, 1, "misplaced-member", 2, std::string(32, 'a'), {0, 1, 8123, 0, 0}, 100};
+  topology::Reply out;
+  assert(first.PluginTopology(member, out).ok() && out.member.sdk_id == 1);
+  member.incarnation.assign(32, 'b');
+  ++member.member.port;
+  assert(second.PluginTopology(member, out).ok() && out.member.sdk_id == 2);
+
+  // A valid but misplaced expired value in row 1 must never authorize deletion of live row 2.
+  Record expired{out.member, member.incarnation, 1, db.now.load(), 0};
+  db.Damage(Directory::Prefix(member) + "m00000000000000000001", RecordCodec::Store(expired));
+  auto request = member;
+  request.op = Op::List;
+  const auto list = first.PluginTopology(request, out);
+  request.op = Op::Join;
+  request.incarnation.assign(32, 'c');
+  ++request.member.port;
+  const auto join = first.PluginTopology(request, out);
+  assert(second.PluginTopology(member, out).ok() && out.member.sdk_id == 2);
+  assert(list.code == Code::kCorruption && join.code == Code::kCorruption);
+}
 static void ResourceFaults(Catalog& db, SqlRootStore& first, SqlRootStore& second) {
   using namespace kyte::root::resources;
   Request read{42, 1, "resource-faults"};
@@ -102,6 +124,7 @@ void Run() {
   postgres_peer::Peer peer([&](auto q, const auto& p) { return db.Answer(q, p); }, 2);
   SqlRootStore a(peer.Options(), 42), b(peer.Options(), 42);
   PluginTopologyContract(a, b);
+  MisplacedMember(db, a, b);
   ResourceTopologyContract(a, b);
   ResourceFaults(db, a, b);
   topology::Request r{};
