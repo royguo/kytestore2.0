@@ -106,6 +106,10 @@ class FdbBatch final : public Transaction {
     }
     out = IdRange::After(it->second, count, kind == IdKind::Blob ? kytestore::kMaxBlobSequence : UINT64_MAX);
     if (!out.remaining) return {KYTESTORE_METADATA_LIMIT_EXCEEDED, "ID sequence exhausted"};
+    if (kind == IdKind::Blob && FoundBlobOverlap(it->second + 1, out.last)) {
+      out = {};
+      return {KYTESTORE_CORRUPTION, "FDB Blob reservation overlaps an existing Blob or alias"};
+    }
     it->second = out.last;
     return {};
   }
@@ -153,13 +157,20 @@ class FdbBatch final : public Transaction {
     hint(Table::Group, candidate);
   }
 
+  struct BlobGap {
+    uint64_t first;  // First full Blob ID probed at the native read version.
+    uint64_t last;   // Inclusive end before either table's next owner. Less than first on a hit.
+    bool Contains(uint64_t id) const { return first <= id && id <= last; }
+  };
+
   struct CreateBoundary {
-    int64_t version;        // Exact native snapshot shared by the two selectors.
+    int64_t version;        // Exact native snapshot shared by all selectors.
+    BlobGap ids;            // No Blob or alias owner within this interval at version.
     std::string last;       // Highest sequence suffix for this issuer, empty when it has no receipts.
     std::string next_name;  // First occupied name at or above the probe, empty at namespace end.
   };
 
-  CreateBoundary ReadCreateBoundary(uint64_t issuer, const StoreKey& name) const {
+  CreateBoundary ReadCreateBoundary(uint64_t issuer, const StoreKey& name, uint64_t id) const {
     const auto begin = prefix_ + char(1) + RowCodec::Key({Table::Operation, 0, issuer});
     const auto end = Database::End(begin);
     const auto names = prefix_ + char(1) + RowCodec::Key({Table::Name, name.owner});
@@ -169,6 +180,7 @@ class FdbBatch final : public Transaction {
                 fdb_future_destroy);
     Future next(fdb_transaction_get_key(tx_, FDB_KEYSEL_FIRST_GREATER_OR_EQUAL(Bytes(probe), probe.size()), true),
                 fdb_future_destroy);
+    const auto occupied = NextBlobOwner(id);
     Wait(version.get(), &IoCounters::range_ns);
     int64_t read_version;
     CheckFdb(fdb_future_get_int64(version.get(), &read_version));
@@ -181,7 +193,9 @@ class FdbBatch final : public Transaction {
       const auto suffix = successor.substr(names.size());
       upper = suffix.size() <= KYTESTORE_BLOB_NAME_MAX_BYTES ? suffix : std::string_view(name.name);
     }
-    return {read_version, receipt.starts_with(begin) ? std::string(receipt.substr(begin.size())) : std::string{},
+    return {read_version,
+            {id, occupied ? *occupied - 1 : UINT64_MAX},
+            receipt.starts_with(begin) ? std::string(receipt.substr(begin.size())) : std::string{},
             std::move(upper)};
   }
 
@@ -224,8 +238,17 @@ class FdbBatch final : public Transaction {
     Database::Protect(tx_, key);
   }
 
+  // Fence only this candidate. A different alias name for the same owner also prevents reuse.
+  void ProtectBlobOwner(uint64_t id) const {
+    Protect(RowCodec::Key({Table::Blob, id}));
+    const auto begin = prefix_ + char(1) + RowCodec::Key({Table::Alias, id});
+    const auto end = Database::End(begin);
+    CheckFdb(fdb_transaction_add_conflict_range(tx_, Bytes(begin), begin.size(), Bytes(end), end.size(),
+                                                FDB_CONFLICT_RANGE_TYPE_READ));
+  }
+
   void InsertBlob(const BlobCreateRows& rows, bool certified) {
-    // A complete absence proof carries the same old-receipt information as the two native point reads.
+    // The receipt was absent at the pinned read version. No prior receipt parts need cleanup.
     if (certified) reads_.try_emplace(rows.operation.first, std::nullopt);
     for (auto* row : {&rows.operation, &rows.name, &rows.blob, &rows.alias}) Put(row->first, row->second);
   }
@@ -281,7 +304,16 @@ class FdbBatch final : public Transaction {
 
   void InsertNew(StorePage rows) override {
     std::vector<StoreKey> keys;
-    for (const auto& [key, row] : rows) keys.push_back(key);
+    for (const auto& [key, row] : rows) {
+      // Create retries resolve the receipt and name first. An orphan with another name would
+      // escape the generic exact-key check, so validate the full owner at this fresh version.
+      if (key.table == Table::Blob) {
+        if (NextBlobOwner(key.owner) == key.owner)
+          throw StoreFailure{{KYTESTORE_CORRUPTION, "FDB Blob ID already occupied"}, int(key.table), key.owner};
+        ProtectBlobOwner(key.owner);
+      }
+      keys.push_back(key);
+    }
     Prefetch(keys);
     Transaction::InsertNew(std::move(rows));
   }
@@ -447,6 +479,48 @@ class FdbBatch final : public Transaction {
   }
 
  private:
+  // Seek both ordered keyspaces concurrently. Snapshot selectors never fence the intervening
+  // keys, which may belong to other live MS grants. Create fences its exact owner at commit.
+  std::optional<uint64_t> NextBlobOwner(uint64_t first) const {
+    const auto root = prefix_ + char(1);
+    const auto seek = [&](Table table) {
+      const auto key = root + RowCodec::Key({table, first});
+      return Future(fdb_transaction_get_key(tx_, FDB_KEYSEL_FIRST_GREATER_OR_EQUAL(Bytes(key), key.size()), true),
+                    fdb_future_destroy);
+    };
+    auto blob = seek(Table::Blob);
+    auto alias = seek(Table::Alias);
+    std::optional<uint64_t> next;
+    const auto consider = [&](Table table, const Future& result) {
+      const auto key = KeyView(result.get());
+      if (!key.starts_with(root + static_cast<char>(table))) return;
+      const auto owner = RowCodec::ReadKey(key.substr(root.size())).owner;
+      if (!next || owner < *next) next = owner;
+    };
+    consider(Table::Blob, blob);
+    consider(Table::Alias, alias);
+    return next;
+  }
+
+  // Fail early on a visible overlap. All ID kinds share one refill worker, so bound the
+  // number of sequential seeks even with 65,535 populated namespaces. A miss here never
+  // certifies a grant. Create must check and fence each full ID, including unvisited owners.
+  bool FoundBlobOverlap(uint64_t first, uint64_t last) const {
+    constexpr unsigned kProbeLimit = 8;
+    constexpr auto mask = kytestore::kMaxBlobSequence;
+    uint64_t ns = KYTESTORE_DEFAULT_NAMESPACE_ID;
+    for (unsigned i = 0; i < kProbeLimit && ns <= UINT16_MAX; ++i) {
+      const auto owner = NextBlobOwner((ns << KYTESTORE_BLOB_SEQUENCE_BITS) | first);
+      if (!owner) break;
+      const auto sequence = *owner & mask;
+      if (sequence >= first && sequence <= last) return true;
+      // A lower sequence is in a later namespace. Seek its first candidate, skipping empty
+      // namespaces. A higher sequence already rules out the rest of that namespace.
+      ns = (*owner >> KYTESTORE_BLOB_SEQUENCE_BITS) + (sequence > last);
+    }
+    return false;
+  }
+
   StoreRow DecodeRow(const StoreKey& key, std::string_view encoded, std::string_view root) const {
     if (key.table != Table::Operation || !ReceiptLayout::IsManifest(root))
       return RowCodec::Decode(cluster_id_, encoded, root);
