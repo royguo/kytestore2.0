@@ -30,7 +30,7 @@ class Bucket {
 
  private:
   Status CheckData(Status);
-  Status Reopen(bool replace);
+  Status Reopen();
   using Clock = std::chrono::steady_clock;
   Clock::time_point next_delete_flush_{};  // Coalesce requests to persist cold deletes on the shard thread.
   KiteCacheOptions options_;          // This bucket's share of total capacity and the common local engine settings.

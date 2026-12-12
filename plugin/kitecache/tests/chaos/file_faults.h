@@ -28,6 +28,10 @@ ShardIo ShardCounters();
 
 // Count outbound attempts, including failed calls, independently of TCP connection reuse.
 uint64_t PeerCalls();
+// Inject failures on one SST in this single-writer test process. Inputs fail only on large reads.
+enum class SstFault { kOutputCrc, kOutputBytes, kInputCrc };
+void FailSstReads(uint64_t blob_low, SstFault mode);
+uint64_t SstReadErrors();
 // Arms one fault in a file transfer, publication or forwarded call from this test process.
 bool ArmFileFault(std::string_view name);
 bool WaitForBlockedSync();

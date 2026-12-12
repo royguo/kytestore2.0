@@ -33,7 +33,7 @@ Status Bucket::CheckData(Status s) {
     std::fprintf(stderr, "kitecache quarantine lease=%s reason=%s\n", ownership_.Resource().c_str(), s.message.c_str());
     publisher_.Quarantine();
   }
-  if (publisher_.Damaged()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending", s.code};
+  if (publisher_.RecoveryPending()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending", s.code};
   return s;
 }
 
@@ -41,7 +41,7 @@ Status Bucket::Apply(Operation op, std::string_view key, std::string_view value,
                      Reclaimed* victims) {
   std::lock_guard lock(local_);
   if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
-  if (retry_restore_ || publisher_.Damaged()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending"};
+  if (retry_restore_ || publisher_.RecoveryPending()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending"};
   try {
     Status s;
     if (!store_) {
@@ -84,7 +84,7 @@ Status Bucket::Apply(Operation op, std::string_view key, std::string_view value,
 
 Status Bucket::Maintain(std::atomic<bool>& canceled, EvictionVisit& visit) try {
   std::lock_guard lock(local_);
-  if (!store_ || canceled || !ownership_.Live() || publisher_.Damaged()) return {};
+  if (!store_ || canceled || !ownership_.Live() || publisher_.RecoveryPending()) return {};
   visit.visited = true;
   auto s = store_->Sweep(options_.eviction, visit.removed);
   if (!s.ok()) return CheckData(std::move(s));
@@ -103,7 +103,7 @@ Status Bucket::Maintain(std::atomic<bool>& canceled, EvictionVisit& visit) try {
 Status Bucket::Usage(BucketUsage& result) {
   std::lock_guard lock(local_);
   if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
-  if (retry_restore_ || publisher_.Damaged()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending"};
+  if (retry_restore_ || publisher_.RecoveryPending()) return {KYTESTORE_UNAVAILABLE, "bucket recovery pending"};
   BucketUsage next;
   if (store_) {
     auto s = store_->UserWrittenBytes(next.user_written_bytes);
@@ -121,12 +121,12 @@ void Bucket::Collect() {
   {
     // The control thread serializes collection and replacement. Lazy creation takes local_.
     std::lock_guard lock(local_);
-    if (!store_ || publisher_.Damaged()) return;
+    if (!store_ || publisher_.RecoveryPending()) return;
   }
   publisher_.Collect();
 }
 
-Status Bucket::Reopen(bool replace) {
+Status Bucket::Reopen() {
   // Drain only this bucket. Quarantine stays set across failed attempts, so a racing Put cannot
   // bootstrap an unpublished empty DB. Other buckets retain their RocksDB handles and shard fence.
   std::unique_ptr<BucketStore> old;
@@ -136,6 +136,7 @@ Status Bucket::Reopen(bool replace) {
   }
   old.reset();  // Join compaction and release file readers outside the foreground mutex.
   if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
+  const bool replace = publisher_.BeginRecovery();
   std::unique_ptr<BucketStore> next;
   auto s = publisher_.Open(options_, resources_, replace, next);
   if (!s.ok()) return s;
@@ -150,11 +151,12 @@ Status Bucket::Reopen(bool replace) {
 }
 
 Status Bucket::Flush(bool manual) try {
-  if (retry_restore_) return Reopen(false);
+  if (retry_restore_) return Reopen();
   if (!manual && !publisher_.Pending()) return {};
-  if (publisher_.Damaged()) {
-    auto s = Reopen(true);
-    if (s.ok() && manual) return {KYTESTORE_CORRUPTION, "replaced damaged bucket during flush"};
+  if (publisher_.RecoveryPending()) {
+    auto s = Reopen();
+    if (s.ok() && manual)
+      return {KYTESTORE_CORRUPTION, "recovered bucket during flush, unpublished writes may be lost"};
     return s;
   }
   BucketStore* db;

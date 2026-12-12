@@ -88,7 +88,7 @@ Status BlobFileSystem::Install(const std::string& name, const std::shared_ptr<Na
   return {};
 }
 
-Status BlobFileSystem::Restore(const std::string& name, FileDirectory::Entry ref) {
+Status BlobFileSystem::Restore(const std::string& name, FileDirectory::Entry ref, const FailedRead& check) {
   auto file = std::make_shared<NativeFile>();
   file->ref = ref;
   auto s = Reserve(name, *file);
@@ -99,7 +99,15 @@ Status BlobFileSystem::Restore(const std::string& name, FileDirectory::Entry ref
   // Streaming creation reserves an upper bound. Only the published EOF includes aligned EC padding.
   if (stat.first_valid_offset || stat.used_size_bytes != StoredLength(ref.bytes, ref.policy))
     return {KYTESTORE_CORRUPTION, "invalid remote file length"};
-  return Install(name, file);
+  s = Install(name, file);
+  if (!s.ok() || !check.length || check.id.high != file->id.high || check.id.low != file->id.low) return s;
+  // Stat cannot detect a missing chunk behind a healthy binding. Re-read just the failing fragment
+  // on a fresh handle. Publisher confirms permanent loss with a second independent restore.
+  std::string scratch(check.length, '\0');
+  size_t read = 0;
+  s = file->reader.PRead(check.offset, scratch.data(), scratch.size(), read);
+  if (s.ok() && read != check.length) return {KYTESTORE_CORRUPTION, "truncated published input"};
+  return s;
 }
 
 std::shared_ptr<NativeFile> BlobFileSystem::Find(const std::string& name) {

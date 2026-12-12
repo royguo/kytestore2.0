@@ -10,9 +10,10 @@ namespace kytestore::kitecache {
 // Remote objects are immutable. A private name is pinned before CreateBlob, through the last read
 // handle, independently of whether a MANIFEST has referenced it yet.
 struct ObjectPins {
-  std::mutex mutex;                       // Protects names only, never held during a Blob RPC.
+  std::mutex mutex;                       // Protects names and the failed range, never held during a Blob RPC.
   std::unordered_set<std::string> names;  // In-flight outputs, engine-visible files and outstanding readers.
-  std::atomic<bool> retired{false};       // Ask the publisher for another GC pass when the last reference leaves.
+  FailedRead failed;                 // First confirmed read error for this engine. Never pins a reader or its Blob.
+  std::atomic<bool> retired{false};  // Ask the publisher for another GC pass when the last reference leaves.
 };
 
 struct NativeFile {
@@ -34,7 +35,11 @@ class BlobFileSystem final : public engine::FileSystemWrapper {
  public:
   BlobFileSystem(const Sdk&, BlobCreateOptions, std::string prefix);
   const char* Name() const override { return "KiteCache"; }
-  Status Restore(const std::string& name, FileDirectory::Entry ref);
+  FailedRead LastFailure() const {
+    std::lock_guard lock(pins_->mutex);
+    return pins_->failed;
+  }
+  Status Restore(const std::string& name, FileDirectory::Entry ref, const FailedRead& check);
   Status Describe(const std::string& name, uint64_t bytes, FileDirectory::Entry& ref);
   std::string ObjectPath(std::string_view name, const FileDirectory::Entry& ref) const;
   BlobCreateOptions Layout(bool policy) const;

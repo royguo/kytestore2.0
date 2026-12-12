@@ -14,8 +14,10 @@ class Publisher {
   void Collect() noexcept;
   NamespaceUsage Usage() const { return files_.Usage(); }
   bool Pending();
-  bool Damaged() const;
+  bool RecoveryPending() const;
   void Quarantine();
+  // After draining the engine, return true only if an empty replacement is already required.
+  bool BeginRecovery();
   void Restored();
   void RequestFlush();
 
@@ -25,6 +27,7 @@ class Publisher {
   const uint32_t bucket_;                 // Persistent head slot, independent of the current shard.
   Ownership& ownership_;                  // Current grant. Renewals run independently of transfers.
   bool collect_ = false;                  // Under the control lock. Coalesce cleanup across several published heads.
+  FailedRead check_;                      // Failed immutable range retained across retries of the same published head.
   RemoteFiles files_;                     // Last confirmed directory and immutable objects.
 };
 }  // namespace kytestore::kitecache

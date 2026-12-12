@@ -27,11 +27,20 @@ struct FileDirectory {
   Status Decode(std::string_view identity, std::string_view bytes);
 };
 
+// A failed compaction may have read either a published input or its own new output. Only a matching
+// immutable Blob in the restored directory warrants a probe. Native file numbers can be reused.
+struct FailedRead {
+  BlobId id{};          // Exact immutable object, including the namespace and issuer.
+  uint64_t offset = 0;  // Start of the failed fragment within the file.
+  size_t length = 0;    // Zero if RocksDB reported corruption without a failed Blob read.
+};
+
 // Only the shard controller reads or replaces the published directory. The filesystem serves engine threads.
 class RemoteFiles {
  public:
   RemoteFiles(const Sdk& sdk, const KiteCacheOptions& options, std::string identity, uint32_t bucket);
-  Status Prepare(BucketStore& store, BlobId head = {});
+  FailedRead LastFailure() const;
+  Status Prepare(BucketStore& store, BlobId head = {}, const FailedRead& check = {});
   Status Publish(BucketStore& store, Ownership& ownership, bool replace = false);
   NamespaceUsage Usage() const;
   bool Retired() const;
