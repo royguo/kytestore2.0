@@ -4,15 +4,17 @@
 
 namespace kytestore::cache {
 // The shard serializes recovery, manual barriers, native publications and GC on its control mutex.
-// The local KV mutex is never held during remote IO.
+// Publication does not hold the KV mutex while waiting for a flush or a head update.
 class Publisher {
  public:
-  Publisher(const Sdk&, const Options&, const std::string& identity, uint32_t bucket, Ownership&);
-  Status Open(const Options&, const BucketMemory&, bool clean, std::unique_ptr<BucketStore>&);
+  Publisher(const Sdk&, const Options&, const std::string& identity, uint32_t bucket, Ownership&,
+            const BucketResources&);
+  Status Open(const Options&, const BucketResources&, bool clean, std::unique_ptr<BucketStore>&);
   Status Publish(BucketStore&, std::mutex& local, bool manual);
   void Collect() noexcept;
+  NamespaceUsage Usage() const { return files_.Usage(); }
   bool Pending();
-  void Schedule();
+  void RequestFlush();
 
  private:
   class Events;

@@ -11,7 +11,6 @@ struct Cache::Instance {
   PluginTopology topology;       // Provides namespace- and instance-scoped snapshots to the owner.
   std::unique_ptr<Shard> shard;  // Owns the local serving set and lease.
   PeerConnection peer;           // Destroyed before the shard, after its last callback returns.
-  uint32_t bucket_count = 0;     // Valid bucket IDs are in [0, bucket_count).
   BlobId descriptor{};           // Immutable MS-published cache configuration.
 };
 Cache::Cache() = default;
@@ -30,10 +29,8 @@ Status Cache::GetEvictionStats(EvictionStats& stats) const {
   stats = instance_->shard->Stats();
   return {};
 }
-Status Cache::GetBucketUsage(uint32_t bucket_id, BucketUsage&) const {
-  if (!instance_) return {KYTESTORE_CLOSED};
-  if (bucket_id >= instance_->bucket_count) return {KYTESTORE_OUT_OF_RANGE};
-  return {KYTESTORE_UNSUPPORTED};
+Status Cache::GetBucketUsage(uint32_t bucket_id, BucketUsage& usage) const {
+  return instance_ ? instance_->shard->Usage(bucket_id, usage) : Status{KYTESTORE_CLOSED};
 }
 Status Cache::Initialize(const Sdk& sdk, const Options& requested) try {
   if (instance_) return {KYTESTORE_ALREADY_EXISTS, "cache handle is already open"};
@@ -44,7 +41,6 @@ Status Cache::Initialize(const Sdk& sdk, const Options& requested) try {
   auto next = std::make_unique<Instance>(sdk, scope);
   s = Descriptor(sdk, scope, o).Open(next->descriptor);
   if (!s.ok()) return s;
-  next->bucket_count = o.bucket_count;
   // Only peers that agree on the namespace configuration may join this instance.
   std::string identity;
   s = FormatBlobId(next->descriptor, identity);

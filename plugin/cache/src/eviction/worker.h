@@ -41,7 +41,7 @@ class EvictionWorker {
   std::condition_variable wake_;      // Interrupts the interval for admission or retirement.
   std::deque<Request*> queue_;        // FIFO of blocked callers, never retained across a handoff.
   EvictionStats stats_;               // Accumulated over successive local writer grants.
-  std::atomic<bool> canceled_{true};  // Also passed to RocksDB to interrupt manual compaction.
+  std::atomic<bool> canceled_{true};  // Stops new sweeps and queued admissions during retirement.
   std::thread thread_;                // Absent while the SDK is a reader, standby or empty owner.
 };
 }  // namespace kytestore::cache

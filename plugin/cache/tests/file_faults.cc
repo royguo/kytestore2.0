@@ -29,7 +29,8 @@ enum class Fault {
   Unavailable,
   Busy,
   RepeatedBusy,
-  LostAppend
+  LostAppend,
+  LostSecondAppend
 };
 static std::atomic<Fault> fault{Fault::None};
 
@@ -75,6 +76,8 @@ bool ArmFileFault(std::string_view name) {
     fault = Fault::Busy;
   else if (name == "busy-twice")
     fault = Fault::RepeatedBusy;
+  else if (name == "lost-second-append")
+    fault = Fault::LostSecondAppend;
   else if (name == "lost-append")
     fault = Fault::LostAppend;
   else if (name == "unavailable")
@@ -84,6 +87,8 @@ bool ArmFileFault(std::string_view name) {
   return true;
 }
 // Only the test executable wraps the installed public ABI. The real MS and Blob IO remain on the path.
+static std::atomic<uint64_t> read_bytes{0}, appends{0}, syncs{0};
+Transfers TransferCounters() { return {read_bytes.load(), appends.load(), syncs.load()}; }
 static thread_local ForegroundIo io;
 ForegroundIo TakeForegroundIo() { return std::exchange(io, {}); }
 
@@ -122,6 +127,7 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_append_with_timeout(kyt
                                                                              uint32_t timeout,
                                                                              kytestore_blob_completion_t done) {
   ++io.appends;
+  ++appends;
   // Lose a successful Append response, so replay on the original handle would duplicate real data.
   auto s = __real_kytestore_blob_append_with_timeout(handle, data, length, result, timeout, done);
   if (!s.code) {
@@ -129,6 +135,9 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_append_with_timeout(kyt
     if (fault.compare_exchange_strong(mode, Fault::Busy)) return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_BUSY};
     mode = Fault::Busy;
     if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_BUSY};
+    mode = Fault::LostSecondAppend;
+    if (result->offset && fault.compare_exchange_strong(mode, Fault::None))
+      return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_IO_ERROR};
     mode = Fault::LostAppend;
     if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_IO_ERROR};
   }
@@ -140,6 +149,7 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_pread_with_timeout(kyte
                                                                             size_t* bytes, uint32_t timeout,
                                                                             kytestore_blob_completion_t done) {
   ++io.reads;
+  read_bytes += length;
   return __real_kytestore_blob_pread_with_timeout(handle, offset, buf, length, bytes, timeout, done);
 }
 static std::atomic<uint64_t> grants{0}, renewals{0}, bindings{0}, releases{0};
@@ -198,9 +208,8 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease(kytestore_
 extern "C" decltype(kytestore_blob_sync) __real_kytestore_blob_sync;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_sync(kytestore_blob_handle_t* handle, uint64_t* end) {
   ++io.syncs;
-  Fault mode = Fault::Full;
-  if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_NO_SPACE, 0};
-  mode = Fault::BlockSync;
+  ++syncs;
+  Fault mode = Fault::BlockSync;
   if (fault.compare_exchange_strong(mode, Fault::None)) {
     std::unique_lock lock(gate);
     blocked = true;
@@ -208,6 +217,9 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_sync(kytestore_blob_han
     if (!changed.wait_for(lock, std::chrono::seconds(8), [] { return !blocked; }))
       return {KYTESTORE_DEADLINE_EXCEEDED, 0};
   }
+  // A paused native job can fail this exact Sync after the test inspects its private output.
+  mode = Fault::Full;
+  if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_NO_SPACE, 0};
   mode = Fault::SlowSync;
   if (fault.compare_exchange_strong(mode, Fault::None)) std::this_thread::sleep_for(std::chrono::milliseconds(1400));
   return __real_kytestore_blob_sync(handle, end);

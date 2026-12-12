@@ -34,6 +34,18 @@ def exercise_data_plane(start, cluster, new_namespace):
     ok = ("status", 0)
     # Ordered foreground counters: InspectLease, PRead, Append, Sync, ChangeLease and topology List.
     local = ("io", 0, 0, 0, 0, 0, 0)
+    control = ("io", 0, 0, 1, 1, 1, 0)
+
+    def reads_only(counts, minimum=0):
+        assert counts[2] >= minimum and counts[:2] == local[:2] and counts[3:] == local[3:], counts
+
+    def flush_files(c, appends, syncs):
+        # The foreground publishes just the directory. Native writers execute on RocksDB threads.
+        before = c.ask("transfers")
+        assert c.ask("flush") == ok and c.ask("io") == control
+        after = c.ask("transfers")
+        assert (after[2] - before[2], after[3] - before[3]) == (appends, syncs), (before, after)
+
     io_ns = new_namespace()
     probe = client(ns=io_ns)
     assert probe.ask("exist warm") == ("exist", 0, 0)
@@ -44,23 +56,27 @@ def exercise_data_plane(start, cluster, new_namespace):
         assert probe.ask(command) == expected
         counts = probe.ask("io")
         assert counts == local, (command, counts)
-    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 0, 0, 3, 3, 1, 0)
+    # Keep deletion density below the early compaction trigger for precise transfer counts.
+    for i in range(8):
+        assert probe.ask(f"put inline-{i} 42") == ok
+    flush_files(probe, 3, 3)
     assert probe.ask("flush") == ok and probe.ask("io") == local
     assert probe.ask("bulk-put big") == ("bulk", 0, 1)
-    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 0, 0, 4, 4, 1, 0)
+    flush_files(probe, 4, 4)
     deadline = time.monotonic() + 6
     while (files := probe.ask("files")) != ("files", 4, 1, 1):
         assert files[:3] == ("files", 4, 1) and files[3] > 1 and time.monotonic() < deadline, files
         time.sleep(0.02)
     assert probe.ask("get a") == ("get", 0, 1)
-    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 0, 0, 2, 2, 1, 0)
+    flush_files(probe, 2, 2)
     probe.close()
     probe = client(ns=io_ns, threshold=0, memtable=1 << 20, memory=8 << 20)
+    assert probe.ask("transfers")[1] < 128 << 10  # Recovery reads metadata, never downloads the value.
     assert probe.ask("bulk-get big") == ("bulk", 0, 1)
-    assert probe.ask("io") == local
+    reads_only(probe.ask("io"), 1)
     assert probe.ask("bulk-get big") == ("bulk", 0, 1) and probe.ask("io") == local
     probe.close()
-    print("PASS foreground API I/O counts, native value files, policy-only upload and cold recovery", flush=True)
+    print("PASS foreground API I/O counts, direct Blob files, policy-only output and lazy cold recovery", flush=True)
 
     # A 3 MiB value produces four fragments including the BlobDB header and footer. The AW tail must
     # regain its native size on restore. Only the two SSTs, one value file and directory need a Sync.
@@ -68,11 +84,13 @@ def exercise_data_plane(start, cluster, new_namespace):
     size = (3 << 20) + 7
     multi = client(**parts)
     assert multi.ask(f"bulk-put large {size}") == ("bulk", 0, 1)
-    assert multi.ask("flush") == ok and multi.ask("io") == ("io", 0, 0, 7, 4, 1, 0)
+    flush_files(multi, 7, 4)
     multi.close()
     multi = client(**parts)
+    assert multi.ask("transfers")[1] < 128 << 10
     assert multi.ask(f"bulk-get large {size}") == ("bulk", 0, 1)
-    assert multi.ask("io") == local
+    reads_only(multi.ask("io"), 4)
+    assert multi.ask(f"bulk-get large {size}") == ("bulk", 0, 1) and multi.ask("io") == local
     multi.close()
     print("PASS multi-fragment aligned EC value round trip and exact transfer counts", flush=True)
 
@@ -96,22 +114,33 @@ def exercise_data_plane(start, cluster, new_namespace):
         c.close()
     print("PASS replica and EC file protection, conflict detection, restoration and BlobDB file cleanup", flush=True)
 
-    busy_ns = new_namespace()
-    busy = client(ns=busy_ns)
-    assert busy.ask("put buffered 1") == ok
-    empty_head = busy.ask("head")
-    for fault, code in (("busy-twice", 8), ("lost-append", 11)):
+    for fault, code in (("busy-twice", 8), ("lost-append", 11), ("lost-second-append", 11), ("busy", 0)):
+        busy_ns = new_namespace()
+        busy = client(ns=busy_ns, cap=4 << 20)
+        large = fault == "lost-second-append"
+        if large:
+            assert busy.ask(f"bulk-put buffered {size}") == ("bulk", 0, 1)
+        else:
+            assert busy.ask("put buffered 1") == ok
+        empty_head = busy.ask("head")
+        before = busy.ask("transfers")
         assert busy.ask("fault " + fault) == ("armed", 1)
-        assert busy.ask("flush") == ("status", code)
-        assert busy.ask("head") == empty_head and busy.ask("get buffered") == ("get", 0, 1)
-    assert busy.ask("fault busy") == ("armed", 1) and busy.ask("flush") == ok
-    assert busy.ask("io") == ("io", 0, 0, 4, 3, 1, 0)
-    assert busy.ask("files") == ("files", 2, 0, 1)
-    busy.close()
-    busy = client(ns=busy_ns)
-    assert busy.ask("get buffered") == ("get", 0, 1)
-    busy.close()
-    print("PASS private upload retries use a fresh Blob and leave local writes intact on persistent failure", flush=True)
+        result = busy.ask("flush")
+        assert result == ("status", code), (fault, result)
+        if code:
+            assert busy.ask("io")[5] == 0  # No foreground publication of a partial file.
+        else:
+            after = busy.ask("transfers")
+            assert (after[2] - before[2], after[3] - before[3]) == (4, 3)
+        command = f"bulk-get buffered {size}" if large else "get buffered"
+        expected = ("bulk", 0, 1) if large else ("get", 0, 1)
+        assert busy.ask(command) == expected and busy.ask("flush") == ok
+        assert busy.ask("head")[3:] != empty_head[3:]
+        busy.close()
+        busy = client(ns=busy_ns, cap=4 << 20)
+        assert busy.ask(command) == expected and busy.ask("files") == ("files", 2, int(large), 1)
+        busy.close()
+    print("PASS ambiguous first and later appends never duplicate data, recovery rebuilds failed outputs", flush=True)
 
     barrier_ns = new_namespace()
     barrier = client(ns=barrier_ns)
@@ -119,6 +148,9 @@ def exercise_data_plane(start, cluster, new_namespace):
     assert barrier.ask("block-flush") == ("blocked",)
     # The remote Sync cannot return until the test releases it. A publisher holding the KV lock times out.
     assert barrier.ask("put version 2") == ok and barrier.ask("get version") == ("get", 0, 2)
+    assert barrier.ask("io") == local
+    # The user total follows local writes. No uncommitted output belongs to the storage estimate.
+    assert barrier.ask("usage 0") == ("usage", 0, 8, 0, 0)
     assert barrier.ask("io") == local
     assert barrier.ask("touch version 60000") == ok and barrier.ask("put discard 8") == ok
     assert barrier.ask("del discard") == ok and barrier.ask("exist discard") == ("exist", 0, 0)
@@ -148,7 +180,7 @@ def exercise_data_plane(start, cluster, new_namespace):
         assert time.monotonic() < deadline
         time.sleep(0.04)
     eventually(standby, "get keep", ("get", 0, 41))
-    assert standby.ask("io") == local
+    reads_only(standby.ask("io"))
     standby.close()
     print("PASS transient renewal retry retains the fence and standby recovery needs no KV trigger", flush=True)
 
@@ -249,7 +281,8 @@ def exercise_data_plane(start, cluster, new_namespace):
     time.sleep(0.01)
     assert reader.ask("get short") == ("get", 2, 0) and reader.ask("exist short") == ("exist", 0, 0)
     assert another.ask("touch short 50000") == ("status", 2)
-    assert another.ask("flush") == ok
+    flushed = another.ask("flush")
+    assert flushed == ok, flushed
     another.close()
     reader.close()
     reopened = client()
@@ -298,7 +331,7 @@ def exercise_data_plane(start, cluster, new_namespace):
     assert fresh.ask("head")[3:] == published and fresh.ask("get k") == ("get", 0, 69)
     assert fresh.ask("put k 70") == ok
     assert fresh.ask("fault full") == ("armed", 1) and fresh.ask("flush") == ("status", 25)
-    assert fresh.ask("head")[3:] == published and fresh.ask("get k") == ("get", 0, 70)
+    assert fresh.ask("io")[5] == 0 and fresh.ask("get k") == ("get", 0, 70)
     assert fresh.ask("flush") == ok
     fresh.close()
     fresh = client()
@@ -311,9 +344,10 @@ def exercise_data_plane(start, cluster, new_namespace):
     print("PASS clean start is exclusive, immediate, scoped to a namespace and applied once per open", flush=True)
 
     automatic_ns = new_namespace()
-    automatic = client(ns=automatic_ns, cap=4 << 20)
+    automatic = client(ns=automatic_ns, cap=4 << 20, memtable=1 << 20)
     assert automatic.ask("fault block") == ("armed", 1)
-    assert automatic.ask("fill") == ok
+    assert automatic.ask("bulk-put hot 1200000") == ("bulk", 0, 1)
+    assert automatic.ask("put trigger 1") == ok  # Rotate the oversized MemTable on the following write.
     assert automatic.ask("wait-sync") == ("blocked",)
     assert automatic.ask("put concurrent 12") == ok
     assert automatic.ask("get concurrent") == ("get", 0, 12)

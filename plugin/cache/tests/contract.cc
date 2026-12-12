@@ -65,21 +65,51 @@ static void EntryContract() {
   options.peer.read_only = false;
   assert(cache.Initialize(blob, options).code == KYTESTORE_CLOSED);
   assert(options.replica_type == ReplicaType::Replica && !options.replica_count);
-  assert(options.memtable_bytes == (16u << 20) && options.max_memory_bytes == (128u << 20));
-  assert(options.blob_threshold_bytes == (16u << 10) && options.upload_mib_per_second == 400);
+  assert(options.memtable_bytes == (128u << 20) && options.max_memory_bytes == (512u << 20));
+  assert(options.blob_threshold_bytes == (16u << 10) && options.compression == Compression::kSnappy);
   // A closed Blob SDK distinguishes local validation errors from configurations that reach descriptor lookup.
   auto invalid = [&](const Options& candidate) {
     assert(cache.Initialize(blob, candidate).code == KYTESTORE_INVALID_ARGUMENT && !cache.DescriptorId().low);
   };
   Options local = options;
-  for (auto field :
-       {&EvictionOptions::interval_ms, &EvictionOptions::buckets_per_round, &EvictionOptions::keys_per_batch,
-        &EvictionOptions::low_watermark_percent, &EvictionOptions::l0_file_trigger}) {
+  for (auto field : {&EvictionOptions::interval_ms, &EvictionOptions::buckets_per_round,
+                     &EvictionOptions::keys_per_batch, &EvictionOptions::low_watermark_percent}) {
     local.eviction = {};
     local.eviction.*field = 0;
     invalid(local);
   }
-  local.eviction = {};
+  for (auto field : {&Options::l0_file_trigger, &Options::compaction_threads}) {
+    local = options;
+    local.*field = 0;
+    invalid(local);
+    local.*field = 65536;
+    invalid(local);
+  }
+  assert(options.sst_bytes == (128u << 20) && options.num_levels == 4);
+  local = options;
+  local.num_levels = 1;
+  invalid(local);
+  local.num_levels = 17;
+  invalid(local);
+  local = options;
+  local.sst_bytes = 65535;
+  invalid(local);
+  local.sst_bytes = (64ULL << 30) + 1;
+  invalid(local);
+  local = options;
+  local.compression = static_cast<Compression>(123);
+  invalid(local);
+  local = options;
+  local.compaction_threads = 129;
+  invalid(local);
+  local.compaction_threads = 1;
+  local.num_levels = 3;
+  local.sst_bytes = 64u << 10;
+  local.compression = Compression::kNone;
+  assert(cache.Initialize(blob, local).code == KYTESTORE_CLOSED);
+  assert(options.l0_file_trigger == 8 && options.compaction_threads == 2 &&
+         options.eviction.delete_flush_interval_ms == 30000);
+  local = options;
   local.eviction.keys_per_batch = 65537;
   invalid(local);
   local.eviction.keys_per_batch = 65536;
@@ -90,7 +120,7 @@ static void EntryContract() {
   --local.eviction.high_watermark_percent;
   invalid(local);
   local.eviction.high_watermark_percent = 100;
-  local.eviction.min_compaction_interval_ms = 0;
+  local.eviction.delete_flush_interval_ms = 0;
   assert(cache.Initialize(blob, local).code == KYTESTORE_CLOSED);
   local = options;
   local.memtable_bytes = (64u << 10) - 1;
@@ -100,7 +130,6 @@ static void EntryContract() {
   invalid(local);
   local.max_memory_bytes = 4u << 20;
   local.blob_threshold_bytes = 0;
-  local.upload_mib_per_second = 0;
   assert(cache.Initialize(blob, local).code == KYTESTORE_CLOSED);
   local.memtable_bytes = local.max_memory_bytes / 2 + 1;
   invalid(local);
@@ -171,8 +200,8 @@ int main(int argc, char** argv) {
     e.keys_per_batch = std::stoul(argv[15]);
     e.high_watermark_percent = std::stoul(argv[16]);
     e.low_watermark_percent = std::stoul(argv[17]);
-    e.l0_file_trigger = std::stoul(argv[18]);
-    e.min_compaction_interval_ms = std::stoul(argv[19]);
+    o.l0_file_trigger = std::stoul(argv[18]);
+    e.delete_flush_interval_ms = std::stoul(argv[19]);
   }
   o.peer.bind_ipv4 = o.peer.advertise_ipv4 = 0x7f000001;
   o.peer.lease_ms = 600;
@@ -195,8 +224,8 @@ int main(int argc, char** argv) {
       assert(sdk.CreateBlob(opts, partial).ok());
       if (bad_head) {
         if (mode != "incomplete-head") {
-          // A v3 descriptor must persist an explicit copy count, even if the creator requested defaults.
-          std::string bytes = mode == "legacy-head" ? "KyteStoreCache/2\n" : "KyteStoreCache/3\n";
+          // A v4 descriptor must persist an explicit copy count, even if the creator requested defaults.
+          std::string bytes = mode == "legacy-head" ? "KyteStoreCache/3\n" : "KyteStoreCache/4\n";
           bytes += std::to_string(o.namespace_id) + "\n1048576\n2\n128\n";
           if (mode == "invalid-layout") bytes += "1\n0\n0\n0\n0\n";
           BlobHandle writer;
@@ -225,6 +254,7 @@ int main(int argc, char** argv) {
   if (mode == "rename") assert(sdk.RenameNamespace(o.namespace_id, "renamed-cache").ok());
   if (mode == "stale-map") assert(ArmFileFault("stale-map"));
   if (mode == "lose-second") assert(ArmFileFault("lose-second"));
+  if (mode == "block-native") assert(ArmFileFault("block"));
   if (mode == "fail-restore") assert(ArmFileFault("unavailable"));
   auto s = cache.Initialize(sdk, o);
   if (!s.ok()) {
@@ -234,7 +264,6 @@ int main(int argc, char** argv) {
     return 0;
   }
   BucketUsage usage{11, 22, 66};
-  assert(cache.GetBucketUsage(o.bucket_count - 1, usage).code == KYTESTORE_UNSUPPORTED);
   assert(cache.GetBucketUsage(o.bucket_count, usage).code == KYTESTORE_OUT_OF_RANGE);
   uint64_t route = 29;
   assert(cache.BucketOwner(o.bucket_count, route).code == KYTESTORE_OUT_OF_RANGE && route == 29);
@@ -263,6 +292,18 @@ int main(int argc, char** argv) {
     uint64_t ttl = 0;
     args >> verb >> key;
     auto io = TakeForegroundIo();
+    if (verb == "usage") {
+      auto status = cache.GetBucketUsage(std::stoul(key), usage);
+      std::cout << "usage " << status.code << " " << usage.user_written_bytes << " " << usage.logical_bytes << " "
+                << usage.physical_bytes << std::endl;
+      continue;
+    }
+    if (verb == "ns-usage") {
+      NamespaceUsage ns;
+      auto status = sdk.GetNamespaceUsage(o.namespace_id, ns);
+      std::cout << "ns-usage " << status.code << " " << ns.logical_bytes << " " << ns.physical_bytes << std::endl;
+      continue;
+    }
     if (verb == "pressure-start") {
       assert(!writing.exchange(true));
       for (unsigned i = 0; i < 6; ++i) {
@@ -325,6 +366,11 @@ int main(int argc, char** argv) {
       std::cout << "move " << s.code << " " << (s.ok() ? revision : 0) << std::endl;
       continue;
     }
+    if (verb == "transfers") {
+      const auto t = TransferCounters();
+      std::cout << "transfers " << t.read_bytes << " " << t.appends << " " << t.syncs << std::endl;
+      continue;
+    }
     if (verb == "io") {
       std::cout << "io " << io.inspections << " " << io.reads << " " << io.appends << " " << io.syncs << " "
                 << io.mutations << " " << io.lists << std::endl;
@@ -355,16 +401,6 @@ int main(int argc, char** argv) {
         s = cache.Exist(key, found);
         std::cout << "exist " << s.code << " " << (s.ok() && found) << std::endl;
       }
-      continue;
-    }
-    if (verb == "fill") {
-      // Force a native MemTable flush with a bounded number of live keys, without calling Cache::Flush.
-      const std::string payload(1 << 20, 'x');
-      for (unsigned i = 0; i < 80; ++i) {
-        s = cache.Put("hot", payload);
-        if (!s.ok()) break;
-      }
-      std::cout << "status " << s.code << std::endl;
       continue;
     }
     if (verb == "files" || verb == "damage-blob") {
@@ -470,7 +506,14 @@ int main(int argc, char** argv) {
       size_t length = 768 * 1024;
       if (args >> length) assert(length <= (16u << 20));
       std::string expected(length, 'x');
-      for (size_t i = 0; i < expected.size(); ++i) expected[i] = static_cast<char>(i * 37);
+      // Fixed incompressible data keeps fragmentation and EC tail tests meaningful with Snappy enabled.
+      uint32_t seed = 777;
+      for (auto& ch : expected) {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        ch = static_cast<char>(seed);
+      }
       s = verb == "bulk-put" ? cache.Put(key, expected) : cache.Get(key, bytes);
       std::cout << "bulk " << s.code << " " << (s.ok() && (verb == "bulk-put" || bytes == expected)) << std::endl;
       continue;

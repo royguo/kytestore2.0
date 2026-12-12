@@ -1,53 +1,55 @@
 #include <rocksdb/write_batch.h>
 
+#include "bucket/encoding.h"
 #include "bucket/store.h"
 
 namespace kytestore::cache {
-// The configured local limit is independent of remote namespace and bucket usage queries.
-Status BucketStore::Retire(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next, Admission& budget,
-                           uint64_t now) {
-  const auto physical = BucketKey::Encode(key, old.deadline);
-  // Expiry needs only the policy and the encoded key. The compaction filter may already have
-  // discarded the payload. Defer exact accounting until a live LRU victim would be necessary.
-  if ((old.deadline && old.deadline <= now) || (next.rank && budget.bytes <= capacity_ / 2)) {
-    budget.upper_bound = true;
-  } else {
-    engine::PinnableSlice value;
-    auto read = db_->Get({}, handles_[kData], physical, &value);
-    if (read.IsNotFound()) return {KYTESTORE_CORRUPTION, "live policy row has no data"};
-    if (!read.ok()) return EngineStatus(read);
-    const auto bytes = uint64_t{1} + key.size() + value.size();
-    if (bytes > budget.bytes) return {KYTESTORE_CORRUPTION, "inconsistent local admission budget"};
-    budget.bytes -= bytes;
-  }
+// A single aggregate in Policy CF avoids scanning data or fetching separated values on reopen.
+// The empty total is represented by absence so fully deleted buckets can release their last SST.
+static constexpr std::string_view kCharge = "B/bytes";
+
+Status BucketStore::RecoverCharge(uint32_t minimum) {
+  engine::PinnableSlice raw;
+  auto s = db_->Get({}, handles_[kPolicy], kCharge, &raw);
+  if (s.IsNotFound() && !minimum) return {};  // A live empty key with an empty value costs zero.
+  if (s.IsNotFound()) return {KYTESTORE_CORRUPTION, "missing cache charge"};
+  if (!s.ok()) return EngineStatus(s);
+  if (raw.size() != 8) return {KYTESTORE_CORRUPTION, "invalid cache charge"};
+  auto size = encoding::Read(raw.ToStringView());
+  if (!size || size < minimum || size > capacity_) return {KYTESTORE_CORRUPTION, "inconsistent cache charge"};
+  charged_ = size;
+  return {};
+}
+
+Status BucketStore::Retire(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next, uint64_t& budget) {
+  // The compaction filter may already have discarded an expired payload. Its original length
+  // is still authoritative until the same WriteBatch retires the policy row and adjusts the sum.
+  if (old.bytes > budget) return {KYTESTORE_CORRUPTION, "cache charge underflow"};
+  budget -= old.bytes;
   if (!next.rank || old.deadline != next.deadline) {
-    auto d = batch.Delete(handles_[kData], physical);
-    if (!d.ok()) return EngineStatus(d);
+    auto s = batch.Delete(handles_[kData], BucketKey::Encode(key, old.deadline));
+    if (!s.ok()) return EngineStatus(s);
   }
   return StagePolicy(batch, key, old, next);
 }
 
-// A restored bucket or a TTL compaction may leave only an upper bound. Reconcile before evicting live keys.
-// At this point the batch already removes all expired entries and the key being replaced.
-Status BucketStore::Reconcile(std::optional<std::string_view> replacing, uint64_t now, Admission& budget) const {
-  engine::ReadOptions opts;
-  opts.fill_cache = false;
-  opts.allow_unprepared_value = true;
-  std::unique_ptr<engine::Iterator> it(db_->NewIterator(opts, handles_[kData]));
-  const auto skip = replacing ? BucketKey::SeekKey(*replacing) : std::string{};
-  budget = {};
-  for (it->SeekToFirst(); it->Valid(); it->Next()) {
-    auto encoded = it->key().ToStringView();
-    uint32_t length;
-    uint64_t deadline;
-    if (!BucketKey::Parse(encoded, length, deadline)) return {KYTESTORE_CORRUPTION, "invalid data key"};
-    if ((deadline && deadline <= now) || (replacing && encoded.starts_with(skip))) continue;
-    if (!it->PrepareValue()) return EngineStatus(it->status());
-    const auto bytes = uint64_t{1} + length + it->value().size();
-    if (bytes > capacity_ - budget.bytes) return {KYTESTORE_CORRUPTION, "local bucket exceeds capacity"};
-    budget.bytes += bytes;
+Status BucketStore::Commit(engine::WriteBatch& batch, bool data_changed, std::optional<uint64_t> charge) {
+  // Same-size overwrites, promotions and Touch have no additional counter write. The in-memory
+  // mirror advances only when both CFs accept the whole batch. Atomic flush keeps them together.
+  if (charge && *charge != charged_) {
+    if (*charge > capacity_) return {KYTESTORE_CORRUPTION, "cache admission exceeds capacity"};
+    std::string encoded;
+    encoding::Append(encoded, *charge, 8);
+    auto* policy = handles_[kPolicy];
+    auto s = *charge ? batch.Put(policy, kCharge, encoded) : batch.Delete(policy, kCharge);
+    if (!s.ok()) return EngineStatus(s);
   }
-  return EngineStatus(it->status());
+  if (data_changed) cursor_.reset();
+  auto s = db_->Write(writes_, &batch);
+  if (s.ok()) {
+    ++revision_;
+    if (charge) charged_ = *charge;
+  }
+  return EngineStatus(s);
 }
-
 }  // namespace kytestore::cache

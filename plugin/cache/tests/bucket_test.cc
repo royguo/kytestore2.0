@@ -1,4 +1,6 @@
 #include <rocksdb/advanced_cache.h>
+#include <rocksdb/concurrent_task_limiter.h>
+#include <rocksdb/listener.h>
 #include <rocksdb/statistics.h>
 #include <rocksdb/table.h>
 #include <rocksdb/write_buffer_manager.h>
@@ -6,8 +8,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
-#include <filesystem>
+#include <chrono>
+#include <condition_variable>
 #include <iostream>
+#include <mutex>
 #include <random>
 
 #include "bucket/files.h"
@@ -29,11 +33,15 @@ struct BucketStoreTest {
     for (const auto& file : live) {
       const auto dest = to.Path() + "/" + file.relative_filename;
       if (file.file_type == engine::kCurrentFile) {
-        assert(engine::WriteStringToFile(engine::Env::Default(), file.replacement_contents, dest).ok());
+        assert(engine::WriteStringToFile(to.env_.get(), file.replacement_contents, dest).ok());
       } else if (file.file_type == engine::kTableFile || file.file_type == engine::kBlobFile ||
                  file.file_type == engine::kDescriptorFile) {
-        assert(std::filesystem::copy_file(file.directory + "/" + file.relative_filename, dest));
-        std::filesystem::resize_file(dest, file.size);
+        std::string contents;
+        assert(
+            engine::ReadFileToString(from.env_.get(), file.directory + "/" + file.relative_filename, &contents).ok());
+        assert(contents.size() >= file.size);
+        contents.resize(file.size);
+        assert(engine::WriteStringToFile(to.env_.get(), contents, dest).ok());
       }
     }
     assert(native.EnableFileDeletions().ok());
@@ -62,13 +70,15 @@ struct BucketStoreTest {
     size_t keys = 0, expiring = 0, deadlines = 0;
     for (it->SeekToFirst(); it->Valid(); it->Next()) {
       const auto row = it->key().ToStringView();
-      if (row.starts_with("K/")) {
+      if (row == "B/bytes") {
+        assert(it->value().size() == 8);
+      } else if (row.starts_with("K/")) {
         ++keys;
         const auto v = it->value().ToStringView();
-        assert(v.size() == 8 || v.size() == 16);
-        if (v.size() == 16) {
+        assert(v.size() == 12 || v.size() == 20);
+        if (v.size() == 20) {
           std::string empty;
-          assert(store.db_->Get({}, cf, std::string("E/").append(v.substr(8)).append(row.substr(2)), &empty).ok());
+          assert(store.db_->Get({}, cf, std::string("E/").append(v.substr(12)).append(row.substr(2)), &empty).ok());
           assert(empty.empty());
           ++expiring;
         }
@@ -137,7 +147,7 @@ static bool Exists(BucketStore& db, std::string_view key) {
 
 static void TestEvictionAndRecovery() {
   now_ms = 5;
-  BucketStore db(11, NowMs);
+  BucketStore db(8, NowMs);
   assert(db.Open().ok());
   std::string out = "untouched";
   assert(db.Put("a", "11", 0).ok() && db.Put("b", "22", 0).ok());
@@ -160,7 +170,7 @@ static void TestEvictionAndRecovery() {
   assert(db.Put("", "", 0).ok() && db.Get("", out).ok() && out.empty());
   assert(db.Put(std::string_view("b\0", 2), std::string_view("\0x", 2), 0).ok());
   assert(db.Put("t", "", 999).ok());
-  BucketStore recovered(11, NowMs);
+  BucketStore recovered(8, NowMs);
   assert(BucketStoreTest::Reopen(db, recovered).ok());
   assert(recovered.Get(std::string_view("b\0", 2), out).ok() && out == std::string("\0x", 2));
   assert(Exists(recovered, "t") && !Exists(recovered, "c"));
@@ -168,8 +178,7 @@ static void TestEvictionAndRecovery() {
   assert(!Exists(recovered, "t") && recovered.Put("x", "1", 0).ok() && recovered.Flush().ok());
 
   BucketStore too_small(1, NowMs);
-  assert(BucketStoreTest::Reopen(db, too_small).ok());
-  assert(too_small.Put("", "", 0).code == KYTESTORE_CORRUPTION);
+  assert(BucketStoreTest::Reopen(db, too_small).code == KYTESTORE_CORRUPTION);
   BucketStore empty(1), empty_copy(1);
   assert(empty.Open().ok() && BucketStoreTest::Reopen(empty, empty_copy).ok() && !Exists(empty_copy, ""));
 }
@@ -290,14 +299,24 @@ static void TestBucketEngineOptions() {
   local.memtable_bytes = 128u << 10;
   local.max_memory_bytes = 8u << 20;
   local.blob_threshold_bytes = 4096;
+  local.compaction_threads = 3;
+  local.sst_bytes = 2u << 20;
+  local.num_levels = 5;
   BucketStore db(32u << 20, NowMs);
   assert(db.Open({}, false, local).ok());
   auto& native = BucketStoreTest::Native(db);
   const auto data = native.GetOptions();
   const auto policy = native.GetOptions(BucketStoreTest::PolicyCF(db));
   for (const auto* cf : {&data, &policy}) {
-    assert(cf->disable_auto_compactions && !cf->periodic_compaction_seconds && !cf->ttl);
+    assert(cf->num_levels == 5 && cf->target_file_size_base == local.sst_bytes);
+    assert(cf->compression == engine::kSnappyCompression);
+    assert(!cf->disable_auto_compactions && !cf->periodic_compaction_seconds && !cf->ttl);
+    assert(cf->compaction_style == engine::kCompactionStyleLevel && cf->compaction_pri == engine::kMinOverlappingRatio);
+    assert(cf->level0_file_num_compaction_trigger == local.l0_file_trigger);
+    assert(cf->compaction_thread_limiter && cf->compaction_thread_limiter == data.compaction_thread_limiter);
   }
+  assert(native.GetEnv()->GetBackgroundThreads(engine::Env::LOW) >= 3);
+  assert(data.blob_compression_type == engine::kSnappyCompression && data.blob_file_size == local.sst_bytes);
   assert(data.enable_blob_files && data.enable_blob_garbage_collection &&
          data.min_blob_size == local.blob_threshold_bytes);
   assert(!policy.enable_blob_files && data.write_buffer_size == local.memtable_bytes &&
@@ -319,9 +338,11 @@ static void TestBucketEngineOptions() {
   native.GetColumnFamilyMetaData(BucketStoreTest::PolicyCF(db), &meta);
   assert(meta.blob_file_count == 0);
   local.blob_threshold_bytes = 0;
+  local.compression = kytestore::cache::Compression::kNone;
   BucketStore inline_only(32u << 20, NowMs);
   assert(BucketStoreTest::Reopen(db, inline_only, local).ok());
   assert(!BucketStoreTest::Native(inline_only).GetOptions().enable_blob_files);
+  assert(BucketStoreTest::Native(inline_only).GetOptions().compression == engine::kNoCompression);
   std::string out;
   for (auto* value : {&small, &edge, &large}) {
     assert(inline_only.Get(value->substr(0, 1), out).ok() && out == *value);
@@ -329,6 +350,38 @@ static void TestBucketEngineOptions() {
   assert(inline_only.Put("new", large, 0).ok() && inline_only.Flush().ok());
   BucketStoreTest::Native(inline_only).GetColumnFamilyMetaData(&meta);
   assert(meta.blob_files.size() == 1 && meta.blob_files[0].total_blob_count == 2);
+}
+
+static void TestUserBytes() {
+  now_ms = 15;
+  BucketStore db(8, NowMs);
+  assert(db.Open().ok());
+  auto& native = BucketStoreTest::Native(db);
+  const auto defaults = native.GetOptions();
+  assert(defaults.num_levels == 4 && defaults.write_buffer_size == (128u << 20));
+  assert(defaults.target_file_size_base == (128u << 20) && defaults.compression == engine::kSnappyCompression);
+  uint64_t used = 123;
+  assert(db.UserWrittenBytes(used).ok() && !used);
+  const std::string key("a\0", 2);
+  assert(db.Put(key, "123456", 0).ok() && db.UserWrittenBytes(used).ok() && used == 8);
+  assert(db.Put(key, "1234567", 0).code == KYTESTORE_NO_SPACE && db.UserWrittenBytes(used).ok() && used == 8);
+  assert(db.Put("new", "1", 0, nullptr).code == KYTESTORE_BUSY);
+  assert(db.Put(key, "z", 5, nullptr).ok() && db.Put("", "", 0).ok());
+  assert(db.UserWrittenBytes(used).ok() && used == 3);
+  std::string value;
+  assert(db.Get(key, value).ok() && db.Touch(key, 10).ok());
+  assert(db.Delete("absent").ok() && db.UserWrittenBytes(used).ok() && used == 3);
+  now_ms = 25;
+  assert(db.UserWrittenBytes(used).ok() && !used);
+  // A partial sweep is optional. An expired entry cannot block a full-capacity replacement.
+  assert(db.Put("b", "1234567", 0).ok());
+  BucketStore restored(8, NowMs);
+  assert(BucketStoreTest::Reopen(db, restored).ok() && restored.UserWrittenBytes(used).ok() && used == 8);
+  assert(restored.Delete("b").ok() && restored.UserWrittenBytes(used).ok() && !used);
+
+  BucketStore damaged(8, NowMs);
+  assert(native.Put({}, BucketStoreTest::PolicyCF(db), "B/bytes", "bad").ok());
+  assert(BucketStoreTest::Reopen(db, damaged).code == KYTESTORE_CORRUPTION);
 }
 
 static void TestWriteBufferPressure() {
@@ -351,7 +404,7 @@ static void TestWriteBufferPressure() {
 static void TestBlobBudgetAndExpiry() {
   now_ms = 10;
   const std::string value(32768, 'x');
-  const size_t capacity = 2 * (value.size() + 2);
+  const size_t capacity = 2 * (value.size() + 1);
   BucketStore db(capacity, NowMs), restored(capacity, NowMs), again(capacity, NowMs);
   assert(db.Open().ok() && db.Put("a", value, 0).ok() && db.Put("b", value, 0).ok());
   assert(BucketStoreTest::Reopen(db, restored).ok());
@@ -482,7 +535,7 @@ static void TestPolicyFailures() {
   auto& engine_db = BucketStoreTest::Native(high);
   policy = BucketStoreTest::PolicyCF(high);
   std::string max_rank(8, '\xff');
-  assert(engine_db.Put({}, policy, "K/a", max_rank).ok());
+  assert(engine_db.Put({}, policy, "K/a", max_rank + std::string("\0\0\0\2", 4)).ok());
   assert(engine_db.Put({}, policy, "L/" + max_rank, "a").ok());
   assert(BucketStoreTest::Reopen(high, restored).ok());
   assert(restored.Put("a", "2", 0).code == KYTESTORE_NO_SPACE);
@@ -492,7 +545,7 @@ static void TestPolicyFailures() {
 
 static void TestFilteredExpiryAndPressure() {
   now_ms = 10;
-  BucketStore db(12, NowMs);
+  BucketStore db(10, NowMs);
   assert(db.Open().ok());
   assert(db.Put("a", "11", 0).ok() && db.Put("b", "22", 2).ok() && db.Put("c", "33", 2).ok());
   auto& native = BucketStoreTest::Native(db);
@@ -517,8 +570,8 @@ static void TestOverwriteHeadroom() {
   BucketStore db(100);
   assert(db.Open().ok() && db.Put("hot", "1", 0).ok() && db.Put("cold", "2", 0).ok());
   for (unsigned i = 0; i < 50; ++i) assert(db.Put("hot", "3", 0).ok());
-  // Historical overwrites can fill the conservative budget. Neither live key should be evicted.
-  assert(db.Put("big", std::string(84, 'v'), 0).ok());
+  // Historical overwrites do not consume space. Fill the exact capacity before adding one more key.
+  assert(db.Put("big", std::string(88, 'v'), 0).ok());
   assert(BucketStoreTest::Order(db) == std::vector<std::string>({"cold", "hot", "big"}));
   assert(db.Put("x", "v", 0).ok());
   assert(BucketStoreTest::Order(db) == std::vector<std::string>({"hot", "big", "x"}));
@@ -532,7 +585,7 @@ static void TestPolicyModel(uint64_t threshold) {
     std::string key;    // Binary user key.
     std::string value;  // Current user payload.
     uint64_t deadline;  // Expiration in milliseconds on the injected clock, zero means permanent.
-    uint64_t Size() const { return 1 + key.size() + value.size(); }
+    uint64_t Size() const { return key.size() + value.size(); }
   };
   constexpr uint64_t capacity = 96;
   std::mt19937 random(711);
@@ -587,6 +640,9 @@ static void TestPolicyModel(uint64_t threshold) {
       db = std::move(reopened);
     }
     if (n % 11 == 0 || n == 2499) {
+      uint64_t expected = 0, actual = 0;
+      for (const auto& item : model) expected += item.Size();
+      assert(db->UserWrittenBytes(actual).ok() && actual == expected);
       auto order = BucketStoreTest::Order(*db);
       std::erase_if(order, [&](const std::string& k) { return !Exists(*db, k); });
       assert(order.size() == model.size());
@@ -628,7 +684,7 @@ static void TestEvictionBatches() {
   config.keys_per_batch = 1;
   config.high_watermark_percent = 80;
   config.low_watermark_percent = 40;
-  BucketStore db(20, NowMs);
+  BucketStore db(15, NowMs);
   Reclaimed result;
   assert(db.Open().ok() && db.Sweep(config, result).ok() && !result.Count());
   for (auto key : {"a", "b", "c", "d"}) assert(db.Put(key, "12", 0).ok());
@@ -667,60 +723,149 @@ static void TestEvictionBatches() {
   assert(native.Put({}, policy, "K/b", saved).ok());
   assert(broken.Sweep(config, result).ok() && result.expired == 2 && BucketStoreTest::Order(broken).empty());
 
-  // Crossing the high watermark with a conservative estimate must not evict a live entry.
+  // Replacing the same key repeatedly must not trigger a spurious high watermark.
   BucketStore hot(100, NowMs);
   assert(hot.Open().ok() && hot.Put("", "v", 0).ok());
   for (int i = 0; i < 30; ++i) assert(hot.Put("hot", "v", 0).ok());
   config.high_watermark_percent = 50;
   assert(hot.Sweep(config, result).ok() && !result.Count() && Exists(hot, "") && Exists(hot, "hot"));
+  // An uneven split can give a bucket zero bytes. An empty record still has a TTL and a policy row.
+  BucketStore zero(0, NowMs);
+  assert(zero.Open().ok() && zero.Put("", "", 1).ok());
+  assert(zero.Put("", "x", 0).code == KYTESTORE_NO_SPACE);
+  assert(zero.Sweep(config, result).ok() && !result.Count());
+  ++now_ms;
+  assert(zero.Sweep(config, result).ok() && result.expired == 1 && BucketStoreTest::Order(zero).empty());
   BucketStore huge(UINT64_MAX, NowMs);
   assert(huge.Open().ok() && huge.Put("a", "y", 0).ok() && huge.Sweep(config, result).ok() && !result.Count());
 }
 
-static void TestManualCompaction() {
-  using kytestore::cache::CompactionPlan;
+// Block the first job at the real RocksDB callback until the writer's budget is occupied.
+// Only policy has enough L0 files, so two simultaneous jobs must come from different DBs.
+class CompactionProbe final : public engine::EventListener {
+ public:
+  CompactionProbe(const kytestore::cache::BucketResources& shared, int limit)
+      : limiter_(shared.limiter), limit_(limit) {}
+  void OnCompactionBegin(engine::DB*, const engine::CompactionJobInfo&) override {
+    std::unique_lock lock(mutex_);
+    auto active = limiter_->GetOutstandingTask();
+    assert(active >= 1 && active <= limit_);
+    ++started_;
+    if (started_ == limit_) assert(active == limit_);
+    ready_.notify_all();
+    assert(ready_.wait_for(lock, std::chrono::seconds(5), [&] { return started_ >= limit_; }));
+  }
+  int Started() {
+    std::lock_guard lock(mutex_);
+    return started_;
+  }
+
+ private:
+  const std::shared_ptr<engine::ConcurrentTaskLimiter> limiter_;  // Writer-wide RocksDB job budget.
+  const int limit_;                // Number of different buckets that can compact concurrently in this test.
+  std::mutex mutex_;               // Protects the callback counter.
+  std::condition_variable ready_;  // Releases blocked jobs once the configured parallelism is reached.
+  int started_ = 0;                // Total automatic jobs that reached the callback.
+};
+
+static void TestWriterCompactionThreads() {
+  for (int limit : {1, 2}) {
+    kytestore::cache::Options options;
+    options.l0_file_trigger = 3;
+    options.compaction_threads = limit;
+    kytestore::cache::BucketResources shared(options.max_memory_bytes, options.compaction_threads);
+    auto probe = std::make_shared<CompactionProbe>(shared, limit);
+    BucketStore first(1024, NowMs), second(1024, NowMs);
+    for (auto* bucket : {&first, &second}) {
+      assert(bucket->Open(probe, false, options, &shared).ok());
+      assert(bucket->Put("a", "1", 0).ok() && bucket->Put("b", "2", 0).ok() && bucket->Flush().ok());
+      std::string value;
+      for (const auto* key : {"a", "b"}) assert(bucket->Get(key, value).ok() && bucket->Flush().ok());
+    }
+    engine::WaitForCompactOptions wait;
+    wait.timeout = std::chrono::seconds(10);
+    for (auto* bucket : {&first, &second}) assert(BucketStoreTest::Native(*bucket).WaitForCompact(wait).ok());
+    assert(probe->Started() == 2 && !shared.limiter->GetOutstandingTask());
+  }
+}
+
+static void TestAutomaticCompaction() {
+  kytestore::cache::Options options;
+  options.l0_file_trigger = 3;
+  kytestore::cache::BucketResources budget(options.max_memory_bytes, 1);
   now_ms = 100;
-  BucketStore db(1 << 20, NowMs);
-  assert(db.Open().ok());
+  BucketStore db(1 << 20, NowMs), other(1 << 20, NowMs);
+  assert(db.Open({}, false, options, &budget).ok() && other.Open({}, false, options, &budget).ok());
   auto& native = BucketStoreTest::Native(db);
   auto* policy = BucketStoreTest::PolicyCF(db);
+  auto* data = native.DefaultColumnFamily();
+  assert(native.GetOptions().compaction_thread_limiter ==
+         BucketStoreTest::Native(other).GetOptions().compaction_thread_limiter);
+  engine::WaitForCompactOptions wait;
+  wait.timeout = std::chrono::seconds(5);
   const auto files = [&](auto* cf) {
     engine::ColumnFamilyMetaData meta;
     native.GetColumnFamilyMetaData(cf, &meta);
     return meta.levels.at(0).files.size();
   };
-  // More files than the built-in L0 trigger in both CFs. Native flush must never start compaction.
-  for (int n = 0; n < 10; ++n) {
+  // Every write overlaps the previous key range. Compaction starts at the configured L0 threshold.
+  for (int n = 0; n < 3; ++n) {
     assert(db.Put("a", std::to_string(n), 0).ok() && db.Put("b", "b", 0).ok());
-    assert(db.Flush().ok());
+    assert(db.Flush().ok() && native.WaitForCompact(wait).ok());
+    if (n < 2) assert(files(data) == n + 1 && files(policy) == n + 1);
   }
-  assert(files(native.DefaultColumnFamily()) == 10 && files(policy) == 10);
-  CompactionPlan plan;
-  assert(db.PlanCompaction(11, plan).ok() && !plan.Needed());
-  assert(db.PlanCompaction(10, plan).ok() && plan.data && plan.policy);
-  std::atomic<bool> canceled{true};
-  assert(db.Compact(plan, canceled).ok() && files(policy) == 10);
-  canceled = false;
-  assert(db.Compact(plan, canceled).ok() && !files(native.DefaultColumnFamily()) && !files(policy));
+  assert(!files(data) && !files(policy));
+  engine::ColumnFamilyMetaData before, after;
+  native.GetColumnFamilyMetaData(data, &before);
   std::string value;
   for (const auto* key : {"a", "b", "a"}) assert(db.Get(key, value).ok() && db.Flush().ok());
-  assert(value == "9" && db.PlanCompaction(3, plan).ok() && !plan.data && plan.policy);
-  assert(db.Compact(plan, canceled).ok() && !files(policy));
-  assert(db.Delete("a").ok() && db.PlanCompaction(100, plan).ok() && plan.data && plan.policy);
-  assert(db.Compact(plan, canceled).ok() && !Exists(db, "a") && Exists(db, "b"));
-  assert(db.PlanCompaction(100, plan).ok() && !plan.Needed());
-  BucketStore restored(1 << 20, NowMs);
-  assert(BucketStoreTest::Reopen(db, restored).ok() && !Exists(restored, "a") && Exists(restored, "b"));
-
-  // Handoff can publish a deletion before the worker's first visit or during cooldown. A restored
-  // empty bucket must still reclaim files containing the last user's obsolete payload.
-  assert(restored.Delete("b").ok());
-  BucketStore transferred(1 << 20, NowMs);
-  assert(BucketStoreTest::Reopen(restored, transferred).ok() && !Exists(transferred, "b"));
-  assert(transferred.PlanCompaction(100, plan).ok() && plan.data && plan.policy);
-  assert(transferred.Compact(plan, canceled).ok());
+  assert(value == "2" && native.WaitForCompact(wait).ok() && !files(policy));
+  native.GetColumnFamilyMetaData(data, &after);
+  assert(before.file_count == 1 && after.file_count == 1);
+  for (size_t i = 0; i < before.levels.size(); ++i) {
+    const auto& level = before.levels[i];
+    if (!level.files.empty()) assert(level.files[0].file_number == after.levels[i].files.at(0).file_number);
+  }
+  // A partial eviction keeps B/bytes. That one Put must not prevent cleanup of both tombstones.
+  assert(db.Delete("a").ok() && db.Flush().ok() && native.WaitForCompact(wait).ok());
+  assert(!files(data) && !files(policy) && Exists(db, "b"));
+  // Pure deletion tables can trigger native compaction well below the normal L0 threshold.
+  assert(db.Delete("b").ok() && db.HasDeletes());
+  db.BeginFlush();
+  assert(!db.HasDeletes() && db.Flush().ok() && native.WaitForCompact(wait).ok());
+  for (auto* cf : {data, policy}) {
+    engine::ColumnFamilyMetaData meta;
+    native.GetColumnFamilyMetaData(cf, &meta);
+    assert(meta.file_count == 0);
+  }
   BucketStore empty(1 << 20, NowMs);
-  assert(BucketStoreTest::Reopen(transferred, empty).ok() && empty.PlanCompaction(100, plan).ok() && !plan.Needed());
+  assert(BucketStoreTest::Reopen(db, empty).ok() && !Exists(empty, "a") && !Exists(empty, "b"));
+}
+
+// Regression for a metadata-only L0 move of two files spanning the same one user key.
+// It used to leave the old separated value and its tombstone indefinitely in a cold bucket.
+static void TestLastKeyReclamation() {
+  kytestore::cache::Options options;
+  options.blob_threshold_bytes = 1;
+  options.l0_file_trigger = 100;
+  now_ms = 10;
+  BucketStore db(1 << 20, NowMs);
+  assert(db.Open({}, false, options).ok() && db.Put("only", "payload", 1).ok() && db.Flush().ok());
+  auto& native = BucketStoreTest::Native(db);
+  engine::ColumnFamilyMetaData meta;
+  native.GetColumnFamilyMetaData(&meta);
+  assert(meta.blob_file_count == 1 && meta.file_count == 1);
+  now_ms = 11;
+  kytestore::cache::Reclaimed removed;
+  assert(db.Sweep(options.eviction, removed).ok() && removed.expired == 1);
+  assert(db.Flush().ok());
+  engine::WaitForCompactOptions wait;
+  wait.timeout = std::chrono::seconds(5);
+  assert(native.WaitForCompact(wait).ok());
+  native.GetColumnFamilyMetaData(&meta);
+  assert(!meta.blob_file_count && !meta.file_count);
+  native.GetColumnFamilyMetaData(BucketStoreTest::PolicyCF(db), &meta);
+  assert(!meta.file_count);
 }
 
 static void TestLeaseWindow() {
@@ -758,7 +903,9 @@ int main() {
   TestLeaseWindow();
   TestBucketPlacement();
   TestEvictionBatches();
-  TestManualCompaction();
+  TestWriterCompactionThreads();
+  TestAutomaticCompaction();
+  TestLastKeyReclamation();
   TestConcurrentBarrier();
   TestFileDirectory();
   TestEvictionAndRecovery();
@@ -774,6 +921,7 @@ int main() {
   TestPolicyModel(0);
   TestPolicyModel(1);
   TestBucketEngineOptions();
+  TestUserBytes();
   TestWriteBufferPressure();
   TestBlobBudgetAndExpiry();
   std::cout << "PASS atomic two-CF flush, binary Seek, bidirectional policy, TTL compaction and native file recovery\n";

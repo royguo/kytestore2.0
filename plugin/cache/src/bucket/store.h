@@ -14,11 +14,16 @@
 
 namespace kytestore::cache {
 Status EngineStatus(const engine::Status&);
+std::shared_ptr<engine::FileSystem> MemoryFiles();
+inline constexpr size_t kFragmentBytes = 1u << 20;
+inline constexpr std::string_view kBucketPath = "/db";
 
-struct BucketMemory {
-  explicit BucketMemory(uint64_t bytes);
-  std::shared_ptr<engine::Cache> blocks;                // Shared LRU for blocks, pinned values and MemTable charges.
-  std::shared_ptr<engine::WriteBufferManager> buffers;  // One soft write budget across all local DBs.
+struct BucketResources {
+  explicit BucketResources(uint64_t bytes, uint32_t compaction_threads = Options{}.compaction_threads);
+  std::shared_ptr<engine::ConcurrentTaskLimiter> limiter;  // One background job budget across both CFs and all buckets.
+  std::shared_ptr<std::atomic<uint64_t>> compactions;      // Successful jobs, including those in previous grants.
+  std::shared_ptr<engine::Cache> blocks;                   // Shared LRU for blocks, pinned values and MemTable charges.
+  std::shared_ptr<engine::WriteBufferManager> buffers;     // One soft write budget across all local DBs.
 };
 
 struct Reclaimed {
@@ -27,13 +32,7 @@ struct Reclaimed {
   uint64_t Count() const { return expired + lru; }
 };
 
-struct CompactionPlan {
-  bool data = false;    // Rewrite the data CF and reclaim obsolete BlobDB references.
-  bool policy = false;  // Rewrite the policy CF to collapse old ranks and tombstones.
-  bool Needed() const { return data || policy; }
-};
-
-// One caller serializes this bucket. A grant always starts in a fresh working directory.
+// One caller serializes KV operations. Each grant owns a private in-memory control directory.
 class BucketStore {
  public:
   static constexpr size_t kData = 0;
@@ -41,24 +40,30 @@ class BucketStore {
 
   explicit BucketStore(uint64_t capacity, BucketClock clock = BucketNowMs);
   ~BucketStore();
-  Status Prepare();
+  Status Prepare(std::shared_ptr<engine::FileSystem> fs = {});
   Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false, const Options& local = {},
-              const BucketMemory* shared = nullptr);
+              const BucketResources* shared = nullptr);
   Status Flush();
   bool Changed() const { return revision_ != published_; }
   // Sample under the local KV mutex. DB::Flush and native file capture may then run alongside new KV calls.
   uint64_t BeginFlush() {
     cursor_.reset();
+    deleted_ = false;
     return revision_;
   }
   void Published(uint64_t revision) { published_ = revision; }
   Status CheckPut(std::string_view key, std::string_view value) const;
-  bool NeedsSpace(std::string_view key, std::string_view value) const;
-  Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms, Reclaimed* removed = nullptr);
+  // Only the worker (or a standalone engine) supplies a victim budget. A foreground Put
+  // returns BUSY before any mutation if its net growth requires reclamation.
+  Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms, Reclaimed* removed);
+  Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms) {
+    Reclaimed victims;
+    return Put(key, value, ttl_ms, &victims);
+  }
+  Status UserWrittenBytes(uint64_t& bytes) const;
   Status Sweep(const EvictionOptions&, Reclaimed& removed);
-  Status PlanCompaction(uint32_t l0_trigger, CompactionPlan&);
-  Status Compact(const CompactionPlan&, std::atomic<bool>& canceled);
-  void Compacted() { ++revision_; }  // A physical file replacement also requires a new published directory.
+  bool HasDeletes() const { return deleted_; }
+  void ReleaseCursor() { cursor_.reset(); }  // Allow the engine to retire inputs pinned by the last foreground read.
   Status Get(std::string_view key, std::string& value);
   Status Exist(std::string_view key, bool& found);
   Status Delete(std::string_view key);
@@ -71,44 +76,42 @@ class BucketStore {
   struct Policy {
     uint64_t rank = 0;      // Zero denotes an absent key.
     uint64_t deadline = 0;  // Unix milliseconds, zero for permanent keys.
+    uint32_t bytes = 0;     // Original key and value length combined, excluding TTL and engine overhead.
   };
-  struct Admission {
-    uint64_t bytes = 0;        // Conservative local write budget consumed, including unreclaimed expired entries.
-    bool upper_bound = false;  // Recheck conservative estimates before dropping a live key.
-  };
+  Status RecoverCharge(uint32_t minimum);
+  static void ConfigureCompaction(const Options&, const BucketResources&, engine::ColumnFamilyOptions& data,
+                                  engine::ColumnFamilyOptions& policy);
   Status RecoverPolicy();
   Status Lookup(std::string_view key, Policy& p) const;
   Status StagePolicy(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next);
   Status Promote(std::string_view key, Policy old);
-  Status Retire(engine::WriteBatch& batch, std::string_view key, Policy old, Policy next, Admission& budget,
-                uint64_t now);
+  Status Retire(engine::WriteBatch&, std::string_view key, Policy old, Policy next, uint64_t& budget);
   struct ReclaimGoal {
     std::optional<std::string_view> replacing;  // Exclude the exact pending Put key, which can itself be empty.
-    uint64_t trigger;   // Start LRU reclamation above this many bytes after expiry and reconciliation.
-    uint64_t target;    // Desired remaining bytes, including any headroom for a pending Put.
-    uint64_t max_keys;  // Periodic batch budget. A pending Put needs a single atomic decision.
+    uint64_t trigger;                           // Start LRU reclamation above this many bytes after expiry.
+    uint64_t target;                            // Desired remaining bytes, including any headroom for a pending Put.
+    uint64_t max_keys;                          // Periodic batch budget. A pending Put needs a single atomic decision.
   };
-  Status Evict(engine::WriteBatch&, const ReclaimGoal&, uint64_t now, Admission&, Reclaimed&);
-  Status Reconcile(std::optional<std::string_view> replacing, uint64_t now, Admission& budget) const;
+  Status Evict(engine::WriteBatch&, const ReclaimGoal&, uint64_t now, uint64_t& budget, Reclaimed&);
   Status Seek(std::string_view key, uint64_t& deadline);
   Status ReadValue(std::string_view key, Policy& entry, std::string_view& value);
-  Status Commit(engine::WriteBatch& batch, bool data_changed);
-  std::string Path() const { return directory_ + "/db"; }
+  Status Commit(engine::WriteBatch& batch, bool data_changed, std::optional<uint64_t> charge = std::nullopt);
+  static std::string Path() { return std::string(kBucketPath); }
 
-  const BucketClock clock_;         // Unix time in milliseconds, also sampled by compactions.
-  const uint64_t capacity_;         // Local admission limit for key and value bytes plus one byte per entry.
-  std::string directory_;           // Private scratch space, never reopened by a later owner.
-  engine::WriteOptions writes_;     // The local WAL is disabled. Recovery reads published native files.
-  engine::Options options_;         // Atomic flush covers the two column families.
-  std::unique_ptr<engine::DB> db_;  // Owns the two column families until their handles are destroyed.
+  const BucketClock clock_;           // Unix time in milliseconds, also sampled by compactions.
+  const uint64_t capacity_;           // Local admission limit for key and value bytes without metadata.
+  std::unique_ptr<engine::Env> env_;  // Private virtual filesystem. Outlives the DB and all its file handles.
+  engine::WriteOptions writes_;       // The local WAL is disabled. Recovery reads published native files.
+  engine::Options options_;           // Atomic flush covers the two column families.
+  std::unique_ptr<engine::DB> db_;    // Owns the two column families until their handles are destroyed.
   std::vector<engine::ColumnFamilyHandle*> handles_;  // Default data CF first, then policy.
   std::unique_ptr<engine::Iterator> cursor_;          // Valid only until the next data mutation or flush.
   bool cursor_mru_ = false;  // The pinned data row was promoted by the last successful read at this position.
   uint64_t latest_ = 0;      // Largest rank allocated in this open DB. Recovered with one ordered seek.
-  Admission admission_;      // One local guard per bucket, independent of remote usage statistics.
+  uint64_t charged_ = 0;     // Policy total including expired keys awaiting the next sweep.
   bool trimming_ = false;    // A periodic batch reached its limit before reaching the low watermark.
-  bool deleted_ = false;     // A deletion since the last compaction plan needs both column families rewritten.
-  uint64_t revision_ = 0;    // Local data, policy and file changes awaiting publication.
+  bool deleted_ = false;     // Cold deletes awaiting a background flush request.
+  uint64_t revision_ = 0;    // Local data and policy changes awaiting publication.
   uint64_t published_ = 0;   // Last local revision covered by a confirmed explicit publication.
 };
 }  // namespace kytestore::cache

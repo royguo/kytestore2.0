@@ -14,6 +14,7 @@ sys.path[:0] = [str(ROOT / "tests/chaos"), str(ROOT / "tests/ut/integration")]
 from bucket_chaos import exercise_data_plane
 from shard_chaos import exercise_shards
 from eviction_chaos import exercise_eviction
+from usage_chaos import exercise_large_files, exercise_usage
 from cluster_chaos import Cluster
 from postgres_fixture import private_database
 
@@ -48,19 +49,21 @@ class Child:
         self.p.wait(timeout=5)
 
 
-def exercise(core, probe, work):
+def exercise(core, probe, work, large_files):
     with private_database() as env, ExitStack() as stack:
         # A 2+1 unaligned EC writer needs four placements, including the redo unit.
-        cluster = Cluster(core, env, work, work, disk_count=4, image_mib=512, second_metaserver=False)
+        cluster = Cluster(core, env, work, work, disk_count=4, second_metaserver=False,
+                          default_chunks=large_files, image_mib=2048 if large_files else 512)
         stack.callback(cluster.close)
         cluster.bootstrap()
         log = stack.enter_context((work / "clients.log").open("w"))
 
         def start(cap=1048576, ns=1, role="writer", mode="open", shards=2, buckets=128,
-                  copies=0, layout="replica", memtable=16 << 20, memory=128 << 20, threshold=16 << 10, eviction=()):
+                  copies=0, layout="replica", memtable=128 << 20, memory=512 << 20, threshold=16 << 10, eviction=()):
             child = Child([probe, cluster.address, str(ns), str(cap), role, mode, str(shards), str(buckets),
                            str(copies), layout, str(memtable), str(memory), str(threshold), *map(str, eviction)],
-                          {**env, "TMPDIR": str(work)}, log)
+                          # Only the services have storage. Even temporary DB directories must be unnecessary.
+                          {**env, "TMPDIR": "/proc/kytestore-cache-no-local-storage"}, log)
             stack.callback(child.close)
             return child
 
@@ -71,6 +74,10 @@ def exercise(core, probe, work):
             setup = start(ns=ns, mode="namespace")
             assert setup.p.wait(timeout=8) == 0
             return ns
+
+        if large_files:
+            exercise_large_files(start, new_namespace)
+            return
 
         assert start(role="reader").line() == ("error", 2)
         clients = [start(ns=ns) for ns in (0, 1, 1, 0)]
@@ -142,6 +149,7 @@ def exercise(core, probe, work):
         print("PASS corrupt descriptor, interrupted initialization, candidate cleanup and incompatible creators", flush=True)
         exercise_shards(start, new_namespace)
         exercise_eviction(start, new_namespace)
+        exercise_usage(start, new_namespace)
         exercise_data_plane(start, cluster, new_namespace)
 
 
@@ -149,11 +157,13 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--core", type=Path, required=True, help="Directory containing the core server binaries")
     parser.add_argument("--probe", type=Path, required=True, help="Built kytestore_cache_contract executable")
+    parser.add_argument("--large-files", action="store_true",
+                        help="Run the 160 MiB default buffer regression with four 2 GiB CS disks")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kyte-cache-chaos-") as tmp:
         work = Path(tmp)
         try:
-            exercise(args.core.resolve(), args.probe.resolve(), work)
+            exercise(args.core.resolve(), args.probe.resolve(), work, args.large_files)
         except Exception:
             for log in sorted(work.glob("*.log")):
                 contents = log.read_text(errors="replace")

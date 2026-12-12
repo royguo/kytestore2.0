@@ -4,6 +4,8 @@
 
 #include "kytestore/cpp/peer.h"
 namespace kytestore::cache {
+enum class Compression { kNone, kSnappy };
+
 enum class RecoveryPolicy {
   kBestEffort,  // Reuse readable remote files. Unflushed updates and deletes may be lost after a crash.
   kCleanStart,  // Start empty once, at writer initialization. Requires exclusive ownership of the bucket.
@@ -16,8 +18,8 @@ struct EvictionOptions {
   uint32_t keys_per_batch = 256;    // Max removals per periodic bucket visit, 1..65536. Pressure writes are atomic.
   uint32_t high_watermark_percent = 95;  // Start trimming at this percentage of each bucket's capacity, at most 100.
   uint32_t low_watermark_percent = 90;   // Stop trimming at or below this percentage, 1..high_watermark_percent-1.
-  uint32_t l0_file_trigger = 8;          // Compact a column family with this many L0 files, at least one.
-  uint32_t min_compaction_interval_ms = 30000;  // Minimum gap between compactions per bucket, zero for no cooldown.
+  // Minimum interval between requests to flush cold deletions in one bucket. Zero allows every visit.
+  uint32_t delete_flush_interval_ms = 30000;
 };
 
 struct EvictionStats {
@@ -26,12 +28,12 @@ struct EvictionStats {
   uint64_t expired_keys = 0;     // Expired entries removed from the policy index.
   uint64_t evicted_keys = 0;     // Live keys evicted in LRU order across local buckets.
   uint64_t pressure_puts = 0;    // Puts sent to the worker for capacity checks and possible reclamation.
-  uint64_t compactions = 0;      // Completed manual compaction passes, each covering one or both column families.
+  uint64_t compactions = 0;      // Successful RocksDB compaction jobs across both column families and all grants.
   uint64_t failures = 0;         // Failed maintenance visits and storage errors on pressure writes.
 };
 
 struct Options {
-  uint64_t capacity_bytes = 0;  // Required total cache capacity across all buckets, in bytes.
+  uint64_t capacity_bytes = 0;  // Maximum live key + value bytes. Split evenly, remainder to lowest bucket IDs.
   uint16_t shard_count = 0;     // Required immutable shard count, 1 through 65,535.
   uint32_t bucket_count = 0;    // Required immutable number of independently managed buckets.
   uint16_t namespace_id = KYTESTORE_DEFAULT_NAMESPACE_ID;  // One cache per namespace. Zero selects ID 1.
@@ -44,16 +46,20 @@ struct Options {
   uint16_t replica_count = 0;  // 1..64 copies, zero selects three for Replica and is required for EC.
   EcLayout ec{};               // EC stripe geometry, zero selects the Blob SDK defaults. Leave empty for Replica.
   // Local writer settings can change on reopen. They do not change the namespace's capacity.
-  uint64_t memtable_bytes = 16ULL << 20;  // Per-CF write buffer target, 64 KiB through 64 GiB.
+  uint64_t memtable_bytes = 128ULL << 20;  // Per-CF write buffer target, 64 KiB through 64 GiB.
   // Soft budget shared by MemTables, blocks, indexes and values. At least 4 MiB and twice memtable_bytes.
   // Pinned entries and in-flight writes can exceed the budget. Process and transport overhead are separate.
-  uint64_t max_memory_bytes = 128ULL << 20;
+  uint64_t max_memory_bytes = 512ULL << 20;
+  uint64_t sst_bytes = 128ULL << 20;  // SST and separated value file target in bytes, 64 KiB through 64 GiB.
+  uint32_t num_levels = 4;            // Total LSM levels including L0, 2..16. A reopen must cover all populated levels.
+  Compression compression = Compression::kSnappy;  // Codec for new SST blocks and separated values.
   // Separate values at or above this size in bytes on flush. Zero keeps new values inline.
   uint64_t blob_threshold_bytes = 16ULL << 10;
-  // Target MiB/s for the gap after an acknowledged file fragment. Zero disables initial pacing.
-  // Single-fragment files have no gap. A retry after a busy response uses a slower rate.
-  uint32_t upload_mib_per_second = 400;
-  EvictionOptions eviction{};  // Local writer maintenance, independent of the namespace descriptor.
+  // Only the active writer runs RocksDB. Compaction uses the writer's CPU and streams directly
+  // between Blobs without a local database directory. Deletion-heavy SSTs can trigger earlier.
+  uint32_t l0_file_trigger = 8;     // RocksDB L0 compaction threshold per column family, 1..65535 files.
+  uint32_t compaction_threads = 2;  // Concurrent compaction jobs across all buckets on this writer, 1..128.
+  EvictionOptions eviction{};       // Local writer maintenance, independent of the namespace descriptor.
 };
 // Estimated current occupancy of a single bucket. All sizes are in bytes.
 struct BucketUsage {
@@ -106,13 +112,15 @@ class Cache {
                          const std::vector<BucketMove>& changes, uint64_t& committed_revision) const;
   // Process-local counters. Readers and standbys that have never owned a bucket report zero.
   Status GetEvictionStats(EvictionStats& stats) const;
-  // Zero-based bucket ID. Returns UNSUPPORTED until statistics are available. Errors leave usage unchanged.
+  // Zero-based ID. Queries the active owner, forwarding once for a nonlocal bucket. Errors preserve usage.
+  // User bytes include unflushed writes and exclude expired entries. Storage estimates cover the last
+  // published directory and its live files, excluding temporary outputs and objects awaiting reclamation.
   Status GetBucketUsage(uint32_t bucket_id, BucketUsage& usage) const;
   // Each writable SDK serves its active local buckets. Other buckets return BUSY. Keys and values are binary.
   // TTL is in milliseconds, zero means no expiration. Get returns NOT_FOUND on miss.
   // Output arguments change only on success.
   // A Put that may exceed capacity waits for the local worker to reclaim space before committing.
-  // Owner calls use the local lease window and RocksDB. A successful mutation can be lost before Flush.
+  // Owner calls check the local grant. Cold reads fetch remote blocks. A successful mutation can be lost before Flush.
   // Read-only Get and Exist forward to the elected owner. A stale route can return UNAVAILABLE.
   // Ownership changes may return BUSY or CONFLICT, including when a call outlives its local grant.
   Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms = 0) const;
@@ -121,7 +129,7 @@ class Cache {
   Status Exist(std::string_view key, bool& found) const;
   Status Touch(std::string_view key, uint64_t ttl_ms) const;
   // Wait for remote publication of preceding local batches across all owned buckets. Each head commits
-  // independently. Concurrent operations can continue during upload. Close attempts a final flush
+  // independently. RocksDB streams SST and value files directly to Blobs. Close attempts a final flush
   // without reporting errors.
   Status Flush() const;
 

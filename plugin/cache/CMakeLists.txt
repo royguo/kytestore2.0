@@ -34,8 +34,15 @@ foreach(option WITH_TESTS WITH_CORE_TOOLS WITH_TOOLS WITH_TRACE_TOOLS WITH_BENCH
     WITH_LIBURING FAIL_ON_WARNINGS ROCKSDB_BUILD_SHARED)
   set(${option} OFF)
 endforeach()
+# Use the same Snappy development package as the core build. Keep other codecs out of this engine.
+find_package(Snappy CONFIG REQUIRED)
+set(WITH_SNAPPY ON)
+foreach(codec WITH_ZSTD WITH_LZ4 WITH_ZLIB WITH_BZ2)
+  set(${codec} OFF)
+endforeach()
 set(PORTABLE ON)
-set(USE_RTTI ON)
+# The SDK's Snappy package is built without RTTI. Keep this ABI private to the embedded engine.
+set(USE_RTTI OFF)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 add_subdirectory(third_party/rocksdb upstream EXCLUDE_FROM_ALL)
 set_target_properties(rocksdb-kytestore-cache PROPERTIES EXPORT_NAME cache_engine)
@@ -46,6 +53,9 @@ add_library(kytestore_cache STATIC
   src/descriptor.cc
   src/bucket/admission.cc
   src/bucket/bucket.cc
+  src/bucket/blob_fs/filesystem.cc
+  src/bucket/blob_fs/reader.cc
+  src/bucket/blob_fs/writer.cc
   src/bucket/compaction.cc
   src/eviction/worker.cc
   src/bucket/file_directory.cc
@@ -64,6 +74,9 @@ find_package(Threads REQUIRED)
 target_link_libraries(kytestore_cache PUBLIC KyteStore::sdk PRIVATE rocksdb-kytestore-cache Threads::Threads ${CMAKE_DL_LIBS})
 target_compile_definitions(kytestore_cache PRIVATE ROCKSDB_NAMESPACE=kytestore_cache_engine)
 target_compile_features(kytestore_cache PRIVATE cxx_std_20)
+foreach(target rocksdb-kytestore-cache kytestore_cache)
+  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+endforeach()
 target_include_directories(kytestore_cache PRIVATE src third_party/rocksdb/include PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
   $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
@@ -104,7 +117,7 @@ if(BUILD_TESTING)
   target_include_directories(kytestore_cache_bucket_test PRIVATE src third_party/rocksdb/include)
   target_compile_definitions(kytestore_cache_bucket_test PRIVATE ROCKSDB_NAMESPACE=kytestore_cache_engine)
   target_compile_features(kytestore_cache_bucket_test PRIVATE cxx_std_20)
-  target_compile_options(kytestore_cache_bucket_test PRIVATE -UNDEBUG)
+  target_compile_options(kytestore_cache_bucket_test PRIVATE -UNDEBUG -fno-rtti)
   add_test(NAME cache_bucket_rocksdb COMMAND kytestore_cache_bucket_test)
   set_tests_properties(cache_bucket_rocksdb PROPERTIES TIMEOUT 60)
 endif()

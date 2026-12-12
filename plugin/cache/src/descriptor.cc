@@ -11,7 +11,7 @@
 namespace kytestore::cache {
 static constexpr size_t kDescriptorBytes = 512;
 static constexpr uint32_t kGrantMs = 15000;
-static constexpr std::string_view kMagic = "KyteStoreCache/3\n";
+static constexpr std::string_view kMagic = "KyteStoreCache/4\n";
 
 // Normalize omitted SDK defaults before comparing configurations or competing for an initialization grant.
 static bool NormalizeProtection(Options& o) {
@@ -49,10 +49,13 @@ Status Descriptor::Prepare(Options& o, TopologyScope& out) {
       o.max_memory_bytes > SIZE_MAX / 4 || o.memtable_bytes > o.max_memory_bytes / 2 ||
       o.blob_threshold_bytes > UINT32_MAX)
     return {KYTESTORE_INVALID_ARGUMENT, "invalid cache memory or value separation settings"};
+  if (!o.l0_file_trigger || o.l0_file_trigger > UINT16_MAX || !o.compaction_threads || o.compaction_threads > 128 ||
+      o.num_levels < 2 || o.num_levels > 16 || o.sst_bytes < (64U << 10) || o.sst_bytes > (64ULL << 30) ||
+      (o.compression != Compression::kNone && o.compression != Compression::kSnappy))
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid cache compaction settings"};
   const auto& e = o.eviction;
   if (!e.interval_ms || !e.buckets_per_round || !e.keys_per_batch || e.keys_per_batch > 65536 ||
-      !e.low_watermark_percent || e.low_watermark_percent >= e.high_watermark_percent ||
-      e.high_watermark_percent > 100 || !e.l0_file_trigger)
+      !e.low_watermark_percent || e.low_watermark_percent >= e.high_watermark_percent || e.high_watermark_percent > 100)
     return {KYTESTORE_INVALID_ARGUMENT, "invalid cache eviction settings"};
   auto peer = kytestore_blob_peer_validate_options(o.peer);
   if (peer.code) return {peer.code, "invalid peer options"};
@@ -93,8 +96,8 @@ Status Descriptor::Verify(BlobId id) const {
   if (!closed.ok()) return closed;
   std::string_view bytes(buffer.data(), read);
   if (bytes == descriptor_) return {};
-  if (bytes.starts_with("KyteStoreCache/2\n"))
-    return {KYTESTORE_UNSUPPORTED, "cache descriptor v2 lacks storage protection settings, use a new namespace"};
+  if (bytes.starts_with("KyteStoreCache/2\n") || bytes.starts_with("KyteStoreCache/3\n"))
+    return {KYTESTORE_UNSUPPORTED, "cache policy requires v4 byte accounting, use a new namespace"};
   if (read > kDescriptorBytes || !bytes.starts_with(kMagic)) return {KYTESTORE_CORRUPTION, "invalid cache descriptor"};
   bytes.remove_prefix(kMagic.size());
   Options stored;

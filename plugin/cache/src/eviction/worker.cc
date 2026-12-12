@@ -97,7 +97,6 @@ void EvictionWorker::Run(std::vector<Bucket*> buckets) {
     stats_.buckets_visited += visit.visited;
     stats_.expired_keys += visit.removed.expired;
     stats_.evicted_keys += visit.removed.lru;
-    stats_.compactions += visit.compacted;
     stats_.failures += !s.ok();
   }
 }

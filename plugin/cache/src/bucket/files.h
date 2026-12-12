@@ -1,13 +1,14 @@
 #pragma once
 
-#include <iosfwd>
 #include <map>
+#include <mutex>
 
 #include "bucket/store.h"
 #include "kytestore/cpp/sdk.h"
 
 namespace kytestore::cache {
 class Ownership;
+class BlobFileSystem;
 // CURRENT identifies a single native RocksDB MANIFEST shared by both column families.
 // Each live SST or BlobDB value file has one immutable Blob binding. The MANIFEST bytes are stored inline.
 struct FileDirectory {
@@ -25,27 +26,34 @@ struct FileDirectory {
   Status Decode(std::string_view identity, std::string_view bytes);
 };
 
-// One private set of immutable files per bucket. The MS writer lease guards the only reachable directory.
+// Only the shard controller reads or replaces the published directory. The filesystem serves engine threads.
 class RemoteFiles {
  public:
   RemoteFiles(const Sdk& sdk, const Options& options, std::string identity, uint32_t bucket);
-  Status Restore(BucketStore& store, BlobId head);
+  Status Prepare(BucketStore& store, BlobId head = {});
   Status Publish(BucketStore& store, Ownership& ownership);
-  void Collect(const Ownership& ownership) const;
+  NamespaceUsage Usage() const;
+  bool Retired() const;
+  bool Collect(const Ownership& ownership) const;
 
  private:
-  Status Upload(const std::string& name, uint64_t bytes, std::istream& source, BlobCreateOptions options, BlobId& id,
-                bool retry = false) const;
-  Status Download(BlobId id, uint64_t expected, std::ostream& dest) const;
+  Status ReadDirectory(BlobId head, FileDirectory& files, uint64_t& bytes) const;
+  Status Measure(const FileDirectory&, uint64_t directory_bytes, NamespaceUsage&) const;
+  void Install(FileDirectory&, NamespaceUsage);
+  Status WriteDirectory(std::string_view bytes, BlobId& next) const;
   Status Capture(BucketStore& store, FileDirectory& files) const;
-  std::string ObjectPath(std::string_view file, uint64_t token) const;
 
-  const Sdk& sdk_;                  // Borrowed from the Cache instance.
-  const BlobCreateOptions native_;  // Resolved protection for SST and BlobDB files, independent of the local writer.
-  const uint32_t upload_mib_per_second_;  // Target logical throughput in MiB/s for a multi-part upload.
-  const std::string identity_;            // Immutable cache descriptor ID and bucket number.
-  const uint32_t bucket_;                 // Slot within the shared shard grant.
-  const std::string prefix_;              // Private prefix with a trailing slash, shared by this bucket's files.
-  std::map<std::string, FileDirectory::Entry> entries_;  // Bindings in the published directory.
+  const Sdk& sdk_;                      // Borrowed from the Cache instance.
+  const BlobCreateOptions native_;      // Protection for SST and BlobDB files, independent of the current writer.
+  const std::string identity_;          // Immutable cache descriptor ID and bucket number.
+  const uint32_t bucket_;               // Slot within the shared shard grant.
+  const std::string prefix_;            // Private prefix with a trailing slash, shared by this bucket's files.
+  std::shared_ptr<BlobFileSystem> fs_;  // Private native file bindings for this open DB.
+  mutable std::mutex usage_mutex_;      // Protects the two published counters, never held across Blob calls.
+  NamespaceUsage usage_;                // Only immutable files reachable from the last confirmed bucket head.
+  std::map<std::string, FileDirectory::Entry>
+      entries_;               // Last confirmed directory, protected even after native unlink.
+  std::string manifest_;      // Last confirmed MANIFEST basename. New versions append or roll to a new name.
+  size_t manifest_size_ = 0;  // Committed prefix length, including edits that only move files between levels.
 };
 }  // namespace kytestore::cache

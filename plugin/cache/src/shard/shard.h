@@ -15,7 +15,12 @@ class Shard {
   void Stop();
   Status Snapshot(ShardSnapshot&) const;
   Status BucketOwner(uint32_t bucket, uint64_t& sdk_id) const;
-  EvictionStats Stats() const { return eviction_.Stats(); }
+  Status Usage(uint32_t bucket, BucketUsage&) const;
+  EvictionStats Stats() const {
+    auto stats = eviction_.Stats();
+    if (resources_) stats.compactions = resources_->compactions->load();
+    return stats;
+  }
   Status Move(uint64_t, std::string_view, const std::vector<BucketMove>&, uint64_t&);
   Status Apply(Operation, std::string_view key, std::string_view value, uint64_t ttl, std::string& result);
   Status Read(Operation, std::string_view key, std::string& result);
@@ -29,6 +34,7 @@ class Shard {
     std::vector<uint32_t> ids;  // All effective buckets for this member, including temporary takeover.
   };
   using Buckets = std::map<uint32_t, std::unique_ptr<Bucket>>;
+  Status LocalUsage(uint32_t bucket, BucketUsage&) const;
   Status Observe(Target&) const;
   Status Reconcile(bool initial);
   Status Activate(Target&, bool clean);
@@ -36,15 +42,15 @@ class Shard {
   void Maintain();
   void Wake();
   Status Publish(Buckets&, bool manual);
-  const Sdk& sdk_;                        // Borrowed through final release.
-  const PeerConnection& peer_;            // Peer registration and route snapshots outlive Stop.
-  const PluginTopology& topology_;        // RS membership scoped to this cache namespace.
-  const Options options_;                 // Immutable geometry and local engine settings.
-  const std::string identity_;            // Formatted descriptor ID, fixed across shard changes.
-  ResourceTopology assignments_;          // Sparse bucket overrides scoped by the descriptor.
-  Ownership ownership_;                   // Sole writer grant for the installed set.
-  std::unique_ptr<BucketMemory> memory_;  // Shared across the SDK's local RocksDB instances.
-  PeerInfo self_{};                       // Stable RS member and role after registration.
+  const Sdk& sdk_;                              // Borrowed through final release.
+  const PeerConnection& peer_;                  // Peer registration and route snapshots outlive Stop.
+  const PluginTopology& topology_;              // RS membership scoped to this cache namespace.
+  const Options options_;                       // Immutable geometry and local engine settings.
+  const std::string identity_;                  // Formatted descriptor ID, fixed across shard changes.
+  ResourceTopology assignments_;                // Sparse bucket overrides scoped by the descriptor.
+  Ownership ownership_;                         // Sole writer grant for the installed set.
+  std::unique_ptr<BucketResources> resources_;  // Shared across the SDK's local RocksDB instances.
+  PeerInfo self_{};                             // Stable RS member and role after registration.
   std::mutex control_;                 // Serializes acquire, release, publication and GC. Never acquired by KV calls.
   mutable std::shared_mutex gate_;     // Pins the installed set until a foreground call completes. No RPC during swaps.
   Plan routes_;                        // Last installed logical assignment for local inspection and peer routing.

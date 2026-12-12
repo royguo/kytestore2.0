@@ -12,6 +12,12 @@ struct ForegroundIo {
   uint64_t lists = 0;        // RS membership and assignment queries from this thread.
 };
 ForegroundIo TakeForegroundIo();
+struct Transfers {
+  uint64_t read_bytes;  // PRead request bytes across all threads, including recovery and engine jobs.
+  uint64_t appends;     // Append calls across all threads.
+  uint64_t syncs;       // Sync calls across all threads.
+};
+Transfers TransferCounters();
 struct ShardIo {
   uint64_t grants;    // Named shard acquisitions since process start.
   uint64_t renewals;  // Background renewals, independent of the number of local buckets.

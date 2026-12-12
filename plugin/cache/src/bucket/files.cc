@@ -1,157 +1,142 @@
 #include "bucket/files.h"
 
-#include <unistd.h>
-
 #include <algorithm>
-#include <chrono>
-#include <fstream>
-#include <sstream>
-#include <thread>
 #include <unordered_set>
 
+#include "bucket/blob_fs/filesystem.h"
 #include "shard/ownership.h"
 
 namespace kytestore::cache {
-static constexpr size_t kTransferBytes = 1U << 20;
-
-// Aligned EC requires full stripes. Only the final transfer carries padding, never the native file or its directory.
-static uint64_t StoredLength(uint64_t bytes, const BlobCreateOptions& options) {
-  if (options.replica_type != ReplicaType::EcAw) return bytes;
-  const auto stripe = options.ec.stripe_size_bytes;
-  return ((bytes + stripe - 1) / stripe) * stripe;
-}
-
-// A lost reply for an unreferenced object cannot have changed the lease head. Only a lost PublishLeaseHead
-// reply makes the publication itself ambiguous. Let a validated owner keep its local data for another Flush.
-static Status Unpublished(Status s) {
-  if (s.code != KYTESTORE_OUTCOME_UNKNOWN) return s;
-  const auto code =
-      s.cause_code == KYTESTORE_BUSY || s.cause_code == KYTESTORE_NO_SPACE ? s.cause_code : KYTESTORE_UNAVAILABLE;
-  return {code, "cache file upload incomplete before publication", s.cause_code};
-}
-
-static Status ObjectName(uint64_t& token) {
-  if (getentropy(&token, sizeof(token)) || !token) return {KYTESTORE_IO_ERROR, "cannot allocate cache file name"};
-  return {};
-}
-
 RemoteFiles::RemoteFiles(const Sdk& sdk, const Options& options, std::string identity, uint32_t bucket)
     : sdk_(sdk),
       native_{.replica_type = options.replica_type,
               .ec = options.ec,
               .replica_count = options.replica_count,
+              .expected_blob_size_bytes = options.sst_bytes,
               .namespace_id = ResolveNamespaceId(options.namespace_id)},
-      upload_mib_per_second_(options.upload_mib_per_second),
       identity_(std::move(identity)),
       bucket_(bucket),
       prefix_("__kytestore_cache/bucket/" + identity_ + "/") {}
 
-std::string RemoteFiles::ObjectPath(std::string_view file, uint64_t token) const {
-  return prefix_ + (file.ends_with(".blob") ? "blob/" : "sst/") + std::to_string(token);
+NamespaceUsage RemoteFiles::Usage() const {
+  std::lock_guard lock(usage_mutex_);
+  return usage_;
 }
 
-Status RemoteFiles::Upload(const std::string& name, uint64_t bytes, std::istream& source, BlobCreateOptions options,
-                           BlobId& id, bool retry) const {
-  if (!bytes || bytes > BlobCreateOptions::kMaxCapacityBytes) return {KYTESTORE_REQUEST_TOO_LARGE};
-  options.blob_name = name;
-  options.capacity_bytes = options.expected_blob_size_bytes = StoredLength(bytes, options);
-  if (options.capacity_bytes > BlobCreateOptions::kMaxCapacityBytes) return {KYTESTORE_REQUEST_TOO_LARGE};
-  const size_t stripe = options.replica_type == ReplicaType::EcAw ? options.ec.stripe_size_bytes : 1;
-  const size_t batch = std::max(stripe, kTransferBytes / stripe * stripe);
-  std::vector<char> buffer(std::min<uint64_t>(batch, options.capacity_bytes));
-  auto s = sdk_.CreateBlob(options, id);
-  if (!s.ok()) return s;
-  BlobHandle writer;
-  s = sdk_.OpenBlob(id, BlobOpenMode::Append, writer);
-  // Refill starts when the CS admits the request. Its arrival may lag our send by more than the
-  // refill interval, so pace from the last acknowledgement and overlap with the next local read.
-  // A single-fragment file never waits for pacing. A busy retry uses a new Blob and a lower rate.
-  uint32_t rate = upload_mib_per_second_;
-  if (retry) rate = rate ? std::max(1u, rate / 2) : 250u;
-  std::chrono::steady_clock::time_point next;
-  for (uint64_t offset = 0; s.ok() && offset < bytes;) {
-    const size_t n = std::min<uint64_t>(buffer.size(), bytes - offset);
-    if (!source.read(buffer.data(), n)) {
-      s = {KYTESTORE_IO_ERROR, "short read of local RocksDB file"};
-      break;
-    }
-    const auto write = StoredLength(n, options);
-    std::fill(buffer.begin() + n, buffer.begin() + write, 0);
-    if (rate && offset) std::this_thread::sleep_until(next);
-    BlobAppendResult result{};
-    s = writer.Append({buffer.data(), write}, result);
-    if (s.ok() && (result.offset != offset || result.length != write)) s = {KYTESTORE_CORRUPTION, "short cache append"};
-    offset += n;
-    if (rate && offset < bytes) {
-      const auto interval = std::chrono::nanoseconds((write * 1'000'000'000ULL) / (uint64_t{rate} << 20));
-      next = std::chrono::steady_clock::now() + interval;
-    }
-  }
-  uint64_t end = 0;
-  if (s.ok()) s = writer.Sync(end);
-  if (s.ok() && end != options.capacity_bytes) s = {KYTESTORE_CORRUPTION, "cache file size differs after Sync"};
-  auto closed = writer.Close();
-  if (s.ok()) s = closed;
-  if (!s.ok()) sdk_.UnlinkBlob(id, name);
-  return s;
-}
-
-Status RemoteFiles::Download(BlobId id, uint64_t expected, std::ostream& dest) const {
+// Native lengths come from checked Sync receipts or Stat on recovery. Charge the aligned EC tail
+// and the separately replicated directory itself. No per-file metadata calls on a usage query.
+Status RemoteFiles::Measure(const FileDirectory& files, uint64_t directory_bytes, NamespaceUsage& usage) const {
   BlobStat stat;
-  auto s = sdk_.StatBlob(id, stat);
+  stat.used_size_bytes = directory_bytes;
+  stat.replica_type = ReplicaType::Replica;
+  stat.replica_count = native_.replica_count ? native_.replica_count : KYTESTORE_BLOB_DEFAULT_REPLICA_COUNT;
+  auto s = Sdk::EstimateBlobUsage(stat, usage);
   if (!s.ok()) return s;
-  if (!stat.used_size_bytes || stat.first_valid_offset || stat.used_size_bytes != stat.capacity_bytes ||
-      (expected ? stat.used_size_bytes != StoredLength(expected, native_)
-                : stat.used_size_bytes > FileDirectory::kMaxBytes))
-    return {KYTESTORE_CORRUPTION, "incomplete or invalid cache file"};
-  const auto length = expected ? expected : stat.used_size_bytes;
-  std::vector<char> buffer(std::min<uint64_t>(kTransferBytes, length));
-  BlobHandle reader;
-  s = sdk_.OpenBlob(id, BlobOpenMode::ReadOnly, reader);
-  if (!s.ok()) return s;
-  for (uint64_t offset = 0; s.ok() && offset < length;) {
-    size_t n = std::min<uint64_t>(buffer.size(), length - offset), read = 0;
-    s = reader.PRead(offset, buffer.data(), n, read);
-    if (s.ok() && read != n) s = {KYTESTORE_CORRUPTION, "short remote cache read"};
-    if (s.ok() && !dest.write(buffer.data(), n)) s = {KYTESTORE_IO_ERROR, "cannot stage local RocksDB file"};
-    offset += n;
-  }
-  auto closed = reader.Close();
-  return s.ok() ? closed : s;
-}
-
-Status RemoteFiles::Restore(BucketStore& store, BlobId head) {
-  entries_.clear();
-  std::ostringstream bytes;
-  auto s = Download(head, 0, bytes);
-  if (!s.ok()) return s;
-  FileDirectory files;
-  s = files.Decode(identity_, bytes.str());
-  if (!s.ok()) return s;
-  s = store.Prepare();
-  if (!s.ok()) return s;
-  const auto base = store.Path() + "/";
-  for (const auto& [name, table] : files.entries) {
-    BlobId id{};
-    s = sdk_.LookupBlobId(ObjectPath(name, table.token), id, native_.namespace_id);
+  stat.replica_type = native_.replica_type;
+  stat.replica_count = native_.replica_count;
+  stat.ec = native_.ec;
+  for (const auto& [name, file] : files.entries) {
+    stat.used_size_bytes = fs_->StoredLength(file.bytes);
+    NamespaceUsage part;
+    s = Sdk::EstimateBlobUsage(stat, part);
     if (!s.ok()) return s;
-    std::ofstream dest(base + name, std::ios::binary);
-    s = Download(id, table.bytes, dest);
-    if (!s.ok()) return s;
-    dest.close();
-    if (!dest) return {KYTESTORE_IO_ERROR, "cannot close local RocksDB file"};
+    if (part.logical_bytes > UINT64_MAX - usage.logical_bytes ||
+        part.physical_bytes > UINT64_MAX - usage.physical_bytes)
+      return {KYTESTORE_OUT_OF_RANGE};
+    usage.logical_bytes += part.logical_bytes;
+    usage.physical_bytes += part.physical_bytes;
   }
-  // Only a complete local set is opened. RocksDB recreates transient logs and OPTIONS from our fixed CF options.
-  auto* env = engine::Env::Default();
-  auto status = engine::WriteStringToFile(env, files.manifest, base + files.current);
-  if (status.ok()) status = engine::WriteStringToFile(env, files.current + "\n", base + "CURRENT");
-  if (!status.ok()) return EngineStatus(status);
-  entries_ = std::move(files.entries);
   return {};
 }
 
+void RemoteFiles::Install(FileDirectory& files, NamespaceUsage usage) {
+  entries_ = std::move(files.entries);
+  manifest_ = std::move(files.current);
+  manifest_size_ = files.manifest.size();
+  std::lock_guard lock(usage_mutex_);
+  usage_ = usage;
+}
+
+Status RemoteFiles::ReadDirectory(BlobId head, FileDirectory& files, uint64_t& directory_bytes) const {
+  BlobStat stat;
+  auto s = sdk_.StatBlob(head, stat);
+  if (!s.ok()) return s;
+  if (!stat.used_size_bytes || stat.first_valid_offset || stat.used_size_bytes != stat.capacity_bytes ||
+      stat.used_size_bytes > FileDirectory::kMaxBytes)
+    return {KYTESTORE_CORRUPTION, "incomplete or invalid cache directory"};
+  BlobHandle reader;
+  s = sdk_.OpenBlob(head, BlobOpenMode::ReadOnly, reader);
+  if (!s.ok()) return s;
+  directory_bytes = stat.used_size_bytes;
+  std::string bytes(directory_bytes, 0);
+  for (size_t offset = 0; s.ok() && offset < bytes.size();) {
+    size_t n = std::min<size_t>(kFragmentBytes, bytes.size() - offset), read = 0;
+    s = reader.PRead(offset, bytes.data() + offset, n, read);
+    if (s.ok() && read != n) s = {KYTESTORE_CORRUPTION, "short remote directory read"};
+    offset += n;
+  }
+  auto closed = reader.Close();
+  if (s.ok()) s = closed;
+  return s.ok() ? files.Decode(identity_, bytes) : s;
+}
+
+Status RemoteFiles::WriteDirectory(std::string_view bytes, BlobId& next) const {
+  uint64_t token;
+  auto s = NewFileToken(token);
+  if (!s.ok()) return s;
+  // Keep the small control object replicated even for an EC-protected cache.
+  const auto name = prefix_ + "directory/" + std::to_string(token);
+  BlobCreateOptions control{};
+  control.namespace_id = native_.namespace_id;
+  control.replica_count = native_.replica_count;
+  control.blob_name = name;
+  control.capacity_bytes = control.expected_blob_size_bytes = bytes.size();
+  s = sdk_.CreateBlob(control, next);
+  if (!s.ok()) return Unpublished(s);
+  BlobHandle writer;
+  s = sdk_.OpenBlob(next, BlobOpenMode::Append, writer);
+  for (size_t offset = 0; s.ok() && offset < bytes.size();) {
+    const auto part = bytes.substr(offset, kFragmentBytes);
+    BlobAppendResult result{};
+    s = writer.Append(part, result);
+    if (s.ok() && (result.offset != offset || result.length != part.size()))
+      s = {KYTESTORE_CORRUPTION, "invalid directory append receipt"};
+    offset += part.size();
+  }
+  uint64_t end = 0;
+  if (s.ok()) s = writer.Sync(end);
+  if (s.ok() && end != bytes.size()) s = {KYTESTORE_CORRUPTION, "incomplete directory"};
+  auto closed = writer.Close();
+  if (s.ok()) s = closed;
+  if (!s.ok()) sdk_.UnlinkBlob(next, name);
+  return Unpublished(s);
+}
+
+Status RemoteFiles::Prepare(BucketStore& store, BlobId head) {
+  fs_ = std::make_shared<BlobFileSystem>(sdk_, native_, prefix_);
+  auto s = store.Prepare(fs_);
+  if (!s.ok() || !head.low) return s;
+  FileDirectory files;
+  uint64_t directory_bytes = 0;
+  s = ReadDirectory(head, files, directory_bytes);
+  if (!s.ok()) return s;
+  for (const auto& [name, table] : files.entries) {
+    s = fs_->Restore(name, table);
+    if (!s.ok()) return s;
+  }
+  // Recreate only the small control files in memory. Native input blocks stay on the ChunkServers.
+  const auto base = store.Path() + "/";
+  auto status = engine::WriteStringToFile(store.env_.get(), files.manifest, base + files.current);
+  if (status.ok()) status = engine::WriteStringToFile(store.env_.get(), files.current + "\n", base + "CURRENT");
+  if (!status.ok()) return EngineStatus(status);
+  NamespaceUsage usage;
+  s = Measure(files, directory_bytes, usage);
+  if (s.ok()) Install(files, usage);
+  return s;
+}
+
 Status RemoteFiles::Capture(BucketStore& store, FileDirectory& files) const {
-  // Automatic flush notifications describe sealed files. Never force another MemTable flush from that notification.
+  // An event describes sealed files. Never force another MemTable flush from that notification.
   engine::LiveFilesStorageInfoOptions options;
   options.wal_size_for_flush = UINT64_MAX;
   std::vector<engine::LiveFileStorageInfo> live;
@@ -164,30 +149,17 @@ Status RemoteFiles::Capture(BucketStore& store, FileDirectory& files) const {
         return {KYTESTORE_REQUEST_TOO_LARGE, "invalid MANIFEST size"};
       files.current = name;
       files.manifest.resize(file.size);
-      // The current manifest may grow while copying. Use only the committed prefix returned by RocksDB.
-      std::ifstream src(file.directory + "/" + name, std::ios::binary);
-      if (!src.read(files.manifest.data(), file.size)) return {KYTESTORE_IO_ERROR, "cannot read MANIFEST"};
+      // A concurrent compaction can append a later edit. Read exactly the committed prefix.
+      std::unique_ptr<engine::RandomAccessFile> src;
+      auto status = store.env_->NewRandomAccessFile(file.directory + "/" + name, &src, {});
+      engine::Slice data;
+      if (status.ok()) status = src->Read(0, file.size, &data, files.manifest.data());
+      if (!status.ok()) return EngineStatus(status);
+      if (data.size() != file.size) return {KYTESTORE_CORRUPTION, "truncated MANIFEST"};
+      if (data.data() != files.manifest.data()) files.manifest.assign(data.data(), data.size());
     } else if (file.file_type == engine::kTableFile || file.file_type == engine::kBlobFile) {
-      auto old = entries_.find(name);
-      if (old != entries_.end() && old->second.bytes == file.size) {
-        files.entries.emplace(name, old->second);
-        continue;
-      }
-      FileDirectory::Entry entry{0, file.size};
-      // A partial Append cannot be replayed on the same Blob. Reopen the pinned source and use a fresh
-      // object for at most one retry after CS backpressure. Leave other failures to the caller.
-      for (unsigned attempt = 0; attempt < 2; ++attempt) {
-        auto status = ObjectName(entry.token);
-        if (!status.ok()) return status;
-        std::ifstream src(file.directory + "/" + name, std::ios::binary);
-        if (!src) return {KYTESTORE_IO_ERROR, "cannot open local RocksDB file"};
-        BlobId id{};
-        status = Unpublished(Upload(ObjectPath(name, entry.token), entry.bytes, src, native_, id, attempt != 0));
-        if (status.ok()) break;
-        if (attempt != 0 || status.code != KYTESTORE_BUSY) return status;
-        std::this_thread::sleep_for(std::chrono::milliseconds(4));
-      }
-      files.entries.emplace(name, entry);
+      auto status = fs_->Describe(name, file.size, files.entries[name]);
+      if (!status.ok()) return status;
     } else if (file.file_type != engine::kCurrentFile && file.file_type != engine::kOptionsFile &&
                file.file_type != engine::kWalFile) {
       return {KYTESTORE_UNSUPPORTED, "unexpected RocksDB file type"};
@@ -197,7 +169,8 @@ Status RemoteFiles::Capture(BucketStore& store, FileDirectory& files) const {
 }
 
 Status RemoteFiles::Publish(BucketStore& store, Ownership& ownership) {
-  // Compaction may retire an input file while we stream it. Hold RocksDB's deletion guard through the last copy.
+  // Freeze native deletion only for the in-memory snapshot. GC and head publication are serialized
+  // by the shard controller, so the captured remote inputs remain safe until the head switch.
   FileDirectory files;
   {
     auto pin = store.db_->DisableFileDeletions();
@@ -209,49 +182,43 @@ Status RemoteFiles::Publish(BucketStore& store, Ownership& ownership) {
     auto s = Capture(store, files);
     if (!s.ok()) return s;
   }
-  // One atomic flush can notify us once per CF. Identical live files already have a usable directory.
-  // An explicit empty start always publishes, even if a previous owner had an empty table list.
-  if (!files.entries.empty() && files.entries == entries_) return {};
+  if (files.current == manifest_ && files.manifest.size() == manifest_size_ && files.entries == entries_) return {};
   std::string bytes;
   auto s = files.Encode(identity_, bytes);
   if (!s.ok()) return s;
-  uint64_t token;
-  s = ObjectName(token);
+  NamespaceUsage usage;
+  s = Measure(files, bytes.size(), usage);
   if (!s.ok()) return s;
   BlobId next{};
-  const uint64_t length = bytes.size();
-  std::istringstream source(std::move(bytes));
-  // Keep the small changing control files replicated even when native files use EC.
-  BlobCreateOptions control{};
-  control.namespace_id = native_.namespace_id;
-  control.replica_count = native_.replica_count;
-  s = Unpublished(Upload(prefix_ + "directory/" + std::to_string(token), length, source, control, next));
+  s = WriteDirectory(bytes, next);
   if (!s.ok()) return s;
-  // An owner that lost its lease cannot replace the directory. An uncertain reply must leave the files alone.
+  // A lost reply leaves both sets of files intact until the next grant resolves the committed head.
   s = ownership.Publish(bucket_, next);
   if (!s.ok()) return s;
-  entries_ = std::move(files.entries);
+  Install(files, usage);
   return {};
 }
 
-void RemoteFiles::Collect(const Ownership& ownership) const {
+bool RemoteFiles::Retired() const { return fs_ && fs_->Retired(); }
+
+bool RemoteFiles::Collect(const Ownership& ownership) const {
   const auto head = ownership.Head(bucket_);
   std::unordered_set<std::string> keep;
-  for (const auto& [name, table] : entries_) keep.insert(ObjectPath(name, table.token));
+  for (const auto& [name, table] : entries_) keep.insert(fs_->ObjectPath(name, table.token));
   std::string after;
   for (;;) {
     BlobListPage page;
-    if (!sdk_.ListBlobs(prefix_, after, 64, page, native_.namespace_id).ok()) return;
-    // Validate after listing. A paused owner may unlink only these exact old IDs. Future owners reuse only
-    // referenced immutable files and always allocate new names for new files.
-    // Bound slots cannot move while their parent fence is live. The shard control lock also
-    // prevents another publication under the same fence between this check and deletion.
-    if (!ownership.Current()) return;
+    if (!sdk_.ListBlobs(prefix_, after, 64, page, native_.namespace_id).ok()) return false;
+    // Validate after listing. Only unlink exact IDs observed under the current fence. Check pins
+    // after the list too, since RocksDB can start new remote outputs concurrently with GC.
+    if (!ownership.Current()) return false;
     for (const auto& entry : page.entries) {
       if (entry.id.low == head.low && entry.id.high == head.high) continue;
-      if (entry.name.starts_with(prefix_) && !keep.contains(entry.name)) sdk_.UnlinkBlob(entry.id, entry.name);
+      if (!entry.name.starts_with(prefix_) || keep.contains(entry.name) || fs_->Pinned(entry.name)) continue;
+      auto s = sdk_.UnlinkBlob(entry.id, entry.name);
+      if (!s.ok() && s.code != KYTESTORE_NOT_FOUND) return false;
     }
-    if (!page.has_more || page.entries.empty()) return;
+    if (!page.has_more || page.entries.empty()) return true;
     after = page.entries.back().name;
   }
 }

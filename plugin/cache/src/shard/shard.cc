@@ -4,9 +4,12 @@
 #include <chrono>
 #include <cstdio>
 
+#include "bucket/encoding.h"
+
 namespace kytestore::cache {
 static constexpr std::string_view kPeerGet = "KCG1";
 static constexpr std::string_view kPeerExist = "KCE1";
+static constexpr std::string_view kPeerUsage = "KCU1";  // Big-endian bucket ID, reply is three uint64 byte counts.
 
 Shard::Shard(const Sdk& sdk, const PeerConnection& peer, const PluginTopology& topology, const Options& options,
              std::string identity)
@@ -21,7 +24,8 @@ Shard::Shard(const Sdk& sdk, const PeerConnection& peer, const PluginTopology& t
 
 Status Shard::Start(PeerInfo self) {
   self_ = self;
-  if (!options_.peer.read_only) memory_ = std::make_unique<BucketMemory>(options_.max_memory_bytes);
+  if (!options_.peer.read_only)
+    resources_ = std::make_unique<BucketResources>(options_.max_memory_bytes, options_.compaction_threads);
   auto s = Reconcile(true);
   if (!s.ok() && (options_.recovery_policy == RecoveryPolicy::kCleanStart || s.code != KYTESTORE_BUSY)) return s;
   if (!options_.peer.read_only || options_.shard_count > 1) worker_ = std::thread(&Shard::Maintain, this);
@@ -144,7 +148,7 @@ Status Shard::Activate(Target& next, bool clean) {
   rotation.reserve(next.ids.size());
   for (auto id : next.ids) {
     if (!ownership_.Live() || stopping_) return {KYTESTORE_CONFLICT};
-    auto b = std::make_unique<Bucket>(sdk_, options_, identity_, id, ownership_, *memory_);
+    auto b = std::make_unique<Bucket>(sdk_, options_, identity_, id, ownership_, *resources_);
     if (clean || ownership_.Head(id).low || options_.bucket_count == 1) {
       s = b->Prepare(clean);
       if (!s.ok()) return s;
@@ -183,12 +187,13 @@ void Shard::Retire(bool drain) {
     installed_.clear();
     old.swap(buckets_);
   }
-  eviction_.Stop();  // No old DB may be compacted during the final barrier or the next grant.
+  eviction_.Stop();  // Drain all logical deletions before the last explicit barrier.
   if (drain && ownership_.Live()) {
     auto s = Publish(old, true);
     if (!s.ok()) std::fprintf(stderr, "kytestore-cache drain shard=%u status=%d\n", self_.shard_id, s.code);
     for (auto& [id, b] : old) b->Collect();
   }
+  old.clear();  // Join RocksDB flush and compaction jobs before releasing the grant or installing its successor.
   ownership_.Release();
 }
 
@@ -264,7 +269,48 @@ Status Shard::Apply(Operation op, std::string_view key, std::string_view value, 
   return s;
 }
 
+Status Shard::LocalUsage(uint32_t bucket, BucketUsage& result) const {
+  if (bucket >= options_.bucket_count) return {KYTESTORE_OUT_OF_RANGE};
+  std::shared_lock lock(gate_);
+  auto it = buckets_.find(bucket);
+  if (stopping_ || !active_ || it == buckets_.end()) return {KYTESTORE_BUSY};
+  return it->second->Usage(result);
+}
+
+Status Shard::Usage(uint32_t bucket, BucketUsage& result) const try {
+  auto s = LocalUsage(bucket, result);
+  if (s.code != KYTESTORE_BUSY) return s;
+  // Consult the local routing snapshot only. A peer never forwards again on a stale route.
+  uint64_t owner = 0;
+  s = BucketOwner(bucket, owner);
+  if (!s.ok()) return s;
+  if (owner == self_.sdk_id) return {KYTESTORE_BUSY};
+  std::string request(kPeerUsage), reply;
+  encoding::Append(request, bucket, 4);
+  s = peer_.Call(owner, request, reply);
+  if (s.code == KYTESTORE_OUTCOME_UNKNOWN) return {KYTESTORE_UNAVAILABLE, "peer usage interrupted", s.cause_code};
+  if (!s.ok()) return s;
+  if (reply.size() != 24) return {KYTESTORE_PROTOCOL_ERROR};
+  std::string_view bytes(reply);
+  result = {encoding::Read(bytes.substr(0, 8)), encoding::Read(bytes.substr(8, 8)), encoding::Read(bytes.substr(16))};
+  return {};
+} catch (const std::bad_alloc&) {
+  return {KYTESTORE_OUT_OF_MEMORY};
+}
+
 Status Shard::Handle(std::string_view request, std::string& result) {
+  if (request.starts_with(kPeerUsage)) {
+    request.remove_prefix(kPeerUsage.size());
+    if (request.size() != 4) return {KYTESTORE_PROTOCOL_ERROR};
+    BucketUsage usage;
+    auto s = LocalUsage(static_cast<uint32_t>(encoding::Read(request)), usage);
+    if (!s.ok()) return s;
+    result.clear();
+    encoding::Append(result, usage.user_written_bytes, 8);
+    encoding::Append(result, usage.logical_bytes, 8);
+    encoding::Append(result, usage.physical_bytes, 8);
+    return {};
+  }
   if (request.starts_with(kPeerGet)) return Apply(Operation::Get, request.substr(kPeerGet.size()), {}, 0, result);
   if (request.starts_with(kPeerExist)) return Apply(Operation::Exist, request.substr(kPeerExist.size()), {}, 0, result);
   return {KYTESTORE_PROTOCOL_ERROR};

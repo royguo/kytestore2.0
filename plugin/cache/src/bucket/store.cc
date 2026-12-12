@@ -1,14 +1,13 @@
 #include "bucket/store.h"
 
 #include <rocksdb/cache.h>
+#include <rocksdb/concurrent_task_limiter.h>
 #include <rocksdb/filter_policy.h>
 #include <rocksdb/table.h>
 #include <rocksdb/write_batch.h>
 #include <rocksdb/write_buffer_manager.h>
 
 #include <algorithm>
-#include <cstdlib>
-#include <filesystem>
 
 namespace kytestore::cache {
 static uint64_t Deadline(uint64_t now, uint64_t ttl_ms) {
@@ -17,6 +16,10 @@ static uint64_t Deadline(uint64_t now, uint64_t ttl_ms) {
 
 Status EngineStatus(const engine::Status& s) {
   if (s.ok()) return {};
+  if (s.IsInvalidArgument()) return {KYTESTORE_INVALID_ARGUMENT, s.ToString()};
+  if (s.IsNoSpace()) return {KYTESTORE_NO_SPACE, s.ToString()};
+  if (s.IsBusy()) return {KYTESTORE_BUSY, s.ToString()};
+  if (s.IsTimedOut()) return {KYTESTORE_UNAVAILABLE, s.ToString()};
   auto code = s.IsNotFound() ? KYTESTORE_NOT_FOUND : s.IsCorruption() ? KYTESTORE_CORRUPTION : KYTESTORE_IO_ERROR;
   return {code, s.ToString()};
 }
@@ -29,23 +32,24 @@ BucketStore::~BucketStore() {
     for (auto* h : handles_) db_->DestroyColumnFamilyHandle(h).PermitUncheckedError();
     db_.reset();
   }
-  std::error_code ec;
-  if (!directory_.empty()) std::filesystem::remove_all(directory_, ec);
 }
 
-Status BucketStore::Prepare() {
-  if (!directory_.empty()) return {};
-  // Every opener uses an isolated local directory. Only explicitly downloaded files can be reused.
-  std::error_code ec;
-  auto tmp = std::filesystem::temp_directory_path(ec);
-  if (ec) return {KYTESTORE_IO_ERROR, "cannot find a cache scratch directory"};
-  auto path = (tmp / "kytestore-cache-XXXXXX").string();
-  if (!mkdtemp(path.data())) return {KYTESTORE_IO_ERROR, "cannot create a private bucket directory"};
-  directory_ = std::move(path);
-  return EngineStatus(options_.env->CreateDir(Path()));
+std::shared_ptr<engine::FileSystem> MemoryFiles() {
+  std::unique_ptr<engine::Env> memory(engine::NewMemEnv(engine::Env::Default()));
+  return memory->GetFileSystem();
 }
 
-BucketMemory::BucketMemory(uint64_t bytes) {
+Status BucketStore::Prepare(std::shared_ptr<engine::FileSystem> fs) {
+  if (env_) return {};
+  // Cache openers provide the Blob filesystem. Isolated engine tests may use a private memory DB.
+  env_ = engine::NewCompositeEnv(fs ? fs : MemoryFiles());
+  options_.env = env_.get();
+  return EngineStatus(env_->CreateDir(Path()));
+}
+
+BucketResources::BucketResources(uint64_t bytes, uint32_t compaction_threads)
+    : limiter(engine::NewConcurrentTaskLimiter("kytestore-cache", compaction_threads)),
+      compactions(std::make_shared<std::atomic<uint64_t>>(0)) {
   engine::LRUCacheOptions options;
   options.capacity = bytes;
   blocks = options.MakeSharedCache();
@@ -53,29 +57,41 @@ BucketMemory::BucketMemory(uint64_t bytes) {
 }
 
 Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored, const Options& local,
-                         const BucketMemory* shared) {
+                         const BucketResources* shared) {
   auto ready = Prepare();
   if (!ready.ok()) return ready;
   if (listener) options_.listeners.push_back(std::move(listener));
   writes_.disableWAL = true;
   options_.atomic_flush = true;
-  // Both CFs keep automatic MemTable flushing. Only the shard eviction worker may select compactions.
-  options_.disable_auto_compactions = true;
-  options_.periodic_compaction_seconds = 0;
-  options_.ttl = 0;
+  // Validate the policy tail and its byte counter before scheduling any work on a recovered DB.
+  options_.disable_auto_compactions = restored;
+  // The shard publisher drives DB::Resume on a failed remote write and retries the publication.
+  options_.max_bgerror_resume_count = 0;
+  options_.info_log_level = engine::WARN_LEVEL;
+  options_.max_log_file_size = 256u << 10;
+  options_.keep_log_file_num = 2;
   options_.create_if_missing = options_.create_missing_column_families = !restored;
   options_.max_manifest_file_size = 4u << 20;
-  options_.compression = engine::kNoCompression;
+  options_.compression =
+      local.compression == Compression::kSnappy ? engine::kSnappyCompression : engine::kNoCompression;
+  options_.num_levels = static_cast<int>(local.num_levels);
+  // Reserve flush workers separately. RocksDB normally assigns one quarter of the job budget to flushes.
+  // Its shared LOW pool can grow for another writer. The per-writer limiter still bounds this SDK.
+  const auto threads = static_cast<int>(local.compaction_threads);
+  options_.max_background_jobs = threads + std::max(1, threads / 3);
+  env_->IncBackgroundThreadsIfNeeded(threads, engine::Env::LOW);
+  options_.compaction_readahead_size = kFragmentBytes;
   options_.paranoid_checks = true;
   options_.avoid_flush_during_shutdown = true;
   options_.write_buffer_size = local.memtable_bytes;
-  options_.target_file_size_base = 32u << 20;
+  options_.target_file_size_base = local.sst_bytes;
+  options_.max_bytes_for_level_base = local.sst_bytes * local.l0_file_trigger;
 
   // Reserve MemTable memory against the same LRU as blocks, indexes and separated values. Start flushing
   // at half the budget, leaving room for hot reads. Pinned data and in-flight writes can exceed the target.
-  std::unique_ptr<BucketMemory> single;
+  std::unique_ptr<BucketResources> single;
   if (!shared) {
-    single = std::make_unique<BucketMemory>(local.max_memory_bytes);
+    single = std::make_unique<BucketResources>(local.max_memory_bytes, local.compaction_threads);
     shared = single.get();
   }
   const auto& cache = shared->blocks;
@@ -92,6 +108,7 @@ Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool r
   data.enable_blob_files = local.blob_threshold_bytes != 0;
   data.min_blob_size = local.blob_threshold_bytes;
   data.blob_file_size = options_.target_file_size_base;
+  data.blob_compression_type = options_.compression;
   data.enable_blob_garbage_collection = true;
   // Limit relocation of still-live values on overlapping L0 compactions. Revisit old files with heavy garbage.
   data.blob_garbage_collection_age_cutoff = 0.10;
@@ -100,15 +117,21 @@ Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool r
 
   // Policy has exact K/ point lookups and small ordered records. Keep these inline even at a one-byte threshold.
   engine::ColumnFamilyOptions policy(options_);
+  ConfigureCompaction(local, *shared, data, policy);
   table.filter_policy.reset(engine::NewBloomFilterPolicy(10));
   policy.table_factory.reset(engine::NewBlockBasedTableFactory(table));
   std::vector<engine::ColumnFamilyDescriptor> columns{{engine::kDefaultColumnFamilyName, data}, {"policy", policy}};
   auto s = engine::DB::Open(options_, Path(), columns, &handles_, &db_);
   if (!s.ok()) return EngineStatus(s);
-  return restored ? RecoverPolicy() : Status{};
+  if (!restored) return {};
+  auto recovered = RecoverPolicy();
+  if (!recovered.ok()) return recovered;
+  return EngineStatus(db_->EnableAutoCompaction(handles_));
 }
 
 Status BucketStore::Flush() {
+  auto ready = db_->Resume();
+  if (!ready.ok()) return EngineStatus(ready);
   engine::FlushOptions options;
   options.wait = true;
   return EngineStatus(db_->Flush(options, handles_));
@@ -120,22 +143,8 @@ Status BucketStore::CheckPut(std::string_view key, std::string_view value) const
   if (key.size() >= BucketKey::kWithDeadline || key.size() > kMaxBytes || value.size() > kMaxBytes - key.size() ||
       std::count(key.begin(), key.end(), '\0') > static_cast<int64_t>(kMaxBytes - key.size() - value.size()))
     return {KYTESTORE_REQUEST_TOO_LARGE, "RocksDB key or value exceeds its record format"};
-  if (uint64_t{1} + key.size() + value.size() > capacity_) return {KYTESTORE_NO_SPACE, "entry exceeds bucket capacity"};
+  if (key.size() + value.size() > capacity_) return {KYTESTORE_NO_SPACE, "entry exceeds bucket capacity"};
   return {};
-}
-
-Status BucketStore::Commit(engine::WriteBatch& batch, bool data_changed) {
-  // A data iterator pins its read sequence. Policy-only writes leave the data view valid.
-  if (data_changed) cursor_.reset();
-  auto s = db_->Write(writes_, &batch);
-  if (s.ok()) ++revision_;
-  return EngineStatus(s);
-}
-
-bool BucketStore::NeedsSpace(std::string_view key, std::string_view value) const {
-  // An upper bound is enough for the common path. Only the worker may reconcile it or walk the LRU.
-  return admission_.bytes >= capacity_ || key.size() >= capacity_ - admission_.bytes ||
-         value.size() >= capacity_ - admission_.bytes - key.size();
 }
 
 Status BucketStore::Put(std::string_view key, std::string_view value, uint64_t ttl_ms, Reclaimed* removed) {
@@ -146,31 +155,30 @@ Status BucketStore::Put(std::string_view key, std::string_view value, uint64_t t
   if (!s.ok()) return s;
   const auto now = clock_();
   if (latest_ == UINT64_MAX) return {KYTESTORE_NO_SPACE, "bucket access sequence exhausted"};
-  const Policy next{latest_ + 1, Deadline(now, ttl_ms)};
-  const auto cost = uint64_t{1} + key.size() + value.size();
-  auto budget = admission_;
+  const auto cost = static_cast<uint32_t>(key.size() + value.size());
+  const Policy next{latest_ + 1, Deadline(now, ttl_ms), cost};
+  auto budget = charged_;
   engine::WriteBatch batch;
   // The iterator used for eviction still sees the old binding. Exclude it from the victim set.
   if (old.rank) {
-    s = Retire(batch, key, old, next, budget, now);
+    s = Retire(batch, key, old, next, budget);
   } else {
     s = StagePolicy(batch, key, {}, next);
   }
   if (!s.ok()) return s;
   Reclaimed victims;
-  if (budget.bytes > capacity_ - cost) {
+  if (budget > capacity_ - cost) {
+    if (!removed) return {KYTESTORE_BUSY};
     s = Evict(batch, {key, capacity_ - cost, capacity_ - cost, UINT64_MAX}, now, budget, victims);
     if (!s.ok()) return s;
   }
   auto put = batch.Put(handles_[kData], BucketKey::Encode(key, next.deadline), value);
   if (!put.ok()) return EngineStatus(put);
-  s = Commit(batch, true);
+  s = Commit(batch, true, budget + cost);
   if (s.ok()) {
     if (removed) *removed = victims;
     if (victims.Count()) deleted_ = true;
     latest_ = next.rank;
-    budget.bytes += cost;
-    admission_ = budget;
   }
   return s;
 }
@@ -208,7 +216,7 @@ Status BucketStore::ReadValue(std::string_view key, Policy& entry, std::string_v
   auto s = Seek(key, deadline);
   if (!s.ok()) return s;
   if (cursor_mru_) {
-    entry = {latest_, deadline};
+    entry = {latest_, deadline, static_cast<uint32_t>(key.size() + cursor_->value().size())};
   } else {
     s = Lookup(key, entry);
     if (!s.ok()) return s;
@@ -216,6 +224,7 @@ Status BucketStore::ReadValue(std::string_view key, Policy& entry, std::string_v
     if (!cursor_->PrepareValue()) return EngineStatus(cursor_->status());
   }
   value = cursor_->value().ToStringView();
+  if (entry.bytes != key.size() + value.size()) return {KYTESTORE_CORRUPTION, "incorrect cache entry size"};
   if (deadline && clock_() >= deadline) return {KYTESTORE_NOT_FOUND};
   return {};
 }
@@ -245,13 +254,10 @@ Status BucketStore::Delete(std::string_view key) {
   auto s = Lookup(key, old);
   if (!s.ok() || !old.rank) return s;
   engine::WriteBatch batch;
-  auto budget = admission_;
-  s = Retire(batch, key, old, {}, budget, clock_());
-  if (s.ok()) s = Commit(batch, true);
-  if (s.ok()) {
-    admission_ = budget;
-    deleted_ = true;
-  }
+  auto budget = charged_;
+  s = Retire(batch, key, old, {}, budget);
+  if (s.ok()) s = Commit(batch, true, budget);
+  if (s.ok()) deleted_ = true;
   return s;
 }
 
@@ -261,7 +267,7 @@ Status BucketStore::Touch(std::string_view key, uint64_t ttl_ms) {
   std::string_view value;
   auto s = ReadValue(key, old, value);
   if (!s.ok()) return s;
-  const Policy next{latest_ + 1, Deadline(now, ttl_ms)};
+  const Policy next{latest_ + 1, Deadline(now, ttl_ms), old.bytes};
   if (next.deadline == old.deadline) return Promote(key, old);
   if (!next.rank) return {KYTESTORE_NO_SPACE, "bucket access sequence exhausted"};
   engine::WriteBatch batch;
