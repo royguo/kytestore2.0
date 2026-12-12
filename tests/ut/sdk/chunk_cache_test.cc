@@ -223,7 +223,12 @@ static void SparseAllocation(const fs::path& root) {
   CacheSource src{7, (uint64_t{11} << 48) | 1, 42, 100, 1, "n", "d"};
   std::string payload(4 * mib, 'x');
   iovec v{payload.data(), payload.size()};
-  assert(kytestore_chunk_cache_transfer(cache.get(), src, 4 * mib, {&v, 1}, 0, payload.size(), true, 1000000));
+  // The sparse-file contract checks physical allocation and complete readback. It is independent
+  // of host scheduling speed. Exercise deadline rejection deterministically before admitting work.
+  constexpr auto budget_us = std::chrono::duration_cast<std::chrono::microseconds>(30s).count();
+  assert(!kytestore_chunk_cache_transfer(cache.get(), src, 4 * mib, {&v, 1}, 0, payload.size(), true, 0));
+  assert(!kytestore_chunk_cache_inflight(cache.get()) && !kytestore_chunk_cache_stats(cache.get()).used);
+  assert(kytestore_chunk_cache_transfer(cache.get(), src, 4 * mib, {&v, 1}, 0, payload.size(), true, budget_us));
   // A 4 MiB asynchronous fill serializes sixteen windows against the same SSD file.
   Wait(
       [&] {
@@ -239,7 +244,9 @@ static void SparseAllocation(const fs::path& root) {
   assert(!kytestore_chunk_cache_probe(cache.get(), src, 0, page).resident);
   std::string check(4 * mib, 0);
   iovec dst{check.data(), check.size()};
-  assert(kytestore_chunk_cache_transfer(cache.get(), src, 4 * mib, {&dst, 1}, 0, check.size(), false, 2000000));
+  assert(!kytestore_chunk_cache_transfer(cache.get(), src, 4 * mib, {&dst, 1}, 0, check.size(), false, 0));
+  assert(!kytestore_chunk_cache_stats(cache.get()).hits && check == std::string(check.size(), 0));
+  assert(kytestore_chunk_cache_transfer(cache.get(), src, 4 * mib, {&dst, 1}, 0, check.size(), false, budget_us));
   assert(check == payload);
 }
 
