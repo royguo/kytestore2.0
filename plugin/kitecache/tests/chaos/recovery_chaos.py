@@ -128,15 +128,16 @@ def exercise_recovery(start, new_namespace, cluster):
         c.close()
         print(f"PASS live {fault} rebuilds only the lost bucket without changing the shard fence", flush=True)
 
-    ns = new_namespace()
-    populate(ns).close()
-    c = member(ns, mode="fail-restore")
-    before = c.ask("local")
-    assert c.ask(f"get {survivor}") == ("get", 0, 77)
-    wait_for(c, f"bulk-get {target} {size}", lambda v: v == ("bulk", 0, 1))
-    assert c.ask("rebuilds") == ("rebuilds", 0) and c.ask("local") == before
-    c.close()
-    print("PASS temporary directory read failure retries the original head while its sibling serves", flush=True)
+    for mode in ("fail-restore", "fail-refresh"):
+        ns = new_namespace()
+        populate(ns).close()
+        c = member(ns, mode=mode)
+        before = c.ask("local")
+        assert c.ask(f"get {survivor}") == ("get", 0, 77)
+        wait_for(c, f"bulk-get {target} {size}", lambda v: v == ("bulk", 0, 1))
+        assert c.ask("rebuilds") == ("rebuilds", 0) and c.ask("local") == before
+        c.close()
+        print(f"PASS {mode} retries the original directory while its sibling serves", flush=True)
 
     ns = new_namespace()
     populate(ns).close()

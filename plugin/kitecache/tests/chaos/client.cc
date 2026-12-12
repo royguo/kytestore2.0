@@ -98,6 +98,7 @@ int main(int argc, char** argv) {
   if (mode == "lose-second") assert(ArmFileFault("lose-second"));
   if (mode == "block-native") assert(ArmFileFault("block"));
   if (mode == "fail-restore") assert(ArmFileFault("unavailable"));
+  if (mode == "fail-refresh") assert(ArmFileFault("directory-refresh-timeout"));
   auto s = cache.Initialize(sdk, o);
   if (!s.ok()) {
     std::cerr << "initialize ns=" << o.namespace_id << " status=" << s.code << " cause=" << s.cause_code << " "
