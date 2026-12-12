@@ -9,8 +9,8 @@ if (( $# >= 2 )); then
     build=$2
     shift 2
 fi
-if (( $# > 1 )) || [[ -n ${1:-} && ! $1 =~ ^--(large-files|forwarding|recovery)$ ]]; then
-    echo "Usage: $0 [CORE_BUILD_DIR KITECACHE_BUILD_DIR] [--large-files|--forwarding|--recovery]" >&2
+if (( $# > 1 )) || [[ -n ${1:-} && ! $1 =~ ^--(large-files|forwarding|recovery|house-cleaner)$ ]]; then
+    echo "Usage: $0 [CORE_BUILD_DIR KITECACHE_BUILD_DIR] [--large-files|--forwarding|--recovery|--house-cleaner]" >&2
     exit 2
 fi
 probe="$build/kitecache_chaos_client"

@@ -2,6 +2,7 @@
 add_executable(kitecache_ut
   ut/main.cc
   ut/entry_test.cc
+  ut/house_cleaner_test.cc
   ut/bucket_test.cc
   ut/wire_test.cc
   ut/placement_test.cc
@@ -13,7 +14,7 @@ target_compile_definitions(kitecache_ut PRIVATE ROCKSDB_NAMESPACE=kitecache_engi
 target_compile_features(kitecache_ut PRIVATE cxx_std_20)
 target_compile_options(kitecache_ut PRIVATE -UNDEBUG -fno-rtti)
 set_target_properties(kitecache_ut PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/..")
-foreach(suite entry bucket wire placement encoding recovery)
+foreach(suite entry bucket wire placement encoding recovery house_cleaner)
   add_test(NAME kitecache_${suite} COMMAND kitecache_ut ${suite})
   set_tests_properties(kitecache_${suite} PROPERTIES TIMEOUT 90 LABELS "kitecache;ut")
 endforeach()
@@ -22,6 +23,7 @@ endforeach()
 add_executable(kitecache_chaos_client chaos/client.cc chaos/file_faults.cc)
 target_link_options(kitecache_chaos_client PRIVATE
     -Wl,--wrap=kytestore_blob_change_lease -Wl,--wrap=kytestore_blob_change_lease_heads
+    -Wl,--wrap=kytestore_blob_unlink_by_prefix
     -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat
     -Wl,--wrap=kytestore_blob_open -Wl,--wrap=kytestore_blob_handle_release
     -Wl,--wrap=kytestore_blob_inspect_lease -Wl,--wrap=kytestore_blob_append_with_timeout

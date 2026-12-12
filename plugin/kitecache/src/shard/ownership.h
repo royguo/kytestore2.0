@@ -49,7 +49,7 @@ class Ownership {
   Status Publish(uint32_t bucket, BlobId next);
   BlobId Head(uint32_t bucket) const { return direct_ ? grant_.head : heads_.at(bucket); }
   // The control mutex covers all reads of bound heads and publication. The heartbeat reads a private grant.
-  bool Current() const;
+  Status CheckGrant() const;
   const kytestore_lease_state_t& Grant() const { return grant_; }
   const std::string& Resource() const { return resource_; }
 

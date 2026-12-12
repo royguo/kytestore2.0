@@ -1,5 +1,6 @@
 #pragma once
 #include "bucket/files.h"
+#include "house_cleaner/worker.h"
 #include "shard/ownership.h"
 
 namespace kytestore::kitecache {
@@ -11,7 +12,11 @@ class Publisher {
             const BucketResources&);
   Status Open(const KiteCacheOptions&, const BucketResources&, bool clean, std::unique_ptr<BucketStore>&);
   Status Publish(BucketStore&, std::mutex& local, bool manual);
-  void Collect() noexcept;
+  Status Takeover(HouseCleaner& cleaner, const std::atomic<bool>& stopping, const BlobListPage* initial) {
+    return cleaner.Takeover(files_, ownership_, stopping, initial);
+  }
+  void Drain(HouseCleaner&);
+  bool Collect(HouseCleaner&, HouseCleaner::Time now, bool unopened);
   NamespaceUsage Usage() const { return files_.Usage(); }
   bool Pending();
   bool RecoveryPending() const;
@@ -26,7 +31,7 @@ class Publisher {
   const std::shared_ptr<Events> events_;  // Only notifies the worker. RocksDB can retain it during destruction.
   const uint32_t bucket_;                 // Persistent head slot, independent of the current shard.
   Ownership& ownership_;                  // Current grant. Renewals run independently of transfers.
-  bool collect_ = false;                  // Under the control lock. Coalesce cleanup across several published heads.
+  HouseCleaner::Sweep sweep_;             // Per-grant cursor for event, takeover and idle file scans.
   FailedRead check_;                      // Failed immutable range retained across retries of the same published head.
   RemoteFiles files_;                     // Last confirmed directory and immutable objects.
 };

@@ -6,7 +6,8 @@ Set `KYTE_TEST_DATA` to an existing writable directory on the test disk. SPDK AI
 
 | Directory | Purpose | Entry point |
 |---|---|---|
-| [KiteCache unit tests](../plugin/kitecache/tests/ut/) | Independent `kitecache_ut` binary with six CTest suites. The plugin driver builds and runs it. | `./build.sh --plugin kitecache` |
+| [KiteCache unit tests](../plugin/kitecache/tests/ut/) | Independent `kitecache_ut` binary with seven CTest suites. The plugin driver builds and runs it. | `./build.sh --plugin kitecache` |
+| [KiteCache House Cleaner](../plugin/kitecache/tests/chaos/house_cleaner_chaos.py) | Reclaim orphaned files after crashes or late uploads, retry interrupted checks and preserve committed or in-flight files | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR --house-cleaner` |
 | [KiteCache recovery](../plugin/kitecache/tests/chaos/recovery_chaos.py) | Preserve keys across mixed replica failures and corrupt compaction outputs, confirm input loss across a timeout, delete a single-replica Chunk and interrupt publication while a sibling serves | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR --recovery` |
 | [KiteCache plugin chaos](../plugin/kitecache/tests/chaos/chaos.py) | Concurrent initialization, takeover, eviction, remote compaction and occupancy against four ChunkServers | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR` |
 | [KiteCache writer forwarding](../plugin/kitecache/tests/chaos/forwarding_chaos.py) | Multi-writer KV routing, delayed handoff, lost replies, TTL, LRU and namespace isolation | `./plugin/kitecache/test-chaos.sh CORE_BUILD_DIR KITECACHE_BUILD_DIR --forwarding` |

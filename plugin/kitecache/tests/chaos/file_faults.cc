@@ -17,6 +17,8 @@
 
 enum class Fault {
   None,
+  CheckUnavailable,
+  LoseCleanupReply,
   CrashBefore,
   CrashAfter,
   LoseReply,
@@ -74,7 +76,13 @@ static bool WaitForResume() {
 }
 
 bool ArmFileFault(std::string_view name) {
-  if (name == "before")
+  if (name == "deny-check")
+    fault = Fault::CheckUnavailable;
+  else if (name == "lost-cleanup")
+    fault = Fault::LoseCleanupReply;
+  else if (name == "resume-check")
+    fault = Fault::None;
+  else if (name == "before")
     fault = Fault::CrashBefore;
   else if (name == "after")
     fault = Fault::CrashAfter;
@@ -199,11 +207,27 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_topology_list(kytestore
   return __real_kytestore_blob_topology_list(client, scope, snapshot);
 }
 
+extern "C" decltype(kytestore_blob_unlink_by_prefix) __real_kytestore_blob_unlink_by_prefix;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_unlink_by_prefix(
+    kytestore_blob_client_t* client, uint16_t ns, kytestore_blob_string_view_t prefix,
+    const kytestore_blob_unlink_options_t* options, kytestore_blob_unlink_result_t* result) {
+  auto s = __real_kytestore_blob_unlink_by_prefix(client, ns, prefix, options, result);
+  Fault mode = Fault::LoseCleanupReply;
+  if (!s.code && result->unlinked == 1 && result->has_more && fault.compare_exchange_strong(mode, Fault::None)) {
+    // MS removed the first name but the caller received no decision or cursor for that page.
+    *result = {};
+    result->failed = result->has_more = 1;
+    return {KYTESTORE_OUTCOME_UNKNOWN, KYTESTORE_IO_TIMEOUT};
+  }
+  return s;
+}
+
 extern "C" decltype(kytestore_blob_inspect_lease) __real_kytestore_blob_inspect_lease;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_inspect_lease(kytestore_blob_client_t* client, uint16_t ns,
                                                                        kytestore_blob_string_view_t resource,
                                                                        kytestore_lease_state_t* result) {
   ++io.inspections;
+  if (fault == Fault::CheckUnavailable) return {KYTESTORE_UNAVAILABLE, 0};
   return __real_kytestore_blob_inspect_lease(client, ns, resource, result);
 }
 extern "C" decltype(kytestore_blob_append_with_timeout) __real_kytestore_blob_append_with_timeout;

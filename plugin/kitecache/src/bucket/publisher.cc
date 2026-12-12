@@ -73,7 +73,7 @@ bool Publisher::BeginRecovery() {
   if (events_->recovery.BeginRecheck()) {
     check_ = files_.LastFailure();
     // Even a bucket without its first head can have abandoned native output files.
-    collect_ = true;
+    sweep_.requested = true;
   }
   return events_->recovery.Replacing();
 }
@@ -119,8 +119,7 @@ Status Publisher::Open(const KiteCacheOptions& options, const BucketResources& r
   }
   if (!s.ok()) return s;
   if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
-  if (head.low || clean) collect_ = !files_.Collect(ownership_);
-  if (!ownership_.Live()) return {KYTESTORE_CONFLICT};
+  if (head.low || clean) sweep_.requested = true;
   if (!restore && !clean && head.low) ++resources.rebuilds;
   out = std::move(fresh);
   return {};
@@ -158,18 +157,24 @@ Status Publisher::Publish(BucketStore& store, std::mutex& local, bool manual) {
     std::lock_guard lock(local);
     store.Published(revision);  // A newer Put, Delete or promotion still needs its own barrier.
   }
-  collect_ = true;
+  sweep_.requested = true;
   return s;
 }
 
-void Publisher::Collect() noexcept {
-  if (!files_.Retired() && !collect_) return;
-  if (!ownership_.Live()) return;
-  collect_ = true;
-  try {
-    collect_ = !files_.Collect(ownership_);
-  } catch (const std::bad_alloc&) {
-    // Cleanup is best effort. It cannot invalidate an acknowledged publication.
+void Publisher::Drain(HouseCleaner& cleaner) {
+  // Complete a pending filtered scan before admission or release. A clean start has already
+  // published its new directory here. Keep it and its inputs, and never retry a failed page inline.
+  if (files_.Retired()) sweep_.requested = true;
+  if (!sweep_.requested && sweep_.after.empty()) return;
+  const auto now = HouseCleaner::Clock::now();
+  while (ownership_.Live() && !RecoveryPending() && cleaner.Visit(sweep_, files_, ownership_, false, now)) {
+    if (sweep_.after.empty() && !sweep_.requested) break;
   }
+}
+
+bool Publisher::Collect(HouseCleaner& cleaner, HouseCleaner::Time now, bool unopened) {
+  if (RecoveryPending() || !ownership_.Live()) return false;
+  if (files_.Retired()) sweep_.requested = true;
+  return cleaner.Visit(sweep_, files_, ownership_, unopened, now);
 }
 }  // namespace kytestore::kitecache

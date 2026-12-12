@@ -29,6 +29,11 @@ Status KiteCache::GetEvictionStats(EvictionStats& stats) const {
   stats = instance_->shard->Stats();
   return {};
 }
+Status KiteCache::GetHouseCleanerStats(HouseCleanerStats& stats) const {
+  if (!instance_) return {KYTESTORE_CLOSED};
+  stats = instance_->shard->CleaningStats();
+  return {};
+}
 Status KiteCache::GetBucketUsage(uint32_t bucket_id, BucketUsage& usage) const {
   return instance_ ? instance_->shard->Usage(bucket_id, usage) : Status{KYTESTORE_CLOSED};
 }

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <optional>
 
 namespace kytestore::kitecache {
 Shard::Shard(const Sdk& sdk, const PeerConnection& peer, const PluginTopology& topology,
@@ -14,6 +15,7 @@ Shard::Shard(const Sdk& sdk, const PeerConnection& peer, const PluginTopology& t
       identity_(std::move(identity)),
       assignments_(sdk, ResolveNamespaceId(options.namespace_id), "kitecache-buckets/" + identity_),
       ownership_(sdk, peer, options, identity_),
+      cleaner_(options.house_cleaner),
       eviction_(options.eviction) {}
 
 Status Shard::Start(PeerInfo self) {
@@ -143,11 +145,24 @@ Status Shard::Activate(Target& next, bool clean) {
   Buckets ready;
   std::vector<Bucket*> rotation;
   rotation.reserve(next.ids.size());
+  // One ordered page can rule out many empty buckets. Never unlink at the descriptor scope.
+  // Each purge is restricted to a bound, unpublished bucket, including slots with no local DB.
+  std::optional<BlobListPage> initial;
+  if (next.ids.size() > 1 &&
+      std::any_of(next.ids.begin(), next.ids.end(), [&](uint32_t id) { return !ownership_.Head(id).low; })) {
+    s = sdk_.ListBlobs(RemoteFiles::RootPrefix(identity_), {}, options_.house_cleaner.page_size, initial.emplace(),
+                       ResolveNamespaceId(options_.namespace_id));
+    if (!s.ok()) return s;
+  }
   for (auto id : next.ids) {
     if (!ownership_.Live() || stopping_) return {KYTESTORE_CONFLICT};
     auto b = std::make_unique<Bucket>(sdk_, options_, identity_, id, ownership_, *resources_);
+    if (!ownership_.Head(id).low) {
+      s = b->Takeover(cleaner_, stopping_, initial ? &*initial : nullptr);
+      if (!s.ok()) return s;
+    }
     if (clean || ownership_.Head(id).low || options_.bucket_count == 1) {
-      s = b->Prepare(clean);
+      s = b->Prepare(clean, cleaner_);
       if (!s.ok()) return s;
     }
     rotation.push_back(b.get());
@@ -164,6 +179,7 @@ Status Shard::Activate(Target& next, bool clean) {
   }
   std::unique_lock lock(gate_);
   if (stopping_ || !ownership_.Live()) return {KYTESTORE_CONFLICT};
+  cleaner_.Start(HouseCleaner::Clock::now());
   eviction_.Start(std::move(rotation));
   routes_ = std::move(next.plan);
   installed_ = std::move(next.ids);
@@ -188,9 +204,10 @@ void Shard::Retire(bool drain) {
   if (drain && ownership_.Live()) {
     auto s = Publish(old, true);
     if (!s.ok()) std::fprintf(stderr, "kitecache drain shard=%u status=%d\n", self_.shard_id, s.code);
-    for (auto& [id, b] : old) b->Collect();
+    for (auto& [id, b] : old) b->Drain(cleaner_);
   }
   old.clear();  // Join RocksDB flush and compaction jobs before releasing the grant or installing its successor.
+  cleaner_.Retire();
   ownership_.Release();
 }
 
@@ -243,7 +260,7 @@ void Shard::Maintain() {
       if (active_ && ownership_.Live()) {
         auto s = Publish(buckets_, false);
         if (!s.ok()) std::fprintf(stderr, "kitecache native flush shard=%u status=%d\n", self_.shard_id, s.code);
-        for (auto& [id, b] : buckets_) b->Collect();
+        cleaner_.Round(buckets_, ownership_, stopping_);
       }
     } catch (const std::exception& e) {
       std::fprintf(stderr, "kitecache shard=%u %s\n", self_.shard_id, e.what());

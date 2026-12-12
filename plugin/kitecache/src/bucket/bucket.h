@@ -18,7 +18,11 @@ class Bucket {
  public:
   Bucket(const Sdk&, const KiteCacheOptions&, const std::string& identity, uint32_t id, Ownership&,
          const BucketResources&);
-  Status Prepare(bool clean);
+  Status Prepare(bool clean, HouseCleaner&);
+  // The controller calls this outside admission, after restore or after all foreground operations have drained.
+  void Drain(HouseCleaner& cleaner) {
+    if (store_ && !retry_restore_) publisher_.Drain(cleaner);
+  }
   // A foreground Put returns BUSY internally when it needs admission by the worker. Only the
   // worker supplies a victim counter and may commit a pressure Put with its required removals.
   Status Apply(Operation, std::string_view key, std::string_view value, uint64_t ttl_ms, std::string& result,
@@ -26,7 +30,10 @@ class Bucket {
   Status Maintain(std::atomic<bool>& canceled, EvictionVisit& visit);
   Status Flush(bool manual);
   Status Usage(BucketUsage&);
-  void Collect();
+  Status Takeover(HouseCleaner& cleaner, const std::atomic<bool>& stopping, const BlobListPage* initial) {
+    return publisher_.Takeover(cleaner, stopping, initial);
+  }
+  bool Collect(HouseCleaner&, HouseCleaner::Time);
 
  private:
   Status CheckData(Status);

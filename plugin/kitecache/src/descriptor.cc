@@ -55,6 +55,11 @@ Status Descriptor::Prepare(KiteCacheOptions& o, TopologyScope& out) {
       o.num_levels < 2 || o.num_levels > 16 || o.sst_bytes < (64U << 10) || o.sst_bytes > (64ULL << 30) ||
       (o.compression != Compression::kNone && o.compression != Compression::kSnappy))
     return {KYTESTORE_INVALID_ARGUMENT, "invalid cache compaction settings"};
+  const auto& cleaner = o.house_cleaner;
+  if (!cleaner.interval_ms || !cleaner.takeover_delay_ms || !cleaner.buckets_per_round || !cleaner.page_size ||
+      cleaner.page_size > KYTESTORE_BLOB_NAME_PAGE_MAX || !cleaner.unlink_concurrency ||
+      cleaner.unlink_concurrency > KYTESTORE_BLOB_MAX_UNLINK_CONCURRENCY)
+    return {KYTESTORE_INVALID_ARGUMENT, "invalid house cleaner settings"};
   const auto& e = o.eviction;
   if (!e.interval_ms || !e.buckets_per_round || !e.keys_per_batch || e.keys_per_batch > 65536 ||
       !e.low_watermark_percent || e.low_watermark_percent >= e.high_watermark_percent || e.high_watermark_percent > 100)
