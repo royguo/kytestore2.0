@@ -2,12 +2,15 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <mutex>
 #include <thread>
 #include <utility>
 
 #include "kytestore/c/blob.h"
 #include "kytestore/c/lease.h"
+#include "kytestore/c/topology.h"
 
 enum class Fault {
   None,
@@ -15,6 +18,8 @@ enum class Fault {
   CrashAfter,
   LoseReply,
   SlowSync,
+  BlockSync,
+  FailRenew,
   Full,
   Unavailable,
   Busy,
@@ -22,6 +27,21 @@ enum class Fault {
   LostAppend
 };
 static std::atomic<Fault> fault{Fault::None};
+
+static std::mutex gate;
+static std::condition_variable changed;
+static bool blocked = false;
+
+bool WaitForBlockedSync() {
+  std::unique_lock lock(gate);
+  return changed.wait_for(lock, std::chrono::seconds(6), [] { return blocked; });
+}
+
+void ResumeSync() {
+  std::lock_guard lock(gate);
+  blocked = false;
+  changed.notify_all();
+}
 
 bool ArmFileFault(std::string_view name) {
   if (name == "before")
@@ -32,6 +52,10 @@ bool ArmFileFault(std::string_view name) {
     fault = Fault::LoseReply;
   else if (name == "slow")
     fault = Fault::SlowSync;
+  else if (name == "fail-renew")
+    fault = Fault::FailRenew;
+  else if (name == "block")
+    fault = Fault::BlockSync;
   else if (name == "full")
     fault = Fault::Full;
   else if (name == "busy")
@@ -49,6 +73,14 @@ bool ArmFileFault(std::string_view name) {
 // Only the test executable wraps the installed public ABI. The real MS and Blob IO remain on the path.
 static thread_local ForegroundIo io;
 ForegroundIo TakeForegroundIo() { return std::exchange(io, {}); }
+
+extern "C" decltype(kytestore_blob_topology_list) __real_kytestore_blob_topology_list;
+extern "C" kytestore_blob_status_t __wrap_kytestore_blob_topology_list(kytestore_blob_client_t* client,
+                                                                       kytestore_topology_scope_t scope,
+                                                                       kytestore_topology_snapshot_t* snapshot) {
+  ++io.lists;
+  return __real_kytestore_blob_topology_list(client, scope, snapshot);
+}
 
 extern "C" decltype(kytestore_blob_inspect_lease) __real_kytestore_blob_inspect_lease;
 extern "C" kytestore_blob_status_t __wrap_kytestore_blob_inspect_lease(kytestore_blob_client_t* client, uint16_t ns,
@@ -91,7 +123,11 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_change_lease(kytestore_
                                                                       uint64_t fence, uint32_t ttl,
                                                                       kytestore_blob_id_t head,
                                                                       kytestore_lease_state_t* out) {
-  Fault mode = Fault::None;
+  ++io.mutations;
+  Fault mode = Fault::FailRenew;
+  if (action == KYTESTORE_LEASE_RENEW && fault.compare_exchange_strong(mode, Fault::None))
+    return {KYTESTORE_UNAVAILABLE, 0};
+  mode = Fault::None;
   if (action == KYTESTORE_LEASE_PUBLISH && std::string_view(resource.data, resource.size).starts_with("cache-bucket/"))
     mode = fault.exchange(Fault::None);
   if (mode == Fault::CrashBefore) std::_Exit(74);
@@ -105,6 +141,14 @@ extern "C" kytestore_blob_status_t __wrap_kytestore_blob_sync(kytestore_blob_han
   ++io.syncs;
   Fault mode = Fault::Full;
   if (fault.compare_exchange_strong(mode, Fault::None)) return {KYTESTORE_NO_SPACE, 0};
+  mode = Fault::BlockSync;
+  if (fault.compare_exchange_strong(mode, Fault::None)) {
+    std::unique_lock lock(gate);
+    blocked = true;
+    changed.notify_all();
+    if (!changed.wait_for(lock, std::chrono::seconds(8), [] { return !blocked; }))
+      return {KYTESTORE_DEADLINE_EXCEEDED, 0};
+  }
   mode = Fault::SlowSync;
   if (fault.compare_exchange_strong(mode, Fault::None)) std::this_thread::sleep_for(std::chrono::milliseconds(1400));
   return __real_kytestore_blob_sync(handle, end);

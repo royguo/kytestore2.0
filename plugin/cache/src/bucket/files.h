@@ -7,6 +7,7 @@
 #include "kytestore/cpp/sdk.h"
 
 namespace kytestore::cache {
+class Ownership;
 // CURRENT identifies a single native RocksDB MANIFEST shared by both column families.
 // Each live SST or BlobDB value file has one immutable Blob binding. The MANIFEST bytes are stored inline.
 struct FileDirectory {
@@ -29,7 +30,7 @@ class RemoteFiles {
  public:
   RemoteFiles(const Sdk& sdk, const Options& options, std::string identity);
   Status Restore(BucketStore& store, BlobId head);
-  Status Publish(BucketStore& store, std::string_view resource, kytestore_lease_state_t& grant);
+  Status Publish(BucketStore& store, Ownership& ownership);
   void Collect(std::string_view resource, const kytestore_lease_state_t& grant) const;
 
  private:

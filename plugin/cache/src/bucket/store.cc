@@ -94,7 +94,6 @@ Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool r
 }
 
 Status BucketStore::Flush() {
-  cursor_.reset();
   engine::FlushOptions options;
   options.wait = true;
   return EngineStatus(db_->Flush(options, handles_));
@@ -114,7 +113,7 @@ Status BucketStore::Commit(engine::WriteBatch& batch, bool data_changed) {
   // A data iterator pins its read sequence. Policy-only writes leave the data view valid.
   if (data_changed) cursor_.reset();
   auto s = db_->Write(writes_, &batch);
-  if (s.ok()) changed_ = true;
+  if (s.ok()) ++revision_;
   return EngineStatus(s);
 }
 

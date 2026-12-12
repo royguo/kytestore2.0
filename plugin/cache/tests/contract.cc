@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cassert>
 #include <chrono>
+#include <future>
 #include <iostream>
 #include <sstream>
 #include <vector>
@@ -179,6 +180,7 @@ int main(int argc, char** argv) {
     return s.ok() ? 0 : 1;
   }
   if (mode == "rename") assert(sdk.RenameNamespace(o.namespace_id, "renamed-cache").ok());
+  if (mode == "fail-restore") assert(ArmFileFault("unavailable"));
   auto s = cache.Initialize(sdk, o);
   if (!s.ok()) {
     std::cout << "error " << s.code << std::endl;
@@ -200,6 +202,7 @@ int main(int argc, char** argv) {
     assert(cache.Touch("x", 9).code == KYTESTORE_UNSUPPORTED && cache.Exist("x", found).code == KYTESTORE_UNSUPPORTED &&
            !found);
   }
+  std::future<Status> pending;
   for (std::string command; std::getline(std::cin, command);) {
     std::istringstream args(command);
     std::string verb, key, value;
@@ -207,7 +210,8 @@ int main(int argc, char** argv) {
     args >> verb >> key;
     auto io = TakeForegroundIo();
     if (verb == "io") {
-      std::cout << "io " << io.inspections << " " << io.reads << " " << io.appends << " " << io.syncs << std::endl;
+      std::cout << "io " << io.inspections << " " << io.reads << " " << io.appends << " " << io.syncs << " "
+                << io.mutations << " " << io.lists << std::endl;
       continue;
     }
     if (verb == "put" || verb == "del" || verb == "touch" || verb == "flush") {
@@ -257,7 +261,9 @@ int main(int argc, char** argv) {
       BlobStat stat;
       assert(sdk.StatBlob(id, stat).ok() && stat.replica_type == ReplicaType::Replica && stat.replica_count == copies);
       for (const auto& e : page.entries) {
-        assert(sdk.StatBlob(e.id, stat).ok());
+        auto status = sdk.StatBlob(e.id, stat);
+        if (status.code == KYTESTORE_NOT_FOUND) continue;  // GC can retire a listed directory before Stat.
+        assert(status.ok());
         if (e.name.starts_with(prefix + "directory/")) {
           assert(stat.replica_type == ReplicaType::Replica && stat.replica_count == copies);
           ++heads;
@@ -313,6 +319,28 @@ int main(int argc, char** argv) {
         continue;
       }
       std::cout << "head " << s.code << " " << head.fence << " " << head.head.high << " " << head.head.low << std::endl;
+      continue;
+    }
+    if (verb == "wait-sync") {
+      assert(WaitForBlockedSync());
+      std::cout << "blocked" << std::endl;
+      continue;
+    }
+    if (verb == "resume-sync") {
+      ResumeSync();
+      std::cout << "resumed" << std::endl;
+      continue;
+    }
+    if (verb == "block-flush") {
+      assert(!pending.valid() && ArmFileFault("block"));
+      pending = std::async(std::launch::async, [&] { return cache.Flush(); });
+      assert(WaitForBlockedSync());
+      std::cout << "blocked" << std::endl;
+      continue;
+    }
+    if (verb == "resume-flush") {
+      ResumeSync();
+      std::cout << "status " << pending.get().code << std::endl;
       continue;
     }
     if (verb == "fault") {

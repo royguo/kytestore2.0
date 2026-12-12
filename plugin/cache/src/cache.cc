@@ -42,13 +42,13 @@ Status Cache::Initialize(const Sdk& sdk, const Options& requested) try {
     std::string identity;
     s = FormatBlobId(next->descriptor, identity);
     if (!s.ok()) return s;
-    next->bucket = std::make_unique<Bucket>(sdk, next->topology, o, std::move(identity));
+    next->bucket = std::make_unique<Bucket>(sdk, next->peer, o, std::move(identity));
   }
-  s = next->peer.Open(sdk, scope, o.peer,
-                      [bucket = next->bucket.get()](uint64_t, std::string_view req, std::string& out) {
-                        return bucket ? bucket->Handle(req, out) : Status{KYTESTORE_UNSUPPORTED};
-                      });
-  if (s.ok() && next->bucket) s = next->bucket->Start(next->peer.Info().sdk_id, o.recovery_policy);
+  s = next->peer.OpenWithBackgroundRoutes(
+      sdk, scope, o.peer, [bucket = next->bucket.get()](uint64_t, std::string_view req, std::string& out) {
+        return bucket ? bucket->Handle(req, out) : Status{KYTESTORE_UNSUPPORTED};
+      });
+  if (s.ok() && next->bucket) s = next->bucket->Start(next->peer.Info().sdk_id);
   if (s.ok()) instance_ = std::move(next);
   return s;
 } catch (const std::bad_alloc&) {
@@ -64,7 +64,7 @@ Status Cache::Put(std::string_view key, std::string_view value, uint64_t ttl) co
 }
 Status Cache::Get(std::string_view key, std::string& value) const {
   if (!instance_ || !instance_->bucket) return Unavailable(bool(instance_));
-  return instance_->bucket->Read(instance_->peer, Operation::Get, key, value);
+  return instance_->bucket->Read(Operation::Get, key, value);
 }
 Status Cache::Delete(std::string_view key) const {
   if (!instance_ || !instance_->bucket) return Unavailable(bool(instance_));
@@ -74,7 +74,7 @@ Status Cache::Delete(std::string_view key) const {
 Status Cache::Exist(std::string_view key, bool& found) const {
   if (!instance_ || !instance_->bucket) return Unavailable(bool(instance_));
   std::string result;
-  auto s = instance_->bucket->Read(instance_->peer, Operation::Exist, key, result);
+  auto s = instance_->bucket->Read(Operation::Exist, key, result);
   if (s.ok()) {
     if (result != "0" && result != "1") return {KYTESTORE_PROTOCOL_ERROR};
     found = result == "1";

@@ -9,6 +9,8 @@
 #include <thread>
 #include <unordered_set>
 
+#include "bucket/ownership.h"
+
 namespace kytestore::cache {
 static constexpr size_t kTransferBytes = 1U << 20;
 
@@ -193,7 +195,7 @@ Status RemoteFiles::Capture(BucketStore& store, FileDirectory& files) const {
   return {};
 }
 
-Status RemoteFiles::Publish(BucketStore& store, std::string_view resource, kytestore_lease_state_t& grant) {
+Status RemoteFiles::Publish(BucketStore& store, Ownership& ownership) {
   // Compaction may retire an input file while we stream it. Hold RocksDB's deletion guard through the last copy.
   FileDirectory files;
   {
@@ -225,9 +227,8 @@ Status RemoteFiles::Publish(BucketStore& store, std::string_view resource, kytes
   s = Unpublished(Upload(prefix_ + "directory/" + std::to_string(token), length, source, control, next));
   if (!s.ok()) return s;
   // An owner that lost its lease cannot replace the directory. An uncertain reply must leave the files alone.
-  s = sdk_.PublishLeaseHead(native_.namespace_id, resource, grant, next);
+  s = ownership.Publish(next);
   if (!s.ok()) return s;
-  grant.head = next;
   entries_ = std::move(files.entries);
   return {};
 }

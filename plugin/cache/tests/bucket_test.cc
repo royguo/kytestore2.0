@@ -11,6 +11,7 @@
 #include <random>
 
 #include "bucket/files.h"
+#include "bucket/ownership.h"
 
 namespace kytestore::cache {
 struct BucketStoreTest {
@@ -420,8 +421,9 @@ static void TestPolicyRecovery() {
   BucketStore db(8);
   assert(db.Open().ok() && db.Put("a", "11", 0).ok() && db.Put("b", "22", 0).ok());
   BucketStoreTest::CheckFamilies(db, false);
+  const auto barrier = db.BeginFlush();
   assert(db.Changed() && db.Flush().ok());
-  db.Published();
+  db.Published(barrier);
   assert(!db.Changed());
   BucketStoreTest::CheckFamilies(db, true);
   std::string out;
@@ -590,7 +592,40 @@ static void TestPolicyModel(uint64_t threshold) {
   }
 }
 
+static void TestLeaseWindow() {
+  kytestore::cache::LeaseWindow lease(9000);
+  assert(!lease.Live(0));
+  lease.Begin(1000);
+  assert(lease.Live(8999) && !lease.Live(9000));
+  assert(!lease.Extend(6000, 9001));
+  lease.Begin(1000);
+  assert(lease.Extend(4000, 5000));
+  assert(lease.Live(11999) && !lease.Live(12000));
+  lease.Begin(1000);
+  // Late success cannot reopen the old grant, even if nobody observed its expiration yet.
+  assert(!lease.Extend(4000, 9000) && !lease.Live(9001));
+  lease.Begin(10000);
+  lease.Revoke();
+  assert(!lease.Extend(12000, 12100) && !lease.Live(12101));
+}
+
+static void TestConcurrentBarrier() {
+  BucketStore db(256);
+  assert(db.Open().ok() && db.Put("key", "old", 0).ok());
+  const auto before = db.BeginFlush();
+  assert(db.Flush().ok());
+  assert(db.Put("key", "new", 0).ok());
+  db.Published(before);
+  assert(db.Changed());
+  const auto after = db.BeginFlush();
+  assert(db.Flush().ok());
+  db.Published(after);
+  assert(!db.Changed());
+}
+
 int main() {
+  TestLeaseWindow();
+  TestConcurrentBarrier();
   TestFileDirectory();
   TestEvictionAndRecovery();
   TestTtlCompaction();

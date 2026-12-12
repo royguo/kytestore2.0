@@ -45,6 +45,8 @@ add_library(kytestore_cache STATIC
   src/bucket/bucket.cc
   src/bucket/file_directory.cc
   src/bucket/files.cc
+  src/bucket/ownership.cc
+  src/bucket/publisher.cc
   src/bucket/policy.cc
   src/bucket/store.cc
   src/bucket/ttl.cc)
@@ -83,7 +85,7 @@ if(BUILD_TESTING)
   target_link_options(kytestore_cache_contract PRIVATE
     -Wl,--wrap=kytestore_blob_change_lease -Wl,--wrap=kytestore_blob_sync -Wl,--wrap=kytestore_blob_stat
     -Wl,--wrap=kytestore_blob_inspect_lease -Wl,--wrap=kytestore_blob_append_with_timeout
-    -Wl,--wrap=kytestore_blob_pread_with_timeout)
+    -Wl,--wrap=kytestore_blob_pread_with_timeout -Wl,--wrap=kytestore_blob_topology_list)
   target_compile_features(kytestore_cache_contract PRIVATE cxx_std_20)
   target_link_libraries(kytestore_cache_contract PRIVATE KyteStore::cache)
   target_compile_options(kytestore_cache_contract PRIVATE -UNDEBUG)
