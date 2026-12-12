@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="169" height="20" role="img" aria-labelledby="title desc">
   <title id="title">Core line coverage: 88.48%</title>
-  <desc id="desc">Core C/C++ basic and mock unit tests at commit 79e77c7ee9a961990501304bd5adf852ca6771ad</desc>
+  <desc id="desc">Core C/C++ basic and mock unit tests at commit 0b2f99033be0c89282c5ea2314edce7ee29b0fa2</desc>
   <rect width="169" height="20" rx="3" fill="#0969da"/>
   <path d="M3 0h110v20H3a3 3 0 0 1-3-3V3a3 3 0 0 1 3-3Z" fill="#424a53"/>
   <g fill="#fff" text-anchor="middle" font-family="Verdana,DejaVu Sans,sans-serif" font-size="11">
