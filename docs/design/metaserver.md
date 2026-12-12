@@ -392,17 +392,17 @@ sequenceDiagram
 
 A suffix can immediately reuse the same Blob offsets. MS removes the old mappings in the foreground transaction and records their original Group IDs for reclamation. PostgreSQL deletes exact mapping keys in pages of up to 128 within that transaction. Each removed mapping retains its own post-commit audit event. A short Close also removes unused private grant keys together, after accounting for every dispatched Create. A partial boundary Group retains all physical bytes needed for replica or EC reads. A front cut needs one monotonic cursor per Blob and examines at most four released Groups for optional SDK delivery. A reply carries at most 64 UID-bound Delete hints. Replay can omit every hint. The MS worker expands discarded Groups into durable per-slot tasks independently of SDK delivery. Each catalog turn processes up to four prefix Groups and four detached Groups. Each queue rotates between Blob IDs up to an upper bound sampled for that sweep. A successful turn with work schedules the next check after 5 ms. The worker checks foreground pool pressure before an extra turn, defers for 100 ms under pressure and keeps the regular one-second Session expiry tick. A failed turn backs off for one second. Cursors advance only after a confirmed transaction and can restart from zero. The CS maintainer reclaims disk blocks after logical deletion.
 
-## SQL storage
+## Catalog storage
 
 The default build includes FoundationDB and PostgreSQL. RS and MS select FoundationDB unless configured otherwise. For schema provisioning, call `RootServerClient::Discover`, open the catalog through `metastore::Provider::Open(options, view.cluster_id, workers, store)` and invoke `ApplySchema()`. The SQL schema is shared across physical clusters. FoundationDB stores a schema marker per cluster and role. For a network host, pass `MetaServerNetworkOptions` with the RS seeds and the MS listener address, along with the database settings and CS control Client, to `MetaServer::Initialize`. `Start()` opens the listener and schedules discovery. The host retries missing RS or storage dependencies and publishes its endpoint after binding the discovered cluster and verifying storage. Its default heartbeat interval is 60 seconds. The C++ service receives the cluster as an immutable constructor argument. [Network host](../../src/metaserver/metaserver.h) · [Database settings](metastore.md)
 
-Every MS call, including session creation, carries the physical cluster ID returned by RS. A mismatched cluster is rejected before accessing Blob metadata. The high word of a newly allocated BlobId is the cluster ID, and the low word contains the business namespace ID in bits 63–48 and a nonzero cluster-wide allocation sequence in bits 47–0. IDs can have gaps and can become visible in any order across MS instances. Creating a Blob commits its metadata on the SQL primary. It issues no CS allocation. CS heartbeats resolve the reporting disk and current session with one indexed RS lookup. [Catalog](../../src/metaserver/catalog.cc) · [Network dispatch](../../src/metaserver/control_rpc.cc)
+Every MS call, including session creation, carries the physical cluster ID returned by RS. A mismatched cluster is rejected before accessing Blob metadata. The high word of a newly allocated BlobId is the cluster ID, and the low word contains the business namespace ID in bits 63–48 and a nonzero cluster-wide allocation sequence in bits 47–0. IDs can have gaps and can become visible in any order across MS instances. Creating a Blob commits its metadata in the selected MetaStore. It issues no CS allocation. CS heartbeats resolve the reporting disk and current session with one indexed RS lookup. [Catalog](../../src/metaserver/catalog.cc) · [Network dispatch](../../src/metaserver/control_rpc.cc)
 
 MS keeps positive namespace membership in memory. A cold miss scans registry IDs on a committed MetaStore snapshot. Warm and soft-deleted IDs share the same creation path. Names and aliases use the Blob's business namespace for lookup and replacement. `ListBlobs` bounds both ends of its name index scan by the selected namespace ID, including when the prefix is empty. Omitting the ID selects `default` (ID 1). [Registry, requests and topology](../guides/blob-namespaces.md)
 
 ### ID allocation within a cluster
 
-All MS instances sharing a cluster reserve IDs in `ms_id_allocator(cluster_id, id_kind, reserved_through)`. The composite primary key gives each kind its own row. Zero is reserved. Values may have gaps and become visible out of order across instances. An ID's kind and cluster are part of its identity.
+All MS instances sharing a cluster reserve IDs from a high-water mark per ID kind. SQL uses the composite primary key of `ms_id_allocator(cluster_id, id_kind, reserved_through)`. FoundationDB uses an eight-byte counter under the cluster prefix for each kind. Zero is reserved. Values may have gaps and become visible out of order across instances. An ID's kind and cluster are part of its identity.
 
 | Kind | What one allocation identifies | Where the ID is taken |
 |---|---|---|
@@ -410,15 +410,16 @@ All MS instances sharing a cluster reserve IDs in `ms_id_allocator(cluster_id, i
 | Chunk | A group, its physical EC units, or a replacement unit | A healthy successor takes an available local span during registration. A blocking placement refill runs outside the catalog transaction. Replica slots share the group ID. EC needs one group ID plus one per slot, including UAW redo. A replacement takes one ID. |
 | Task | A maintenance ticket | A healthy Seal and a batch of ordinary Deletes can each take their ticket IDs in one span. The due-time index determines execution order. |
 | Session | An SDK session | Session creation takes one ID. The writer epoch controls ownership. |
+| OperationIssuer | The high word of an SDK operation ID | `AcquireOperationIssuer` takes one ID. The SDK assigns the sequence within that issuer. |
 
-One background worker per MS serves the four kinds on demand. Each kind keeps up to two local ranges, with two 64-bit integers per range. Startup options `--id-batch-size` and `--id-low-watermark` default to 1,000,000 and 100,000. The low watermark accepts zero through batch size minus one. A request for a wider contiguous span raises the refill size. A refill holds the row lock until its reservation commits. A slow database request on the shared worker can delay other cold kinds on that MS. Cache hits continue during the refill. An unacknowledged reservation is discarded and retried. Unused IDs are abandoned on restart. Back up both the allocator and the catalog and promote a primary containing their acknowledged commits.
+One background worker per MS serves the five kinds on demand. Each kind keeps up to two local ranges, with two 64-bit integers per range. Startup options `--id-batch-size` and `--id-low-watermark` default to 1,000,000 and 100,000. The low watermark accepts zero through batch size minus one. A request for a wider contiguous span raises the refill size. SQL locks the counter row until commit. FoundationDB reads the counter with conflict tracking and retries confirmed contention. A [bounded Blob check](metastore.md#foundationdb) can reject an overlapping reservation before the counter advances. A slow database request on the shared worker can delay other cold kinds on that MS. Cache hits continue during the refill. An unacknowledged reservation is discarded and retried. Unused IDs are abandoned on restart. Back up both the allocator and the catalog and promote a primary containing their acknowledged commits.
 
 ```mermaid
 sequenceDiagram
     participant C as CreateBlob or group placement
     participant L as Local cache for the ID kind
     participant W as MS refill worker
-    participant DB as SQL metastore primary
+    participant DB as MetaStore
     C->>L: Take a contiguous span
     alt Enough committed IDs
         L-->>C: Return immediately

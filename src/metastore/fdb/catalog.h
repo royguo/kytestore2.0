@@ -86,6 +86,7 @@ class Catalog : public MetadataStore {
     uint64_t name_owner;     // Business namespace whose name interval this snapshot certifies.
     uint64_t issuer;         // Only receipts for this cluster-local issuer are covered.
     int64_t version;         // FDB snapshot at which the last key was observed.
+    FdbBatch::BlobGap ids;   // Full Blob IDs without a Blob or any alias at this same version.
     std::string last;        // Largest unsigned big-endian sequence suffix, empty for a new issuer.
     std::string name_begin;  // Inclusive lower name of a proven empty interval at version.
     std::string name_end;    // Exclusive occupied successor, empty if the interval reaches the namespace end.
@@ -93,20 +94,29 @@ class Catalog : public MetadataStore {
   };
   std::optional<Status> CreateWithIssuer(const Call& call, const BlobCreateRows& rows) {
     const auto& operation = rows.operation.first;
-    auto& slot = issuers_[kytestore::SplitMix64::Mix(operation.index) % issuers_.size()];
+    // Interleaved namespaces have disjoint owner gaps. Keep their samples in separate
+    // slots when possible. Receipt keys and their conflict ranges remain cluster-wide.
+    const auto slot_key = kytestore::SplitMix64::Mix(operation.index) + rows.name.first.owner;
+    auto& slot = issuers_[slot_key % issuers_.size()];
     const auto now = std::chrono::steady_clock::now();
     auto bound = std::atomic_load(&slot);
-    if (bound && (bound->issuer != operation.index || bound->expires <= now)) bound.reset();
+    const auto id = rows.blob.first.owner;
+    if (bound && (bound->issuer != operation.index || bound->expires <= now || !bound->ids.Contains(id))) bound.reset();
     const auto pinned = bound ? bound->version : 0;
     bool collision = false;
     auto status = Execute(
         call, Access::Write,
         [&](FdbBatch& tx) -> Status {
           if (!bound) {
-            auto [version, last, next] = tx.ReadCreateBoundary(operation.index, rows.name.first);
+            auto [version, ids, last, next] = tx.ReadCreateBoundary(operation.index, rows.name.first, id);
             bound = std::make_shared<IssuerBoundary>(IssuerBoundary{rows.name.first.owner, operation.index, version,
-                                                                    std::move(last), rows.name.first.name,
+                                                                    ids, std::move(last), rows.name.first.name,
                                                                     std::move(next), now + std::chrono::seconds(2)});
+          }
+          if (!bound->ids.Contains(id)) {
+            // Resolve an earlier receipt or an occupied name before reporting a damaged allocator.
+            collision = true;
+            return {};
           }
           const auto encoded = RowCodec::Key(operation);
           // Concurrent RPCs can arrive out of sequence. Below the observed boundary, a key-only selector
@@ -129,13 +139,14 @@ class Catalog : public MetadataStore {
           }
           if (!collision) {
             if (current_stage) ++current_stage->issuer_creates;
+            tx.ProtectBlobOwner(id);
             tx.InsertBlob(rows, true);
           }
           return {};
         },
         pinned, nullptr, pinned > 0);
-    // Publish only after the schema marker was validated at the same read version. Warm writes fence
-    // that marker and both identities through commit. A no-write collision always resolves on a fresh snapshot.
+    // Cache only after validating the schema at this version. Warm commits fence the marker,
+    // receipt, name and Blob owner. A no-write collision resolves at a fresh read version.
     if (!pinned && status.ok() && bound) std::atomic_store(&slot, bound);
     // Only a definite abort or a historical hit can enter the checked transaction. An uncertain commit escapes.
     if ((status.ok() && collision) || status.code == KYTESTORE_BUSY) return std::nullopt;

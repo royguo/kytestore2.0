@@ -209,7 +209,7 @@ static void IssuedCreateContract(Fixture& f) {
   current_stage = &delayed;
   RequireCatalogSuccess(fresh.b->CreateBlob({f.call, {issuer, 22}}, options("issuer/delayed"), warm));
   current_stage = nullptr;
-  assert(warm.low != original.low && delayed.receipt_gets == 0 && delayed.ranges == 3 && delayed.issuer_creates == 1);
+  assert(warm.low != original.low && delayed.receipt_gets == 0 && delayed.ranges == 5 && delayed.issuer_creates == 1);
   f.Restart();
   uint64_t restarted = 0;
   RequireCatalogSuccess(f.b->AcquireOperationIssuer(f.call, restarted));
@@ -310,7 +310,8 @@ static void NameIntervalContract(Fixture& f, NativeProbe& probe, const std::stri
   current_stage = &cost;
   RequireCatalogSuccess(f.a->CreateBlob(request(5), options("proof/s"), result));
   current_stage = nullptr;
-  assert(cost.certified_creates == 1 && cost.receipt_gets == 0 && cost.gets == 0 && cost.commits == 1);
+  assert(cost.certified_creates == 1 && cost.receipt_gets == 0 && cost.gets == 0 && cost.ranges == 0 &&
+         cost.commits == 1);
   // Even restoring the same marker changes its write version. An older proof must conflict and the
   // checked transaction can resume writing only after the operator restores the schema.
   const auto fresh = options("proof/t");
@@ -353,6 +354,154 @@ static void NamespacedCreateContract(Fixture& f) {
   assert(found.low == first.low && first.low != existing.low);
 }
 
+static BlobRecord OccupiedBlob(BlobId id) {
+  BlobRecord old;
+  old.state.blob = id;
+  old.state.capacity_bytes = 32768;
+  old.state.replica_type = ReplicaType::Replica;
+  old.state.replica_count = 1;
+  old.state.map_version = BlobState::kInitialMapVersion;
+  old.state.link_count = 1;
+  return old;
+}
+
+static void OccupiedAfterRefill(Fixture& f, MetadataStore& peer) {
+  const auto cluster = f.call.cluster_id;
+  // A peer installs complete bindings after this MS has cached both the grant and the issuer snapshot.
+  // The next fresh Create must fail, while replaying an earlier success must still return its original ID.
+  const auto original = f.Mut();
+  const BlobCreateOptions base{65536, ReplicaType::Replica, "id-probe/base", {}, 1};
+  const BlobCreateOptions fresh{8192, ReplicaType::Replica, "id-probe/target", {}, 1};
+  BlobId first, result;
+  RequireCatalogSuccess(f.a->CreateBlob(original, base, first));
+  const BlobId clash{cluster, first.low + 1}, replay_candidate{cluster, first.low + 2};
+  const StoreKey orphan{Table::Alias, first.low + 3, 0, "id-probe/orphan"};
+  const BlobId unlinked{cluster, first.low + 4};
+  const auto install = [&](Transaction& tx, BlobId id, const std::string& name) {
+    tx.Put({Table::Blob, id.low}, OccupiedBlob(id));
+    tx.Put({Table::Name, base.namespace_id, 0, name}, id.low);
+    tx.Put({Table::Alias, id.low, 0, name}, id.low);
+  };
+  RequireCatalogSuccess(peer.Run(f.call, true, [&](Transaction& tx) -> Status {
+    install(tx, clash, "id-probe/old");
+    install(tx, replay_candidate, "id-probe/other");
+    tx.Put(orphan, orphan.owner);
+    tx.Put({Table::Blob, unlinked.low}, OccupiedBlob(unlinked));
+    return {};
+  }));
+  const auto attempt = f.Mut();
+  assert(f.a->CreateBlob(attempt, fresh, result).code == KYTESTORE_CORRUPTION && !result.high && !result.low);
+  RequireCatalogSuccess(f.a->CreateBlob(original, base, result));
+  assert(result.high == first.high && result.low == first.low);
+  // Retry the very same operation on the two one-sided collisions. The alias has a different
+  // suffix from the proposed name. Neither an orphan alias nor an unlinked Blob may be reused.
+  for (int i = 0; i < 2; ++i)
+    assert(f.a->CreateBlob(attempt, fresh, result).code == KYTESTORE_CORRUPTION && !result.high && !result.low);
+  assert(f.b->LookupBlobId(f.call, fresh.blob_name, result).code == KYTESTORE_NOT_FOUND);
+  RequireCatalogSuccess(f.b->LookupBlobId(f.call, "id-probe/old", result));
+  assert(result.high == cluster && result.low == clash.low);
+  RequireCatalogSuccess(peer.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(!tx.Find(StoreKey::Operation(0, attempt.operation_id)));
+    assert(!tx.Find({Table::Alias, clash.low, 0, std::string(fresh.blob_name)}));
+    assert(tx.Required<uint64_t>({Table::Alias, clash.low, 0, "id-probe/old"}) == clash.low);
+    assert(tx.Required<BlobRecord>({Table::Blob, clash.low}).state.capacity_bytes == 32768);
+    assert(tx.Required<BlobRecord>({Table::Blob, replay_candidate.low}).state.capacity_bytes == 32768);
+    assert(tx.Required<uint64_t>(orphan) == orphan.owner && !tx.Find({Table::Blob, orphan.owner}));
+    assert(tx.Required<BlobRecord>({Table::Blob, unlinked.low}).state.capacity_bytes == 32768);
+    return {};
+  }));
+  RequireCatalogSuccess(f.a->CreateBlob(attempt, fresh, result));
+  assert(result.low == first.low + 5);
+}
+
+static void BoundedRefill(Fixture& f, MetadataStore& store) {
+  // A recovered catalog may have owners in many namespaces. The refill must bound its
+  // selector count even when each seek finds an old sequence in the next namespace.
+  RequireCatalogSuccess(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    for (uint64_t ns = 2; ns <= 32; ++ns) {
+      const BlobId old{f.call.cluster_id, (ns << KYTESTORE_BLOB_SEQUENCE_BITS) | (ns + 32)};
+      tx.Put({Table::Blob, old.low}, OccupiedBlob(old));
+    }
+    return {};
+  }));
+  IdRange range;
+  StageCost refill;
+  current_stage = &refill;
+  RequireCatalogSuccess(store.ReserveIds(f.call, IdKind::Blob, 1, range));
+  current_stage = nullptr;
+  assert(refill.ranges > 0 && refill.ranges <= 16 && refill.commits == 1);
+
+  // The cold peer's first candidate is already occupied beyond the preflight budget.
+  // Its first attempt must reject this ID, then a retry may use the next one in that grant.
+  const BlobId last{f.call.cluster_id, (uint64_t{UINT16_MAX} << KYTESTORE_BLOB_SEQUENCE_BITS) | (range.last + 1)};
+  RequireCatalogSuccess(store.Run(f.call, true, [&](Transaction& tx) -> Status {
+    tx.Put({Table::Blob, last.low}, OccupiedBlob(last));
+    return {};
+  }));
+  const auto op = f.Mut();
+  const BlobCreateOptions options{8192, ReplicaType::Replica, "id-probe/last", {}, 1, 0, UINT16_MAX};
+  BlobId result;
+  assert(f.b->CreateBlob(op, options, result).code == KYTESTORE_CORRUPTION && !result.low);
+  RequireCatalogSuccess(f.b->CreateBlob(op, options, result));
+  assert(result.low == last.low + 1);
+  RequireCatalogSuccess(store.Run(f.call, false, [&](Transaction& tx) -> Status {
+    assert(tx.Required<BlobRecord>({Table::Blob, last.low}).state.capacity_bytes == 32768);
+    return {};
+  }));
+}
+
+static void BlobReservationContract(NativeProbe& probe, const kyte::metastore::MetaStoreOptions& options) {
+  using kyte::metastore::Provider;
+  using kyte::metastore::fdb::Database;
+  constexpr uint64_t cluster = 919;
+  std::unique_ptr<MetadataStore> primary, peer;
+  assert(Provider::Open(options, cluster, 1, primary).ok() && Provider::Open(options, cluster, 1, peer).ok());
+  RequireCatalogSuccess(primary->ApplySchema());
+  RequireCatalogSuccess(peer->CheckSchema());
+  Fixture f(*primary, *peer, cluster);
+  RequireCatalogSuccess(f.a->CreateNamespace(f.Mut(), UINT16_MAX, "last", {}));
+  const auto prefix = ReceiptLayout::ClusterPrefix(Database::Scope(cluster) + "/ms/", cluster);
+  const auto counter = prefix + char(0) + static_cast<char>(IdKind::Blob);
+  IdRange range;
+  RequireCatalogSuccess(primary->ReserveIds(f.call, IdKind::Blob, 3, range));
+  assert(range.last == 3 && range.remaining == 3 && probe.Get(counter) == Database::Number(3));
+
+  // The same cluster-wide grant covers every namespace, including the implicit default.
+  // The bounds of [4, 9] must also cover nonempty alias suffixes on the final owner.
+  constexpr IdKind independent[]{IdKind::Chunk, IdKind::Task, IdKind::Session, IdKind::OperationIssuer};
+  size_t other = 0;
+  for (uint16_t ns : {uint16_t{KYTESTORE_DEFAULT_NAMESPACE_ID}, uint16_t{UINT16_MAX}}) {
+    for (Table table : {Table::Blob, Table::Alias}) {
+      const uint64_t sequence = table == Table::Blob ? 6 : 9;
+      const BlobId id{cluster, (uint64_t{ns} << KYTESTORE_BLOB_SEQUENCE_BITS) | sequence};
+      const StoreKey existing{table, id.low, 0, table == Table::Blob ? "" : "orphan"};
+      RequireCatalogSuccess(peer->Run(f.call, true, [&](Transaction& tx) -> Status {
+        if (table == Table::Blob)
+          tx.Put(existing, OccupiedBlob(id));
+        else
+          tx.Put(existing, id.low);
+        return {};
+      }));
+      range = {42, 42};
+      assert(primary->ReserveIds(f.call, IdKind::Blob, 6, range).code == KYTESTORE_CORRUPTION);
+      assert(!range.last && !range.remaining && probe.Get(counter) == Database::Number(3));
+      // A different allocator can still grant the same numeric sequence while this row exists.
+      RequireCatalogSuccess(primary->ReserveIds(f.call, independent[other++], 9, range));
+      assert(range.last == 9 && range.remaining == 9);
+      RequireCatalogSuccess(peer->Run(f.call, true, [&](Transaction& tx) -> Status {
+        assert(tx.Find(existing));
+        tx.Erase(existing);
+        return {};
+      }));
+    }
+  }
+  RequireCatalogSuccess(primary->ReserveIds(f.call, IdKind::Blob, 6, range));
+  assert(range.last == 9 && range.remaining == 6 && probe.Get(counter) == Database::Number(9));
+
+  OccupiedAfterRefill(f, *peer);
+  BoundedRefill(f, *primary);
+}
+
 static void GroupHintConflicts(MetadataStore& primary, MetadataStore& peer, const Call& call, BlobId blob) {
   const WriterPosition writer{{blob, 8001, 1}, 1, 0};
   const StoreKey session{Table::Session, writer.owner.session_id}, touched{Table::Blob, blob.low};
@@ -393,6 +542,7 @@ static void LiveProviderContract(NativeProbe& probe) {
   options.backend = "fdb";
   options.cluster_file = std::getenv("KYTE_BENCH_FDB_CLUSTER_FILE");
   RenewalContract(probe, options);
+  BlobReservationContract(probe, options);
   std::unique_ptr<MetadataStore> first, second, other;
   assert(storage::Provider::Open(options, cluster, 1, first).ok());
   assert(storage::Provider::Open(options, cluster, 1, second).ok());

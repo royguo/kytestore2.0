@@ -112,6 +112,8 @@ Run `--fault business_namespace_restart --rounds 1 --trials 3` to exercise each 
 
 The namespace-reuse trial lists and renames aliases while a writer appends. It suspends a bound disk, removes the last name, binds the same name to a fresh ID and restarts one MS. After the disk returns, the old unit must be reclaimed and a fresh reader must see only the replacement bytes. The trial also deletes an active writer and checks that a later append fails. Run `--fault namespace_reuse --rounds 1 --trials 3` to cover all three layouts. The SDK completion plan lists the pending operations and their acceptance tests. [SDK write receipts](../docs/design/sdk.md#data-deadlines-and-write-receipts)
 
+With `KYTE_ENABLE_FDB=ON`, the core suite runs `fdb_blob_guard` in a separate process. Its in-memory FDB test double checks reservation limits, cached read versions, exact owner conflicts and alternating namespaces without a server. Run `ctest --test-dir BUILD -R '^fdb_blob_guard$' --output-on-failure` after building `kytestore_ut`.
+
 With the FDB driver and native test server configured, CTest also runs `fdb_catalog`, `fdb_control_process` and `fdb_quorum_process`. They create private loopback databases. The process test exercises two RS and MS instances, lost registration replies, endpoint conflicts, an interrupted database, an MS crash and name reuse through the public SDK. The quorum case keeps one of three FDB processes offline until the surviving two confirm a fresh Blob. Pass `--seed` and `--rounds` to `tests/chaos/fdb_control.py` for an extended run.
 
 ## RootServer chaos
