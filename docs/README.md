@@ -19,6 +19,7 @@ The Server package keeps this directory tree intact. From the installation root,
 | Who protects an Append that leaves a partial stripe? | [Writer, data, parity and redo units](design/sdk.md#redundancy-at-blob-creation) |
 | When does a read reach MetaServer? | [Opening and refreshing a read handle](design/sdk.md#opening-and-refreshing-a-read-handle) |
 | When can other readers see a new group? | [Publishing a UAW group](design/metaserver.md#publishing-a-group) |
+| Which SDK processes a KiteCache key? | [Bucket ownership and forwarding](guides/plugin-kitecache.md#routing-and-ownership) |
 | When can another RocksDB process read a Primary's write? | [WAL publication and Secondary catch-up](guides/plugin-rocksdb.md#how-a-secondary-sees-a-write) |
 | How does a disk join the cluster and recover its local data? | [Disk registration](design/rootserver.md#how-a-disk-joins-the-cluster) · [Restart inspection](design/chunk-layout.md#seal-and-restart) |
 | When does a repaired replica become visible? | [Repair and verified publication](design/replica-repair.md#repairing-a-sealed-local-replica) |

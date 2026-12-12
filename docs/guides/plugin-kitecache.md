@@ -1,0 +1,179 @@
+# KiteCache Plugin
+
+KiteCache is a distributed key-value cache for data that an application can regenerate. It runs inside the application process. One KyteStore business namespace holds one cache. Writers share ownership of the key space and forward requests to each other over TCP. A client can read or update any key through an active writer.
+
+A successful `Put` makes the value visible at the owner. With WAL disabled, a crash can lose recent changes or expose a previously published value. Keep an authoritative copy in the source application.
+
+## Run the example
+
+Use a KyteStore cluster with RootServer (RS), MetaServer (MS) and at least three writable ChunkServer placements. Create a dedicated [business namespace](../../README.md#blob-namespaces) first. The example below assumes that its ID is 7. It creates a persistent cache configuration with 1 GiB of user capacity, one shard and eight buckets. The peer endpoint uses loopback for this single-host example.
+
+Install the [build prerequisites](../design/build.md) including the Snappy development package with CMake support. From the checkout root, build the SDK once, then build KiteCache separately.
+
+```sh
+./build.sh
+./build.sh --plugin kitecache
+./plugin/kitecache/examples/run.sh 127.0.0.1:9000 7
+```
+
+Replace the last two arguments with the RS endpoint and test namespace ID. The [example](../../plugin/kitecache/examples/example.cc) links against the installed packages, inserts a key with a 60-second TTL, reads it, extends its lifetime, flushes, inspects usage, deletes it and flushes again. Look for `value=hello` and `exists_after_delete=false`. Run the same command again to reopen the instance. Its descriptor and empty bucket directory can outlive the process.
+
+The driver installs the header, static archives and CMake package under `output/kitecache/`. For a custom installation set `KYTESTORE_SDK_ROOT` and `KITECACHE_ROOT` to the matching prefixes when running the example. An external application can use [the example CMake project](../../plugin/kitecache/examples/CMakeLists.txt) as a starting point.
+
+## Open a distributed instance
+
+Pass an initialized `kytestore::Sdk` and `kytestore::kitecache::KiteCacheOptions` to `KiteCache::Initialize`. Keep the SDK alive through `Close`. Serialize initialization and shutdown with application calls. An ordinary Blob SDK client opens no peer listener. KiteCache starts its listener, bounded connection pool and route refresh during initialization. Use mutually trusted hosts on a private network.
+
+```cpp
+#include <kytestore/kitecache/kitecache.h>
+
+kytestore::Status Join(const kytestore::Sdk& sdk, uint32_t local_ipv4,
+                       kytestore::kitecache::KiteCache& cache) {
+  kytestore::kitecache::KiteCacheOptions options;
+  options.namespace_id = 8;
+  options.capacity_bytes = 64ULL << 30;
+  options.shard_count = 2;
+  options.bucket_count = 128;
+  options.peer.advertise_ipv4 = local_ipv4;
+  return cache.Initialize(sdk, options);
+}
+```
+
+Run this configuration on two application hosts using the same pre-created namespace and a reachable host-order IPv4 address on each. An ephemeral port is selected by default. Each active writer normally serves 64 buckets. Each bucket has 512 MiB of user capacity in this example. The SDK receives its SDK and shard IDs from RS.
+
+| Setting | Contract |
+|---|---|
+| `namespace_id` | One instance per existing namespace. Omission or zero selects `default`, ID 1. Renaming a namespace preserves its ID. |
+| `capacity_bytes` | Required positive limit on live, uncompressed user key plus value bytes. Remainder bytes go to the lowest bucket IDs. Each bucket evicts independently. |
+| `shard_count` and `bucket_count` | Required positive counts. The shard limit is 65,535. Assignment changes can move buckets between shards without changing either count. |
+| `replica_type`, `replica_count` and `ec` | Immutable protection of Data SST and separated value files. The default is one copy. For replicated data, set `replica_count` to 1–64. For `EcAw` or `EcUaw` leave the count at zero and set the EC geometry. |
+| `peer.read_only` | Set to 1 to join an existing instance for `Get` and `Exist`. Readers never acquire a writer grant. |
+| `peer.max_message_bytes` | Default 1 MiB, maximum 16 MiB. Use the same limit everywhere. A remote request needs 37 bytes plus the key and any Put value. A Get reply must fit the entire value. |
+| `peer.lease_ms` | Default 9 seconds. The writer renews its MS grant separately from RS membership. Its local admission window closes before expiry. |
+
+A writable opener uses a named lease to publish the instance descriptor. Concurrent initializers reuse the winning descriptor. A capacity, count or protection mismatch returns `CONFLICT` before peer registration. A reader cannot create the instance. If the listener fails after publication, fix its endpoint and reopen with the same configuration. Use a fresh namespace for KiteCache when moving from the earlier experimental Cache plugin. Build all participants against matching SDK and plugin versions.
+
+## Routing and ownership
+
+`KiteCache::BucketForKey` hashes the binary key with FNV-1a and reduces it modulo `bucket_count`. Bucket `i` initially belongs to shard `i % shard_count`. RS elects the oldest live writable member of a shard. Only an elected writer with a valid MS lease can serve that shard. Other writable members return `BUSY` until promotion.
+
+```mermaid
+sequenceDiagram
+    participant App as Application
+    participant A as KiteCache SDK A
+    participant B as KiteCache SDK B
+    participant DB as Bucket on B
+    participant CS as ChunkServers
+    App->>A: Put or Get
+    A->>A: Hash key and consult local routes
+    alt A owns the bucket
+        A->>A: Check grant and execute locally
+    else B owns the bucket
+        A->>B: One TCP request with bucket and revision
+        B->>B: Validate sender, assignment and grant
+        alt Current owner
+            B->>DB: Apply TTL, LRU and quota
+            opt Cold input
+                DB->>CS: Read immutable file blocks
+                CS-->>DB: Return requested bytes
+            end
+            DB-->>B: Operation result
+            B-->>A: Reply after grant check
+        else Stale assignment
+            B-->>A: Refuse before execution
+            A->>A: Retry once only if the route changed
+        end
+    end
+    A-->>App: Value, acknowledgement or error
+```
+
+Members refresh routing in the background. A hot operation with cached data and routes needs no synchronous RS or MS lookup. Cold file access, lease renewal, publication and topology changes can still use the control plane. A recipient never forwards the same request again.
+
+- `Info()` returns the local registration. `Topology` asks RS for membership. `BucketOwner` reads the local routing hint, including temporary takeover.
+- `LocalShard` returns the local serving set, revision and fence. A zero fence means the SDK has no active grant. The fence changes after reacquisition.
+- `ReassignBuckets` submits up to 1,024 changes in one atomic RS transaction. Supply the expected revision, a unique request ID and each bucket's old and new assigned shard. Repeat the identical request after an ambiguous response. The new revision describes the desired assignment. Each SDK switches its serving set asynchronously.
+- If a shard has no writer, active shards divide its buckets. New members preferentially fill vacancies. On handoff, the new owner restores the last published directory for each bound bucket. The old grant cannot publish over it.
+
+## Bucket storage and eviction
+
+Each active bucket uses its own embedded RocksDB. MemTables, blocks and separated values share a writer memory budget. RocksDB's filesystem streams SSTs and separated values directly to and from KyteStore Blobs. The writer CPU runs compaction. No local database directory, SSD or staging copy is required.
+
+| Stored object | Contents | Protection |
+|---|---|---|
+| Data SST | Escaped user key, optional expiration deadline, key footer, inline value or BlobDB reference | User selection, one copy by default |
+| BlobDB value file | Large values from Data | Same as Data |
+| Policy SST | Key lookup, LRU rank, expiration ordering and byte accounting | Always three replicas |
+| Bucket directory | CURRENT, committed MANIFEST prefix and immutable file bindings for both column families | Always three replicas |
+| Instance descriptor | Namespace, size limits, shard and bucket counts, data layout | Always three replicas |
+
+The virtual Policy path selects its own layout before the first output fragment. No EC padding is charged to Policy files. The directory records each file's role so reopen, garbage collection and size estimates use the same layout.
+
+| Call | Owner behavior |
+|---|---|
+| `Put(key, value, ttl_ms)` | Insert or replace in one cross-column-family WriteBatch. TTL is in milliseconds from the owner clock. Zero disables expiration. |
+| `Get(key, value)` | Reject expired entries, return `NOT_FOUND` on miss and promote a hit in the bucket's LRU. |
+| `Exist(key, found)` | Check visibility without promoting the key. A miss returns `false`. |
+| `Touch(key, ttl_ms)` | Change a live key's deadline and promote it. Zero removes its deadline. Missing or expired keys return `NOT_FOUND`. |
+| `Delete(key)` | Remove the value and policy entries together. Repeating the deletion succeeds. |
+| `Flush()` | Wait for publication of prior local batches. Each bucket commits separately. Flush a forwarded mutation on the owner. |
+
+One eviction worker starts automatically on each active writer. It visits up to 64 buckets per second by default and removes up to 256 keys per periodic visit. It reclaims expired keys first. At 95% occupancy it trims toward 90% in LRU order. A Put under pressure can wake the worker immediately. A single item larger than its bucket returns `NO_SPACE`. A compaction filter can discard expired data while the worker retires its policy records.
+
+`GetBucketUsage` queries the owner. `user_written_bytes` includes live unflushed user bytes. `logical_bytes` and `physical_bytes` estimate the latest published directory and its files, excluding temporary outputs and pending deletions. `Sdk::GetNamespaceUsage` includes other Blobs in the namespace. Physical usage can exceed user capacity. `GetEvictionStats` returns process-local counters including expired keys, evictions, compactions and bucket rebuilds.
+
+### Writer tuning
+
+These settings can change at reopen. All sizes are bytes in the [public options](../../plugin/kitecache/include/kytestore/kitecache/kitecache.h).
+
+| Field | Default | Effect |
+|---|---|---|
+| `memtable_bytes` | 128 MiB | Target per column-family buffer. |
+| `max_memory_bytes` | 512 MiB | Shared soft budget, at least twice the buffer size. Pinned data and in-flight work can exceed it. |
+| `num_levels` and `sst_bytes` | 4 levels and 128 MiB | L0 through L3 and file size target. Preserve all populated levels on reopen. |
+| `compression` | `Compression::kSnappy` | Compress new data, policy and separated values. `kNone` disables compression. |
+| `blob_threshold_bytes` | 16 KiB | Separate values at or above this size on flush. Zero keeps new values inline. |
+| `l0_file_trigger` and `compaction_threads` | 8 and 2 | L0 threshold per column family and a shared per-writer job limit. RocksDB selects files by overlap and deletion density. |
+| `eviction` | 1,000 ms interval and 30,000 ms delete flush interval | Control visits, batch size, watermarks and how often idle deletes request publication. |
+
+## Recovery and retries
+
+`RecoveryPolicy::kBestEffort` reopens the last usable remote state by default. WAL is disabled. A crash can lose an acknowledged Put or Delete before publication. `RecoveryPolicy::kCleanStart` clears a one-shard, one-bucket cache once during exclusive writer initialization. `Close` attempts a final local publication. Call `Flush` explicitly to check its result.
+
+```mermaid
+sequenceDiagram
+    participant R as Caller
+    participant W as Bucket owner
+    participant CS as ChunkServers
+    participant MS as MetaServer
+    W->>CS: Read referenced input
+    alt Temporary failure
+        CS-->>W: Busy, unavailable or timeout
+        W-->>R: Retryable error, preserve published head
+    else Confirmed permanent loss or corruption
+        W-->>R: Affected bucket unavailable
+        W->>W: Stop that bucket and drain native jobs
+        W->>CS: Write and sync a new empty directory
+        W->>MS: Publish with current shard fence
+        alt Publication confirmed
+            MS-->>W: New head committed
+            W->>W: Reopen bucket and reclaim old files
+        else Lease expired or outcome unknown
+            W->>MS: Reacquire and inspect committed heads
+        end
+    end
+```
+
+A missing key alone never triggers recovery. Losing a required file can invalidate the pairing of Data and Policy. KiteCache resets the entire affected bucket, including any of its otherwise readable keys. It keeps healthy sibling buckets available under the same live grant. A failed directory write leaves the damaged bucket closed until a successful retry. The three-copy control files still require enough healthy placements to publish. A missing or invalid instance descriptor fails initialization and requires operator attention.
+
+During handoff or recovery, back off on `BUSY`, `CONFLICT` or `UNAVAILABLE` and refresh application state if necessary. A lost mutation reply returns `OUTCOME_UNKNOWN`. The operation may already have run. Check the current key against the source of truth before issuing another mutation.
+
+## Verify a build
+
+The plugin driver builds and runs `kitecache_ut` separately from core UT. With the default release build directories and local PostgreSQL prerequisites, run the following from the checkout root.
+
+```sh
+./plugin/kitecache/test-chaos.sh
+./plugin/kitecache/test-chaos.sh --large-files
+```
+
+The first command starts a private cluster and exercises forwarding, reassignments, eviction and recovery. The second uses four 2 GiB disk images for 160 MiB flush and reopen cases. Select `--forwarding` or `--recovery` for a focused run. With custom directories, pass the core UT build and KiteCache build as the first two arguments. See the [test catalog](../../tests/README.md) and [shared SDK, RS and MS interfaces](../design/plugin-runtime.md).

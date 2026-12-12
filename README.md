@@ -28,7 +28,7 @@ KyteStore is a plugin-first, general-purpose distributed BLOB storage system tha
 
 C applications call the public ABI in `libkytestore_sdk`. The C++17 wrapper and Java 17 JNI binding use the same ABI. [SDK interface](docs/design/sdk.md#blob-interface) · [Java SDK guide](docs/guides/java-sdk.md)
 
-The RocksDB plugin opens the same logical database directory from one Primary and multiple read-only Secondary processes. It builds separately against an installed KyteStore SDK. The diagram also shows SDK extension points for a KV Cache API and distributed filesystems. [RocksDB user guide](docs/guides/plugin-rocksdb.md)
+The RocksDB plugin opens the same logical database directory from one Primary and multiple read-only Secondary processes. It builds separately against an installed KyteStore SDK. The [KiteCache Plugin](docs/guides/plugin-kitecache.md) provides the key-value cache API over the same Blob SDK. [RocksDB user guide](docs/guides/plugin-rocksdb.md)
 
 The SDK discovers services through RootServer and caches Chunk Group routes from MetaServer. With a cached route, the SDK sends Append and PRead directly to the ChunkServer process that owns the target disk. Each process runs Photon and ChunkFS and submits I/O through SPDK. ChunkServer can serve TCP, native RDMA or both on the same disk. The SDK tries TCP first by default. Set `SdkOptions::transport_protocol` to `TransportProtocol::kRDMA` to try RDMA first. If the selected protocol cannot connect, the SDK tries the other advertised port on the same disk and logs the reason and outcome. RDMA connections choose their scatter width and in-flight depth automatically. An SDK can override either setting or probe a live disk before issuing I/O. [Data transport configuration](docs/design/service-discovery.md#chunkserver-data-transports) · [SDK probe example](docs/design/sdk.md#rdma-payload-placement) · [System design and guides](docs/design/README.md)
 
@@ -87,22 +87,49 @@ Daily builds run the full local test suite with PostgreSQL, Photon and SPDK befo
 
 Run `./build.sh --help` for build options. [Packaging guide](docs/design/build.md#relocatable-linux-bundle)
 
-## Build plugins
+## Plugin Design
 
 Build the SDK once with `./build.sh`. Use `--list-plugins` to discover independent drivers, then select one with `--plugin NAME`. Each invocation runs that plugin's build and tests against the installed SDK and writes to `output/NAME/`. It skips the core build and other plugins.
 
 ```sh
 ./build.sh --list-plugins
 ./build.sh --plugin rocksdb
+./build.sh --plugin kitecache
 ```
 
-The same command accepts `--plugin cache`. The original `./build_plugins.sh --plugin NAME` entry point uses the same driver. The launcher prefers `output/release/sdk/` and falls back to `output/debug/sdk/`. Select one explicitly with `--release` or `--debug`, or use `--sdk PREFIX` for another installation. `--output DIR` selects the final plugin directory. Run `./build.sh --plugin NAME --help` for driver options. [Shared SDK, MS and RS capabilities](docs/design/plugin-runtime.md)
+The original `./build_plugins.sh --plugin NAME` entry point uses the same driver. The launcher prefers `output/release/sdk/` and falls back to `output/debug/sdk/`. Select one explicitly with `--release` or `--debug`, or use `--sdk PREFIX` for another installation. `--output DIR` selects the final plugin directory. Run `./build.sh --plugin NAME --help` for driver options. [Shared SDK, MS and RS capabilities](docs/design/plugin-runtime.md)
+
+### RocksDB Plugin
 
 RocksDB produces a versioned archive and SHA-256 file in `output/rocksdb/`. Its package includes `db_bench`, `ldb` and `sst_dump`. Use `kyte-rocksdb-admin` for read-only inspection of a live logical database. [Operator commands](plugin/rocksdb/README.md#operator-tools) · [Run the Primary and Secondary example](plugin/rocksdb/examples/README.md)
 
 The Primary and each Secondary open the same directory in the same business namespace. An open can register a missing namespace from its numeric ID and display name. Omitting the namespace selects `default` (ID 1). The SDKs resolve file locations through the control plane and read or write file bytes directly on the ChunkServers. [Open a database in a business namespace](docs/guides/plugin-rocksdb.md#choose-a-business-namespace)
 
 ![RocksDB clients use the Blob SDK for RootServer discovery, MetaServer routing and direct I/O on three KyteStore storage nodes.](docs/guides/images/rocksdb-plugin-architecture.png)
+
+### KiteCache Plugin
+
+[KiteCache](docs/guides/plugin-kitecache.md) is a distributed key-value cache for data that applications can regenerate. Each business namespace has its own cache. Any active writer accepts `Put`, `Get`, `Delete`, `Exist` and `Touch`. It routes a remote key directly to the SDK that owns the bucket. That writer enforces TTL, LRU and the bucket's share of the user byte limit.
+
+```mermaid
+flowchart LR
+    A["Application A"] --> W0["KiteCache SDK A · shard 0"]
+    B["Application B"] --> W1["KiteCache SDK B · shard 1"]
+    W0 <-->|"One TCP hop for remote keys"| W1
+    W0 --> D0["Buckets 0, 2, …<br/>RocksDB per bucket"]
+    W1 --> D1["Buckets 1, 3, …<br/>RocksDB per bucket"]
+    D0 --> S0["Blob SDK A"]
+    D1 --> S1["Blob SDK B"]
+    subgraph K["KyteStore cluster"]
+        RS["RootServer<br/>Members and assignments"]
+        MS["MetaServer<br/>Shard leases and bucket heads"]
+        CS["ChunkServers<br/>Data, policy and directories"]
+    end
+    S0 & S1 -.-> RS & MS
+    S0 & S1 --> CS
+```
+
+RocksDB compaction runs on the writer and streams files directly between KyteStore Blobs. The default is one replica for user data. Policy indexes, directories and the instance descriptor always use three replicas. Confirmed file loss resets the affected bucket. Other healthy buckets keep serving. [Run the C++ example](docs/guides/plugin-kitecache.md#run-the-example) · [Recovery and retries](docs/guides/plugin-kitecache.md#recovery-and-retries)
 
 ## Deploy a single-node cluster
 
