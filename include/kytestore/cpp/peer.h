@@ -15,12 +15,15 @@ class PeerConnection {
   PeerConnection& operator=(const PeerConnection&) = delete;
   ~PeerConnection() { Close(); }
   Status Open(const Sdk& sdk, const TopologyScope& scope, PeerOptions options, Handler handler) {
-    if (peer_ || !handler) return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, 0});
-    handler_ = std::move(handler);
-    auto status = detail::BlobStatus(
-        kytestore_blob_peer_open(sdk.NativeHandle(), scope.Native(), options, Dispatch, this, &peer_));
-    if (!status.ok()) handler_ = {};
-    return status;
+    return Start(kytestore_blob_peer_open, sdk, scope, options, std::move(handler));
+  }
+  // Load routes during Open, then refresh in the background. Both sides of a call use local snapshots.
+  Status OpenWithBackgroundRoutes(const Sdk& sdk, const TopologyScope& scope, PeerOptions options, Handler handler) {
+    return Start(kytestore_blob_peer_open_background, sdk, scope, options, std::move(handler));
+  }
+  // Same election as TopologySnapshot::BucketOwner. A missing or expired route returns UNAVAILABLE.
+  Status CachedOwner(uint64_t bucket, uint64_t& sdk_id) const {
+    return detail::BlobStatus(kytestore_blob_peer_cached_owner(peer_, bucket, &sdk_id));
   }
   PeerInfo Info() const { return kytestore_blob_peer_info(peer_); }
   Status Call(uint64_t sdk_id, std::string_view request, std::string& response) const {
@@ -42,6 +45,14 @@ class PeerConnection {
   }
 
  private:
+  Status Start(decltype(&kytestore_blob_peer_open) open, const Sdk& sdk, const TopologyScope& scope,
+               PeerOptions options, Handler handler) {
+    if (peer_ || !handler) return detail::BlobStatus({KYTESTORE_INVALID_ARGUMENT, 0});
+    handler_ = std::move(handler);
+    auto status = detail::BlobStatus(open(sdk.NativeHandle(), scope.Native(), options, Dispatch, this, &peer_));
+    if (!status.ok()) handler_ = {};
+    return status;
+  }
   static kytestore_blob_status_t Dispatch(void* self, uint64_t id, kytestore_blob_string_view_t req,
                                           kytestore_peer_reply_t* out) noexcept {
     try {

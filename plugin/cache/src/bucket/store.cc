@@ -1,6 +1,10 @@
 #include "bucket/store.h"
 
+#include <rocksdb/cache.h>
+#include <rocksdb/filter_policy.h>
+#include <rocksdb/table.h>
 #include <rocksdb/write_batch.h>
+#include <rocksdb/write_buffer_manager.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -41,7 +45,7 @@ Status BucketStore::Prepare() {
   return EngineStatus(options_.env->CreateDir(Path()));
 }
 
-Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored) {
+Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool restored, const Options& local) {
   auto ready = Prepare();
   if (!ready.ok()) return ready;
   if (listener) options_.listeners.push_back(std::move(listener));
@@ -51,16 +55,45 @@ Status BucketStore::Open(std::shared_ptr<engine::EventListener> listener, bool r
   options_.max_manifest_file_size = 4u << 20;
   options_.compression = engine::kNoCompression;
   options_.paranoid_checks = true;
+  options_.avoid_flush_during_shutdown = true;
+  options_.write_buffer_size = local.memtable_bytes;
+  options_.target_file_size_base = 32u << 20;
+
+  // Reserve MemTable memory against the same LRU as blocks, indexes and separated values. Start flushing
+  // at half the budget, leaving room for hot reads. Pinned data and in-flight writes can exceed the target.
+  engine::LRUCacheOptions cache_options;
+  cache_options.capacity = local.max_memory_bytes;
+  auto cache = cache_options.MakeSharedCache();
+  // Backpressure comes from the per-CF buffer limit. Waiting here for all pinned MemTables to be freed
+  // can deadlock a policy promotion while its data iterator still owns the row being returned.
+  options_.max_write_buffer_number = 2;
+  options_.write_buffer_manager = std::make_shared<engine::WriteBufferManager>(local.max_memory_bytes / 2, cache);
+  engine::BlockBasedTableOptions table;
+  table.block_cache = cache;
+  table.cache_index_and_filter_blocks = true;
+  options_.table_factory.reset(engine::NewBlockBasedTableFactory(table));
   engine::ColumnFamilyOptions data(options_);
   data.compaction_filter_factory = MakeTtlFilterFactory(clock_);
-  std::vector<engine::ColumnFamilyDescriptor> columns{{engine::kDefaultColumnFamilyName, data}, {"policy", options_}};
+  data.enable_blob_files = local.blob_threshold_bytes != 0;
+  data.min_blob_size = local.blob_threshold_bytes;
+  data.blob_file_size = options_.target_file_size_base;
+  data.enable_blob_garbage_collection = true;
+  // Limit relocation of still-live values on overlapping L0 compactions. Revisit old files with heavy garbage.
+  data.blob_garbage_collection_age_cutoff = 0.10;
+  data.blob_garbage_collection_force_threshold = 0.75;
+  data.blob_cache = cache;
+
+  // Policy has exact K/ point lookups and small ordered records. Keep these inline even at a one-byte threshold.
+  engine::ColumnFamilyOptions policy(options_);
+  table.filter_policy.reset(engine::NewBloomFilterPolicy(10));
+  policy.table_factory.reset(engine::NewBlockBasedTableFactory(table));
+  std::vector<engine::ColumnFamilyDescriptor> columns{{engine::kDefaultColumnFamilyName, data}, {"policy", policy}};
   auto s = engine::DB::Open(options_, Path(), columns, &handles_, &db_);
   if (!s.ok()) return EngineStatus(s);
   return restored ? RecoverPolicy() : Status{};
 }
 
 Status BucketStore::Flush() {
-  cursor_.reset();
   engine::FlushOptions options;
   options.wait = true;
   return EngineStatus(db_->Flush(options, handles_));
@@ -80,7 +113,7 @@ Status BucketStore::Commit(engine::WriteBatch& batch, bool data_changed) {
   // A data iterator pins its read sequence. Policy-only writes leave the data view valid.
   if (data_changed) cursor_.reset();
   auto s = db_->Write(writes_, &batch);
-  if (s.ok()) changed_ = true;
+  if (s.ok()) ++revision_;
   return EngineStatus(s);
 }
 

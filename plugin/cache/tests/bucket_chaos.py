@@ -32,18 +32,173 @@ def exercise_data_plane(start, cluster, new_namespace):
             time.sleep(0.04)
 
     ok = ("status", 0)
+    # Ordered foreground counters: InspectLease, PRead, Append, Sync, ChangeLease and topology List.
+    local = ("io", 0, 0, 0, 0, 0, 0)
+    io_ns = new_namespace()
+    probe = client(ns=io_ns)
+    assert probe.ask("exist warm") == ("exist", 0, 0)
+    assert probe.ask("io") == local
+    for command, expected in (("put a 1", ok), ("put b 2", ok), ("get a", ("get", 0, 1)),
+                              ("get absent", ("get", 2, 0)), ("exist a", ("exist", 0, 1)),
+                              ("touch a 60000", ok), ("del b", ok)):
+        assert probe.ask(command) == expected
+        counts = probe.ask("io")
+        assert counts == local, (command, counts)
+    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 0, 0, 3, 3, 1, 0)
+    assert probe.ask("flush") == ok and probe.ask("io") == local
+    assert probe.ask("bulk-put big") == ("bulk", 0, 1)
+    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 0, 0, 4, 4, 1, 0)
+    deadline = time.monotonic() + 6
+    while (files := probe.ask("files")) != ("files", 4, 1, 1):
+        assert files[:3] == ("files", 4, 1) and files[3] > 1 and time.monotonic() < deadline, files
+        time.sleep(0.02)
+    assert probe.ask("get a") == ("get", 0, 1)
+    assert probe.ask("flush") == ok and probe.ask("io") == ("io", 0, 0, 2, 2, 1, 0)
+    probe.close()
+    probe = client(ns=io_ns, threshold=0, memtable=1 << 20, memory=8 << 20)
+    assert probe.ask("bulk-get big") == ("bulk", 0, 1)
+    assert probe.ask("io") == local
+    assert probe.ask("bulk-get big") == ("bulk", 0, 1) and probe.ask("io") == local
+    probe.close()
+    print("PASS foreground API I/O counts, native value files, policy-only upload and cold recovery", flush=True)
+
+    # A 3 MiB value produces four fragments including the BlobDB header and footer. The AW tail must
+    # regain its native size on restore. Only the two SSTs, one value file and directory need a Sync.
+    parts = dict(ns=new_namespace(), cap=4 << 20, layout="aw")
+    size = (3 << 20) + 7
+    multi = client(**parts)
+    assert multi.ask(f"bulk-put large {size}") == ("bulk", 0, 1)
+    assert multi.ask("flush") == ok and multi.ask("io") == ("io", 0, 0, 7, 4, 1, 0)
+    multi.close()
+    multi = client(**parts)
+    assert multi.ask(f"bulk-get large {size}") == ("bulk", 0, 1)
+    assert multi.ask("io") == local
+    multi.close()
+    print("PASS multi-fragment aligned EC value round trip and exact transfer counts", flush=True)
+
+    for layout, copies in (("replica", 1), ("replica", 2), ("aw", 0), ("uaw", 0)):
+        ns = new_namespace()
+        protection = dict(layout=layout, copies=copies)
+        c = client(ns=ns, **protection)
+        assert c.ask("bulk-put big") == ("bulk", 0, 1)
+        assert c.ask("put x 22") == ok and c.ask("flush") == ok
+        assert c.ask("files") == ("files", 2, 1, 1)
+        c.close()
+        mismatch = start(ns=ns, shards=1, buckets=1)
+        assert mismatch.line() == ("error", 4)
+        mismatch.close()
+        c = client(ns=ns, **protection)
+        assert c.ask("bulk-get big") == ("bulk", 0, 1) and c.ask("get x") == ("get", 0, 22)
+        assert c.ask("files") == ("files", 2, 1, 1)
+        c.close()
+        c = client(ns=ns, mode="clean", **protection)
+        assert c.ask("files") == ("files", 0, 0, 1) and c.ask("exist big") == ("exist", 0, 0)
+        c.close()
+    print("PASS replica and EC file protection, conflict detection, restoration and BlobDB file cleanup", flush=True)
+
+    busy_ns = new_namespace()
+    busy = client(ns=busy_ns)
+    assert busy.ask("put buffered 1") == ok
+    empty_head = busy.ask("head")
+    for fault, code in (("busy-twice", 8), ("lost-append", 11)):
+        assert busy.ask("fault " + fault) == ("armed", 1)
+        assert busy.ask("flush") == ("status", code)
+        assert busy.ask("head") == empty_head and busy.ask("get buffered") == ("get", 0, 1)
+    assert busy.ask("fault busy") == ("armed", 1) and busy.ask("flush") == ok
+    assert busy.ask("io") == ("io", 0, 0, 4, 3, 1, 0)
+    assert busy.ask("files") == ("files", 2, 0, 1)
+    busy.close()
+    busy = client(ns=busy_ns)
+    assert busy.ask("get buffered") == ("get", 0, 1)
+    busy.close()
+    print("PASS private upload retries use a fresh Blob and leave local writes intact on persistent failure", flush=True)
+
+    barrier_ns = new_namespace()
+    barrier = client(ns=barrier_ns)
+    assert barrier.ask("put version 1") == ok
+    assert barrier.ask("block-flush") == ("blocked",)
+    # The remote Sync cannot return until the test releases it. A publisher holding the KV lock times out.
+    assert barrier.ask("put version 2") == ok and barrier.ask("get version") == ("get", 0, 2)
+    assert barrier.ask("io") == local
+    assert barrier.ask("touch version 60000") == ok and barrier.ask("put discard 8") == ok
+    assert barrier.ask("del discard") == ok and barrier.ask("exist discard") == ("exist", 0, 0)
+    assert barrier.ask("resume-flush") == ok
+    first_head = barrier.ask("head")[3:]
+    assert barrier.ask("flush") == ok and barrier.ask("head")[3:] != first_head
+    barrier.close()
+    barrier = client(ns=barrier_ns)
+    assert barrier.ask("get version") == ("get", 0, 2) and barrier.ask("get discard") == ("get", 2, 0)
+    barrier.close()
+    print("PASS blocked remote Sync leaves foreground reads and writes live and preserves the next barrier", flush=True)
+
+    # A single transient renewal failure must preserve the same grant and its unflushed writes.
+    standby_ns = new_namespace()
+    active = client(ns=standby_ns)
+    assert active.ask("put keep 41") == ok
+    token = active.ask("head")[2]
+    assert active.ask("fault fail-renew") == ("armed", 1)
+    time.sleep(0.8)  # Longer than the 600 ms grant, so at least one subsequent renewal has to succeed.
+    assert active.ask("head")[2] == token and active.ask("get keep") == ("get", 0, 41)
+    standby = client(ns=standby_ns)
+    assert standby.ask("put early 1") == ("status", 8) and standby.ask("io") == local
+    active.close()
+    # Only the probe's explicit admin query runs here. The background worker must acquire without a KV trigger.
+    deadline = time.monotonic() + 8
+    while standby.ask("head")[2] <= token:
+        assert time.monotonic() < deadline
+        time.sleep(0.04)
+    eventually(standby, "get keep", ("get", 0, 41))
+    assert standby.ask("io") == local
+    standby.close()
+    print("PASS transient renewal retry retains the fence and standby recovery needs no KV trigger", flush=True)
+
+    # Resume a stale publisher after its successor has switched the head. The previous grant can
+    # finish private uploads but must neither switch the directory nor collect the successor's files.
+    fence_ns = new_namespace()
+    stale = client(ns=fence_ns)
+    assert stale.ask("put k 1") == stale.ask("flush") == stale.ask("put k 2") == ok
+    assert stale.ask("block-flush") == ("blocked",)
+    pause(stale.p)
+    try:
+        replacement = client(ns=fence_ns)
+        eventually(replacement, "get k", ("get", 0, 1))
+        assert replacement.ask("put k 3") == replacement.ask("flush") == ok
+        confirmed = replacement.ask("head")[3:]
+    finally:
+        stale.p.send_signal(signal.SIGCONT)
+    assert stale.ask("resume-flush")[1] != 0
+    assert stale.ask("get k")[1] in (4, 8, 11)
+    stale.close()
+    assert replacement.ask("head")[3:] == confirmed
+    replacement.close()
+    latest = client(ns=fence_ns)
+    assert latest.ask("get k") == ("get", 0, 3)
+    latest.close()
+    print("PASS takeover during a blocked upload fences the old publisher and preserves the newer files", flush=True)
+
     writer = client()
     assert writer.ask("put keep 81") == writer.ask("put k 11") == writer.ask("flush") == ok
     reader = client(role="reader")
-    assert reader.ask("get k") == ("get", 0, 11)
+    eventually(reader, "get k", ("get", 0, 11))
+    assert reader.ask("io") == local
     assert reader.ask("exist k") == ("exist", 0, 1)
+    assert reader.ask("io") == local
+    rs = cluster.live["rs"]
+    pause(rs)
+    try:
+        assert reader.ask("get k") == ("get", 0, 11)
+        assert reader.ask("exist k") == ("exist", 0, 1)
+        assert writer.ask("get k") == ("get", 0, 11)
+    finally:
+        rs.send_signal(signal.SIGCONT)
+    print("PASS local owner and peer calls complete with RS paused", flush=True)
     assert reader.ask("put k 99") == ("status", 29)
     writer.crash()
     owner = client()
     eventually(owner, "get k", ("get", 0, 11))
     assert owner.ask("get keep") == ("get", 0, 81)
     assert owner.ask("put k 22") == ok
-    assert reader.ask("get k") == ("get", 0, 22)
+    eventually(reader, "get k", ("get", 0, 22))
     owner.crash()
     owner = client()
     # The acknowledged overwrite lived only in the previous writer's MemTable.
@@ -54,7 +209,7 @@ def exercise_data_plane(start, cluster, new_namespace):
     owner = client()
     eventually(owner, "get k", ("get", 0, 22))
     assert owner.ask("del k") == ok
-    assert reader.ask("exist k") == ("exist", 0, 0)
+    eventually(reader, "exist k", ("exist", 0, 0))
     owner.crash()  # An unflushed delete can also be lost.
     owner = client()
     eventually(owner, "get k", ("get", 0, 22))
@@ -77,7 +232,8 @@ def exercise_data_plane(start, cluster, new_namespace):
     stale = owner.ask("get k")
     assert stale[1] in (4, 8, 11), stale
     assert owner.ask("flush")[1] in (4, 8, 11)
-    assert reader.ask("get k") == ("get", 0, 55) and reader.ask("get keep") == ("get", 2, 0)
+    eventually(reader, "get k", ("get", 0, 55))
+    assert reader.ask("get keep") == ("get", 2, 0)
     owner.close()
     takeover.crash()
     another = client()
@@ -87,7 +243,7 @@ def exercise_data_plane(start, cluster, new_namespace):
 
     assert another.ask("put ttl 7") == another.ask("put swap 8") == another.ask("flush") == ok
     assert another.ask("touch ttl 50000") == another.ask("put swap 9 50000") == ok
-    assert reader.ask("get swap") == ("get", 0, 9)
+    eventually(reader, "get swap", ("get", 0, 9))
     assert another.ask("put saved 10 50000") == another.ask("touch saved 0") == ok
     assert another.ask("put short 11 1") == ok
     time.sleep(0.01)
@@ -132,11 +288,13 @@ def exercise_data_plane(start, cluster, new_namespace):
     assert fresh.ask("put k 69") == ok
     assert fresh.ask("fault lost") == ("armed", 1) and fresh.ask("flush") == ("status", 12)
     # Reacquiring within a clean opener must reuse its successful publication.
-    assert fresh.ask("get k") == ("get", 0, 69)
+    eventually(fresh, "get k", ("get", 0, 69))
     fresh.close()
+    broken = start(ns=primary_ns, mode="fail-restore", shards=1, buckets=1)
+    assert broken.line() == ("error", 11)
+    broken.close()
     fresh = client()
     published = fresh.ask("head")[3:]
-    assert fresh.ask("fault unavailable") == ("armed", 1) and fresh.ask("get k") == ("get", 11, 0)
     assert fresh.ask("head")[3:] == published and fresh.ask("get k") == ("get", 0, 69)
     assert fresh.ask("put k 70") == ok
     assert fresh.ask("fault full") == ("armed", 1) and fresh.ask("flush") == ("status", 25)
@@ -154,7 +312,12 @@ def exercise_data_plane(start, cluster, new_namespace):
 
     automatic_ns = new_namespace()
     automatic = client(ns=automatic_ns, cap=4 << 20)
+    assert automatic.ask("fault block") == ("armed", 1)
     assert automatic.ask("fill") == ok
+    assert automatic.ask("wait-sync") == ("blocked",)
+    assert automatic.ask("put concurrent 12") == ok
+    assert automatic.ask("get concurrent") == ("get", 0, 12)
+    assert automatic.ask("resume-sync") == ("resumed",)
     deadline = time.monotonic() + 15
     while not automatic.ask("head")[4]:
         assert time.monotonic() < deadline, "native flush did not publish its files"
@@ -181,7 +344,7 @@ def exercise_data_plane(start, cluster, new_namespace):
     c = client(ns=uncertain_ns)
     assert c.ask("put k 91") == c.ask("flush") == c.ask("del k") == ok
     assert c.ask("fault lost") == ("armed", 1) and c.ask("flush") == ("status", 12)
-    assert c.ask("get k") == ("get", 2, 0)
+    eventually(c, "get k", ("get", 2, 0))
     assert c.ask("bulk-put big") == ("bulk", 0, 1)
     assert c.ask("fault slow") == ("armed", 1) and c.ask("flush") == ok
     c.crash()
@@ -199,7 +362,7 @@ def exercise_data_plane(start, cluster, new_namespace):
     original = set(ranked.ask("sst-ids")[1:])
     assert len(original) == 2
     peer = client(ns=ranked_ns, cap=8, role="reader")
-    assert peer.ask("get a") == ("get", 0, 11)  # Only the policy CF changes.
+    eventually(peer, "get a", ("get", 0, 11))  # Only the policy CF changes.
     assert ranked.ask("flush") == ok and ranked.ask("head")[3:] != before
     updated = set(ranked.ask("sst-ids")[1:])
     assert original < updated and len(updated - original) == 1
@@ -228,9 +391,11 @@ def exercise_data_plane(start, cluster, new_namespace):
     tiny.close()
     print("PASS eviction persists after a successful flush", flush=True)
 
-    for file in ("directory", "table"):
+    for file in ("directory", "table", "blob"):
         damaged_ns = new_namespace()
         damaged = client(ns=damaged_ns)
+        if file == "blob":
+            assert damaged.ask("bulk-put big") == ("bulk", 0, 1)
         assert damaged.ask("put k 51") == damaged.ask("flush") == ok
         assert damaged.ask("damage-" + file) == ok
         damaged.crash()
@@ -243,13 +408,23 @@ def exercise_data_plane(start, cluster, new_namespace):
     ms = cluster.live["ms"]
     pause(ms)
     try:
-        unreachable = recovered.ask("get k")
-        assert unreachable[0] == "get" and unreachable[1] not in (0, 2), unreachable
+        assert recovered.ask("get k") == ("get", 0, 53)
+        assert recovered.ask("put new 77") == ok
+        assert recovered.ask("touch new 60000") == ok and recovered.ask("exist new") == ("exist", 0, 1)
+        assert recovered.ask("del new") == ok and recovered.ask("get new") == ("get", 2, 0)
+        # The probe lease lasts 600 ms. A blocked renewal cannot keep the old grant alive.
+        time.sleep(0.75)
+        assert recovered.ask("get k")[1] in (4, 8, 11)
+        assert recovered.ask("put late 1")[1] in (4, 8, 11)
+        assert recovered.ask("io") == local
     finally:
         ms.send_signal(signal.SIGCONT)
-    recovered.crash()
+    eventually(recovered, "get k", ("get", 2, 0))
+    assert recovered.ask("put after 54") == ok and recovered.ask("flush") == ok
+    recovered.close()
     restored = client(ns=damaged_ns)
+    assert restored.ask("get after") == ("get", 0, 54)
     eventually(restored, "get k", ("get", 2, 0))
     assert restored.ask("put k 54") == restored.ask("flush") == ok
     restored.close()
-    print("PASS damaged directory or table recovers cold, isolated MS fails closed and the bucket resumes writing", flush=True)
+    print("PASS damaged native files recover cold, MS isolation preserves the local window then requires fresh recovery", flush=True)

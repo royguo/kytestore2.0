@@ -1,4 +1,4 @@
-"""Exercise independent Cache SDK processes on a disposable RS, MS and three real ChunkServers."""
+"""Exercise independent Cache SDK processes on a disposable RS, MS and four real ChunkServers."""
 import argparse
 from contextlib import ExitStack
 from pathlib import Path
@@ -48,14 +48,16 @@ class Child:
 
 def exercise(core, probe, work):
     with private_database() as env, ExitStack() as stack:
-        # Several distinct buckets retain SSTs and directories concurrently while Blob GC catches up.
-        cluster = Cluster(core, env, work, work, disk_count=3, image_mib=256, second_metaserver=False)
+        # A 2+1 unaligned EC writer needs four placements, including the redo unit.
+        cluster = Cluster(core, env, work, work, disk_count=4, image_mib=512, second_metaserver=False)
         stack.callback(cluster.close)
         cluster.bootstrap()
         log = stack.enter_context((work / "clients.log").open("w"))
 
-        def start(cap=1048576, ns=1, role="writer", mode="open", shards=2, buckets=128):
-            child = Child([probe, cluster.address, str(ns), str(cap), role, mode, str(shards), str(buckets)],
+        def start(cap=1048576, ns=1, role="writer", mode="open", shards=2, buckets=128,
+                  copies=0, layout="replica", memtable=16 << 20, memory=128 << 20, threshold=16 << 10):
+            child = Child([probe, cluster.address, str(ns), str(cap), role, mode, str(shards), str(buckets),
+                           str(copies), layout, str(memtable), str(memory), str(threshold)],
                           {**env, "TMPDIR": str(work)}, log)
             stack.callback(child.close)
             return child
@@ -76,9 +78,9 @@ def exercise(core, probe, work):
         assert len(ids) == 1 and sorted(r[3] for r in replies) == [1, 2, 3, 4], replies
         assert sorted(r[4] for r in replies) == [0, 0, 1, 1]
         print("PASS namespace IDs 0 and 1 share one descriptor under concurrent opens", flush=True)
-        for wrong in ({"cap": 1}, {"shards": 3}, {"buckets": 129}):
+        for wrong in ({"cap": 1}, {"shards": 3}, {"buckets": 129}, {"copies": 2}, {"layout": "aw"}):
             assert start(**wrong).line() == ("error", 4)
-        reader = start(ns=0, role="reader")
+        reader = start(ns=0, role="reader", copies=3)
         r = reader.line()
         assert r[0] == "open" and r[1:3] in ids
         assert reader.ask("snapshot")[1] == 5
@@ -114,10 +116,12 @@ def exercise(core, probe, work):
         assert renamed.line()[1:3] == iso[1:3]
         print("PASS durable reopen, held grant, independent topology and stable identity after rename", flush=True)
 
-        broken = new_namespace()
-        malformed = start(ns=broken, mode="incomplete-head")
-        assert malformed.p.wait(timeout=10) == 0
-        assert start(ns=broken).line() == ("error", 6)
+        for mode, code in (("incomplete-head", 6), ("invalid-layout", 6), ("legacy-head", 29)):
+            broken = new_namespace()
+            malformed = start(ns=broken, mode=mode)
+            assert malformed.p.wait(timeout=10) == 0
+            assert start(ns=broken).line() == ("error", code)
+            assert start(ns=broken, role="reader").line() == ("error", code)
         interrupted_ns = new_namespace()
         interrupted = start(ns=interrupted_ns, mode="hold-grant")
         assert interrupted.line() == ("holding", 1)

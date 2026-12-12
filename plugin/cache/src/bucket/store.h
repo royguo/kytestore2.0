@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "bucket/ttl.h"
-#include "kytestore/cpp/status.h"
+#include "kytestore/cache/cache.h"
 
 namespace kytestore::cache {
 Status EngineStatus(const engine::Status&);
@@ -22,10 +22,15 @@ class BucketStore {
   explicit BucketStore(uint64_t capacity, BucketClock clock = BucketNowMs);
   ~BucketStore();
   Status Prepare();
-  Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false);
+  Status Open(std::shared_ptr<engine::EventListener> listener = {}, bool restored = false, const Options& local = {});
   Status Flush();
-  bool Changed() const { return changed_; }
-  void Published() { changed_ = false; }
+  bool Changed() const { return revision_ != published_; }
+  // Sample under the local KV mutex. DB::Flush and native file capture may then run alongside new KV calls.
+  uint64_t BeginFlush() {
+    cursor_.reset();
+    return revision_;
+  }
+  void Published(uint64_t revision) { published_ = revision; }
   Status CheckPut(std::string_view key, std::string_view value) const;
   Status Put(std::string_view key, std::string_view value, uint64_t ttl_ms);
   Status Get(std::string_view key, std::string& value);
@@ -69,6 +74,7 @@ class BucketStore {
   bool cursor_mru_ = false;  // The pinned data row was promoted by the last successful read at this position.
   uint64_t latest_ = 0;      // Largest rank allocated in this open DB. Recovered with one ordered seek.
   Admission admission_;      // One local guard per bucket, independent of remote usage statistics.
-  bool changed_ = false;     // A mutation or LRU promotion might still be in a MemTable.
+  uint64_t revision_ = 0;    // Number of committed data or policy batches in this local store.
+  uint64_t published_ = 0;   // Last local revision covered by a confirmed explicit publication.
 };
 }  // namespace kytestore::cache

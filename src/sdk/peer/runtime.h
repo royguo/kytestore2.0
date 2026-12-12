@@ -24,13 +24,17 @@ class Runtime {
         pool_(options) {}
   ~Runtime() { Stop(); }
   static bool Configure(Options&);
-  Status Start();
+  Status Start(bool background);
+  Status CachedOwner(uint64_t bucket, uint64_t& owner);
   Status Call(uint64_t destination, std::string_view request, std::string& reply);
   kytestore_peer_info_t Info();
 
  private:
   Status Resolve(uint64_t, const Deadline&, Member&);
   void Heartbeat() noexcept;
+  void WatchRoutes() noexcept;
+  void RequestRefresh();
+  Status LoadRoutes(const Deadline& d);
   bool Receive(int fd);
   void Stop() noexcept;
   bool Live() const;
@@ -48,7 +52,10 @@ class Runtime {
   std::atomic<bool> stopping_{false};
   std::thread heartbeat_;
   std::timed_mutex refresh_;     // Single in-flight RS snapshot refresh.
-  std::vector<Member> members_;  // Cached, sorted by SDK ID.
+  TopologySnapshot routes_;      // Cached endpoints and the matching shard election, replaced together.
+  bool background_ = false;      // Fixed before listener startup. Disables synchronous discovery on both ends.
+  std::thread watcher_;          // Independent of renewal, even when an RS lookup times out.
+  bool requested_ = false;       // A routing miss woke the watcher. Coalesced under mutex_.
   uint64_t cached_until_ = 0;    // Freshness cutoff for positive lookups.
   uint64_t negative_until_ = 0;  // Short cooldown for repeated directory misses.
 };

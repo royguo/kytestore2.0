@@ -23,9 +23,8 @@ using namespace kytestore::blob::peer;
 kytestore_blob_status_t kytestore_blob_peer_validate_options(Options options) {
   return {Runtime::Configure(options) ? KYTESTORE_OK : KYTESTORE_INVALID_ARGUMENT, 0};
 }
-kytestore_blob_status_t kytestore_blob_peer_open(kytestore_blob_client_t* client, kytestore_topology_scope_t scope,
-                                                 Options options, kytestore_peer_handler_t handler, void* context,
-                                                 kytestore_peer_t** out) {
+static Status OpenPeer(bool background, kytestore_blob_client_t* client, kytestore_topology_scope_t scope,
+                       Options options, kytestore_peer_handler_t handler, void* context, kytestore_peer_t** out) {
   if (!client) return {KYTESTORE_CLOSED, 0};
   if (!handler || !out || *out || !scope.shard_count || !scope.group.data || !scope.group.size ||
       scope.group.size > 128 || !Runtime::Configure(options))
@@ -34,10 +33,24 @@ kytestore_blob_status_t kytestore_blob_peer_open(kytestore_blob_client_t* client
     kytestore::TopologyScope group{scope.namespace_id ? scope.namespace_id : uint16_t(KYTESTORE_DEFAULT_NAMESPACE_ID),
                                    std::string(scope.group.data, scope.group.size), scope.shard_count};
     std::unique_ptr<kytestore_peer> peer(new kytestore_peer{{*client, std::move(group), options, handler, context}});
-    auto s = peer->runtime.Start();
+    auto s = peer->runtime.Start(background);
     if (!s.code) *out = peer.release();
     return s;
   });
+}
+Status kytestore_blob_peer_open(kytestore_blob_client_t* client, kytestore_topology_scope_t scope, Options options,
+                                kytestore_peer_handler_t handler, void* context, kytestore_peer_t** out) {
+  return OpenPeer(false, client, scope, options, handler, context, out);
+}
+Status kytestore_blob_peer_open_background(kytestore_blob_client_t* client, kytestore_topology_scope_t scope,
+                                           Options options, kytestore_peer_handler_t handler, void* context,
+                                           kytestore_peer_t** out) {
+  return OpenPeer(true, client, scope, options, handler, context, out);
+}
+Status kytestore_blob_peer_cached_owner(kytestore_peer_t* peer, uint64_t bucket, uint64_t* sdk_id) {
+  if (!peer) return {KYTESTORE_CLOSED, 0};
+  if (!sdk_id) return {KYTESTORE_INVALID_ARGUMENT, 0};
+  return peer->runtime.CachedOwner(bucket, *sdk_id);
 }
 kytestore_blob_status_t kytestore_blob_peer_reply_set(kytestore_peer_reply_t* reply,
                                                       kytestore_blob_string_view_t bytes) {

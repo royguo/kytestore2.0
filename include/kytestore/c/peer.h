@@ -45,6 +45,17 @@ KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_open(kytestore_bl
                                                                     kytestore_topology_scope_t,
                                                                     kytestore_peer_options_t, kytestore_peer_handler_t,
                                                                     void* context, kytestore_peer_t**);
+// Join and warm the directory before returning. Refresh on a dedicated thread. Neither sending nor
+// accepting a peer request waits for RS. A missing or expired route signals refresh and returns UNAVAILABLE.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_open_background(kytestore_blob_client_t*,
+                                                                               kytestore_topology_scope_t,
+                                                                               kytestore_peer_options_t,
+                                                                               kytestore_peer_handler_t, void* context,
+                                                                               kytestore_peer_t**);
+// Look up the elected writer of a zero-based bucket in the local background snapshot. No RPC.
+// On-demand peers return UNSUPPORTED. An unavailable writer leaves the output unchanged.
+KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_cached_owner(kytestore_peer_t*, uint64_t bucket,
+                                                                            uint64_t* sdk_id);
 KYTESTORE_BLOB_API kytestore_blob_status_t kytestore_blob_peer_call(kytestore_peer_t*, uint64_t destination_sdk_id,
                                                                     kytestore_blob_string_view_t request,
                                                                     kytestore_peer_bytes_t* response);

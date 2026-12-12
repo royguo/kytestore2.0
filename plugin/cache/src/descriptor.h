@@ -4,7 +4,7 @@
 namespace kytestore::cache {
 class Descriptor {
  public:
-  static Status Scope(const Options&, TopologyScope&);
+  static Status Prepare(Options&, TopologyScope&);
   Descriptor(const Sdk& sdk, const TopologyScope& scope, const Options& options);
   Status Open(BlobId&) const;
 
