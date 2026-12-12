@@ -67,7 +67,8 @@ target_compile_definitions(db_bench PRIVATE GFLAGS=1)
 target_link_libraries(db_bench gflags::gflags)
 
 get_target_property(upstream_version rocksdb-shared VERSION)
-add_library(kytestore_rocksdb SHARED src/catalog.cc src/files.cc src/filesystem.cc src/database.cc)
+set(adapter_sources src/catalog.cc src/files.cc src/filesystem.cc src/database.cc)
+add_library(kytestore_rocksdb SHARED ${adapter_sources})
 target_include_directories(kytestore_rocksdb PUBLIC "$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>"
   "$<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>")
 target_link_libraries(kytestore_rocksdb PRIVATE KyteStore::sdk PUBLIC rocksdb-shared)
@@ -103,6 +104,12 @@ if(BUILD_TESTING)
   add_executable(kyte-rocksdb-test tests/client.cc)
   target_include_directories(kyte-rocksdb-test PRIVATE examples)
   target_link_libraries(kyte-rocksdb-test PRIVATE kytestore_rocksdb)
+  # Link the adapter into the test so only this process can substitute the WAL read result.
+  add_executable(kyte-rocksdb-secondary-test tests/secondary_contract.cc ${adapter_sources})
+  target_include_directories(kyte-rocksdb-secondary-test PRIVATE src include)
+  target_link_libraries(kyte-rocksdb-secondary-test PRIVATE rocksdb-shared KyteStore::sdk)
+  target_link_options(kyte-rocksdb-secondary-test PRIVATE
+    "LINKER:--wrap=kytestore_blob_open" "LINKER:--wrap=kytestore_blob_pread_with_timeout")
   add_executable(kyte-rocksdb-namespace-test tests/namespace_contract.cc)
   target_include_directories(kyte-rocksdb-namespace-test PRIVATE src)
   target_link_libraries(kyte-rocksdb-namespace-test PRIVATE kytestore_rocksdb KyteStore::sdk)

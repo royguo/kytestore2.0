@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <limits>
 #include <mutex>
 
@@ -25,14 +26,16 @@ class Reader {
     if (s.ok()) *size = stat.used_size_bytes;
     return s;
   }
-  IOStatus Read(uint64_t offset, size_t n, Slice* result, char* scratch) const {
+  IOStatus Read(uint64_t offset, size_t n, Slice* result, char* scratch, const SecondaryWal* wal = nullptr,
+                std::chrono::microseconds timeout = {}) const {
     *result = {};
     if (n && !scratch) return IOStatus::InvalidArgument("missing read buffer");
     size_t total = 0;
     while (total < n) {
       const size_t bytes = std::min(n - total, kMaxIo);
       size_t count = 0;
-      auto s = handle_.PRead(offset, scratch + total, bytes, count);
+      auto s = wal && !total ? ReadWal(offset, scratch, bytes, count, *wal, timeout)
+                             : handle_.PRead(offset, scratch + total, bytes, count);
       if (s.code == KYTESTORE_OUT_OF_RANGE) {
         uint64_t end = 0;
         auto stat = Size(&end);
@@ -90,6 +93,21 @@ class Reader {
   }
 
  private:
+  kytestore::Status ReadWal(uint64_t offset, char* dst, size_t bytes, size_t& count, const SecondaryWal& wal,
+                            std::chrono::microseconds timeout) const {
+    using namespace std::chrono;
+    // The SDK interprets zero as a fresh default budget. Only issue attempts with a whole millisecond left.
+    auto budget = milliseconds(KYTESTORE_BLOB_DEFAULT_IO_TIMEOUT_MS);
+    if (timeout > microseconds::zero()) budget = std::min(budget, duration_cast<milliseconds>(timeout));
+    if (!budget.count()) return {KYTESTORE_IO_TIMEOUT, {}};
+    const auto deadline = steady_clock::now() + budget;
+    auto status = handle_.PRead(offset, dst, bytes, count, static_cast<uint32_t>(budget.count()));
+    if (status.code != KYTESTORE_IO_TIMEOUT || count || !wal.CanRetry()) return status;
+    const auto left = duration_cast<milliseconds>(deadline - steady_clock::now());
+    if (left.count() <= 0) return status;
+    return handle_.PRead(offset, dst, bytes, count, static_cast<uint32_t>(left.count()));
+  }
+
   Catalog& catalog_;              // Owned by the database until it closes all upstream file handles.
   kytestore::BlobId id_;          // Immutable file generation, retained across compaction.
   kytestore::BlobHandle handle_;  // Refreshes its published EOF for growing WAL and MANIFEST files.
@@ -110,10 +128,18 @@ class RandomFile final : public rocksdb::FSRandomAccessFile {
 class SequentialFile final : public rocksdb::FSSequentialFile {
  public:
   Reader reader;
-  SequentialFile(Catalog& c, kytestore::BlobId id) : reader(c, id) {}
-  IOStatus Read(size_t n, const IOOptions&, Slice* result, char* dst, IODebugContext*) override {
-    auto s = reader.Read(offset_, n, result, dst);
-    if (s.ok()) offset_ += result->size();
+  SequentialFile(Catalog& c, kytestore::BlobId id, std::shared_ptr<SecondaryWal> wal)
+      : reader(c, id), wal_(std::move(wal)) {}
+  ~SequentialFile() override {
+    if (wal_) wal_->Retire(this);
+  }
+  IOStatus Read(size_t n, const IOOptions& options, Slice* result, char* dst, IODebugContext*) override {
+    auto s = reader.Read(offset_, n, result, dst, wal_.get(), options.timeout);
+    if (s.ok()) {
+      offset_ += result->size();
+    } else if (wal_) {
+      wal_->Failed(this, s);
+    }
     return s;
   }
   IOStatus Skip(uint64_t n) override {
@@ -124,11 +150,13 @@ class SequentialFile final : public rocksdb::FSSequentialFile {
   }
 
  private:
-  uint64_t offset_ = 0;  // Next byte for sequential reads and skips.
+  std::shared_ptr<SecondaryWal> wal_;  // Non-null only for a numbered WAL opened during Secondary replay.
+  uint64_t offset_ = 0;                // Next byte for sequential reads and skips.
 };
 
-IOStatus OpenSequential(Catalog& c, kytestore::BlobId id, std::unique_ptr<rocksdb::FSSequentialFile>* out) {
-  auto f = std::make_unique<SequentialFile>(c, id);
+IOStatus OpenSequential(Catalog& c, kytestore::BlobId id, std::unique_ptr<rocksdb::FSSequentialFile>* out,
+                        std::shared_ptr<SecondaryWal> wal) {
+  auto f = std::make_unique<SequentialFile>(c, id, std::move(wal));
   auto s = f->reader.Open();
   if (s.ok()) *out = std::move(f);
   return s;

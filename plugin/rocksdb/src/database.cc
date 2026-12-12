@@ -1,12 +1,38 @@
 #include "kytestore_rocksdb/database.h"
 
 #include <rocksdb/env.h>
+#include <rocksdb/utilities/stackable_db.h>
 
 #include <filesystem>
 
 #include "filesystem.h"
 
 namespace kytestore_rocksdb {
+class SecondaryDB final : public rocksdb::StackableDB {
+ public:
+  SecondaryDB(std::unique_ptr<rocksdb::DB> db, std::shared_ptr<SecondaryWal> wal)
+      : StackableDB(std::move(db)), wal_(std::move(wal)) {}
+
+  rocksdb::Status TryCatchUpWithPrimary() override {
+    // Always replay the MANIFEST first. A flush can retire a failed reader without invalidating live iterators.
+    SecondaryWal::Replay replay(*wal_, SecondaryWal::Phase::CatchUp);
+    return replay.Result(db_->TryCatchUpWithPrimary());
+  }
+
+  // The pinned StackableDB inherits DB defaults for these APIs. Preserve the native Secondary's behavior.
+  void GetAllColumnFamilyMetaData(std::vector<rocksdb::ColumnFamilyMetaData>* metadata) override {
+    db_->GetAllColumnFamilyMetaData(metadata);
+  }
+  rocksdb::Status GetStatsHistory(uint64_t start, uint64_t end,
+                                  std::unique_ptr<rocksdb::StatsHistoryIterator>* it) override {
+    return db_->GetStatsHistory(start, end, it);
+  }
+  rocksdb::CoroDB* GetCoroDB() override { return db_->GetCoroDB(); }
+
+ private:
+  std::shared_ptr<SecondaryWal> wal_;  // Also retained by the FileSystem and each observed WAL reader.
+};
+
 struct Database::State {
   std::shared_ptr<Catalog> catalog;   // Outlives the Env and every file handle.
   std::unique_ptr<rocksdb::Env> env;  // Composite Env retains the remote FileSystem.
@@ -46,12 +72,16 @@ rocksdb::Status Database::Open(const OpenOptions& opts, std::unique_ptr<Database
   // Register before upstream reads CURRENT. Hold the registration until background I/O and all handles have closed.
   s = state->catalog->Enter(opts.mode);
   if (!s.ok()) return s;
-  state->env = rocksdb::NewCompositeEnv(NewFileSystem(state->catalog, opts.mode));
+  auto wal = opts.mode == Mode::Secondary ? std::make_shared<SecondaryWal>() : nullptr;
+  state->env = rocksdb::NewCompositeEnv(NewFileSystem(state->catalog, opts.mode, wal));
   options.env = state->env.get();
-  if (opts.mode == Mode::Primary)
+  if (opts.mode == Mode::Primary) {
     status = rocksdb::DB::Open(options, "/db", &state->db);
-  else
-    status = rocksdb::DB::OpenAsSecondary(options, "/db", local.string(), &state->db);
+  } else {
+    SecondaryWal::Replay replay(*wal, SecondaryWal::Phase::Open);
+    status = replay.Result(rocksdb::DB::OpenAsSecondary(options, "/db", local.string(), &state->db));
+    if (status.ok()) state->db = std::make_unique<SecondaryDB>(std::move(state->db), wal);
+  }
   if (!status.ok()) {
     state->db.reset();
     state->env.reset();

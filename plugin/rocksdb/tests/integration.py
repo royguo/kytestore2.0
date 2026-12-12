@@ -62,6 +62,9 @@ def run(build, rs, logs, tools):
     runtime = os.environ.copy()
     if tools != build:
         runtime.pop("LD_LIBRARY_PATH", None)
+    subprocess.run([build / "kyte-rocksdb-secondary-test", rs, directory + "/wal-timeout", logs / "wal-timeout"],
+                   check=True, timeout=90)
+    print("PASS Secondary WAL timeout retry, reader isolation and recovery after Flush", flush=True)
     fixture = logs / "local-table"
     subprocess.run([tools / "db_bench", f"--db={fixture}", "--benchmarks=fillseq,flush", "--num=16",
                     "--compression_type=none"], env=runtime, check=True, timeout=60, stdout=subprocess.DEVNULL)
